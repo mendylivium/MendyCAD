@@ -91,7 +91,29 @@ pub fn run() {
 
 fn desktop_only(_app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
-    _app.add_systems(Update, titlebar::window_icon);
+    {
+        use bevy::winit::{UpdateMode, WinitSettings};
+        use std::time::Duration;
+        // Draw when something happens, rather than all the time. Ten times a
+        // second regardless, for what notices changes by looking.
+        _app.insert_resource(WinitSettings { focused_mode: UpdateMode::reactive(Duration::from_millis(100)), unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(500)) });
+        _app.add_systems(Update, (titlebar::window_icon, stay_awake));
+    }
+}
+
+/// Keep drawing without a pause while something moves, and shortly after.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn stay_awake(cad: Res<state::Cad>, cams: Query<&camera::CadCamera>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, mut moved: MessageReader<bevy::input::mouse::MouseMotion>, mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, mut left: Local<u32>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
+    let input = moved.read().count() + wheel.read().count() > 0 || mouse.get_pressed().next().is_some() || keys.get_pressed().next().is_some();
+    let busy = cad.needs_rebuild || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
+    if input || busy {
+        *left = 20;
+    }
+    if *left > 0 {
+        *left -= 1;
+        redraw.write(bevy::window::RequestRedraw);
+    }
 }
 
 /// Apply the document appearance color to the body material.

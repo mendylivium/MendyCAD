@@ -301,7 +301,7 @@ fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickn
         return Err("The rib does not meet the model on this side. Flip the material side.".into());
     }
     apply_to(state, &tool, Op::Add)?;
-    state.tools.insert(f.id, Tool { solids: tool, op: Op::Add });
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Add }));
     Ok(())
 }
 
@@ -344,7 +344,7 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
     let cut = Solid::sweep(&prof, &[spine], ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
     let tool = vec![cut];
     apply_to(state, &tool, Op::Cut)?;
-    state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
     Ok(())
 }
 

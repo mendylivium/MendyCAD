@@ -167,6 +167,14 @@ bool solid_is_closed(const TopoDS_Solid& shape) {
     return true;
 }
 
+std::unique_ptr<TopoDS_Solid> solid_share(const TopoDS_Solid& shape) {
+    return std::make_unique<TopoDS_Solid>(shape);
+}
+
+bool solid_same(const TopoDS_Solid& a, const TopoDS_Solid& b) {
+    return a.IsSame(b);
+}
+
 // `data`: for each piece of the closed loop its point count, then that many
 // (angle, height) pairs. Two points make a straight line.
 static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>& surface, rust::Slice<const double> data) {

@@ -29,6 +29,16 @@ impl Solid {
 		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
 	}
 
+	/// The same solid once more. Unlike `clone` this copies no geometry: both share it.
+	pub fn share(&self) -> Solid {
+		Solid::new(ffi::solid_share(self.inner()), self.colormap().clone(), Default::default())
+	}
+
+	/// Do the two share their geometry, and lie in the same place?
+	pub fn is_same(&self, other: &Solid) -> bool {
+		ffi::solid_same(self.inner(), other.inner())
+	}
+
 	/// Is this a real solid rather than a carried surface?
 	pub fn is_closed(&self) -> bool {
 		ffi::solid_is_closed(self.inner())

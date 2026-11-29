@@ -36,7 +36,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             }
             state.surf.extend(made.iter().cloned());
             // Only for the preview: surfaces cannot be patterned.
-            state.tools.insert(f.id, Tool { solids: made, op: Op::Add });
+            state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
             Ok(())
         }
         Extra::DeleteFace { faces, patch } => delete_face(state, faces, *patch),
@@ -182,7 +182,7 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
     for (i, x) in one.into_iter().enumerate() {
         state.body.insert(at + i, x);
     }
-    state.tools.insert(f.id, Tool { solids: tool, op });
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
     Ok(())
 }
 
@@ -346,6 +346,6 @@ fn fill(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(),
     let one = Solid::extrude(&edges, k(dir * (deep + eps))).map_err(|e| format!("{e:?}"))?;
     let tool: Vec<Solid> = pts.iter().map(|p| one.clone().translate(k(world(p)))).collect();
     apply_to(state, &tool, Op::Cut)?;
-    state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
     Ok(())
 }

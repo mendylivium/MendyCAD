@@ -15,6 +15,10 @@ std::unique_ptr<std::vector<TopoDS_Solid>> remove_faces(const TopoDS_Solid& shap
 std::unique_ptr<std::vector<TopoDS_Solid>> heal_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces);
 bool edge_is_seam(const TopoDS_Edge& edge, const TopoDS_Face& face);
 bool solid_is_closed(const TopoDS_Solid& shape);
+// The same geometry once more, without copying it.
+std::unique_ptr<TopoDS_Solid> solid_share(const TopoDS_Solid& shape);
+// Is it the same geometry, in the same place?
+bool solid_same(const TopoDS_Solid& a, const TopoDS_Solid& b);
 // Exact mass properties, also with splines; see surface.cpp.
 void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out);
 // Solid between two coaxial cylinders, bounded by a loop of (angle, height) points.

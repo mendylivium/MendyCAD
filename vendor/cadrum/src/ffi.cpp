@@ -553,6 +553,8 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
     NCollection_List<TopoDS_Shape> args;
     for (const auto& s : solids) args.Append(s);
     cb.SetArguments(args);
+    // Mendy CAD: the arguments may be shared with earlier results, which must stay as they are.
+    cb.SetNonDestructive(true);
     cb.Perform();
     if (cb.HasErrors()) throw std::runtime_error("BOPAlgo_CellsBuilder reported errors");
 
