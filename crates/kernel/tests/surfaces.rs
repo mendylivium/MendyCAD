@@ -28,6 +28,12 @@ fn out(d: &Document) -> BuildOutput {
     assert!(o.errors.is_empty(), "{:?}", o.errors);
     o
 }
+/// What Mass Properties shows; `BuildOutput::volume` is only approximate for splines.
+fn mass(d: &Document) -> f64 {
+    let mut k = Kernel::new();
+    assert!(k.rebuild(d, None).errors.is_empty());
+    k.body_props().iter().map(|b| b.volume).sum()
+}
 #[track_caller]
 fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
 
@@ -75,7 +81,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
             let id = sk(&mut d, StdPlane::Front, s);
             d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: id, face: Some(face), thickness: 1., deboss }));
             let want = if deboss { -(100. - 81.) } else { 121. - 100. } / 2. * area / 10.;
-            near(out(&d).volume - vol, want, 0.1);
+            near(mass(&d) - vol, want, 0.1);
         }
     }
 }

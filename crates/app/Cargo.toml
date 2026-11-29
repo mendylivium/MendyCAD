@@ -3,13 +3,28 @@ name = "mendy-cad"
 version.workspace = true
 edition.workspace = true
 
+# The program is a library too, for the browser version in web/.
+[lib]
+name = "mendy_app"
+
 [dependencies]
 mendy-document = { path = "../document" }
 mendy-kernel = { path = "../kernel" }
-bevy = "0.20"
-bevy_egui = "0.43"
 glam.workspace = true
 serde_json.workspace = true
+# Must be listed here: Bevy's macros do not look at the target sections below.
+# Those only add the features.
+bevy = { version = "0.20", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = "0.20"
+bevy_egui = "0.43"
 rfd = "0.18"
 # Only for the window icon; the version must be the one Bevy uses.
 winit = { version = "0.30", default-features = false }
+
+# The browser downloads the program, so it gets only what is used. default_app
+# must stay: its type registration also runs OpenCASCADE's constructors.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { version = "0.20", default-features = false, features = ["default_app", "std", "bevy_winit", "bevy_window", "webgl2", "bevy_camera", "bevy_color", "bevy_image", "bevy_mesh", "bevy_core_pipeline", "bevy_pbr", "bevy_gizmos_render", "png", "mouse", "keyboard", "touch", "gestures"] }
+bevy_egui = { version = "0.43", default-features = false, features = ["default_fonts", "render", "manage_clipboard"] }

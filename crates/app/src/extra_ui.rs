@@ -499,18 +499,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                         points.push(p);
                     }
                     if ui.button("Browse...").clicked() {
-                        let text = rfd::FileDialog::new().add_filter("Points", &["txt", "csv", "sldcrv"]).pick_file().and_then(|f| std::fs::read_to_string(f).ok());
-                        let read: Vec<DVec3> = text
-                            .unwrap_or_default()
-                            .lines()
-                            .filter_map(|l| {
-                                let n: Vec<f64> = l.split([',', ';', ' ', '\t']).filter_map(|w| w.trim().trim_end_matches("mm").parse().ok()).collect();
-                                (n.len() >= 3).then(|| DVec3::new(n[0], n[1], n[2]))
-                            })
-                            .collect();
-                        if read.len() >= 2 {
-                            *points = read;
-                        }
+                        crate::platform::open(crate::platform::Pick::Points);
                     }
                 });
                 ui.checkbox(closed, "Closed");
@@ -732,6 +721,30 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
                 sk.delete_constraint(i);
                 sk.solve();
             }
+        }
+    }
+}
+
+/// The curve points that were asked for are here.
+pub fn points_opened(cad: &mut Cad, file: crate::platform::Opened) {
+    let text = match file.text {
+        Ok(t) => t,
+        Err(e) => return cad.set_status(format!("Open failed: {e}")),
+    };
+    let read: Vec<DVec3> = text
+        .lines()
+        .filter_map(|l| {
+            let n: Vec<f64> = l.split([',', ';', ' ', '\t']).filter_map(|w| w.trim().trim_end_matches("mm").parse().ok()).collect();
+            (n.len() >= 3).then(|| DVec3::new(n[0], n[1], n[2]))
+        })
+        .collect();
+    if read.len() < 2 {
+        return;
+    }
+    if let Some(pm) = &mut cad.pm {
+        if let FeatureKind::Extra(Extra::Curve { points, .. }) = &mut pm.draft {
+            *points = read;
+            pm.preview_dirty = true;
         }
     }
 }

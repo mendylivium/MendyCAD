@@ -2,34 +2,56 @@
 
 #include "cadrum/src/surface.h"
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepFill.hxx>
+#include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_Vinert.hxx>
 #include <BRepLib.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
 #include <Geom2dAPI_Interpolate.hxx>
 #include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Geom_Surface.hxx>
+#include <Poly_PolygonOnTriangulation.hxx>
+#include <Poly_Triangulation.hxx>
 #include <NCollection_HArray1.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shell.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Mat.hxx>
+#include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
+#include <gp_XY.hxx>
+#include <gp_XYZ.hxx>
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace cadrum {
@@ -210,6 +232,205 @@ std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, doub
     x.Next();
     if (x.More() || !BRep_Tool::IsClosed(shell)) throw std::runtime_error("the wrapped shape is not closed");
     return std::make_unique<TopoDS_Solid>(carry(shell));
+}
+
+// OCCT's own volume integration takes too few points along
+// splines: an extruded ellipse of 72 spans came out 0.5% too small, and the
+// variants with a tolerance were far worse. Faces with a spline surface or a
+// spline boundary are therefore integrated here, over a triangulation of their
+// parameters but on the exact surface. What lies between the triangulation and
+// the exact boundary curves is added.
+namespace {
+
+class FaceVolume : public GProp_GProps {
+public:
+    FaceVolume(const TopoDS_Face& face, const gp_Pnt& apex) : GProp_GProps(apex), apex_(apex) {
+        TopoDS_Face own = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+        TopLoc_Location loc;
+        // The triangulation that is shown will do. If there is none, a copy of
+        // the face gets one, so that the face itself stays as it was.
+        opencascade::handle<Poly_Triangulation> mesh = BRep_Tool::Triangulation(own, loc);
+        if (mesh.IsNull() || !mesh->HasUVNodes()) {
+            own = TopoDS::Face(BRepBuilderAPI_Copy(face, false, false).Shape().Oriented(TopAbs_FORWARD));
+            Bnd_Box box;
+            BRepBndLib::Add(own, box);
+            if (box.IsVoid()) return;
+            BRepMesh_IncrementalMesh mesher(own, std::max(std::sqrt(box.SquareExtent()) * 2e-3, 1e-6), false, 0.2, false);
+            mesh = BRep_Tool::Triangulation(own, loc);
+        }
+        surface_ = BRep_Tool::Surface(own);
+        if (mesh.IsNull() || surface_.IsNull() || !mesh->HasUVNodes()) return;
+        for (int i = 1; i <= mesh->NbTriangles(); ++i) {
+            int a = 0, b = 0, c = 0;
+            mesh->Triangle(i).Get(a, b, c);
+            triangle(mesh->UVNode(a).XY(), mesh->UVNode(b).XY(), mesh->UVNode(c).XY());
+        }
+        for (TopExp_Explorer x(own, TopAbs_EDGE); x.More(); x.Next()) boundary(TopoDS::Edge(x.Current()), own, mesh, loc);
+        if (face.Orientation() == TopAbs_REVERSED) {
+            volume_ = -volume_;
+            first_.Reverse();
+            for (double& m : second_) m = -m;
+        }
+        dim = volume_;
+        if (std::abs(volume_) > 1e-20) g.SetXYZ(first_ / volume_);
+        const double xx = second_[0], yy = second_[1], zz = second_[2], xy = second_[3], xz = second_[4], yz = second_[5];
+        inertia = gp_Mat(yy + zz, -xy, -xz, -xy, xx + zz, -yz, -xz, -yz, xx + yy);
+        ok_ = true;
+    }
+
+    bool ok() const { return ok_; }
+    double area() const { return area_; }
+
+private:
+    // One point of the surface: a thin pyramid from there to the apex.
+    void sample(const gp_XY& uv, double weight) {
+        gp_Pnt p;
+        gp_Vec du, dv;
+        surface_->D1(uv.X(), uv.Y(), p, du, dv);
+        const gp_XYZ r = p.XYZ() - apex_.XYZ();
+        const gp_XYZ n = du.XYZ().Crossed(dv.XYZ());
+        const double flux = r.Dot(n) * weight;
+        area_ += n.Modulus() * weight;
+        volume_ += flux / 3.0;
+        first_ += r * (flux / 4.0);
+        const double f = flux / 5.0;
+        second_[0] += r.X() * r.X() * f;
+        second_[1] += r.Y() * r.Y() * f;
+        second_[2] += r.Z() * r.Z() * f;
+        second_[3] += r.X() * r.Y() * f;
+        second_[4] += r.X() * r.Z() * f;
+        second_[5] += r.Y() * r.Z() * f;
+    }
+
+    // Seven points, exact up to degree five.
+    void triangle(const gp_XY& a, const gp_XY& b, const gp_XY& c) {
+        const double area = std::abs((b - a).Crossed(c - a)) / 2.0;
+        const double p[2] = {0.101286507323456, 0.470142064105115};
+        const double w[2] = {0.125939180544827, 0.132394152788506};
+        sample((a + b + c) / 3.0, area * 0.225);
+        for (int k = 0; k < 2; ++k) {
+            const double q = 1.0 - 2.0 * p[k];
+            sample(a * q + b * p[k] + c * p[k], area * w[k]);
+            sample(a * p[k] + b * q + c * p[k], area * w[k]);
+            sample(a * p[k] + b * p[k] + c * q, area * w[k]);
+        }
+    }
+
+    // The slivers between an edge and the sides of the triangles along it.
+    void boundary(const TopoDS_Edge& edge, const TopoDS_Face& face, const opencascade::handle<Poly_Triangulation>& mesh, const TopLoc_Location& loc) {
+        if (BRep_Tool::Degenerated(edge)) return;
+        double from = 0.0, to = 0.0;
+        const opencascade::handle<Geom2d_Curve> curve = BRep_Tool::CurveOnSurface(edge, face, from, to);
+        const opencascade::handle<Poly_PolygonOnTriangulation> line = BRep_Tool::PolygonOnTriangulation(edge, mesh, loc);
+        if (curve.IsNull() || line.IsNull() || !line->HasParameters()) return;
+        // The face lies to the left of its edges.
+        const double sign = edge.Orientation() == TopAbs_REVERSED ? 1.0 : -1.0;
+        const double at[3] = {0.112701665379258, 0.5, 0.887298334620742};
+        const double weight[3] = {5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0};
+        for (int i = 1; i < line->NbNodes(); ++i) {
+            const double t0 = line->Parameter(i), t1 = line->Parameter(i + 1);
+            const gp_XY a = mesh->UVNode(line->Node(i)).XY(), b = mesh->UVNode(line->Node(i + 1)).XY();
+            // Another copy of a closed surface's seam: not the same place.
+            const double side = (b - a).Modulus();
+            if ((curve->Value(t0).XY() - a).Modulus() > side * 0.5 || (curve->Value(t1).XY() - b).Modulus() > side * 0.5) continue;
+            for (int j = 0; j < 3; ++j) {
+                gp_Pnt2d point;
+                gp_Vec2d slope;
+                curve->D1(t0 + (t1 - t0) * at[j], point, slope);
+                const gp_XY chord = a + (b - a) * at[j];
+                const gp_XY across = point.XY() - chord;
+                for (int k = 0; k < 3; ++k) {
+                    const double s = at[k];
+                    const gp_XY along = (b - a) * (1.0 - s) + slope.XY() * ((t1 - t0) * s);
+                    sample(chord + across * s, sign * weight[j] * weight[k] * along.Crossed(across));
+                }
+            }
+        }
+    }
+
+    gp_Pnt apex_;
+    opencascade::handle<Geom_Surface> surface_;
+    double volume_ = 0.0;
+    double area_ = 0.0;
+    gp_XYZ first_{0.0, 0.0, 0.0};
+    // xx, yy, zz, xy, xz, yz
+    double second_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    bool ok_ = false;
+};
+
+// Does OCCT integrate this face well?
+bool is_elementary(const TopoDS_Face& face) {
+    switch (BRepAdaptor_Surface(face, false).GetType()) {
+        case GeomAbs_Plane:
+        case GeomAbs_Cylinder:
+        case GeomAbs_Cone:
+        case GeomAbs_Sphere:
+        case GeomAbs_Torus:
+            break;
+        default:
+            return false;
+    }
+    for (TopExp_Explorer x(face, TopAbs_EDGE); x.More(); x.Next()) {
+        const TopoDS_Edge& edge = TopoDS::Edge(x.Current());
+        if (BRep_Tool::Degenerated(edge)) continue;
+        switch (BRepAdaptor_Curve(edge).GetType()) {
+            case GeomAbs_Line:
+            case GeomAbs_Circle:
+            case GeomAbs_Ellipse:
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+// Into `out`: volume, area, center of mass (3), and the moments of inertia
+// about it (xx, yy, zz, xy, xz, yz as in the matrix).
+void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
+    if (out.size() != 11) return;
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box);
+    gp_Pnt apex(0.0, 0.0, 0.0);
+    if (!box.IsVoid()) {
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        apex = gp_Pnt((x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0);
+    }
+    // All faces must be measured from the same apex.
+    GProp_GProps total(apex);
+    double area = 0.0;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(x.Current());
+        if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
+        if (!is_elementary(face)) {
+            const FaceVolume part(face, apex);
+            if (part.ok()) {
+                total.Add(part);
+                area += part.area();
+                continue;
+            }
+        }
+        BRepGProp_Face surface(face);
+        BRepGProp_Vinert part;
+        part.SetLocation(apex);
+        if (surface.NaturalRestriction()) {
+            part.Perform(surface);
+        } else {
+            BRepGProp_Domain domain(face);
+            part.Perform(surface, domain);
+        }
+        total.Add(part);
+        GProp_GProps flat;
+        BRepGProp::SurfaceProperties(face, flat);
+        area += flat.Mass();
+    }
+    const gp_Pnt c = total.CentreOfMass();
+    const gp_Mat m = total.MatrixOfInertia();
+    const double all[11] = {total.Mass(), area, c.X(), c.Y(), c.Z(), m.Value(1, 1), m.Value(2, 2), m.Value(3, 3), m.Value(1, 2), m.Value(1, 3), m.Value(2, 3)};
+    std::copy(all, all + 11, out.begin());
 }
 
 } // namespace cadrum

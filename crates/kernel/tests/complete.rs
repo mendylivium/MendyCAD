@@ -31,6 +31,12 @@ fn out(d: &Document) -> BuildOutput {
     o
 }
 fn mark(o: &BuildOutput, i: usize) -> BodyMark { BodyMark { center: o.bodies[i].center, volume: o.bodies[i].volume, surface: o.bodies[i].surface } }
+/// What Mass Properties shows; `BuildOutput::volume` is only approximate for splines.
+fn mass(d: &Document) -> f64 {
+    let mut k = Kernel::new();
+    assert!(k.rebuild(d, None).errors.is_empty());
+    k.body_props().iter().map(|b| b.volume).sum()
+}
 #[track_caller]
 fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
 
@@ -147,7 +153,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     assert_eq!(s.report.dof, 3);
     let mut d = Document::new("t");
     boss(&mut d, s, 10., true);
-    near(out(&d).volume, 10. * PI * 200., 2.);
+    near(mass(&d), 10. * PI * 200., 0.05);
 }
 #[test] fn fully_define_and_repair() {
     let mut s = rect(3., 4., 43., 24.);

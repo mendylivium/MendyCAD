@@ -550,8 +550,9 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
                 let a = std::f32::consts::PI * (i as f32 / 12.0);
                 p(r, x(0.5 + 0.3 * a.cos()), 0.55 - 0.3 * a.sin())
             }).collect();
-            painter.add(Shape::line(pts, Stroke::new(r.width() / 10.0, BLUE)));
-            arrow(painter, r, (x(0.2), 0.45), (x(0.2), 0.7), BLUE, r.width() / 10.0);
+            let c = if enabled { BLUE } else { Color32::from_rgb(175, 180, 188) };
+            painter.add(Shape::line(pts, Stroke::new(r.width() / 10.0, c)));
+            painter.add(Shape::convex_polygon(vec![p(r, x(0.02), 0.52), p(r, x(0.38), 0.52), p(r, x(0.2), 0.8)], c, Stroke::NONE));
         }
         Icon::Rebuild => {
             painter.add(Shape::convex_polygon(vec![p(r, 0.15, 0.5), p(r, 0.85, 0.15), p(r, 0.85, 0.85)], Color32::TRANSPARENT, Stroke::NONE));

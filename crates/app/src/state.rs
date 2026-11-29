@@ -334,6 +334,8 @@ pub struct Cad {
     pub perspective: bool,
     /// No document is open: show the start page.
     pub home: bool,
+    /// Small screens: show the tree.
+    pub compact_tree: bool,
     /// Item pointed at in a PropertyManager list.
     pub pm_hot: Option<Sel>,
     pub show_planes: bool,
@@ -429,6 +431,7 @@ impl Default for Cad {
             display: DisplayStyle::ShadedEdges,
             perspective: false,
             home: true,
+            compact_tree: false,
             pm_hot: None,
             show_planes: false,
             show_relations: true,

@@ -5,6 +5,7 @@ use mendy_document::sketch::{EntityKind, Sketch};
 use mendy_document::*;
 use mendy_kernel::Kernel;
 
+use crate::platform;
 use crate::state::*;
 
 pub const NO_SKETCH: FeatureId = FeatureId(0);
@@ -673,14 +674,13 @@ pub fn confirm_discard(cad: &mut Cad) -> bool {
     if !cad.dirty_file {
         return true;
     }
-    let answer = rfd::MessageDialog::new().set_title("Mendy CAD").set_description(format!("Save changes to {}?", cad.doc.name)).set_buttons(rfd::MessageButtons::YesNoCancel).show();
-    match answer {
-        rfd::MessageDialogResult::Yes => {
+    match platform::ask_save(&cad.doc.name) {
+        platform::Answer::Save => {
             save_doc(cad, false);
             !cad.dirty_file
         }
-        rfd::MessageDialogResult::No => true,
-        _ => false,
+        platform::Answer::Discard => true,
+        platform::Answer::Cancel => false,
     }
 }
 
@@ -705,15 +705,22 @@ fn reset_doc(cad: &mut Cad) {
 }
 
 pub fn open_doc(cad: &mut Cad) {
-    if !confirm_discard(cad) {
-        return;
+    if confirm_discard(cad) {
+        platform::open(platform::Pick::Part);
     }
-    let Some(path) = rfd::FileDialog::new().add_filter("Mendy CAD Part", &["mendy"]).pick_file() else { return };
-    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Document::from_json(&s)) {
-        Ok(doc) => {
+}
+
+/// The part that was asked for is here.
+pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
+    match file.text.and_then(|s| Document::from_json(&s)) {
+        Ok(mut doc) => {
             reset_doc(cad);
+            if file.path.is_none() {
+                // It will be saved under the name it has in the browser.
+                doc.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
+            }
             cad.doc = doc;
-            cad.path = Some(path);
+            cad.path = file.path;
             cad.needs_rebuild = true;
             cad.view_requests.push(ViewRequest::Fit);
         }
@@ -725,13 +732,17 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     if cad.sketch.is_some() {
         exit_sketch(cad, true);
     }
+    if platform::WEB {
+        let name = format!("{}.mendy", cad.doc.name);
+        platform::download(&name, cad.doc.to_json().as_bytes());
+        cad.set_status(format!("Downloaded {name}"));
+        cad.dirty_file = false;
+        return;
+    }
     let path = match (&cad.path, save_as) {
         (Some(p), false) => p.clone(),
         _ => {
-            let Some(mut p) = rfd::FileDialog::new().add_filter("Mendy CAD Part", &["mendy"]).set_file_name(format!("{}.mendy", cad.doc.name)).save_file() else { return };
-            if p.extension().is_none() {
-                p.set_extension("mendy");
-            }
+            let Some(p) = platform::save_path("Mendy CAD Part", "mendy", &cad.doc.name) else { return };
             p
         }
     };
@@ -754,10 +765,19 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
         return;
     }
     let (name, ext) = if step { ("STEP AP214", "step") } else { ("STL", "stl") };
-    let Some(mut p) = rfd::FileDialog::new().add_filter(name, &[ext]).set_file_name(format!("{}.{ext}", cad.doc.name)).save_file() else { return };
-    if p.extension().is_none() {
-        p.set_extension(ext);
+    if platform::WEB {
+        let file = format!("{}.{ext}", cad.doc.name);
+        let mut bytes = vec![];
+        match if step { kernel.0.write_step(&mut bytes) } else { kernel.0.write_stl(&mut bytes) } {
+            Ok(()) => {
+                platform::download(&file, &bytes);
+                cad.set_status(format!("Downloaded {file}"));
+            }
+            Err(e) => cad.set_status(format!("Export failed: {e}")),
+        }
+        return;
     }
+    let Some(p) = platform::save_path(name, ext, &cad.doc.name) else { return };
     let r = if step { kernel.0.export_step(&p) } else { kernel.0.export_stl(&p) };
     match r {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
@@ -771,7 +791,19 @@ pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
     }
-    let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name(format!("{}.stl", cad.doc.name)).save_file() else { return };
+    if platform::WEB {
+        for i in 0..kernel.0.body().len() {
+            let mut bytes = vec![];
+            if let Err(e) = kernel.0.write_stl_body(i, &mut bytes) {
+                cad.set_status(format!("Export failed: {e}"));
+                return;
+            }
+            platform::download(&format!("{}_{}.stl", cad.doc.name, i + 1), &bytes);
+        }
+        cad.set_status(format!("Downloaded {} STL file(s)", kernel.0.body().len()));
+        return;
+    }
+    let Some(p) = platform::save_path("STL", "stl", &cad.doc.name) else { return };
     match kernel.0.export_stl_bodies(&p) {
         Ok(n) => cad.set_status(format!("Exported {n} STL file(s) next to {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),

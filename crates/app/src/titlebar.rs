@@ -1,7 +1,7 @@
 //! Our own title bar: the window has no native one, so the menu bar carries
 //! the window buttons and moves the window, and its edges resize it.
 
-use bevy::ecs::system::{NonSendMarker, SystemParam};
+use bevy::ecs::system::SystemParam;
 use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::math::CompassOctant;
@@ -71,7 +71,8 @@ impl WindowControl<'_, '_> {
 
 /// Give the window its icon, once it exists. (Wayland takes the icon from
 /// the desktop entry instead.)
-pub fn window_icon(_main_thread: NonSendMarker, mut done: Local<bool>, window: Query<Entity, With<PrimaryWindow>>) {
+#[cfg(not(target_arch = "wasm32"))]
+pub fn window_icon(_main_thread: bevy::ecs::system::NonSendMarker, mut done: Local<bool>, window: Query<Entity, With<PrimaryWindow>>) {
     let Ok(entity) = window.single() else { return };
     if *done {
         return;
@@ -91,7 +92,13 @@ pub fn window_icon(_main_thread: NonSendMarker, mut done: Local<bool>, window: Q
 /// Fill the rest of the menu bar: title, free space to drag, window buttons.
 pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, title: &str) {
     const W: f32 = 44.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(3.0 * W), 22.0), egui::Sense::hover());
+    let web = crate::platform::WEB;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(if web { 0.0 } else { 3.0 * W }), 22.0), egui::Sense::hover());
+    if web {
+        // The browser has its own window buttons.
+        ui.painter_at(rect).text(rect.right_center() - vec2(4.0, 0.0), egui::Align2::RIGHT_CENTER, title, FontId::proportional(12.5), Color32::from_rgb(60, 60, 60));
+        return;
+    }
     // Out to the edges of the panel, past its margins.
     let full = egui::Rect::from_min_max(rect.min - vec2(0.0, 2.0), pos2(rect.right() + 6.0, rect.bottom() + 2.0));
     let free = egui::Rect::from_min_max(full.min, pos2(full.right() - 3.0 * W, full.bottom()));
@@ -147,6 +154,9 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, title: &str) {
 
 /// Part of the bar that moves the window; double-click maximizes it.
 pub fn drag_area(ui: &egui::Ui, bar: &mut TitleBar, rect: egui::Rect, id: &str) {
+    if crate::platform::WEB {
+        return;
+    }
     let resp = ui.interact(rect, egui::Id::new(id), egui::Sense::click_and_drag());
     if resp.double_clicked() {
         bar.action = Some(Action::Maximize);
@@ -159,7 +169,7 @@ pub fn drag_area(ui: &egui::Ui, bar: &mut TitleBar, rect: egui::Rect, id: &str) 
 pub fn edges(ctx: &egui::Context, bar: &mut TitleBar) {
     use CompassOctant as O;
     use egui::CursorIcon as C;
-    if bar.maximized {
+    if bar.maximized || crate::platform::WEB {
         return;
     }
     let s = ctx.viewport_rect();

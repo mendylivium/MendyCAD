@@ -202,6 +202,17 @@ pub struct Kernel {
     cache: Vec<(u64, State)>,
     last: State,
     times: HashMap<FeatureId, f64>,
+    /// Mass properties of `last`, once they were asked for.
+    props: std::cell::RefCell<Option<Vec<extra::BodyProps>>>,
+}
+
+/// Milliseconds since the first call. The browser has no such clock for us.
+fn now() -> f64 {
+    if cfg!(target_arch = "wasm32") {
+        return 0.0;
+    }
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_secs_f64() * 1000.0
 }
 
 fn feature_hash(prev: u64, f: &Feature) -> u64 {
@@ -237,7 +248,7 @@ impl Kernel {
             if !f.suppressed {
                 // Work on a copy: a failing feature must leave the body intact.
                 let mut next = state.deep_clone();
-                let began = std::time::Instant::now();
+                let began = now();
                 match limit(f, &mut next).and_then(|_| apply_feature(doc, f, &mut next)) {
                     Ok(()) => {
                         // Bodies this feature did not touch keep their name.
@@ -268,13 +279,14 @@ impl Kernel {
                         state.errors.insert(f.id, e);
                     }
                 }
-                self.times.insert(f.id, began.elapsed().as_secs_f64() * 1000.0);
+                self.times.insert(f.id, now() - began);
             }
             self.cache.push((hashes[i], state.deep_clone()));
         }
         let mut out = output(&state);
         out.times = self.times.clone();
         self.last = state;
+        self.props.take();
         out
     }
 
@@ -361,15 +373,28 @@ impl Kernel {
         &self.last.body
     }
 
+    pub fn write_step<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
+        Solid::write_step(&self.last.body, w).map_err(|e| format!("{e:?}"))
+    }
+
     pub fn export_step(&self, path: &std::path::Path) -> Result<(), String> {
-        let mut f = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        Solid::write_step(&self.last.body, &mut f).map_err(|e| format!("{e:?}"))
+        self.write_step(&mut std::fs::File::create(path).map_err(|e| e.to_string())?)
+    }
+
+    pub fn write_stl<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
+        let mesh = Solid::mesh(&self.last.body, Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+    }
+
+    /// One body only.
+    pub fn write_stl_body<W: std::io::Write>(&self, body: usize, w: &mut W) -> Result<(), String> {
+        let s = self.last.body.get(body).ok_or("no such body")?;
+        let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        mesh.write_stl(w).map_err(|e| format!("{e:?}"))
     }
 
     pub fn export_stl(&self, path: &std::path::Path) -> Result<(), String> {
-        let mesh = Solid::mesh(&self.last.body, Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-        let mut f = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        mesh.write_stl(&mut f).map_err(|e| format!("{e:?}"))
+        self.write_stl(&mut std::fs::File::create(path).map_err(|e| e.to_string())?)
     }
 }
 

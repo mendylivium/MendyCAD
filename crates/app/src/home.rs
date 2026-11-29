@@ -63,8 +63,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
                         commands::open_doc(cad);
                         ui.close();
                     }
-                    ui.separator();
-                    if ui.button("Exit").clicked() {
+                    if !crate::platform::WEB && ui.button("Exit").clicked() {
                         *quit = true;
                     }
                 });

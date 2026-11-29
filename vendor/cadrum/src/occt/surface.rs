@@ -34,6 +34,18 @@ impl Solid {
 		ffi::solid_is_closed(self.inner())
 	}
 
+	/// Volume, area, center of mass, and second moments about the world origin. Unlike
+	/// `volume` and the like this is exact for splines too, but slower.
+	pub fn mass(&self) -> Result<(f64, f64, DVec3, [[f64; 3]; 3]), Error> {
+		let mut v = [0.0; 11];
+		ffi::solid_mass(self.inner(), &mut v).map_err(|e| Error::Sew(e.what().into()))?;
+		let [volume, area, x, y, z, xx, yy, zz, xy, xz, yz] = v;
+		// OCCT gives them about the center of mass.
+		let (a, b, c) = (xy - volume * x * y, xz - volume * x * z, yz - volume * y * z);
+		let m = [[xx + volume * (y * y + z * z), a, b], [a, yy + volume * (x * x + z * z), c], [b, c, zz + volume * (x * x + y * y)]];
+		Ok((volume, area, DVec3::new(x, y, z), m))
+	}
+
 	/// Solid between cylinders of radius `r1` and `r2`, bounded by a closed loop. `data`
 	/// holds, per piece of the loop, a point count and that many (angle, height) pairs.
 	pub fn wrapped(origin: DVec3, axis_z: DVec3, axis_x: DVec3, r1: f64, r2: f64, data: &[f64]) -> Result<Solid, Error> {

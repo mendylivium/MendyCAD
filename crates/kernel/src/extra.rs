@@ -369,11 +369,20 @@ pub struct Clash {
 }
 
 impl Kernel {
+    /// Exact; worked out once after each rebuild.
     pub fn body_props(&self) -> Vec<BodyProps> {
-        self.last
+        let mut props = self.props.borrow_mut();
+        if let Some(p) = &*props {
+            return p.clone();
+        }
+        let all: Vec<BodyProps> = self
+            .last
             .body
             .iter()
             .map(|s| {
+                if let Ok((volume, area, center, inertia)) = s.mass() {
+                    return BodyProps { volume, area, center: d(center), inertia };
+                }
                 let m = s.inertia();
                 let row = |i: usize| {
                     let v = m.row(i);
@@ -381,7 +390,9 @@ impl Kernel {
                 };
                 BodyProps { volume: s.volume(), area: s.area(), center: d(s.center()), inertia: [row(0), row(1), row(2)] }
             })
-            .collect()
+            .collect();
+        *props = Some(all.clone());
+        all
     }
 
     /// Overlapping volumes between bodies.
@@ -390,7 +401,7 @@ impl Kernel {
         let v = &self.last.body;
         for i in 0..v.len() {
             for j in i + 1..v.len() {
-                let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.volume()).sum();
+                let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.mass().map_or_else(|_| s.volume(), |m| m.0)).sum();
                 if volume > 1e-6 {
                     out.push(Clash { a: i, b: j, volume });
                 }

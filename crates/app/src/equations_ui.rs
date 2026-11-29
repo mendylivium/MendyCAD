@@ -532,8 +532,13 @@ fn row_menu(ctx: &egui::Context, cad: &mut Cad) {
 }
 
 fn import_file(cad: &mut Cad) {
-    let Some(path) = rfd::FileDialog::new().add_filter("Equations", &["txt"]).pick_file() else { return };
-    match std::fs::read_to_string(&path) {
+    let _ = cad;
+    crate::platform::open(crate::platform::Pick::Equations);
+}
+
+/// The equations that were asked for are here.
+pub fn file_opened(cad: &mut Cad, file: crate::platform::Opened) {
+    match file.text {
         Ok(text) => {
             begin_edit(cad);
             cad.eq_bufs.clear();
@@ -550,10 +555,13 @@ fn import_file(cad: &mut Cad) {
 }
 
 fn export_file(cad: &mut Cad) {
-    let Some(mut path) = rfd::FileDialog::new().add_filter("Equations", &["txt"]).set_file_name(format!("{}-equations.txt", cad.doc.name)).save_file() else { return };
-    if path.extension().is_none() {
-        path.set_extension("txt");
+    let name = format!("{}-equations", cad.doc.name);
+    if crate::platform::WEB {
+        crate::platform::download(&format!("{name}.txt"), cad.doc.export_equations().as_bytes());
+        cad.set_status(format!("Downloaded {name}.txt"));
+        return;
     }
+    let Some(path) = crate::platform::save_path("Equations", "txt", &name) else { return };
     match std::fs::write(&path, cad.doc.export_equations()) {
         Ok(()) => cad.set_status(format!("Exported {}", path.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),

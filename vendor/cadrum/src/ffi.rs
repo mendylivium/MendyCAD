@@ -159,6 +159,7 @@ mod ffi_bridge {
 		fn heal_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn edge_is_seam(edge: &TopoDS_Edge, face: &TopoDS_Face) -> bool;
 		fn solid_is_closed(shape: &TopoDS_Solid) -> bool;
+		fn solid_mass(shape: &TopoDS_Solid, out: &mut [f64]) -> Result<()>;
 		fn make_wrapped(ox: f64, oy: f64, oz: f64, zx: f64, zy: f64, zz: f64, xx: f64, xy: f64, xz: f64, r1: f64, r2: f64, data: &[f64]) -> Result<UniquePtr<TopoDS_Solid>>;
 
 		fn edge_vec_new() -> UniquePtr<CxxVector<TopoDS_Edge>>;

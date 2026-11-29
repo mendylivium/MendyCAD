@@ -62,7 +62,8 @@ pub fn setup_style(mut contexts: EguiContexts) -> Result {
     ctx.set_visuals(v);
     // A regular-weight UI font; egui's own is a light one.
     let candidates = ["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
-    if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) {
+    let bundled = || crate::platform::WEB.then(|| mendy_document::text::DEFAULT_DATA.to_vec());
+    if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()).or_else(bundled) {
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
@@ -89,6 +90,7 @@ pub fn ui_system(
     buttons: Res<ButtonInput<MouseButton>>,
     mut exit: MessageWriter<AppExit>,
     mut window: WindowControl,
+    mut touch: ResMut<crate::touch::TouchNav>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let mut root = egui::Ui::new(ctx.clone(), "root".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
@@ -104,6 +106,9 @@ pub fn ui_system(
         layout.pointer_over_ui = true;
         layout.mid_drag_started_in_vp = false;
         layout.keyboard_free = !ctx.egui_wants_keyboard_input();
+        if let Some(g) = &mut touch.gesture {
+            g.over_ui = Some(true);
+        }
         labels.0.clear();
         titlebar::edges(&ctx, &mut bar);
         quit |= window.finish(bar);
@@ -112,10 +117,17 @@ pub fn ui_system(
         }
         return Ok(());
     }
-    menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
-    command_manager(&mut root, &mut cad);
-    status_bar(&mut root, &cad);
-    left_panel(&mut root, &mut cad);
+    let compact = ctx.viewport_rect().width() < crate::compact::WIDTH;
+    if compact {
+        crate::compact::bar(&mut root, &mut cad, &kernel);
+    } else {
+        menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
+        command_manager(&mut root, &mut cad);
+        status_bar(&mut root, &cad);
+    }
+    if !compact || cad.compact_tree || pm_wanted(&cad) {
+        left_panel(&mut root, &mut cad);
+    }
 
     let vp = root.available_rect_before_wrap();
     layout.viewport = to_rect(vp);
@@ -124,9 +136,13 @@ pub fn ui_system(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
     labels.0.clear();
     draw_overlays(&ctx, &painter, vp, &mut cad, &vi, &viz, &mut labels);
-    heads_up_toolbar(&ctx, vp, &mut cad);
+    if vp.width() > 250.0 {
+        heads_up_toolbar(&ctx, vp, &mut cad);
+    }
     confirmation_corner(&ctx, vp, &mut cad);
-    flyout_tree(&ctx, vp, &mut cad);
+    if !compact {
+        flyout_tree(&ctx, vp, &mut cad);
+    }
     triad(&painter, vp, &vi);
     popups(&ctx, &mut cad, &vi);
     crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
@@ -137,6 +153,11 @@ pub fn ui_system(
 
     titlebar::edges(&ctx, &mut bar);
     quit |= window.finish(bar);
+
+    if let Some(g) = touch.gesture.as_mut().filter(|g| g.over_ui.is_none()) {
+        let p = to_pos(g.start);
+        g.over_ui = Some(!vp.contains(p) || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background));
+    }
 
     // ---- input routing ----
     let pos = ctx.pointer_latest_pos();
@@ -204,8 +225,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         commands::export(cad, kernel, false);
                         ui.close();
                     }
-                    ui.separator();
-                    if ui.button("Exit").clicked() {
+                    if !crate::platform::WEB && ui.button("Exit").clicked() {
                         *quit = true;
                     }
                 });
@@ -461,7 +481,9 @@ pub fn sketch_button(cad: &mut Cad) {
 
 fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     egui::Panel::top("cmdmgr").frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        // Too wide for a tablet: it can be dragged sideways.
+        let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll").auto_shrink([false, true]);
+        scroll.show(ui, |ui| ui.horizontal(|ui| {
             ui.set_min_height(64.0);
             let in_sketch = cad.sketch.is_some();
             let big = 30.0;
@@ -594,7 +616,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                 }
             }
-        });
+        }));
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;

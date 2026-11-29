@@ -12,7 +12,7 @@ use crate::profile::{Loop, Seg, signed_area};
 use crate::sketch::{EntityId, EntityKind, PointId, Sketch};
 
 pub const DEFAULT_FONT: &str = "Default";
-const DEFAULT_DATA: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
+pub const DEFAULT_DATA: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum TextAlign {

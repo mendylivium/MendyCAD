@@ -1,0 +1,35 @@
+# The browser version.
+# A workspace of its own, so the desktop build and its Cargo.lock stay as they are.
+[workspace]
+
+[package]
+name = "mendy-web"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[features]
+app = ["dep:bevy", "dep:mendy-cad"]
+
+[[bin]]
+name = "kernel-test"
+path = "src/bin/kernel_test.rs"
+
+[[bin]]
+name = "mendy-web"
+path = "src/bin/app.rs"
+required-features = ["app"]
+
+[dependencies]
+mendy-document = { path = "../crates/document" }
+mendy-kernel = { path = "../crates/kernel" }
+cadrum = { path = "../vendor/cadrum", default-features = false }
+wasm-bindgen = "0.2"
+mendy-cad = { path = "../crates/app", optional = true }
+bevy = { version = "0.20", default-features = false, features = ["web"], optional = true }
+
+[profile.release]
+# The download counts as much as the speed here.
+opt-level = "s"
+lto = "thin"
+strip = "debuginfo"

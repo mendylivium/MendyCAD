@@ -80,14 +80,14 @@ impl ViewInfo {
     }
 }
 
-pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, window: Single<&Window, With<PrimaryWindow>>, q: Query<&CadCamera>) {
+pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, touch: Res<crate::touch::TouchNav>, window: Single<&Window, With<PrimaryWindow>>, q: Query<&CadCamera>) {
     let Ok(cam) = q.single() else { return };
     vi.target = cam.target;
     vi.rot = cam.rot;
     vi.scale = cam.scale;
     vi.eye = cam.eye;
     vi.viewport = layout.viewport;
-    vi.cursor = window.cursor_position();
+    vi.cursor = touch.cursor.or(window.cursor_position());
     vi.over_viewport = vi.cursor.is_some_and(|c| layout.viewport.contains(c)) && !layout.pointer_over_ui;
 }
 
