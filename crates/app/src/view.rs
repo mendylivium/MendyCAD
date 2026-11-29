@@ -1,4 +1,4 @@
-//! Screen ↔ world math for the orthographic view, and picking.
+//! Screen ↔ world math for the orthographic and perspective views, and picking.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -14,6 +14,8 @@ pub struct ViewInfo {
     pub target: Vec3,
     pub rot: Quat,
     pub scale: f32,
+    /// Perspective: distance from the eye to the target plane.
+    pub eye: Option<f32>,
     pub viewport: Rect,
     pub cursor: Option<Vec2>,
     pub over_viewport: bool,
@@ -29,9 +31,14 @@ impl ViewInfo {
     pub fn forward(&self) -> Vec3 {
         self.rot * -Vec3::Z
     }
+    /// How much smaller things look at this depth behind the target plane.
+    fn magnify(&self, depth: f32) -> f32 {
+        // Nothing at or behind the eye can be projected.
+        self.eye.map_or(1.0, |e| (1.0 + depth / e).max(1e-3))
+    }
     pub fn to_screen(&self, p: Vec3) -> Vec2 {
         let d = p - self.target;
-        self.viewport.center() + Vec2::new(d.dot(self.right()), -d.dot(self.up())) / self.scale
+        self.viewport.center() + Vec2::new(d.dot(self.right()), -d.dot(self.up())) / (self.scale * self.magnify(d.dot(self.forward())))
     }
     pub fn to_screen_d(&self, p: DVec3) -> Vec2 {
         self.to_screen(p.as_vec3())
@@ -41,10 +48,15 @@ impl ViewInfo {
         (p - self.target).dot(self.forward())
     }
     /// Ray through a screen point: (origin on the target plane, direction).
+    /// The direction advances the depth by one per unit, so it is longer than
+    /// one away from the middle of a perspective view.
     pub fn ray(&self, s: Vec2) -> (Vec3, Vec3) {
         let off = s - self.viewport.center();
         let o = self.target + self.right() * off.x * self.scale - self.up() * off.y * self.scale;
-        (o, self.forward())
+        match self.eye {
+            Some(e) => (o, (o - (self.target - self.forward() * e)) / e),
+            None => (o, self.forward()),
+        }
     }
     /// Intersect the cursor ray with a sketch frame → sketch coords.
     pub fn on_frame(&self, s: Vec2, f: &Frame) -> Option<DVec2> {
@@ -56,6 +68,10 @@ impl ViewInfo {
             return None;
         }
         let t = (f.origin - o).dot(n) / den;
+        if self.eye.is_some_and(|e| t <= -e as f64) {
+            // Behind the eye.
+            return None;
+        }
         Some(f.to_local(o + d * t))
     }
     /// Size of one pixel in mm.
@@ -69,6 +85,7 @@ pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, window:
     vi.target = cam.target;
     vi.rot = cam.rot;
     vi.scale = cam.scale;
+    vi.eye = cam.eye;
     vi.viewport = layout.viewport;
     vi.cursor = window.cursor_position();
     vi.over_viewport = vi.cursor.is_some_and(|c| layout.viewport.contains(c)) && !layout.pointer_over_ui;
@@ -100,7 +117,8 @@ pub fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let (o, d) = vi.ray(s);
     // Start the ray far in front of the target so every visible face is hit.
-    let o = o - d * 1e5;
+    let back = vi.eye.unwrap_or(1e5);
+    let o = o - d * back;
     let m = &cad.out.mesh;
     let mut best: Option<(usize, f32)> = None;
     for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
@@ -115,7 +133,7 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
             }
         }
     }
-    best.filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - 1e5))
+    best.filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
@@ -162,7 +180,9 @@ pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f3
     }
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if f.kind.is_plane() {
-            if let Some(fr) = cad.out.frames.get(&f.id) {
+            let sel = Sel::Feature(f.id);
+            let seen = waiting_for_plane || cad.doc.visible(f.id) || cad.is_selected(sel) || cad.hover == Some(sel);
+            if let Some(fr) = cad.out.frames.get(&f.id).filter(|_| seen) {
                 v.push((Sel::Feature(f.id), *fr, ext));
             }
         }
@@ -189,14 +209,26 @@ pub fn pick_plane(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting: bool) -> Option<(S
 
 /// Generic part-mode pick: edge > face > plane > origin.
 pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> Option<Sel> {
+    let lines = crate::extra_ui::wants_line(cad);
     // Visible sketches are drawn on top, so they are picked first.
     if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for f in &cad.doc.features[..cad.doc.active_len()] {
             let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
-            if cad.doc.consumer_of(f.id).is_some() {
+            if !cad.doc.visible(f.id) {
                 continue;
             }
             let Some(q) = cad.out.frames.get(&f.id).and_then(|fr| vi.on_frame(s, fr)) else { continue };
+            if lines {
+                let near = sketch
+                    .live_entities()
+                    .filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. }) && e.reference.is_none())
+                    .map(|(i, _)| (i, sketch.distance_to_entity(i, q)))
+                    .filter(|x| x.1 < vi.px() * 6.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((e, _)) = near {
+                    return Some(Sel::SketchLine(f.id, e));
+                }
+            }
             if sketch.live_entities().any(|(i, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none() && sketch.distance_to_entity(i, q) < vi.px() * 5.0) {
                 return Some(Sel::Feature(f.id));
             }
@@ -205,7 +237,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for (id, curves) in &cad.out.curves {
             let near = |w: &[DVec3]| seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1])).0 < 6.0;
-            if (cad.doc.consumer_of(*id).is_none() || cad.pm.is_some()) && curves.iter().any(|c| c.windows(2).any(near)) {
+            if (cad.doc.visible(*id) || cad.pm.is_some()) && curves.iter().any(|c| c.windows(2).any(near)) {
                 return Some(Sel::Feature(*id));
             }
         }
@@ -214,6 +246,9 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     if cad.sketch.is_none() && !waiting_for_plane {
         let l = cad.model_extent() as f64 * 0.5;
         for (id, (p, dir)) in &cad.out.axes {
+            if !cad.doc.visible(*id) {
+                continue;
+            }
             if seg_dist(s, vi.to_screen_d(*p - *dir * l), vi.to_screen_d(*p + *dir * l)).0 < 5.0 {
                 return Some(Sel::Feature(*id));
             }

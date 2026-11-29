@@ -37,7 +37,7 @@ fn main() {
     s.add_constraint(Constraint::Distance { a: ORIGIN, b: cc, value: 25.0, orient: DistOrient::Horizontal }, DVec2::new(12.0, -14.0));
     s.solve();
     println!("cut sketch: {:?}", s.state());
-    let top = FaceRef { point: DVec3::new(0.0, 12.0, 0.0), normal: DVec3::Y };
+    let top = FaceRef { point: DVec3::new(0.0, 12.0, 0.0), normal: DVec3::Y, radius: 0.0 };
     let s2 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
     doc.add_feature(FeatureKind::Extrude { sketch: s2, cut: true, params: ExtrudeParams { end: EndCondition::ThroughAll, ..Default::default() } });
 

@@ -1,7 +1,8 @@
-//! SolidWorks-style view navigation: orthographic camera, middle-mouse
+//! SolidWorks-style view navigation: orthographic or perspective camera, middle-mouse
 //! rotate, Ctrl+middle pan, Shift+middle / wheel zoom, standard views.
 
 use bevy::camera::{ScalingMode, Viewport};
+use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigStore};
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -19,6 +20,8 @@ pub struct CadCamera {
     pub rot: Quat,
     /// World units (mm) per logical pixel.
     pub scale: f32,
+    /// Perspective: distance from the eye to the target plane.
+    pub eye: Option<f32>,
     pub anim: Option<ViewAnim>,
     pub previous: Vec<(Vec3, Quat, f32)>,
 }
@@ -105,11 +108,11 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
     let cam = commands
         .spawn((
             Camera3d::default(),
-            Projection::Orthographic(OrthographicProjection { near: 0.0, far: BACKOFF * 2.0, scaling_mode: ScalingMode::WindowSize, scale: 0.25, ..OrthographicProjection::default_3d() }),
+            ortho(0.25),
             Msaa::Sample4,
             bevy::core_pipeline::tonemapping::Tonemapping::None,
             Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
-            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, anim: None, previous: vec![] },
+            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![] },
         ))
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
@@ -171,6 +174,7 @@ pub fn navigate(
     cad: Res<Cad>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut q: Query<(&mut CadCamera, &mut Transform, &mut Projection)>,
+    mut gizmos: ResMut<GizmoConfigStore>,
     mut bg: Query<&mut Transform, (With<Background>, Without<CadCamera>)>,
 ) {
     let Ok((mut cam, mut tf, mut proj)) = q.single_mut() else { return };
@@ -270,15 +274,49 @@ pub fn navigate(
         cam.anim = if a.t >= 1.0 { None } else { Some(a) };
     }
 
-    tf.translation = cam.target - cam.forward() * BACKOFF;
+    let vp = layout.viewport.size().max(Vec2::ONE);
+    // Zooming narrows the view angle instead of moving the eye, so the eye
+    // never enters the model.
+    cam.eye = cad.perspective.then(|| {
+        let in_front = (cam.target - pivot).dot(cam.forward()).max(0.0);
+        (cad.model_extent() * 5.0 + in_front).max(vp.y * cam.scale / (2.0 * 22.5f32.to_radians().tan()))
+    });
+    let was_perspective = matches!(*proj, Projection::Perspective(_));
+    if was_perspective != cam.eye.is_some() {
+        // Keep the edges just in front of their faces in both projections.
+        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = if cam.eye.is_some() { -0.0003 } else { -0.00001 };
+    }
+    tf.translation = cam.target - cam.forward() * cam.eye.unwrap_or(BACKOFF);
     tf.rotation = cam.rot;
-    if let Projection::Orthographic(o) = &mut *proj {
-        o.scale = cam.scale;
-    }
-    let vp = layout.viewport.size();
+    let (back, grow) = match cam.eye {
+        Some(d) => {
+            let near = d * 0.02;
+            *proj = Projection::Perspective(PerspectiveProjection {
+                fov: 2.0 * (vp.y * cam.scale / (2.0 * d)).atan(),
+                aspect_ratio: vp.x / vp.y,
+                near,
+                far: d * 60.0,
+                near_clip_plane: Vec4::new(0.0, 0.0, -1.0, -near),
+            });
+            (d * 50.0, 50.0)
+        }
+        None => {
+            if let Projection::Orthographic(o) = &mut *proj {
+                o.scale = cam.scale;
+            } else {
+                *proj = ortho(cam.scale);
+            }
+            (BACKOFF * 1.99, 1.0)
+        }
+    };
     for mut b in bg.iter_mut() {
-        b.scale = Vec3::new(vp.x * cam.scale * 1.05 + 1.0, vp.y * cam.scale * 1.05 + 1.0, 1.0);
+        b.translation.z = -back;
+        b.scale = Vec3::new(vp.x * cam.scale * 1.05 * grow + 1.0, vp.y * cam.scale * 1.05 * grow + 1.0, 1.0);
     }
+}
+
+fn ortho(scale: f32) -> Projection {
+    Projection::Orthographic(OrthographicProjection { near: 0.0, far: BACKOFF * 2.0, scaling_mode: ScalingMode::WindowSize, scale, ..OrthographicProjection::default_3d() })
 }
 
 /// Fit everything (body, sketches, planes) into the viewport.

@@ -2,23 +2,76 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{CombineOp, Extra};
+use mendy_document::extra::{CombineOp, Extra, FillLayout, SeedShape};
 use mendy_document::sketch::{Constraint, DefinitionState};
 use mendy_document::*;
 
 use crate::commands::{NO_SKETCH, sel_to_plane};
 use crate::scene::fmt_mm;
 use crate::state::*;
-use crate::ui::{group_opt, mm_field, num_field, sel_box};
+use crate::ui::{Removed, group_opt, mm_field, num_field, sel_list};
 
 /// Edge, round face or reference axis to turn about.
 pub fn axis_of(cad: &Cad, s: &Sel) -> Option<AxisRef> {
     match s {
         Sel::Edge(e) => cad.out.edges.get(*e).map(|e| AxisRef::Edge(e.edge_ref())),
         Sel::Face(f) => cad.out.faces.get(*f).filter(|f| f.axis.is_some()).map(|f| AxisRef::Face(f.face_ref())),
+        Sel::SketchLine(id, e) => Some(AxisRef::Sketch(*id, *e)),
         Sel::Feature(id) if cad.out.axes.contains_key(id) => Some(AxisRef::Feature(*id)),
         _ => None,
     }
+}
+
+/// Can the open command use one line of a sketch?
+pub fn wants_line(cad: &Cad) -> bool {
+    cad.pm.as_ref().is_some_and(|p| match p.focus {
+        PmFocus::Axis | PmFocus::Axis2 => true,
+        PmFocus::Plane => matches!(p.draft, FeatureKind::RefPlane { .. }),
+        PmFocus::Extra(_) => matches!(p.draft, FeatureKind::Extra(Extra::Axis { .. } | Extra::PlaneAngle { .. } | Extra::PlaneNormal { .. })),
+        _ => false,
+    })
+}
+
+/// Sketch lines the open command refers to.
+pub fn line_refs(k: &FeatureKind) -> Vec<(FeatureId, usize)> {
+    let axes = match k {
+        FeatureKind::LinearPattern { dir, dir2, .. } => vec![Some(*dir), dir2.map(|d| d.0)],
+        FeatureKind::CircularPattern { axis, .. } => vec![Some(*axis)],
+        FeatureKind::Extra(Extra::Axis { along, .. }) => vec![*along],
+        FeatureKind::Extra(Extra::PlaneAngle { axis, .. }) => vec![*axis],
+        FeatureKind::Extra(Extra::PlaneNormal { curve, line: Some(e), .. }) => vec![Some(AxisRef::Sketch(*curve, *e))],
+        _ => vec![],
+    };
+    axes.into_iter().flatten().filter_map(|a| if let AxisRef::Sketch(id, e) = a { Some((id, e)) } else { None }).collect()
+}
+
+/// Ends of a sketch line, in space.
+pub fn line_ends(cad: &Cad, id: FeatureId, e: usize) -> Option<(DVec3, DVec3)> {
+    let (sk, f) = (cad.doc.sketch(id)?, cad.out.frames.get(&id)?);
+    let (a, b) = sk.line_points(e).filter(|_| !sk.entities[e].deleted)?;
+    Some((f.to_world(sk.p(a)), f.to_world(sk.p(b))))
+}
+
+/// A line picked in the Plane command: a plane through it, square to the
+/// base when the line lies along that, else to the plane of its sketch.
+pub fn plane_through_line(cad: &mut Cad, id: FeatureId, e: usize) -> bool {
+    let Some((a, b)) = line_ends(cad, id, e) else { return false };
+    let Some(FeatureKind::Sketch { plane, .. }) = cad.doc.get(id).map(|f| &f.kind) else { return false };
+    let own = *plane;
+    let frame = |p: &PlaneRef| match p {
+        PlaneRef::Std(s) => Some(s.frame()),
+        PlaneRef::Feature(id) => cad.out.frames.get(id).copied(),
+        PlaneRef::Face(r) => crate::scene::find_face(cad, r).map(|i| cad.out.faces[i].frame()),
+    };
+    let Some(FeatureKind::RefPlane { base, .. }) = cad.pm.as_ref().map(|p| &p.draft) else { return false };
+    let along = frame(base).is_some_and(|f| f.normal().dot((b - a).normalize_or_zero()).abs() < 1e-6);
+    let base = if along { *base } else { own };
+    let Some(pm) = cad.pm.as_mut() else { return false };
+    pm.draft = FeatureKind::Extra(Extra::PlaneAngle { base: Some(base), axis: Some(AxisRef::Sketch(id, e)), angle_deg: 90.0 });
+    pm.cmd = CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneAngle);
+    pm.focus = PmFocus::Extra(0);
+    pm.preview_dirty = true;
+    true
 }
 
 /// Does this selection box take a plane?
@@ -26,6 +79,7 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
     match k {
         FeatureKind::Extra(Extra::PlaneAngle { .. }) => slot == 0,
         FeatureKind::Extra(Extra::PlaneMid { .. }) => true,
+        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. }) => *sketch == NO_SKETCH,
         _ => false,
     }
 }
@@ -49,12 +103,22 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     let sketch = feature.filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id);
     let curve = feature.filter(|f| f.kind.is_curve()).map(|f| f.id).or(sketch);
     let solid = feature.filter(|f| f.kind.is_tool_feature()).map(|f| f.id);
+    let face = if let Sel::Face(i) = s { cad.out.faces.get(i).cloned() } else { None };
+    // Without a sketch, a plane starts one.
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
+        if let (Some(p), cmd) = (plane, *cmd) {
+            cad.pm = None;
+            crate::commands::start_sketch(cad, p, AfterSketch::Command(cmd));
+            return true;
+        }
+    }
     let Some(pm) = cad.pm.as_mut() else { return false };
     let FeatureKind::Extra(e) = &mut pm.draft else { return false };
     let mut next = slot;
     let near = |m: &BodyMark, n: &BodyMark| m.center.distance(n.center) < 1e-6;
+    let deleting = matches!(e, Extra::DeleteBody { .. });
     let used = match e {
-        Extra::Combine { target, tools, .. } => match body {
+        Extra::Combine { target, tools, .. } => match body.filter(|m| !m.surface) {
             Some(m) if slot == 0 => {
                 tools.retain(|t| !near(t, &m));
                 *target = Some(m);
@@ -67,7 +131,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => match body {
+        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => match body.filter(|m| deleting || !m.surface) {
             Some(m) => {
                 flip(bodies, m, |t| near(t, &m));
                 true
@@ -122,7 +186,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                 next = 1;
                 true
             }
-            (1, _, Some(a)) => {
+            (1, _, Some(a)) | (_, None, Some(a)) => {
                 *to = Some(a);
                 true
             }
@@ -140,14 +204,66 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::PlaneNormal { curve: to, .. } => match curve {
+        Extra::PlaneNormal { curve: to, line, .. } => match (s, curve) {
+            (Sel::SketchLine(id, e), _) => {
+                *to = id;
+                *line = Some(e);
+                true
+            }
+            (_, Some(id)) => {
+                *to = id;
+                *line = None;
+                true
+            }
+            _ => false,
+        },
+        Extra::Curve { .. } => false,
+        Extra::SurfaceExtrude { sketch: to, .. } => match sketch {
             Some(id) => {
                 *to = id;
                 true
             }
             None => false,
         },
-        Extra::Curve { .. } => false,
+        Extra::DeleteFace { faces, .. } => match face {
+            Some(i) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            None => false,
+        },
+        Extra::Wrap { sketch: to, face: on, .. } => match (sketch, face) {
+            (Some(id), _) => {
+                *to = id;
+                next = 1;
+                true
+            }
+            (None, Some(i)) if !i.planar && i.axis.is_some() => {
+                *on = Some(i.face_ref());
+                next = 0;
+                true
+            }
+            _ => false,
+        },
+        Extra::FillPattern { face: on, sketch: to, features, create, .. } => match (solid, sketch, face) {
+            (Some(id), _, _) => {
+                *create = false;
+                flip(features, id, |x| *x == id);
+                true
+            }
+            (None, Some(id), _) => {
+                *to = id;
+                *on = None;
+                true
+            }
+            (None, None, Some(i)) if i.planar => {
+                *on = Some(i.face_ref());
+                *to = NO_SKETCH;
+                true
+            }
+            _ => false,
+        },
     };
     if used {
         pm.focus = PmFocus::Extra(next);
@@ -156,7 +272,90 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     used
 }
 
-pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
+/// Take items out of selection box `slot`.
+fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
+    match e {
+        Extra::Combine { target, tools, .. } => {
+            if slot == 0 {
+                *target = None;
+            } else {
+                r.from(tools);
+            }
+        }
+        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => r.from(bodies),
+        Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } => *sketch = NO_SKETCH,
+        Extra::Thread { edge, .. } => *edge = None,
+        Extra::SketchPattern { features, sketch } | Extra::CurvePattern { features, sketch, .. } => {
+            if slot == 0 {
+                *sketch = NO_SKETCH;
+            } else {
+                r.from(features);
+            }
+        }
+        Extra::Axis { along, planes } => {
+            if along.take().is_none() {
+                let mut left: Vec<PlaneRef> = planes.iter().flatten().copied().collect();
+                r.from(&mut left);
+                *planes = [left.first().copied(), left.get(1).copied()];
+            }
+        }
+        Extra::PlaneAngle { base, axis, .. } => {
+            if slot == 0 {
+                *base = None;
+            } else {
+                *axis = None;
+            }
+        }
+        Extra::PlaneMid { a, b } => {
+            if slot == 0 {
+                *a = None;
+            } else {
+                *b = None;
+            }
+        }
+        Extra::PlaneNormal { curve, line, .. } => {
+            *curve = NO_SKETCH;
+            *line = None;
+        }
+        Extra::Curve { .. } => {}
+        Extra::DeleteFace { faces, .. } => r.from(faces),
+        Extra::Wrap { sketch, face, .. } => {
+            if slot == 0 {
+                *sketch = NO_SKETCH;
+            } else {
+                *face = None;
+            }
+        }
+        Extra::FillPattern { face, sketch, features, .. } => {
+            if slot == 0 {
+                *face = None;
+                *sketch = NO_SKETCH;
+            } else {
+                r.from(features);
+            }
+        }
+    }
+}
+
+/// What item `i` of selection box `slot` stands for in the graphics area.
+fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
+    let body = |m: Option<&BodyMark>| m.and_then(|m| cad.find_body(m)).map(Sel::Body);
+    let face = |f: Option<&FaceRef>| f.and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face);
+    match e {
+        Extra::Combine { target, tools, .. } => body(if slot == 0 { target.as_ref() } else { tools.get(i) }),
+        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => body(bodies.get(i)),
+        Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
+        Extra::DeleteFace { faces, .. } => face(faces.get(i)),
+        Extra::Wrap { face: f, .. } if slot == 1 => face(f.as_ref()),
+        Extra::FillPattern { face: f, .. } if slot == 0 => face(f.as_ref()),
+        _ => None,
+    }
+}
+
+/// Returns the item pointed at in one of the selection boxes.
+pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -> Option<Sel> {
+    let removed: std::cell::Cell<Option<(u8, Removed)>> = Default::default();
+    let hot: std::cell::Cell<Option<(u8, usize)>> = Default::default();
     let body = |m: &BodyMark| cad.find_body(m).map(|b| cad.body_name(b)).unwrap_or_else(|| "(missing body)".to_string());
     let plane = |p: &Option<PlaneRef>| match p {
         Some(PlaneRef::Std(s)) => vec![s.name().to_string()],
@@ -169,12 +368,20 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
         Some(AxisRef::Edge(_)) => vec!["Edge<1>".to_string()],
         Some(AxisRef::Face(_)) => vec!["Face<1>".to_string()],
         Some(AxisRef::Feature(id)) => vec![cad.feature_name(*id)],
+        Some(AxisRef::Sketch(id, e)) => vec![format!("Line{}@{}", e + 1, cad.feature_name(*id))],
         None => vec![],
     };
     let one = |id: FeatureId| if id == NO_SKETCH { vec![] } else { vec![cad.feature_name(id)] };
     let mut boxed = |ui: &mut egui::Ui, slot: u8, items: &[String], hint: &str| {
-        if sel_box(ui, items, *focus == PmFocus::Extra(slot), hint).clicked() {
+        let l = sel_list(ui, items, *focus == PmFocus::Extra(slot), hint);
+        if l.clicked || l.removed.is_some() {
             *focus = PmFocus::Extra(slot);
+        }
+        if let Some(r) = l.removed {
+            removed.set(Some((slot, r)));
+        }
+        if let Some(i) = l.hot {
+            hot.set(Some((slot, i)));
         }
     };
     match e {
@@ -241,7 +448,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
         Extra::Axis { along, planes } => {
             group_opt(ui, "Selections", |ui| {
                 let items = if along.is_some() { axis(along) } else { planes.iter().flat_map(plane).collect() };
-                boxed(ui, 0, &items, "A round face or an edge, or two planes");
+                boxed(ui, 0, &items, "A round face, an edge or a sketch line, or two planes");
                 if ui.small_button("Clear Selections").clicked() {
                     *along = None;
                     *planes = [None, None];
@@ -253,15 +460,19 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
                 boxed(ui, 0, &plane(base), "A plane or planar face");
                 num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
             });
-            group_opt(ui, "Second Reference", |ui| boxed(ui, 1, &axis(a), "An edge or an axis lying along the plane"));
+            group_opt(ui, "Second Reference", |ui| boxed(ui, 1, &axis(a), "An edge, axis or sketch line lying along the plane"));
         }
         Extra::PlaneMid { a, b } => {
             group_opt(ui, "First Reference", |ui| boxed(ui, 0, &plane(a), "A plane or planar face"));
             group_opt(ui, "Second Reference", |ui| boxed(ui, 1, &plane(b), "A plane parallel to the first"));
         }
-        Extra::PlaneNormal { curve, at_end } => {
+        Extra::PlaneNormal { curve, at_end, line } => {
             group_opt(ui, "Curve", |ui| {
-                boxed(ui, 0, &one(*curve), "A sketch or a curve");
+                let items = match line {
+                    Some(e) => vec![format!("Line{}@{}", *e + 1, cad.feature_name(*curve))],
+                    None => one(*curve),
+                };
+                boxed(ui, 0, &items, "A sketch, a sketch line or a curve");
                 ui.radio_value(at_end, false, "At the start");
                 ui.radio_value(at_end, true, "At the end");
             });
@@ -305,6 +516,89 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
                 ui.checkbox(closed, "Closed");
             });
         }
+        Extra::SurfaceExtrude { sketch, depth, mid_plane, reverse, second, depth2 } => {
+            group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch, or a plane to draw one on"));
+            group_opt(ui, "Direction 1", |ui| {
+                egui::ComboBox::from_id_salt("surf_end").selected_text(if *mid_plane { "Mid Plane" } else { "Blind" }).show_ui(ui, |ui| {
+                    ui.selectable_value(mid_plane, false, "Blind");
+                    ui.selectable_value(mid_plane, true, "Mid Plane");
+                });
+                mm_field(ui, "Depth", depth, 0.001);
+                ui.checkbox(reverse, "Reverse direction");
+            });
+            if !*mid_plane {
+                group_opt(ui, "Direction 2", |ui| {
+                    ui.checkbox(second, "Extrude both ways");
+                    if *second {
+                        mm_field(ui, "Depth 2", depth2, 0.001);
+                    }
+                });
+            }
+        }
+        Extra::DeleteFace { faces, patch } => {
+            group_opt(ui, "Selections", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 0, &items, "Click the faces to delete");
+                if ui.small_button("Clear Selections").clicked() {
+                    faces.clear();
+                }
+            });
+            group_opt(ui, "Options", |ui| {
+                ui.radio_value(patch, false, "Delete");
+                ui.radio_value(patch, true, "Delete and Patch");
+            });
+        }
+        Extra::Wrap { sketch, face, thickness, deboss } => {
+            group_opt(ui, "Wrap Type", |ui| {
+                ui.radio_value(deboss, false, "Emboss");
+                ui.radio_value(deboss, true, "Deboss");
+            });
+            group_opt(ui, "Wrap Parameters", |ui| {
+                boxed(ui, 0, &one(*sketch), "Closed sketch on a plane parallel to the axis");
+                boxed(ui, 1, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Cylindrical face to wrap on");
+                mm_field(ui, "Thickness", thickness, 0.001);
+            });
+        }
+        Extra::FillPattern { face, sketch, features, create, shape, size, sides, through, depth, reverse, layout, spacing, loop_spacing, stagger_deg, angle_deg, margin } => {
+            group_opt(ui, "Fill Boundary", |ui| {
+                let items = if face.is_some() { vec!["Face<1>".to_string()] } else { one(*sketch) };
+                boxed(ui, 0, &items, "A planar face or a closed sketch");
+            });
+            group_opt(ui, "Pattern Layout", |ui| {
+                for (l, name) in [(FillLayout::Perforation, "Perforation"), (FillLayout::Circular, "Circular"), (FillLayout::Square, "Square"), (FillLayout::Polygon, "Polygon")] {
+                    ui.radio_value(layout, l, name);
+                }
+                mm_field(ui, "Spacing", spacing, 0.1);
+                if *layout == FillLayout::Perforation {
+                    num_field(ui, "Stagger Angle", stagger_deg, 1.0, 10.0..=170.0, "°");
+                } else {
+                    mm_field(ui, "Loop Spacing", loop_spacing, 0.1);
+                }
+                mm_field(ui, "Margins", margin, 0.0);
+                num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
+            });
+            group_opt(ui, "Features and Faces", |ui| {
+                ui.radio_value(create, false, "Selected features");
+                ui.radio_value(create, true, "Create seed cut");
+                if *create {
+                    for (s, name) in [(SeedShape::Circle, "Circle"), (SeedShape::Square, "Square"), (SeedShape::Diamond, "Diamond"), (SeedShape::Polygon, "Polygon")] {
+                        ui.radio_value(shape, s, name);
+                    }
+                    mm_field(ui, "Size", size, 0.01);
+                    ui.checkbox(through, "Through All");
+                    if !*through {
+                        mm_field(ui, "Depth", depth, 0.001);
+                    }
+                    ui.checkbox(reverse, "Reverse direction");
+                } else {
+                    boxed(ui, 1, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree");
+                }
+                if *layout == FillLayout::Polygon || (*create && *shape == SeedShape::Polygon) {
+                    num_field(ui, "Sides", sides, 0.1, 3.0..=24.0, "");
+                    *sides = sides.round();
+                }
+            });
+        }
         Extra::TaperHelix { sketch, pitch, revolutions, taper_deg, spiral, clockwise, reverse } => {
             group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch holding one circle"));
             group_opt(ui, "Parameters", |ui| {
@@ -321,6 +615,11 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) {
             });
         }
     }
+    if let Some((slot, r)) = removed.get() {
+        drop_item(e, slot, r);
+        return None;
+    }
+    hot.get().and_then(|(slot, i)| item_sel(cad, e, slot, i))
 }
 
 // ---------------------------------------------------------------------

@@ -1,0 +1,59 @@
+//! Mendy CAD additions to cadrum: open surfaces, face removal, wrapping.
+
+use super::edge::{wires_from_edges, Edge};
+use super::face::Face;
+use super::ffi;
+use super::solid::Solid;
+use crate::common::error::Error;
+use glam::DVec3;
+
+type Faces = cxx::UniquePtr<cxx::CxxVector<ffi::TopoDS_Face>>;
+
+impl Solid {
+	/// Open surfaces, one per chain of `profile`. They are carried as `Solid`s for
+	/// display and picking, but have no volume and cannot be used in booleans.
+	pub fn extrude_surface<'a>(profile: impl IntoIterator<Item = &'a Edge>, dir: DVec3) -> Result<Vec<Solid>, Error> {
+		let made = wires_from_edges(profile).and_then(|w| ffi::make_surface_prism(&w, dir.x, dir.y, dir.z)).map_err(|e| Error::Extrude(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
+	/// The faces with these ids are left out; what remains may be open.
+	pub fn without_faces(&self, ids: &[u64]) -> Result<Vec<Solid>, Error> {
+		let made = ffi::remove_faces(self.inner(), &self.pick_faces(ids)).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
+	/// The faces with these ids are removed and their neighbours extended to meet.
+	pub fn heal_faces(&self, ids: &[u64]) -> Result<Vec<Solid>, Error> {
+		let made = ffi::heal_faces(self.inner(), &self.pick_faces(ids)).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
+	/// Is this a real solid rather than a carried surface?
+	pub fn is_closed(&self) -> bool {
+		ffi::solid_is_closed(self.inner())
+	}
+
+	/// Solid between cylinders of radius `r1` and `r2`, bounded by a closed loop. `data`
+	/// holds, per piece of the loop, a point count and that many (angle, height) pairs.
+	pub fn wrapped(origin: DVec3, axis_z: DVec3, axis_x: DVec3, r1: f64, r2: f64, data: &[f64]) -> Result<Solid, Error> {
+		let (o, z, x) = (origin, axis_z, axis_x);
+		let made = ffi::make_wrapped(o.x, o.y, o.z, z.x, z.y, z.z, x.x, x.y, x.z, r1, r2, data).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::new(made, Default::default(), Default::default()))
+	}
+
+	fn pick_faces(&self, ids: &[u64]) -> Faces {
+		let mut v = ffi::face_vec_new();
+		for f in self.iter_face().filter(|f| ids.contains(&f.id())) {
+			ffi::face_vec_push(v.pin_mut(), &f.inner);
+		}
+		v
+	}
+}
+
+impl Face {
+	/// Does this face close on itself along `edge`?
+	pub fn is_seam(&self, edge: &Edge) -> bool {
+		ffi::edge_is_seam(&edge.inner, &self.inner)
+	}
+}

@@ -88,6 +88,10 @@ pub enum Icon {
     Check2,
     Draft,
     Perf,
+    FillPattern,
+    Wrap,
+    SurfExtrude,
+    DeleteFace,
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -230,6 +234,29 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             painter.add(Shape::circle_filled(p(r, 0.64, 0.5), r.width() * 0.28, YELLOW));
             painter.add(Shape::circle_stroke(p(r, 0.36, 0.5), r.width() * 0.28, ink));
             painter.add(Shape::circle_stroke(p(r, 0.64, 0.5), r.width() * 0.28, ink));
+        }
+        Icon::FillPattern => {
+            poly(painter, r, &[(0.05, 0.1), (0.95, 0.1), (0.95, 0.9), (0.05, 0.9)], BODY, ink);
+            for j in 0..3 {
+                for i in 0..3 {
+                    let x = 0.2 + i as f32 * 0.25 + if j == 1 { 0.12 } else { 0.0 };
+                    painter.circle(p(r, x, 0.26 + j as f32 * 0.24), r.width() * 0.07, YELLOW, ink);
+                }
+            }
+        }
+        Icon::Wrap => {
+            painter.rect(Rect::from_min_max(p(r, 0.2, 0.08), p(r, 0.8, 0.92)), r.width() * 0.2, BODY, ink, StrokeKind::Middle);
+            poly(painter, r, &[(0.2, 0.36), (0.5, 0.42), (0.8, 0.36), (0.8, 0.62), (0.5, 0.68), (0.2, 0.62)], YELLOW, ink);
+        }
+        Icon::SurfExtrude => {
+            poly(painter, r, &[(0.08, 0.5), (0.5, 0.65), (0.5, 0.95), (0.08, 0.8)], YELLOW, ink);
+            poly(painter, r, &[(0.5, 0.65), (0.92, 0.45), (0.92, 0.75), (0.5, 0.95)], YELLOW, ink);
+            arrow(painter, r, (0.5, 0.55), (0.5, 0.1), GREEN, 2.0);
+        }
+        Icon::DeleteFace => {
+            block(painter, r, 0.08, 0.15, 0.55, 0.5, 0.2, YELLOW, BODY);
+            line(painter, r, (0.6, 0.6), (0.94, 0.94), Stroke::new(2.0, RED));
+            line(painter, r, (0.94, 0.6), (0.6, 0.94), Stroke::new(2.0, RED));
         }
         Icon::DeleteBody => {
             block(painter, r, 0.1, 0.2, 0.5, 0.5, 0.2, BODY, BODY);
@@ -554,15 +581,33 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
 
 /// An icon-only or icon+label button. Returns the response.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, selected: bool, enabled: bool, tip: &str) -> egui::Response {
+    // Reserve the frame's place behind the icon.
+    let frame = ui.painter().add(Shape::Noop);
+    let resp = bare_button(ui, icon, size, label, enabled, tip);
+    if let Some(s) = button_frame(resp.rect, selected, resp.hovered() && enabled) {
+        ui.painter().set(frame, s);
+    }
+    resp
+}
+
+/// Background of a toolbar button, or of one together with its dropdown arrow.
+pub fn button_frame(rect: Rect, selected: bool, hovered: bool) -> Option<Shape> {
+    let (fill, line) = if selected {
+        (Color32::from_rgb(204, 228, 247), Color32::from_rgb(120, 170, 220))
+    } else if hovered {
+        (Color32::from_rgb(229, 241, 251), Color32::from_rgb(160, 200, 235))
+    } else {
+        return None;
+    };
+    Some(egui::epaint::RectShape::new(rect, 3.0, fill, Stroke::new(1.0, line), StrokeKind::Inside).into())
+}
+
+/// A toolbar button without its background.
+pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, enabled: bool, tip: &str) -> egui::Response {
     let label_h = if label.is_some() { 26.0 } else { 0.0 };
     let w = if label.is_some() { (size + 16.0).max(if label.is_some_and(|l| l.split('\n').any(|w| w.len() > 9)) { 78.0 } else { 62.0 }) } else { size + 6.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, size + 6.0 + label_h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let painter = ui.painter_at(rect);
-    if selected {
-        painter.rect(rect, 3.0, Color32::from_rgb(204, 228, 247), Stroke::new(1.0, Color32::from_rgb(120, 170, 220)), StrokeKind::Inside);
-    } else if resp.hovered() && enabled {
-        painter.rect(rect, 3.0, Color32::from_rgb(229, 241, 251), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)), StrokeKind::Inside);
-    }
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
     paint(&painter, icon_rect, icon, enabled);
     if let Some(l) = label {

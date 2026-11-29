@@ -30,7 +30,7 @@ fn out(d: &Document) -> BuildOutput {
     assert!(o.errors.is_empty(), "{:?}", o.errors);
     o
 }
-fn mark(o: &BuildOutput, i: usize) -> BodyMark { BodyMark { center: o.bodies[i].center, volume: o.bodies[i].volume } }
+fn mark(o: &BuildOutput, i: usize) -> BodyMark { BodyMark { center: o.bodies[i].center, volume: o.bodies[i].volume, surface: o.bodies[i].surface } }
 #[track_caller]
 fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
 
@@ -64,7 +64,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let (a, b) = (s.add_point(v(0., 0.)), s.add_point(v(30., 0.)));
     s.add_line(a, b, false);
     let path = sk(&mut d, s);
-    let n = d.add_feature(FeatureKind::Extra(Extra::PlaneNormal { curve: path, at_end: true }));
+    let n = d.add_feature(FeatureKind::Extra(Extra::PlaneNormal { curve: path, at_end: true, line: None }));
     let o = out(&d);
     near(o.frames[&mid].origin.z, 10., 1e-9);
     near(o.axes[&ax].1.y.abs(), 1., 1e-9);
@@ -188,4 +188,23 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     assert!(!e.is_empty() && m.positions.iter().all(|p| p[0] < 1e-3));
     assert!(k.check().is_empty());
     assert!(o.times.len() == 4);
+}
+#[test] fn feature_scope() {
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 10., 10.), 10., true);
+    boss(&mut d, rect(20., 0., 30., 10.), 10., false);
+    let o = out(&d);
+    // A boss that touches both merges only with the chosen one.
+    let id = boss(&mut d, rect(5., 0., 25., 10.), 10., true);
+    d.get_mut(id).unwrap().scope = Scope { all: false, bodies: vec![mark(&o, 1)], separate: false };
+    let t = out(&d);
+    let mut vol: Vec<f64> = t.bodies.iter().map(|b| b.volume).collect();
+    vol.sort_by(f64::total_cmp);
+    assert_eq!(vol.len(), 2);
+    near(vol[0], 1000., 1e-3);
+    near(vol[1], 2500., 1e-3);
+    // Nothing selected: an error, and the bodies stay as they were.
+    d.get_mut(id).unwrap().scope.bodies.clear();
+    let t = Kernel::new().rebuild(&d, None);
+    assert!(t.errors.contains_key(&id) && t.solid_count == 2);
 }

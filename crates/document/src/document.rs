@@ -103,6 +103,9 @@ pub struct FaceRef {
     pub point: DVec3,
     /// Outward normal for planar faces, zero otherwise.
     pub normal: DVec3,
+    /// Radius of round faces (0: unknown), to tell coaxial ones apart.
+    #[serde(default)]
+    pub radius: f64,
 }
 
 /// Geometric signature used to re-find an edge after rebuilds.
@@ -126,6 +129,8 @@ pub enum AxisRef {
     Edge(EdgeRef),
     /// A reference axis.
     Feature(FeatureId),
+    /// A line of a sketch.
+    Sketch(FeatureId, usize),
     /// Axis of a cylindrical/conical face.
     Face(FaceRef),
 }
@@ -339,9 +344,20 @@ impl FeatureKind {
         }
     }
 
+    /// Can this feature be limited to some of the bodies?
+    pub fn has_scope(&self) -> bool {
+        use crate::extra::Extra;
+        match self {
+            FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => true,
+            FeatureKind::Mirror { .. } | FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } => true,
+            FeatureKind::Extra(e) => matches!(e, Extra::Rib { .. } | Extra::Thread { .. } | Extra::SketchPattern { .. } | Extra::CurvePattern { .. } | Extra::FillPattern { .. }),
+            _ => false,
+        }
+    }
+
     /// Features that produce or remove body material (patternable).
     pub fn is_tool_feature(&self) -> bool {
-        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Extra(crate::extra::Extra::Rib { .. } | crate::extra::Extra::Thread { .. }))
+        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Extra(crate::extra::Extra::Rib { .. } | crate::extra::Extra::Thread { .. } | crate::extra::Extra::Wrap { .. }))
     }
 }
 
@@ -352,13 +368,40 @@ pub struct Feature {
     pub kind: FeatureKind,
     #[serde(default)]
     pub suppressed: bool,
+    #[serde(default, skip_serializing_if = "Scope::is_default")]
+    pub scope: Scope,
+}
+
+/// Feature Scope: the bodies a feature may change.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Scope {
+    /// Every body the feature touches, rather than those listed.
+    pub all: bool,
+    pub bodies: Vec<BodyMark>,
+    /// Keep the result as a body of its own (Merge result off).
+    pub separate: bool,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        Scope { all: true, bodies: vec![], separate: false }
+    }
+}
+
+impl Scope {
+    pub fn is_default(&self) -> bool {
+        *self == Scope::default()
+    }
 }
 
 /// Recognises a body again after a rebuild.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BodyMark {
     pub center: DVec3,
+    /// Area, for surface bodies.
     pub volume: f64,
+    #[serde(default)]
+    pub surface: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -385,6 +428,9 @@ pub struct Document {
     /// Hidden solid bodies.
     #[serde(default)]
     pub hidden: Vec<BodyMark>,
+    /// Sketches, curves, planes and axes shown or hidden by hand.
+    #[serde(default)]
+    pub shown: Vec<(FeatureId, bool)>,
 }
 
 fn default_color() -> [f32; 3] {
@@ -399,7 +445,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], shown: vec![] }
     }
 
     fn make_name(&mut self, base: &str) -> String {
@@ -414,7 +460,7 @@ impl Document {
         self.next_id += 1;
         let name = self.make_name(kind.base_name());
         let at = self.rollback.unwrap_or(self.features.len());
-        self.features.insert(at, Feature { id, name, kind, suppressed: false });
+        self.features.insert(at, Feature { id, name, kind, suppressed: false, scope: Scope::default() });
         if let Some(r) = &mut self.rollback {
             *r += 1;
         }
@@ -450,6 +496,19 @@ impl Document {
     /// The feature that absorbs a sketch, if any.
     pub fn consumer_of(&self, sketch: FeatureId) -> Option<FeatureId> {
         self.features.iter().find(|f| f.kind.inputs().contains(&sketch)).map(|f| f.id)
+    }
+
+    /// Is a sketch, curve, plane or axis displayed? A feature hides the
+    /// sketches it uses, unless they are shown by hand.
+    pub fn visible(&self, id: FeatureId) -> bool {
+        self.shown.iter().find(|s| s.0 == id).map_or_else(|| self.consumer_of(id).is_none(), |s| s.1)
+    }
+
+    pub fn set_visible(&mut self, id: FeatureId, on: bool) {
+        self.shown.retain(|s| s.0 != id);
+        if self.visible(id) != on {
+            self.shown.push((id, on));
+        }
     }
 
     /// Delete a feature and everything that depends on it.

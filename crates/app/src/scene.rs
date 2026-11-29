@@ -16,6 +16,8 @@ pub const BODY: Color = Color::srgb(0.79, 0.81, 0.85);
 pub const HOVER: Color = Color::srgb(1.0, 0.5, 0.0);
 pub const SELECT: Color = Color::srgb(0.15, 0.5, 1.0);
 pub const UNDER: Color = Color::srgb(0.0, 0.1, 0.95);
+/// Sketches that are shown but not being edited.
+pub const IDLE: Color = Color::srgb(0.45, 0.45, 0.47);
 pub const FULLY: Color = Color::srgb(0.0, 0.0, 0.0);
 pub const OVER: Color = Color::srgb(0.9, 0.0, 0.0);
 pub const PREVIEW: Color = Color::srgba(1.0, 0.85, 0.2, 0.45);
@@ -216,6 +218,15 @@ pub fn sync_meshes(
         if let Some(crate::state::PmState { draft: FeatureKind::Extra(e), .. }) = &cad.pm {
             bodies.extend(e.marks().iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
         }
+        if let Some(pm) = cad.pm.as_ref().filter(|p| !p.scope.all && p.draft.has_scope()) {
+            bodies.extend(pm.scope.bodies.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+        }
+        if let (Some(Sel::Face(f)), true) = (cad.pm_hot, cad.pm.is_some()) {
+            faces.push((f, rgba(HOVER, 0.55)));
+        }
+        if let (Some(Sel::Body(b)), true) = (cad.pm_hot, cad.pm.is_some()) {
+            bodies.push((b, rgba(HOVER, 0.55)));
+        }
         if let Some(Sel::Body(b)) = cad.hover {
             bodies.push((b, rgba(HOVER, 0.35)));
         }
@@ -310,8 +321,8 @@ pub fn find_face(cad: &Cad, r: &FaceRef) -> Option<usize> {
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| !planar || (f.planar && f.normal.dot(r.normal) > 0.999))
-        .min_by(|a, b| a.1.center.distance(r.point).total_cmp(&b.1.center.distance(r.point)))
+        .filter(|(_, f)| if planar { f.planar && f.normal.dot(r.normal) > 0.999 } else { !f.planar })
+        .min_by(|a, b| mendy_kernel::face_gap(a.1, r).total_cmp(&mendy_kernel::face_gap(b.1, r)))
         .filter(|(_, f)| f.center.distance(r.point) < 1e-3 + cad.model_extent() as f64 * 0.5)
         .map(|(i, _)| i)
 }
@@ -356,7 +367,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     }
     // Helices not yet used by a sweep.
     for (id, curves) in &cad.out.curves {
-        if cad.doc.consumer_of(*id).is_some() && cad.pm.is_none() {
+        if !cad.doc.visible(*id) && cad.pm.is_none() {
             continue;
         }
         let c = if cad.is_selected(Sel::Feature(*id)) { SELECT } else if cad.hover == Some(Sel::Feature(*id)) { HOVER } else { Color::srgb(0.1, 0.3, 0.85) };
@@ -373,6 +384,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     for (id, (o, d)) in &cad.out.axes {
         let l = cad.model_extent() as f64 * 0.5;
         let s = Sel::Feature(*id);
+        if !cad.doc.visible(*id) && !cad.is_selected(s) && cad.hover != Some(s) {
+            continue;
+        }
         let c = if cad.is_selected(s) { SELECT } else if cad.hover == Some(s) { HOVER } else { Color::srgb(0.35, 0.5, 0.75) };
         dash.line((*o - *d * l).as_vec3(), (*o + *d * l).as_vec3(), c);
     }
@@ -407,6 +421,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
             }
         }
     }
+    if let (Some(Sel::Edge(e)), true) = (cad.pm_hot, cad.pm.is_some()) {
+        hl_edges.push((e, HOVER));
+    }
     if let Some(Sel::Edge(e)) = cad.hover {
         hl_edges.push((e, HOVER));
     }
@@ -416,6 +433,17 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     for (e, c) in hl_edges {
         if let Some(e) = cad.out.edges.get(e) {
             ov.linestrip(e.points.iter().map(|p| p.as_vec3()), c);
+        }
+    }
+
+    // Sketch lines used as references
+    let mut lines: Vec<(FeatureId, usize, Color)> = cad.pm.iter().flat_map(|p| crate::extra_ui::line_refs(&p.draft)).map(|(id, e)| (id, e, SELECT)).collect();
+    if let Some(Sel::SketchLine(id, e)) = cad.hover {
+        lines.push((id, e, HOVER));
+    }
+    for (id, e, c) in lines {
+        if let Some((a, b)) = crate::extra_ui::line_ends(&cad, id, e) {
+            ov.line(a.as_vec3(), b.as_vec3(), c);
         }
     }
 
@@ -449,7 +477,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     for f in &cad.doc.features[..cad.doc.active_len()] {
         let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
         let is_active = Some(f.id) == active;
-        if !is_active && (cad.doc.consumer_of(f.id).is_some() || in_sketch) {
+        // Shown while another sketch is edited only when asked for.
+        let by_hand = cad.doc.shown.contains(&(f.id, true));
+        if !is_active && (!cad.doc.visible(f.id) || (in_sketch && !by_hand)) {
             continue;
         }
         let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
@@ -486,6 +516,8 @@ pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
         if cad.hover == Some(Sel::SkEntity(e)) {
             return HOVER;
         }
+    } else {
+        return IDLE;
     }
     if sk.report.state == DefinitionState::OverDefined && sk.report.bad_constraints.iter().any(|c| sk.constraints[*c].kind.entities().contains(&e) || sk.entity_points(e).iter().any(|p| sk.constraints[*c].kind.points().contains(p))) {
         return OVER;
@@ -503,6 +535,8 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
             SELECT
         } else if active && cad.hover == Some(Sel::SkPoint(p)) {
             HOVER
+        } else if !active {
+            IDLE
         } else if sk.entity_defined(t.anchor) {
             FULLY
         } else {
@@ -757,6 +791,24 @@ fn dim_linear(g: &mut DimGeom, pa: DVec2, pb: DVec2, u: DVec2, n: DVec2, label: 
 fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, ov: &mut Gizmos<Overlay>, dash: &mut Gizmos<Dashed>) {
     let w = |p: DVec2| s.frame.to_world(p).as_vec3();
     let col = Color::srgb(0.95, 0.55, 0.05);
+    // Offset preview, shown wherever the cursor is.
+    if let (SketchTool::Offset, Some(e), Some(side), Some(sk)) = (s.tool, s.ts.offset_pick, s.ts.offset_side, cad.doc.sketch(s.feature)) {
+        use mendy_document::sketch_ops::{offset, other_side};
+        let mut copy = sk.clone();
+        let n = copy.entities.len();
+        let mut good = offset(&mut copy, e, cad.offset_dist, side).is_ok();
+        if cad.offset_both {
+            good &= offset(&mut copy, e, cad.offset_dist, other_side(sk, e, side)).is_ok();
+        }
+        if good {
+            for i in n..copy.entities.len() {
+                let pts = entity_polyline(&copy, i);
+                if pts.len() >= 2 {
+                    ov.linestrip(pts.into_iter().map(w), col);
+                }
+            }
+        }
+    }
     // Mirror preview, shown wherever the cursor is.
     if let (SketchTool::Mirror, Some(axis), Some(sk)) = (s.tool, s.ts.mirror_axis, cad.doc.sketch(s.feature)) {
         if let Some((a, b)) = sk.line_points(axis) {
@@ -809,26 +861,6 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
                 let (a0, a1) = (angle_of(a - c), angle_of(cur - c));
                 let sw = if ccw { (a1 - a0).rem_euclid(std::f64::consts::TAU) } else { -(a0 - a1).rem_euclid(std::f64::consts::TAU) };
                 ov.linestrip(arc_points(c, a.distance(c), a0, sw, 96).into_iter().map(w), col);
-            }
-        }
-        SketchTool::Offset => {
-            let (Some(e), Some(sk)) = (s.ts.offset_pick, cad.doc.sketch(s.feature)) else { return };
-            let mut copy = sk.clone();
-            let n = copy.entities.len();
-            if mendy_document::sketch_ops::offset(&mut copy, e, cad.offset_dist, cur).is_ok() {
-                for ent in &copy.entities[n..] {
-                    let pts = match ent.kind {
-                        EntityKind::Line { a, b } => vec![copy.p(a), copy.p(b)],
-                        EntityKind::Circle { center, radius } => arc_points(copy.p(center), radius, 0.0, std::f64::consts::TAU, 96),
-                        EntityKind::Arc { center, start, end } => {
-                            let c = copy.p(center);
-                            let a0 = angle_of(copy.p(start) - c);
-                            arc_points(c, copy.p(start).distance(c), a0, (angle_of(copy.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU), 64)
-                        }
-                        EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => continue,
-                    };
-                    ov.linestrip(pts.into_iter().map(w), col);
-                }
             }
         }
         SketchTool::Line | SketchTool::Centerline => {

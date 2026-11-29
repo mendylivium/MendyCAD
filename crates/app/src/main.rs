@@ -1,5 +1,8 @@
 //! Mendy CAD — a SolidWorks-style parametric part modeler.
 
+// No console window in the released program on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod camera;
 mod commands;
 mod equations_ui;
@@ -132,6 +135,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             ui::set_tool(&mut cad, state::SketchTool::Offset);
             if let Some(s) = &mut cad.sketch {
                 s.ts.offset_pick = Some(e);
+                s.ts.offset_side = Some(mendy_document::DVec2::ZERO);
             }
         }
         if let Ok(c) = std::env::var("MENDY_CMD") {

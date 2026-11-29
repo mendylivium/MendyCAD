@@ -3,13 +3,31 @@
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
-use crate::document::{AxisRef, BodyMark, EdgeRef, FeatureId, PlaneRef};
+use crate::document::{AxisRef, BodyMark, EdgeRef, FaceRef, FeatureId, PlaneRef};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CombineOp {
     Add,
     Subtract,
     Common,
+}
+
+/// How a fill pattern spreads its instances.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FillLayout {
+    Perforation,
+    Circular,
+    Square,
+    Polygon,
+}
+
+/// Cut made by a fill pattern without a seed feature.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SeedShape {
+    Circle,
+    Square,
+    Diamond,
+    Polygon,
 }
 
 /// Kinds of extra features, for commands and menus.
@@ -28,6 +46,10 @@ pub enum ExtraKind {
     PlaneNormal,
     Curve,
     TaperHelix,
+    FillPattern,
+    Wrap,
+    SurfaceExtrude,
+    DeleteFace,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -49,11 +71,24 @@ pub enum Extra {
     PlaneAngle { base: Option<PlaneRef>, axis: Option<AxisRef>, angle_deg: f64 },
     PlaneMid { a: Option<PlaneRef>, b: Option<PlaneRef> },
     /// Plane square to the end of a sketch chain or a curve.
-    PlaneNormal { curve: FeatureId, at_end: bool },
+    PlaneNormal {
+        curve: FeatureId,
+        at_end: bool,
+        /// One line of the sketch, rather than its first chain.
+        #[serde(default)]
+        line: Option<usize>,
+    },
     /// Smooth curve through points.
     Curve { points: Vec<DVec3>, closed: bool },
     /// Helix that widens (taper), or a flat spiral.
     TaperHelix { sketch: FeatureId, pitch: f64, revolutions: f64, taper_deg: f64, spiral: bool, clockwise: bool, reverse: bool },
+    /// Copies of features, or of a new cut, filling a face or a closed sketch.
+    FillPattern { face: Option<FaceRef>, sketch: FeatureId, features: Vec<FeatureId>, create: bool, shape: SeedShape, size: f64, sides: f64, through: bool, depth: f64, reverse: bool, layout: FillLayout, spacing: f64, loop_spacing: f64, stagger_deg: f64, angle_deg: f64, margin: f64 },
+    /// Closed contours rolled onto a cylinder, raised or sunk.
+    Wrap { sketch: FeatureId, face: Option<FaceRef>, thickness: f64, deboss: bool },
+    SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
+    /// Delete faces (the body becomes a surface), or close the gap they leave.
+    DeleteFace { faces: Vec<FaceRef>, patch: bool },
 }
 
 const NONE: FeatureId = FeatureId(0);
@@ -74,6 +109,10 @@ impl ExtraKind {
             ExtraKind::PlaneNormal => "Plane Normal to Curve",
             ExtraKind::Curve => "Curve Through XYZ Points",
             ExtraKind::TaperHelix => "Tapered Helix / Spiral",
+            ExtraKind::FillPattern => "Fill Pattern",
+            ExtraKind::Wrap => "Wrap",
+            ExtraKind::SurfaceExtrude => "Surface-Extrude",
+            ExtraKind::DeleteFace => "Delete Face",
         }
     }
 
@@ -90,8 +129,12 @@ impl ExtraKind {
             ExtraKind::Axis => Extra::Axis { along: None, planes: [None, None] },
             ExtraKind::PlaneAngle => Extra::PlaneAngle { base: None, axis: None, angle_deg: 45.0 },
             ExtraKind::PlaneMid => Extra::PlaneMid { a: None, b: None },
-            ExtraKind::PlaneNormal => Extra::PlaneNormal { curve: NONE, at_end: false },
+            ExtraKind::PlaneNormal => Extra::PlaneNormal { curve: NONE, at_end: false, line: None },
             ExtraKind::Curve => Extra::Curve { points: vec![DVec3::ZERO, DVec3::new(20.0, 10.0, 0.0), DVec3::new(40.0, 0.0, 10.0)], closed: false },
+            ExtraKind::FillPattern => Extra::FillPattern { face: None, sketch: NONE, features: vec![], create: true, shape: SeedShape::Circle, size: 5.0, sides: 6.0, through: true, depth: 5.0, reverse: false, layout: FillLayout::Perforation, spacing: 10.0, loop_spacing: 10.0, stagger_deg: 60.0, angle_deg: 0.0, margin: 0.0 },
+            ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
+            ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
+            ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
         }
     }
@@ -113,6 +156,10 @@ impl Extra {
             Extra::PlaneNormal { .. } => ExtraKind::PlaneNormal,
             Extra::Curve { .. } => ExtraKind::Curve,
             Extra::TaperHelix { .. } => ExtraKind::TaperHelix,
+            Extra::FillPattern { .. } => ExtraKind::FillPattern,
+            Extra::Wrap { .. } => ExtraKind::Wrap,
+            Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
+            Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
         }
     }
 
@@ -123,6 +170,7 @@ impl Extra {
             Extra::CurvePattern { .. } => "CrvPattern",
             Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } => "Plane",
             Extra::Curve { .. } => "Curve",
+            Extra::DeleteFace { .. } => "DeleteFace",
             Extra::TaperHelix { .. } => "Helix/Spiral",
             other => other.kind().label(),
         }
@@ -131,7 +179,7 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } if *sketch != NONE => vec![*sketch],
             _ => vec![],
         }
     }
@@ -154,12 +202,15 @@ impl Extra {
             Extra::PlaneNormal { curve, .. } => out.push(*curve),
             _ => {}
         }
+        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
+            out.push(*id);
+        }
         out
     }
 
     pub fn features_mut(&mut self) -> Option<&mut Vec<FeatureId>> {
         match self {
-            Extra::SketchPattern { features, .. } | Extra::CurvePattern { features, .. } => Some(features),
+            Extra::SketchPattern { features, .. } | Extra::CurvePattern { features, .. } | Extra::FillPattern { features, .. } => Some(features),
             _ => None,
         }
     }
@@ -181,6 +232,9 @@ impl Extra {
             Extra::CurvePattern { count, .. } => vec![("Instances", count)],
             Extra::PlaneAngle { angle_deg, .. } => vec![("Angle", angle_deg)],
             Extra::TaperHelix { pitch, revolutions, taper_deg, .. } => vec![("Pitch", pitch), ("Revolutions", revolutions), ("Taper", taper_deg)],
+            Extra::FillPattern { size, sides, depth, spacing, loop_spacing, stagger_deg, angle_deg, margin, .. } => vec![("Size", size), ("Sides", sides), ("Depth", depth), ("Spacing", spacing), ("Loop Spacing", loop_spacing), ("Stagger Angle", stagger_deg), ("Angle", angle_deg), ("Margins", margin)],
+            Extra::Wrap { thickness, .. } => vec![("Thickness", thickness)],
+            Extra::SurfaceExtrude { depth, depth2, .. } => vec![("Depth", depth), ("Depth 2", depth2)],
             _ => vec![],
         }
     }
@@ -203,6 +257,11 @@ impl Extra {
     }
 
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
+        match self {
+            Extra::DeleteFace { faces, .. } => return faces.clone(),
+            Extra::Wrap { face, .. } | Extra::FillPattern { face, .. } => return face.iter().copied().collect(),
+            _ => {}
+        }
         let (planes, axis) = match self {
             Extra::Axis { along, planes } => (planes.to_vec(), *along),
             Extra::PlaneAngle { base, axis, .. } => (vec![*base], *axis),
@@ -229,6 +288,10 @@ impl Extra {
             Extra::PlaneAngle { base, axis, .. } => base.is_none() || axis.is_none(),
             Extra::PlaneMid { a, b } => a.is_none() || b.is_none(),
             Extra::PlaneNormal { curve, .. } => *curve == NONE,
+            Extra::FillPattern { face, sketch, features, create, .. } => (face.is_none() && *sketch == NONE) || (!*create && features.is_empty()),
+            Extra::Wrap { sketch, face, .. } => *sketch == NONE || face.is_none(),
+            Extra::SurfaceExtrude { sketch, .. } => *sketch == NONE,
+            Extra::DeleteFace { faces, .. } => faces.is_empty(),
         }
     }
 }

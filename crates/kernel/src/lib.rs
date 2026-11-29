@@ -3,6 +3,7 @@
 //! display and picking.
 
 pub mod extra;
+mod surface;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};
@@ -35,6 +36,13 @@ struct Tool {
 #[derive(Clone, Default)]
 struct State {
     body: Vec<Solid>,
+    /// Surface bodies: open shells, kept away from booleans.
+    surf: Vec<Solid>,
+    surf_info: Vec<BodyInfo>,
+    /// While a feature is built: how many leading bodies it must not change,
+    /// and whether its result stays a body of its own.
+    apart: usize,
+    separate: bool,
     tools: HashMap<FeatureId, Tool>,
     frames: HashMap<FeatureId, Frame>,
     errors: HashMap<FeatureId, String>,
@@ -52,13 +60,20 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 pub struct BodyInfo {
     pub center: DVec3,
+    /// Area, for surface bodies.
     pub volume: f64,
     pub feature: FeatureId,
+    pub surface: bool,
 }
 
 impl State {
+    /// Solid bodies, then surface bodies: what face and edge indices refer to.
+    fn all(&self) -> Vec<&Solid> {
+        self.body.iter().chain(&self.surf).collect()
+    }
+
     fn deep_clone(&self) -> State {
-        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone() }
+        State { apart: 0, separate: false, body: self.body.clone(), surf: self.surf.clone(), surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone() }
     }
 }
 
@@ -82,7 +97,7 @@ pub struct FaceInfo {
 
 impl FaceInfo {
     pub fn face_ref(&self) -> FaceRef {
-        FaceRef { point: self.center, normal: if self.planar { self.normal } else { DVec3::ZERO } }
+        FaceRef { point: self.center, normal: if self.planar { self.normal } else { DVec3::ZERO }, radius: self.radius.unwrap_or(0.0) }
     }
     pub fn frame(&self) -> Frame {
         face_frame(self.center, self.normal)
@@ -136,11 +151,11 @@ pub struct RenderMesh {
 }
 
 impl RenderMesh {
-    fn from_solids(solids: &[Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
+    fn from_solids(solids: &[&Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
         if solids.is_empty() {
             return Ok(RenderMesh::default());
         }
-        let mesh = Solid::mesh(solids, Tessellation { deflection_linear: 0.002, deflection_angular: 0.25, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let mesh = Solid::mesh(solids.iter().copied(), Tessellation { deflection_linear: 0.002, deflection_angular: 0.25, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
         let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         Ok(RenderMesh {
             positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
@@ -213,7 +228,7 @@ impl Kernel {
                 // Work on a copy: a failing feature must leave the body intact.
                 let mut next = state.deep_clone();
                 let began = std::time::Instant::now();
-                match apply_feature(doc, f, &mut next) {
+                match limit(f, &mut next).and_then(|_| apply_feature(doc, f, &mut next)) {
                     Ok(()) => {
                         // Bodies this feature did not touch keep their name.
                         next.info = next
@@ -223,7 +238,18 @@ impl Kernel {
                                 let (center, volume) = (d(s.center()), s.volume());
                                 let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
                                 let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
-                                BodyInfo { center, volume, feature }
+                                BodyInfo { center, volume, feature, surface: false }
+                            })
+                            .collect();
+                        next.surf_info = next
+                            .surf
+                            .iter()
+                            .map(|s| {
+                                let volume: f64 = s.iter_face().map(|f| f.area()).sum();
+                                let center = s.iter_face().map(|f| d(f.center()) * f.area()).sum::<DVec3>() / volume.max(1e-12);
+                                let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.max(1.0);
+                                let feature = state.surf_info.iter().find(same).map_or(f.id, |b| b.feature);
+                                BodyInfo { center, volume, feature, surface: true }
                             })
                             .collect();
                         state = next;
@@ -311,14 +337,14 @@ impl Kernel {
 
     /// Tessellated result of the last rebuild.
     pub fn body_mesh(&self) -> Option<RenderMesh> {
-        RenderMesh::from_solids(&self.last.body, &faces_of(&self.last.body)).ok()
+        RenderMesh::from_solids(&self.last.all(), &faces_of(self.last.all())).ok()
     }
 
     /// Tessellated tool body of a feature from the last rebuild (yellow preview).
     pub fn tool_mesh(&self, id: FeatureId) -> Option<RenderMesh> {
         let t = self.last.tools.get(&id)?;
         let faces = faces_of(&t.solids);
-        RenderMesh::from_solids(&t.solids, &faces).ok()
+        RenderMesh::from_solids(&t.solids.iter().collect::<Vec<_>>(), &faces).ok()
     }
 
     pub fn body(&self) -> &[Solid] {
@@ -337,9 +363,9 @@ impl Kernel {
     }
 }
 
-fn faces_of(solids: &[Solid]) -> Vec<FaceInfo> {
+fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
     let mut faces = vec![];
-    for (si, s) in solids.iter().enumerate() {
+    for (si, s) in solids.into_iter().enumerate() {
         for f in s.iter_face() {
             let c = d(f.center());
             let (p, n) = f.project(k(c));
@@ -365,16 +391,18 @@ fn polyline(e: &Edge) -> Vec<DVec3> {
 }
 
 fn output(state: &State) -> BuildOutput {
-    let mut faces = faces_of(&state.body);
+    let mut faces = faces_of(state.all());
     let mut edge_index: HashMap<(usize, u64), usize> = HashMap::new();
     let mut edges = vec![];
-    for (si, s) in state.body.iter().enumerate() {
+    for (si, s) in state.all().into_iter().enumerate() {
         // Seam edges (e.g. the line closing a cylinder) touch only one face;
         // SolidWorks does not draw them.
         let mut adjacency: HashMap<u64, usize> = HashMap::new();
+        let open = si >= state.body.len();
         for f in s.iter_face() {
             for e in f.iter_edge() {
-                *adjacency.entry(e.id()).or_default() += 1;
+                // The rim of a surface also has only one face, but shows.
+                *adjacency.entry(e.id()).or_default() += if open && !f.is_seam(e) { 2 } else { 1 };
             }
         }
         for (ei, e) in s.iter_edge().enumerate() {
@@ -389,38 +417,46 @@ fn output(state: &State) -> BuildOutput {
             }
         }
     }
-    for (si, s) in state.body.iter().enumerate() {
+    for (si, s) in state.all().into_iter().enumerate() {
         for f in s.iter_face() {
             if let Some(info) = faces.iter_mut().find(|x| x.solid == si && x.id == f.id()) {
                 info.edges = f.iter_edge().filter_map(|e| edge_index.get(&(si, e.id())).copied()).collect();
             }
         }
     }
-    let mesh = RenderMesh::from_solids(&state.body, &faces).unwrap_or_default();
+    let mesh = RenderMesh::from_solids(&state.all(), &faces).unwrap_or_default();
     let mut bbox: Option<(DVec3, DVec3)> = None;
     let mut volume = 0.0;
-    for s in &state.body {
+    for (si, s) in state.all().into_iter().enumerate() {
         let [lo, hi] = s.bounding_box();
         let (lo, hi) = (d(lo), d(hi));
         bbox = Some(match bbox {
             None => (lo, hi),
             Some((a, b)) => (a.min(lo), b.max(hi)),
         });
-        volume += s.volume();
+        if si < state.body.len() {
+            volume += s.volume();
+        }
     }
-    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), times: HashMap::new() }
+    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), times: HashMap::new() }
 }
 
 // ---------------------------------------------------------------------
 // Reference resolution
 // ---------------------------------------------------------------------
 
+/// How far a face is from what a reference remembers.
+pub fn face_gap(f: &FaceInfo, r: &FaceRef) -> f64 {
+    let radius = if r.radius > 0.0 { (f.radius.unwrap_or(0.0) - r.radius).abs() } else { 0.0 };
+    f.center.distance(r.point) + radius
+}
+
 fn resolve_face<'a>(faces: &'a [FaceInfo], r: &FaceRef) -> Option<&'a FaceInfo> {
     let planar = r.normal.length_squared() > 0.5;
     faces
         .iter()
-        .filter(|f| !planar || (f.planar && f.normal.dot(r.normal) > 0.999))
-        .min_by(|a, b| a.center.distance(r.point).total_cmp(&b.center.distance(r.point)))
+        .filter(|f| if planar { f.planar && f.normal.dot(r.normal) > 0.999 } else { !f.planar })
+        .min_by(|a, b| face_gap(a, r).total_cmp(&face_gap(b, r)))
 }
 
 fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, String> {
@@ -428,7 +464,7 @@ fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, Str
         PlaneRef::Std(s) => Ok(s.frame()),
         PlaneRef::Feature(id) => state.frames.get(id).copied().ok_or_else(|| "reference plane is missing".to_string()),
         PlaneRef::Face(r) => {
-            let faces = faces_of(&state.body);
+            let faces = faces_of(state.all());
             let f = resolve_face(&faces, r).ok_or("sketch face could not be found")?;
             if !f.planar {
                 return Err("sketch face is not planar".into());
@@ -443,10 +479,10 @@ fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, Str
 /// grouped by solid index.
 fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
     // How far a referenced edge may move between rebuilds before we call it missing.
-    let reach = state.body.iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
+    let reach = state.all().into_iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
     let tess = Tessellation { deflection_linear: 0.002, deflection_angular: 0.2, relative_linear: true };
     let mut all: Vec<(usize, usize, Vec<DVec3>)> = vec![];
-    for (si, s) in state.body.iter().enumerate() {
+    for (si, s) in state.all().into_iter().enumerate() {
         for (ei, e) in s.iter_edge().enumerate() {
             all.push((si, ei, e.approximation_segments(tess).into_iter().map(d).collect()));
         }
@@ -475,10 +511,10 @@ fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<
         }
     }
     if !faces.is_empty() {
-        let finfo = faces_of(&state.body);
+        let finfo = faces_of(state.all());
         for r in faces {
             let f = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
-            let solid = &state.body[f.solid];
+            let solid = state.all()[f.solid];
             let Some(face) = solid.iter_face().find(|x| x.id() == f.id) else { continue };
             let face_edge_ids: Vec<u64> = face.iter_edge().map(|e| e.id()).collect();
             for (ei, e) in solid.iter_edge().enumerate() {
@@ -509,13 +545,25 @@ fn circle_from_polyline(p: &[DVec3]) -> Option<(DVec3, DVec3)> {
     Some((center, n.normalize()))
 }
 
+/// Ends of a sketch line, in space.
+fn sketch_line(doc: &Document, state: &State, id: FeatureId, e: usize) -> Result<(DVec3, DVec3), String> {
+    let (s, f) = get_sketch(doc, state, id)?;
+    let live = s.entities.get(e).is_some_and(|x| !x.deleted);
+    let (a, b) = s.line_points(e).filter(|_| live).ok_or("The sketch line no longer exists. Edit the feature and reselect it.")?;
+    Ok((f.to_world(s.p(a)), f.to_world(s.p(b))))
+}
+
 /// Returns (origin, unit direction).
-fn resolve_axis(state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
+fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
     match a {
         AxisRef::Std(s) => Ok((DVec3::ZERO, s.dir())),
+        AxisRef::Sketch(id, e) => {
+            let (a, b) = sketch_line(doc, state, *id, *e)?;
+            Ok((a, (b - a).try_normalize().ok_or("The sketch line has no length.")?))
+        }
         AxisRef::Feature(id) => state.axes.get(id).copied().ok_or_else(|| "The reference axis is missing.".into()),
         AxisRef::Face(r) => {
-            let faces = faces_of(&state.body);
+            let faces = faces_of(state.all());
             let f = resolve_face(&faces, r).ok_or("axis face not found")?;
             if let Some(ax) = f.axis {
                 Ok((ax.0, ax.1.normalize()))
@@ -528,7 +576,7 @@ fn resolve_axis(state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
         AxisRef::Edge(r) => {
             let map = resolve_edges(state, std::slice::from_ref(r), &[])?;
             let (si, eis) = map.into_iter().next().ok_or("axis edge not found")?;
-            let e = state.body[si].iter_edge().nth(eis[0]).ok_or("axis edge not found")?;
+            let e = state.all()[si].iter_edge().nth(eis[0]).ok_or("axis edge not found")?;
             let pts: Vec<DVec3> = e.approximation_segments(Tessellation::default()).into_iter().map(d).collect();
             let (s, t) = (pts[0], *pts.last().unwrap());
             let straight = pts.iter().all(|p| (p - s).cross(t - s).length() < 1e-6 * (t - s).length().max(1.0));
@@ -598,6 +646,48 @@ fn cleaned(v: Vec<Solid>) -> Vec<Solid> {
             Err(_) => s,
         })
         .collect()
+}
+
+/// Put the bodies outside the feature's scope in front, where they are safe.
+fn limit(f: &Feature, state: &mut State) -> Result<(), String> {
+    if !f.kind.has_scope() {
+        return Ok(());
+    }
+    state.separate = f.scope.separate;
+    if f.scope.all || creates_body(f) {
+        return Ok(());
+    }
+    if f.scope.bodies.is_empty() {
+        return Err("Feature Scope: select the bodies to affect.".into());
+    }
+    let chosen = extra::bodies(state, &f.scope.bodies)?;
+    let order: Vec<usize> = (0..state.body.len()).filter(|i| !chosen.contains(i)).chain((0..state.body.len()).filter(|i| chosen.contains(i))).collect();
+    let mut body: Vec<Option<Solid>> = std::mem::take(&mut state.body).into_iter().map(Some).collect();
+    state.body = order.iter().filter_map(|i| body[*i].take()).collect();
+    state.info = order.iter().map(|i| state.info[*i]).collect();
+    state.apart = state.body.len() - chosen.len();
+    Ok(())
+}
+
+/// With Merge result off the other bodies do not matter.
+fn creates_body(f: &Feature) -> bool {
+    match &f.kind {
+        FeatureKind::Extrude { cut: false, params, .. } => !params.merge,
+        FeatureKind::Revolve { cut: false, .. } | FeatureKind::Sweep { cut: false, .. } | FeatureKind::Loft { cut: false, .. } => f.scope.separate,
+        _ => false,
+    }
+}
+
+/// [`apply_op`] on the bodies in the feature's scope.
+fn apply_to(state: &mut State, tool: &[Solid], op: Op) -> Result<(), String> {
+    if state.separate && op == Op::Add {
+        state.body.extend(tool.iter().cloned());
+        return Ok(());
+    }
+    let mut mine = state.body.split_off(state.apart.min(state.body.len()));
+    let res = apply_op(&mut mine, tool, op);
+    state.body.append(&mut mine);
+    res
 }
 
 fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String> {
@@ -688,7 +778,7 @@ fn drafted(r: &Region, frame: &Frame, along: DVec3, params: &ExtrudeParams) -> R
 fn resolve_vertex(state: &State, r: &EdgeRef, spot: EdgeSpot) -> Result<DVec3, String> {
     let map = resolve_edges(state, std::slice::from_ref(r), &[])?;
     let (si, ei) = map.into_iter().next().ok_or("The vertex no longer exists.")?;
-    let e = state.body[si].iter_edge().nth(ei[0]).ok_or("The vertex no longer exists.")?;
+    let e = state.all()[si].iter_edge().nth(ei[0]).ok_or("The vertex no longer exists.")?;
     let (a, b) = (d(e.start_point()), d(e.end_point()));
     // The edge may come back reversed.
     let swapped = r.a.distance(b) + r.b.distance(a) < r.a.distance(a) + r.b.distance(b);
@@ -922,7 +1012,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if op == Op::Add && !params.merge {
                 state.body.extend(tool.iter().cloned());
             } else {
-                apply_op(&mut state.body, &tool, op)?;
+                apply_to(state, &tool, op)?;
             }
             state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
@@ -951,7 +1041,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let tool = union_all(tool)?;
             let op = if *cut { Op::Cut } else { Op::Add };
-            apply_op(&mut state.body, &tool, op)?;
+            apply_to(state, &tool, op)?;
             state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
         }
@@ -998,7 +1088,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 tool.extend(union_all(parts)?);
             }
             let tool = union_all(tool)?;
-            apply_op(&mut state.body, &tool, Op::Cut)?;
+            apply_to(state, &tool, Op::Cut)?;
             state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
             Ok(())
         }
@@ -1008,6 +1098,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let groups = resolve_edges(state, edges, faces)?;
             let is_fillet = matches!(f.kind, FeatureKind::Fillet { .. });
+            if groups.keys().any(|si| *si >= state.body.len()) {
+                return Err("Surface bodies cannot be filleted or chamfered.".into());
+            }
             for (si, eis) in groups {
                 let solid = &state.body[si];
                 let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
@@ -1020,10 +1113,13 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if state.body.is_empty() {
                 return Err("there is no body to shell".into());
             }
-            let finfo = faces_of(&state.body);
+            let finfo = faces_of(state.all());
             let mut per: HashMap<usize, Vec<u64>> = HashMap::new();
             for r in faces {
                 let fi = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
+                if fi.solid >= state.body.len() {
+                    return Err("Surface bodies cannot be shelled.".into());
+                }
                 per.entry(fi.solid).or_default().push(fi.id);
             }
             for si in 0..state.body.len() {
@@ -1082,7 +1178,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let tool = union_all(tool)?;
             let op = if *cut { Op::Cut } else { Op::Add };
-            apply_op(&mut state.body, &tool, op)?;
+            apply_to(state, &tool, op)?;
             state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
         }
@@ -1103,7 +1199,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             let solid = Solid::loft(sections.iter().map(|s| s.iter()), *ruled).map_err(|e| format!("{e:?}"))?;
             let tool = vec![solid];
             let op = if *cut { Op::Cut } else { Op::Add };
-            apply_op(&mut state.body, &tool, op)?;
+            apply_to(state, &tool, op)?;
             state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
         }
@@ -1116,6 +1212,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let mut chosen: Vec<usize> = vec![];
             for m in bodies {
+                if m.surface {
+                    return Err("Select solid bodies.".into());
+                }
                 let hit = (0..state.info.len())
                     .filter(|i| !chosen.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
                     .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
@@ -1192,26 +1291,26 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             let fr = plane_frame(doc, state, plane)?;
             let (o, nrm) = (k(fr.origin), k(fr.normal()));
             if features.is_empty() {
-                let mirrored: Vec<Solid> = state.body.iter().cloned().map(|s| s.mirror(o, nrm)).collect();
-                apply_op(&mut state.body, &mirrored, Op::Add)?;
+                let mirrored: Vec<Solid> = state.body[state.apart..].iter().cloned().map(|s| s.mirror(o, nrm)).collect();
+                apply_to(state, &mirrored, Op::Add)?;
                 return Ok(());
             }
             for id in features {
                 let tool = state.tools.get(id).cloned().ok_or("feature to mirror has no geometry")?;
                 let m: Vec<Solid> = tool.solids.into_iter().map(|s| s.mirror(o, nrm)).collect();
-                apply_op(&mut state.body, &m, tool.op)?;
+                apply_to(state, &m, tool.op)?;
             }
             Ok(())
         }
         FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2 } => {
-            let (_, mut v) = resolve_axis(state, dir)?;
+            let (_, mut v) = resolve_axis(doc, state, dir)?;
             if *reverse {
                 v = -v;
             }
             let mut offsets = vec![];
             let (v2, s2, c2) = match dir2 {
                 Some((a, rev, s, c)) => {
-                    let (_, mut w) = resolve_axis(state, a)?;
+                    let (_, mut w) = resolve_axis(doc, state, a)?;
                     if *rev {
                         w = -w;
                     }
@@ -1230,7 +1329,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             pattern(state, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing } => {
-            let (o, mut ax) = resolve_axis(state, axis)?;
+            let (o, mut ax) = resolve_axis(doc, state, axis)?;
             if *reverse {
                 ax = -ax;
             }
@@ -1257,7 +1356,7 @@ fn pattern(state: &mut State, features: &[FeatureId], instances: impl Fn(&Solid)
         for s in &tool.solids {
             all.extend(instances(s));
         }
-        apply_op(&mut state.body, &all, tool.op)?;
+        apply_to(state, &all, tool.op)?;
     }
     Ok(())
 }

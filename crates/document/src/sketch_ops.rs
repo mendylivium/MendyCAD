@@ -455,6 +455,28 @@ pub fn chain(s: &Sketch, e: EntityId) -> (Vec<(EntityId, bool)>, bool) {
     (out, false)
 }
 
+/// A point on the other side of an entity than `side`, for [`offset`].
+pub fn other_side(s: &Sketch, e: EntityId, side: DVec2) -> DVec2 {
+    match s.entities[e].kind {
+        EntityKind::Spline { id } => {
+            let pts = s.splines[id].points.iter().map(|p| s.p(*p));
+            let near = pts.min_by(|a, b| a.distance(side).total_cmp(&b.distance(side))).unwrap_or(side);
+            near * 2.0 - side
+        }
+        _ => match curve_of(s, e) {
+            Some(Curve::Seg(a, b)) => {
+                let d = (b - a).normalize_or_zero();
+                (a + d * d.dot(side - a)) * 2.0 - side
+            }
+            Some(Curve::Arc(c, r, ..)) => {
+                let out = (side - c).try_normalize().unwrap_or(DVec2::X);
+                c + out * if c.distance(side) < r { r * 2.0 } else { r * 0.5 }
+            }
+            _ => side,
+        },
+    }
+}
+
 /// Offset the chain through `e` by `dist`, towards `side`.
 /// Ok(false) means the copy was made without a driving offset relation.
 pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2) -> Result<bool, String> {

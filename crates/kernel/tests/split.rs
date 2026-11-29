@@ -76,7 +76,7 @@ const ZIGZAG: [(f64, f64); 4] = [(-5., -15.), (-5., 0.), (5., 0.), (5., 15.)];
     let q = s.add_point(DVec2::ZERO);
     s.add_line(q, p, false);
     assert!(!sketch_ops::drop_unused_references(&mut s));
-    let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(FaceRef { point: DVec3::new(0., 0., 10.), normal: DVec3::Z }), sketch: s });
+    let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(FaceRef { point: DVec3::new(0., 0., 10.), normal: DVec3::Z, radius: 0. }), sketch: s });
     if let FeatureKind::Sketch { sketch, .. } = &mut d.features[0].kind {
         for pt in &mut sketch.points { pt.pos.x *= 1.5; }
     }

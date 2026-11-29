@@ -3,9 +3,12 @@
 use super::*;
 use mendy_document::extra::{CombineOp, Extra};
 
-fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
+pub(super) fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
     let mut out: Vec<usize> = vec![];
     for m in marks {
+        if m.surface {
+            return Err("Select solid bodies.".into());
+        }
         let hit = (0..state.info.len())
             .filter(|i| !out.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
             .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
@@ -66,13 +69,27 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::DeleteBody { bodies: marks, keep } => {
-            let picked = bodies(state, marks)?;
+            let (sheets, solids): (Vec<BodyMark>, Vec<BodyMark>) = marks.iter().copied().partition(|m| m.surface);
+            let picked = bodies(state, &solids)?;
+            let mut picked_surf: Vec<usize> = vec![];
+            for m in &sheets {
+                let hit = (0..state.surf_info.len())
+                    .filter(|i| !picked_surf.contains(i) && (0.5..2.0).contains(&(state.surf_info[*i].volume / m.volume)))
+                    .min_by(|a, b| state.surf_info[*a].center.distance(m.center).total_cmp(&state.surf_info[*b].center.distance(m.center)))
+                    .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
+                picked_surf.push(hit);
+            }
             let mut i = 0;
             state.body.retain(|_| {
                 i += 1;
                 picked.contains(&(i - 1)) == *keep
             });
-            if state.body.is_empty() {
+            let mut i = 0;
+            state.surf.retain(|_| {
+                i += 1;
+                picked_surf.contains(&(i - 1)) == *keep
+            });
+            if state.body.is_empty() && state.surf.is_empty() {
                 return Err("At least one body must remain.".into());
             }
             Ok(())
@@ -141,7 +158,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         }
         Extra::Axis { along, planes } => {
             let axis = match (along, planes) {
-                (Some(a), _) => resolve_axis(state, a)?,
+                (Some(a), _) => resolve_axis(doc, state, a)?,
                 (None, [Some(p), Some(q)]) => {
                     let (p, q) = (plane_frame(doc, state, p)?, plane_frame(doc, state, q)?);
                     let dir = p.normal().cross(q.normal());
@@ -159,7 +176,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         }
         Extra::PlaneAngle { base, axis, angle_deg } => {
             let base = plane_frame(doc, state, base.as_ref().ok_or("Select the first plane.")?)?;
-            let (o, a) = resolve_axis(state, axis.as_ref().ok_or("Select the axis or edge to turn about.")?)?;
+            let (o, a) = resolve_axis(doc, state, axis.as_ref().ok_or("Select the axis or edge to turn about.")?)?;
             if base.normal().dot(a).abs() > 1e-6 {
                 return Err("The axis must lie along the plane.".into());
             }
@@ -177,8 +194,14 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             state.frames.insert(f.id, a.offset(gap / 2.0));
             Ok(())
         }
-        Extra::PlaneNormal { curve, at_end } => {
-            let pts = chain_of(doc, state, *curve)?;
+        Extra::PlaneNormal { curve, at_end, line } => {
+            let pts = match line {
+                Some(e) => {
+                    let (a, b) = sketch_line(doc, state, *curve, *e)?;
+                    vec![a, b]
+                }
+                None => chain_of(doc, state, *curve)?,
+            };
             let n = pts.len();
             if n < 2 {
                 return Err("The curve is too short.".into());
@@ -221,6 +244,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             state.paths.insert(f.id, vec![e]);
             Ok(())
         }
+        Extra::FillPattern { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
     }
 }
 
@@ -274,7 +298,7 @@ fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickn
     if tool.is_empty() {
         return Err("The rib does not meet the model on this side. Flip the material side.".into());
     }
-    apply_op(&mut state.body, &tool, Op::Add)?;
+    apply_to(state, &tool, Op::Add)?;
     state.tools.insert(f.id, Tool { solids: tool, op: Op::Add });
     Ok(())
 }
@@ -282,7 +306,7 @@ fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickn
 fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f64, reverse: bool, left: bool) -> Result<(), String> {
     let map = resolve_edges(state, std::slice::from_ref(edge), &[])?;
     let (si, ei) = map.into_iter().next().ok_or("The edge no longer exists.")?;
-    let pts = polyline(state.body[si].iter_edge().nth(ei[0]).ok_or("The edge no longer exists.")?);
+    let pts = polyline(state.body.get(si).ok_or("Select an edge of a solid body.")?.iter_edge().nth(ei[0]).ok_or("The edge no longer exists.")?);
     let (o, n) = circle_from_polyline(&pts).ok_or("Select a circular edge.")?;
     let r = pts[0].distance(o);
     let x = (pts[0] - o).normalize();
@@ -317,7 +341,7 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
     let prof: Vec<Edge> = (0..3).map(|i| Edge::line(k(corner[i]), k(corner[(i + 1) % 3])).map_err(|e| format!("{e:?}"))).collect::<Result<_, _>>()?;
     let cut = Solid::sweep(&prof, &[spine], ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
     let tool = vec![cut];
-    apply_op(&mut state.body, &tool, Op::Cut)?;
+    apply_to(state, &tool, Op::Cut)?;
     state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
     Ok(())
 }

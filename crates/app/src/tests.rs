@@ -23,7 +23,7 @@ impl Rig {
         w.init_resource::<SnapViz>();
         w.init_resource::<ClickTimer>();
         w.init_resource::<Time>();
-        w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true });
+        w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true });
         w.insert_non_send(KernelRes(mendy_kernel::Kernel::new()));
         Rig(w)
     }
@@ -629,4 +629,25 @@ impl Rig {
     sk.solve();
     r.drag(DVec3::new(9., 18., 0.), DVec3::new(8., 10.2, 0.));
     assert_eq!(r.on_line(), 1, "{:?}", r.cad().status);
+}
+
+#[test]
+fn perspective_round_trip() {
+    let vi = ViewInfo { target: Vec3::new(1., 2., 3.), rot: Quat::from_rotation_y(0.4), scale: 0.1, eye: Some(250.), viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true };
+    let s = Vec2::new(120., 640.);
+    let (o, d) = vi.ray(s);
+    for t in [-100., 0., 300.] {
+        let p = o + d * t;
+        assert!(vi.to_screen(p).distance(s) < 0.05, "{:?}", vi.to_screen(p));
+        assert!((vi.depth(p) - t).abs() < 0.01);
+    }
+}
+
+#[test]
+fn offset_other_side() {
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::new(10., 0.)));
+    let e = s.add_line(a, b, false);
+    let p = mendy_document::sketch_ops::other_side(&s, e, DVec2::new(3., 2.));
+    assert!(p.distance(DVec2::new(3., -2.)) < 1e-9);
 }

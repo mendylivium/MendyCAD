@@ -434,6 +434,10 @@ pub fn sketch_input(
         apply_xform(&mut cad, k);
         return;
     }
+    if sess.tool == SketchTool::Offset && sess.ts.offset_pick.is_some() && (keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
+        apply_offset(&mut cad);
+        return;
+    }
     if sess.tool == SketchTool::Mirror && (keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
         // Right-click moves on to the next box, then accepts.
         if sess.ts.mirror_axis.is_none() && !sess.ts.mirror_pick_axis && !sess.ts.mirror_list.is_empty() {
@@ -592,6 +596,9 @@ pub fn sketch_input(
             run_op(&mut cad, |s| if round { sketch_ops::fillet(s, a, b, r).map(|_| true) } else { sketch_ops::chamfer(s, a, b, d).map(|_| true) });
         }
         SketchTool::Offset => {
+            if over && !sess.ts.offset_locked && sess.ts.offset_pick.is_some() {
+                cad.sketch.as_mut().unwrap().ts.offset_side = Some(qraw);
+            }
             if !pressed {
                 return;
             }
@@ -599,16 +606,12 @@ pub fn sketch_input(
                 None => {
                     if let Some(Sel::SkEntity(e)) = hover {
                         cad.selection = sketch_ops::chain(sk, e).0.into_iter().map(|(i, _)| Sel::SkEntity(i)).collect();
-                        cad.sketch.as_mut().unwrap().ts.offset_pick = Some(e);
+                        let ts = &mut cad.sketch.as_mut().unwrap().ts;
+                        ts.offset_pick = Some(e);
+                        ts.offset_side = Some(qraw);
                     }
                 }
-                Some(e) => {
-                    let d = cad.offset_dist;
-                    if run_op(&mut cad, |s| sketch_ops::offset(s, e, d, qraw)) {
-                        cad.sketch.as_mut().unwrap().ts = ToolState::default();
-                        cad.selection.clear();
-                    }
-                }
+                Some(_) => apply_offset(&mut cad),
             }
         }
         SketchTool::Convert => {
@@ -988,6 +991,29 @@ pub fn finish_spline(cad: &mut Cad, closed: bool) {
 }
 
 /// Run an editing operation as one undoable step.
+/// Make the offset as previewed.
+pub fn apply_offset(cad: &mut Cad) {
+    let Some((Some(e), Some(side))) = cad.sketch.as_ref().map(|s| (s.ts.offset_pick, s.ts.offset_side)) else {
+        cad.set_status("Click the entity to offset.");
+        return;
+    };
+    let (d, both) = (cad.offset_dist, cad.offset_both);
+    if run_op(cad, |s| {
+        // On a copy: when the second one fails, neither is made.
+        let mut next = s.clone();
+        let mut linked = sketch_ops::offset(&mut next, e, d, side)?;
+        if both {
+            let other = sketch_ops::other_side(s, e, side);
+            linked &= sketch_ops::offset(&mut next, e, d, other)?;
+        }
+        *s = next;
+        Ok(linked)
+    }) {
+        cad.sketch.as_mut().unwrap().ts = ToolState::default();
+        cad.selection.clear();
+    }
+}
+
 pub fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String>) -> bool {
     cad.checkpoint();
     match op(cad.active_sketch_mut().unwrap()) {

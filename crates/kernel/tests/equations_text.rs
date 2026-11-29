@@ -75,7 +75,7 @@ fn add_text(s: &mut Sketch, text: &str, height: f64) {
     for cut in [false, true] {
         let (mut d, ..) = plate();
         d.globals = vec![var("code", VarKind::Text, "B8")];
-        let top = FaceRef { point: DVec3::new(20., 10., 10.), normal: DVec3::Z };
+        let top = FaceRef { point: DVec3::new(20., 10., 10.), normal: DVec3::Z, radius: 0. };
         let mut s = Sketch::new();
         add_text(&mut s, "A{code}", 8.);
         let t = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });

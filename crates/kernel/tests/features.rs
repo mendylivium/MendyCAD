@@ -24,7 +24,7 @@ fn block() -> (Document, FeatureId) {
     let e = d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
     (d, e)
 }
-fn top() -> FaceRef { FaceRef { point: DVec3::new(0., 0., 10.), normal: DVec3::Z } }
+fn top() -> FaceRef { FaceRef { point: DVec3::new(0., 0., 10.), normal: DVec3::Z, radius: 0. } }
 fn build(d: &Document) -> BuildOutput {
     let o = Kernel::new().rebuild(d, None);
     assert!(o.errors.is_empty(), "{:?}", o.errors);

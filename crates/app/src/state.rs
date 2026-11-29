@@ -12,6 +12,8 @@ pub enum Sel {
     Plane(StdPlane),
     Origin,
     Feature(FeatureId),
+    /// A line of a sketch that is not being edited.
+    SketchLine(FeatureId, EntityId),
     /// Index into the current [`BuildOutput::faces`].
     Face(usize),
     /// Index into the current [`BuildOutput::edges`].
@@ -124,6 +126,9 @@ pub struct ToolState {
     pub left_start: bool,
     /// Offset Entities: the picked entity.
     pub offset_pick: Option<EntityId>,
+    /// Where the offset goes, and whether Reverse has fixed that.
+    pub offset_side: Option<DVec2>,
+    pub offset_locked: bool,
     /// Mirror Entities: what to mirror, about which line, and which of the two
     /// selection boxes is active.
     pub mirror_list: Vec<EntityId>,
@@ -228,7 +233,7 @@ impl CadCmd {
         }
     }
     pub fn needs_sketch(self) -> bool {
-        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix))
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix | mendy_document::extra::ExtraKind::Wrap | mendy_document::extra::ExtraKind::SurfaceExtrude))
     }
 }
 
@@ -249,6 +254,8 @@ pub enum PmFocus {
     Profile,
     Path,
     Sections,
+    /// Feature Scope
+    Scope,
     /// Selection box of an extra feature.
     Extra(u8),
 }
@@ -259,6 +266,7 @@ pub struct PmState {
     /// Feature being edited (Edit Feature) or None for a new one.
     pub editing: Option<FeatureId>,
     pub draft: FeatureKind,
+    pub scope: Scope,
     pub focus: PmFocus,
     /// Labels for selection boxes (display only).
     pub error: Option<String>,
@@ -282,6 +290,7 @@ pub enum DisplayStyle {
 pub enum CmTab {
     Features,
     Sketch,
+    Surfaces,
     Evaluate,
 }
 
@@ -322,6 +331,9 @@ pub struct Cad {
     pub dirty_file: bool,
     pub status: String,
     pub display: DisplayStyle,
+    pub perspective: bool,
+    /// Item pointed at in a PropertyManager list.
+    pub pm_hot: Option<Sel>,
     pub show_planes: bool,
     pub show_relations: bool,
     pub cm_tab: CmTab,
@@ -342,6 +354,7 @@ pub struct Cad {
     pub zoom_step: f32,
     pub fillet_radius: f64,
     pub offset_dist: f64,
+    pub offset_both: bool,
     pub equations_open: bool,
     pub eq_editing: bool,
     pub eq_errors: Vec<String>,
@@ -412,6 +425,8 @@ impl Default for Cad {
             dirty_file: false,
             status: String::new(),
             display: DisplayStyle::ShadedEdges,
+            perspective: false,
+            pm_hot: None,
             show_planes: false,
             show_relations: true,
             cm_tab: CmTab::Features,
@@ -430,6 +445,7 @@ impl Default for Cad {
             zoom_step: 1.0,
             fillet_radius: 2.0,
             offset_dist: 2.0,
+            offset_both: false,
             equations_open: false,
             eq_editing: false,
             eq_errors: vec![],
@@ -518,11 +534,11 @@ impl Cad {
     /// The body a mark stands for in the present view.
     pub fn find_body(&self, m: &BodyMark) -> Option<usize> {
         let b = &self.out.bodies;
-        (0..b.len()).filter(|i| (0.5..2.0).contains(&(b[*i].volume / m.volume))).min_by(|x, y| b[*x].center.distance(m.center).total_cmp(&b[*y].center.distance(m.center)))
+        (0..b.len()).filter(|i| b[*i].surface == m.surface && (0.5..2.0).contains(&(b[*i].volume / m.volume))).min_by(|x, y| b[*x].center.distance(m.center).total_cmp(&b[*y].center.distance(m.center)))
     }
 
     pub fn body_mark(&self, body: usize) -> Option<BodyMark> {
-        self.out.bodies.get(body).map(|b| BodyMark { center: b.center, volume: b.volume })
+        self.out.bodies.get(body).map(|b| BodyMark { center: b.center, volume: b.volume, surface: b.surface })
     }
 
     /// Body a picked item belongs to.
@@ -548,7 +564,7 @@ impl Cad {
     }
 
     fn marks(&self) -> Vec<BodyMark> {
-        let now = self.out.bodies.iter().enumerate().filter(|(i, _)| self.body_hidden(*i)).map(|(_, b)| BodyMark { center: b.center, volume: b.volume });
+        let now = self.out.bodies.iter().enumerate().filter(|(i, _)| self.body_hidden(*i)).map(|(_, b)| BodyMark { center: b.center, volume: b.volume, surface: b.surface });
         self.hidden_elsewhere.iter().copied().chain(now).collect()
     }
 
@@ -560,7 +576,7 @@ impl Cad {
         for m in &self.doc.hidden {
             let fits = |b: &mendy_kernel::BodyInfo| {
                 let ratio = b.volume / m.volume;
-                (0.55..1.8).contains(&ratio) && b.center.distance(m.center) <= reach
+                b.surface == m.surface && (0.55..1.8).contains(&ratio) && b.center.distance(m.center) <= reach
             };
             let hit = (0..hidden.len()).filter(|i| !hidden[*i] && fits(&self.out.bodies[*i])).min_by(|a, b| self.out.bodies[*a].center.distance(m.center).total_cmp(&self.out.bodies[*b].center.distance(m.center)));
             match hit {

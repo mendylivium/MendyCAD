@@ -30,7 +30,7 @@ fn slot() -> Sketch {
         let mut d = extruded(slot());
         let o = Kernel::new().rebuild(&d, None);
         let b = o.bodies[0];
-        d.add_feature(FeatureKind::CopyBody { bodies: vec![BodyMark { center: b.center, volume: b.volume }], copy, count, delta: DVec3::new(0., 50., 0.), origin: DVec3::ZERO, angles_deg: DVec3::ZERO });
+        d.add_feature(FeatureKind::CopyBody { bodies: vec![BodyMark { center: b.center, volume: b.volume, surface: false }], copy, count, delta: DVec3::new(0., 50., 0.), origin: DVec3::ZERO, angles_deg: DVec3::ZERO });
         let p = Kernel::new().rebuild(&d, None);
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(p.solid_count, n);
@@ -42,7 +42,7 @@ fn slot() -> Sketch {
 #[test] fn touching_copies_stay_separate() {
     let mut d = extruded(slot());
     let b = Kernel::new().rebuild(&d, None).bodies[0];
-    d.add_feature(FeatureKind::CopyBody { bodies: vec![BodyMark { center: b.center, volume: b.volume }], copy: true, count: 1, delta: DVec3::new(0., 10., 0.), origin: DVec3::ZERO, angles_deg: DVec3::ZERO });
+    d.add_feature(FeatureKind::CopyBody { bodies: vec![BodyMark { center: b.center, volume: b.volume, surface: false }], copy: true, count: 1, delta: DVec3::new(0., 10., 0.), origin: DVec3::ZERO, angles_deg: DVec3::ZERO });
     assert_eq!(Kernel::new().rebuild(&d, None).solid_count, 2);
 }
 #[test] fn splines_extrude() {

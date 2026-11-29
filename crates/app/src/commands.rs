@@ -109,7 +109,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             }
             // Start with the copy clear of the original.
             let step = cad.out.bbox.map_or(50.0, |(lo, hi)| (hi.x - lo.x + 10.0).round());
-            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).collect(), copy: true, count: 1, delta: DVec3::new(step, 0.0, 0.0), origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
+            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).filter(|m| !m.surface).collect(), copy: true, count: 1, delta: DVec3::new(step, 0.0, 0.0), origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
         }
         CadCmd::Helix => FeatureKind::Helix { sketch: sketch.unwrap_or(NO_SKETCH), pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: true },
         CadCmd::SweepBoss | CadCmd::SweepCut => {
@@ -167,7 +167,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     };
     let focus = if matches!(cmd, CadCmd::Mirror | CadCmd::LinearPattern | CadCmd::CircularPattern) && selected_tool_features(cad).is_empty() { PmFocus::Features } else { focus };
     let picked = std::mem::take(&mut cad.selection);
-    cad.pm = Some(PmState { cmd, editing: None, draft, focus, error: None, preview_dirty: true });
+    cad.pm = Some(PmState { cmd, editing: None, draft, scope: Scope::default(), focus, error: None, preview_dirty: true });
     if let CadCmd::Extra(_) = cmd {
         // What was selected beforehand fills the boxes.
         for s in picked {
@@ -233,7 +233,7 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         _ => PmFocus::Sketch,
     };
     cad.selection.clear();
-    cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, focus, error: None, preview_dirty: true });
+    cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, scope: f.scope, focus, error: None, preview_dirty: true });
 }
 
 pub fn cancel_pm(cad: &mut Cad) {
@@ -268,10 +268,14 @@ pub fn commit_pm(cad: &mut Cad) {
         Some(id) => {
             if let Some(f) = cad.doc.get_mut(id) {
                 f.kind = pm.draft.clone();
+                f.scope = pm.scope.clone();
             }
         }
         None => {
-            cad.doc.add_feature(pm.draft.clone());
+            let id = cad.doc.add_feature(pm.draft.clone());
+            if let Some(f) = cad.doc.get_mut(id) {
+                f.scope = pm.scope.clone();
+            }
         }
     }
     cad.pm = None;
@@ -291,7 +295,10 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         return crate::extra_ui::pick(cad, s, slot);
     }
     // Resolve refs before borrowing the draft mutably.
-    let axis_feature = crate::extra_ui::axis_of(cad, &s).filter(|a| matches!(a, AxisRef::Feature(_)));
+    let axis_feature = crate::extra_ui::axis_of(cad, &s).filter(|a| matches!(a, AxisRef::Feature(_) | AxisRef::Sketch(..)));
+    if let (Sel::SketchLine(id, e), PmFocus::Plane) = (s, focus) {
+        return crate::extra_ui::plane_through_line(cad, id, e);
+    }
     let face = if let Sel::Face(f) = s { cad.out.faces.get(f).cloned() } else { None };
     let edge = if let Sel::Edge(e) = s { cad.out.edges.get(e).map(|e| e.edge_ref()) } else { None };
     let plane = sel_to_plane(cad, &s);
@@ -353,8 +360,15 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         }
         return false;
     }
+    if focus == PmFocus::Scope {
+        let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)).filter(|m| !m.surface) else { return false };
+        let pm = cad.pm.as_mut().unwrap();
+        toggle(&mut pm.scope.bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
+        pm.preview_dirty = true;
+        return true;
+    }
     if focus == PmFocus::Bodies {
-        let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)) else { return false };
+        let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)).filter(|m| !m.surface) else { return false };
         let pm = cad.pm.as_mut().unwrap();
         if let FeatureKind::CopyBody { bodies, .. } = &mut pm.draft {
             toggle(bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
@@ -583,12 +597,13 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
                 let i = doc.index_of(id).unwrap_or(doc.features.len());
                 if let Some(f) = doc.get_mut(id) {
                     f.kind = pm.draft.clone();
+                    f.scope = pm.scope.clone();
                 }
                 (i, id)
             }
             None => {
                 let at = doc.active_len();
-                doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false });
+                doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false, scope: pm.scope.clone() });
                 doc.rollback = None;
                 (at, DRAFT_ID)
             }

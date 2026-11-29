@@ -5,6 +5,6 @@ edition.workspace = true
 
 [dependencies]
 mendy-document = { path = "../document" }
-cadrum = { version = "0.9", default-features = false }
+cadrum = { path = "../../vendor/cadrum", default-features = false }
 glam.workspace = true
 serde_json.workspace = true

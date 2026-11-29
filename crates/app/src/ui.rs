@@ -221,6 +221,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut boo
                     ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
                     ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
                     ui.separator();
+                    ui.checkbox(&mut cad.perspective, "Perspective");
+                    ui.separator();
                     ui.label(egui::RichText::new("Hide/Show").weak());
                     ui.checkbox(&mut cad.show_planes, "Planes");
                     ui.checkbox(&mut cad.show_relations, "Sketch Relations");
@@ -258,6 +260,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut boo
                         cmd_item(ui, cad, "Hole Wizard...", CadCmd::HoleWizard);
                         cmd_item(ui, cad, "Rib...", CadCmd::Extra(mendy_document::extra::ExtraKind::Rib));
                         cmd_item(ui, cad, "Thread...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thread));
+                        cmd_item(ui, cad, "Wrap...", CadCmd::Extra(mendy_document::extra::ExtraKind::Wrap));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
                         cmd_item(ui, cad, "Delete/Keep Body...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteBody));
@@ -268,6 +271,13 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut boo
                         cmd_item(ui, cad, "Circular Pattern...", CadCmd::CircularPattern);
                         cmd_item(ui, cad, "Curve Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::CurvePattern));
                         cmd_item(ui, cad, "Sketch Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::SketchPattern));
+                        cmd_item(ui, cad, "Fill Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::FillPattern));
+                    });
+                    ui.menu_button("Surface", |ui| {
+                        cmd_item(ui, cad, "Extrude...", CadCmd::Extra(mendy_document::extra::ExtraKind::SurfaceExtrude));
+                    });
+                    ui.menu_button("Face", |ui| {
+                        cmd_item(ui, cad, "Delete...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteFace));
                     });
                     ui.menu_button("Curve", |ui| {
                         cmd_item(ui, cad, "Helix/Spiral...", CadCmd::Helix);
@@ -453,8 +463,8 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles.")]);
                     ui.separator();
                     flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
-                    flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch.")]);
-                    flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model.")]);
+                    flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
+                    flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face.")]);
                     flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
                     ui.separator();
                     flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
@@ -517,6 +527,14 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         (Icon::Check2, "Repair\nSketch", Act::Repair, "Closes tiny gaps and marks open ends."),
                     ]);
                 }
+                CmTab::Surfaces => {
+                    use mendy_document::extra::ExtraKind as X;
+                    let on = cad.pm.is_none();
+                    flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
+                    ui.separator();
+                    flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards.")]);
+                    flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
+                }
                 CmTab::Evaluate => {
                     use crate::evaluate::Colors;
                     let b = |ui: &mut egui::Ui, i: Icon, l: &str, on: bool, tip: &str| icon_button(ui, i, big, Some(l), on, true, tip).clicked();
@@ -557,7 +575,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Evaluate, "Evaluate")] {
+            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Evaluate, "Evaluate")] {
                 let sel = cad.cm_tab == t;
                 let txt = egui::RichText::new(name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
@@ -623,11 +641,19 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
     let mut chosen = None;
     let old = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 0.0;
-    let main = icon_button(ui, icon, size, Some(label), active, enabled || active, tip);
+    // One frame behind the button and its arrow.
+    let frame = ui.painter().add(egui::Shape::Noop);
+    let main = crate::icons::bare_button(ui, icon, size, Some(label), enabled || active, tip);
+    let mut whole = main.rect;
+    let mut hot = main.hovered() && (enabled || active);
     if items.len() > 1 {
         let (r, arrow) = ui.allocate_exact_size(vec2(13.0, main.rect.height()), egui::Sense::click());
-        if arrow.hovered() && enabled {
-            ui.painter().rect(r, 2.0, Color32::from_rgb(229, 241, 251), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)), StrokeKind::Inside);
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&arrow));
+        hot |= enabled && (arrow.hovered() || open);
+        whole = whole.union(r);
+        if hot {
+            // Thin line between the two parts.
+            ui.painter().vline(r.left(), r.y_range().shrink(4.0), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)));
         }
         let c = pos2(r.center().x, r.top() + size / 2.0 + 3.0);
         let col = if enabled { Color32::from_rgb(60, 65, 75) } else { Color32::from_rgb(180, 180, 180) };
@@ -651,6 +677,9 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
                 }
             });
         }
+    }
+    if let Some(s) = crate::icons::button_frame(whole, active, hot) {
+        ui.painter().set(frame, s);
     }
     ui.spacing_mut().item_spacing.x = old;
     if let Some(i) = chosen {
@@ -756,7 +785,7 @@ fn hint(cad: &Cad) -> String {
             SketchTool::SmartDim => "Select one or two entities, then click to place the dimension.".into(),
             SketchTool::TangentArc => "Click the end point of a line or arc, then the end of the tangent arc.".into(),
             SketchTool::Fillet => "Click a corner, or two lines, to round it.".into(),
-            SketchTool::Offset if s.ts.offset_pick.is_some() => "Move to the side to offset towards, then click.".into(),
+            SketchTool::Offset if s.ts.offset_pick.is_some() => "Move to the side to offset towards, or use Reverse, then click or press Enter.".into(),
             SketchTool::Offset => "Click an entity; its whole chain is offset.".into(),
             SketchTool::Shape(k) => k.hint().into(),
             SketchTool::Chamfer => "Click a corner, or two lines, to bevel it.".into(),
@@ -897,6 +926,10 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::PlaneAngle | X::PlaneMid | X::PlaneNormal => Icon::Plane,
         X::Curve => Icon::Curve,
         X::TaperHelix => Icon::Helix,
+        X::FillPattern => Icon::FillPattern,
+        X::Wrap => Icon::Wrap,
+        X::SurfaceExtrude => Icon::SurfExtrude,
+        X::DeleteFace => Icon::DeleteFace,
     }
 }
 
@@ -961,7 +994,8 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let r = tree_row(ui, Icon::Material, &format!("Material <{}>", material.as_deref().unwrap_or("not specified")), 14.0, false, false, material.is_none(), false);
     r.context_menu(|ui| crate::evaluate::material_menu(ui, cad));
     if !cad.out.bodies.is_empty() {
-        body_folder(ui, cad, additive, &mut hover);
+        body_folder(ui, cad, additive, &mut hover, false);
+        body_folder(ui, cad, additive, &mut hover, true);
     }
     for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
         let s = Sel::Plane(p);
@@ -1040,7 +1074,8 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             continue;
         }
-        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 }, cad.is_selected(sel), cad.hover == Some(sel), rolled || f.suppressed, err.is_some());
+        let hideable = can_hide(cad, f.id);
+        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 }, cad.is_selected(sel), cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
         if is_top {
             row_rects.push((i, r.rect));
         }
@@ -1056,6 +1091,22 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         let is_sketch = matches!(f.kind, FeatureKind::Sketch { .. });
         r.context_menu(|ui| {
+            let is_plane = f.kind.is_plane();
+            if is_plane && cad.pm.is_none() && cad.sketch.is_none() && ui.button("Sketch").clicked() {
+                action = Some((f.id, "sketch_on"));
+                ui.close();
+            }
+            if let Some(fr) = cad.out.frames.get(&f.id).copied() {
+                if ui.button("Normal To").clicked() {
+                    cad.view_requests.push(ViewRequest::NormalTo(fr));
+                    ui.close();
+                }
+            }
+            if hideable && ui.button(if cad.doc.visible(f.id) { "Hide" } else { "Show" }).clicked() {
+                action = Some((f.id, "show_hide"));
+                ui.close();
+            }
+            ui.separator();
             if is_sketch {
                 if ui.button("Edit Sketch").clicked() {
                     action = Some((f.id, "edit_sketch"));
@@ -1071,16 +1122,6 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                         action = Some((s, "edit_sketch"));
                         ui.close();
                     }
-                }
-            }
-            if let Some(fr) = cad.out.frames.get(&f.id).copied() {
-                if ui.button("Normal To").clicked() {
-                    cad.view_requests.push(ViewRequest::NormalTo(fr));
-                    ui.close();
-                }
-                if !is_sketch && ui.button("Sketch").clicked() {
-                    action = Some((f.id, "sketch_on"));
-                    ui.close();
                 }
             }
             ui.separator();
@@ -1132,6 +1173,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
                 cad.needs_rebuild = true;
             }
+            "show_hide" => show_hide(cad, id),
             "rollback" => {
                 cad.doc.rollback = cad.doc.index_of(id);
                 cad.needs_rebuild = true;
@@ -1163,10 +1205,36 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     }
 }
 
-/// Solid Bodies folder: expands to the list of bodies.
-fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Option<Sel>) {
-    let n = cad.out.bodies.len();
-    let row = tree_row(ui, Icon::Folder, &format!("Solid Bodies({n})"), 14.0, false, false, false, false);
+/// Sketches, curves, planes and axes can be hidden and shown.
+fn can_hide(cad: &Cad, id: FeatureId) -> bool {
+    use mendy_document::extra::Extra;
+    cad.doc.get(id).is_some_and(|f| f.kind.is_plane() || f.kind.is_curve() || matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::Extra(Extra::Axis { .. })))
+}
+
+fn show_hide(cad: &mut Cad, id: FeatureId) {
+    cad.checkpoint();
+    let on = !cad.doc.visible(id);
+    // Several selected: the command applies to all of them.
+    let mut ids: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).filter(|f| can_hide(cad, *f)).collect();
+    if !ids.contains(&id) {
+        ids = vec![id];
+    }
+    for f in ids {
+        cad.doc.set_visible(f, on);
+    }
+    cad.selection.clear();
+    cad.hover = None;
+}
+
+/// Solid Bodies / Surface Bodies folder: expands to the list of bodies.
+fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Option<Sel>, surface: bool) {
+    let list: Vec<usize> = (0..cad.out.bodies.len()).filter(|i| cad.out.bodies[*i].surface == surface).collect();
+    if list.is_empty() {
+        return;
+    }
+    let row = tree_row(ui, Icon::Folder, &format!("{}({})", if surface { "Surface Bodies" } else { "Solid Bodies" }, list.len()), 14.0, false, false, false, false);
+    let hidden = cad.hidden.clone();
+    let was = move |i: usize| hidden.get(i).copied().unwrap_or(false);
     // Expand / collapse triangle
     let c = pos2(row.rect.left() + 11.0, row.rect.center().y);
     triangle(ui.painter(), c, cad.bodies_open);
@@ -1175,18 +1243,18 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
     }
     row.context_menu(|ui| {
         if ui.button("Show All").clicked() {
-            cad.set_hidden(|_| false);
+            cad.set_hidden(|i| was(i) && !list.contains(&i));
             ui.close();
         }
         if ui.button("Hide All").clicked() {
-            cad.set_hidden(|_| true);
+            cad.set_hidden(|i| was(i) || list.contains(&i));
             ui.close();
         }
     });
     if !cad.bodies_open {
         return;
     }
-    for i in 0..n {
+    for i in list {
         let sel = Sel::Body(i);
         let hidden = cad.body_hidden(i);
         let label = cad.body_name(i);
@@ -1229,7 +1297,7 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
         cad.set_hidden(|i| !group.contains(&i));
         ui.close();
     }
-    if cad.pm.is_none() && cad.sketch.is_none() && ui.button("Move/Copy Body...").clicked() {
+    if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && ui.button("Move/Copy Body...").clicked() {
         cad.selection = group.iter().map(|b| Sel::Body(*b)).collect();
         commands::start_command(cad, CadCmd::CopyBody);
         ui.close();
@@ -1412,6 +1480,126 @@ pub fn sel_box(ui: &mut egui::Ui, items: &[String], focused: bool, empty_hint: &
     .inner
 }
 
+/// What was taken out of a selection list.
+#[derive(Clone, Copy)]
+pub enum Removed {
+    One(usize),
+    All,
+}
+
+impl Removed {
+    pub fn from<T>(self, v: &mut Vec<T>) {
+        match self {
+            Removed::One(i) if i < v.len() => {
+                v.remove(i);
+            }
+            Removed::One(_) => {}
+            Removed::All => v.clear(),
+        }
+    }
+}
+
+pub struct SelList {
+    pub clicked: bool,
+    pub removed: Option<Removed>,
+    /// Item to point out in the graphics area.
+    pub hot: Option<usize>,
+}
+
+/// In these lists the Delete key belongs to the sketch.
+const SKETCH_HINT: &str = "Click or box-select entities";
+
+/// Selection box whose items can be taken out one by one: with the x, with
+/// the Delete key, or from the right-click menu.
+pub fn sel_list(ui: &mut egui::Ui, items: &[String], focused: bool, empty_hint: &str) -> SelList {
+    let id = egui::Id::new(("sel_list", empty_hint));
+    let old = ui.ctx().data_mut(|d| d.get_temp::<usize>(id)).filter(|i| *i < items.len());
+    let mut picked = old;
+    let mut out = SelList { clicked: false, removed: None, hot: None };
+    ui.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::hover());
+        let c = icon.center();
+        ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -7.0), c + vec2(7.0, 0.0), c + vec2(0.0, 7.0), c + vec2(-7.0, 0.0)], Color32::from_rgb(120, 170, 235), Stroke::new(1.0, Color32::from_rgb(40, 90, 170))));
+        let w = ui.available_width();
+        let rows = items.len().clamp(2, 8) as f32;
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, rows * 18.0 + 6.0), egui::Sense::click());
+        let (fill, line) = if focused { (Color32::from_rgb(205, 228, 250), ACCENT) } else { (Color32::WHITE, Color32::from_rgb(160, 168, 180)) };
+        ui.painter().rect(rect, 0.0, fill, Stroke::new(1.0, line), StrokeKind::Inside);
+        if resp.clicked() {
+            out.clicked = true;
+            picked = None;
+        }
+        if items.is_empty() {
+            let p = ui.painter_at(rect.shrink(1.0));
+            let g = p.layout(empty_hint.to_string(), FontId::proportional(11.5), Color32::from_rgb(110, 118, 130), w - 12.0);
+            p.galley(rect.min + vec2(6.0, 4.0), g, Color32::GRAY);
+            return;
+        }
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(3.0)).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(id));
+        child.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt(id).max_height(rows * 18.0).auto_shrink([false, false]).show(&mut child, |ui| {
+            for (i, t) in items.iter().enumerate() {
+                let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::click());
+                let over = ui.rect_contains_pointer(r);
+                if picked == Some(i) {
+                    ui.painter().rect_filled(r, 0.0, Color32::from_rgb(120, 175, 235));
+                } else if over {
+                    ui.painter().rect_filled(r, 0.0, Color32::from_rgb(180, 212, 245));
+                }
+                let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                p.text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, t, FontId::proportional(12.5), Color32::from_rgb(20, 20, 20));
+                if over || picked == Some(i) {
+                    let xr = ERect::from_center_size(pos2(r.right() - 9.0, r.center().y), egui::Vec2::splat(16.0));
+                    let x = ui.interact(xr, id.with(("x", i)), egui::Sense::click());
+                    let col = if x.hovered() { Color32::from_rgb(200, 0, 0) } else { Color32::from_rgb(70, 80, 95) };
+                    for s in [1.0, -1.0] {
+                        ui.painter().line_segment([xr.center() + vec2(-3.5, -3.5 * s), xr.center() + vec2(3.5, 3.5 * s)], Stroke::new(1.6, col));
+                    }
+                    if x.clicked() {
+                        out.removed = Some(Removed::One(i));
+                    }
+                }
+                if row.clicked() || row.secondary_clicked() {
+                    out.clicked = true;
+                    picked = Some(i);
+                }
+                if over || (picked == Some(i) && out.hot.is_none()) {
+                    out.hot = Some(i);
+                }
+                row.context_menu(|ui| {
+                    if ui.button("Delete").clicked() {
+                        out.removed = Some(Removed::One(i));
+                        ui.close();
+                    }
+                    if ui.button("Clear Selections").clicked() {
+                        out.removed = Some(Removed::All);
+                        ui.close();
+                    }
+                });
+            }
+        });
+        // Not while a number is being typed.
+        if let (Some(i), true) = (picked, ui.ctx().memory(|m| m.focused().is_none())) {
+            if focused && empty_hint != SKETCH_HINT && ui.input(|x| x.key_pressed(egui::Key::Delete)) {
+                out.removed = Some(Removed::One(i));
+            }
+        }
+    });
+    if out.removed.is_some() {
+        picked = None;
+        out.hot = None;
+    }
+    ui.ctx().data_mut(|d| match picked {
+        Some(i) => {
+            d.insert_temp(id, i);
+        }
+        None => {
+            d.remove::<usize>(id);
+        }
+    });
+    out
+}
+
 /// Draw the small icon of a common field. Returns false if it has none.
 fn field_icon(p: &egui::Painter, r: ERect, label: &str) -> bool {
     let c = r.center();
@@ -1579,9 +1767,69 @@ fn info_row(ui: &mut egui::Ui, text: &str, color: Color32) {
     bold(&ui.painter_at(r), pos2(r.left() + 24.0, r.center().y), text, 12.5, color);
 }
 
+/// Feature Scope: which bodies the feature merges with or cuts.
+fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<Sel>) {
+    let own_body = match &pm.draft {
+        FeatureKind::Extrude { cut: false, params, .. } => !params.merge,
+        FeatureKind::Revolve { cut: false, .. } | FeatureKind::Sweep { cut: false, .. } | FeatureKind::Loft { cut: false, .. } => {
+            let mut merge = !pm.scope.separate;
+            group_opt(ui, "Options", |ui| {
+                ui.checkbox(&mut merge, "Merge result");
+            });
+            pm.scope.separate = !merge;
+            !merge
+        }
+        _ => false,
+    };
+    let several = cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
+    if !pm.draft.has_scope() || own_body || (!several && pm.scope.all) {
+        if pm.focus == PmFocus::Scope {
+            pm.focus = first_focus(&pm.draft);
+        }
+        return;
+    }
+    let title = if matches!(&pm.draft, FeatureKind::Mirror { features, .. } if features.is_empty()) { "Bodies to Mirror" } else { "Feature Scope" };
+    group_opt(ui, title, |ui| {
+        let was = pm.scope.all;
+        ui.radio_value(&mut pm.scope.all, true, "All bodies it touches");
+        ui.radio_value(&mut pm.scope.all, false, "Selected bodies");
+        if was && !pm.scope.all {
+            pm.focus = PmFocus::Scope;
+        } else if !was && pm.scope.all && pm.focus == PmFocus::Scope {
+            pm.focus = first_focus(&pm.draft);
+        }
+        if !pm.scope.all {
+            let items: Vec<String> = pm.scope.bodies.iter().map(|m| cad.find_body(m).map(|b| cad.body_name(b)).unwrap_or_else(|| "(missing body)".to_string())).collect();
+            let l = sel_list(ui, &items, pm.focus == PmFocus::Scope, "Click the bodies to affect");
+            if l.clicked {
+                pm.focus = PmFocus::Scope;
+            }
+            if let Some(b) = l.hot.and_then(|i| pm.scope.bodies.get(i)).and_then(|m| cad.find_body(m)) {
+                *hot = Some(Sel::Body(b));
+            }
+            if let Some(r) = l.removed {
+                r.from(&mut pm.scope.bodies);
+            }
+        }
+    });
+}
+
+/// Where picks go when the Feature Scope no longer takes them.
+fn first_focus(k: &FeatureKind) -> PmFocus {
+    match k {
+        FeatureKind::Sweep { .. } => PmFocus::Profile,
+        FeatureKind::Loft { .. } => PmFocus::Sections,
+        FeatureKind::Hole { .. } => PmFocus::HoleFace,
+        FeatureKind::Mirror { .. } | FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } => PmFocus::Features,
+        FeatureKind::Extra(_) => PmFocus::Extra(0),
+        _ => PmFocus::Sketch,
+    }
+}
+
 fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut pm = cad.pm.clone().unwrap();
-    let before = pm.draft.clone();
+    let before = (pm.draft.clone(), pm.scope.clone());
+    let mut hot: Option<Sel> = None;
     let before_focus = pm.focus;
     let icon = match pm.cmd {
         CadCmd::ExtrudeBoss => Icon::Extrude,
@@ -1630,6 +1878,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         AxisRef::Edge(_) => "Edge<1>".to_string(),
         AxisRef::Face(_) => "Face<1> (axis)".to_string(),
         AxisRef::Feature(_) => "Axis<1>".to_string(),
+        AxisRef::Sketch(_, e) => format!("Line{} of a sketch", e + 1),
     };
     match &mut pm.draft {
         FeatureKind::Extrude { sketch, cut, params } => {
@@ -1682,8 +1931,12 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                             pm.focus = PmFocus::UpTo;
                         }
                         let hint = if surface { "Select a planar face or a plane" } else { "Click an edge near the vertex" };
-                        if sel_box(ui, &items, pm.focus == PmFocus::UpTo, hint).clicked() {
+                        let l = sel_list(ui, &items, pm.focus == PmFocus::UpTo, hint);
+                        if l.clicked {
                             pm.focus = PmFocus::UpTo;
+                        }
+                        if l.removed.is_some() {
+                            params.up_to = None;
                         }
                     }
                 }
@@ -1769,7 +2022,23 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             let is_fillet = pm.cmd == CadCmd::Fillet;
             group_opt(ui, if is_fillet { "Items To Fillet" } else { "Items To Chamfer" }, |ui| {
                 let items: Vec<String> = (0..edges.len()).map(|i| format!("Edge<{}>", i + 1)).chain((0..faces.len()).map(|i| format!("Face<{}>", i + 1))).collect();
-                sel_box(ui, &items, true, "Select edges or faces in the graphics area");
+                let l = sel_list(ui, &items, pm.focus != PmFocus::Scope, "Select edges or faces in the graphics area");
+                hot = l.hot.and_then(|i| match edges.get(i) {
+                    Some(e) => crate::scene::find_edge(cad, e).map(Sel::Edge),
+                    None => faces.get(i - edges.len()).and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face),
+                });
+                match l.removed {
+                    Some(Removed::One(i)) if i >= edges.len() => {
+                        let i = i - edges.len();
+                        Removed::One(i).from(faces);
+                    }
+                    Some(Removed::One(i)) => Removed::One(i).from(edges),
+                    Some(Removed::All) => {
+                        edges.clear();
+                        faces.clear();
+                    }
+                    None => {}
+                }
                 if !items.is_empty() && ui.small_button("Clear Selections").clicked() {
                     edges.clear();
                     faces.clear();
@@ -1781,14 +2050,18 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             });
         }
-        FeatureKind::Extra(e) => crate::extra_ui::panel(ui, cad, e, &mut pm.focus),
+        FeatureKind::Extra(e) => hot = crate::extra_ui::panel(ui, cad, e, &mut pm.focus),
         FeatureKind::Shell { thickness, faces, outward } => {
             group_opt(ui, "Parameters", |ui| {
                 mm_field(ui, "Thickness", thickness, 0.001);
                 ui.checkbox(outward, "Shell outward");
                 let items: Vec<String> = (0..faces.len()).map(|i| format!("Face<{}>", i + 1)).collect();
                 ui.label("Faces to Remove");
-                sel_box(ui, &items, true, "Select faces to remove (optional)");
+                let l = sel_list(ui, &items, true, "Select faces to remove (optional)");
+                hot = l.hot.and_then(|i| faces.get(i)).and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face);
+                if let Some(r) = l.removed {
+                    r.from(faces);
+                }
             });
         }
         FeatureKind::Helix { sketch, pitch, revolutions, start_deg, reverse, clockwise } => {
@@ -1809,18 +2082,32 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         FeatureKind::Sweep { profile, path, .. } => {
             let one = |id: FeatureId| if id == NO_SKETCH { vec![] } else { vec![cad.feature_name(id)] };
             group_opt(ui, "Profile and Path", |ui| {
-                if sel_box(ui, &one(*profile), pm.focus == PmFocus::Profile, "Profile: a closed sketch").clicked() {
+                let l = sel_list(ui, &one(*profile), pm.focus == PmFocus::Profile, "Profile: a closed sketch");
+                if l.clicked || l.removed.is_some() {
                     pm.focus = PmFocus::Profile;
                 }
-                if sel_box(ui, &one(*path), pm.focus == PmFocus::Path, "Path: a sketch or a helix").clicked() {
+                if l.removed.is_some() {
+                    *profile = NO_SKETCH;
+                }
+                let l = sel_list(ui, &one(*path), pm.focus == PmFocus::Path, "Path: a sketch or a helix");
+                if l.clicked || l.removed.is_some() {
                     pm.focus = PmFocus::Path;
+                }
+                if l.removed.is_some() {
+                    *path = NO_SKETCH;
                 }
             });
         }
         FeatureKind::Loft { sketches, ruled, .. } => {
             group_opt(ui, "Profiles", |ui| {
                 let items: Vec<String> = sketches.iter().map(|id| cad.feature_name(*id)).collect();
-                sel_box(ui, &items, true, "Select closed sketches, in order");
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Sections, "Select closed sketches, in order");
+                if l.clicked {
+                    pm.focus = PmFocus::Sections;
+                }
+                if let Some(r) = l.removed {
+                    r.from(sketches);
+                }
                 let last = sketches.len();
                 ui.horizontal(|ui| {
                     if ui.add_enabled(last > 1, egui::Button::new("Reverse order")).clicked() {
@@ -1838,7 +2125,11 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         FeatureKind::CopyBody { bodies, copy, count, delta, origin, angles_deg } => {
             group_opt(ui, "Bodies to Move/Copy", |ui| {
                 let items: Vec<String> = bodies.iter().map(|m| cad.find_body(m).map(|b| cad.body_name(b)).unwrap_or_else(|| "(missing body)".to_string())).collect();
-                sel_box(ui, &items, true, "Click bodies in the graphics area, or under Solid Bodies in the tree");
+                let l = sel_list(ui, &items, true, "Click bodies in the graphics area, or under Solid Bodies in the tree");
+                hot = l.hot.and_then(|i| bodies.get(i)).and_then(|m| cad.find_body(m)).map(Sel::Body);
+                if let Some(r) = l.removed {
+                    r.from(bodies);
+                }
                 if !bodies.is_empty() && ui.small_button("Clear Selections").clicked() {
                     bodies.clear();
                 }
@@ -1958,8 +2249,12 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             });
             group_opt(ui, "Features to Mirror", |ui| {
-                if sel_box(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the tree (empty = mirror the body)").clicked() {
+                let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the tree (empty = mirror the body)");
+                if l.clicked {
                     pm.focus = PmFocus::Features;
+                }
+                if let Some(r) = l.removed {
+                    r.from(features);
                 }
             });
         }
@@ -2009,8 +2304,12 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 });
             }
             group_opt(ui, "Features to Pattern", |ui| {
-                if sel_box(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree").clicked() {
+                let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
+                if l.clicked {
                     pm.focus = PmFocus::Features;
+                }
+                if let Some(r) = l.removed {
+                    r.from(features);
                 }
             });
         }
@@ -2037,8 +2336,12 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 ui.checkbox(equal_spacing, "Equal spacing");
             });
             group_opt(ui, "Features to Pattern", |ui| {
-                if sel_box(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree").clicked() {
+                let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
+                if l.clicked {
                     pm.focus = PmFocus::Features;
+                }
+                if let Some(r) = l.removed {
+                    r.from(features);
                 }
             });
         }
@@ -2056,10 +2359,12 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     if cad.pm.is_none() {
         return;
     }
-    if pm.draft != before {
+    scope_panel(ui, cad, &mut pm, &mut hot);
+    if (&pm.draft, &pm.scope) != (&before.0, &before.1) {
         pm.preview_dirty = true;
     }
     let _ = before_focus;
+    cad.pm_hot = hot;
     // Keep any picks that happened elsewhere this frame.
     cad.pm = Some(pm);
     if ok {
@@ -2135,6 +2440,10 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         sketch_mode::apply_mirror(cad);
         return;
     }
+    if ok && sess.tool == SketchTool::Offset && sess.ts.offset_pick.is_some() {
+        sketch_mode::apply_offset(cad);
+        return;
+    }
     if ok || cancel {
         set_tool(cad, SketchTool::Select);
         cad.selection.clear();
@@ -2142,9 +2451,10 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     if let SketchTool::Xform(kind) = sess.tool {
         let mut clear = false;
+        let mut removed = None;
         group_opt(ui, "Entities", |ui| {
             let items: Vec<String> = sess.ts.mirror_list.iter().map(|e| format!("Entity<{}>", e + 1)).collect();
-            sel_box(ui, &items, true, "Click or box-select entities");
+            removed = sel_list(ui, &items, true, SKETCH_HINT).removed;
             clear = !items.is_empty() && ui.small_button("Clear Selections").clicked();
         });
         group_opt(ui, "Parameters", |ui| {
@@ -2170,9 +2480,9 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 num_field(ui, "Center Y", &mut x.center.y, 0.5, -1e6..=1e6, "mm");
             }
         });
-        if clear {
+        if clear || removed.is_some() {
             if let Some(s) = &mut cad.sketch {
-                s.ts.mirror_list.clear();
+                removed.unwrap_or(Removed::All).from(&mut s.ts.mirror_list);
             }
             sketch_mode::mirror_selection(cad);
         }
@@ -2190,11 +2500,14 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         let pick_axis = sess.ts.mirror_pick_axis;
         let mut focus = None;
         let mut clear = false;
+        let mut removed = None;
         group_opt(ui, "Entities to Mirror", |ui| {
             let items: Vec<String> = sess.ts.mirror_list.iter().map(|e| name(*e)).collect();
-            if sel_box(ui, &items, !pick_axis, "Click or box-select entities").clicked() {
+            let l = sel_list(ui, &items, !pick_axis, SKETCH_HINT);
+            if l.clicked {
                 focus = Some(false);
             }
+            removed = l.removed;
             if !items.is_empty() && ui.small_button("Clear Selections").clicked() {
                 clear = true;
             }
@@ -2209,16 +2522,17 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             if let Some(f) = focus {
                 s.ts.mirror_pick_axis = f;
             }
-            if clear {
-                s.ts.mirror_list.clear();
+            if clear || removed.is_some() {
+                removed.unwrap_or(Removed::All).from(&mut s.ts.mirror_list);
             }
         }
-        if clear {
+        if clear || removed.is_some() {
             sketch_mode::mirror_selection(cad);
         }
         return;
     }
     if sel.len() > 1 {
+        let mut removed = None;
         group_opt(ui, "Selected Entities", |ui| {
             let items: Vec<String> = sel
                 .iter()
@@ -2237,8 +2551,13 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                     _ => "Dimension".to_string(),
                 })
                 .collect();
-            sel_box(ui, &items, true, "");
+            removed = sel_list(ui, &items, false, "").removed;
         });
+        match removed {
+            Some(Removed::One(i)) => cad.selection.retain(|x| *x != sel[i]),
+            Some(Removed::All) => cad.selection.clear(),
+            None => {}
+        }
     }
     if let AfterSketch::Hole(_) = sess.after {
         ui.label(egui::RichText::new("Hole Position: place points, dimension them, then exit the sketch.").color(ACCENT));
@@ -2258,6 +2577,16 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         }),
         SketchTool::Offset => group_opt(ui, "Offset Parameters", |ui| {
             mm_field(ui, "Distance", &mut cad.offset_dist, 0.001);
+            let pick = sess.ts.offset_pick.zip(sess.ts.offset_side);
+            let mut reverse = sess.ts.offset_locked;
+            let free = pick.is_some() && !cad.offset_both;
+            if ui.add_enabled(free, egui::Checkbox::new(&mut reverse, "Reverse")).changed() {
+                if let (Some((e, side)), Some(s)) = (pick, &mut cad.sketch) {
+                    s.ts.offset_side = Some(mendy_document::sketch_ops::other_side(&sk, e, side));
+                    s.ts.offset_locked = true;
+                }
+            }
+            ui.checkbox(&mut cad.offset_both, "Bi-directional");
         }),
         _ => {}
     }
@@ -2712,6 +3041,8 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                     ui.radio_value(&mut cad.display, DisplayStyle::ShadedEdges, "Shaded With Edges");
                     ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
                     ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
+                    ui.separator();
+                    ui.checkbox(&mut cad.perspective, "Perspective");
                 });
                 let r = icon_button(ui, Icon::Eye, 20.0, None, false, true, "Hide/Show Items");
                 egui::Popup::menu(&r).show(|ui| {
@@ -3071,6 +3402,29 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad) {
                         cad.view_requests.push(ViewRequest::NormalTo(p.frame()));
                     }
                 }
+                Some(Sel::Feature(id)) if can_hide(cad, id) => {
+                    let free = cad.pm.is_none() && cad.sketch.is_none();
+                    let kind = cad.doc.get(id).map(|f| (f.kind.is_plane(), matches!(f.kind, FeatureKind::Sketch { .. })));
+                    let (is_plane, is_sketch) = kind.unwrap_or((false, false));
+                    ui.label(egui::RichText::new(cad.feature_name(id)).weak());
+                    if is_plane && free && item(ui, "Sketch") {
+                        commands::start_sketch(cad, PlaneRef::Feature(id), AfterSketch::None);
+                    }
+                    if let Some(fr) = cad.out.frames.get(&id).copied() {
+                        if item(ui, "Normal To") {
+                            cad.view_requests.push(ViewRequest::NormalTo(fr));
+                        }
+                    }
+                    if free && is_sketch && item(ui, "Edit Sketch") {
+                        commands::edit_sketch(cad, id);
+                    }
+                    if free && !is_sketch && item(ui, "Edit Feature") {
+                        commands::edit_feature(cad, id);
+                    }
+                    if item(ui, "Hide") {
+                        show_hide(cad, id);
+                    }
+                }
                 _ => {}
             }
             // Body under the cursor
@@ -3087,7 +3441,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad) {
                 if item(ui, "Hide") {
                     cad.set_hidden(|i| was(i) || i == b);
                 }
-                if cad.pm.is_none() && cad.sketch.is_none() && item(ui, "Move/Copy Body...") {
+                if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Move/Copy Body...") {
                     cad.selection = vec![Sel::Body(b)];
                     commands::start_command(cad, CadCmd::CopyBody);
                 }
