@@ -1,0 +1,166 @@
+<p align="center">
+  <img src="docs/images/banner.png" alt="Mendy CAD" width="760">
+</p>
+
+<p align="center">
+  A parametric 3D part modeler for Linux and Windows,<br>
+  written in Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/mendylivium/MendyCAD/releases/latest"><b>Download</b></a> ·
+  <a href="#showcase">Showcase</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="#independence-and-trademarks">Independence</a>
+</p>
+
+---
+
+Mendy CAD lets you draw a constrained sketch, turn it into a solid, and go back
+to change any dimension later. If you have used SolidWorks, the workflow will
+feel familiar: a feature tree, a PropertyManager, smart dimensions and the same
+mouse and keyboard habits.
+
+![A flange modeled in Mendy CAD](docs/images/part.png)
+
+> **Early software.** Mendy CAD is at version 0.1. Save often, and keep a STEP
+> export of anything important.
+
+## Showcase
+
+### Sketch with relations and dimensions
+
+Sketches turn fully defined as you add relations and driving dimensions.
+Double-click a dimension to change it, or drive it with an equation.
+
+![Sketching a bolt hole on the face of a flange](docs/images/sketch.png)
+
+### Features with a live preview
+
+Set the parameters in the PropertyManager, or drag the arrow in the view.
+Feature Scope chooses which bodies a boss merges with.
+
+![Boss-Extrude with its preview and Feature Scope](docs/images/extrude.png)
+
+### Start page
+
+![Start page](docs/images/home.png)
+
+The flange above is included as [examples/flange.mendy](examples/flange.mendy).
+
+## Features
+
+| Area | What you can do |
+|---|---|
+| **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines and text; trim, extend, offset, mirror, fillet, chamfer, convert entities |
+| **Relations** | Coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, concentric, equal, midpoint, symmetric, fix |
+| **Boss and cut** | Extrude, revolve, sweep, loft; draft, thin walls, two directions, up to a surface or vertex |
+| **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, Hole Wizard, scale |
+| **Patterns** | Linear, circular, curve driven, sketch driven, fill, mirror |
+| **Bodies** | Multibody parts, split, combine, move/copy, delete/keep, hide/show, Feature Scope |
+| **Surfaces** | Extruded surface, delete face |
+| **Reference geometry** | Planes, axes, helices, curves through points |
+| **Equations** | Global variables, text variables, equations that drive dimensions |
+| **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
+| **Files** | Native `.mendy` parts; STEP and STL export, including one STL per body |
+
+Units are millimeters.
+
+### Not available yet
+
+Assemblies, drawings and sheet metal are not implemented. Surface bodies cannot
+yet be filleted, shelled, patterned or exported, and Wrap works on cylinders
+only.
+
+## Install
+
+1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
+   - **Windows:** `mendy-cad-windows-x64.zip`
+   - **Linux:** `mendy-cad-linux-x64.tar.gz`
+2. Extract it and run `mendy-cad`. There is no installer.
+
+On Linux:
+
+```bash
+tar -xzf mendy-cad-linux-x64.tar.gz
+./mendy-cad
+```
+
+## Controls
+
+| Input | Action |
+|---|---|
+| Middle drag | Rotate |
+| Ctrl + middle drag | Pan |
+| Wheel, or Shift + middle drag | Zoom |
+| F | Zoom to fit |
+| Space | View orientation |
+| Ctrl + 1 to 7 | Standard views |
+| Ctrl + 8 | Normal to |
+| S | Shortcut bar |
+| Enter | Repeat the last command |
+| Ctrl + B | Rebuild |
+
+The full list is under **Help** in the application.
+
+## Build from source
+
+You need a current stable [Rust toolchain](https://rustup.rs), a C++17 compiler,
+and an internet connection for the first build, which downloads prebuilt
+OpenCASCADE libraries.
+
+On Ubuntu or Debian, install the system libraries first:
+
+```bash
+sudo apt-get install g++ pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+```
+
+Then:
+
+```bash
+git clone https://github.com/mendylivium/MendyCAD.git
+cd MendyCAD
+cargo run --release
+```
+
+## How it is built
+
+The application is written in Rust: the interface, the sketch constraint solver,
+the parametric document and the feature logic. The exact solid geometry
+underneath comes from OpenCASCADE, an open-source C++ kernel.
+
+| Part | Role |
+|---|---|
+| [`crates/document`](crates/document) | Pure Rust model: sketches, constraint solver, equations, features |
+| [`crates/kernel`](crates/kernel) | Rebuilds the features into solids |
+| [`crates/app`](crates/app) | User interface and 3D view |
+| [`vendor/cadrum`](vendor/cadrum) | Rust bindings to OpenCASCADE, with small additions in Rust and C++ |
+
+Built on [Bevy](https://bevyengine.org), [egui](https://github.com/emilk/egui),
+[cadrum](https://github.com/lzpel/cadrum) and
+[OpenCASCADE](https://dev.opencascade.org).
+
+## Independence and trademarks
+
+Mendy CAD is a clean-room project made by a SolidWorks enthusiast who wanted a
+familiar way of modeling in an open-source program.
+
+- **It is not a copy of SolidWorks.** The workflow is inspired by using
+  SolidWorks, but the code was written independently.
+- **No SolidWorks material is used.** It contains no SolidWorks source code,
+  binaries or artwork, and nothing was decompiled or reverse engineered to make
+  it. The logo and icons are its own.
+- **It has its own file format.** Mendy CAD does not read or write SolidWorks
+  files. Exchange geometry through STEP or STL.
+
+Mendy CAD is not affiliated with, endorsed by or sponsored by Dassault Systèmes.
+SOLIDWORKS is a registered trademark of Dassault Systèmes SolidWorks
+Corporation. The name is used here only to describe the inspiration for the
+workflow.
+
+## License
+
+Mendy CAD is licensed under the [GNU General Public License v3.0](LICENSE.txt).
+cadrum is licensed under [MIT](vendor/cadrum/LICENSE). Compiled binaries include
+OpenCASCADE Technology, which is licensed under the LGPL 2.1 with an exception.

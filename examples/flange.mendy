@@ -1,0 +1,382 @@
+{
+ "name": "Flange",
+ "features": [
+  {
+   "id": 1,
+   "name": "Sketch1",
+   "kind": {
+    "Sketch": {
+     "plane": {
+      "Std": "Top"
+     },
+     "sketch": {
+      "points": [
+       {
+        "pos": [
+         0.0,
+         0.0
+        ],
+        "fixed": true,
+        "deleted": false
+       }
+      ],
+      "entities": [
+       {
+        "kind": {
+         "Circle": {
+          "center": 0,
+          "radius": 55.0
+         }
+        },
+        "construction": false,
+        "deleted": false
+       }
+      ],
+      "constraints": [
+       {
+        "kind": {
+         "Diameter": {
+          "e": 0,
+          "value": 110.0
+         }
+        },
+        "label": [
+         49.5,
+         49.5
+        ],
+        "deleted": false
+       }
+      ]
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 2,
+   "name": "Boss-Extrude1",
+   "kind": {
+    "Extrude": {
+     "sketch": 1,
+     "cut": false,
+     "params": {
+      "end": "Blind",
+      "depth": 12.0,
+      "reverse": false,
+      "dir2": null,
+      "flip_side": false
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 3,
+   "name": "Sketch2",
+   "kind": {
+    "Sketch": {
+     "plane": {
+      "Face": {
+       "point": [
+        0.0,
+        12.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     },
+     "sketch": {
+      "points": [
+       {
+        "pos": [
+         0.0,
+         0.0
+        ],
+        "fixed": true,
+        "deleted": false
+       }
+      ],
+      "entities": [
+       {
+        "kind": {
+         "Circle": {
+          "center": 0,
+          "radius": 24.0
+         }
+        },
+        "construction": false,
+        "deleted": false
+       }
+      ],
+      "constraints": [
+       {
+        "kind": {
+         "Diameter": {
+          "e": 0,
+          "value": 48.0
+         }
+        },
+        "label": [
+         21.6,
+         21.6
+        ],
+        "deleted": false
+       }
+      ]
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 4,
+   "name": "Boss-Extrude2",
+   "kind": {
+    "Extrude": {
+     "sketch": 3,
+     "cut": false,
+     "params": {
+      "end": "Blind",
+      "depth": 30.0,
+      "reverse": false,
+      "dir2": null,
+      "flip_side": false
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 5,
+   "name": "Sketch3",
+   "kind": {
+    "Sketch": {
+     "plane": {
+      "Face": {
+       "point": [
+        0.0,
+        42.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     },
+     "sketch": {
+      "points": [
+       {
+        "pos": [
+         0.0,
+         0.0
+        ],
+        "fixed": true,
+        "deleted": false
+       }
+      ],
+      "entities": [
+       {
+        "kind": {
+         "Circle": {
+          "center": 0,
+          "radius": 14.0
+         }
+        },
+        "construction": false,
+        "deleted": false
+       }
+      ],
+      "constraints": [
+       {
+        "kind": {
+         "Diameter": {
+          "e": 0,
+          "value": 28.0
+         }
+        },
+        "label": [
+         12.6,
+         12.6
+        ],
+        "deleted": false
+       }
+      ]
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 6,
+   "name": "Cut-Extrude1",
+   "kind": {
+    "Extrude": {
+     "sketch": 5,
+     "cut": true,
+     "params": {
+      "end": "ThroughAll",
+      "depth": 10.0,
+      "reverse": false,
+      "dir2": null,
+      "flip_side": false
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 7,
+   "name": "Sketch4",
+   "kind": {
+    "Sketch": {
+     "plane": {
+      "Face": {
+       "point": [
+        0.0,
+        12.0,
+        0.0
+       ],
+       "normal": [
+        0.0,
+        1.0,
+        0.0
+       ]
+      }
+     },
+     "sketch": {
+      "points": [
+       {
+        "pos": [
+         0.0,
+         0.0
+        ],
+        "fixed": true,
+        "deleted": false
+       },
+       {
+        "pos": [
+         40.0,
+         0.0
+        ],
+        "fixed": false,
+        "deleted": false
+       }
+      ],
+      "entities": [
+       {
+        "kind": {
+         "Circle": {
+          "center": 1,
+          "radius": 5.0
+         }
+        },
+        "construction": false,
+        "deleted": false
+       }
+      ],
+      "constraints": [
+       {
+        "kind": {
+         "Diameter": {
+          "e": 0,
+          "value": 10.0
+         }
+        },
+        "label": [
+         44.5,
+         4.5
+        ],
+        "deleted": false
+       },
+       {
+        "kind": {
+         "HorizontalPoints": [
+          1,
+          0
+         ]
+        },
+        "label": [
+         0.0,
+         0.0
+        ],
+        "deleted": false
+       },
+       {
+        "kind": {
+         "Distance": {
+          "a": 0,
+          "b": 1,
+          "value": 40.0,
+          "orient": "Horizontal"
+         }
+        },
+        "label": [
+         20.0,
+         -14.0
+        ],
+        "deleted": false
+       }
+      ]
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 8,
+   "name": "Cut-Extrude2",
+   "kind": {
+    "Extrude": {
+     "sketch": 7,
+     "cut": true,
+     "params": {
+      "end": "ThroughAll",
+      "depth": 10.0,
+      "reverse": false,
+      "dir2": null,
+      "flip_side": false
+     }
+    }
+   },
+   "suppressed": false
+  },
+  {
+   "id": 9,
+   "name": "CirPattern1",
+   "kind": {
+    "CircularPattern": {
+     "features": [
+      8
+     ],
+     "axis": {
+      "Std": "Y"
+     },
+     "reverse": false,
+     "angle_deg": 360.0,
+     "count": 6,
+     "equal_spacing": true
+    }
+   },
+   "suppressed": false
+  }
+ ],
+ "next_id": 10,
+ "rollback": null,
+ "counters": {
+  "Sketch": 4,
+  "Boss-Extrude": 2,
+  "Cut-Extrude": 2,
+  "CirPattern": 1
+ },
+ "color": [
+  0.62,
+  0.71,
+  0.82
+ ]
+}
