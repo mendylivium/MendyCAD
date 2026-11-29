@@ -363,7 +363,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     if focus == PmFocus::Scope {
         let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)).filter(|m| !m.surface) else { return false };
         let pm = cad.pm.as_mut().unwrap();
-        toggle(&mut pm.scope.bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
+        toggle(&mut pm.scope.bodies, mark, |a, b| a.center.distance(b.center) < 1e-6 && (a.volume - b.volume).abs() <= 1e-6 * b.volume.abs());
         pm.preview_dirty = true;
         return true;
     }
@@ -690,8 +690,16 @@ pub fn new_doc(cad: &mut Cad) {
     }
 }
 
+/// Back to the start page.
+pub fn close_doc(cad: &mut Cad) {
+    if confirm_discard(cad) {
+        reset_doc(cad);
+        cad.home = true;
+    }
+}
+
 fn reset_doc(cad: &mut Cad) {
-    let fresh = Cad { reverse_wheel: cad.reverse_wheel, out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
+    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
 }

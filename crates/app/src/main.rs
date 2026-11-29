@@ -8,6 +8,7 @@ mod commands;
 mod equations_ui;
 mod evaluate;
 mod extra_ui;
+mod home;
 mod icons;
 mod part_mode;
 mod scene;
@@ -15,6 +16,7 @@ mod sketch_mode;
 mod state;
 #[cfg(test)]
 mod tests;
+mod titlebar;
 mod ui;
 mod view;
 
@@ -30,6 +32,8 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Mendy CAD".into(),
+                // The menu bar is the title bar (see `titlebar`).
+                decorations: false,
                 resolution: WindowResolution::new(1600, 950),
                 present_mode: PresentMode::AutoVsync,
                 ..default()
@@ -99,6 +103,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Ok(path) = std::env::var("MENDY_OPEN") {
             match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| mendy_document::Document::from_json(&s)) {
                 Ok(doc) => {
+                    cad.home = false;
                     cad.doc = doc;
                     cad.needs_rebuild = true;
                 }

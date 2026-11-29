@@ -14,6 +14,7 @@ use crate::icons::{Icon, icon_button, paint};
 use crate::scene::{dim_geometry, fmt_mm};
 use crate::sketch_mode::{self, DimLabels, Snap, SnapViz, AutoRel};
 use crate::state::*;
+use crate::titlebar::{self, TitleBar, WindowControl};
 use crate::view::{ViewInfo, visible_planes};
 
 #[derive(Resource, Clone)]
@@ -87,12 +88,31 @@ pub fn ui_system(
     kernel: NonSend<KernelRes>,
     buttons: Res<ButtonInput<MouseButton>>,
     mut exit: MessageWriter<AppExit>,
+    mut window: WindowControl,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let mut root = egui::Ui::new(ctx.clone(), "root".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
 
     let mut quit = false;
-    menu_bar(&mut root, &mut cad, &kernel, &mut quit);
+    let mut bar = window.begin();
+    if cad.home {
+        crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
+        status_bar(&mut root, &cad);
+        layout.viewport = to_rect(root.available_rect_before_wrap());
+        crate::home::page(&mut root, &mut cad);
+        popups(&ctx, &mut cad, &vi);
+        layout.pointer_over_ui = true;
+        layout.mid_drag_started_in_vp = false;
+        layout.keyboard_free = !ctx.egui_wants_keyboard_input();
+        labels.0.clear();
+        titlebar::edges(&ctx, &mut bar);
+        quit |= window.finish(bar);
+        if quit {
+            exit.write(AppExit::Success);
+        }
+        return Ok(());
+    }
+    menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
     command_manager(&mut root, &mut cad);
     status_bar(&mut root, &cad);
     left_panel(&mut root, &mut cad);
@@ -115,6 +135,9 @@ pub fn ui_system(
     crate::equations_ui::equations_window(&ctx, &mut cad);
     context_menu(&ctx, &mut cad);
 
+    titlebar::edges(&ctx, &mut bar);
+    quit |= window.finish(bar);
+
     // ---- input routing ----
     let pos = ctx.pointer_latest_pos();
     let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
@@ -136,13 +159,11 @@ pub fn ui_system(
 // Menu bar + quick access
 // ---------------------------------------------------------------------
 
-fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut bool) {
+fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut TitleBar, quit: &mut bool) {
     egui::Panel::top("menubar").frame(egui::Frame::new().fill(Color32::from_rgb(232, 234, 238)).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
         ui.horizontal(|ui| {
             // Brand
-            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-            paint(ui.painter(), r, Icon::Part, true);
-            ui.label(egui::RichText::new("MENDY CAD").strong().color(Color32::from_rgb(180, 20, 30)));
+            crate::home::brand(ui, bar);
             ui.separator();
             // MenuBar would claim the whole row; plain menu buttons leave room
             // for the quick access toolbar.
@@ -156,6 +177,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut boo
                     }
                     if ui.button("Open...               Ctrl+O").clicked() {
                         commands::open_doc(cad);
+                        ui.close();
+                    }
+                    if ui.button("Close                  Ctrl+W").clicked() {
+                        commands::close_doc(cad);
                         ui.close();
                     }
                     if ui.button("Save                    Ctrl+S").clicked() {
@@ -368,10 +393,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, quit: &mut boo
             if q(ui, Icon::Rebuild, "Rebuild (Ctrl+B)") {
                 cad.needs_rebuild = true;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let title = format!("{}{} — Mendy CAD", cad.doc.name, if cad.dirty_file { " *" } else { "" });
-                ui.label(egui::RichText::new(title).color(Color32::from_rgb(60, 60, 60)));
-            });
+            let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
+            titlebar::controls(ui, bar, &title);
         });
     });
 }
@@ -801,6 +824,9 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Trim => "Click a segment to trim it to the nearest intersections.".into(),
             SketchTool::Select => "Select entities to add relations or drag them. Double-click a dimension to modify it.".into(),
         };
+    }
+    if cad.home {
+        return "Create a new part (Ctrl+N) or open one (Ctrl+O).".into();
     }
     if let Some(pm) = &cad.pm {
         return format!("{}: set the parameters and click OK.", pm.cmd.title());
@@ -1781,18 +1807,33 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
         }
         _ => false,
     };
-    let several = cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
+    // A boss always has the choice; a cut only when there are several bodies.
+    let boss = matches!(&pm.draft, FeatureKind::Extrude { cut: false, .. } | FeatureKind::Revolve { cut: false, .. } | FeatureKind::Sweep { cut: false, .. } | FeatureKind::Loft { cut: false, .. });
+    let several = cad.out.bodies.iter().filter(|b| !b.surface).count() > if boss { 0 } else { 1 };
     if !pm.draft.has_scope() || own_body || (!several && pm.scope.all) {
         if pm.focus == PmFocus::Scope {
             pm.focus = first_focus(&pm.draft);
         }
         return;
     }
-    let title = if matches!(&pm.draft, FeatureKind::Mirror { features, .. } if features.is_empty()) { "Bodies to Mirror" } else { "Feature Scope" };
+    let mirror = matches!(&pm.draft, FeatureKind::Mirror { features, .. } if features.is_empty());
+    let title = if mirror { "Bodies to Mirror" } else { "Feature Scope" };
     group_opt(ui, title, |ui| {
         let was = pm.scope.all;
-        ui.radio_value(&mut pm.scope.all, true, "All bodies it touches");
-        ui.radio_value(&mut pm.scope.all, false, "Selected bodies");
+        let selected = !pm.scope.all || (pm.scope.auto && !mirror);
+        if ui.radio(!selected, "All bodies").clicked() {
+            pm.scope.all = true;
+            pm.scope.auto = false;
+        }
+        if ui.radio(selected, "Selected bodies").clicked() && !selected {
+            pm.scope.set_auto(false);
+        }
+        if selected && !mirror {
+            let mut auto = pm.scope.all;
+            if ui.checkbox(&mut auto, "Auto-select").changed() {
+                pm.scope.set_auto(auto);
+            }
+        }
         if was && !pm.scope.all {
             pm.focus = PmFocus::Scope;
         } else if !was && pm.scope.all && pm.focus == PmFocus::Scope {

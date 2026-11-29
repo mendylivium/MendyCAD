@@ -10,8 +10,10 @@ pub(super) fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, St
             return Err("Select solid bodies.".into());
         }
         let hit = (0..state.info.len())
-            .filter(|i| !out.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
-            .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
+            .filter(|i| !out.contains(i))
+            .filter_map(|i| Some((i, mendy_document::document::mark_gap(m, state.info[i].center, state.info[i].volume)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
             .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
         out.push(hit);
     }

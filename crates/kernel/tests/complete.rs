@@ -196,7 +196,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let o = out(&d);
     // A boss that touches both merges only with the chosen one.
     let id = boss(&mut d, rect(5., 0., 25., 10.), 10., true);
-    d.get_mut(id).unwrap().scope = Scope { all: false, bodies: vec![mark(&o, 1)], separate: false };
+    d.get_mut(id).unwrap().scope = Scope { all: false, auto: false, bodies: vec![mark(&o, 1)], separate: false };
     let t = out(&d);
     let mut vol: Vec<f64> = t.bodies.iter().map(|b| b.volume).collect();
     vol.sort_by(f64::total_cmp);

@@ -332,6 +332,8 @@ pub struct Cad {
     pub status: String,
     pub display: DisplayStyle,
     pub perspective: bool,
+    /// No document is open: show the start page.
+    pub home: bool,
     /// Item pointed at in a PropertyManager list.
     pub pm_hot: Option<Sel>,
     pub show_planes: bool,
@@ -426,6 +428,7 @@ impl Default for Cad {
             status: String::new(),
             display: DisplayStyle::ShadedEdges,
             perspective: false,
+            home: true,
             pm_hot: None,
             show_planes: false,
             show_relations: true,
@@ -534,7 +537,11 @@ impl Cad {
     /// The body a mark stands for in the present view.
     pub fn find_body(&self, m: &BodyMark) -> Option<usize> {
         let b = &self.out.bodies;
-        (0..b.len()).filter(|i| b[*i].surface == m.surface && (0.5..2.0).contains(&(b[*i].volume / m.volume))).min_by(|x, y| b[*x].center.distance(m.center).total_cmp(&b[*y].center.distance(m.center)))
+        (0..b.len())
+            .filter(|i| b[*i].surface == m.surface)
+            .filter_map(|i| Some((i, mendy_document::document::mark_gap(m, b[i].center, b[i].volume)?)))
+            .min_by(|x, y| x.1.total_cmp(&y.1))
+            .map(|(i, _)| i)
     }
 
     pub fn body_mark(&self, body: usize) -> Option<BodyMark> {

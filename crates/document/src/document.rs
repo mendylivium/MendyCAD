@@ -377,6 +377,9 @@ pub struct Feature {
 pub struct Scope {
     /// Every body the feature touches, rather than those listed.
     pub all: bool,
+    /// Auto-select: shown as Selected bodies, but found by touch like `all`.
+    #[serde(default)]
+    pub auto: bool,
     pub bodies: Vec<BodyMark>,
     /// Keep the result as a body of its own (Merge result off).
     pub separate: bool,
@@ -384,14 +387,27 @@ pub struct Scope {
 
 impl Default for Scope {
     fn default() -> Self {
-        Scope { all: true, bodies: vec![], separate: false }
+        Scope { all: true, auto: true, bodies: vec![], separate: false }
     }
 }
 
 impl Scope {
+    /// Switch to the bodies listed (`false`) or to finding them by touch.
+    pub fn set_auto(&mut self, auto: bool) {
+        self.all = auto;
+        self.auto = auto;
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Scope::default()
     }
+}
+
+/// How far a body is from a mark, or None when it cannot be the one. The
+/// volume tells concentric bodies apart.
+pub fn mark_gap(m: &BodyMark, center: DVec3, volume: f64) -> Option<f64> {
+    let ratio = volume / m.volume;
+    (0.5..2.0).contains(&ratio).then(|| center.distance(m.center) + ratio.ln().abs())
 }
 
 /// Recognises a body again after a rebuild.

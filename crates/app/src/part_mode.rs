@@ -138,6 +138,14 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if cad.home {
+        if ctrl && keys.just_pressed(KeyCode::KeyO) {
+            commands::open_doc(&mut cad);
+        } else if ctrl && keys.just_pressed(KeyCode::KeyN) {
+            commands::new_doc(&mut cad);
+        }
+        return;
+    }
     let modify_open = cad.sketch.as_ref().is_some_and(|s| s.modify.is_some());
     if modify_open {
         return;
@@ -154,6 +162,10 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         }
         if keys.just_pressed(KeyCode::KeyO) {
             commands::open_doc(&mut cad);
+        }
+        if keys.just_pressed(KeyCode::KeyW) {
+            commands::close_doc(&mut cad);
+            return;
         }
         if keys.just_pressed(KeyCode::KeyN) {
             commands::new_doc(&mut cad);
