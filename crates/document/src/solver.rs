@@ -333,7 +333,8 @@ fn eval(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], owners: Op
         }
     }
     for &(p, target) in drag {
-        let d = ctx.p(p) - target;
+        // Light weight: relations come first, the mouse second.
+        let d = (ctx.p(p) - target) * 0.1;
         out.push(d.x);
         out.push(d.y);
         own.push(usize::MAX - 1);
@@ -422,6 +423,7 @@ fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)]) -> f6
             }
         }
         let mut improved = false;
+        let start = cost;
         for _ in 0..12 {
             let mut a = jjt.clone();
             for (i, row) in a.iter_mut().enumerate() {
@@ -444,7 +446,8 @@ fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)]) -> f6
             }
             lambda *= 10.0;
         }
-        if !improved {
+        // A drag that cannot be met exactly stops improving; don't grind on.
+        if !improved || (!drag.is_empty() && start - cost <= 1e-7 * start) {
             break;
         }
     }
@@ -492,8 +495,9 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
 
     let mut cost = if !drag.is_empty() {
         lm(s, &sys, &mut x, drag);
-        // Did the real constraints survive the drag?
-        let c = norm2(&eval(s, &sys, &x, &[], None));
+        // The mouse may ask for what the relations forbid. Keep the part they
+        // allow: settle onto them from the compromise just found.
+        let c = lm(s, &sys, &mut x, &[]);
         if c > 1e-12 {
             x = x0.clone();
             lm(s, &sys, &mut x, &[])

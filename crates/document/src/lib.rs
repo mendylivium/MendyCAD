@@ -3,6 +3,7 @@
 pub mod document;
 pub mod equation;
 pub mod profile;
+pub mod shapes;
 pub mod sketch;
 pub mod sketch_ops;
 pub mod solver;

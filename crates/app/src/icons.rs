@@ -37,6 +37,24 @@ pub enum Icon {
     Text,
     Slot,
     Spline,
+    Flip,
+    Rect3,
+    Rect3Center,
+    Parallelogram,
+    Polygon,
+    Arc3,
+    PerimeterCircle,
+    MidLine,
+    SlotArc,
+    Extend,
+    Move,
+    Rotate,
+    Scale,
+    Helix,
+    Sweep,
+    SweepCut,
+    Loft,
+    LoftCut,
     Equation,
     Construction,
     Relations,
@@ -136,6 +154,89 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             block(painter, r, 0.0, 0.4, 0.36, 0.34, 0.16, BODY, BODY);
             block(painter, r, 0.48, 0.14, 0.34, 0.34, 0.16, YELLOW, BODY);
             arrow(painter, r, (0.3, 0.92), (0.8, 0.72), BLUE, r.width() / 16.0);
+        }
+        Icon::Rect3 | Icon::Rect3Center | Icon::Parallelogram => {
+            let q = if icon == Icon::Parallelogram { [(0.05, 0.8), (0.65, 0.8), (0.95, 0.25), (0.35, 0.25)] } else { [(0.1, 0.6), (0.6, 0.9), (0.9, 0.4), (0.4, 0.1)] };
+            let mut pts: Vec<Pos2> = q.iter().map(|(x, y)| p(r, *x, *y)).collect();
+            pts.push(pts[0]);
+            for c in &pts[..3] {
+                painter.circle_filled(*c, r.width() * 0.05, INK);
+            }
+            if icon == Icon::Rect3Center {
+                painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.06, RED);
+            }
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::Polygon => {
+            let pts: Vec<Pos2> = (0..=6).map(|i| { let a = i as f32 * std::f32::consts::TAU / 6.0; p(r, 0.5 + 0.42 * a.cos(), 0.5 + 0.42 * a.sin()) }).collect();
+            painter.add(Shape::line(pts, blue));
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.05, INK);
+        }
+        Icon::Arc3 | Icon::PerimeterCircle => {
+            let turn = if icon == Icon::Arc3 { std::f32::consts::PI } else { std::f32::consts::TAU };
+            let at = |a: f32| p(r, 0.5 + 0.4 * a.cos(), if icon == Icon::Arc3 { 0.7 } else { 0.5 } - 0.4 * a.sin());
+            painter.add(Shape::line((0..=24).map(|i| at(i as f32 * turn / 24.0)).collect(), blue));
+            for k in [0.0, 0.5, 1.0] {
+                painter.circle_filled(at(k * std::f32::consts::PI), r.width() * 0.06, INK);
+            }
+        }
+        Icon::MidLine => {
+            line(painter, r, (0.1, 0.85), (0.9, 0.15), blue);
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.09, RED);
+        }
+        Icon::SlotArc => {
+            let ring = |rad: f32, rev: bool| -> Vec<Pos2> {
+                (0..=12).map(|i| { let t = if rev { 12 - i } else { i } as f32 / 12.0; let a = std::f32::consts::PI * (0.15 + 0.7 * t); p(r, 0.5 + rad * a.cos(), 0.85 - rad * a.sin()) }).collect()
+            };
+            let mut pts = ring(0.68, false);
+            pts.extend(ring(0.38, true));
+            pts.push(pts[0]);
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::Extend => {
+            line(painter, r, (0.05, 0.5), (0.5, 0.5), blue);
+            arrow(painter, r, (0.5, 0.5), (0.8, 0.5), RED, r.width() / 16.0);
+            line(painter, r, (0.88, 0.1), (0.88, 0.9), ink);
+        }
+        Icon::Move => {
+            for (a, b) in [((0.5, 0.5), (0.5, 0.08)), ((0.5, 0.5), (0.5, 0.92)), ((0.5, 0.5), (0.08, 0.5)), ((0.5, 0.5), (0.92, 0.5))] {
+                arrow(painter, r, a, b, BLUE, r.width() / 16.0);
+            }
+        }
+        Icon::Rotate => {
+            let pts: Vec<Pos2> = (0..=20).map(|i| { let a = 0.3 + i as f32 * 4.8 / 20.0; p(r, 0.5 + 0.36 * a.cos(), 0.5 + 0.36 * a.sin()) }).collect();
+            let n = pts.len();
+            painter.add(Shape::convex_polygon(vec![pts[n - 1] + vec2(5.0, 0.0), pts[n - 1] + vec2(-3.0, -4.0), pts[n - 1] + vec2(-3.0, 4.0)], BLUE, Stroke::NONE));
+            painter.add(Shape::line(pts, blue));
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.06, RED);
+        }
+        Icon::Scale => {
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.5), p(r, 0.5, 0.9)), 0.0, ink, StrokeKind::Middle);
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.1), p(r, 0.9, 0.9)), 0.0, blue, StrokeKind::Middle);
+            arrow(painter, r, (0.5, 0.5), (0.8, 0.2), RED, r.width() / 18.0);
+        }
+        Icon::Helix => {
+            let pts: Vec<Pos2> = (0..=60).map(|i| { let t = i as f32 / 60.0; let a = t * 4.0 * std::f32::consts::TAU; p(r, 0.5 + 0.34 * a.cos(), 0.9 - 0.8 * t - 0.06 * a.sin()) }).collect();
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::Sweep | Icon::SweepCut => {
+            let c = if icon == Icon::Sweep { YELLOW } else { BODY };
+            let pts: Vec<Pos2> = (0..=16).map(|i| { let t = i as f32 / 16.0; p(r, 0.15 + 0.7 * t, 0.8 - 0.55 * (t * t * (3.0 - 2.0 * t))) }).collect();
+            painter.add(Shape::line(pts.clone(), Stroke::new(r.width() * 0.26, INK)));
+            painter.add(Shape::line(pts.clone(), Stroke::new(r.width() * 0.22, c)));
+            painter.add(Shape::line(pts, Stroke::new(1.2, if icon == Icon::Sweep { BLUE } else { RED })));
+        }
+        Icon::Loft | Icon::LoftCut => {
+            let c = if icon == Icon::Loft { YELLOW } else { BODY };
+            poly(painter, r, &[(0.1, 0.85), (0.9, 0.85), (0.68, 0.2), (0.32, 0.2)], c, Stroke::new(1.0, INK));
+            let ring = Stroke::new(1.5, if icon == Icon::Loft { BLUE } else { RED });
+            painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.85), vec2(r.width() * 0.4, r.height() * 0.09), ring));
+            painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.2), vec2(r.width() * 0.18, r.height() * 0.05), ring));
+        }
+        Icon::Flip => {
+            arrow(painter, r, (0.36, 0.5), (0.36, 0.08), BLUE, r.width() / 11.0);
+            arrow(painter, r, (0.64, 0.5), (0.64, 0.92), Color32::from_rgb(120, 125, 135), r.width() / 11.0);
+            line(painter, r, (0.1, 0.5), (0.9, 0.5), ink);
         }
         Icon::Slot => {
             painter.rect_stroke(Rect::from_min_max(p(r, 0.06, 0.3), p(r, 0.94, 0.7)), r.height() * 0.2, blue, StrokeKind::Middle);

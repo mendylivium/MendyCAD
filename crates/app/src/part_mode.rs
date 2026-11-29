@@ -15,6 +15,10 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     let Some(cur) = vi.cursor else { return };
+    if drag_handle(&mut cad, &vi, cur, &buttons) {
+        cad.hover = None;
+        return;
+    }
     if !vi.over_viewport {
         if cad.hover.is_some_and(|h| !matches!(h, Sel::Feature(_) | Sel::Plane(_) | Sel::Body(_))) {
             cad.hover = None;
@@ -40,6 +44,14 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
             }
             return;
         }
+        if let Sel::Edge(e) = h {
+            // Which end of the edge is meant, for Up To Vertex.
+            let ends = cad.out.edges.get(e).map(|e| e.edge_ref());
+            if let Some(r) = ends {
+                let start = vi.to_screen_d(r.a).distance(cur) <= vi.to_screen_d(r.b).distance(cur);
+                cad.pick_spot = if start { mendy_document::sketch::EdgeSpot::Start } else { mendy_document::sketch::EdgeSpot::End };
+            }
+        }
         if cad.pm.is_some() {
             commands::pm_pick(&mut cad, h);
             return;
@@ -49,6 +61,49 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     if buttons.just_pressed(MouseButton::Right) {
         cad.context_menu = Some((cur, hit));
     }
+}
+
+/// Drag the arrow of the Extrude command. Returns true while it has the mouse.
+fn drag_handle(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<MouseButton>) -> bool {
+    cad.handle_hot = false;
+    let Some((base, dir, depth)) = cad.extrude_handle() else {
+        cad.handle_drag = None;
+        return false;
+    };
+    let origin = vi.to_screen_d(base);
+    // Screen movement per mm of depth.
+    let per_mm = vi.to_screen_d(base + dir) - origin;
+    let len2 = per_mm.length_squared();
+    if len2 < 1e-6 {
+        cad.handle_drag = None;
+        return false;
+    }
+    let at = ((cur - origin).dot(per_mm) / len2) as f64;
+    let tip = origin + per_mm * depth as f32;
+    let near = vi.over_viewport && tip.distance(cur) < 14.0;
+    if buttons.just_pressed(MouseButton::Left) && near {
+        cad.handle_drag = Some(at - depth);
+    }
+    if !buttons.pressed(MouseButton::Left) {
+        cad.handle_drag = None;
+    }
+    cad.handle_hot = near || cad.handle_drag.is_some();
+    let Some(grab) = cad.handle_drag else { return near };
+    let wanted = ((at - grab) * 2.0).round() / 2.0;
+    if let Some(pm) = &mut cad.pm {
+        if let FeatureKind::Extrude { params, .. } = &mut pm.draft {
+            if wanted.abs() >= 0.5 && (wanted - params.depth).abs() > 1e-9 {
+                // Through the sketch plane: the other direction.
+                if wanted < 0.0 && params.end == EndCondition::Blind {
+                    params.reverse = !params.reverse;
+                    cad.handle_drag = Some(-grab);
+                }
+                params.depth = wanted.abs();
+                pm.preview_dirty = true;
+            }
+        }
+    }
+    true
 }
 
 #[derive(Resource, Default)]

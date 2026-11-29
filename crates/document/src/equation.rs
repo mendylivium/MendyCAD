@@ -452,6 +452,8 @@ fn slots(k: &mut FeatureKind) -> Vec<Slot<'_>> {
             }
             v
         }
+        FeatureKind::Helix { pitch, revolutions, .. } => vec![Real(pitch), Real(revolutions)],
+        FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => vec![],
         FeatureKind::Revolve { angle_deg, .. } => vec![Real(angle_deg)],
         FeatureKind::Fillet { radius, .. } => vec![Real(radius)],
         FeatureKind::Chamfer { distance, .. } => vec![Real(distance)],

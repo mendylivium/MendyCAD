@@ -48,6 +48,9 @@ pub struct Entity {
     /// model; says which part of the edge it stands for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<EdgeSpot>,
+    /// Reference line where this plane crosses the sketch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane: Option<crate::document::PlaneRef>,
     /// Construction geometry (centerlines) does not form profiles.
     pub construction: bool,
     pub deleted: bool,
@@ -278,7 +281,7 @@ impl Sketch {
     }
 
     pub fn add_entity(&mut self, kind: EntityKind, construction: bool) -> EntityId {
-        self.entities.push(Entity { kind, converted: None, reference: None, construction, deleted: false });
+        self.entities.push(Entity { kind, converted: None, reference: None, plane: None, construction, deleted: false });
         self.entities.len() - 1
     }
 

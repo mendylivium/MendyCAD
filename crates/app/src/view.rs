@@ -198,6 +198,14 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
             }
         }
     }
+    if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
+        for (id, curves) in &cad.out.curves {
+            let near = |w: &[DVec3]| seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1])).0 < 6.0;
+            if (cad.doc.consumer_of(*id).is_none() || cad.pm.is_some()) && curves.iter().any(|c| c.windows(2).any(near)) {
+                return Some(Sel::Feature(*id));
+            }
+        }
+    }
     // Origin
     let o = vi.to_screen(Vec3::ZERO);
     let face = pick_face(cad, vi, s);

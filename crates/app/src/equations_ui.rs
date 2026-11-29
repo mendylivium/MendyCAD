@@ -596,6 +596,7 @@ fn describe(cad: &Cad, key: DimKey) -> String {
     let names: &[&str] = match cad.doc.get(key.feature).map(|f| &f.kind) {
         Some(FeatureKind::Extrude { .. }) => &["Depth", "Direction 2 depth"],
         Some(FeatureKind::Revolve { .. }) => &["Angle"],
+        Some(FeatureKind::Helix { .. }) => &["Pitch", "Revolutions"],
         Some(FeatureKind::Fillet { .. }) => &["Radius"],
         Some(FeatureKind::Chamfer { .. }) => &["Distance"],
         Some(FeatureKind::Shell { .. }) => &["Thickness"],

@@ -493,3 +493,84 @@ impl Rig {
     assert_eq!(split_partial("\"a\" + \"D1@Sk"), ("\"a\" + ", "D1@Sk"));
     assert_eq!(split_partial("\"a\" * 25"), ("\"a\" * 25", ""));
 }
+
+#[test] fn mirror_by_picking_in_the_boxes() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    // An ordinary line works as the mirror line too.
+    r.tool(SketchTool::Line);
+    r.click(0., -15., 0.);
+    r.click(0., 25., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Circle);
+    r.click(12., 5., 0.);
+    r.click(15., 5.2, 0.);
+    crate::sketch_mode::mirror_selected(r.cad());
+    assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Mirror);
+    r.click(12., 8.1, 0.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.mirror_list, vec![1]);
+    r.cad().sketch.as_mut().unwrap().ts.mirror_pick_axis = true;
+    r.click(0., 12., 0.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.mirror_axis, Some(0));
+    crate::sketch_mode::apply_mirror(r.cad());
+    assert_eq!(r.lines(), 3);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Select);
+    assert_ne!(r.sk().state(), DefinitionState::OverDefined);
+}
+
+#[test] fn drag_center_rectangle_edge_with_sideways_motion() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CenterRect);
+    r.click(0., 0., 0.);
+    r.click(18., 9., 0.);
+    r.tool(SketchTool::Select);
+    // up 4, but also sideways, which the midpoint at the origin forbids
+    r.drag(DVec3::new(5., 9., 0.), DVec3::new(8., 13., 0.));
+    let top = r.sk().points.iter().filter(|p| !p.deleted).map(|p| p.pos.y).fold(0., f64::max);
+    assert!((top - 13.).abs() < 0.05, "top edge at {top}");
+    assert!(r.sk().report.converged);
+}
+
+#[test] fn dropping_a_line_on_a_model_edge_adds_a_relation() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::CenterRect);
+    r.click(0., 0., 10.);
+    r.click(12., 6., 10.);
+    r.tool(SketchTool::Select);
+    r.drag(DVec3::new(4., 6., 10.), DVec3::new(4.5, 9.8, 10.));
+    let top = r.sk().points.iter().filter(|p| !p.deleted).map(|p| p.pos.y).fold(0., f64::max);
+    assert!((top - 10.).abs() < 1e-6, "top edge at {top}");
+    assert!(r.sk().live_entities().any(|e| e.1.reference.is_some()), "kept as a reference");
+    assert_ne!(r.sk().state(), DefinitionState::OverDefined);
+}
+
+#[test] fn relation_between_a_line_and_a_model_edge() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Line);
+    r.click(-8., 2., 10.);
+    r.click(7., 5., 10.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Select);
+    r.click(-4., 2.8, 10.);
+    r.0.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    // the edge at y = 10, away from its midpoint and ends
+    r.at(DVec3::new(9., 10., 10.));
+    r.step();
+    r.0.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    r.step();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    r.step();
+    assert_eq!(r.cad().selection.len(), 2, "{:?}", r.cad().selection);
+    let sel = r.cad().selection.clone();
+    let rels = sketch_mode::available_relations(r.sk(), &sel);
+    let parallel = rels.into_iter().find(|x| x.0 == "Parallel").expect("Parallel offered").1;
+    sketch_mode::add_relation(r.cad(), parallel);
+    let d = r.sk().line_dir(0).unwrap();
+    assert!(d.y.abs() < 1e-6, "{d}");
+}

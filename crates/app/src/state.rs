@@ -42,6 +42,31 @@ pub enum SketchTool {
     Text,
     Slot,
     Spline,
+    Mirror,
+    Shape(mendy_document::shapes::Shape),
+    Chamfer,
+    Extend,
+    Xform(Xform),
+}
+
+/// Tools that move or copy sketch entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Xform {
+    Move,
+    Copy,
+    Rotate,
+    Scale,
+    Linear,
+    Circular,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct XformParams {
+    pub shift: DVec2,
+    pub center: DVec2,
+    pub angle_deg: f64,
+    pub scale: f64,
+    pub count: u32,
 }
 
 impl SketchTool {
@@ -64,6 +89,16 @@ impl SketchTool {
             SketchTool::Text => "Text",
             SketchTool::Slot => "Straight Slot",
             SketchTool::Spline => "Spline",
+            SketchTool::Mirror => "Mirror Entities",
+            SketchTool::Shape(k) => k.label(),
+            SketchTool::Chamfer => "Sketch Chamfer",
+            SketchTool::Extend => "Extend Entities",
+            SketchTool::Xform(Xform::Move) => "Move Entities",
+            SketchTool::Xform(Xform::Copy) => "Copy Entities",
+            SketchTool::Xform(Xform::Rotate) => "Rotate Entities",
+            SketchTool::Xform(Xform::Scale) => "Scale Entities",
+            SketchTool::Xform(Xform::Linear) => "Linear Sketch Pattern",
+            SketchTool::Xform(Xform::Circular) => "Circular Sketch Pattern",
         }
     }
 }
@@ -87,6 +122,11 @@ pub struct ToolState {
     pub left_start: bool,
     /// Offset Entities: the picked entity.
     pub offset_pick: Option<EntityId>,
+    /// Mirror Entities: what to mirror, about which line, and which of the two
+    /// selection boxes is active.
+    pub mirror_list: Vec<EntityId>,
+    pub mirror_axis: Option<EntityId>,
+    pub mirror_pick_axis: bool,
 }
 
 /// What to do when the sketch is closed.
@@ -113,9 +153,24 @@ pub struct SketchSession {
     pub drag: Option<DragState>,
 }
 
+/// What a dragged point or line will be related to when dropped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragSnap {
+    Point(PointId),
+    Entity(EntityId),
+    Model(usize, mendy_document::sketch::EdgeSpot),
+    Collinear(EntityId),
+    ModelCollinear(usize),
+    /// A circle made to pass through a point, or to touch a line.
+    Through(PointId),
+    Tangent(EntityId),
+    ModelThrough(usize, mendy_document::sketch::EdgeSpot),
+    ModelTangent(usize),
+}
+
 #[derive(Clone, Debug)]
 pub enum DragState {
-    Points { pts: Vec<(PointId, DVec2)>, grab: DVec2 },
+    Points { pts: Vec<(PointId, DVec2)>, grab: DVec2, line: Option<EntityId> },
     CircleRadius { e: EntityId },
     Label { c: ConstraintId, offset: DVec2 },
     Box { start: Vec2 },
@@ -132,6 +187,11 @@ pub enum CadCmd {
     Shell,
     Split,
     CopyBody,
+    Helix,
+    SweepBoss,
+    SweepCut,
+    LoftBoss,
+    LoftCut,
     HoleWizard,
     Mirror,
     LinearPattern,
@@ -151,6 +211,11 @@ impl CadCmd {
             CadCmd::Shell => "Shell",
             CadCmd::Split => "Split",
             CadCmd::CopyBody => "Move/Copy Body",
+            CadCmd::Helix => "Helix/Spiral",
+            CadCmd::SweepBoss => "Sweep",
+            CadCmd::SweepCut => "Cut-Sweep",
+            CadCmd::LoftBoss => "Loft",
+            CadCmd::LoftCut => "Cut-Loft",
             CadCmd::HoleWizard => "Hole Specification",
             CadCmd::Mirror => "Mirror",
             CadCmd::LinearPattern => "Linear Pattern",
@@ -159,7 +224,7 @@ impl CadCmd {
         }
     }
     pub fn needs_sketch(self) -> bool {
-        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split)
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut)
     }
 }
 
@@ -176,6 +241,10 @@ pub enum PmFocus {
     HoleFace,
     SplitTool,
     Bodies,
+    UpTo,
+    Profile,
+    Path,
+    Sections,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +347,18 @@ pub struct Cad {
     pub modify_select_all: bool,
     /// Text was inserted into the Modify box: move the caret to its end.
     pub modify_caret_end: bool,
+    pub drag_snap: Option<DragSnap>,
+    pub polygon_sides: u32,
+    pub chamfer_dist: f64,
+    pub xform: XformParams,
+    /// Last tool used from each toolbar dropdown.
+    pub fly: std::collections::HashMap<&'static str, usize>,
+    /// Extrude arrow being dragged: distance from the mouse to its tip.
+    pub handle_drag: Option<f64>,
+    pub handle_hot: bool,
+    /// End of the edge nearest the last click.
+    pub pick_spot: mendy_document::sketch::EdgeSpot,
+    pub drag_mark: Option<DVec3>,
     /// Split preview: resulting bodies (center, volume) and their edges.
     pub split_pieces: Vec<(DVec3, f64)>,
     pub split_edges: Vec<Vec<DVec3>>,
@@ -349,6 +430,15 @@ impl Default for Cad {
             text_focus: false,
             modify_select_all: false,
             modify_caret_end: false,
+            drag_snap: None,
+            polygon_sides: 6,
+            chamfer_dist: 2.0,
+            xform: XformParams { shift: DVec2::new(20.0, 0.0), center: DVec2::ZERO, angle_deg: 360.0, scale: 2.0, count: 4 },
+            fly: Default::default(),
+            handle_drag: None,
+            handle_hot: false,
+            pick_spot: mendy_document::sketch::EdgeSpot::Start,
+            drag_mark: None,
             split_pieces: vec![],
             split_edges: vec![],
             hidden: vec![],
@@ -539,6 +629,21 @@ impl Cad {
                 Some(f.frame())
             }
         }
+    }
+
+    /// The depth arrow of the Extrude command: where it starts, and its
+    /// direction (one unit per mm of depth).
+    pub fn extrude_handle(&self) -> Option<(DVec3, DVec3, f64)> {
+        let FeatureKind::Extrude { sketch, cut, params } = &self.pm.as_ref()?.draft else { return None };
+        let span = match params.end {
+            EndCondition::Blind => 1.0,
+            EndCondition::MidPlane => 0.5,
+            _ => return None,
+        };
+        let f = self.out.frames.get(sketch)?.offset(params.start_offset);
+        let (lo, hi) = self.doc.sketch(*sketch)?.bounds()?;
+        let n = if *cut != params.reverse { -f.normal() } else { f.normal() };
+        Some((f.to_world((lo + hi) * 0.5), n * span, params.depth))
     }
 
     /// Overall size of the model for plane display / zoom.

@@ -3,11 +3,11 @@
 use glam::{DVec2, DVec3};
 use std::f64::consts::TAU;
 
-use crate::document::{EdgeRef, Frame};
+use crate::document::{EdgeRef, Frame, PlaneRef};
 use crate::sketch::{Constraint, EdgeSpot, EntityId, EntityKind, OffsetItem, PointId, Sketch, angle_of};
 
 #[derive(Clone, Copy, Debug)]
-enum Curve {
+pub(crate) enum Curve {
     Seg(DVec2, DVec2),
     /// center, radius, start angle, sweep (CCW, TAU for full circle)
     Arc(DVec2, f64, f64, f64),
@@ -58,7 +58,7 @@ fn on_curve(c: &Curve, p: DVec2, tol: f64) -> bool {
     }
 }
 
-fn intersect(a: &Curve, b: &Curve) -> Vec<DVec2> {
+pub(crate) fn intersect(a: &Curve, b: &Curve) -> Vec<DVec2> {
     let mut pts = vec![];
     match (*a, *b) {
         (Curve::Seg(p, q), Curve::Seg(r, s)) => {
@@ -297,7 +297,7 @@ fn ends(s: &Sketch, e: EntityId) -> Option<(PointId, PointId)> {
 
 /// Solve after adding relations from index `first` on. Redundant new ones are
 /// dropped, so the geometry is always kept. Returns false if any were.
-fn settle(s: &mut Sketch, first: usize) -> bool {
+pub(crate) fn settle(s: &mut Sketch, first: usize) -> bool {
     let mut all = true;
     for _ in 0..8 {
         s.solve();
@@ -816,7 +816,12 @@ pub fn add_reference(s: &mut Sketch, spot: EdgeSpot, edge: EdgeRef, fine: &[DVec
 
 /// Remove model references nothing uses any more.
 pub fn drop_unused_references(s: &mut Sketch) -> bool {
-    let refs: Vec<EntityId> = s.live_entities().filter(|(_, e)| e.reference.is_some()).map(|(i, _)| i).collect();
+    drop_unused_references_except(s, |_, _| false)
+}
+
+/// Same, keeping those `keep(entity, its points)` says are in use elsewhere.
+pub fn drop_unused_references_except(s: &mut Sketch, keep: impl Fn(EntityId, &[PointId]) -> bool) -> bool {
+    let refs: Vec<EntityId> = s.live_entities().filter(|(i, e)| e.reference.is_some() && !keep(*i, &s.entity_points(*i))).map(|(i, _)| i).collect();
     let mut changed = false;
     for e in refs {
         let pts = s.entity_points(e);
@@ -864,6 +869,227 @@ pub fn update_converted(s: &mut Sketch, e: EntityId, g: Projected, edge: EdgeRef
     }
     s.entities[e].converted = Some(edge);
     Ok(changed)
+}
+
+// ---------------------------------------------------------------------
+// Sketch Chamfer, Extend
+// ---------------------------------------------------------------------
+
+/// Cut the corner of two lines back by `d` on both.
+pub fn chamfer(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64) -> Result<EntityId, String> {
+    let (Some((a1, b1)), Some((a2, b2))) = (s.line_points(l1), s.line_points(l2)) else { return Err("Select two lines or their corner.".into()) };
+    if l1 == l2 || s.entities[l1].converted.is_some() || s.entities[l2].converted.is_some() {
+        return Err("Converted entities cannot be chamfered.".into());
+    }
+    let (u, v) = (s.p(b1) - s.p(a1), s.p(b2) - s.p(a2));
+    let den = u.perp_dot(v);
+    if den.abs() < 1e-9 * u.length() * v.length() || d <= 0.0 {
+        return Err("Parallel lines cannot be chamfered.".into());
+    }
+    let x = s.p(a1) + u * ((s.p(a2) - s.p(a1)).perp_dot(v) / den);
+    let split = |s: &Sketch, a: PointId, b: PointId| if s.p(a).distance(x) < s.p(b).distance(x) { (a, b) } else { (b, a) };
+    let (near1, far1) = split(s, a1, b1);
+    let (near2, far2) = split(s, a2, b2);
+    if d >= s.p(far1).distance(x) - 1e-9 || d >= s.p(far2).distance(x) - 1e-9 {
+        return Err("The chamfer is too large for these lines.".into());
+    }
+    let n = s.constraints.len();
+    // The corner stays as a virtual sharp, from which the chamfer is measured.
+    let corner = if near1 == near2 { near1 } else { s.add_point(x) };
+    if corner != crate::sketch::ORIGIN {
+        s.add_entity(EntityKind::Point { p: corner }, true);
+    }
+    let mut ends = vec![];
+    for (l, near, far) in [(l1, near1, far1), (l2, near2, far2)] {
+        let dir = (s.p(far) - x).normalize_or_zero();
+        let t = s.add_point(x + dir * d);
+        if let EntityKind::Line { a, b } = &mut s.entities[l].kind {
+            if *a == near { *a = t } else { *b = t }
+        }
+        s.add_constraint(Constraint::PointOnLine(corner, l), DVec2::ZERO);
+        s.add_constraint(Constraint::Distance { a: corner, b: t, value: d, orient: crate::sketch::DistOrient::Aligned }, x + dir * d * 0.5 + dir.perp() * d * 0.6);
+        if near != corner {
+            cleanup_point(s, near);
+        }
+        ends.push(t);
+    }
+    let e = s.add_line(ends[0], ends[1], false);
+    settle(s, n);
+    Ok(e)
+}
+
+/// Extend the end of a line nearest `click` to the next entity it meets.
+pub fn extend(s: &mut Sketch, e: EntityId, click: DVec2) -> Result<(), String> {
+    let Some((a, b)) = s.line_points(e) else { return Err("Only lines can be extended for now.".into()) };
+    if s.entities[e].converted.is_some() || s.entities[e].reference.is_some() {
+        return Err("Converted entities cannot be extended.".into());
+    }
+    let (end, other) = if s.p(a).distance(click) < s.p(b).distance(click) { (a, b) } else { (b, a) };
+    let from = s.p(end);
+    let dir = (from - s.p(other)).try_normalize().ok_or("The line has no length.")?;
+    let ray = Curve::Seg(from, from + dir * 1e5);
+    let mut best: Option<(f64, DVec2, EntityId)> = None;
+    for (o, _) in s.live_entities().filter(|(o, x)| *o != e && x.reference.is_none()) {
+        let Some(c) = curve_of(s, o) else { continue };
+        for p in intersect(&ray, &c) {
+            let t = (p - from).dot(dir);
+            if t > 1e-6 && best.is_none_or(|b| t < b.0) {
+                best = Some((t, p, o));
+            }
+        }
+    }
+    let (_, p, o) = best.ok_or("There is nothing to extend to.")?;
+    let n = s.constraints.len();
+    let np = new_point_on(s, p, Some(o));
+    drop_point_constraints_for(s, e, end);
+    if end == a { set_start(s, e, np) } else { set_end(s, e, np) }
+    cleanup_point(s, end);
+    settle(s, n);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Move, Copy, Rotate, Scale, Pattern
+// ---------------------------------------------------------------------
+
+/// Rotation, uniform scale and translation in the sketch.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub center: DVec2,
+    pub angle: f64,
+    pub scale: f64,
+    pub shift: DVec2,
+}
+
+impl Placement {
+    pub fn apply(&self, p: DVec2) -> DVec2 {
+        self.center + DVec2::from_angle(self.angle).rotate(p - self.center) * self.scale + self.shift
+    }
+}
+
+/// Add a free copy of `list`, placed by `t`. Round copies keep their size
+/// linked to the original unless they are scaled.
+pub fn duplicate(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Vec<EntityId> {
+    let mut map: std::collections::HashMap<PointId, PointId> = Default::default();
+    let mut made = vec![];
+    for &e in list {
+        for p in s.entity_points(e) {
+            if !map.contains_key(&p) {
+                let q = s.add_point(t.apply(s.p(p)));
+                map.insert(p, q);
+            }
+        }
+        let kind = match s.entities[e].kind {
+            EntityKind::Point { p } => EntityKind::Point { p: map[&p] },
+            EntityKind::Line { a, b } => EntityKind::Line { a: map[&a], b: map[&b] },
+            EntityKind::Circle { center, radius } => EntityKind::Circle { center: map[&center], radius: radius * t.scale },
+            EntityKind::Arc { center, start, end } => EntityKind::Arc { center: map[&center], start: map[&start], end: map[&end] },
+            EntityKind::Spline { id } => {
+                let old = s.splines[id].clone();
+                s.splines.push(crate::sketch::SplineData { points: old.points.iter().map(|p| map[p]).collect(), closed: old.closed });
+                EntityKind::Spline { id: s.splines.len() - 1 }
+            }
+        };
+        let construction = s.entities[e].construction;
+        let n = s.add_entity(kind, construction);
+        if matches!(kind, EntityKind::Circle { .. } | EntityKind::Arc { .. }) && (t.scale - 1.0).abs() < 1e-12 {
+            s.add_constraint(Constraint::Equal(e, n), DVec2::ZERO);
+        }
+        made.push(n);
+    }
+    made
+}
+
+/// Move, rotate or scale entities in place. Relations that tie them to other
+/// geometry, or that the change breaks, are removed.
+pub fn transform(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Result<(), String> {
+    let pts: Vec<PointId> = list.iter().flat_map(|e| s.entity_points(*e)).collect();
+    if pts.iter().any(|p| s.points[*p].fixed) || list.iter().any(|e| s.entities[*e].converted.is_some()) {
+        return Err("Entities on the origin or on model edges cannot be moved. Use Copy instead.".into());
+    }
+    let turned = t.angle.abs() > 1e-12;
+    for c in s.constraints.iter_mut().filter(|c| !c.deleted) {
+        let (ce, cp) = (c.kind.entities(), c.kind.points());
+        let touches = ce.iter().any(|e| list.contains(e)) || cp.iter().any(|p| pts.contains(p));
+        if !touches {
+            continue;
+        }
+        let inside = ce.iter().all(|e| list.contains(e)) && cp.iter().all(|p| pts.contains(p));
+        let survives = match &mut c.kind {
+            Constraint::FixPoint(..) => false,
+            Constraint::Horizontal(_) | Constraint::Vertical(_) => !turned,
+            Constraint::HorizontalPoints(..) | Constraint::VerticalPoints(..) => inside && !turned,
+            Constraint::Parallel(..) | Constraint::Perpendicular(..) | Constraint::Angle { .. } => inside || !turned,
+            Constraint::Equal(..) => inside || (t.scale - 1.0).abs() < 1e-12,
+            Constraint::Distance { value, orient, .. } => {
+                *value *= if inside { t.scale } else { 1.0 };
+                inside && (!turned || *orient == crate::sketch::DistOrient::Aligned)
+            }
+            Constraint::PointLineDistance { value, .. } | Constraint::Offset { value, .. } => {
+                *value *= if inside { t.scale } else { 1.0 };
+                inside
+            }
+            Constraint::Radius { value, .. } | Constraint::Diameter { value, .. } => {
+                *value *= t.scale;
+                true
+            }
+            _ => inside,
+        };
+        c.deleted |= !survives;
+        if inside {
+            c.label = t.apply(c.label);
+        }
+    }
+    let mut done: Vec<PointId> = vec![];
+    for p in pts {
+        if !done.contains(&p) {
+            s.points[p].pos = t.apply(s.points[p].pos);
+            done.push(p);
+        }
+    }
+    for e in list {
+        if let EntityKind::Circle { radius, .. } = &mut s.entities[*e].kind {
+            *radius *= t.scale;
+        }
+    }
+    s.solve();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Planes as references
+// ---------------------------------------------------------------------
+
+/// Where plane `pf` crosses the sketch plane `f`: two points 100 mm apart.
+pub fn plane_line(pf: &Frame, f: &Frame) -> Option<(DVec2, DVec2)> {
+    let (n1, n2) = (pf.normal(), f.normal());
+    let dir = n1.cross(n2);
+    let l2 = dir.length_squared();
+    if l2 < 1e-10 {
+        return None;
+    }
+    let (d1, d2) = (n1.dot(pf.origin), n2.dot(f.origin));
+    let on = (n2.cross(dir) * d1 + dir.cross(n1) * d2) / l2;
+    let u = (f.to_local(on + dir) - f.to_local(on)).normalize_or(DVec2::X);
+    let p = f.to_local(on);
+    // Center it on the part of the line nearest the sketch origin.
+    let o = p - u * u.dot(p);
+    Some((o - u * 50.0, o + u * 50.0))
+}
+
+/// Get (or make) the reference line of a plane or planar face.
+pub fn add_plane_reference(s: &mut Sketch, plane: PlaneRef, pf: &Frame, f: &Frame) -> Option<EntityId> {
+    if let Some((i, _)) = s.live_entities().find(|(_, e)| e.plane == Some(plane)) {
+        return Some(i);
+    }
+    let (a, b) = plane_line(pf, f)?;
+    let (a, b) = (s.add_point(a), s.add_point(b));
+    s.points[a].fixed = true;
+    s.points[b].fixed = true;
+    let e = s.add_line(a, b, true);
+    s.entities[e].reference = Some(EdgeSpot::Edge);
+    s.entities[e].plane = Some(plane);
+    Some(e)
 }
 
 #[cfg(test)]

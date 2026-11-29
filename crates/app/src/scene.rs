@@ -312,7 +312,7 @@ pub fn find_edge(cad: &Cad, r: &EdgeRef) -> Option<usize> {
 }
 
 pub fn waiting_for_plane(cad: &Cad) -> bool {
-    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
+    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || (p.focus == PmFocus::UpTo && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.end == EndCondition::UpToSurface)) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
 }
 
 fn sketch_missing(pm: &crate::state::PmState) -> bool {
@@ -334,6 +334,22 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
             } else {
                 g.linestrip(pts, edge_col);
             }
+        }
+    }
+    // Helices not yet used by a sweep.
+    for (id, curves) in &cad.out.curves {
+        if cad.doc.consumer_of(*id).is_some() && cad.pm.is_none() {
+            continue;
+        }
+        let c = if cad.is_selected(Sel::Feature(*id)) { SELECT } else if cad.hover == Some(Sel::Feature(*id)) { HOVER } else { Color::srgb(0.1, 0.3, 0.85) };
+        for pts in curves {
+            ov.linestrip(pts.iter().map(|p| p.as_vec3()), c);
+        }
+    }
+    // The helix being created.
+    if let Some(crate::state::PmState { draft: FeatureKind::Helix { .. }, .. }) = &cad.pm {
+        for pts in &cad.split_edges {
+            ov.linestrip(pts.iter().map(|p| p.as_vec3()), Color::srgb(0.95, 0.55, 0.05));
         }
     }
     // Outlines of the bodies a Split will produce.
@@ -519,6 +535,21 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
     }
 }
 
+/// Points along any sketch entity.
+pub fn entity_polyline(sk: &Sketch, e: usize) -> Vec<DVec2> {
+    match sk.entities[e].kind {
+        EntityKind::Point { .. } => vec![],
+        EntityKind::Line { a, b } => vec![sk.p(a), sk.p(b)],
+        EntityKind::Circle { center, radius } => arc_points(sk.p(center), radius, 0.0, std::f64::consts::TAU, 96),
+        EntityKind::Arc { center, start, end } => {
+            let c = sk.p(center);
+            let a0 = angle_of(sk.p(start) - c);
+            arc_points(c, sk.p(start).distance(c), a0, (angle_of(sk.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU), 64)
+        }
+        EntityKind::Spline { .. } => sk.spline_samples(e),
+    }
+}
+
 pub fn arc_points(c: DVec2, r: f64, a0: f64, sweep: f64, n: usize) -> Vec<DVec2> {
     let n = ((n as f64 * sweep.abs() / std::f64::consts::TAU).ceil() as usize).max(8);
     (0..=n).map(|i| {
@@ -687,9 +718,50 @@ fn dim_linear(g: &mut DimGeom, pa: DVec2, pb: DVec2, u: DVec2, n: DVec2, label: 
 }
 
 fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, ov: &mut Gizmos<Overlay>, dash: &mut Gizmos<Dashed>) {
-    let Some(cur) = cad.cursor_sk else { return };
     let w = |p: DVec2| s.frame.to_world(p).as_vec3();
     let col = Color::srgb(0.95, 0.55, 0.05);
+    // Mirror preview, shown wherever the cursor is.
+    if let (SketchTool::Mirror, Some(axis), Some(sk)) = (s.tool, s.ts.mirror_axis, cad.doc.sketch(s.feature)) {
+        if let Some((a, b)) = sk.line_points(axis) {
+            let (o, d) = (sk.p(a), (sk.p(b) - sk.p(a)).normalize_or(DVec2::X));
+            for e in &s.ts.mirror_list {
+                let pts = entity_polyline(sk, *e).into_iter().map(|p| {
+                    let off = d.perp().dot(p - o);
+                    w(p - d.perp() * (2.0 * off))
+                });
+                ov.linestrip(pts, col);
+            }
+        }
+    }
+    // Move / copy / pattern preview.
+    if let (SketchTool::Xform(kind), Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
+        for t in crate::sketch_mode::xform_placements(kind, &cad.xform) {
+            for e in &s.ts.mirror_list {
+                ov.linestrip(entity_polyline(sk, *e).into_iter().map(|p| w(t.apply(p))), col);
+            }
+        }
+    }
+    let Some(cur) = cad.cursor_sk else { return };
+    if let (SketchTool::Shape(k), Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
+        let mut clicks = s.ts.clicks.clone();
+        clicks.push((cur, None));
+        for c in clicks.windows(2) {
+            dash.line(w(c[0].0), w(c[1].0), col);
+        }
+        if clicks.len() >= k.clicks() {
+            let mut copy = sk.clone();
+            let n = copy.entities.len();
+            if mendy_document::shapes::build(&mut copy, k, &clicks, cad.polygon_sides).is_ok() {
+                for e in n..copy.entities.len() {
+                    let pts: Vec<Vec3> = entity_polyline(&copy, e).into_iter().map(w).collect();
+                    if pts.len() >= 2 {
+                        ov.linestrip(pts, col);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let first = s.ts.clicks.first().map(|c| c.0);
     match s.tool {
         SketchTool::Line | SketchTool::TangentArc if s.ts.arc_mode || s.tool == SketchTool::TangentArc => {

@@ -2,9 +2,9 @@
 //! using OpenCascade (through `cadrum`), and tessellates the result for
 //! display and picking.
 
-use cadrum::{BSplineEnd, Boolean, Edge, Solid, SurfaceKind, Tessellation};
+use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};
-use mendy_document::sketch::{EntityKind, Sketch};
+use mendy_document::sketch::{EdgeSpot, EntityKind, Sketch};
 use mendy_document::*;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -40,6 +40,8 @@ struct State {
     split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
     /// Parallel to `body`: the feature that last changed each one.
     info: Vec<BodyInfo>,
+    /// Curves sweeps can follow.
+    paths: HashMap<FeatureId, Vec<Edge>>,
 }
 
 /// A solid body of the part.
@@ -52,7 +54,7 @@ pub struct BodyInfo {
 
 impl State {
     fn deep_clone(&self) -> State {
-        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone() }
+        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone() }
     }
 }
 
@@ -154,6 +156,8 @@ pub struct BuildOutput {
     pub solid_count: usize,
     pub split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
     pub bodies: Vec<BodyInfo>,
+    /// Helices and other curves, for display.
+    pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
 }
 
 /// Rebuilds documents, caching intermediate states so editing a late
@@ -231,7 +235,7 @@ impl Kernel {
         for i in 0..doc.active_len() {
             let id = doc.features[i].id;
             let FeatureKind::Sketch { sketch, .. } = &doc.features[i].kind else { continue };
-            if doc.features[i].suppressed || !sketch.live_entities().any(|(_, e)| e.converted.is_some()) {
+            if doc.features[i].suppressed || !sketch.live_entities().any(|(_, e)| e.converted.is_some() || e.plane.is_some()) {
                 continue;
             }
             let out = self.rebuild(doc, Some(i + 1));
@@ -240,6 +244,22 @@ impl Kernel {
             let sk = doc.sketch_mut(id).unwrap();
             let mut changed = false;
             for e in 0..sk.entities.len() {
+                if let (Some(plane), EntityKind::Line { a, b }, false) = (sk.entities[e].plane, sk.entities[e].kind, sk.entities[e].deleted) {
+                    let pf = match plane {
+                        PlaneRef::Std(s) => Some(s.frame()),
+                        PlaneRef::Feature(f) => out.frames.get(&f).copied(),
+                        PlaneRef::Face(r) => resolve_face(&out.faces, &r).filter(|f| f.planar).map(|f| f.frame()),
+                    };
+                    match pf.and_then(|pf| mendy_document::sketch_ops::plane_line(&pf, &frame)) {
+                        Some((p, q)) => {
+                            changed |= sk.p(a).distance(p) > 1e-9 || sk.p(b).distance(q) > 1e-9;
+                            sk.points[a].pos = p;
+                            sk.points[b].pos = q;
+                        }
+                        None => problems.push((id, "A plane used by a relation no longer crosses the sketch.".to_string())),
+                    }
+                    continue;
+                }
                 let Some(r) = sk.entities[e].converted.filter(|_| !sk.entities[e].deleted) else { continue };
                 let want = (r.b - r.a).normalize_or_zero();
                 let hit = out
@@ -322,6 +342,10 @@ fn faces_of(solids: &[Solid]) -> Vec<FaceInfo> {
     faces
 }
 
+fn polyline(e: &Edge) -> Vec<DVec3> {
+    e.approximation_segments(Tessellation { deflection_linear: 0.001, deflection_angular: 0.1, relative_linear: true }).into_iter().map(d).collect()
+}
+
 fn output(state: &State) -> BuildOutput {
     let mut faces = faces_of(&state.body);
     let mut edge_index: HashMap<(usize, u64), usize> = HashMap::new();
@@ -366,7 +390,7 @@ fn output(state: &State) -> BuildOutput {
         });
         volume += s.volume();
     }
-    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone() }
+    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect() }
 }
 
 // ---------------------------------------------------------------------
@@ -603,6 +627,80 @@ fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String>
     Ok(())
 }
 
+/// Walls along the contours (and open chains) of a sketch.
+fn thin_regions(s: &Sketch, regions: Vec<Region>, t: &Thin) -> Result<Vec<Region>, String> {
+    let (lo, hi) = if t.mid_plane {
+        (-t.thickness / 2.0, t.thickness / 2.0)
+    } else if t.reverse {
+        (-t.thickness, 0.0)
+    } else {
+        (0.0, t.thickness)
+    };
+    let at = |l: &profile::Loop, d: f64| if d == 0.0 { Ok(l.clone()) } else { profile::grow(l, d) };
+    let mut out = vec![];
+    for r in regions {
+        for l in std::iter::once(&r.outer).chain(&r.holes) {
+            out.push(Region { outer: at(l, hi)?, holes: vec![at(l, lo)?] });
+        }
+    }
+    for c in profile::open_chains(s)? {
+        out.push(Region { outer: profile::ribbon(&c, lo, hi)?, holes: vec![] });
+    }
+    Ok(out)
+}
+
+/// Tapered prism from the sketch plane along `along`.
+fn drafted(r: &Region, frame: &Frame, along: DVec3, params: &ExtrudeParams) -> Result<Vec<Solid>, String> {
+    let d = along.length() * params.draft_deg.to_radians().tan() * if params.draft_outward { 1.0 } else { -1.0 };
+    let side = |l: &profile::Loop, by: f64| -> Result<Solid, String> {
+        let far = profile::grow(l, by)?;
+        let a: Vec<Edge> = l.iter().map(|s| seg_edges(s, frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
+        let b: Vec<Edge> = far.iter().map(|s| seg_edges(s, frame, along)).collect::<Result<_, _>>()?;
+        Solid::loft([a.iter(), b.iter()], true).map_err(|e| format!("{e:?}"))
+    };
+    let mut solid = Boolean::<Solid>::from(&side(&r.outer, d)?);
+    // Holes taper the other way.
+    for h in &r.holes {
+        solid = solid - Boolean::<Solid>::from(&side(h, -d)?);
+    }
+    bodies_of(solid)
+}
+
+fn resolve_vertex(state: &State, r: &EdgeRef, spot: EdgeSpot) -> Result<DVec3, String> {
+    let map = resolve_edges(state, std::slice::from_ref(r), &[])?;
+    let (si, ei) = map.into_iter().next().ok_or("The vertex no longer exists.")?;
+    let e = state.body[si].iter_edge().nth(ei[0]).ok_or("The vertex no longer exists.")?;
+    let (a, b) = (d(e.start_point()), d(e.end_point()));
+    // The edge may come back reversed.
+    let swapped = r.a.distance(b) + r.b.distance(a) < r.a.distance(a) + r.b.distance(b);
+    Ok(if (spot == EdgeSpot::Start) != swapped { a } else { b })
+}
+
+/// The path of a sweep: its edges, and the direction the profile keeps up.
+fn sweep_path(doc: &Document, state: &State, id: FeatureId, near: DVec3) -> Result<(Vec<Edge>, DVec3), String> {
+    if let Some(FeatureKind::Helix { sketch, .. }) = doc.get(id).map(|f| &f.kind) {
+        let p = state.paths.get(&id).cloned().ok_or("The helix has errors.")?;
+        let up = state.frames.get(sketch).ok_or("The helix has errors.")?.normal();
+        return Ok((p, up));
+    }
+    let (s, f) = get_sketch(doc, state, id)?;
+    let mut chains = profile::open_chains(s)?;
+    if chains.is_empty() {
+        chains = profile::regions(s).into_iter().map(|r| r.outer).collect();
+    }
+    if chains.len() != 1 {
+        return Err("The path sketch must hold exactly one chain.".into());
+    }
+    let mut c = chains.remove(0);
+    // Start at the end next to the profile.
+    let (a, b) = (f.to_world(c[0].start()), f.to_world(profile::seg_end(&c[c.len() - 1])));
+    if b.distance(near) < a.distance(near) {
+        c = profile::reversed(&c);
+    }
+    let edges = c.iter().map(|s| seg_edges(s, &f, DVec3::ZERO)).collect::<Result<_, _>>()?;
+    Ok((edges, f.normal()))
+}
+
 /// Solids covering one side of each splitting curve or plane.
 fn split_tools(doc: &Document, state: &State, tool: &SplitTool) -> Result<Vec<Solid>, String> {
     let (sketch, frame) = match tool {
@@ -697,50 +795,104 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
         }
         FeatureKind::Extrude { sketch, cut, params } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
-            let regions = profile::regions(s);
+            let frame = frame.offset(params.start_offset);
+            let mut regions = profile::regions(s);
+            if let Some(t) = params.thin {
+                regions = thin_regions(s, regions, &t)?;
+            }
             if regions.is_empty() {
-                return Err("The sketch has no closed contours".into());
+                return Err("The sketch has no closed contours. Turn on Thin Feature to extrude an open one.".into());
             }
             let n = frame.normal();
             let base_dir = if *cut { -n } else { n };
             let dir = if params.reverse { -base_dir } else { base_dir };
             let big = through_len(state, sketch_extent(s, &frame));
-            let len_of = |e: EndCondition, dpt: f64| match e {
+            // Extent along `dir`: [start, end], and a plane to stop at.
+            let mut stop: Option<Frame> = None;
+            let behind = || "The target lies behind the sketch. Reverse the direction.".to_string();
+            let end = match params.end {
+                EndCondition::Blind => params.depth,
                 EndCondition::ThroughAll => big,
-                _ => dpt,
-            };
-            // Extent along `dir`: [start, end]
-            let (mut start, mut end) = match params.end {
-                EndCondition::MidPlane => (-params.depth / 2.0, params.depth / 2.0),
-                e => (0.0, len_of(e, params.depth)),
-            };
-            if let Some((e2, d2)) = params.dir2 {
-                if params.end != EndCondition::MidPlane {
-                    start = -len_of(e2, d2);
+                EndCondition::MidPlane => params.depth / 2.0,
+                EndCondition::UpToVertex => {
+                    let Some(UpTo::Vertex(edge, spot)) = params.up_to else { return Err("Select the vertex to extrude up to.".into()) };
+                    let v = resolve_vertex(state, &edge, spot)?;
+                    let t = (v - frame.origin).dot(dir);
+                    if t < 1e-6 {
+                        return Err(behind());
+                    }
+                    t
                 }
-            }
-            if *cut && params.end == EndCondition::ThroughAll && start == 0.0 {
-                start = -0.0; // cut starts at the sketch plane
-            }
-            if (end - start).abs() < 1e-9 {
+                EndCondition::UpToSurface => {
+                    let Some(UpTo::Surface(p)) = params.up_to else { return Err("Select the face or plane to extrude up to.".into()) };
+                    let pf = plane_frame(doc, state, &p)?;
+                    if pf.normal().cross(dir).length() < 1e-9 {
+                        let t = (pf.origin - frame.origin).dot(dir);
+                        if t < 1e-6 {
+                            return Err(behind());
+                        }
+                        t
+                    } else {
+                        if pf.normal().dot(dir).abs() < 1e-6 {
+                            return Err("The surface is parallel to the extrusion.".into());
+                        }
+                        stop = Some(pf);
+                        big
+                    }
+                }
+            };
+            let start = match (params.end, params.dir2) {
+                (EndCondition::MidPlane, _) => -params.depth / 2.0,
+                (_, Some((EndCondition::ThroughAll, _))) => -big,
+                (_, Some((_, d2))) => -d2,
+                _ => 0.0,
+            };
+            if end - start < 1e-9 {
                 return Err("Depth must be greater than zero".into());
-            }
-            if end < start {
-                std::mem::swap(&mut start, &mut end);
             }
             let mut tool = vec![];
             for r in &regions {
-                let edges = region_edges(r, &frame, dir * start)?;
-                let solid = Solid::extrude(&edges, k(dir * (end - start))).map_err(|e| format!("{e:?}"))?;
-                tool.push(solid);
+                if params.draft_deg == 0.0 {
+                    let edges = region_edges(r, &frame, dir * start)?;
+                    tool.push(Solid::extrude(&edges, k(dir * (end - start))).map_err(|e| format!("{e:?}"))?);
+                } else {
+                    // Each side tapers away from the sketch plane.
+                    if end > 1e-9 {
+                        tool.extend(drafted(r, &frame, dir * end, params)?);
+                    }
+                    if start < -1e-9 {
+                        tool.extend(drafted(r, &frame, dir * start, params)?);
+                    }
+                }
             }
-            let tool = union_all(tool)?;
+            let mut tool = union_all(tool)?;
+            if let Some(pf) = stop {
+                // Cut off everything beyond the target plane.
+                let away = if pf.normal().dot(dir) > 0.0 { pf.normal() } else { -pf.normal() };
+                let c = DVec2::new(0.0, 0.0);
+                let size = big * 2.0;
+                let q = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)].map(|p| p + c);
+                let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(q[i], q[(i + 1) % 4])).collect(), holes: vec![] }, &pf, DVec3::ZERO)?;
+                let beyond = Solid::extrude(&edges, k(away * size)).map_err(|e| format!("{e:?}"))?;
+                let mut kept = vec![];
+                for t in &tool {
+                    kept.extend(bodies_of(Boolean::<Solid>::from(t) - Boolean::<Solid>::from(&beyond))?);
+                }
+                if kept.is_empty() {
+                    return Err(behind());
+                }
+                tool = kept;
+            }
             let op = if *cut {
                 if params.flip_side { Op::Intersect } else { Op::Cut }
             } else {
                 Op::Add
             };
-            apply_op(&mut state.body, &tool, op)?;
+            if op == Op::Add && !params.merge {
+                state.body.extend(tool.iter().cloned());
+            } else {
+                apply_op(&mut state.body, &tool, op)?;
+            }
             state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
         }
@@ -846,6 +998,76 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     state.body[si] = solid.shell(-thickness.abs(), open).map_err(|e| format!("{e:?}"))?;
                 }
             }
+            Ok(())
+        }
+        FeatureKind::Helix { sketch, pitch, revolutions, start_deg, reverse, clockwise } => {
+            let (s, frame) = get_sketch(doc, state, *sketch)?;
+            let circles: Vec<(DVec2, f64)> = s
+                .live_entities()
+                .filter_map(|(_, e)| match e.kind {
+                    EntityKind::Circle { center, radius } if !e.construction => Some((s.p(center), radius)),
+                    _ => None,
+                })
+                .collect();
+            let [(center, radius)] = circles[..] else { return Err("The helix sketch must hold exactly one circle.".into()) };
+            if *pitch <= 1e-6 || *revolutions <= 1e-6 {
+                return Err("Pitch and revolutions must be greater than zero.".into());
+            }
+            let axis = if *reverse { -frame.normal() } else { frame.normal() };
+            let t = start_deg.to_radians();
+            let x = frame.x * t.cos() + frame.y * t.sin();
+            let o = frame.to_world(center);
+            let mut e = Edge::helix(radius, *pitch, *pitch * *revolutions, k(axis), k(x)).map_err(|e| format!("{e:?}"))?.translate(k(o));
+            // OpenCascade's helix is right-handed (counter-clockwise going up).
+            if *clockwise {
+                e = e.mirror(k(o), k(axis.cross(x)));
+            }
+            state.paths.insert(f.id, vec![e]);
+            Ok(())
+        }
+        FeatureKind::Sweep { profile: prof, path, cut } => {
+            let (s, frame) = get_sketch(doc, state, *prof)?;
+            let regions = profile::regions(s);
+            let first = regions.first().ok_or("The profile sketch has no closed contours.")?;
+            let near = frame.to_world(first.outer[0].start());
+            let (spine, up) = sweep_path(doc, state, *path, near)?;
+            let one = |l: &profile::Loop| -> Result<Solid, String> {
+                let edges: Vec<Edge> = l.iter().map(|s| seg_edges(s, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
+                Solid::sweep(&edges, &spine, ProfileOrient::Up(k(up))).map_err(|e| format!("The profile could not be swept along the path: {e:?}"))
+            };
+            let mut tool = vec![];
+            for r in &regions {
+                let mut b = Boolean::<Solid>::from(&one(&r.outer)?);
+                for h in &r.holes {
+                    b = b - Boolean::<Solid>::from(&one(h)?);
+                }
+                tool.extend(bodies_of(b)?);
+            }
+            let tool = union_all(tool)?;
+            let op = if *cut { Op::Cut } else { Op::Add };
+            apply_op(&mut state.body, &tool, op)?;
+            state.tools.insert(f.id, Tool { solids: tool, op });
+            Ok(())
+        }
+        FeatureKind::Loft { sketches, cut, ruled } => {
+            if sketches.len() < 2 {
+                return Err("Select at least two profiles.".into());
+            }
+            let mut sections: Vec<Vec<Edge>> = vec![];
+            for id in sketches {
+                let (s, frame) = get_sketch(doc, state, *id)?;
+                let regions = profile::regions(s);
+                let [r] = &regions[..] else { return Err("Each loft profile must be one closed contour.".into()) };
+                if !r.holes.is_empty() {
+                    return Err("Loft profiles cannot have holes yet.".into());
+                }
+                sections.push(r.outer.iter().map(|s| seg_edges(s, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?);
+            }
+            let solid = Solid::loft(sections.iter().map(|s| s.iter()), *ruled).map_err(|e| format!("{e:?}"))?;
+            let tool = vec![solid];
+            let op = if *cut { Op::Cut } else { Op::Add };
+            apply_op(&mut state.body, &tool, op)?;
+            state.tools.insert(f.id, Tool { solids: tool, op });
             Ok(())
         }
         FeatureKind::CopyBody { bodies, copy, count, delta, origin, angles_deg } => {

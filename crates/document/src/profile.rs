@@ -496,6 +496,152 @@ pub fn close_chain(chain: &Loop, c: DVec2, r: f64) -> Result<Loop, String> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------------
+// Offsetting (thin features, draft)
+// ---------------------------------------------------------------------
+
+pub fn reversed(l: &Loop) -> Loop {
+    l.iter()
+        .rev()
+        .map(|s| match s {
+            Seg::Line(a, b) => Seg::Line(*b, *a),
+            Seg::Arc { start, mid, end, center } => Seg::Arc { start: *end, mid: *mid, end: *start, center: *center },
+            Seg::Circle { center, radius } => Seg::Circle { center: *center, radius: *radius },
+            Seg::Spline { pts, closed } => Seg::Spline { pts: pts.iter().rev().copied().collect(), closed: *closed },
+        })
+        .collect()
+}
+
+pub fn seg_end(s: &Seg) -> DVec2 {
+    match s {
+        Seg::Line(_, b) => *b,
+        Seg::Arc { end, .. } => *end,
+        Seg::Circle { .. } => s.start(),
+        Seg::Spline { pts, closed } => if *closed { pts[0] } else { pts[pts.len() - 1] },
+    }
+}
+
+fn arc_is_ccw(start: DVec2, mid: DVec2, end: DVec2) -> bool {
+    (mid - start).perp_dot(end - mid) > 0.0
+}
+
+/// Offset a chain to its left by `d` (negative: right). Keeps the number of
+/// segments, so the result can be lofted with the original.
+pub fn offset_chain(l: &Loop, d: f64, closed: bool) -> Result<Loop, String> {
+    use crate::sketch_ops::{Curve, intersect};
+    let too_big = || "The offset is too large for this profile.".to_string();
+    let m = l.len();
+    let mut out: Loop = vec![];
+    for s in l {
+        out.push(match s {
+            Seg::Line(a, b) => {
+                let n = (*b - *a).normalize_or_zero().perp() * d;
+                Seg::Line(*a + n, *b + n)
+            }
+            Seg::Arc { start, mid, end, center } => {
+                let r = start.distance(*center);
+                let r2 = if arc_is_ccw(*start, *mid, *end) { r - d } else { r + d };
+                if r2 <= 1e-6 {
+                    return Err(too_big());
+                }
+                let at = |p: DVec2| *center + (p - *center) * (r2 / r);
+                Seg::Arc { start: at(*start), mid: at(*mid), end: at(*end), center: *center }
+            }
+            // Circles run counter-clockwise: left is inside.
+            Seg::Circle { center, radius } => {
+                if radius - d <= 1e-6 {
+                    return Err(too_big());
+                }
+                Seg::Circle { center: *center, radius: radius - d }
+            }
+            Seg::Spline { pts, closed } => {
+                let n = pts.len();
+                let shifted = (0..n)
+                    .map(|i| {
+                        let (p, q) = if *closed { (pts[(i + n - 1) % n], pts[(i + 1) % n]) } else { (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]) };
+                        pts[i] + (q - p).normalize_or_zero().perp() * d
+                    })
+                    .collect();
+                Seg::Spline { pts: shifted, closed: *closed }
+            }
+        });
+    }
+    // Join neighbours where their offsets meet.
+    let curve = |s: &Seg| match s {
+        Seg::Line(a, b) => {
+            let u = (*b - *a).normalize_or_zero() * 1e5;
+            Some(Curve::Seg(*a - u, *b + u))
+        }
+        Seg::Arc { start, center, .. } => Some(Curve::Arc(*center, start.distance(*center), 0.0, TAU)),
+        _ => None,
+    };
+    let mut joint: Vec<Option<DVec2>> = vec![None; m];
+    for i in 0..m {
+        if m == 1 || (i == 0 && !closed) {
+            continue;
+        }
+        let (p, n) = (&out[(i + m - 1) % m], &out[i]);
+        let (x, y) = (seg_end(p), n.start());
+        joint[i] = Some(if x.distance(y) < 1e-7 {
+            x
+        } else if let (Some(a), Some(b)) = (curve(p), curve(n)) {
+            let near = (x + y) * 0.5;
+            intersect(&a, &b).into_iter().min_by(|u, v| u.distance(near).total_cmp(&v.distance(near))).ok_or_else(too_big)?
+        } else {
+            (x + y) * 0.5
+        });
+    }
+    for i in 0..m {
+        let from = joint[i];
+        let to = if i + 1 < m { joint[i + 1] } else if closed && m > 1 { joint[0] } else { None };
+        let original = &l[i];
+        match &mut out[i] {
+            Seg::Line(a, b) => {
+                *a = from.unwrap_or(*a);
+                *b = to.unwrap_or(*b);
+                let Seg::Line(oa, ob) = original else { unreachable!() };
+                if (*b - *a).dot(*ob - *oa) <= 1e-9 {
+                    return Err(too_big());
+                }
+            }
+            Seg::Arc { start, mid, end, center } => {
+                let ccw = arc_is_ccw(*start, *mid, *end);
+                *start = from.unwrap_or(*start);
+                *end = to.unwrap_or(*end);
+                let (a0, a1) = (angle_of(*start - *center), angle_of(*end - *center));
+                let sweep = if ccw { (a1 - a0).rem_euclid(TAU) } else { -(a0 - a1).rem_euclid(TAU) };
+                *mid = *center + DVec2::from_angle(a0 + sweep / 2.0) * start.distance(*center);
+            }
+            Seg::Spline { pts, closed: false } => {
+                let n = pts.len();
+                pts[0] = from.unwrap_or(pts[0]);
+                pts[n - 1] = to.unwrap_or(pts[n - 1]);
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Grow (positive) or shrink a closed loop, whichever way it runs.
+pub fn grow(l: &Loop, d: f64) -> Result<Loop, String> {
+    let ccw = signed_area(&loop_polygon(l)) > 0.0;
+    offset_chain(l, if ccw { -d } else { d }, true)
+}
+
+/// Wall between `a` and `b` (signed distances to the left) along an open chain.
+pub fn ribbon(chain: &Loop, a: f64, b: f64) -> Result<Loop, String> {
+    let left = offset_chain(chain, a.max(b), false)?;
+    let mut out = offset_chain(chain, a.min(b), false)?;
+    let back = reversed(&left);
+    out.push(Seg::Line(seg_end(&out[out.len() - 1]), back[0].start()));
+    let home = out[0].start();
+    let last = seg_end(&back[back.len() - 1]);
+    out.extend(back);
+    out.push(Seg::Line(last, home));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

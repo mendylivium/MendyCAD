@@ -213,9 +213,12 @@ pub fn sketch_input(
         *viz = SnapViz::default();
         return;
     };
-    if sess.ts.clicks.is_empty() && sess.ts.dim_picks.is_empty() {
+    if sess.ts.clicks.is_empty() && sess.ts.dim_picks.is_empty() && sess.ts.mirror_axis.is_none() {
+        // Selected model edges and vertices stay until deselected.
+        let picked = cad.selection.clone();
         if let Some(sk) = cad.active_sketch_mut() {
-            if sk.live_entities().any(|(_, e)| e.reference.is_some()) && sketch_ops::drop_unused_references(sk) {
+            let keep = |e: usize, pts: &[PointId]| picked.contains(&Sel::SkEntity(e)) || pts.iter().any(|p| picked.contains(&Sel::SkPoint(*p)));
+            if sk.live_entities().any(|(_, e)| e.reference.is_some()) && sketch_ops::drop_unused_references_except(sk, keep) {
                 sk.solve();
             }
         }
@@ -232,7 +235,7 @@ pub fn sketch_input(
     let q = cursor.and_then(|c| vi.on_frame(c, &sess.frame));
     let over = vi.over_viewport;
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert);
+    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.
     let from = sess.ts.clicks.last().map(|c| c.0);
@@ -262,7 +265,7 @@ pub fn sketch_input(
         hover
     };
     // The model under the cursor: vertices, midpoints, centers and edges.
-    let model_tool = drawing || matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim);
+    let model_tool = drawing || matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim) || (sess.tool == SketchTool::Mirror && sess.ts.mirror_pick_axis);
     let model = match cursor {
         Some(c) if over && model_tool && q.is_some() && sess.drag.is_none() => crate::view::pick_model(&cad, &vi, c, &sess.frame),
         _ => None,
@@ -361,7 +364,7 @@ pub fn sketch_input(
     }
     if keys.just_pressed(KeyCode::Escape) && sess.modify.is_none() {
         let s = cad.sketch.as_mut().unwrap();
-        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.offset_pick.is_some() {
+        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.offset_pick.is_some() || !s.ts.mirror_list.is_empty() || s.ts.mirror_axis.is_some() {
             s.ts = ToolState::default();
             cad.selection.clear();
         } else if s.tool != SketchTool::Select {
@@ -388,6 +391,19 @@ pub fn sketch_input(
         timer.last_pos = cur;
     }
 
+    if let (SketchTool::Xform(k), true) = (sess.tool, keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
+        apply_xform(&mut cad, k);
+        return;
+    }
+    if sess.tool == SketchTool::Mirror && (keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
+        // Right-click moves on to the next box, then accepts.
+        if sess.ts.mirror_axis.is_none() && !sess.ts.mirror_pick_axis && !sess.ts.mirror_list.is_empty() {
+            cad.sketch.as_mut().unwrap().ts.mirror_pick_axis = true;
+        } else {
+            apply_mirror(&mut cad);
+        }
+        return;
+    }
     if buttons.just_pressed(MouseButton::Right) && over {
         if sess.tool == SketchTool::Spline && !sess.ts.clicks.is_empty() {
             finish_spline(&mut cad, false);
@@ -403,7 +419,7 @@ pub fn sketch_input(
     }
 
     // Clicking the model: make the reference geometry the click refers to.
-    let wanted = model.filter(|_| (drawing && (pressed || buttons.just_released(MouseButton::Left))) || (sess.tool == SketchTool::SmartDim && pressed && sess.ts.dim_picks.len() < 2));
+    let wanted = model.filter(|_| (drawing && (pressed || buttons.just_released(MouseButton::Left))) || (sess.tool == SketchTool::SmartDim && pressed && sess.ts.dim_picks.len() < 2) || (sess.tool == SketchTool::Select && pressed));
     let made = match wanted {
         Some(m) => {
             let (edge, fine) = (cad.out.edges[m.edge].edge_ref(), cad.out.edges[m.edge].fine.clone());
@@ -423,6 +439,15 @@ pub fn sketch_input(
         Some(RefHit::Entity(e)) if !drawing => Some(Sel::SkEntity(e)),
         _ => hover,
     };
+
+    // Ctrl+click a planar face: refer to its plane.
+    if sess.tool == SketchTool::Select && pressed && ctrl && hover.is_none() {
+        let face = crate::view::pick_face(&cad, &vi, cur).and_then(|f| cad.out.faces.get(f.0)).filter(|f| f.planar).map(|f| f.face_ref());
+        if let Some(f) = face {
+            pick_plane_reference(&mut cad, PlaneRef::Face(f), true);
+            return;
+        }
+    }
 
     match sess.tool {
         SketchTool::Line | SketchTool::Centerline | SketchTool::TangentArc => {
@@ -501,7 +526,7 @@ pub fn sketch_input(
                 s.ts = ToolState { clicks: vec![(pos, Some(end))], ..Default::default() };
             }
         }
-        SketchTool::Fillet => {
+        SketchTool::Fillet | SketchTool::Chamfer => {
             if !pressed {
                 return;
             }
@@ -523,8 +548,9 @@ pub fn sketch_input(
                 cad.set_status("Select a corner where exactly two lines meet, or two lines.");
                 return;
             };
-            let r = cad.fillet_radius;
-            run_op(&mut cad, |s| sketch_ops::fillet(s, a, b, r).map(|_| true));
+            let (r, d) = (cad.fillet_radius, cad.chamfer_dist);
+            let round = sess.tool == SketchTool::Fillet;
+            run_op(&mut cad, |s| if round { sketch_ops::fillet(s, a, b, r).map(|_| true) } else { sketch_ops::chamfer(s, a, b, d).map(|_| true) });
         }
         SketchTool::Offset => {
             if !pressed {
@@ -697,6 +723,96 @@ pub fn sketch_input(
                 sk.solve();
             }
         }
+        SketchTool::Mirror | SketchTool::Xform(_) => {
+            if buttons.just_released(MouseButton::Left) {
+                if let Some(DragState::Box { start }) = sess.drag {
+                    let found = box_pick(sk, &sess.frame, &vi, start, cur);
+                    let s = cad.sketch.as_mut().unwrap();
+                    s.drag = None;
+                    for e in found {
+                        if !s.ts.mirror_list.contains(&e) && s.ts.mirror_axis != Some(e) {
+                            s.ts.mirror_list.push(e);
+                        }
+                    }
+                    mirror_selection(&mut cad);
+                }
+                return;
+            }
+            if !pressed {
+                return;
+            }
+            // Nearest entity, so end points do not get in the way.
+            let near = sk
+                .live_entities()
+                .filter(|(_, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none())
+                .map(|(i, _)| (i, sk.distance_to_entity(i, qraw)))
+                .filter(|(_, d)| *d < px * 7.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|x| x.0);
+            if sess.ts.mirror_pick_axis {
+                let axis = match (near, model) {
+                    (Some(e), _) => Some(e),
+                    (None, Some(m)) => {
+                        let (edge, fine) = (cad.out.edges[m.edge].edge_ref(), cad.out.edges[m.edge].fine.clone());
+                        match cad.active_sketch_mut().and_then(|s| sketch_ops::add_reference(s, EdgeSpot::Edge, edge, &fine, &sess.frame)) {
+                            Some(RefHit::Entity(e)) => Some(e),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let is_line = axis.is_some_and(|a| cad.active_sketch().is_some_and(|s| s.line_points(a).is_some()));
+                if let (Some(a), true) = (axis, is_line) {
+                    let t = &mut cad.sketch.as_mut().unwrap().ts;
+                    t.mirror_axis = Some(a);
+                    t.mirror_list.retain(|e| *e != a);
+                    cad.set_status("");
+                } else {
+                    cad.set_status("Mirror about: click a centerline, a line or a straight model edge.");
+                }
+            } else if let Some(e) = near {
+                let t = &mut cad.sketch.as_mut().unwrap().ts;
+                if t.mirror_list.contains(&e) {
+                    t.mirror_list.retain(|x| *x != e);
+                } else if t.mirror_axis != Some(e) {
+                    t.mirror_list.push(e);
+                }
+            } else {
+                cad.sketch.as_mut().unwrap().drag = Some(DragState::Box { start: cur });
+            }
+            mirror_selection(&mut cad);
+        }
+        SketchTool::Extend => {
+            if let (true, Some(Sel::SkEntity(e))) = (pressed, hover) {
+                run_op(&mut cad, |s| sketch_ops::extend(s, e, qraw).map(|_| true));
+            }
+        }
+        SketchTool::Shape(kind) => {
+            if !pressed {
+                return;
+            }
+            if sess.ts.clicks.last().is_some_and(|c| c.0.distance(sp) < px * 2.0) {
+                return;
+            }
+            // A click on existing geometry keeps its relation to it.
+            let id = if snp == Snap::None {
+                None
+            } else {
+                let sk = cad.active_sketch_mut().unwrap();
+                let (p, c) = resolve(sk, sp, snp);
+                add_rels(sk, [c]);
+                Some(p)
+            };
+            let mut clicks = sess.ts.clicks.clone();
+            clicks.push((sp, id));
+            if clicks.len() < kind.clicks() {
+                cad.sketch.as_mut().unwrap().ts.clicks = clicks;
+                return;
+            }
+            let sides = cad.polygon_sides;
+            run_op(&mut cad, |s| mendy_document::shapes::build(s, kind, &clicks, sides).map(|_| true));
+            cad.sketch.as_mut().unwrap().ts = ToolState::default();
+        }
         SketchTool::Spline => {
             if double {
                 finish_spline(&mut cad, false);
@@ -843,20 +959,168 @@ fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String>) -
     }
 }
 
-/// Mirror Entities: the selection's centerline is the mirror line.
+/// Entities in a selection box. Dragged left to right it takes what lies
+/// inside; right to left, whatever has a point inside.
+fn box_pick(sk: &Sketch, frame: &Frame, vi: &ViewInfo, start: Vec2, end: Vec2) -> Vec<usize> {
+    let r = Rect::from_corners(start, end);
+    let inside = |p: DVec2| r.contains(vi.to_screen_d(frame.to_world(p)));
+    let mut out = vec![];
+    for (i, e) in sk.live_entities() {
+        if e.reference.is_some() || matches!(e.kind, EntityKind::Point { .. }) {
+            continue;
+        }
+        let pts: Vec<DVec2> = match e.kind {
+            EntityKind::Circle { center, radius } => (0..8).map(|k| sk.p(center) + DVec2::from_angle(k as f64 * std::f64::consts::FRAC_PI_4) * radius).collect(),
+            _ => sk.entity_points(i).into_iter().map(|p| sk.p(p)).collect(),
+        };
+        let hit = if end.x >= start.x { pts.iter().all(|p| inside(*p)) } else { pts.iter().any(|p| inside(*p)) };
+        if hit {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Select a plane (or the plane of a face) as the line where it crosses the
+/// sketch, so relations can refer to it.
+pub fn pick_plane_reference(cad: &mut Cad, plane: PlaneRef, additive: bool) {
+    let Some(sess) = &cad.sketch else { return };
+    let (frame, tool, axis) = (sess.frame, sess.tool, sess.ts.mirror_pick_axis);
+    let Some(pf) = cad.plane_ref_frame(&plane) else { return };
+    let Some(e) = cad.active_sketch_mut().and_then(|s| sketch_ops::add_plane_reference(s, plane, &pf, &frame)) else {
+        cad.set_status("That plane is parallel to the sketch, so they do not cross.");
+        return;
+    };
+    if tool == SketchTool::Mirror && axis {
+        cad.sketch.as_mut().unwrap().ts.mirror_axis = Some(e);
+        mirror_selection(cad);
+    } else if tool == SketchTool::Select {
+        cad.toggle_select(Sel::SkEntity(e), additive);
+    }
+}
+
+/// Where each copy goes. For Move, Rotate and Scale there is one placement.
+pub fn xform_placements(kind: Xform, p: &XformParams) -> Vec<sketch_ops::Placement> {
+    let still = sketch_ops::Placement { center: p.center, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
+    let n = p.count.clamp(1, 500);
+    match kind {
+        Xform::Move => vec![sketch_ops::Placement { shift: p.shift, ..still }],
+        Xform::Rotate => vec![sketch_ops::Placement { angle: p.angle_deg.to_radians(), ..still }],
+        Xform::Scale => vec![sketch_ops::Placement { scale: p.scale, ..still }],
+        Xform::Copy => (1..=n).map(|i| sketch_ops::Placement { shift: p.shift * i as f64, ..still }).collect(),
+        Xform::Linear => (1..n).map(|i| sketch_ops::Placement { shift: p.shift * i as f64, ..still }).collect(),
+        Xform::Circular => {
+            let full = (p.angle_deg.abs() - 360.0).abs() < 1e-9;
+            let step = p.angle_deg.to_radians() / if full { n as f64 } else { (n.max(2) - 1) as f64 };
+            (1..n).map(|i| sketch_ops::Placement { angle: step * i as f64, ..still }).collect()
+        }
+    }
+}
+
+/// Start a move/copy tool with what is selected.
+pub fn start_xform(cad: &mut Cad, kind: Xform) {
+    let Some(sk) = cad.active_sketch() else { return };
+    let list: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).filter(|e| sk.entities[*e].reference.is_none()).collect();
+    finish_spline(cad, false);
+    // Sensible starting values for each tool.
+    match kind {
+        Xform::Copy => cad.xform.count = 1,
+        Xform::Linear | Xform::Circular => cad.xform.count = cad.xform.count.max(3),
+        _ => {}
+    }
+    cad.xform.angle_deg = if kind == Xform::Rotate { 90.0 } else { 360.0 };
+    let s = cad.sketch.as_mut().unwrap();
+    s.tool = SketchTool::Xform(kind);
+    s.modify = None;
+    s.drag = None;
+    s.ts = ToolState { mirror_list: list, ..Default::default() };
+    cad.set_status("");
+    mirror_selection(cad);
+}
+
+pub fn apply_xform(cad: &mut Cad, kind: Xform) {
+    let Some(sess) = &cad.sketch else { return };
+    let picked = sess.ts.mirror_list.clone();
+    let Some(sk) = cad.active_sketch() else { return };
+    let list: Vec<usize> = picked.into_iter().filter(|e| !sk.entities[*e].deleted).collect();
+    if list.is_empty() {
+        cad.set_status("Select the entities first.");
+        return;
+    }
+    let places = xform_placements(kind, &cad.xform);
+    let done = run_op(cad, |s| {
+        if matches!(kind, Xform::Move | Xform::Rotate | Xform::Scale) {
+            sketch_ops::transform(s, &list, &places[0])?;
+        } else {
+            for t in &places {
+                sketch_ops::duplicate(s, &list, t);
+            }
+            s.solve();
+        }
+        Ok(true)
+    });
+    if done {
+        cad.selection.clear();
+        if let Some(s) = &mut cad.sketch {
+            s.tool = SketchTool::Select;
+            s.ts = ToolState::default();
+        }
+    }
+}
+
+/// Show the Mirror tool's picks as selected.
+pub fn mirror_selection(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    cad.selection = s.ts.mirror_list.iter().copied().chain(s.ts.mirror_axis).map(Sel::SkEntity).collect();
+}
+
+/// The Mirror Entities button. With entities and one centerline already
+/// selected it mirrors at once; otherwise it opens the PropertyManager.
 pub fn mirror_selected(cad: &mut Cad) {
     let Some(sk) = cad.active_sketch() else { return };
     let ents: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).collect();
-    let axis = ents.iter().rev().copied().find(|e| sk.entities[*e].construction && sk.line_points(*e).is_some());
-    let (Some(axis), true) = (axis, ents.len() > 1) else {
-        cad.set_status("Select the entities to mirror together with a centerline (Ctrl+click or box select), then click Mirror Entities.");
-        if let Some(s) = &mut cad.sketch {
-            s.tool = SketchTool::Select;
-        }
+    let axes: Vec<usize> = ents.iter().copied().filter(|e| sk.entities[*e].construction && sk.line_points(*e).is_some()).collect();
+    let axis = if axes.len() == 1 { Some(axes[0]) } else { None };
+    let list: Vec<usize> = ents.into_iter().filter(|e| Some(*e) != axis).collect();
+    let ready = axis.is_some() && !list.is_empty();
+    finish_spline(cad, false);
+    let s = cad.sketch.as_mut().unwrap();
+    s.tool = SketchTool::Mirror;
+    s.modify = None;
+    s.drag = None;
+    // Entities were picked beforehand: only the line is missing.
+    s.ts = ToolState { mirror_pick_axis: !list.is_empty() && axis.is_none(), mirror_list: list, mirror_axis: axis, ..Default::default() };
+    cad.set_status("");
+    mirror_selection(cad);
+    if ready {
+        apply_mirror(cad);
+    }
+}
+
+pub fn apply_mirror(cad: &mut Cad) {
+    let Some(sess) = &cad.sketch else { return };
+    let (list, axis) = (sess.ts.mirror_list.clone(), sess.ts.mirror_axis);
+    let Some(sk) = cad.active_sketch() else { return };
+    let list: Vec<usize> = list.into_iter().filter(|e| !sk.entities[*e].deleted && Some(*e) != axis).collect();
+    if list.is_empty() {
+        cad.set_status("Select the entities to mirror.");
+        return;
+    }
+    let Some(axis) = axis.filter(|a| !sk.entities[*a].deleted) else {
+        cad.sketch.as_mut().unwrap().ts.mirror_pick_axis = true;
+        cad.set_status("Mirror about: click a centerline, a line or a straight model edge.");
         return;
     };
-    if run_op(cad, |s| sketch_ops::mirror(s, &ents, axis).map(|_| true)) {
+    let first = sk.constraints.len();
+    if run_op(cad, |s| sketch_ops::mirror(s, &list, axis).map(|_| true)) {
+        if cad.active_sketch().is_some_and(|s| s.constraints[first..].iter().any(|c| c.deleted)) {
+            cad.set_status("Mirrored. Some symmetric relations were left out because they would over-define the sketch.");
+        }
         cad.selection.clear();
+        if let Some(s) = &mut cad.sketch {
+            s.tool = SketchTool::Select;
+            s.ts = ToolState::default();
+        }
     }
 }
 
@@ -1068,10 +1332,11 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                 }
                 let sk = cad.active_sketch().unwrap();
                 let drag = match h {
-                    Sel::SkPoint(p) => Some(DragState::Points { pts: vec![(p, sk.p(p))], grab: q }),
+                    Sel::SkPoint(p) => if sk.points[p].fixed { None } else { Some(DragState::Points { pts: vec![(p, sk.p(p))], grab: q, line: None }) },
                     Sel::SkEntity(e) => match sk.entities[e].kind {
+                        _ if sk.entities[e].converted.is_some() || sk.entities[e].reference.is_some() => None,
                         EntityKind::Circle { .. } => Some(DragState::CircleRadius { e }),
-                        _ => Some(DragState::Points { pts: sk.entity_points(e).into_iter().map(|p| (p, sk.p(p))).collect(), grab: q }),
+                        kind => Some(DragState::Points { pts: sk.entity_points(e).into_iter().map(|p| (p, sk.p(p))).collect(), grab: q, line: matches!(kind, EntityKind::Line { .. }).then_some(e) }),
                     },
                     Sel::SkConstraint(c) => Some(DragState::Label { c, offset: sk.constraints[c].label - q }),
                     _ => None,
@@ -1095,17 +1360,29 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
     if buttons.pressed(MouseButton::Left) && moved {
         let first_move = !sess.ts.chain_start.is_some_and(|x| x == usize::MAX);
         match &sess.drag {
-            Some(DragState::Points { pts, grab }) => {
+            Some(DragState::Points { pts, grab, line }) => {
                 if first_move {
                     cad.checkpoint();
                     cad.sketch.as_mut().unwrap().ts.chain_start = Some(usize::MAX);
                 }
-                let d = q - *grab;
-                let targets: Vec<_> = pts.iter().map(|(p, o)| (*p, *o + d)).collect();
+                let mut d = q - *grab;
+                let found = drag_target(cad, vi, &sess.frame, pts, *line, &mut d, q, cur, px);
+                // Fixed points stay; the others follow the mouse as far as the
+                // relations let them.
                 let sk = cad.active_sketch_mut().unwrap();
-                let fixed = targets.iter().any(|(p, _)| sk.points[*p].fixed);
-                if !fixed {
+                let targets: Vec<_> = pts.iter().filter(|(p, _)| !sk.points[*p].fixed).map(|(p, o)| (*p, *o + d)).collect();
+                if !targets.is_empty() {
                     sk.solve_with_drag(&targets);
+                }
+                // Keep the snap only if the geometry really got there.
+                let sk = cad.active_sketch().unwrap();
+                let reached = found.filter(|f| pts.iter().all(|(p, _)| f.gap(sk.p(*p)) < 1e-3));
+                cad.drag_snap = reached.as_ref().map(|f| f.snap);
+                cad.drag_mark = reached.as_ref().map(|f| sess.frame.to_world(f.mark));
+                match cad.drag_snap {
+                    Some(DragSnap::Model(e, _)) | Some(DragSnap::ModelCollinear(e)) => cad.hover = Some(Sel::Edge(e)),
+                    Some(DragSnap::Entity(e)) | Some(DragSnap::Collinear(e)) => cad.hover = Some(Sel::SkEntity(e)),
+                    _ => {}
                 }
             }
             Some(DragState::CircleRadius { e }) => {
@@ -1114,10 +1391,14 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                     cad.sketch.as_mut().unwrap().ts.chain_start = Some(usize::MAX);
                 }
                 let e = *e;
+                let found = circle_target(cad, vi, &sess.frame, e, q, cur, px);
+                cad.drag_snap = found.map(|f| f.0);
+                cad.drag_mark = found.map(|f| sess.frame.to_world(f.2));
+                let radius = found.map(|f| f.1);
                 let sk = cad.active_sketch_mut().unwrap();
                 if let (EntityKind::Circle { center, .. }, None) = (sk.entities[e].kind, sk.entities[e].converted) {
                     let old = sk.entities[e].kind;
-                    let r = sk.p(center).distance(q);
+                    let r = radius.unwrap_or(sk.p(center).distance(q));
                     sk.entities[e].kind = EntityKind::Circle { center, radius: r };
                     if !sk.solve() {
                         sk.entities[e].kind = old;
@@ -1167,11 +1448,210 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                 }
             }
         }
+        let snap = cad.drag_snap.take();
+        cad.drag_mark = None;
+        match (snap, &sess.drag) {
+            (Some(snap), Some(DragState::Points { pts, line, .. })) => drop_relation(cad, &sess.frame, snap, pts, *line),
+            (Some(snap), Some(DragState::CircleRadius { e })) => drop_relation(cad, &sess.frame, snap, &[], Some(*e)),
+            _ => {}
+        }
         let s = cad.sketch.as_mut().unwrap();
         s.drag = None;
         s.ts.press_screen = None;
         s.ts.chain_start = None;
     }
+}
+
+/// A place a dragged item can snap to.
+struct DragFound {
+    snap: DragSnap,
+    mark: DVec2,
+    /// Line the item must end up on; otherwise the point `mark`.
+    on: Option<(DVec2, DVec2)>,
+    /// Circle (center, radius) the item must end up on.
+    round: Option<(DVec2, f64)>,
+}
+
+impl DragFound {
+    fn gap(&self, p: DVec2) -> f64 {
+        match (self.on, self.round) {
+            (Some((a, b)), _) => mendy_document::sketch::point_line_distance(p, a, b).abs(),
+            (_, Some((c, r))) => (p.distance(c) - r).abs(),
+            _ => p.distance(self.mark),
+        }
+    }
+}
+
+/// Look for something to snap a drag to, and adjust the movement `d` to it.
+#[allow(clippy::too_many_arguments)]
+fn drag_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, pts: &[(PointId, DVec2)], line: Option<usize>, d: &mut DVec2, q: DVec2, cur: Vec2, px: f64) -> Option<DragFound> {
+    let sk = cad.active_sketch()?;
+    let moving = |e: usize| sk.entity_points(e).iter().any(|p| pts.iter().any(|m| m.0 == *p));
+    if let [(p, from)] = pts {
+        let want = *from + *d;
+        // Points joined to the dragged one through an entity move with it.
+        let mates: Vec<PointId> = sk.live_entities().filter(|(i, _)| moving(*i)).flat_map(|(i, _)| sk.entity_points(i)).collect();
+        let other = sk.points.iter().enumerate().filter(|(i, o)| i != p && !o.deleted && !mates.contains(i) && o.pos.distance(want) < px * 8.0).min_by(|a, b| a.1.pos.distance(want).total_cmp(&b.1.pos.distance(want)));
+        let found = if let Some((i, o)) = other {
+            DragFound { snap: DragSnap::Point(i), mark: o.pos, on: None, round: None }
+        } else if let Some(m) = crate::view::pick_model(cad, vi, cur, frame) {
+            let mut f = DragFound { snap: DragSnap::Model(m.edge, m.spot), mark: m.pos, on: None, round: None };
+            if m.spot == EdgeSpot::Edge {
+                match sketch_ops::project_edge(&cad.out.edges[m.edge].fine, frame).ok()? {
+                    sketch_ops::Projected::Line(a, b) => f.on = Some((a, b)),
+                    sketch_ops::Projected::Circle(c, r) => f.round = Some((c, r)),
+                    sketch_ops::Projected::Arc(c, a, _) => f.round = Some((c, a.distance(c))),
+                }
+            }
+            f
+        } else {
+            let (e, _) = sk
+                .live_entities()
+                .filter(|(i, e)| !moving(*i) && e.reference.is_none() && !matches!(e.kind, EntityKind::Point { .. } | EntityKind::Spline { .. }))
+                .map(|(i, _)| (i, sk.distance_to_entity(i, want)))
+                .filter(|x| x.1 < px * 6.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            let on = sk.line_points(e).map(|(a, b)| (sk.p(a), sk.p(b)));
+            let round = sk.center(e).map(|c| sk.p(c)).zip(sk.radius(e));
+            DragFound { snap: DragSnap::Entity(e), mark: project_on(sk, e, want), on, round }
+        };
+        *d = found.mark - *from;
+        return Some(found);
+    }
+    // A line dragged next to a parallel line or straight model edge.
+    let (a, b) = sk.line_points(line?)?;
+    let start = |p: PointId| pts.iter().find(|x| x.0 == p).map(|x| x.1);
+    let (pa, pb) = (start(a)?, start(b)?);
+    let u = (pb - pa).try_normalize()?;
+    let mut lines: Vec<(DragSnap, DVec2, DVec2)> = vec![];
+    for (i, e) in sk.live_entities() {
+        if let (EntityKind::Line { a, b }, false, None) = (e.kind, moving(i), e.reference) {
+            lines.push((DragSnap::Collinear(i), sk.p(a), sk.p(b)));
+        }
+    }
+    for (i, e) in cad.out.edges.iter().enumerate() {
+        if e.points.len() == 2 && !cad.body_hidden(e.solid) {
+            lines.push((DragSnap::ModelCollinear(i), frame.to_local(e.points[0]), frame.to_local(e.points[1])));
+        }
+    }
+    let mut best: Option<(f64, DragFound)> = None;
+    for (snap, x, y) in lines {
+        let Some(v) = (y - x).try_normalize() else { continue };
+        if u.perp_dot(v).abs() > 1e-4 || mendy_document::sketch::segment_distance(q, x, y) > px * 25.0 {
+            continue;
+        }
+        let gap = u.perp().dot(x - (pa + *d));
+        if gap.abs() < px * 8.0 && best.as_ref().is_none_or(|b| gap.abs() < b.0.abs()) {
+            best = Some((gap, DragFound { snap, mark: q + u.perp() * u.perp().dot(x - q), on: Some((x, y)), round: None }));
+        }
+    }
+    let (gap, found) = best?;
+    *d += u.perp() * gap;
+    Some(found)
+}
+
+/// While a circle is resized: a point to pass through or a line to touch.
+/// Returns the snap, the radius, and where to mark it.
+fn circle_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, e: usize, q: DVec2, cur: Vec2, px: f64) -> Option<(DragSnap, f64, DVec2)> {
+    let sk = cad.active_sketch()?;
+    let c = sk.center(e)?;
+    let pc = sk.p(c);
+    let point = sk.points.iter().enumerate().filter(|(i, p)| *i != c && !p.deleted && p.pos.distance(q) < px * 8.0).min_by(|a, b| a.1.pos.distance(q).total_cmp(&b.1.pos.distance(q)));
+    if let Some((i, p)) = point {
+        return Some((DragSnap::Through(i), p.pos.distance(pc), p.pos));
+    }
+    let touch = |a: DVec2, b: DVec2| {
+        let d = mendy_document::sketch::point_line_distance(pc, a, b).abs();
+        let u = (b - a).normalize_or(DVec2::X);
+        let foot = a + u * (pc - a).dot(u);
+        ((pc.distance(q) - d).abs() < px * 8.0 && d > 1e-6).then_some((d, foot))
+    };
+    for (i, ent) in sk.live_entities() {
+        if let (EntityKind::Line { a, b }, None) = (ent.kind, ent.reference) {
+            if mendy_document::sketch::segment_distance(q, sk.p(a), sk.p(b)) < px * 8.0 {
+                if let Some((d, foot)) = touch(sk.p(a), sk.p(b)) {
+                    return Some((DragSnap::Tangent(i), d, foot));
+                }
+            }
+        }
+    }
+    let m = crate::view::pick_model(cad, vi, cur, frame)?;
+    if m.spot != EdgeSpot::Edge {
+        return Some((DragSnap::ModelThrough(m.edge, m.spot), m.pos.distance(pc), m.pos));
+    }
+    match sketch_ops::project_edge(&cad.out.edges[m.edge].fine, frame).ok()? {
+        sketch_ops::Projected::Line(a, b) => touch(a, b).map(|(d, foot)| (DragSnap::ModelTangent(m.edge), d, foot)),
+        _ => None,
+    }
+}
+
+/// Add the relation for a drag that was dropped on something.
+fn drop_relation(cad: &mut Cad, frame: &Frame, snap: DragSnap, pts: &[(PointId, DVec2)], line: Option<usize>) {
+    // Model geometry becomes reference geometry first.
+    let model = match snap {
+        DragSnap::Model(e, spot) => Some((e, spot)),
+        DragSnap::ModelCollinear(e) | DragSnap::ModelTangent(e) => Some((e, EdgeSpot::Edge)),
+        DragSnap::ModelThrough(e, spot) => Some((e, spot)),
+        _ => None,
+    };
+    let made = model.and_then(|(e, spot)| {
+        let (edge, fine) = {
+            let x = cad.out.edges.get(e)?;
+            (x.edge_ref(), x.fine.clone())
+        };
+        sketch_ops::add_reference(cad.active_sketch_mut()?, spot, edge, &fine, frame)
+    });
+    let Some(sk) = cad.active_sketch_mut() else { return };
+    let on = |sk: &Sketch, p: PointId, e: usize| if sk.line_points(e).is_some() { Constraint::PointOnLine(p, e) } else { Constraint::PointOnCircle(p, e) };
+    let c = match (snap, made, line, pts.first().map(|x| x.0)) {
+        (DragSnap::Point(o), _, _, Some(p)) => Constraint::Coincident(p, o),
+        (DragSnap::Entity(e), _, _, Some(p)) => on(sk, p, e),
+        (DragSnap::Model(..), Some(RefHit::Point(o)), _, Some(p)) => Constraint::Coincident(p, o),
+        (DragSnap::Model(..), Some(RefHit::Entity(e)), _, Some(p)) => on(sk, p, e),
+        // For a circle, `line` is the circle itself.
+        (DragSnap::Through(o), _, Some(c), _) => Constraint::PointOnCircle(o, c),
+        (DragSnap::ModelThrough(..), Some(RefHit::Point(o)), Some(c), _) => Constraint::PointOnCircle(o, c),
+        (DragSnap::Tangent(l), _, Some(c), _) => Constraint::Tangent(l, c),
+        (DragSnap::ModelTangent(_), Some(RefHit::Entity(l)), Some(c), _) => Constraint::Tangent(l, c),
+        (DragSnap::Collinear(e), _, Some(l), _) => Constraint::Collinear(e, l),
+        (DragSnap::ModelCollinear(_), Some(RefHit::Entity(e)), Some(l), _) => Constraint::Collinear(e, l),
+        _ => return,
+    };
+    let name = c.name();
+    let known = sk.live_constraints().any(|(_, x)| x.kind == c);
+    if !known && add_checked(sk, c) {
+        cad.set_status(format!("{name} relation added."));
+    }
+}
+
+/// Add a relation unless it would over-define the sketch. Collinear is
+/// reduced to what is missing when the lines are parallel already.
+pub fn add_checked(sk: &mut Sketch, c: Constraint) -> bool {
+    let before = sk.clone();
+    let was_over = before.state() == DefinitionState::OverDefined;
+    let attempt = |sk: &mut Sketch, c: Constraint| {
+        sk.add_constraint(c, DVec2::ZERO);
+        sk.solve();
+        was_over || sk.state() != DefinitionState::OverDefined
+    };
+    if attempt(sk, c.clone()) {
+        return true;
+    }
+    *sk = before.clone();
+    if let Constraint::Collinear(f, l) = c {
+        // Put an end of the free line on the other one.
+        let (fixed, free) = if sk.entities[l].converted.is_some() || sk.entities[l].reference.is_some() { (l, f) } else { (f, l) };
+        if let Some((a, b)) = sk.line_points(free) {
+            for p in [a, b] {
+                if !sk.points[p].fixed && attempt(sk, Constraint::PointOnLine(p, fixed)) {
+                    return true;
+                }
+                *sk = before.clone();
+            }
+        }
+    }
+    sk.solve();
+    false
 }
 
 pub fn delete_selection(cad: &mut Cad) {
@@ -1219,8 +1699,12 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
     }
     let mut out: Vec<(&'static str, Vec<Constraint>)> = vec![];
     if !lines.is_empty() && circles.is_empty() && points.is_empty() {
-        out.push(("Horizontal", lines.iter().map(|l| Constraint::Horizontal(*l)).collect()));
-        out.push(("Vertical", lines.iter().map(|l| Constraint::Vertical(*l)).collect()));
+        // Model edges cannot be turned.
+        let own: Vec<usize> = lines.iter().copied().filter(|l| sk.entities[*l].converted.is_none() && sk.entities[*l].reference.is_none()).collect();
+        if !own.is_empty() {
+            out.push(("Horizontal", own.iter().map(|l| Constraint::Horizontal(*l)).collect()));
+            out.push(("Vertical", own.iter().map(|l| Constraint::Vertical(*l)).collect()));
+        }
         if lines.len() >= 2 {
             let f = lines[0];
             out.push(("Parallel", lines[1..].iter().map(|l| Constraint::Parallel(f, *l)).collect()));
@@ -1266,16 +1750,13 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
 pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
     cad.checkpoint();
     let sk = cad.active_sketch_mut().unwrap();
-    let before = sk.state();
-    let n = sk.constraints.len();
+    let before = sk.clone();
+    let mut ok = true;
     for c in cs {
-        sk.add_constraint(c, DVec2::ZERO);
+        ok &= add_checked(sk, c);
     }
-    sk.solve();
-    if sk.state() == DefinitionState::OverDefined && before != DefinitionState::OverDefined {
-        for i in n..sk.constraints.len() {
-            sk.constraints[i].deleted = true;
-        }
+    if !ok {
+        *sk = before;
         sk.solve();
         cad.undo.pop();
         cad.set_status("That relation would over-define the sketch.");

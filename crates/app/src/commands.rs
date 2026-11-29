@@ -39,6 +39,15 @@ fn selected_sketch(cad: &Cad) -> Option<FeatureId> {
     None
 }
 
+/// Sketches and helices selected in the tree or the viewport, in order.
+fn selected_curves(cad: &Cad) -> Vec<FeatureId> {
+    cad.selection.iter().filter_map(|s| if let Sel::Feature(id) = s { Some(*id) } else { None }).filter(|id| is_curve(cad, *id)).collect()
+}
+
+fn is_curve(cad: &Cad, id: FeatureId) -> bool {
+    matches!(cad.doc.get(id).map(|f| &f.kind), Some(FeatureKind::Sketch { .. } | FeatureKind::Helix { .. }))
+}
+
 fn selected_edges(cad: &Cad) -> Vec<EdgeRef> {
     cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e).map(|e| e.edge_ref()) } else { None }).collect()
 }
@@ -105,6 +114,16 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             let step = cad.out.bbox.map_or(50.0, |(lo, hi)| (hi.x - lo.x + 10.0).round());
             FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).collect(), copy: true, count: 1, delta: DVec3::new(step, 0.0, 0.0), origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
         }
+        CadCmd::Helix => FeatureKind::Helix { sketch: sketch.unwrap_or(NO_SKETCH), pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: true },
+        CadCmd::SweepBoss | CadCmd::SweepCut => {
+            let c = selected_curves(cad);
+            FeatureKind::Sweep { profile: c.first().copied().or(sketch).unwrap_or(NO_SKETCH), path: c.get(1).copied().unwrap_or(NO_SKETCH), cut: cmd == CadCmd::SweepCut }
+        }
+        CadCmd::LoftBoss | CadCmd::LoftCut => {
+            let mut sketches = selected_curves(cad);
+            sketches.retain(|id| cad.doc.sketch(*id).is_some());
+            FeatureKind::Loft { sketches, cut: cmd == CadCmd::LoftCut, ruled: false }
+        }
         CadCmd::Split => FeatureKind::Split {
             tool: match (sketch, selected_plane(cad)) {
                 (Some(s), _) => SplitTool::Sketch(s),
@@ -139,6 +158,9 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::Shell => PmFocus::Faces,
         CadCmd::HoleWizard => PmFocus::HoleFace,
         CadCmd::CopyBody => PmFocus::Bodies,
+        CadCmd::Helix => PmFocus::Sketch,
+        CadCmd::SweepBoss | CadCmd::SweepCut => if selected_curves(cad).is_empty() && sketch.is_none() { PmFocus::Profile } else { PmFocus::Path },
+        CadCmd::LoftBoss | CadCmd::LoftCut => PmFocus::Sections,
         CadCmd::Split => PmFocus::SplitTool,
         CadCmd::Mirror | CadCmd::RefPlane => PmFocus::Plane,
         CadCmd::LinearPattern => PmFocus::Axis,
@@ -150,6 +172,12 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     if cmd == CadCmd::Split {
         cad.split_pieces.clear();
         cad.set_status("Select a sketch, a plane or a planar face to split the body with.");
+    } else if matches!(cmd, CadCmd::SweepBoss | CadCmd::SweepCut) {
+        cad.set_status("Select the profile sketch, then the path (a sketch or a helix).");
+    } else if matches!(cmd, CadCmd::LoftBoss | CadCmd::LoftCut) {
+        cad.set_status("Select the profile sketches in order.");
+    } else if cmd == CadCmd::Helix {
+        cad.set_status("Select a sketch holding one circle.");
     } else if cmd.needs_sketch() && sketch.is_none() {
         cad.set_status("Select a plane, planar face, or an existing sketch to create the feature's cross-section.");
     }
@@ -170,6 +198,11 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         FeatureKind::Chamfer { .. } => CadCmd::Chamfer,
         FeatureKind::Shell { .. } => CadCmd::Shell,
         FeatureKind::Split { .. } => CadCmd::Split,
+        FeatureKind::Helix { .. } => CadCmd::Helix,
+        FeatureKind::Sweep { cut: false, .. } => CadCmd::SweepBoss,
+        FeatureKind::Sweep { cut: true, .. } => CadCmd::SweepCut,
+        FeatureKind::Loft { cut: false, .. } => CadCmd::LoftBoss,
+        FeatureKind::Loft { cut: true, .. } => CadCmd::LoftCut,
         FeatureKind::CopyBody { .. } => CadCmd::CopyBody,
         FeatureKind::Hole { .. } => CadCmd::HoleWizard,
         FeatureKind::Mirror { .. } => CadCmd::Mirror,
@@ -187,6 +220,8 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         CadCmd::LinearPattern | CadCmd::CircularPattern => PmFocus::Axis,
         CadCmd::Split => PmFocus::SplitTool,
         CadCmd::CopyBody => PmFocus::Bodies,
+        CadCmd::SweepBoss | CadCmd::SweepCut => PmFocus::Path,
+        CadCmd::LoftBoss | CadCmd::LoftCut => PmFocus::Sections,
         _ => PmFocus::Sketch,
     };
     cad.selection.clear();
@@ -217,7 +252,7 @@ pub fn commit_pm(cad: &mut Cad) {
         return;
     }
     if unfinished(&pm.draft) {
-        cad.set_status("Select what to split the body with.");
+        cad.set_status("The selections are not complete yet.");
         return;
     }
     cad.checkpoint();
@@ -255,7 +290,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         if let Some(f) = &feature {
             if let FeatureKind::Sketch { .. } = f.kind {
                 let pm = cad.pm.as_mut().unwrap();
-                if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } = &mut pm.draft {
+                if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Helix { sketch, .. } = &mut pm.draft {
                     *sketch = f.id;
                     pm.preview_dirty = true;
                 }
@@ -267,6 +302,40 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
             if let Some(p) = plane {
                 cad.pm = None;
                 start_sketch(cad, p, AfterSketch::Command(cmd));
+                return true;
+            }
+        }
+        return false;
+    }
+    if matches!(focus, PmFocus::Profile | PmFocus::Path | PmFocus::Sections) {
+        let Some(f) = &feature else { return false };
+        let sketch = matches!(f.kind, FeatureKind::Sketch { .. });
+        let curve = sketch || matches!(f.kind, FeatureKind::Helix { .. });
+        let pm = cad.pm.as_mut().unwrap();
+        match (&mut pm.draft, focus) {
+            (FeatureKind::Sweep { profile, .. }, PmFocus::Profile) if sketch => {
+                *profile = f.id;
+                pm.focus = PmFocus::Path;
+            }
+            (FeatureKind::Sweep { path, .. }, PmFocus::Path) if curve => *path = f.id,
+            (FeatureKind::Loft { sketches, .. }, _) if sketch => toggle(sketches, f.id, |a, b| a == b),
+            _ => return false,
+        }
+        pm.preview_dirty = true;
+        return true;
+    }
+    if focus == PmFocus::UpTo {
+        let spot = cad.pick_spot;
+        let pm = cad.pm.as_mut().unwrap();
+        if let FeatureKind::Extrude { params, .. } = &mut pm.draft {
+            let target = match params.end {
+                EndCondition::UpToSurface => plane.map(UpTo::Surface),
+                EndCondition::UpToVertex => edge.map(|e| UpTo::Vertex(e, spot)),
+                _ => None,
+            };
+            if let Some(t) = target {
+                params.up_to = Some(t);
+                pm.preview_dirty = true;
                 return true;
             }
         }
@@ -480,7 +549,8 @@ pub fn exit_sketch(cad: &mut Cad, keep: bool) {
 
 /// Commands still waiting for their sketch or tool.
 fn unfinished(k: &FeatureKind) -> bool {
-    matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. })
+    matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. } | FeatureKind::Helix { sketch: NO_SKETCH, .. } | FeatureKind::Sweep { profile: NO_SKETCH, .. } | FeatureKind::Sweep { path: NO_SKETCH, .. })
+        || matches!(k, FeatureKind::Loft { sketches, .. } if sketches.len() < 2)
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
@@ -513,7 +583,14 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
         let err = full.errors.get(&id).cloned();
         cad.preview_tool = if skip || err.is_some() { None } else { kernel.0.tool_mesh(id).or_else(|| kernel.0.body_mesh()) };
         cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
-        cad.split_edges = if cad.split_pieces.is_empty() { vec![] } else { full.edges.iter().map(|e| e.points.clone()).collect() };
+        cad.split_edges = match full.curves.get(&id) {
+            Some(c) => c.clone(),
+            None if cad.split_pieces.is_empty() => vec![],
+            None => full.edges.iter().map(|e| e.points.clone()).collect(),
+        };
+        if matches!(pm.draft, FeatureKind::Helix { .. }) {
+            cad.preview_tool = None;
+        }
         // Picks must refer to the model as it is before this feature.
         let out = kernel.0.rebuild(&doc, Some(idx));
         cad.preview_version += 1;

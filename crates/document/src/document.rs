@@ -133,6 +133,23 @@ pub enum EndCondition {
     Blind,
     ThroughAll,
     MidPlane,
+    UpToSurface,
+    UpToVertex,
+}
+
+/// Target of an Up To end condition.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum UpTo {
+    Surface(PlaneRef),
+    Vertex(EdgeRef, crate::sketch::EdgeSpot),
+}
+
+/// Thin Feature: a wall instead of a solid.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Thin {
+    pub thickness: f64,
+    pub mid_plane: bool,
+    pub reverse: bool,
 }
 
 impl EndCondition {
@@ -141,6 +158,8 @@ impl EndCondition {
             EndCondition::Blind => "Blind",
             EndCondition::ThroughAll => "Through All",
             EndCondition::MidPlane => "Mid Plane",
+            EndCondition::UpToSurface => "Up To Surface",
+            EndCondition::UpToVertex => "Up To Vertex",
         }
     }
 }
@@ -153,11 +172,30 @@ pub struct ExtrudeParams {
     pub dir2: Option<(EndCondition, f64)>,
     /// Cut only: remove material outside the profile.
     pub flip_side: bool,
+    /// Boss only: join the bodies it touches.
+    #[serde(default = "yes")]
+    pub merge: bool,
+    /// Start this far from the sketch plane.
+    #[serde(default)]
+    pub start_offset: f64,
+    #[serde(default)]
+    pub up_to: Option<UpTo>,
+    /// Draft angle in degrees; 0 for none.
+    #[serde(default)]
+    pub draft_deg: f64,
+    #[serde(default)]
+    pub draft_outward: bool,
+    #[serde(default)]
+    pub thin: Option<Thin>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for ExtrudeParams {
     fn default() -> Self {
-        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false }
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None }
     }
 }
 
@@ -203,6 +241,12 @@ pub enum FeatureKind {
     Fillet { radius: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
     Chamfer { distance: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
     Shell { thickness: f64, faces: Vec<FaceRef> },
+    /// Helix on the circle of a sketch, for sweeping along.
+    Helix { sketch: FeatureId, pitch: f64, revolutions: f64, start_deg: f64, reverse: bool, clockwise: bool },
+    /// A profile swept along a sketch or a helix.
+    Sweep { profile: FeatureId, path: FeatureId, cut: bool },
+    /// Solid through several profiles.
+    Loft { sketches: Vec<FeatureId>, cut: bool, ruled: bool },
     /// Move bodies, or make `count` copies, each one step further.
     CopyBody { bodies: Vec<BodyMark>, copy: bool, count: u32, delta: DVec3, origin: DVec3, angles_deg: DVec3 },
     /// Cut bodies apart; `remove` lists the resulting bodies to discard.
@@ -234,6 +278,11 @@ impl FeatureKind {
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Split { .. } => "Split",
             FeatureKind::CopyBody { .. } => "Body-Move/Copy",
+            FeatureKind::Helix { .. } => "Helix/Spiral",
+            FeatureKind::Sweep { cut: false, .. } => "Sweep",
+            FeatureKind::Sweep { cut: true, .. } => "Cut-Sweep",
+            FeatureKind::Loft { cut: false, .. } => "Loft",
+            FeatureKind::Loft { cut: true, .. } => "Cut-Loft",
             FeatureKind::Hole { .. } => "Hole",
             FeatureKind::Mirror { .. } => "Mirror",
             FeatureKind::LinearPattern { .. } => "LPattern",
@@ -250,9 +299,19 @@ impl FeatureKind {
         }
     }
 
+    /// Every feature absorbed by this one (shown under it in the tree).
+    pub fn inputs(&self) -> Vec<FeatureId> {
+        match self {
+            FeatureKind::Helix { sketch, .. } => vec![*sketch],
+            FeatureKind::Sweep { profile, path, .. } => vec![*profile, *path],
+            FeatureKind::Loft { sketches, .. } => sketches.clone(),
+            _ => self.sketch_input().into_iter().collect(),
+        }
+    }
+
     /// Features that produce or remove body material (patternable).
     pub fn is_tool_feature(&self) -> bool {
-        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. })
+        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. })
     }
 }
 
@@ -358,15 +417,21 @@ impl Document {
 
     /// The feature that absorbs a sketch, if any.
     pub fn consumer_of(&self, sketch: FeatureId) -> Option<FeatureId> {
-        self.features.iter().find(|f| f.kind.sketch_input() == Some(sketch)).map(|f| f.id)
+        self.features.iter().find(|f| f.kind.inputs().contains(&sketch)).map(|f| f.id)
     }
 
     /// Delete a feature and everything that depends on it.
     pub fn delete(&mut self, id: FeatureId) -> Vec<String> {
         let mut doomed = vec![id];
         // Consumed sketch goes with its feature, like SolidWorks offers.
-        if let Some(s) = self.get(id).and_then(|f| f.kind.sketch_input()) {
-            doomed.push(s);
+        let mut i = 0;
+        while i < doomed.len() {
+            for s in self.get(doomed[i]).map(|f| f.kind.inputs()).unwrap_or_default() {
+                if !doomed.contains(&s) {
+                    doomed.push(s);
+                }
+            }
+            i += 1;
         }
         loop {
             let before = doomed.len();
@@ -377,6 +442,7 @@ impl Document {
                 let depends = match &f.kind {
                     FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Hole { sketch, .. } => doomed.contains(sketch),
                     FeatureKind::Split { tool: SplitTool::Sketch(s), .. } => doomed.contains(s),
+                    FeatureKind::Helix { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => f.kind.inputs().iter().any(|s| doomed.contains(s)),
                     FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Feature(p)), .. } => doomed.contains(p),
                     FeatureKind::Sketch { plane: PlaneRef::Feature(p), .. } | FeatureKind::RefPlane { base: PlaneRef::Feature(p), .. } => doomed.contains(p),
                     FeatureKind::Mirror { features, plane } => features.iter().all(|x| doomed.contains(x)) || matches!(plane, PlaneRef::Feature(p) if doomed.contains(p)),
