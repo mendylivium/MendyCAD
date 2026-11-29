@@ -593,6 +593,10 @@ fn popup(ctx: &egui::Context, cad: &mut Cad) {
 
 /// What a dimension measures.
 fn describe(cad: &Cad, key: DimKey) -> String {
+    if let Some(FeatureKind::Extra(e)) = cad.doc.get(key.feature).map(|f| &f.kind) {
+        let mut e = e.clone();
+        return e.numbers().get(key.index.saturating_sub(1)).map(|n| n.0.to_string()).unwrap_or_default();
+    }
     let names: &[&str] = match cad.doc.get(key.feature).map(|f| &f.kind) {
         Some(FeatureKind::Extrude { .. }) => &["Depth", "Direction 2 depth"],
         Some(FeatureKind::Revolve { .. }) => &["Angle"],

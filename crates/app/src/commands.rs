@@ -45,7 +45,7 @@ fn selected_curves(cad: &Cad) -> Vec<FeatureId> {
 }
 
 fn is_curve(cad: &Cad, id: FeatureId) -> bool {
-    matches!(cad.doc.get(id).map(|f| &f.kind), Some(FeatureKind::Sketch { .. } | FeatureKind::Helix { .. }))
+    matches!(cad.doc.get(id).map(|f| &f.kind), Some(k) if matches!(k, FeatureKind::Sketch { .. }) || k.is_curve())
 }
 
 fn selected_edges(cad: &Cad) -> Vec<EdgeRef> {
@@ -64,10 +64,7 @@ pub fn sel_to_plane(cad: &Cad, s: &Sel) -> Option<PlaneRef> {
     match s {
         Sel::Plane(p) => Some(PlaneRef::Std(*p)),
         Sel::Face(f) => cad.out.faces.get(*f).filter(|f| f.planar).map(|f| PlaneRef::Face(f.face_ref())),
-        Sel::Feature(id) => match cad.doc.get(*id)?.kind {
-            FeatureKind::RefPlane { .. } => Some(PlaneRef::Feature(*id)),
-            _ => None,
-        },
+        Sel::Feature(id) => cad.doc.get(*id)?.kind.is_plane().then_some(PlaneRef::Feature(*id)),
         _ => None,
     }
 }
@@ -99,7 +96,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::RevolveBoss | CadCmd::RevolveCut => FeatureKind::Revolve { sketch: sketch.unwrap_or(NO_SKETCH), cut: cmd == CadCmd::RevolveCut, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false },
         CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad) },
         CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad) },
-        CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad) },
+        CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad), outward: false },
         CadCmd::CopyBody => {
             let mut picked: Vec<usize> = vec![];
             for b in cad.selection.iter().filter_map(|s| cad.body_of(s)) {
@@ -151,6 +148,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             equal_spacing: true,
         },
         CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
+        CadCmd::Extra(k) => FeatureKind::Extra(k.draft()),
     };
     let focus = match cmd {
         CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut => PmFocus::Sketch,
@@ -165,10 +163,18 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::Mirror | CadCmd::RefPlane => PmFocus::Plane,
         CadCmd::LinearPattern => PmFocus::Axis,
         CadCmd::CircularPattern => PmFocus::Axis,
+        CadCmd::Extra(_) => PmFocus::Extra(0),
     };
     let focus = if matches!(cmd, CadCmd::Mirror | CadCmd::LinearPattern | CadCmd::CircularPattern) && selected_tool_features(cad).is_empty() { PmFocus::Features } else { focus };
-    cad.selection.clear();
+    let picked = std::mem::take(&mut cad.selection);
     cad.pm = Some(PmState { cmd, editing: None, draft, focus, error: None, preview_dirty: true });
+    if let CadCmd::Extra(_) = cmd {
+        // What was selected beforehand fills the boxes.
+        for s in picked {
+            pm_pick(cad, s);
+        }
+        return;
+    }
     if cmd == CadCmd::Split {
         cad.split_pieces.clear();
         cad.set_status("Select a sketch, a plane or a planar face to split the body with.");
@@ -209,6 +215,7 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         FeatureKind::LinearPattern { .. } => CadCmd::LinearPattern,
         FeatureKind::CircularPattern { .. } => CadCmd::CircularPattern,
         FeatureKind::RefPlane { .. } => CadCmd::RefPlane,
+        FeatureKind::Extra(e) => CadCmd::Extra(e.kind()),
     };
     if cad.sketch.is_some() {
         exit_sketch(cad, true);
@@ -222,6 +229,7 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         CadCmd::CopyBody => PmFocus::Bodies,
         CadCmd::SweepBoss | CadCmd::SweepCut => PmFocus::Path,
         CadCmd::LoftBoss | CadCmd::LoftCut => PmFocus::Sections,
+        CadCmd::Extra(_) => PmFocus::Extra(0),
         _ => PmFocus::Sketch,
     };
     cad.selection.clear();
@@ -279,7 +287,11 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     let Some(pm) = cad.pm.as_ref() else { return false };
     let focus = pm.focus;
     let cmd = pm.cmd;
+    if let PmFocus::Extra(slot) = focus {
+        return crate::extra_ui::pick(cad, s, slot);
+    }
     // Resolve refs before borrowing the draft mutably.
+    let axis_feature = crate::extra_ui::axis_of(cad, &s).filter(|a| matches!(a, AxisRef::Feature(_)));
     let face = if let Sel::Face(f) = s { cad.out.faces.get(f).cloned() } else { None };
     let edge = if let Sel::Edge(e) = s { cad.out.edges.get(e).map(|e| e.edge_ref()) } else { None };
     let plane = sel_to_plane(cad, &s);
@@ -310,7 +322,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     if matches!(focus, PmFocus::Profile | PmFocus::Path | PmFocus::Sections) {
         let Some(f) = &feature else { return false };
         let sketch = matches!(f.kind, FeatureKind::Sketch { .. });
-        let curve = sketch || matches!(f.kind, FeatureKind::Helix { .. });
+        let curve = sketch || f.kind.is_curve();
         let pm = cad.pm.as_mut().unwrap();
         match (&mut pm.draft, focus) {
             (FeatureKind::Sweep { profile, .. }, PmFocus::Profile) if sketch => {
@@ -425,10 +437,13 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
             } else if let Some(f) = &face {
                 *dir = AxisRef::Face(f.face_ref());
                 used = true;
+            } else if let Some(a) = axis_feature {
+                *dir = a;
+                used = true;
             }
         }
         (FeatureKind::LinearPattern { dir2, .. }, PmFocus::Axis2) => {
-            let a = edge.map(AxisRef::Edge).or(face.as_ref().map(|f| AxisRef::Face(f.face_ref())));
+            let a = edge.map(AxisRef::Edge).or(face.as_ref().map(|f| AxisRef::Face(f.face_ref()))).or(axis_feature);
             if let Some(a) = a {
                 let (rev, sp, c) = dir2.map(|d| (d.1, d.2, d.3)).unwrap_or((false, 20.0, 2));
                 *dir2 = Some((a, rev, sp, c));
@@ -551,6 +566,7 @@ pub fn exit_sketch(cad: &mut Cad, keep: bool) {
 fn unfinished(k: &FeatureKind) -> bool {
     matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. } | FeatureKind::Helix { sketch: NO_SKETCH, .. } | FeatureKind::Sweep { profile: NO_SKETCH, .. } | FeatureKind::Sweep { path: NO_SKETCH, .. })
         || matches!(k, FeatureKind::Loft { sketches, .. } if sketches.len() < 2)
+        || matches!(k, FeatureKind::Extra(e) if e.unfinished())
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
@@ -588,8 +604,20 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
             None if cad.split_pieces.is_empty() => vec![],
             None => full.edges.iter().map(|e| e.points.clone()).collect(),
         };
-        if matches!(pm.draft, FeatureKind::Helix { .. }) {
+        if pm.draft.is_curve() {
             cad.preview_tool = None;
+        }
+        if let FeatureKind::Extra(e) = &pm.draft {
+            // Reference geometry is previewed as an outline.
+            let h = cad.model_extent() as f64 * 0.5;
+            if e.is_plane() {
+                cad.preview_tool = None;
+                cad.split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
+            }
+            if e.kind() == mendy_document::extra::ExtraKind::Axis {
+                cad.preview_tool = None;
+                cad.split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
+            }
         }
         // Picks must refer to the model as it is before this feature.
         let out = kernel.0.rebuild(&doc, Some(idx));
@@ -710,6 +738,19 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
     let r = if step { kernel.0.export_step(&p) } else { kernel.0.export_stl(&p) };
     match r {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
+        Err(e) => cad.set_status(format!("Export failed: {e}")),
+    }
+}
+
+/// One STL file for every body, numbered.
+pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild {
+        cad.set_status("Finish the current sketch or command before exporting.");
+        return;
+    }
+    let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl"]).set_file_name(format!("{}.stl", cad.doc.name)).save_file() else { return };
+    match kernel.0.export_stl_bodies(&p) {
+        Ok(n) => cad.set_status(format!("Exported {n} STL file(s) next to {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),
     }
 }

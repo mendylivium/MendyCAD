@@ -1,0 +1,438 @@
+//! Building of the extra features, and model queries for the Evaluate tab.
+
+use super::*;
+use mendy_document::extra::{CombineOp, Extra};
+
+fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
+    let mut out: Vec<usize> = vec![];
+    for m in marks {
+        let hit = (0..state.info.len())
+            .filter(|i| !out.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
+            .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
+            .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
+        out.push(hit);
+    }
+    Ok(out)
+}
+
+fn b(s: &Solid) -> Boolean<Solid> {
+    Boolean::<Solid>::from(s)
+}
+
+fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<Vec<DVec3>, String> {
+    if let Some(p) = state.paths.get(&id) {
+        return Ok(p.iter().flat_map(polyline).collect());
+    }
+    let (s, f) = get_sketch(doc, state, id)?;
+    let mut chains = profile::open_chains(s)?;
+    if chains.is_empty() {
+        chains = profile::regions(s).into_iter().map(|r| r.outer).collect();
+    }
+    let c = chains.first().ok_or("The sketch has no chain.")?;
+    let mut pts: Vec<DVec3> = profile::loop_polygon(c).into_iter().map(|p| f.to_world(p)).collect();
+    pts.push(f.to_world(profile::seg_end(&c[c.len() - 1])));
+    pts.dedup_by(|a, b| a.distance(*b) < 1e-9);
+    Ok(pts)
+}
+
+pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
+    match e {
+        Extra::Combine { target, tools, op } => {
+            let t = bodies(state, target.as_slice())?;
+            let [t] = t[..] else { return Err("Select the main body.".into()) };
+            let others: Vec<usize> = bodies(state, tools)?.into_iter().filter(|i| *i != t).collect();
+            if others.is_empty() {
+                return Err("Select at least one other body.".into());
+            }
+            let mut acc = b(&state.body[t]);
+            for i in &others {
+                let o = b(&state.body[*i]);
+                acc = match op {
+                    CombineOp::Add => acc + o,
+                    CombineOp::Subtract => acc - o,
+                    CombineOp::Common => acc * o,
+                };
+            }
+            let made = cleaned(bodies_of(acc)?);
+            if made.is_empty() {
+                return Err("Nothing is left after combining.".into());
+            }
+            let mut i = 0;
+            state.body.retain(|_| {
+                i += 1;
+                i - 1 != t && !others.contains(&(i - 1))
+            });
+            state.body.extend(made);
+            Ok(())
+        }
+        Extra::DeleteBody { bodies: marks, keep } => {
+            let picked = bodies(state, marks)?;
+            let mut i = 0;
+            state.body.retain(|_| {
+                i += 1;
+                picked.contains(&(i - 1)) == *keep
+            });
+            if state.body.is_empty() {
+                return Err("At least one body must remain.".into());
+            }
+            Ok(())
+        }
+        Extra::Scale { bodies: marks, factor, about_center } => {
+            if *factor <= 1e-6 {
+                return Err("The factor must be greater than zero.".into());
+            }
+            let picked = if marks.is_empty() { (0..state.body.len()).collect() } else { bodies(state, marks)? };
+            for i in picked {
+                let s = state.body[i].clone();
+                let c = if *about_center { s.center() } else { k(DVec3::ZERO) };
+                state.body[i] = s.scale(c, *factor);
+            }
+            Ok(())
+        }
+        Extra::Rib { sketch, thickness, flip } => rib(doc, f, state, *sketch, *thickness, *flip),
+        Extra::Thread { edge, pitch, length, reverse, left_hand } => {
+            let edge = edge.as_ref().ok_or("Select a circular edge.")?;
+            thread(f, state, edge, *pitch, *length, *reverse, *left_hand)
+        }
+        Extra::SketchPattern { features, sketch } => {
+            let (s, fr) = get_sketch(doc, state, *sketch)?;
+            let pts: Vec<DVec3> = s
+                .live_entities()
+                .filter_map(|(_, e)| match e.kind {
+                    EntityKind::Point { p } if !e.construction => Some(fr.to_world(s.p(p))),
+                    _ => None,
+                })
+                .collect();
+            if pts.is_empty() {
+                return Err("The sketch has no points.".into());
+            }
+            let n = fr.normal();
+            pattern(state, features, |t| {
+                // The seed's center, seen along the sketch normal.
+                let c = d(t.center());
+                pts.iter()
+                    .filter_map(|p| {
+                        let v = *p - c;
+                        let v = v - n * n.dot(v);
+                        (v.length() > 1e-6).then(|| t.clone().translate(k(v)))
+                    })
+                    .collect()
+            })
+        }
+        Extra::CurvePattern { features, sketch, count } => {
+            let pts = chain_of(doc, state, *sketch)?;
+            let n = count.round().max(1.0) as usize;
+            let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+            let closed = pts[0].distance(pts[pts.len() - 1]) < 1e-6;
+            let step = total / if closed { n } else { n.max(2) - 1 } as f64;
+            let at = |dist: f64| {
+                let mut left = dist;
+                for w in pts.windows(2) {
+                    let l = w[0].distance(w[1]);
+                    if left <= l && l > 0.0 {
+                        return w[0].lerp(w[1], left / l);
+                    }
+                    left -= l;
+                }
+                pts[pts.len() - 1]
+            };
+            let moves: Vec<DVec3> = (1..n).map(|i| at(step * i as f64) - pts[0]).collect();
+            pattern(state, features, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
+        }
+        Extra::Axis { along, planes } => {
+            let axis = match (along, planes) {
+                (Some(a), _) => resolve_axis(state, a)?,
+                (None, [Some(p), Some(q)]) => {
+                    let (p, q) = (plane_frame(doc, state, p)?, plane_frame(doc, state, q)?);
+                    let dir = p.normal().cross(q.normal());
+                    let l2 = dir.length_squared();
+                    if l2 < 1e-10 {
+                        return Err("The planes are parallel.".into());
+                    }
+                    let (d1, d2) = (p.normal().dot(p.origin), q.normal().dot(q.origin));
+                    ((q.normal().cross(dir) * d1 + dir.cross(p.normal()) * d2) / l2, dir.normalize())
+                }
+                _ => return Err("Select a cylinder or edge, or two planes.".into()),
+            };
+            state.axes.insert(f.id, axis);
+            Ok(())
+        }
+        Extra::PlaneAngle { base, axis, angle_deg } => {
+            let base = plane_frame(doc, state, base.as_ref().ok_or("Select the first plane.")?)?;
+            let (o, a) = resolve_axis(state, axis.as_ref().ok_or("Select the axis or edge to turn about.")?)?;
+            if base.normal().dot(a).abs() > 1e-6 {
+                return Err("The axis must lie along the plane.".into());
+            }
+            let q = turn(a, angle_deg.to_radians());
+            state.frames.insert(f.id, Frame { origin: o + q(base.origin - o), x: q(base.x), y: q(base.y) });
+            Ok(())
+        }
+        Extra::PlaneMid { a, b } => {
+            let a = plane_frame(doc, state, a.as_ref().ok_or("Select two planes.")?)?;
+            let b = plane_frame(doc, state, b.as_ref().ok_or("Select two planes.")?)?;
+            if a.normal().cross(b.normal()).length() > 1e-6 {
+                return Err("The planes must be parallel.".into());
+            }
+            let gap = a.normal().dot(b.origin - a.origin);
+            state.frames.insert(f.id, a.offset(gap / 2.0));
+            Ok(())
+        }
+        Extra::PlaneNormal { curve, at_end } => {
+            let pts = chain_of(doc, state, *curve)?;
+            let n = pts.len();
+            if n < 2 {
+                return Err("The curve is too short.".into());
+            }
+            let (o, t) = if *at_end { (pts[n - 1], pts[n - 1] - pts[n - 2]) } else { (pts[0], pts[1] - pts[0]) };
+            let dir = t.try_normalize().ok_or("The curve is too short.")?;
+            state.frames.insert(f.id, Frame::from_normal(o, dir));
+            Ok(())
+        }
+        Extra::Curve { points, closed } => {
+            let p: Vec<cadrum::DVec3> = points.iter().map(|p| k(*p)).collect();
+            if p.len() < if *closed { 3 } else { 2 } {
+                return Err("More points are needed.".into());
+            }
+            let e = Edge::bspline(&p, if *closed { BSplineEnd::Periodic } else { BSplineEnd::NotAKnot }).map_err(|e| format!("{e:?}"))?;
+            state.paths.insert(f.id, vec![e]);
+            Ok(())
+        }
+        Extra::TaperHelix { sketch, pitch, revolutions, taper_deg, spiral, clockwise, reverse } => {
+            let (s, fr) = get_sketch(doc, state, *sketch)?;
+            let mut found = s.live_entities().filter_map(|(_, e)| match e.kind {
+                EntityKind::Circle { center, radius } if !e.construction => Some((s.p(center), radius)),
+                _ => None,
+            });
+            let (Some((c, r0)), None) = (found.next(), found.next()) else { return Err("The sketch must hold exactly one circle.".into()) };
+            let n = (revolutions * 24.0).ceil().max(4.0) as usize;
+            let axis = if *reverse { -fr.normal() } else { fr.normal() };
+            let mut p = vec![];
+            for i in 0..=n {
+                let turns = revolutions * i as f64 / n as f64;
+                let h = if *spiral { 0.0 } else { pitch * turns };
+                let r = if *spiral { r0 + pitch * turns } else { r0 + h * taper_deg.to_radians().tan() };
+                if r <= 1e-6 {
+                    return Err("The taper closes the helix before its end.".into());
+                }
+                let t = std::f64::consts::TAU * turns * if *clockwise != *reverse { -1.0 } else { 1.0 };
+                p.push(k(fr.to_world(c + DVec2::from_angle(t) * r) + axis * h));
+            }
+            let e = Edge::bspline(&p, BSplineEnd::NotAKnot).map_err(|e| format!("{e:?}"))?;
+            state.paths.insert(f.id, vec![e]);
+            Ok(())
+        }
+    }
+}
+
+/// Rotation about `axis` through the origin.
+fn turn(axis: DVec3, angle: f64) -> impl Fn(DVec3) -> DVec3 {
+    let (s, c) = angle.sin_cos();
+    move |v: DVec3| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+}
+
+fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickness: f64, flip: bool) -> Result<(), String> {
+    let (s, fr) = get_sketch(doc, state, sketch)?;
+    let mut lo = DVec2::INFINITY;
+    let mut hi = DVec2::NEG_INFINITY;
+    let (mut blo, mut bhi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+    for x in &state.body {
+        let [p, q] = x.bounding_box();
+        let (p, q) = (d(p), d(q));
+        blo = blo.min(p);
+        bhi = bhi.max(q);
+        for i in 0..8 {
+            let c = fr.to_local(DVec3::new(if i & 1 == 0 { p.x } else { q.x }, if i & 2 == 0 { p.y } else { q.y }, if i & 4 == 0 { p.z } else { q.z }));
+            lo = lo.min(c);
+            hi = hi.max(c);
+        }
+    }
+    if let Some((p, q)) = s.bounds() {
+        lo = lo.min(p);
+        hi = hi.max(q);
+    }
+    let (center, r) = ((lo + hi) * 0.5, (hi - lo).max_element() * 0.75 + 10.0);
+    let mut tool = vec![];
+    for c in profile::open_chains(s)? {
+        let c = if flip { profile::reversed(&c) } else { c };
+        let outer = profile::close_chain(&c, center, r)?;
+        let n = fr.normal();
+        let edges = region_edges(&Region { outer, holes: vec![] }, &fr, n * (-thickness / 2.0))?;
+        let slab = Solid::extrude(&edges, k(n * thickness)).map_err(|e| format!("{e:?}"))?;
+        let mut left = b(&slab);
+        for x in &state.body {
+            left = left - b(x);
+        }
+        // Keep what is enclosed by the model; the rest runs off into space.
+        for piece in bodies_of(left)? {
+            let [p, q] = piece.bounding_box();
+            let (p, q) = (d(p), d(q));
+            if (p - blo).min_element() > -0.01 && (bhi - q).min_element() > -0.01 {
+                tool.push(piece);
+            }
+        }
+    }
+    if tool.is_empty() {
+        return Err("The rib does not meet the model on this side. Flip the material side.".into());
+    }
+    apply_op(&mut state.body, &tool, Op::Add)?;
+    state.tools.insert(f.id, Tool { solids: tool, op: Op::Add });
+    Ok(())
+}
+
+fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f64, reverse: bool, left: bool) -> Result<(), String> {
+    let map = resolve_edges(state, std::slice::from_ref(edge), &[])?;
+    let (si, ei) = map.into_iter().next().ok_or("The edge no longer exists.")?;
+    let pts = polyline(state.body[si].iter_edge().nth(ei[0]).ok_or("The edge no longer exists.")?);
+    let (o, n) = circle_from_polyline(&pts).ok_or("Select a circular edge.")?;
+    let r = pts[0].distance(o);
+    let x = (pts[0] - o).normalize();
+    let step = (pitch * 0.05).min(length * 0.05);
+    // Which way the cylinder runs, and whether it is a shaft or a hole.
+    let inside = |dir: DVec3, at: f64| state.body[si].contains(k(o + x * at + dir * step));
+    let mut found = None;
+    for dir in [n, -n] {
+        if inside(dir, r * 0.995) && !inside(dir, r * 1.005) {
+            found = found.or(Some((dir, true)));
+        } else if inside(dir, r * 1.005) && !inside(dir, r * 0.995) {
+            found = found.or(Some((dir, false)));
+        }
+    }
+    let (mut axis, shaft) = found.ok_or("The edge does not belong to a shaft or a hole.")?;
+    if reverse {
+        axis = -axis;
+    }
+    let depth = pitch * 0.6134;
+    if depth >= r * 0.9 || pitch <= 1e-3 || length <= 1e-3 {
+        return Err("The pitch does not suit this diameter.".into());
+    }
+    let start = o - axis * pitch;
+    let mut spine = Edge::helix(r, pitch, length + pitch, k(axis), k(x)).map_err(|e| format!("{e:?}"))?.translate(k(start));
+    if left {
+        spine = spine.mirror(k(start), k(axis.cross(x)));
+    }
+    let s = if shaft { 1.0 } else { -1.0 };
+    let c = start + x * r;
+    let (open, w) = (pitch * 0.1, pitch * 0.46);
+    let corner = [c + x * (s * open) + axis * w, c - x * (s * depth), c + x * (s * open) - axis * w];
+    let prof: Vec<Edge> = (0..3).map(|i| Edge::line(k(corner[i]), k(corner[(i + 1) % 3])).map_err(|e| format!("{e:?}"))).collect::<Result<_, _>>()?;
+    let cut = Solid::sweep(&prof, &[spine], ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
+    let tool = vec![cut];
+    apply_op(&mut state.body, &tool, Op::Cut)?;
+    state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Evaluate
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct BodyProps {
+    pub volume: f64,
+    pub area: f64,
+    pub center: DVec3,
+    /// Second moments about the world origin (per unit density).
+    pub inertia: [[f64; 3]; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct Clash {
+    pub a: usize,
+    pub b: usize,
+    pub volume: f64,
+}
+
+impl Kernel {
+    pub fn body_props(&self) -> Vec<BodyProps> {
+        self.last
+            .body
+            .iter()
+            .map(|s| {
+                let m = s.inertia();
+                let row = |i: usize| {
+                    let v = m.row(i);
+                    [v.x, v.y, v.z]
+                };
+                BodyProps { volume: s.volume(), area: s.area(), center: d(s.center()), inertia: [row(0), row(1), row(2)] }
+            })
+            .collect()
+    }
+
+    /// Overlapping volumes between bodies.
+    pub fn interference(&self) -> Result<Vec<Clash>, String> {
+        let mut out = vec![];
+        let v = &self.last.body;
+        for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.volume()).sum();
+                if volume > 1e-6 {
+                    out.push(Clash { a: i, b: j, volume });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The model cut by a plane: what lies on its negative side.
+    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
+        let mut size = 100.0f64;
+        for s in &self.last.body {
+            let [p, q] = s.bounding_box();
+            size = size.max(d(p).distance(f.origin)).max(d(q).distance(f.origin));
+        }
+        size *= 2.0;
+        let p = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)];
+        let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(p[i], p[(i + 1) % 4])).collect(), holes: vec![] }, f, DVec3::ZERO)?;
+        let half = Solid::extrude(&edges, k(f.normal() * size)).map_err(|e| format!("{e:?}"))?;
+        let mut body = vec![];
+        for (i, s) in self.last.body.iter().enumerate() {
+            if hidden.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            body.extend(bodies_of(b(s) - b(&half))?);
+        }
+        let out = output(&State { body, ..Default::default() });
+        Ok((out.mesh, out.edges))
+    }
+
+    /// Problems in the model, in words.
+    pub fn check(&self) -> Vec<String> {
+        let mut out = vec![];
+        for (i, s) in self.last.body.iter().enumerate() {
+            if s.volume() <= 0.0 {
+                out.push(format!("Body {}: the volume is not positive.", i + 1));
+            }
+            let mut uses: HashMap<u64, usize> = HashMap::new();
+            for f in s.iter_face() {
+                if f.area() < 1e-4 {
+                    out.push(format!("Body {}: a face of only {:.2e} mm².", i + 1, f.area()));
+                }
+                for e in f.iter_edge() {
+                    *uses.entry(e.id()).or_default() += 1;
+                }
+            }
+            let odd = uses.values().filter(|n| **n > 2).count();
+            if odd > 0 {
+                out.push(format!("Body {}: {odd} edge(s) shared by more than two faces.", i + 1));
+            }
+            for e in s.iter_edge() {
+                let l: f64 = polyline(e).windows(2).map(|w| w[0].distance(w[1])).sum();
+                if l < 1e-2 {
+                    out.push(format!("Body {}: an edge of only {l:.4} mm.", i + 1));
+                }
+            }
+        }
+        out
+    }
+
+    /// One STL file per body. Returns how many were written.
+    pub fn export_stl_bodies(&self, path: &std::path::Path) -> Result<usize, String> {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("body").to_string();
+        for (i, s) in self.last.body.iter().enumerate() {
+            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            let mut f = std::fs::File::create(path.with_file_name(format!("{stem}_{}.stl", i + 1))).map_err(|e| e.to_string())?;
+            mesh.write_stl(&mut f).map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(self.last.body.len())
+    }
+}

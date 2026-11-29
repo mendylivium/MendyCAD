@@ -26,7 +26,7 @@ fn curve_of(s: &Sketch, e: EntityId) -> Option<Curve> {
             }
             Some(Curve::Arc(c, s.p(start).distance(c), a0, sw))
         }
-        EntityKind::Point { .. } | EntityKind::Spline { .. } => None,
+        EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => None,
     }
 }
 
@@ -464,7 +464,21 @@ pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2) -> Result<boo
     let n0 = s.constraints.len();
     match s.entities[e].kind {
         EntityKind::Point { .. } => return Err("Points cannot be offset.".into()),
-        EntityKind::Spline { .. } => return Err("Splines cannot be offset yet.".into()),
+        EntityKind::Ellipse { .. } => return Err("Ellipses cannot be offset yet.".into()),
+        EntityKind::Spline { id } => {
+            // A free copy: each point moves square to the curve.
+            let d = s.splines[id].clone();
+            let pts: Vec<DVec2> = d.points.iter().map(|p| s.p(*p)).collect();
+            let n = pts.len();
+            let dir = |i: usize| if d.closed { pts[(i + 1) % n] - pts[(i + n - 1) % n] } else { pts[(i + 1).min(n - 1)] - pts[i.saturating_sub(1)] };
+            let near = (0..n).min_by(|a, b| pts[*a].distance(side).total_cmp(&pts[*b].distance(side))).unwrap_or(0);
+            let sign = if dir(near).perp_dot(side - pts[near]) >= 0.0 { dist } else { -dist };
+            let moved: Vec<DVec2> = (0..n).map(|i| pts[i] + dir(i).normalize_or_zero().perp() * sign).collect();
+            let ids = moved.into_iter().map(|p| s.add_point(p)).collect();
+            s.add_spline(ids, d.closed, false);
+            s.solve();
+            return Ok(false);
+        }
         EntityKind::Circle { center, radius } => {
             let sign = if s.p(center).distance(side) > radius { 1.0 } else { -1.0 };
             if radius + sign * dist <= 1e-9 {
@@ -649,6 +663,7 @@ pub fn mirror(s: &mut Sketch, list: &[EntityId], axis: EntityId) -> Result<Vec<E
     for &e in list.iter().filter(|e| **e != axis) {
         let kind = match s.entities[e].kind {
             EntityKind::Point { p } => EntityKind::Point { p: image(s, p) },
+            EntityKind::Ellipse { center, a, b } => EntityKind::Ellipse { center: image(s, center), a: image(s, a), b: image(s, b) },
             EntityKind::Spline { id } => {
                 let old = s.splines[id].clone();
                 let points = old.points.iter().map(|p| image(s, *p)).collect();
@@ -918,9 +933,44 @@ pub fn chamfer(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64) -> Result<Ent
     Ok(e)
 }
 
+fn extend_arc(s: &mut Sketch, e: EntityId, center: PointId, start: PointId, end: PointId, click: DVec2) -> Result<(), String> {
+    if s.entities[e].converted.is_some() {
+        return Err("Converted entities cannot be extended.".into());
+    }
+    let c = s.p(center);
+    let r = s.p(start).distance(c);
+    let at_end = s.p(end).distance(click) < s.p(start).distance(click);
+    let (a0, a1) = (angle_of(s.p(start) - c), angle_of(s.p(end) - c));
+    let gap = TAU - (a1 - a0).rem_euclid(TAU);
+    let full = Curve::Arc(c, r, 0.0, TAU);
+    let mut best: Option<(f64, DVec2, EntityId)> = None;
+    for (o, _) in s.live_entities().filter(|(o, x)| *o != e && x.reference.is_none()) {
+        let Some(k) = curve_of(s, o) else { continue };
+        for p in intersect(&full, &k) {
+            let a = angle_of(p - c);
+            let t = if at_end { (a - a1).rem_euclid(TAU) } else { (a0 - a).rem_euclid(TAU) };
+            if t > 1e-6 && t < gap - 1e-6 && best.is_none_or(|b| t < b.0) {
+                best = Some((t, p, o));
+            }
+        }
+    }
+    let (_, p, o) = best.ok_or("There is nothing to extend to.")?;
+    let old = if at_end { end } else { start };
+    let n = s.constraints.len();
+    let np = new_point_on(s, p, Some(o));
+    drop_point_constraints_for(s, e, old);
+    if at_end { set_end(s, e, np) } else { set_start(s, e, np) }
+    cleanup_point(s, old);
+    settle(s, n);
+    Ok(())
+}
+
 /// Extend the end of a line nearest `click` to the next entity it meets.
 pub fn extend(s: &mut Sketch, e: EntityId, click: DVec2) -> Result<(), String> {
-    let Some((a, b)) = s.line_points(e) else { return Err("Only lines can be extended for now.".into()) };
+    if let EntityKind::Arc { center, start, end } = s.entities[e].kind {
+        return extend_arc(s, e, center, start, end, click);
+    }
+    let Some((a, b)) = s.line_points(e) else { return Err("Only lines and arcs can be extended.".into()) };
     if s.entities[e].converted.is_some() || s.entities[e].reference.is_some() {
         return Err("Converted entities cannot be extended.".into());
     }
@@ -981,6 +1031,7 @@ pub fn duplicate(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Vec<Entity
         }
         let kind = match s.entities[e].kind {
             EntityKind::Point { p } => EntityKind::Point { p: map[&p] },
+            EntityKind::Ellipse { center, a, b } => EntityKind::Ellipse { center: map[&center], a: map[&a], b: map[&b] },
             EntityKind::Line { a, b } => EntityKind::Line { a: map[&a], b: map[&b] },
             EntityKind::Circle { center, radius } => EntityKind::Circle { center: map[&center], radius: radius * t.scale },
             EntityKind::Arc { center, start, end } => EntityKind::Arc { center: map[&center], start: map[&start], end: map[&end] },

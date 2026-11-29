@@ -187,7 +187,7 @@ pub fn regions(s: &Sketch) -> Vec<Region> {
                 }
                 edges.push(Edge { a, b, arc: Some(s.p(center)), pts: vec![] });
             }
-            EntityKind::Spline { .. } => {
+            EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => {
                 let mut pts = s.spline_samples(ei);
                 if pts.len() < 2 {
                     continue;

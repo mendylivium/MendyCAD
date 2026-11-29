@@ -124,6 +124,8 @@ pub enum PlaneRef {
 pub enum AxisRef {
     Std(StdAxis),
     Edge(EdgeRef),
+    /// A reference axis.
+    Feature(FeatureId),
     /// Axis of a cylindrical/conical face.
     Face(FaceRef),
 }
@@ -216,11 +218,14 @@ pub struct HoleParams {
     pub cbore_depth: f64,
     pub csk_diameter: f64,
     pub csk_angle_deg: f64,
+    /// Cone left by the drill (blind holes).
+    #[serde(default)]
+    pub drill_tip: bool,
 }
 
 impl Default for HoleParams {
     fn default() -> Self {
-        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0 }
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false }
     }
 }
 
@@ -240,7 +245,13 @@ pub enum FeatureKind {
     Revolve { sketch: FeatureId, cut: bool, angle_deg: f64, axis: Option<EntityId>, reverse: bool, mid_plane: bool },
     Fillet { radius: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
     Chamfer { distance: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
-    Shell { thickness: f64, faces: Vec<FaceRef> },
+    Shell {
+        thickness: f64,
+        faces: Vec<FaceRef>,
+        #[serde(default)]
+        outward: bool,
+    },
+    Extra(crate::extra::Extra),
     /// Helix on the circle of a sketch, for sweeping along.
     Helix { sketch: FeatureId, pitch: f64, revolutions: f64, start_deg: f64, reverse: bool, clockwise: bool },
     /// A profile swept along a sketch or a helix.
@@ -278,6 +289,7 @@ impl FeatureKind {
             FeatureKind::Shell { .. } => "Shell",
             FeatureKind::Split { .. } => "Split",
             FeatureKind::CopyBody { .. } => "Body-Move/Copy",
+            FeatureKind::Extra(e) => e.base_name(),
             FeatureKind::Helix { .. } => "Helix/Spiral",
             FeatureKind::Sweep { cut: false, .. } => "Sweep",
             FeatureKind::Sweep { cut: true, .. } => "Cut-Sweep",
@@ -305,13 +317,31 @@ impl FeatureKind {
             FeatureKind::Helix { sketch, .. } => vec![*sketch],
             FeatureKind::Sweep { profile, path, .. } => vec![*profile, *path],
             FeatureKind::Loft { sketches, .. } => sketches.clone(),
+            FeatureKind::Extra(e) => e.inputs(),
             _ => self.sketch_input().into_iter().collect(),
+        }
+    }
+
+    pub fn is_plane(&self) -> bool {
+        match self {
+            FeatureKind::RefPlane { .. } => true,
+            FeatureKind::Extra(e) => e.is_plane(),
+            _ => false,
+        }
+    }
+
+    /// Curves a sweep can follow, other than sketches.
+    pub fn is_curve(&self) -> bool {
+        match self {
+            FeatureKind::Helix { .. } => true,
+            FeatureKind::Extra(e) => e.is_curve(),
+            _ => false,
         }
     }
 
     /// Features that produce or remove body material (patternable).
     pub fn is_tool_feature(&self) -> bool {
-        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. })
+        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Extra(crate::extra::Extra::Rib { .. } | crate::extra::Extra::Thread { .. }))
     }
 }
 
@@ -350,6 +380,8 @@ pub struct Document {
     /// Equations deciding whether features are suppressed.
     #[serde(default)]
     pub suppress: Vec<crate::equation::SuppressLink>,
+    #[serde(default)]
+    pub material: Option<String>,
     /// Hidden solid bodies.
     #[serde(default)]
     pub hidden: Vec<BodyMark>,
@@ -367,7 +399,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], hidden: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![] }
     }
 
     fn make_name(&mut self, base: &str) -> String {
@@ -442,6 +474,7 @@ impl Document {
                 let depends = match &f.kind {
                     FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Hole { sketch, .. } => doomed.contains(sketch),
                     FeatureKind::Split { tool: SplitTool::Sketch(s), .. } => doomed.contains(s),
+                    FeatureKind::Extra(e) => e.depends().iter().any(|s| doomed.contains(s)),
                     FeatureKind::Helix { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => f.kind.inputs().iter().any(|s| doomed.contains(s)),
                     FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Feature(p)), .. } => doomed.contains(p),
                     FeatureKind::Sketch { plane: PlaneRef::Feature(p), .. } | FeatureKind::RefPlane { base: PlaneRef::Feature(p), .. } => doomed.contains(p),
@@ -461,6 +494,11 @@ impl Document {
         for f in self.features.iter_mut() {
             match &mut f.kind {
                 FeatureKind::Mirror { features, .. } | FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } => features.retain(|x| !doomed.contains(x)),
+                FeatureKind::Extra(e) => {
+                    if let Some(v) = e.features_mut() {
+                        v.retain(|x| !doomed.contains(x));
+                    }
+                }
                 _ => {}
             }
         }

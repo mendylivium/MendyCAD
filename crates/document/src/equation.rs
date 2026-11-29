@@ -452,6 +452,7 @@ fn slots(k: &mut FeatureKind) -> Vec<Slot<'_>> {
             }
             v
         }
+        FeatureKind::Extra(e) => e.numbers().into_iter().map(|n| Real(n.1)).collect(),
         FeatureKind::Helix { pitch, revolutions, .. } => vec![Real(pitch), Real(revolutions)],
         FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => vec![],
         FeatureKind::Revolve { angle_deg, .. } => vec![Real(angle_deg)],

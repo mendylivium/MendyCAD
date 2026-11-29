@@ -28,11 +28,14 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     let waiting = waiting_for_plane(&cad);
     let hit = pick_part(&cad, &vi, cur, waiting);
     cad.hover = hit;
-    let additive = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let additive = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]) || (cad.eval.measure && cad.pm.is_none());
 
     if buttons.just_pressed(MouseButton::Left) {
         let Some(h) = hit else {
-            if cad.pm.is_none() && !additive {
+            if cad.eval.measure {
+                cad.eval.points.clear();
+            }
+            if cad.pm.is_none() && (!additive || cad.eval.measure) {
                 cad.selection.clear();
             }
             return;
@@ -50,6 +53,24 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
             if let Some(r) = ends {
                 let start = vi.to_screen_d(r.a).distance(cur) <= vi.to_screen_d(r.b).distance(cur);
                 cad.pick_spot = if start { mendy_document::sketch::EdgeSpot::Start } else { mendy_document::sketch::EdgeSpot::End };
+            }
+        }
+        if let (true, true, Sel::Edge(e)) = (cad.eval.measure, cad.pm.is_none(), h) {
+            // The end of an edge: measure the vertex.
+            let ends = cad.out.edges.get(e).map(|e| e.edge_ref());
+            let hit = ends.and_then(|r| [r.a, r.b].into_iter().find(|p| vi.to_screen_d(*p).distance(cur) < 8.0));
+            if let Some(p) = hit {
+                let pts = &mut cad.eval.points;
+                match pts.iter().position(|x| x.distance(p) < 1e-9) {
+                    Some(i) => {
+                        pts.remove(i);
+                    }
+                    None => {
+                        pts.truncate(1);
+                        pts.push(p);
+                    }
+                }
+                return;
             }
         }
         if cad.pm.is_some() {

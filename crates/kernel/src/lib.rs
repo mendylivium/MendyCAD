@@ -2,6 +2,8 @@
 //! using OpenCascade (through `cadrum`), and tessellates the result for
 //! display and picking.
 
+pub mod extra;
+
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};
 use mendy_document::sketch::{EdgeSpot, EntityKind, Sketch};
@@ -42,6 +44,8 @@ struct State {
     info: Vec<BodyInfo>,
     /// Curves sweeps can follow.
     paths: HashMap<FeatureId, Vec<Edge>>,
+    /// Reference axes: a point and a direction.
+    axes: HashMap<FeatureId, (DVec3, DVec3)>,
 }
 
 /// A solid body of the part.
@@ -54,7 +58,7 @@ pub struct BodyInfo {
 
 impl State {
     fn deep_clone(&self) -> State {
-        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone() }
+        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone() }
     }
 }
 
@@ -63,6 +67,9 @@ impl State {
 pub struct FaceInfo {
     pub id: u64,
     pub center: DVec3,
+    pub area: f64,
+    /// Radius of cylinders, spheres and cones.
+    pub radius: Option<f64>,
     /// Boundary edges, as indices into [`BuildOutput::edges`].
     pub edges: Vec<usize>,
     /// Outward normal at the center (planar faces: the plane normal).
@@ -158,6 +165,9 @@ pub struct BuildOutput {
     pub bodies: Vec<BodyInfo>,
     /// Helices and other curves, for display.
     pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
+    pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
+    /// Time each feature took to build (ms), as last measured.
+    pub times: HashMap<FeatureId, f64>,
 }
 
 /// Rebuilds documents, caching intermediate states so editing a late
@@ -166,6 +176,7 @@ pub struct BuildOutput {
 pub struct Kernel {
     cache: Vec<(u64, State)>,
     last: State,
+    times: HashMap<FeatureId, f64>,
 }
 
 fn feature_hash(prev: u64, f: &Feature) -> u64 {
@@ -201,6 +212,7 @@ impl Kernel {
             if !f.suppressed {
                 // Work on a copy: a failing feature must leave the body intact.
                 let mut next = state.deep_clone();
+                let began = std::time::Instant::now();
                 match apply_feature(doc, f, &mut next) {
                     Ok(()) => {
                         // Bodies this feature did not touch keep their name.
@@ -220,10 +232,12 @@ impl Kernel {
                         state.errors.insert(f.id, e);
                     }
                 }
+                self.times.insert(f.id, began.elapsed().as_secs_f64() * 1000.0);
             }
             self.cache.push((hashes[i], state.deep_clone()));
         }
-        let out = output(&state);
+        let mut out = output(&state);
+        out.times = self.times.clone();
         self.last = state;
         out
     }
@@ -335,8 +349,12 @@ fn faces_of(solids: &[Solid]) -> Vec<FaceInfo> {
                 SurfaceKind::Cylinder { .. } | SurfaceKind::Cone { .. } => Some((d(s.origin), d(s.axis_z))),
                 _ => None,
             });
+            let radius = surf.and_then(|s| match s.kind {
+                SurfaceKind::Cylinder { radius } | SurfaceKind::Sphere { radius } | SurfaceKind::Cone { radius, .. } => Some(radius),
+                _ => None,
+            });
             let center = if planar { d(p) } else { c };
-            faces.push(FaceInfo { id: f.id(), center, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, solid: si });
+            faces.push(FaceInfo { id: f.id(), center, area: f.area(), radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, solid: si });
         }
     }
     faces
@@ -390,7 +408,7 @@ fn output(state: &State) -> BuildOutput {
         });
         volume += s.volume();
     }
-    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect() }
+    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), times: HashMap::new() }
 }
 
 // ---------------------------------------------------------------------
@@ -495,6 +513,7 @@ fn circle_from_polyline(p: &[DVec3]) -> Option<(DVec3, DVec3)> {
 fn resolve_axis(state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
     match a {
         AxisRef::Std(s) => Ok((DVec3::ZERO, s.dir())),
+        AxisRef::Feature(id) => state.axes.get(id).copied().ok_or_else(|| "The reference axis is missing.".into()),
         AxisRef::Face(r) => {
             let faces = faces_of(&state.body);
             let f = resolve_face(&faces, r).ok_or("axis face not found")?;
@@ -678,6 +697,18 @@ fn resolve_vertex(state: &State, r: &EdgeRef, spot: EdgeSpot) -> Result<DVec3, S
 
 /// The path of a sweep: its edges, and the direction the profile keeps up.
 fn sweep_path(doc: &Document, state: &State, id: FeatureId, near: DVec3) -> Result<(Vec<Edge>, DVec3), String> {
+    if let Some(FeatureKind::Extra(e)) = doc.get(id).map(|f| &f.kind) {
+        let p = state.paths.get(&id).cloned().ok_or("The curve has errors.")?;
+        let up = match e {
+            mendy_document::extra::Extra::TaperHelix { sketch, .. } => state.frames.get(sketch).ok_or("The curve has errors.")?.normal(),
+            // Any direction the curve does not start along.
+            _ => {
+                let t = d(p[0].start_tangent());
+                if t.y.abs() < 0.9 { DVec3::Y } else { DVec3::X }
+            }
+        };
+        return Ok((p, up));
+    }
     if let Some(FeatureKind::Helix { sketch, .. }) = doc.get(id).map(|f| &f.kind) {
         let p = state.paths.get(&id).cloned().ok_or("The helix has errors.")?;
         let up = state.frames.get(sketch).ok_or("The helix has errors.")?.normal();
@@ -945,6 +976,11 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             for p in pts {
                 let top = p + n * eps;
                 let mut parts = vec![Solid::cylinder(r, k(-n * (depth + eps))).translate(k(top))];
+                if params.drill_tip && !params.through_all {
+                    // 118 degree point
+                    let h = r / 59f64.to_radians().tan();
+                    parts.push(Solid::cone(r, 0.0, k(-n * h)).translate(k(p - n * depth)));
+                }
                 match params.kind {
                     HoleType::Simple => {}
                     HoleType::Counterbore => {
@@ -980,7 +1016,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::Shell { thickness, faces } => {
+        FeatureKind::Shell { thickness, faces, outward } => {
             if state.body.is_empty() {
                 return Err("there is no body to shell".into());
             }
@@ -995,11 +1031,12 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 if faces.is_empty() || !ids.is_empty() {
                     let solid = &state.body[si];
                     let open: Vec<_> = solid.iter_face().filter(|x| ids.contains(&x.id())).collect();
-                    state.body[si] = solid.shell(-thickness.abs(), open).map_err(|e| format!("{e:?}"))?;
+                    state.body[si] = solid.shell(if *outward { thickness.abs() } else { -thickness.abs() }, open).map_err(|e| format!("{e:?}"))?;
                 }
             }
             Ok(())
         }
+        FeatureKind::Extra(e) => extra::apply(doc, f, e, state),
         FeatureKind::Helix { sketch, pitch, revolutions, start_deg, reverse, clockwise } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
             let circles: Vec<(DVec2, f64)> = s

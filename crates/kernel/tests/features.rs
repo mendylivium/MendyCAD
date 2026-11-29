@@ -43,7 +43,7 @@ fn cut_hole(d: &mut Document, x: f64, y: f64, r: f64) -> FeatureId {
 
 #[test] fn fillet_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge()], faces: vec![] }); vol(&d, 8000. - (4. - PI) * 40.); }
 #[test] fn chamfer_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Chamfer { distance: 1., edges: vec![edge()], faces: vec![] }); vol(&d, 7980.); }
-#[test] fn shell_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Shell { thickness: 1., faces: vec![top()] }); vol(&d, 8000. - 38. * 18. * 9.); }
+#[test] fn shell_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Shell { thickness: 1., faces: vec![top()], outward: false }); vol(&d, 8000. - 38. * 18. * 9.); }
 #[test] fn blind_cut() {
     let (mut d, _) = block();
     let s = sketch(&mut d, circle(0., 0., 3.), PlaneRef::Face(top()));
@@ -82,7 +82,7 @@ fn hole(kind: HoleType, want: f64) {
     let p = s.add_point(DVec2::new(2., 1.));
     s.add_entity(EntityKind::Point { p }, false);
     let s = sketch(&mut d, s, PlaneRef::Face(top()));
-    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90. } });
+    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90., drill_tip: false } });
     vol(&d, want);
 }
 #[test] fn hole_simple() { hole(HoleType::Simple, 8000. - 90. * PI) }

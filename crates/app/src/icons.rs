@@ -76,6 +76,18 @@ pub enum Icon {
     Part,
     Folder,
     Material,
+    Ellipse,
+    Combine,
+    DeleteBody,
+    Rib,
+    Thread,
+    Axis,
+    Curve,
+    Measure,
+    Section,
+    Check2,
+    Draft,
+    Perf,
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -209,6 +221,68 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             painter.add(Shape::convex_polygon(vec![pts[n - 1] + vec2(5.0, 0.0), pts[n - 1] + vec2(-3.0, -4.0), pts[n - 1] + vec2(-3.0, 4.0)], BLUE, Stroke::NONE));
             painter.add(Shape::line(pts, blue));
             painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.06, RED);
+        }
+        Icon::Ellipse => {
+            painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.5), vec2(r.width() * 0.42, r.height() * 0.25), blue));
+        }
+        Icon::Combine => {
+            painter.add(Shape::circle_filled(p(r, 0.36, 0.5), r.width() * 0.28, BODY));
+            painter.add(Shape::circle_filled(p(r, 0.64, 0.5), r.width() * 0.28, YELLOW));
+            painter.add(Shape::circle_stroke(p(r, 0.36, 0.5), r.width() * 0.28, ink));
+            painter.add(Shape::circle_stroke(p(r, 0.64, 0.5), r.width() * 0.28, ink));
+        }
+        Icon::DeleteBody => {
+            block(painter, r, 0.1, 0.2, 0.5, 0.5, 0.2, BODY, BODY);
+            line(painter, r, (0.55, 0.55), (0.92, 0.92), Stroke::new(2.0, RED));
+            line(painter, r, (0.92, 0.55), (0.55, 0.92), Stroke::new(2.0, RED));
+        }
+        Icon::Rib => {
+            poly(painter, r, &[(0.1, 0.1), (0.28, 0.1), (0.28, 0.9), (0.1, 0.9)], BODY, ink);
+            poly(painter, r, &[(0.28, 0.72), (0.92, 0.72), (0.92, 0.9), (0.28, 0.9)], BODY, ink);
+            poly(painter, r, &[(0.28, 0.25), (0.28, 0.72), (0.78, 0.72)], YELLOW, ink);
+        }
+        Icon::Thread => {
+            painter.rect(Rect::from_min_max(p(r, 0.3, 0.08), p(r, 0.7, 0.92)), 1.0, BODY, ink, StrokeKind::Middle);
+            for i in 0..5 {
+                let y = 0.2 + i as f32 * 0.15;
+                line(painter, r, (0.24, y + 0.06), (0.76, y - 0.04), Stroke::new(1.6, YELLOW));
+            }
+        }
+        Icon::Axis => {
+            line(painter, r, (0.1, 0.9), (0.9, 0.1), blue);
+            painter.add(Shape::circle_stroke(p(r, 0.5, 0.5), r.width() * 0.16, ink));
+        }
+        Icon::Curve => {
+            let pts: Vec<Pos2> = (0..=20).map(|i| { let t = i as f32 / 20.0; p(r, 0.1 + 0.8 * t, 0.5 - 0.3 * (t * std::f32::consts::TAU).sin()) }).collect();
+            painter.add(Shape::line(pts, blue));
+            for x in [0.1, 0.5, 0.9] {
+                painter.add(Shape::circle_filled(p(r, x, 0.5), r.width() * 0.07, RED));
+            }
+        }
+        Icon::Measure => {
+            poly(painter, r, &[(0.05, 0.65), (0.75, 0.15), (0.95, 0.38), (0.25, 0.88)], YELLOW, ink);
+            for i in 0..4 {
+                let t = 0.15 + i as f32 * 0.2;
+                line(painter, r, (0.05 + 0.7 * t, 0.65 - 0.5 * t), (0.13 + 0.7 * t, 0.74 - 0.5 * t), ink);
+            }
+        }
+        Icon::Section => {
+            block(painter, r, 0.1, 0.25, 0.4, 0.5, 0.2, BODY, BODY_DARK);
+            poly(painter, r, &[(0.5, 0.25), (0.7, 0.1), (0.7, 0.6), (0.5, 0.78)], RED, ink);
+        }
+        Icon::Check2 => {
+            block(painter, r, 0.08, 0.2, 0.45, 0.45, 0.18, BODY, BODY);
+            line(painter, r, (0.5, 0.7), (0.65, 0.88), Stroke::new(2.4, GREEN));
+            line(painter, r, (0.65, 0.88), (0.95, 0.45), Stroke::new(2.4, GREEN));
+        }
+        Icon::Draft => {
+            poly(painter, r, &[(0.3, 0.15), (0.5, 0.15), (0.5, 0.85), (0.12, 0.85)], GREEN, ink);
+            poly(painter, r, &[(0.5, 0.15), (0.7, 0.15), (0.88, 0.85), (0.5, 0.85)], RED, ink);
+        }
+        Icon::Perf => {
+            painter.add(Shape::circle_stroke(p(r, 0.5, 0.55), r.width() * 0.36, ink));
+            line(painter, r, (0.5, 0.55), (0.72, 0.32), Stroke::new(2.0, RED));
+            line(painter, r, (0.5, 0.05), (0.5, 0.16), ink);
         }
         Icon::Scale => {
             painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.5), p(r, 0.5, 0.9)), 0.0, ink, StrokeKind::Middle);

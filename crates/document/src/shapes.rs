@@ -18,6 +18,7 @@ pub enum Shape {
     SlotArc3,
     SlotArc,
     Polygon,
+    Ellipse,
 }
 
 /// A click: position, and the existing point it snapped to.
@@ -44,6 +45,7 @@ impl Shape {
             Shape::SlotArc3 => "3 Point Arc Slot",
             Shape::SlotArc => "Centerpoint Arc Slot",
             Shape::Polygon => "Polygon",
+            Shape::Ellipse => "Ellipse",
         }
     }
 
@@ -58,6 +60,7 @@ impl Shape {
             Shape::SlotCenter => "Click the center, an end center, then the width.",
             Shape::SlotArc3 => "Click the start, the end, a point on the arc, then the width.",
             Shape::SlotArc => "Click the arc center, the start, the end, then the width.",
+            Shape::Ellipse => "Click the center, the end of one axis, then the length of the other.",
             Shape::Polygon => "Click the center, then a corner. Set the sides in the PropertyManager.",
         }
     }
@@ -216,6 +219,17 @@ pub fn build(s: &mut Sketch, shape: Shape, c: &[Click], sides: u32) -> Result<()
             let pb = s.add_point(o + ub * big);
             let (from, to) = if (a - o).perp_dot(ub) > 0.0 { (pa, pb) } else { (pb, pa) };
             arc_slot(s, pc, from, to, r)?;
+        }
+        Shape::Ellipse => {
+            let u = c[1].0 - c[0].0;
+            let n = u.try_normalize().ok_or_else(flat)?.perp();
+            let h = n.dot(c[2].0 - c[0].0).abs();
+            if h < 1e-6 {
+                return Err(flat());
+            }
+            let (center, a) = (id(s, c[0]), id(s, c[1]));
+            let b = s.add_point(c[0].0 + n * h);
+            s.add_entity(EntityKind::Ellipse { center, a, b }, false);
         }
         Shape::Polygon => {
             let n = sides.clamp(3, 100) as usize;

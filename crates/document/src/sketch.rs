@@ -29,6 +29,8 @@ pub enum EntityKind {
     Arc { center: PointId, start: PointId, end: PointId },
     /// Curve through the points of [`Sketch::splines`]`[id]`.
     Spline { id: usize },
+    /// Through `a` and `b`, the ends of its two half axes.
+    Ellipse { center: PointId, a: PointId, b: PointId },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -238,6 +240,9 @@ pub struct SketchConstraint {
     /// Where the dimension text sits (sketch coords). Unused for relations.
     pub label: DVec2,
     pub deleted: bool,
+    /// Reference dimension: measures, does not drive.
+    #[serde(default)]
+    pub driven: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,7 +295,7 @@ impl Sketch {
     }
 
     pub fn add_constraint(&mut self, kind: Constraint, label: DVec2) -> ConstraintId {
-        self.constraints.push(SketchConstraint { kind, label, deleted: false });
+        self.constraints.push(SketchConstraint { kind, label, deleted: false, driven: false });
         self.constraints.len() - 1
     }
 
@@ -313,6 +318,7 @@ impl Sketch {
             EntityKind::Line { a, b } => vec![a, b],
             EntityKind::Circle { center, .. } => vec![center],
             EntityKind::Arc { center, start, end } => vec![center, start, end],
+            EntityKind::Ellipse { center, a, b } => vec![center, a, b],
             EntityKind::Spline { id } => self.splines.get(id).map(|s| s.points.clone()).unwrap_or_default(),
         }
     }
@@ -403,6 +409,14 @@ impl Sketch {
         let report = solver::solve(self, drag);
         let ok = report.converged;
         self.report = report;
+        for i in 0..self.constraints.len() {
+            if self.constraints[i].driven && !self.constraints[i].deleted {
+                if let Some(v) = self.measure(&self.constraints[i].kind) {
+                    let shown = if matches!(self.constraints[i].kind, Constraint::Angle { .. }) { v.abs().to_degrees() } else { v };
+                    self.constraints[i].kind.set_display_value(shown);
+                }
+            }
+        }
         ok
     }
 
@@ -424,6 +438,10 @@ impl Sketch {
 
     /// Points along a spline, for drawing (a closed one ends where it began).
     pub fn spline_samples(&self, e: EntityId) -> Vec<DVec2> {
+        if let EntityKind::Ellipse { center, a, b } = self.entities[e].kind {
+            let (c, u, v) = (self.p(center), self.p(a) - self.p(center), self.p(b) - self.p(center));
+            return (0..=72).map(|i| std::f64::consts::TAU * (i % 72) as f64 / 72.0).map(|t| c + u * t.cos() + v * t.sin()).collect();
+        }
         let Some(s) = self.spline(e) else { return vec![] };
         let p: Vec<DVec2> = s.points.iter().map(|p| self.p(*p)).collect();
         let mut out = crate::spline::sample(&p, s.closed);
@@ -505,7 +523,7 @@ impl Sketch {
         match self.entities[e].kind {
             EntityKind::Point { p } => self.p(p).distance(q),
             EntityKind::Line { a, b } => segment_distance(q, self.p(a), self.p(b)),
-            EntityKind::Spline { .. } => self.spline_samples(e).windows(2).map(|w| segment_distance(q, w[0], w[1])).fold(f64::INFINITY, f64::min),
+            EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => self.spline_samples(e).windows(2).map(|w| segment_distance(q, w[0], w[1])).fold(f64::INFINITY, f64::min),
             EntityKind::Circle { center, radius } => (self.p(center).distance(q) - radius).abs(),
             EntityKind::Arc { center, start, end } => {
                 let c = self.p(center);
@@ -532,6 +550,13 @@ impl Sketch {
                 lo = lo.min(self.p(p));
                 hi = hi.max(self.p(p));
                 any = true;
+            }
+            if let EntityKind::Ellipse { center, a, b } = e.kind {
+                for p in [a, b] {
+                    let q = self.p(center) * 2.0 - self.p(p);
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
             }
             if let EntityKind::Circle { center, radius } = e.kind {
                 lo = lo.min(self.p(center) - DVec2::splat(radius));

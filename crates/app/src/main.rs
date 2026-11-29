@@ -3,6 +3,8 @@
 mod camera;
 mod commands;
 mod equations_ui;
+mod evaluate;
+mod extra_ui;
 mod icons;
 mod part_mode;
 mod scene;
@@ -73,7 +75,8 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
         return;
     }
     let Ok(h) = q.single() else { return };
-    let [r, g, b] = cad.doc.color;
+    // Analysis colors must not be tinted.
+    let [r, g, b] = if cad.eval.tri_colors.is_empty() { cad.doc.color } else { [1.0; 3] };
     if let Some(mut m) = mats.get_mut(&h.0) {
         let c = Color::srgb(r, g, b);
         if m.base_color != c {

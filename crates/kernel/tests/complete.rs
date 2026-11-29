@@ -1,0 +1,191 @@
+use mendy_document::define::*;
+use mendy_document::extra::*;
+use mendy_document::shapes::{Shape, build};
+use mendy_document::sketch::*;
+use mendy_document::*;
+use mendy_kernel::*;
+use std::f64::consts::PI;
+
+fn v(x: f64, y: f64) -> DVec2 { DVec2::new(x, y) }
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Sketch {
+    let mut s = Sketch::new();
+    let p = [v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1)].map(|q| s.add_point(q));
+    for i in 0..4 { s.add_line(p[i], p[(i + 1) % 4], false); }
+    s
+}
+fn circle(x: f64, y: f64, r: f64) -> Sketch {
+    let mut s = Sketch::new();
+    let center = s.add_point(v(x, y));
+    s.add_entity(EntityKind::Circle { center, radius: r }, false);
+    s
+}
+fn front() -> PlaneRef { PlaneRef::Std(StdPlane::Front) }
+fn sk(d: &mut Document, s: Sketch) -> FeatureId { d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s }) }
+fn boss(d: &mut Document, s: Sketch, depth: f64, merge: bool) -> FeatureId {
+    let sketch = sk(d, s);
+    d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth, merge, ..Default::default() } })
+}
+fn out(d: &Document) -> BuildOutput {
+    let o = Kernel::new().rebuild(d, None);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    o
+}
+fn mark(o: &BuildOutput, i: usize) -> BodyMark { BodyMark { center: o.bodies[i].center, volume: o.bodies[i].volume } }
+#[track_caller]
+fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
+
+#[test] fn combine_delete_scale() {
+    for (op, want) in [(CombineOp::Add, 3. * 500.), (CombineOp::Subtract, 500.), (CombineOp::Common, 500.)] {
+        let mut d = Document::new("t");
+        boss(&mut d, rect(0., 0., 10., 10.), 10., true);
+        boss(&mut d, rect(5., 0., 15., 10.), 10., false);
+        let o = out(&d);
+        assert_eq!(o.solid_count, 2);
+        d.add_feature(FeatureKind::Extra(Extra::Combine { target: Some(mark(&o, 0)), tools: vec![mark(&o, 1)], op }));
+        let p = out(&d);
+        assert_eq!(p.solid_count, 1);
+        near(p.volume, want, 1e-3);
+    }
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 10., 10.), 10., true);
+    boss(&mut d, rect(50., 0., 70., 10.), 10., true);
+    let o = out(&d);
+    d.add_feature(FeatureKind::Extra(Extra::DeleteBody { bodies: vec![mark(&o, 0)], keep: true }));
+    d.add_feature(FeatureKind::Extra(Extra::Scale { bodies: vec![], factor: 2., about_center: false }));
+    near(out(&d).volume, 8. * o.bodies[0].volume, 1e-2);
+}
+#[test] fn planes_and_axis() {
+    let mut d = Document::new("t");
+    let far = d.add_feature(FeatureKind::RefPlane { base: front(), offset: 20., flip: false });
+    let mid = d.add_feature(FeatureKind::Extra(Extra::PlaneMid { a: Some(front()), b: Some(PlaneRef::Feature(far)) }));
+    let ax = d.add_feature(FeatureKind::Extra(Extra::Axis { along: None, planes: [Some(PlaneRef::Feature(far)), Some(PlaneRef::Std(StdPlane::Right))] }));
+    let tilt = d.add_feature(FeatureKind::Extra(Extra::PlaneAngle { base: Some(PlaneRef::Feature(far)), axis: Some(AxisRef::Feature(ax)), angle_deg: 30. }));
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(v(0., 0.)), s.add_point(v(30., 0.)));
+    s.add_line(a, b, false);
+    let path = sk(&mut d, s);
+    let n = d.add_feature(FeatureKind::Extra(Extra::PlaneNormal { curve: path, at_end: true }));
+    let o = out(&d);
+    near(o.frames[&mid].origin.z, 10., 1e-9);
+    near(o.axes[&ax].1.y.abs(), 1., 1e-9);
+    near(o.frames[&tilt].normal().z, 30f64.to_radians().cos(), 1e-9);
+    near(o.frames[&n].normal().x.abs(), 1., 1e-9);
+    near(o.frames[&n].origin.x, 30., 1e-9);
+}
+#[test] fn patterns() {
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 100., 20.), 10., true);
+    let h = sk(&mut d, circle(10., 10., 2.));
+    let cut = d.add_feature(FeatureKind::Extrude { sketch: h, cut: true, params: ExtrudeParams { reverse: true, end: EndCondition::ThroughAll, ..Default::default() } });
+    let mut s = Sketch::new();
+    for x in [30., 50., 70.] {
+        let p = s.add_point(v(x, 10.));
+        s.add_entity(EntityKind::Point { p }, false);
+    }
+    let pts = sk(&mut d, s);
+    d.add_feature(FeatureKind::Extra(Extra::SketchPattern { features: vec![cut], sketch: pts }));
+    near(out(&d).volume, 20000. - 4. * 40. * PI, 1e-2);
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(v(10., 5.)), s.add_point(v(90., 5.)));
+    s.add_line(a, b, false);
+    let line = sk(&mut d, s);
+    d.features.pop();
+    d.features.pop();
+    d.features.pop();
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(v(10., 10.)), s.add_point(v(90., 10.)));
+    s.add_line(a, b, false);
+    let line2 = sk(&mut d, s);
+    d.add_feature(FeatureKind::Extra(Extra::CurvePattern { features: vec![cut], sketch: line2, count: 5. }));
+    near(out(&d).volume, 20000. - 5. * 40. * PI, 1e-2);
+    let _ = line;
+}
+#[test] fn rib_fills_a_corner() {
+    // L section 40 x 40 x 10 thick, 20 deep, rib across the inner corner
+    let mut s = Sketch::new();
+    let p = [v(0., 0.), v(40., 0.), v(40., 10.), v(10., 10.), v(10., 40.), v(0., 40.)].map(|q| s.add_point(q));
+    for i in 0..6 { s.add_line(p[i], p[(i + 1) % 6], false); }
+    let mut d = Document::new("t");
+    let l = sk(&mut d, s);
+    d.add_feature(FeatureKind::Extrude { sketch: l, cut: false, params: ExtrudeParams { end: EndCondition::MidPlane, depth: 20., ..Default::default() } });
+    let base = out(&d).volume;
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(v(30., 10.)), s.add_point(v(10., 30.)));
+    s.add_line(a, b, false);
+    let r = sk(&mut d, s);
+    let ok = [false, true].into_iter().find(|flip| {
+        let mut t = d.clone();
+        t.add_feature(FeatureKind::Extra(Extra::Rib { sketch: r, thickness: 4., flip: *flip }));
+        let o = Kernel::new().rebuild(&t, None);
+        o.errors.is_empty() && (o.volume - base - 200. * 4.).abs() < 1e-2
+    });
+    assert!(ok.is_some());
+}
+#[test] fn thread_removes_material() {
+    let mut d = Document::new("t");
+    boss(&mut d, circle(0., 0., 5.), 30., true);
+    let o = out(&d);
+    let e = o.edges.iter().find(|e| e.points.iter().all(|p| (p.z - 30.).abs() < 1e-6)).unwrap().edge_ref();
+    d.add_feature(FeatureKind::Extra(Extra::Thread { edge: Some(e), pitch: 1.5, length: 12., reverse: false, left_hand: false }));
+    let p = out(&d);
+    assert!(p.volume < o.volume - 20. && p.volume > o.volume - 400., "{} {}", p.volume, o.volume);
+}
+#[test] fn curves_build() {
+    let mut d = Document::new("t");
+    let c = d.add_feature(FeatureKind::Extra(ExtraKind::Curve.draft()));
+    let s = sk(&mut d, circle(0., 0., 10.));
+    let h = d.add_feature(FeatureKind::Extra(Extra::TaperHelix { sketch: s, pitch: 4., revolutions: 3., taper_deg: 10., spiral: false, clockwise: false, reverse: false }));
+    let o = out(&d);
+    assert!(o.curves[&c][0].len() > 5);
+    let end = *o.curves[&h][0].last().unwrap();
+    near(end.z, 12., 1e-6);
+    near(v(end.x, end.y).length(), 10. + 12. * 10f64.to_radians().tan(), 1e-6);
+}
+#[test] fn ellipse_extrudes() {
+    let mut s = Sketch::new();
+    build(&mut s, Shape::Ellipse, &[(v(0., 0.), Some(ORIGIN)), (v(20., 0.), None), (v(0., 10.), None)], 6).unwrap();
+    assert_eq!(s.report.dof, 3);
+    let mut d = Document::new("t");
+    boss(&mut d, s, 10., true);
+    near(out(&d).volume, 10. * PI * 200., 2.);
+}
+#[test] fn fully_define_and_repair() {
+    let mut s = rect(3., 4., 43., 24.);
+    assert!(fully_define(&mut s) > 0);
+    assert_eq!(s.state(), DefinitionState::FullyDefined, "{:?}", s.report);
+    let mut s = Sketch::new();
+    let p = [v(0., 0.), v(10., 0.), v(10.1, 0.1), v(10., 10.)].map(|q| s.add_point(q));
+    s.add_line(p[0], p[1], false);
+    s.add_line(p[2], p[3], false);
+    let (ends, pairs) = open_ends(&s);
+    assert_eq!((ends.len(), pairs.len()), (4, 1));
+    split_entity(&mut s, 0, v(4., 0.)).unwrap();
+    assert_eq!(s.live_entities().count(), 3);
+    let e = equation_curve(&mut s, "x ^ 2 / 10", 0., 10., &mut |n: &str| Err(n.to_string())).unwrap();
+    assert!(s.distance_to_entity(e, v(5., 2.5)) < 0.01);
+}
+#[test] fn driven_dimension_measures() {
+    let mut s = rect(0., 0., 40., 20.);
+    let id = s.add_constraint(Constraint::Distance { a: 1, b: 2, value: 1., orient: DistOrient::Aligned }, v(0., 0.));
+    s.constraints[id].driven = true;
+    assert!(s.solve());
+    assert_eq!(s.constraints[id].kind.display_value(), Some(40.));
+}
+#[test] fn evaluate_queries() {
+    let mut d = Document::new("t");
+    boss(&mut d, rect(-10., -10., 10., 10.), 10., true);
+    boss(&mut d, rect(5., -10., 15., 10.), 10., false);
+    let mut k = Kernel::new();
+    let o = k.rebuild(&d, None);
+    let p = k.body_props();
+    near(p[0].volume, 4000., 1e-3);
+    near(p[0].area, 2. * 400. + 4. * 200., 1e-3);
+    near(p[0].inertia[2][2], 4000. / 12. * 800., 1.);
+    let c = k.interference().unwrap();
+    assert_eq!(c.len(), 1);
+    near(c[0].volume, 1000., 1e-3);
+    let (m, e) = k.section(&StdPlane::Right.frame(), &[]).unwrap();
+    assert!(!e.is_empty() && m.positions.iter().all(|p| p[0] < 1e-3));
+    assert!(k.check().is_empty());
+    assert!(o.times.len() == 4);
+}

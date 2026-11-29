@@ -1,0 +1,271 @@
+//! Less common features, kept apart from the main feature list.
+
+use glam::DVec3;
+use serde::{Deserialize, Serialize};
+
+use crate::document::{AxisRef, BodyMark, EdgeRef, FeatureId, PlaneRef};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CombineOp {
+    Add,
+    Subtract,
+    Common,
+}
+
+/// Kinds of extra features, for commands and menus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ExtraKind {
+    Combine,
+    DeleteBody,
+    Scale,
+    Rib,
+    Thread,
+    SketchPattern,
+    CurvePattern,
+    Axis,
+    PlaneAngle,
+    PlaneMid,
+    PlaneNormal,
+    Curve,
+    TaperHelix,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Extra {
+    Combine { target: Option<BodyMark>, tools: Vec<BodyMark>, op: CombineOp },
+    /// Delete the bodies, or (keep) all the others.
+    DeleteBody { bodies: Vec<BodyMark>, keep: bool },
+    /// No bodies listed: all of them.
+    Scale { bodies: Vec<BodyMark>, factor: f64, about_center: bool },
+    Rib { sketch: FeatureId, thickness: f64, flip: bool },
+    /// Cut thread starting at a circular edge.
+    Thread { edge: Option<EdgeRef>, pitch: f64, length: f64, reverse: bool, left_hand: bool },
+    /// Copies of features at the points of a sketch.
+    SketchPattern { features: Vec<FeatureId>, sketch: FeatureId },
+    /// Copies of features spaced along a sketch chain.
+    CurvePattern { features: Vec<FeatureId>, sketch: FeatureId, count: f64 },
+    /// Axis of a cylinder or edge, or where two planes cross.
+    Axis { along: Option<AxisRef>, planes: [Option<PlaneRef>; 2] },
+    PlaneAngle { base: Option<PlaneRef>, axis: Option<AxisRef>, angle_deg: f64 },
+    PlaneMid { a: Option<PlaneRef>, b: Option<PlaneRef> },
+    /// Plane square to the end of a sketch chain or a curve.
+    PlaneNormal { curve: FeatureId, at_end: bool },
+    /// Smooth curve through points.
+    Curve { points: Vec<DVec3>, closed: bool },
+    /// Helix that widens (taper), or a flat spiral.
+    TaperHelix { sketch: FeatureId, pitch: f64, revolutions: f64, taper_deg: f64, spiral: bool, clockwise: bool, reverse: bool },
+}
+
+const NONE: FeatureId = FeatureId(0);
+
+impl ExtraKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ExtraKind::Combine => "Combine",
+            ExtraKind::DeleteBody => "Delete/Keep Body",
+            ExtraKind::Scale => "Scale",
+            ExtraKind::Rib => "Rib",
+            ExtraKind::Thread => "Thread",
+            ExtraKind::SketchPattern => "Sketch Driven Pattern",
+            ExtraKind::CurvePattern => "Curve Driven Pattern",
+            ExtraKind::Axis => "Axis",
+            ExtraKind::PlaneAngle => "Plane at Angle",
+            ExtraKind::PlaneMid => "Mid Plane",
+            ExtraKind::PlaneNormal => "Plane Normal to Curve",
+            ExtraKind::Curve => "Curve Through XYZ Points",
+            ExtraKind::TaperHelix => "Tapered Helix / Spiral",
+        }
+    }
+
+    /// An empty feature, ready to be filled in.
+    pub fn draft(self) -> Extra {
+        match self {
+            ExtraKind::Combine => Extra::Combine { target: None, tools: vec![], op: CombineOp::Add },
+            ExtraKind::DeleteBody => Extra::DeleteBody { bodies: vec![], keep: false },
+            ExtraKind::Scale => Extra::Scale { bodies: vec![], factor: 1.05, about_center: true },
+            ExtraKind::Rib => Extra::Rib { sketch: NONE, thickness: 5.0, flip: false },
+            ExtraKind::Thread => Extra::Thread { edge: None, pitch: 1.5, length: 10.0, reverse: false, left_hand: false },
+            ExtraKind::SketchPattern => Extra::SketchPattern { features: vec![], sketch: NONE },
+            ExtraKind::CurvePattern => Extra::CurvePattern { features: vec![], sketch: NONE, count: 4.0 },
+            ExtraKind::Axis => Extra::Axis { along: None, planes: [None, None] },
+            ExtraKind::PlaneAngle => Extra::PlaneAngle { base: None, axis: None, angle_deg: 45.0 },
+            ExtraKind::PlaneMid => Extra::PlaneMid { a: None, b: None },
+            ExtraKind::PlaneNormal => Extra::PlaneNormal { curve: NONE, at_end: false },
+            ExtraKind::Curve => Extra::Curve { points: vec![DVec3::ZERO, DVec3::new(20.0, 10.0, 0.0), DVec3::new(40.0, 0.0, 10.0)], closed: false },
+            ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
+        }
+    }
+}
+
+impl Extra {
+    pub fn kind(&self) -> ExtraKind {
+        match self {
+            Extra::Combine { .. } => ExtraKind::Combine,
+            Extra::DeleteBody { .. } => ExtraKind::DeleteBody,
+            Extra::Scale { .. } => ExtraKind::Scale,
+            Extra::Rib { .. } => ExtraKind::Rib,
+            Extra::Thread { .. } => ExtraKind::Thread,
+            Extra::SketchPattern { .. } => ExtraKind::SketchPattern,
+            Extra::CurvePattern { .. } => ExtraKind::CurvePattern,
+            Extra::Axis { .. } => ExtraKind::Axis,
+            Extra::PlaneAngle { .. } => ExtraKind::PlaneAngle,
+            Extra::PlaneMid { .. } => ExtraKind::PlaneMid,
+            Extra::PlaneNormal { .. } => ExtraKind::PlaneNormal,
+            Extra::Curve { .. } => ExtraKind::Curve,
+            Extra::TaperHelix { .. } => ExtraKind::TaperHelix,
+        }
+    }
+
+    pub fn base_name(&self) -> &'static str {
+        match self {
+            Extra::DeleteBody { .. } => "Body-Delete/Keep",
+            Extra::SketchPattern { .. } => "Sketch-Pattern",
+            Extra::CurvePattern { .. } => "CrvPattern",
+            Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } => "Plane",
+            Extra::Curve { .. } => "Curve",
+            Extra::TaperHelix { .. } => "Helix/Spiral",
+            other => other.kind().label(),
+        }
+    }
+
+    /// Sketches shown under the feature in the tree.
+    pub fn inputs(&self) -> Vec<FeatureId> {
+        match self {
+            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } if *sketch != NONE => vec![*sketch],
+            _ => vec![],
+        }
+    }
+
+    /// Everything that must exist for this feature to make sense.
+    pub fn depends(&self) -> Vec<FeatureId> {
+        let mut out = self.inputs();
+        let mut plane = |p: &Option<PlaneRef>| {
+            if let Some(PlaneRef::Feature(id)) = p {
+                out.push(*id);
+            }
+        };
+        match self {
+            Extra::Axis { planes, .. } => planes.iter().for_each(&mut plane),
+            Extra::PlaneAngle { base, .. } => plane(base),
+            Extra::PlaneMid { a, b } => {
+                plane(a);
+                plane(b);
+            }
+            Extra::PlaneNormal { curve, .. } => out.push(*curve),
+            _ => {}
+        }
+        out
+    }
+
+    pub fn features_mut(&mut self) -> Option<&mut Vec<FeatureId>> {
+        match self {
+            Extra::SketchPattern { features, .. } | Extra::CurvePattern { features, .. } => Some(features),
+            _ => None,
+        }
+    }
+
+    pub fn is_plane(&self) -> bool {
+        matches!(self, Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. })
+    }
+
+    pub fn is_curve(&self) -> bool {
+        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. })
+    }
+
+    /// Values equations can drive, with their names.
+    pub fn numbers(&mut self) -> Vec<(&'static str, &mut f64)> {
+        match self {
+            Extra::Scale { factor, .. } => vec![("Factor", factor)],
+            Extra::Rib { thickness, .. } => vec![("Thickness", thickness)],
+            Extra::Thread { pitch, length, .. } => vec![("Pitch", pitch), ("Length", length)],
+            Extra::CurvePattern { count, .. } => vec![("Instances", count)],
+            Extra::PlaneAngle { angle_deg, .. } => vec![("Angle", angle_deg)],
+            Extra::TaperHelix { pitch, revolutions, taper_deg, .. } => vec![("Pitch", pitch), ("Revolutions", revolutions), ("Taper", taper_deg)],
+            _ => vec![],
+        }
+    }
+
+    /// What the feature refers to, for highlighting.
+    pub fn marks(&self) -> Vec<BodyMark> {
+        match self {
+            Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => bodies.clone(),
+            _ => vec![],
+        }
+    }
+
+    pub fn edges(&self) -> Vec<EdgeRef> {
+        match self {
+            Extra::Thread { edge, .. } => edge.iter().copied().collect(),
+            Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
+            _ => vec![],
+        }
+    }
+
+    pub fn faces(&self) -> Vec<crate::document::FaceRef> {
+        let (planes, axis) = match self {
+            Extra::Axis { along, planes } => (planes.to_vec(), *along),
+            Extra::PlaneAngle { base, axis, .. } => (vec![*base], *axis),
+            Extra::PlaneMid { a, b } => (vec![*a, *b], None),
+            _ => (vec![], None),
+        };
+        let mut out: Vec<_> = planes.into_iter().flatten().filter_map(|p| if let PlaneRef::Face(f) = p { Some(f) } else { None }).collect();
+        if let Some(AxisRef::Face(f)) = axis {
+            out.push(f);
+        }
+        out
+    }
+
+    /// Is anything still to be selected?
+    pub fn unfinished(&self) -> bool {
+        match self {
+            Extra::Combine { target, tools, .. } => target.is_none() || tools.is_empty(),
+            Extra::DeleteBody { bodies, .. } => bodies.is_empty(),
+            Extra::Scale { .. } | Extra::Curve { .. } => false,
+            Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } => *sketch == NONE,
+            Extra::Thread { edge, .. } => edge.is_none(),
+            Extra::SketchPattern { features, sketch } | Extra::CurvePattern { features, sketch, .. } => features.is_empty() || *sketch == NONE,
+            Extra::Axis { along, planes } => along.is_none() && planes.iter().any(|p| p.is_none()),
+            Extra::PlaneAngle { base, axis, .. } => base.is_none() || axis.is_none(),
+            Extra::PlaneMid { a, b } => a.is_none() || b.is_none(),
+            Extra::PlaneNormal { curve, .. } => *curve == NONE,
+        }
+    }
+}
+
+/// Materials for mass and appearance: name, density (kg/m³), color.
+pub const MATERIALS: [(&str, f64, [f32; 3]); 14] = [
+    ("Plain Carbon Steel", 7800.0, [0.62, 0.64, 0.67]),
+    ("Alloy Steel", 7700.0, [0.60, 0.62, 0.66]),
+    ("AISI 304 Stainless", 8000.0, [0.75, 0.76, 0.78]),
+    ("Cast Iron", 7200.0, [0.40, 0.41, 0.43]),
+    ("6061 Aluminum", 2700.0, [0.82, 0.83, 0.85]),
+    ("Brass", 8500.0, [0.82, 0.70, 0.36]),
+    ("Copper", 8900.0, [0.80, 0.50, 0.36]),
+    ("Titanium Ti-6Al-4V", 4430.0, [0.66, 0.66, 0.68]),
+    ("ABS", 1020.0, [0.90, 0.89, 0.84]),
+    ("PLA", 1240.0, [0.88, 0.90, 0.92]),
+    ("PETG", 1270.0, [0.80, 0.87, 0.92]),
+    ("Nylon", 1150.0, [0.93, 0.92, 0.88]),
+    ("Acrylic", 1200.0, [0.80, 0.90, 0.95]),
+    ("Oak", 750.0, [0.72, 0.55, 0.36]),
+];
+
+/// Density without a material, like SolidWorks.
+pub const DEFAULT_DENSITY: f64 = 1000.0;
+
+/// Metric hole sizes: name, clearance (normal), tap drill, counterbore
+/// diameter and depth (socket head cap screw), countersink diameter.
+pub const HOLE_SIZES: [(&str, f64, f64, f64, f64, f64); 11] = [
+    ("M2", 2.4, 1.6, 4.4, 2.0, 4.4),
+    ("M2.5", 2.9, 2.05, 5.5, 2.5, 5.5),
+    ("M3", 3.4, 2.5, 6.5, 3.0, 6.3),
+    ("M4", 4.5, 3.3, 8.0, 4.0, 9.4),
+    ("M5", 5.5, 4.2, 10.0, 5.0, 10.4),
+    ("M6", 6.6, 5.0, 11.0, 6.0, 12.6),
+    ("M8", 9.0, 6.8, 15.0, 8.0, 17.3),
+    ("M10", 11.0, 8.5, 18.0, 10.0, 20.0),
+    ("M12", 13.5, 10.2, 20.0, 12.0, 24.0),
+    ("M16", 17.5, 14.0, 26.0, 16.0, 32.0),
+    ("M20", 22.0, 17.5, 33.0, 20.0, 40.0),
+];

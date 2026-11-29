@@ -1,7 +1,9 @@
 //! Mendy CAD document model — pure data and math, no rendering, no kernel.
 
+pub mod define;
 pub mod document;
 pub mod equation;
+pub mod extra;
 pub mod profile;
 pub mod shapes;
 pub mod sketch;

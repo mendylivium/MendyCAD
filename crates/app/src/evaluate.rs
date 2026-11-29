@@ -1,0 +1,687 @@
+//! Evaluate tab: Measure, Mass Properties, Section View, Interference,
+//! Check, Draft and Thickness Analysis, Performance.
+
+use bevy::prelude::*;
+use bevy_egui::egui::{self, Color32};
+use mendy_document::extra::{DEFAULT_DENSITY, MATERIALS};
+use mendy_document::*;
+use mendy_kernel::extra::Clash;
+use mendy_kernel::{EdgeInfo, Kernel, RenderMesh};
+
+use crate::scene::fmt_mm;
+use crate::state::{Cad, Sel};
+use crate::ui::num_field;
+
+pub struct Section {
+    pub plane: StdPlane,
+    pub offset: f64,
+    pub flip: bool,
+    pub dialog: bool,
+    pub mesh: RenderMesh,
+    pub edges: Vec<EdgeInfo>,
+    key: String,
+    error: Option<String>,
+}
+
+impl Section {
+    /// What lies on the normal side of this plane is cut away.
+    pub fn frame(&self) -> Frame {
+        let f = self.plane.frame();
+        if self.flip {
+            Frame { y: -f.y, ..f }.offset(-self.offset)
+        } else {
+            f.offset(self.offset)
+        }
+    }
+
+    pub fn removed(&self, p: DVec3) -> bool {
+        let f = self.frame();
+        f.normal().dot(p - f.origin) > 1e-6
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Colors {
+    Draft,
+    Thickness,
+}
+
+pub struct Eval {
+    pub measure: bool,
+    pub points: Vec<DVec3>,
+    pub section: Option<Section>,
+    pub clash: bool,
+    clashes: Option<(u64, Result<Vec<Clash>, String>)>,
+    pub check: bool,
+    checked: Option<(u64, Vec<String>)>,
+    pub perf: bool,
+    pub colors: Option<Colors>,
+    /// One color per triangle of the model.
+    pub tri_colors: Vec<[f32; 4]>,
+    color_key: String,
+    color_note: String,
+    pull: StdAxis,
+    draft_deg: f64,
+    thin: f64,
+    /// Bumped when the shown mesh changes without a rebuild.
+    pub version: u64,
+    // ---- sketch dialogs ----
+    pub open_ends: Vec<DVec2>,
+    pub curve_open: bool,
+    pub curve: (String, f64, f64),
+    pub relations: bool,
+    pub only_bad: bool,
+}
+
+impl Default for Eval {
+    fn default() -> Self {
+        Eval {
+            measure: false,
+            points: vec![],
+            section: None,
+            clash: false,
+            clashes: None,
+            check: false,
+            checked: None,
+            perf: false,
+            colors: None,
+            tri_colors: vec![],
+            color_key: String::new(),
+            color_note: String::new(),
+            pull: StdAxis::Z,
+            draft_deg: 1.0,
+            thin: 2.0,
+            version: 0,
+            open_ends: vec![],
+            curve_open: false,
+            curve: ("10 * sin(x * 9)".to_string(), 0.0, 40.0),
+            relations: false,
+            only_bad: false,
+        }
+    }
+}
+
+impl Eval {
+    pub fn toggle_section(&mut self) {
+        self.version += 1;
+        self.section = match self.section.take() {
+            Some(_) => None,
+            None => Some(Section { plane: StdPlane::Front, offset: 0.0, flip: false, dialog: true, mesh: RenderMesh::default(), edges: vec![], key: String::new(), error: None }),
+        };
+    }
+
+    pub fn toggle_colors(&mut self, c: Colors) {
+        self.version += 1;
+        self.colors = if self.colors == Some(c) { None } else { Some(c) };
+        self.tri_colors.clear();
+        self.color_key.clear();
+    }
+}
+
+pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
+    section(ctx, cad, kernel);
+    colors(ctx, cad);
+    if cad.eval.measure {
+        measure(ctx, cad);
+    }
+    if cad.mass_props {
+        mass(ctx, cad, kernel);
+    }
+    let idle = cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
+    if cad.eval.clash {
+        if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) {
+            cad.eval.clashes = Some((cad.out_version, kernel.interference()));
+        }
+        let mut open = true;
+        egui::Window::new("Interference Detection").open(&mut open).resizable(false).show(ctx, |ui| match &cad.eval.clashes {
+            Some((_, Ok(v))) if v.is_empty() => {
+                ui.label(if cad.out.bodies.len() < 2 { "The part has only one body." } else { "No interferences." });
+            }
+            Some((_, Ok(v))) => {
+                for (i, c) in v.iter().enumerate() {
+                    ui.label(egui::RichText::new(format!("Interference{}:  {} mm³", i + 1, fmt_mm(c.volume))).color(Color32::from_rgb(190, 0, 0)));
+                    ui.label(format!("    {}  with  {}", cad.body_name(c.a), cad.body_name(c.b)));
+                }
+            }
+            Some((_, Err(e))) => {
+                ui.label(e.as_str());
+            }
+            None => {
+                ui.label("Finish the current sketch or command first.");
+            }
+        });
+        cad.eval.clash = open;
+    }
+    if cad.eval.check {
+        if idle && cad.eval.checked.as_ref().is_none_or(|c| c.0 != cad.out_version) {
+            cad.eval.checked = Some((cad.out_version, kernel.check()));
+        }
+        let mut open = true;
+        egui::Window::new("Check").open(&mut open).resizable(false).show(ctx, |ui| {
+            let found = cad.eval.checked.as_ref().map(|c| c.1.as_slice()).unwrap_or(&[]);
+            if found.is_empty() && cad.out.errors.is_empty() {
+                ui.label("No problems were found.");
+            }
+            for line in found {
+                ui.label(line.as_str());
+            }
+            for (id, e) in &cad.out.errors {
+                ui.label(egui::RichText::new(format!("{}: {e}", cad.feature_name(*id))).color(Color32::from_rgb(190, 0, 0)));
+            }
+            ui.label(egui::RichText::new("Looks for bad volumes, tiny faces and edges, and edges shared by more than two faces.").weak());
+        });
+        cad.eval.check = open;
+    }
+    if cad.eval.perf {
+        let mut open = true;
+        let mut rows: Vec<(FeatureId, f64)> = cad.doc.features.iter().filter_map(|f| cad.out.times.get(&f.id).map(|t| (f.id, *t))).collect();
+        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let total: f64 = rows.iter().map(|r| r.1).sum();
+        egui::Window::new("Performance Evaluation").open(&mut open).resizable(false).show(ctx, |ui| {
+            ui.label(format!("{} features, {} bodies, {} faces, {} triangles", cad.doc.features.len(), cad.out.bodies.len(), cad.out.faces.len(), cad.out.mesh.tri_face.len()));
+            ui.label(format!("Total rebuild time: {total:.1} ms"));
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                egui::Grid::new("perf").striped(true).show(ui, |ui| {
+                    for (id, t) in rows {
+                        ui.label(cad.feature_name(id));
+                        ui.label(format!("{t:.1} ms"));
+                        ui.label(format!("{:.0} %", t / total.max(1e-9) * 100.0));
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        cad.eval.perf = open;
+    }
+}
+
+fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
+    let Some(mut s) = cad.eval.section.take() else { return };
+    let mut keep = true;
+    if s.dialog {
+        let mut open = true;
+        egui::Window::new("Section View").open(&mut open).resizable(false).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
+                    ui.selectable_value(&mut s.plane, p, p.name());
+                }
+            });
+            num_field(ui, "Offset", &mut s.offset, 0.5, -1e6..=1e6, "mm");
+            ui.checkbox(&mut s.flip, "Reverse direction");
+            if let Some(e) = &s.error {
+                ui.label(egui::RichText::new(e.as_str()).color(Color32::from_rgb(190, 0, 0)));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    s.dialog = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+        });
+        keep &= open;
+    }
+    if !keep {
+        cad.eval.version += 1;
+        return;
+    }
+    let key = format!("{:?} {} {} {} {:?}", s.plane, s.offset, s.flip, cad.out_version, cad.hidden);
+    if key != s.key {
+        match kernel.section(&s.frame(), &cad.hidden) {
+            Ok((mesh, edges)) => {
+                s.mesh = mesh;
+                s.edges = edges;
+                s.error = None;
+            }
+            Err(e) => s.error = Some(e),
+        }
+        s.key = key;
+        cad.eval.version += 1;
+    }
+    cad.eval.section = Some(s);
+}
+
+// ---------------------------------------------------------------------
+// Draft and thickness
+// ---------------------------------------------------------------------
+
+fn tri(m: &RenderMesh, t: usize) -> [Vec3; 3] {
+    [0, 1, 2].map(|k| Vec3::from(m.positions[m.indices[t * 3 + k] as usize]))
+}
+
+fn normal(m: &RenderMesh, t: usize) -> Vec3 {
+    let mut n = Vec3::ZERO;
+    for k in 0..3 {
+        n += Vec3::from(m.normals[m.indices[t * 3 + k] as usize]);
+    }
+    n.normalize_or_zero()
+}
+
+fn colors(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(kind) = cad.eval.colors else { return };
+    let mut open = true;
+    let title = if kind == Colors::Draft { "Draft Analysis" } else { "Thickness Analysis" };
+    egui::Window::new(title).open(&mut open).resizable(false).show(ctx, |ui| {
+        let e = &mut cad.eval;
+        let legend = |ui: &mut egui::Ui, c: [u8; 3], t: &str| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+                ui.label(t);
+            });
+        };
+        if kind == Colors::Draft {
+            ui.horizontal(|ui| {
+                ui.label("Direction of pull");
+                for (a, l) in [(StdAxis::X, "X"), (StdAxis::Y, "Y"), (StdAxis::Z, "Z")] {
+                    ui.selectable_value(&mut e.pull, a, l);
+                }
+            });
+            num_field(ui, "Draft angle", &mut e.draft_deg, 0.1, 0.0..=89.0, "°");
+            legend(ui, [60, 180, 75], "Positive draft");
+            legend(ui, [240, 200, 40], "Requires draft");
+            legend(ui, [220, 60, 50], "Negative draft");
+        } else {
+            num_field(ui, "Thinner than", &mut e.thin, 0.1, 0.001..=1e5, "mm");
+            legend(ui, [220, 60, 50], "Thinner");
+            legend(ui, [60, 120, 220], "Thick enough");
+        }
+        if !e.color_note.is_empty() {
+            ui.label(e.color_note.as_str());
+        }
+    });
+    if !open {
+        cad.eval.toggle_colors(kind);
+        return;
+    }
+    let key = format!("{} {:?} {} {}", cad.out_version, cad.eval.pull, cad.eval.draft_deg, cad.eval.thin);
+    if key == cad.eval.color_key {
+        return;
+    }
+    cad.eval.color_key = key;
+    cad.eval.version += 1;
+    let lin = |c: [u8; 3]| {
+        let l = Color::srgb_u8(c[0], c[1], c[2]).to_linear();
+        [l.red, l.green, l.blue, 1.0]
+    };
+    let (green, yellow, red, blue) = (lin([60, 180, 75]), lin([240, 200, 40]), lin([220, 60, 50]), lin([60, 120, 220]));
+    let m = &cad.out.mesh;
+    let n = m.indices.len() / 3;
+    if kind == Colors::Draft {
+        let pull = cad.eval.pull.dir().as_vec3();
+        let limit = (cad.eval.draft_deg as f32).to_radians().sin() - 1e-5;
+        let out = (0..n)
+            .map(|t| {
+                let s = normal(m, t).dot(pull);
+                if s.abs() < limit.max(1e-5) { yellow } else if s > 0.0 { green } else { red }
+            })
+            .collect();
+        cad.eval.tri_colors = out;
+        cad.eval.color_note.clear();
+        return;
+    }
+    if n > 12000 {
+        cad.eval.tri_colors = vec![];
+        cad.eval.color_note = format!("The model is too detailed for this ({n} triangles).");
+        return;
+    }
+    let mut least = f32::INFINITY;
+    let mut out = Vec::with_capacity(n);
+    for t in 0..n {
+        let [a, b, c] = tri(m, t);
+        let d = -normal(m, t);
+        let o = (a + b + c) / 3.0 + d * 1e-3;
+        let mut hit = f32::INFINITY;
+        for u in (0..n).filter(|u| *u != t) {
+            let [a, b, c] = tri(m, u);
+            if let Some(x) = crate::view::ray_tri(o, d, a, b, c) {
+                if x > 0.0 && x < hit {
+                    hit = x;
+                }
+            }
+        }
+        least = least.min(hit);
+        out.push(if hit < cad.eval.thin as f32 { red } else { blue });
+    }
+    cad.eval.tri_colors = out;
+    cad.eval.color_note = if least.is_finite() { format!("Thinnest place: about {} mm", fmt_mm(least as f64)) } else { String::new() };
+}
+
+// ---------------------------------------------------------------------
+// Mass properties
+// ---------------------------------------------------------------------
+
+/// Eigenvalues of a symmetric matrix (Jacobi), smallest first.
+pub fn principal(mut m: [[f64; 3]; 3]) -> [f64; 3] {
+    for _ in 0..30 {
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if m[p][q].abs() < 1e-12 * (m[0][0].abs() + m[1][1].abs() + m[2][2].abs()) {
+                continue;
+            }
+            let (s, c) = (0.5 * (2.0 * m[p][q]).atan2(m[q][q] - m[p][p])).sin_cos();
+            let mut r = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0f64]];
+            r[p][p] = c;
+            r[q][q] = c;
+            r[p][q] = s;
+            r[q][p] = -s;
+            let mul = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| {
+                let mut o = [[0.0f64; 3]; 3];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        o[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+                    }
+                }
+                o
+            };
+            let t = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
+            m = mul(mul(t, m), r);
+        }
+    }
+    let mut e = [m[0][0], m[1][1], m[2][2]];
+    e.sort_by(f64::total_cmp);
+    e
+}
+
+/// Choose a material: its density counts for the mass, its color is shown.
+pub fn set_material(cad: &mut Cad, m: Option<usize>) {
+    cad.checkpoint();
+    cad.doc.material = m.map(|i| MATERIALS[i].0.to_string());
+    if let Some(i) = m {
+        cad.doc.color = MATERIALS[i].2;
+    }
+}
+
+pub fn material_menu(ui: &mut egui::Ui, cad: &mut Cad) {
+    if ui.selectable_label(cad.doc.material.is_none(), "<not specified>").clicked() {
+        set_material(cad, None);
+        ui.close();
+    }
+    for (i, m) in MATERIALS.iter().enumerate() {
+        if ui.selectable_label(cad.doc.material.as_deref() == Some(m.0), m.0).clicked() {
+            set_material(cad, Some(i));
+            ui.close();
+        }
+    }
+}
+
+fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
+    let mut open = true;
+    egui::Window::new("Mass Properties").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::ComboBox::from_label("Material").selected_text(cad.doc.material.clone().unwrap_or_else(|| "<not specified>".to_string())).show_ui(ui, |ui| material_menu(ui, cad));
+        let density = cad.doc.material.as_ref().and_then(|n| MATERIALS.iter().find(|m| m.0 == n)).map_or(DEFAULT_DENSITY, |m| m.1);
+        // g/mm³
+        let rho = density * 1e-6;
+        let all = kernel.body_props();
+        let picked: Vec<usize> = cad.selection.iter().filter_map(|s| cad.body_of(s)).collect();
+        let used: Vec<usize> = (0..all.len()).filter(|i| if picked.is_empty() { !cad.body_hidden(*i) } else { picked.contains(i) }).collect();
+        ui.label(egui::RichText::new(if picked.is_empty() { "All visible bodies (select bodies to see only those)".to_string() } else { format!("{} selected body(s)", used.len()) }).weak());
+        let vol: f64 = used.iter().map(|i| all[*i].volume).sum();
+        if vol <= 0.0 {
+            ui.label("There is no solid body.");
+            return;
+        }
+        let area: f64 = used.iter().map(|i| all[*i].area).sum();
+        let c = used.iter().map(|i| all[*i].center * all[*i].volume).sum::<DVec3>() / vol;
+        ui.label(format!("Density = {density} kilograms per cubic meter"));
+        ui.label(format!("Mass = {:.3} grams", vol * rho));
+        ui.label(format!("Volume = {} cubic millimeters", fmt_mm(vol)));
+        ui.label(format!("Surface area = {} square millimeters", fmt_mm(area)));
+        ui.label(format!("Center of mass: ( {}, {}, {} ) mm", fmt_mm(c.x), fmt_mm(c.y), fmt_mm(c.z)));
+        let mut at_origin = [[0.0; 3]; 3];
+        for i in &used {
+            for r in 0..3 {
+                for k in 0..3 {
+                    at_origin[r][k] += all[*i].inertia[r][k];
+                }
+            }
+        }
+        let v = c.to_array();
+        let mut at_center = at_origin;
+        for r in 0..3 {
+            for k in 0..3 {
+                let e = if r == k { c.length_squared() } else { 0.0 };
+                at_center[r][k] -= vol * (e - v[r] * v[k]);
+            }
+        }
+        let p = principal(at_center);
+        ui.separator();
+        ui.label("Principal moments of inertia, at the center of mass (g·mm²):");
+        ui.label(format!("Px = {:.2}   Py = {:.2}   Pz = {:.2}", p[0] * rho, p[1] * rho, p[2] * rho));
+        for (title, m) in [("Inertia tensor at the center of mass (g·mm²):", at_center), ("Inertia tensor at the origin (g·mm²):", at_origin)] {
+            ui.label(title);
+            egui::Grid::new(title).show(ui, |ui| {
+                for row in m {
+                    for x in row {
+                        ui.label(egui::RichText::new(format!("{:.2}", x * rho)).monospace());
+                    }
+                    ui.end_row();
+                }
+            });
+        }
+        ui.separator();
+        if let Some((lo, hi)) = cad.out.bbox {
+            let d = hi - lo;
+            ui.label(format!("Bounding box = {} × {} × {} mm", fmt_mm(d.x), fmt_mm(d.y), fmt_mm(d.z)));
+        }
+        if all.len() > 1 {
+            ui.label(format!("Bodies = {}", all.len()));
+            for i in used {
+                ui.label(format!("    {}:  {} mm³,  {:.3} g", cad.body_name(i), fmt_mm(all[i].volume), all[i].volume * rho));
+            }
+        }
+    });
+    cad.mass_props = open;
+}
+
+// ---------------------------------------------------------------------
+// Measure
+// ---------------------------------------------------------------------
+
+/// Closest point of a triangle (which may be a segment or a point).
+pub fn closest_on_tri(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
+    let seg = |u: DVec3, v: DVec3| {
+        let d = v - u;
+        u + d * ((p - u).dot(d) / d.length_squared().max(1e-18)).clamp(0.0, 1.0)
+    };
+    let n = (b - a).cross(c - a);
+    if n.length_squared() > 1e-18 {
+        let q = p - n * ((p - a).dot(n) / n.length_squared());
+        if [(a, b), (b, c), (c, a)].iter().all(|(u, v)| (*v - *u).cross(q - *u).dot(n) >= 0.0) {
+            return q;
+        }
+    }
+    [seg(a, b), seg(b, c), seg(c, a)].into_iter().min_by(|x, y| x.distance(p).total_cmp(&y.distance(p))).unwrap_or(a)
+}
+
+/// A selected item as points and triangles.
+fn shape_of(cad: &Cad, s: &Sel) -> Option<(Vec<DVec3>, Vec<[DVec3; 3]>)> {
+    match s {
+        Sel::Edge(e) => {
+            let e = cad.out.edges.get(*e)?;
+            let pts = e.fine.windows(2).flat_map(|w| (0..16).map(move |i| w[0].lerp(w[1], i as f64 / 16.0))).chain(e.fine.last().copied()).collect();
+            Some((pts, e.fine.windows(2).map(|w| [w[0], w[1], w[1]]).collect()))
+        }
+        Sel::Face(f) => {
+            let m = &cad.out.mesh;
+            let mut pts = vec![];
+            let mut tris = vec![];
+            for t in (0..m.tri_face.len()).filter(|t| m.tri_face[*t] == *f) {
+                let c = tri(m, t).map(|v| v.as_dvec3());
+                for k in 0..3 {
+                    pts.extend((0..8).map(|i| c[k].lerp(c[(k + 1) % 3], i as f64 / 8.0)));
+                }
+                tris.push(c);
+            }
+            Some((pts, tris))
+        }
+        _ => None,
+    }
+}
+
+fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[DVec3; 3]>)) -> Option<f64> {
+    if a.0.len() * b.1.len() + b.0.len() * a.1.len() > 4_000_000 {
+        return None;
+    }
+    let one = |p: &[DVec3], t: &[[DVec3; 3]]| p.iter().flat_map(|p| t.iter().map(move |t| closest_on_tri(*p, *t).distance(*p))).fold(f64::INFINITY, f64::min);
+    Some(one(&a.0, &b.1).min(one(&b.0, &a.1)))
+}
+
+/// Center and radius of a circular edge.
+fn circle(e: &EdgeInfo) -> Option<(DVec3, f64)> {
+    let p = &e.fine;
+    if p.len() < 4 {
+        return None;
+    }
+    let (a, b, c) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
+    let (u, v) = (b - a, c - a);
+    let n = u.cross(v);
+    if n.length() < 1e-6 * u.length() * v.length() {
+        return None;
+    }
+    let o = a + (n.cross(u) * v.length_squared() + v.cross(n) * u.length_squared()) / (2.0 * n.length_squared());
+    let r = o.distance(a);
+    p.iter().all(|q| (o.distance(*q) - r).abs() < r * 1e-3).then_some((o, r))
+}
+
+fn xyz(p: DVec3) -> String {
+    format!("X {}   Y {}   Z {}", fmt_mm(p.x), fmt_mm(p.y), fmt_mm(p.z))
+}
+
+fn measure(ctx: &egui::Context, cad: &mut Cad) {
+    let mut open = true;
+    let mut lines: Vec<String> = vec![];
+    let sel: Vec<Sel> = cad.selection.iter().copied().filter(|s| matches!(s, Sel::Edge(_) | Sel::Face(_))).collect();
+    // Direction of straight edges, normal of flat faces.
+    let mut flat: Vec<(DVec3, DVec3)> = vec![];
+    let mut dirs: Vec<(DVec3, DVec3)> = vec![];
+    let mut centers: Vec<DVec3> = vec![];
+    for (i, s) in sel.iter().enumerate() {
+        match s {
+            Sel::Edge(e) => {
+                let Some(e) = cad.out.edges.get(*e) else { continue };
+                let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+                lines.push(format!("Edge<{}>   Length: {} mm", i + 1, fmt_mm(len)));
+                let r = e.edge_ref();
+                if let Some((c, r)) = circle(e) {
+                    lines.push(format!("    Diameter: {}   Radius: {} mm", fmt_mm(r * 2.0), fmt_mm(r)));
+                    lines.push(format!("    Center: {}", xyz(c)));
+                    centers.push(c);
+                } else if (r.a.distance(r.b) - len).abs() < 1e-6 * len.max(1.0) {
+                    let d = r.b - r.a;
+                    lines.push(format!("    dX {}   dY {}   dZ {}", fmt_mm(d.x.abs()), fmt_mm(d.y.abs()), fmt_mm(d.z.abs())));
+                    dirs.push((r.a, d.normalize_or_zero()));
+                }
+            }
+            Sel::Face(f) => {
+                let Some(f) = cad.out.faces.get(*f) else { continue };
+                let around: f64 = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
+                lines.push(format!("Face<{}>   Area: {} mm²   Perimeter: {} mm", i + 1, fmt_mm(f.area), fmt_mm(around)));
+                if f.planar {
+                    flat.push((f.center, f.normal));
+                } else if let (Some(r), Some(_)) = (f.radius, f.axis) {
+                    lines.push(format!("    Diameter: {}   Radius: {} mm", fmt_mm(r * 2.0), fmt_mm(r)));
+                }
+            }
+            _ => {}
+        }
+    }
+    for (i, p) in cad.eval.points.iter().enumerate() {
+        lines.push(format!("Vertex<{}>   {}", i + 1, xyz(*p)));
+    }
+    if let [p, q] = cad.eval.points[..] {
+        let d = q - p;
+        lines.push(format!("Distance: {} mm", fmt_mm(d.length())));
+        lines.push(format!("    dX {}   dY {}   dZ {}", fmt_mm(d.x.abs()), fmt_mm(d.y.abs()), fmt_mm(d.z.abs())));
+    }
+    if let ([p], [s]) = (&cad.eval.points[..], &sel[..]) {
+        if let Some((_, tris)) = shape_of(cad, s) {
+            let d = tris.iter().map(|t| closest_on_tri(*p, *t).distance(*p)).fold(f64::INFINITY, f64::min);
+            if d.is_finite() {
+                lines.push(format!("Distance: {} mm", fmt_mm(d)));
+            }
+        }
+    }
+    if let [x, y] = &sel[..] {
+        let (mut parallel, mut angle) = (None, None);
+        if let [(p, n), (q, m)] = flat[..] {
+            if n.cross(m).length() < 1e-6 {
+                parallel = Some((q - p).dot(n).abs());
+            } else {
+                angle = Some(n.dot(m).clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+        if let [(p, n), (q, m)] = dirs[..] {
+            if n.cross(m).length() < 1e-6 {
+                let w = q - p;
+                parallel = Some((w - n * w.dot(n)).length());
+            } else {
+                angle = Some(n.dot(m).abs().min(1.0).acos().to_degrees());
+            }
+        }
+        if let Some(d) = parallel {
+            lines.push(format!("Normal distance: {} mm   (parallel)", fmt_mm(d)));
+        }
+        if let Some(a) = angle {
+            lines.push(format!("Angle: {}°", fmt_mm(a)));
+        }
+        if let [p, q] = centers[..] {
+            lines.push(format!("Center distance: {} mm", fmt_mm(p.distance(q))));
+        }
+        if let (Some(a), Some(b)) = (shape_of(cad, x), shape_of(cad, y)) {
+            if let Some(d) = nearest(&a, &b).filter(|d| d.is_finite()) {
+                lines.push(format!("Minimum distance: about {} mm", fmt_mm(d)));
+            }
+        }
+    }
+    if sel.len() > 2 {
+        let len: f64 = sel.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e) } else { None }).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
+        let area: f64 = sel.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f) } else { None }).map(|f| f.area).sum();
+        lines.push(format!("Total length: {} mm   Total area: {} mm²", fmt_mm(len), fmt_mm(area)));
+    }
+    egui::Window::new("Measure").open(&mut open).resizable(false).show(ctx, |ui| {
+        ui.set_min_width(280.0);
+        if lines.is_empty() {
+            ui.label("Click edges, faces, or the ends of edges.");
+        }
+        for l in &lines {
+            ui.label(l.as_str());
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Clear").clicked() {
+                cad.selection.clear();
+                cad.eval.points.clear();
+            }
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(lines.join("\n"));
+            }
+        });
+    });
+    if !open {
+        cad.eval.measure = false;
+        cad.eval.points.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eigenvalues() {
+        let e = principal([[2.0, 1.0, 0.0], [1.0, 2.0, 0.0], [0.0, 0.0, 5.0]]);
+        for (a, b) in e.into_iter().zip([1.0, 3.0, 5.0]) {
+            assert!((a - b).abs() < 1e-9, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn closest() {
+        let t = [DVec3::ZERO, DVec3::X * 10.0, DVec3::Y * 10.0];
+        assert!(closest_on_tri(DVec3::new(2.0, 2.0, 5.0), t).distance(DVec3::new(2.0, 2.0, 0.0)) < 1e-9);
+        assert!(closest_on_tri(DVec3::new(-3.0, 4.0, 0.0), t).distance(DVec3::new(0.0, 4.0, 0.0)) < 1e-9);
+        let s = [DVec3::ZERO, DVec3::X * 10.0, DVec3::X * 10.0];
+        assert!(closest_on_tri(DVec3::new(4.0, 3.0, 0.0), s).distance(DVec3::X * 4.0) < 1e-9);
+    }
+}

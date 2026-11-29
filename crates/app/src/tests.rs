@@ -218,7 +218,7 @@ impl Rig {
     assert_eq!(o, DVec2::ZERO);
 }
 
-#[test] fn over_defining_dimension_is_rejected() {
+#[test] fn over_defining_dimension_becomes_driven() {
     let mut r = Rig::new();
     r.front_sketch();
     r.tool(SketchTool::Circle);
@@ -230,8 +230,9 @@ impl Rig {
         r.click(15., 15., 0.);
         r.cad().sketch.as_mut().unwrap().modify = None;
     }
-    let n = r.cad().active_sketch().unwrap().live_constraints().filter(|c| c.1.kind.is_dimension()).count();
-    assert_eq!(n, 1);
+    let dims: Vec<bool> = r.sk().live_constraints().filter(|c| c.1.kind.is_dimension()).map(|c| c.1.driven).collect();
+    assert_eq!(dims, [false, true]);
+    assert_ne!(r.sk().state(), DefinitionState::OverDefined);
 }
 
 #[test] fn hole_wizard_flow() {
@@ -573,4 +574,59 @@ impl Rig {
     sketch_mode::add_relation(r.cad(), parallel);
     let d = r.sk().line_dir(0).unwrap();
     assert!(d.y.abs() < 1e-6, "{d}");
+}
+
+impl Rig {
+    /// Sketch on the Front plane, behind the 40 x 20 block's far face.
+    fn sketch_behind(&mut self) {
+        commands::start_sketch(self.cad(), PlaneRef::Std(StdPlane::Front), AfterSketch::None);
+        self.step();
+    }
+    fn on_line(&mut self) -> usize { self.sk().live_constraints().filter(|(_, c)| matches!(c.kind, Constraint::PointOnLine(..))).count() }
+}
+
+#[test] fn vertical_line_stops_at_a_model_edge() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_behind();
+    r.tool(SketchTool::Line);
+    r.click(7., 25., 0.);
+    r.click(7.1, 10.3, 0.);
+    r.tool(SketchTool::Select);
+    assert_eq!(r.on_line(), 1);
+    assert!(r.sk().live_constraints().any(|(_, c)| matches!(c.kind, Constraint::Vertical(_))));
+}
+
+#[test] fn dragging_onto_an_edge_behind_a_face_adds_a_relation() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_behind();
+    r.tool(SketchTool::Line);
+    r.click(5., 30., 0.);
+    r.click(9., 18., 0.);
+    r.tool(SketchTool::Select);
+    r.step();
+    // Seen from a little above, the far bottom edge is covered by the block.
+    r.look(Quat::from_rotation_y(0.3) * Quat::from_rotation_x(-0.3));
+    r.step();
+    let p = r.sk().points.iter().position(|p| p.pos.distance(DVec2::new(9., 18.)) < 1e-6).unwrap();
+    let from = r.sk().p(p).extend(0.);
+    r.drag(from, DVec3::new(6., -10., 0.));
+    assert_eq!(r.on_line(), 1, "{:?}", r.cad().status);
+    assert!((r.sk().p(p).y + 10.).abs() < 1e-6);
+}
+
+#[test] fn a_coincident_partner_does_not_block_snapping() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_behind();
+    r.tool(SketchTool::Select);
+    let sk = r.cad().active_sketch_mut().unwrap();
+    let p = [(5., 30.), (9., 18.), (9., 18.), (14., 30.)].map(|(x, y)| sk.add_point(DVec2::new(x, y)));
+    sk.add_line(p[0], p[1], false);
+    sk.add_line(p[2], p[3], false);
+    sk.add_constraint(Constraint::Coincident(p[1], p[2]), DVec2::ZERO);
+    sk.solve();
+    r.drag(DVec3::new(9., 18., 0.), DVec3::new(8., 10.2, 0.));
+    assert_eq!(r.on_line(), 1, "{:?}", r.cad().status);
 }

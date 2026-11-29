@@ -110,11 +110,11 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
         }
     }
     // On-entity
-    if rel == AutoRel::None {
+    if rel != AutoRel::Tangent {
         let mut be: Option<(usize, f64)> = None;
         for (i, e) in sk.live_entities() {
             // There is no point-on-spline relation yet.
-            if matches!(e.kind, EntityKind::Point { .. } | EntityKind::Spline { .. }) {
+            if matches!(e.kind, EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. }) {
                 continue;
             }
             let d = sk.distance_to_entity(i, q);
@@ -123,8 +123,19 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
             }
         }
         if let Some((i, _)) = be {
-            let p = project_on(sk, i, q);
-            return (p, Snap::OnEntity(i), AutoRel::None, vec![]);
+            let line = sk.line_points(i).map(|(a, b)| (sk.p(a), sk.p(b)));
+            match (rel, from) {
+                (AutoRel::None, _) | (_, None) => return (project_on(sk, i, q), Snap::OnEntity(i), AutoRel::None, vec![]),
+                (_, Some(f)) => {
+                    // Keep horizontal/vertical and stop at the entity.
+                    if let Some(p) = line.and_then(|l| meet(rel, f, l, q, px)) {
+                        return (p, Snap::OnEntity(i), rel, vec![]);
+                    }
+                    if line.is_none() {
+                        return (project_on(sk, i, q), Snap::OnEntity(i), AutoRel::None, vec![]);
+                    }
+                }
+            }
         }
     }
     // Inference lines to existing points (no relation is added).
@@ -152,6 +163,18 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
     (out, Snap::None, rel, inf)
 }
 
+/// Where a horizontal or vertical line from `f` meets the line `l`, if that
+/// is next to the cursor.
+fn meet(rel: AutoRel, f: DVec2, l: (DVec2, DVec2), q: DVec2, px: f64) -> Option<DVec2> {
+    let d = l.1 - l.0;
+    let p = match rel {
+        AutoRel::Horizontal if d.y.abs() > 1e-6 * d.length() => l.0 + d * ((f.y - l.0.y) / d.y),
+        AutoRel::Vertical if d.x.abs() > 1e-6 * d.length() => l.0 + d * ((f.x - l.0.x) / d.x),
+        _ => return None,
+    };
+    (p.distance(q) < px * 16.0 && p.distance(f) > px * 8.0).then_some(p)
+}
+
 fn project_on(sk: &Sketch, e: usize, q: DVec2) -> DVec2 {
     match sk.entities[e].kind {
         EntityKind::Line { a, b } => {
@@ -166,7 +189,7 @@ fn project_on(sk: &Sketch, e: usize, q: DVec2) -> DVec2 {
             c + (q - c).normalize_or(DVec2::X) * sk.p(start).distance(c)
         }
         EntityKind::Point { p } => sk.p(p),
-        EntityKind::Spline { .. } => q,
+        EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => q,
     }
 }
 
@@ -235,7 +258,7 @@ pub fn sketch_input(
     let q = cursor.and_then(|c| vi.on_frame(c, &sess.frame));
     let over = vi.over_viewport;
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::Xform(_));
+    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.
     let from = sess.ts.clicks.last().map(|c| c.0);
@@ -267,7 +290,7 @@ pub fn sketch_input(
     // The model under the cursor: vertices, midpoints, centers and edges.
     let model_tool = drawing || matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim) || (sess.tool == SketchTool::Mirror && sess.ts.mirror_pick_axis);
     let model = match cursor {
-        Some(c) if over && model_tool && q.is_some() && sess.drag.is_none() => crate::view::pick_model(&cad, &vi, c, &sess.frame),
+        Some(c) if over && model_tool && q.is_some() && sess.drag.is_none() => crate::view::pick_model(&cad, &vi, c, &sess.frame, drawing),
         _ => None,
     };
     let model = model.filter(|m| {
@@ -276,25 +299,33 @@ pub fn sketch_input(
             match snp {
                 Snap::Point(_) | Snap::Midpoint(_) => false,
                 Snap::OnEntity(_) => !on_edge,
-                Snap::None => !on_edge || rel == AutoRel::None,
+                Snap::None => true,
             }
         } else {
             hover.is_none()
         }
     });
     let mut marks: Vec<(DVec3, bool)> = vec![];
+    let mut model_rel = AutoRel::None;
     if let Some(m) = &model {
         if drawing {
             sp = m.pos;
+            // Stop a horizontal or vertical line at the edge.
+            if let (EdgeSpot::Edge, Some(f), Some(qq), Ok(sketch_ops::Projected::Line(a, b))) = (m.spot, from, q, sketch_ops::project_edge(&cad.out.edges[m.edge].fine, &sess.frame)) {
+                if let Some(p) = meet(rel, f, (a, b), qq, px) {
+                    sp = p;
+                    model_rel = rel;
+                }
+            }
             cad.cursor_sk = Some(sp);
             viz.pos = Some(sp);
             viz.snap = Some(Snap::None);
-            viz.rel = Some(AutoRel::None);
+            viz.rel = Some(model_rel);
             viz.inference.clear();
         }
         marks.extend(crate::view::edge_spots(&cad.out.edges[m.edge]).into_iter().map(|(spot, p)| (p, spot == m.spot)));
     }
-    let rel = if model.is_some() { AutoRel::None } else { rel };
+    let rel = if model.is_some() { model_rel } else { rel };
     let on = |p: DVec2| sess.frame.to_world(p);
     let entity_marks = |e: usize, marks: &mut Vec<(DVec3, bool)>| {
         if let EntityKind::Line { a, b } = sk.entities[e].kind {
@@ -313,7 +344,15 @@ pub fn sketch_input(
         }
     }
     viz.marks = marks;
-    let hover = hover.or(model.filter(|_| !drawing || snp == Snap::None).map(|m| Sel::Edge(m.edge)));
+    // While drawing, highlight what the click will attach to.
+    let hover = match model {
+        Some(m) if drawing => Some(Sel::Edge(m.edge)),
+        _ => match (drawing, snp) {
+            (true, Snap::Point(p)) => hover.or(Some(Sel::SkPoint(p))),
+            (true, Snap::Midpoint(e) | Snap::OnEntity(e)) => Some(Sel::SkEntity(e)),
+            _ => hover.or(model.map(|m| Sel::Edge(m.edge))),
+        },
+    };
     cad.hover = hover;
 
     // Arc sweep tracking.
@@ -787,6 +826,11 @@ pub fn sketch_input(
                 run_op(&mut cad, |s| sketch_ops::extend(s, e, qraw).map(|_| true));
             }
         }
+        SketchTool::SplitEnt => {
+            if let (true, Some(Sel::SkEntity(e))) = (pressed, hover) {
+                run_op(&mut cad, |s| define::split_entity(s, e, qraw).map(|_| true));
+            }
+        }
         SketchTool::Shape(kind) => {
             if !pressed {
                 return;
@@ -944,7 +988,7 @@ pub fn finish_spline(cad: &mut Cad, closed: bool) {
 }
 
 /// Run an editing operation as one undoable step.
-fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String>) -> bool {
+pub fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String>) -> bool {
     cad.checkpoint();
     match op(cad.active_sketch_mut().unwrap()) {
         Ok(linked) => {
@@ -1159,7 +1203,7 @@ pub fn dim_for(sk: &Sketch, picks: &[Sel], label: DVec2) -> Option<Constraint> {
             }
             EntityKind::Circle { .. } => Constraint::Diameter { e: *e, value: 0.0 },
             EntityKind::Arc { .. } => Constraint::Radius { e: *e, value: 0.0 },
-            EntityKind::Point { .. } | EntityKind::Spline { .. } => return None,
+            EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => return None,
         },
         [x, y] => {
             let lx = if let Sel::SkEntity(e) = x { line_pts(*e).map(|_| *e) } else { None };
@@ -1228,11 +1272,11 @@ fn smart_dim(cad: &mut Cad, hover: Option<Sel>, q: DVec2, pressed: bool) {
     let id = sk.add_constraint(c, q);
     sk.solve();
     if sk.state() == DefinitionState::OverDefined && before != DefinitionState::OverDefined {
-        sk.delete_constraint(id);
+        // It can still measure.
+        sk.constraints[id].driven = true;
         sk.solve();
-        cad.undo.pop();
-        cad.set_status("Adding this dimension would over-define the sketch.");
-        cad.selection.clear();
+        cad.set_status("This dimension would over-define the sketch, so it was made driven (reference).");
+        cad.selection = vec![Sel::SkConstraint(id)];
     } else {
         // Stays selected after the Modify box closes, so Delete works.
         cad.selection = vec![Sel::SkConstraint(id)];
@@ -1253,7 +1297,11 @@ pub fn equation_part(text: &str) -> Option<&str> {
 pub fn open_modify(cad: &mut Cad, c: usize) {
     let Some(sk) = cad.active_sketch() else { return };
     let Some(v) = sk.constraints.get(c).and_then(|k| k.kind.display_value()) else { return };
-    // A driven dimension opens with its equation.
+    if sk.constraints[c].driven {
+        cad.set_status("A driven dimension only measures; it cannot be changed.");
+        return;
+    }
+    // A dimension with an equation opens with it.
     let link = dim_key(cad, c).and_then(|k| cad.doc.link(k)).map(|e| format!("={}", e.trim_start_matches('=')));
     let s = cad.sketch.as_mut().unwrap();
     s.modify = Some((c, link.unwrap_or_else(|| crate::scene::fmt_mm(v))));
@@ -1374,9 +1422,10 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                 if !targets.is_empty() {
                     sk.solve_with_drag(&targets);
                 }
-                // Keep the snap only if the geometry really got there.
+                // Keep the snap if the geometry got there; the relation does the rest.
                 let sk = cad.active_sketch().unwrap();
-                let reached = found.filter(|f| pts.iter().all(|(p, _)| f.gap(sk.p(*p)) < 1e-3));
+                let close = if line.is_some() { 1e-3 } else { px * 8.0 };
+                let reached = found.filter(|f| pts.iter().all(|(p, _)| f.gap(sk.p(*p)) < close));
                 cad.drag_snap = reached.as_ref().map(|f| f.snap);
                 cad.drag_mark = reached.as_ref().map(|f| sess.frame.to_world(f.mark));
                 match cad.drag_snap {
@@ -1490,30 +1539,52 @@ fn drag_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, pts: &[(PointId, DVec2)]
     if let [(p, from)] = pts {
         let want = *from + *d;
         // Points joined to the dragged one through an entity move with it.
-        let mates: Vec<PointId> = sk.live_entities().filter(|(i, _)| moving(*i)).flat_map(|(i, _)| sk.entity_points(i)).collect();
+        let mut mates: Vec<PointId> = sk.live_entities().filter(|(i, _)| moving(*i)).flat_map(|(i, _)| sk.entity_points(i)).collect();
+        // So do the points already coincident with it.
+        let mut same = vec![*p];
+        let mut k = 0;
+        while k < same.len() {
+            for (_, c) in sk.live_constraints() {
+                if let Constraint::Coincident(x, y) = c.kind {
+                    for (x, y) in [(x, y), (y, x)] {
+                        if x == same[k] && !same.contains(&y) {
+                            same.push(y);
+                        }
+                    }
+                }
+            }
+            k += 1;
+        }
+        mates.extend(same);
         let other = sk.points.iter().enumerate().filter(|(i, o)| i != p && !o.deleted && !mates.contains(i) && o.pos.distance(want) < px * 8.0).min_by(|a, b| a.1.pos.distance(want).total_cmp(&b.1.pos.distance(want)));
         let found = if let Some((i, o)) = other {
             DragFound { snap: DragSnap::Point(i), mark: o.pos, on: None, round: None }
-        } else if let Some(m) = crate::view::pick_model(cad, vi, cur, frame) {
-            let mut f = DragFound { snap: DragSnap::Model(m.edge, m.spot), mark: m.pos, on: None, round: None };
-            if m.spot == EdgeSpot::Edge {
-                match sketch_ops::project_edge(&cad.out.edges[m.edge].fine, frame).ok()? {
-                    sketch_ops::Projected::Line(a, b) => f.on = Some((a, b)),
-                    sketch_ops::Projected::Circle(c, r) => f.round = Some((c, r)),
-                    sketch_ops::Projected::Arc(c, a, _) => f.round = Some((c, a.distance(c))),
-                }
-            }
-            f
         } else {
-            let (e, _) = sk
-                .live_entities()
-                .filter(|(i, e)| !moving(*i) && e.reference.is_none() && !matches!(e.kind, EntityKind::Point { .. } | EntityKind::Spline { .. }))
-                .map(|(i, _)| (i, sk.distance_to_entity(i, want)))
-                .filter(|x| x.1 < px * 6.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))?;
-            let on = sk.line_points(e).map(|(a, b)| (sk.p(a), sk.p(b)));
-            let round = sk.center(e).map(|c| sk.p(c)).zip(sk.radius(e));
-            DragFound { snap: DragSnap::Entity(e), mark: project_on(sk, e, want), on, round }
+            let on_model = |through: bool| {
+                let m = crate::view::pick_model(cad, vi, cur, frame, through)?;
+                let mut f = DragFound { snap: DragSnap::Model(m.edge, m.spot), mark: m.pos, on: None, round: None };
+                if m.spot == EdgeSpot::Edge {
+                    match sketch_ops::project_edge(&cad.out.edges[m.edge].fine, frame).ok()? {
+                        sketch_ops::Projected::Line(a, b) => f.on = Some((a, b)),
+                        sketch_ops::Projected::Circle(c, r) => f.round = Some((c, r)),
+                        sketch_ops::Projected::Arc(c, a, _) => f.round = Some((c, a.distance(c))),
+                    }
+                }
+                Some(f)
+            };
+            let on_sketch = || {
+                let (e, _) = sk
+                    .live_entities()
+                    .filter(|(i, e)| !moving(*i) && e.reference.is_none() && !matches!(e.kind, EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. }))
+                    .map(|(i, _)| (i, sk.distance_to_entity(i, want)))
+                    .filter(|x| x.1 < px * 8.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))?;
+                let on = sk.line_points(e).map(|(a, b)| (sk.p(a), sk.p(b)));
+                let round = sk.center(e).map(|c| sk.p(c)).zip(sk.radius(e));
+                Some(DragFound { snap: DragSnap::Entity(e), mark: project_on(sk, e, want), on, round })
+            };
+            // What is seen first; edges behind the faces last.
+            on_model(false).or_else(on_sketch).or_else(|| on_model(true))?
         };
         *d = found.mark - *from;
         return Some(found);
@@ -1575,7 +1646,7 @@ fn circle_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, e: usize, q: DVec2, cu
             }
         }
     }
-    let m = crate::view::pick_model(cad, vi, cur, frame)?;
+    let m = crate::view::pick_model(cad, vi, cur, frame, true)?;
     if m.spot != EdgeSpot::Edge {
         return Some((DragSnap::ModelThrough(m.edge, m.spot), m.pos.distance(pc), m.pos));
     }
@@ -1619,8 +1690,9 @@ fn drop_relation(cad: &mut Cad, frame: &Frame, snap: DragSnap, pts: &[(PointId, 
     };
     let name = c.name();
     let known = sk.live_constraints().any(|(_, x)| x.kind == c);
-    if !known && add_checked(sk, c) {
-        cad.set_status(format!("{name} relation added."));
+    if !known {
+        let ok = add_checked(sk, c);
+        cad.set_status(if ok { format!("{name} relation added.") } else { format!("No {name} relation: the other relations and dimensions do not allow it.") });
     }
 }
 
@@ -1691,7 +1763,7 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
                 EntityKind::Line { .. } => lines.push(*e),
                 EntityKind::Circle { .. } | EntityKind::Arc { .. } => circles.push(*e),
                 EntityKind::Point { p } => points.push(p),
-                EntityKind::Spline { .. } => {}
+                EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => {}
             },
             Sel::SkPoint(p) => points.push(*p),
             _ => {}
@@ -1743,6 +1815,40 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
     }
     if !points.is_empty() && lines.is_empty() && circles.is_empty() {
         out.push(("Fix", points.iter().map(|p| Constraint::FixPoint(*p, sk.p(*p))).collect()));
+    }
+    if circles.len() >= 2 && lines.is_empty() && points.is_empty() {
+        let f = circles[0];
+        out.push(("Coradial", circles[1..].iter().flat_map(|c| [Constraint::Concentric(f, *c), Constraint::Equal(f, *c)]).collect()));
+    }
+    // Fix: the ends of lines, the centers of circles.
+    let mut own: Vec<PointId> = lines.iter().flat_map(|l| sk.entity_points(*l)).chain(circles.iter().filter_map(|c| sk.center(*c))).filter(|p| !sk.points[*p].fixed).collect();
+    own.sort();
+    own.dedup();
+    if !own.is_empty() && points.is_empty() {
+        out.push(("Fix", own.into_iter().map(|p| Constraint::FixPoint(p, sk.p(p))).collect()));
+    }
+    // Symmetric: two alike things about a line.
+    if points.len() == 2 && lines.len() == 1 && circles.is_empty() {
+        out.push(("Symmetric", vec![Constraint::Symmetric(points[0], points[1], lines[0])]));
+    }
+    let centerlines: Vec<usize> = lines.iter().copied().filter(|l| sk.entities[*l].construction || sk.entities[*l].plane.is_some()).collect();
+    if let (3, [m], true, true) = (lines.len(), &centerlines[..], circles.is_empty(), points.is_empty()) {
+        let two: Vec<usize> = lines.iter().copied().filter(|l| l != m).collect();
+        if let (Some((a, b)), Some((c, d)), Some((o, e))) = (sk.line_points(two[0]), sk.line_points(two[1]), sk.line_points(*m)) {
+            // Pair the ends that lie across from each other.
+            let u = (sk.p(e) - sk.p(o)).normalize_or(DVec2::X);
+            let image = |p: PointId| {
+                let v = sk.p(p) - sk.p(o);
+                sk.p(o) + u * (2.0 * v.dot(u)) - v
+            };
+            let (c, d) = if image(a).distance(sk.p(c)) <= image(a).distance(sk.p(d)) { (c, d) } else { (d, c) };
+            out.push(("Symmetric", vec![Constraint::Symmetric(a, c, *m), Constraint::Symmetric(b, d, *m)]));
+        }
+    }
+    if let ([l], [x, y], true) = (&lines[..], &circles[..], points.is_empty()) {
+        if let (Some(a), Some(b)) = (sk.center(*x), sk.center(*y)) {
+            out.push(("Symmetric", vec![Constraint::Symmetric(a, b, *l), Constraint::Equal(*x, *y)]));
+        }
     }
     out
 }

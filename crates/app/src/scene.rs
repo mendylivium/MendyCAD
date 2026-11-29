@@ -150,15 +150,27 @@ pub fn sync_meshes(
     planes: Query<&Mesh3d, (With<PlanesMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>)>,
 ) {
     if let Ok((h, mut vis)) = body.single_mut() {
-        if cache.body_version != cad.out_version {
-            cache.body_version = cad.out_version;
+        let version = cad.out_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version);
+        if cache.body_version != version {
+            cache.body_version = version;
             if let Some(mut m) = meshes.get_mut(&h.0) {
                 // Leave out the triangles of hidden bodies.
                 let shown: Option<Vec<usize>> = cad.hidden.contains(&true).then(|| {
                     let faces = &cad.out.mesh.tri_face;
                     (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid))).collect()
                 });
-                *m = non_empty(to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None));
+                let colors = &cad.eval.tri_colors;
+                *m = non_empty(if let Some(s) = &cad.eval.section {
+                    to_bevy_mesh(&s.mesh, None, None)
+                } else if !colors.is_empty() && colors.len() == cad.out.mesh.tri_face.len() {
+                    let all: Vec<usize> = (0..colors.len()).collect();
+                    let tris = shown.unwrap_or(all);
+                    let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| [colors[*t]; 3]).collect::<Vec<[f32; 4]>>());
+                    mesh
+                } else {
+                    to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None)
+                });
             }
         }
         let want = if cad.display == DisplayStyle::Wireframe { Visibility::Hidden } else { Visibility::Inherited };
@@ -201,6 +213,9 @@ pub fn sync_meshes(
         if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
             bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
         }
+        if let Some(crate::state::PmState { draft: FeatureKind::Extra(e), .. }) = &cad.pm {
+            bodies.extend(e.marks().iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+        }
         if let Some(Sel::Body(b)) = cad.hover {
             bodies.push((b, rgba(HOVER, 0.35)));
         }
@@ -209,7 +224,7 @@ pub fn sync_meshes(
                 faces.extend(cad.out.faces.iter().enumerate().filter(|(_, f)| f.solid == b).map(|(i, _)| (i, c)));
             }
         }
-        let key = format!("{faces:?}{}", cad.out_version);
+        let key = format!("{faces:?}{} {}", cad.out_version, cad.eval.version);
         if key != cache.highlight_key {
             cache.highlight_key = key;
             let m = &cad.out.mesh;
@@ -219,7 +234,8 @@ pub fn sync_meshes(
             let mut col: Vec<[f32; 4]> = vec![];
             for (f, c) in &faces {
                 for (ti, &tf) in m.tri_face.iter().enumerate() {
-                    if tf == *f {
+                    let gone = || cad.eval.section.as_ref().is_some_and(|s| s.removed((0..3).map(|k| Vec3::from(m.positions[m.indices[ti * 3 + k] as usize]).as_dvec3()).sum::<DVec3>() / 3.0));
+                    if tf == *f && !gone() {
                         for k in 0..3 {
                             let i = m.indices[ti * 3 + k] as usize;
                             pos.push(m.positions[i]);
@@ -282,6 +298,7 @@ pub fn pm_faces(cad: &Cad, pm: &crate::state::PmState) -> Vec<usize> {
         FeatureKind::Fillet { faces, .. } | FeatureKind::Chamfer { faces, .. } | FeatureKind::Shell { faces, .. } => faces.clone(),
         FeatureKind::Mirror { plane: PlaneRef::Face(r), .. } => vec![*r],
         FeatureKind::RefPlane { base: PlaneRef::Face(r), .. } => vec![*r],
+        FeatureKind::Extra(e) => e.faces(),
         _ => vec![],
     };
     refs.iter().filter_map(|r| find_face(cad, r)).collect()
@@ -312,7 +329,7 @@ pub fn find_edge(cad: &Cad, r: &EdgeRef) -> Option<usize> {
 }
 
 pub fn waiting_for_plane(cad: &Cad) -> bool {
-    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || (p.focus == PmFocus::UpTo && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.end == EndCondition::UpToSurface)) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
+    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || matches!(p.focus, PmFocus::Extra(slot) if crate::extra_ui::wants_plane(&p.draft, slot)) || (p.focus == PmFocus::UpTo && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.end == EndCondition::UpToSurface)) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
 }
 
 fn sketch_missing(pm: &crate::state::PmState) -> bool {
@@ -327,7 +344,8 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     let edge_col = Color::srgb(0.05, 0.05, 0.08);
     // Model edges
     if cad.display != DisplayStyle::Shaded {
-        for e in cad.out.edges.iter().filter(|e| !cad.body_hidden(e.solid)) {
+        let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
+        for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid)) {
             let pts = e.points.iter().map(|p| p.as_vec3());
             if cad.display == DisplayStyle::Wireframe {
                 ov.linestrip(pts, edge_col);
@@ -347,10 +365,19 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         }
     }
     // The helix being created.
-    if let Some(crate::state::PmState { draft: FeatureKind::Helix { .. }, .. }) = &cad.pm {
+    if let Some(crate::state::PmState { draft: FeatureKind::Helix { .. } | FeatureKind::Extra(_), .. }) = &cad.pm {
         for pts in &cad.split_edges {
             ov.linestrip(pts.iter().map(|p| p.as_vec3()), Color::srgb(0.95, 0.55, 0.05));
         }
+    }
+    for (id, (o, d)) in &cad.out.axes {
+        let l = cad.model_extent() as f64 * 0.5;
+        let s = Sel::Feature(*id);
+        let c = if cad.is_selected(s) { SELECT } else if cad.hover == Some(s) { HOVER } else { Color::srgb(0.35, 0.5, 0.75) };
+        dash.line((*o - *d * l).as_vec3(), (*o + *d * l).as_vec3(), c);
+    }
+    for p in &cad.eval.points {
+        ov.sphere(p.as_vec3(), vi.scale * 4.0, SELECT);
     }
     // Outlines of the bodies a Split will produce.
     if cad.pm.as_ref().is_some_and(|p| matches!(p.draft, FeatureKind::Split { .. })) {
@@ -371,6 +398,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
                 v
             }
             FeatureKind::CircularPattern { axis: AxisRef::Edge(r), .. } => vec![*r],
+            FeatureKind::Extra(e) => e.edges(),
             _ => vec![],
         };
         for r in refs {
@@ -434,6 +462,13 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
                 draw_sketch(&cad, sk, &s.frame, true, false, &vi, &mut ov, &mut dash);
             }
         }
+        for p in &cad.eval.open_ends {
+            let m = vi.px() * 6.0;
+            for (x, y) in [(m, m), (m, -m)] {
+                let q = DVec2::new(x, y);
+                ov.line(s.frame.to_world(*p - q).as_vec3(), s.frame.to_world(*p + q).as_vec3(), OVER);
+            }
+        }
         // Sketch origin: red arrows.
         let l = vi.scale * 30.0;
         let o = s.frame.origin.as_vec3();
@@ -489,7 +524,7 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
             _ if e.reference.is_some() && !(active && (cad.hover == Some(Sel::SkEntity(i)) || cad.is_selected(Sel::SkEntity(i)))) => continue,
             EntityKind::Point { .. } => continue,
             EntityKind::Line { a, b } => vec![w(sk.p(a)), w(sk.p(b))],
-            EntityKind::Spline { .. } => sk.spline_samples(i).into_iter().map(w).collect(),
+            EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => sk.spline_samples(i).into_iter().map(w).collect(),
             EntityKind::Circle { center, radius } => arc_points(sk.p(center), radius, 0.0, std::f64::consts::TAU, 96).into_iter().map(w).collect(),
             EntityKind::Arc { center, start, end } => {
                 let c0 = sk.p(center);
@@ -516,6 +551,8 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
                 if cad.is_selected(Sel::SkConstraint(ci)) { SELECT } else { HOVER }
             } else if sk.report.bad_constraints.contains(&ci) {
                 OVER
+            } else if c.driven {
+                Color::srgb(0.5, 0.5, 0.5)
             } else {
                 Color::srgb(0.1, 0.1, 0.1)
             };
@@ -546,7 +583,7 @@ pub fn entity_polyline(sk: &Sketch, e: usize) -> Vec<DVec2> {
             let a0 = angle_of(sk.p(start) - c);
             arc_points(c, sk.p(start).distance(c), a0, (angle_of(sk.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU), 64)
         }
-        EntityKind::Spline { .. } => sk.spline_samples(e),
+        EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => sk.spline_samples(e),
     }
 }
 
@@ -788,7 +825,7 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
                             let a0 = angle_of(copy.p(start) - c);
                             arc_points(c, copy.p(start).distance(c), a0, (angle_of(copy.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU), 64)
                         }
-                        EntityKind::Point { .. } | EntityKind::Spline { .. } => continue,
+                        EntityKind::Point { .. } | EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => continue,
                     };
                     ov.linestrip(pts.into_iter().map(w), col);
                 }

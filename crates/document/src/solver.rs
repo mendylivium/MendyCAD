@@ -319,13 +319,18 @@ fn eval(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], owners: Op
     let ctx = Ctx { s, sys, x };
     let mut out = vec![];
     let mut own = vec![];
-    for (ci, c) in s.live_constraints() {
+    for (ci, c) in s.live_constraints().filter(|(_, c)| !c.driven) {
         let before = out.len();
         residuals(&c.kind, &ctx, &mut out);
         own.extend(std::iter::repeat_n(ci, out.len() - before));
     }
-    // Implicit: arc endpoints share a radius.
+    // Implicit: arc endpoints share a radius; ellipse axes are square.
     for (_, e) in s.live_entities() {
+        if let EntityKind::Ellipse { center, a, b } = e.kind {
+            let c = ctx.p(center);
+            out.push(norm_dot(ctx.p(a) - c, ctx.p(b) - c) * 10.0);
+            own.push(usize::MAX);
+        }
         if let EntityKind::Arc { center, start, end } = e.kind {
             let c = ctx.p(center);
             out.push(ctx.p(end).distance(c) - ctx.p(start).distance(c));

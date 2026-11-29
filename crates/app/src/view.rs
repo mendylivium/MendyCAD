@@ -74,7 +74,7 @@ pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, window:
     vi.over_viewport = vi.cursor.is_some_and(|c| layout.viewport.contains(c)) && !layout.pointer_over_ui;
 }
 
-fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+pub fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let e1 = b - a;
     let e2 = c - a;
     let p = d.cross(e2);
@@ -109,7 +109,8 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
         }
         let v = |i: u32| Vec3::from(m.positions[i as usize]);
         if let Some(t) = ray_tri(o, d, v(tri[0]), v(tri[1]), v(tri[2])) {
-            if t > 0.0 && best.is_none_or(|b| t < b.1) {
+            let cut = cad.eval.section.as_ref().is_some_and(|s| s.removed((o + d * t).as_dvec3()));
+            if t > 0.0 && !cut && best.is_none_or(|b| t < b.1) {
                 best = Some((m.tri_face[ti], t));
             }
         }
@@ -131,6 +132,9 @@ pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option
             continue;
         }
         for w in e.points.windows(2) {
+            if cad.eval.section.as_ref().is_some_and(|s| s.removed(w[0].lerp(w[1], 0.5))) {
+                continue;
+            }
             let (a, b) = (w[0].as_vec3(), w[1].as_vec3());
             let (dist, t) = seg_dist(s, vi.to_screen(a), vi.to_screen(b));
             if dist < tol && best.is_none_or(|bb| dist < bb.1) {
@@ -157,7 +161,7 @@ pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f3
         }
     }
     for f in &cad.doc.features[..cad.doc.active_len()] {
-        if let FeatureKind::RefPlane { .. } = f.kind {
+        if f.kind.is_plane() {
             if let Some(fr) = cad.out.frames.get(&f.id) {
                 v.push((Sel::Feature(f.id), *fr, ext));
             }
@@ -206,6 +210,15 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
             }
         }
     }
+    // Reference axes
+    if cad.sketch.is_none() && !waiting_for_plane {
+        let l = cad.model_extent() as f64 * 0.5;
+        for (id, (p, dir)) in &cad.out.axes {
+            if seg_dist(s, vi.to_screen_d(*p - *dir * l), vi.to_screen_d(*p + *dir * l)).0 < 5.0 {
+                return Some(Sel::Feature(*id));
+            }
+        }
+    }
     // Origin
     let o = vi.to_screen(Vec3::ZERO);
     let face = pick_face(cad, vi, s);
@@ -248,43 +261,53 @@ pub fn edge_spots(e: &mendy_kernel::EdgeInfo) -> Vec<(EdgeSpot, DVec3)> {
     }
 }
 
-pub fn pick_model(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<ModelHit> {
-    let face = pick_face(cad, vi, s).map(|x| x.1);
+/// `through`: when nothing visible is near, take edges behind the faces too.
+pub fn pick_model(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, through: bool) -> Option<ModelHit> {
+    // In wireframe nothing is hidden.
+    let face = if cad.display == crate::state::DisplayStyle::Wireframe { None } else { pick_face(cad, vi, s).map(|x| x.1) };
+    let hit = pick_model_at(cad, vi, s, f, face);
+    if hit.is_none() && through && face.is_some() { pick_model_at(cad, vi, s, f, None) } else { hit }
+}
+
+fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>) -> Option<ModelHit> {
+    use mendy_document::sketch_ops::{project_edge, reference_point};
     let slack = cad.model_extent() * 0.01 + 0.05;
-    let mut best: Option<(f32, usize, EdgeSpot, DVec3)> = None;
+    let visible = |p: DVec3| face.is_none_or(|d| vi.depth(p.as_vec3()) <= d + slack) && !cad.eval.section.as_ref().is_some_and(|c| c.removed(p));
+    let mut spots: Vec<(f32, usize, EdgeSpot, DVec3)> = vec![];
+    let mut edges: Vec<(f32, usize, DVec3)> = vec![];
     for (i, e) in cad.out.edges.iter().enumerate() {
         if cad.body_hidden(e.solid) {
             continue;
         }
         for (spot, p) in edge_spots(e) {
             let dist = vi.to_screen_d(p).distance(s);
-            let visible = face.is_none_or(|d| vi.depth(p.as_vec3()) <= d + slack);
-            if dist < 8.0 && visible && best.is_none_or(|b| dist < b.0 - 0.01) {
-                best = Some((dist, i, spot, p));
+            if dist < 9.0 && visible(p) {
+                spots.push((dist, i, spot, p));
             }
         }
+        let mut near: Option<(f32, DVec3)> = None;
+        for w in e.fine.windows(2) {
+            let (dist, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
+            let p = w[0].lerp(w[1], t as f64);
+            if dist < 9.0 && near.is_none_or(|n| dist < n.0) && visible(p) {
+                near = Some((dist, p));
+            }
+        }
+        if let Some((dist, p)) = near {
+            edges.push((dist, i, p));
+        }
     }
-    if let Some((_, edge, spot, world)) = best {
+    // Some edges cannot be projected (seen end-on, splines): take the next.
+    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, edge, spot, world) in spots {
         let info = &cad.out.edges[edge];
-        if let Some(pos) = mendy_document::sketch_ops::reference_point(spot, &info.edge_ref(), &info.fine, f) {
+        if let Some(pos) = reference_point(spot, &info.edge_ref(), &info.fine, f) {
             return Some(ModelHit { edge, spot, pos, world });
         }
     }
-    let edge = pick_edge(cad, vi, s, 6.0, face)?;
-    let info = &cad.out.edges[edge];
-    mendy_document::sketch_ops::project_edge(&info.fine, f).ok()?;
-    let q = vi.on_frame(s, f)?;
-    let mut near: Option<(f64, DVec2, DVec3)> = None;
-    for w in info.fine.windows(2) {
-        let (a, b) = (f.to_local(w[0]), f.to_local(w[1]));
-        let t = ((q - a).dot(b - a) / (b - a).length_squared().max(1e-18)).clamp(0.0, 1.0);
-        let p = a + (b - a) * t;
-        if near.is_none_or(|n| p.distance(q) < n.0) {
-            near = Some((p.distance(q), p, w[0].lerp(w[1], t)));
-        }
-    }
-    let (_, pos, world) = near?;
-    Some(ModelHit { edge, spot: EdgeSpot::Edge, pos, world })
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (_, edge, world) = edges.into_iter().find(|e| project_edge(&cad.out.edges[e.1].fine, f).is_ok())?;
+    Some(ModelHit { edge, spot: EdgeSpot::Edge, pos: f.to_local(world), world })
 }
 
 /// Sketch-mode pick of points, entities and dimensions (sketch coords `q`).

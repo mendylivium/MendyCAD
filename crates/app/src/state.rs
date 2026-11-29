@@ -46,6 +46,7 @@ pub enum SketchTool {
     Shape(mendy_document::shapes::Shape),
     Chamfer,
     Extend,
+    SplitEnt,
     Xform(Xform),
 }
 
@@ -93,6 +94,7 @@ impl SketchTool {
             SketchTool::Shape(k) => k.label(),
             SketchTool::Chamfer => "Sketch Chamfer",
             SketchTool::Extend => "Extend Entities",
+            SketchTool::SplitEnt => "Split Entities",
             SketchTool::Xform(Xform::Move) => "Move Entities",
             SketchTool::Xform(Xform::Copy) => "Copy Entities",
             SketchTool::Xform(Xform::Rotate) => "Rotate Entities",
@@ -197,6 +199,7 @@ pub enum CadCmd {
     LinearPattern,
     CircularPattern,
     RefPlane,
+    Extra(mendy_document::extra::ExtraKind),
 }
 
 impl CadCmd {
@@ -221,10 +224,11 @@ impl CadCmd {
             CadCmd::LinearPattern => "Linear Pattern",
             CadCmd::CircularPattern => "Circular Pattern",
             CadCmd::RefPlane => "Plane",
+            CadCmd::Extra(k) => k.label(),
         }
     }
     pub fn needs_sketch(self) -> bool {
-        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut)
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix))
     }
 }
 
@@ -245,6 +249,8 @@ pub enum PmFocus {
     Profile,
     Path,
     Sections,
+    /// Selection box of an extra feature.
+    Extra(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +390,7 @@ pub struct Cad {
     pub eq_before: Option<EqBefore>,
     /// Right-click menu of a table row.
     pub eq_menu: Option<(EqRow, bevy_egui::egui::Pos2)>,
+    pub eval: crate::evaluate::Eval,
 }
 
 impl Default for Cad {
@@ -454,6 +461,7 @@ impl Default for Cad {
             eq_popup: None,
             eq_before: None,
             eq_menu: None,
+            eval: Default::default(),
         }
     }
 }
