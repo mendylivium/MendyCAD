@@ -154,3 +154,25 @@ fn hole(kind: HoleType, want: f64) {
     assert!(std::fs::metadata(dir.join("a.stl")).unwrap().len() > 84);
     std::fs::remove_dir_all(dir).unwrap();
 }
+/// A closed edge has no direction: rounding between its two ends must not
+/// keep it from being found, nor send the fillet to another circle.
+#[test] fn round_edges_are_found() {
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, circle(0., 0., 55.), PlaneRef::Std(StdPlane::Top));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 12., ..Default::default() } });
+    let face = FaceRef { point: DVec3::new(0., 12., 0.), normal: DVec3::Y, radius: 0. };
+    let s = sketch(&mut d, circle(0., 0., 24.), PlaneRef::Face(face));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 30., ..Default::default() } });
+    let plain = build(&d).volume;
+    let rim = build(&d).edges.iter().map(|e| e.edge_ref()).find(|r| (r.a.y - 12.).abs() < 1e-6 && (r.a.length_squared() - 144. - 576.).abs() < 1e-3).unwrap();
+    assert!(rim.a.distance(rim.b) < 1e-6);
+    let mut filleted = vec![];
+    // As picked, exactly closed, and with a rounding error either way.
+    for end in [rim.b, rim.a, rim.a + DVec3::X * 1e-13, rim.a - DVec3::Z * 1e-13] {
+        let mut d = d.clone();
+        d.add_feature(FeatureKind::Fillet { radius: 5., edges: vec![EdgeRef { b: end, ..rim }], faces: vec![] });
+        filleted.push(build(&d).volume);
+    }
+    // An inside corner gains material.
+    assert!(filleted.iter().all(|v| *v > plain + 100. && (v - filleted[0]).abs() < 1e-3), "{plain} {filleted:?}");
+}

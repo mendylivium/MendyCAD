@@ -121,6 +121,16 @@ impl EdgeInfo {
     }
 }
 
+/// How finely the model is shown. Edges and faces must agree, and so must the
+/// edges that references were made from and are looked up in.
+const SHOWN: Tessellation = Tessellation { deflection_linear: 0.0008, deflection_angular: 0.12, relative_linear: true };
+
+/// Direction from one end of an edge to the other; zero for a closed edge,
+/// whose ends may differ by a rounding error.
+fn edge_dir(a: DVec3, b: DVec3) -> DVec3 {
+    if a.distance(b) < 1e-6 { DVec3::ZERO } else { (b - a).normalize_or_zero() }
+}
+
 fn polyline_mid(pts: &[DVec3]) -> DVec3 {
     let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
     let mut acc = 0.0;
@@ -155,7 +165,7 @@ impl RenderMesh {
         if solids.is_empty() {
             return Ok(RenderMesh::default());
         }
-        let mesh = Solid::mesh(solids.iter().copied(), Tessellation { deflection_linear: 0.002, deflection_angular: 0.25, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let mesh = Solid::mesh(solids.iter().copied(), SHOWN).map_err(|e| format!("{e:?}"))?;
         let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         Ok(RenderMesh {
             positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
@@ -301,13 +311,13 @@ impl Kernel {
                     continue;
                 }
                 let Some(r) = sk.entities[e].converted.filter(|_| !sk.entities[e].deleted) else { continue };
-                let want = (r.b - r.a).normalize_or_zero();
+                let want = edge_dir(r.a, r.b);
                 let hit = out
                     .edges
                     .iter()
                     .map(|x| (x, x.edge_ref()))
                     .filter(|(_, x)| {
-                        let have = (x.b - x.a).normalize_or_zero();
+                        let have = edge_dir(x.a, x.b);
                         let same = if want == DVec3::ZERO || have == DVec3::ZERO { want == have } else { want.dot(have).abs() > 0.999 };
                         same && x.mid.distance(r.mid) <= reach
                     })
@@ -409,7 +419,7 @@ fn output(state: &State) -> BuildOutput {
             if adjacency.get(&e.id()).copied().unwrap_or(2) < 2 {
                 continue;
             }
-            let pts: Vec<DVec3> = e.approximation_segments(Tessellation { deflection_linear: 0.002, deflection_angular: 0.2, relative_linear: true }).into_iter().map(d).collect();
+            let pts: Vec<DVec3> = e.approximation_segments(SHOWN).into_iter().map(d).collect();
             if pts.len() >= 2 {
                 let fine = e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect();
                 edge_index.insert((si, e.id()), edges.len());
@@ -480,18 +490,17 @@ fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, Str
 fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
     // How far a referenced edge may move between rebuilds before we call it missing.
     let reach = state.all().into_iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
-    let tess = Tessellation { deflection_linear: 0.002, deflection_angular: 0.2, relative_linear: true };
     let mut all: Vec<(usize, usize, Vec<DVec3>)> = vec![];
     for (si, s) in state.all().into_iter().enumerate() {
         for (ei, e) in s.iter_edge().enumerate() {
-            all.push((si, ei, e.approximation_segments(tess).into_iter().map(d).collect()));
+            all.push((si, ei, e.approximation_segments(SHOWN).into_iter().map(d).collect()));
         }
     }
     let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
     for r in edges {
-        let want = (r.b - r.a).normalize_or_zero();
+        let want = edge_dir(r.a, r.b);
         let same_kind = |p: &[DVec3]| {
-            let have = (p[p.len() - 1] - p[0]).normalize_or_zero();
+            let have = edge_dir(p[0], p[p.len() - 1]);
             if want == DVec3::ZERO || have == DVec3::ZERO { want == have } else { want.dot(have).abs() > 0.999 }
         };
         let best = all.iter().filter(|(_, _, p)| p.len() >= 2 && same_kind(p) && polyline_mid(p).distance(r.mid) <= reach).min_by(|a, b| {

@@ -784,7 +784,7 @@ fn status_bar(ui: &mut egui::Ui, cad: &Cad) {
                     if let Some(c) = cad.cursor_sk {
                         ui.label(egui::RichText::new(format!("{}mm   {}mm   0mm", fmt_mm(c.x), fmt_mm(c.y))).size(12.0).monospace());
                     }
-                } else {
+                } else if !cad.home {
                     ui.label(egui::RichText::new(format!("Editing {}", cad.doc.name)).size(12.0));
                     if !cad.out.errors.is_empty() {
                         ui.separator();
@@ -3216,7 +3216,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     if cad.about {
         let mut open = true;
         egui::Window::new("Mendy CAD").open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.label(egui::RichText::new("Mendy CAD 0.1").strong());
+            ui.label(egui::RichText::new(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"))).strong());
             ui.label("Parametric part modeling with a SolidWorks-style workflow.");
             ui.separator();
             egui::Grid::new("keys").striped(true).show(ui, |ui| {

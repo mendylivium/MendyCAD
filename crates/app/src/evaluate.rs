@@ -259,6 +259,24 @@ fn normal(m: &RenderMesh, t: usize) -> Vec3 {
     n.normalize_or_zero()
 }
 
+/// May the ray meet the box before `limit`?
+fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, limit: f32) -> bool {
+    let (mut near, mut far) = (0.0f32, limit);
+    for k in 0..3 {
+        let pad = 1e-3;
+        if d[k].abs() < 1e-9 {
+            if o[k] < lo[k] - pad || o[k] > hi[k] + pad {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - pad - o[k]) / d[k], (hi[k] + pad - o[k]) / d[k]);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    near <= far
+}
+
 fn colors(ctx: &egui::Context, cad: &mut Cad) {
     let Some(kind) = cad.eval.colors else { return };
     let mut open = true;
@@ -322,10 +340,20 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         cad.eval.color_note.clear();
         return;
     }
-    if n > 12000 {
+    if n > 24000 {
         cad.eval.tri_colors = vec![];
         cad.eval.color_note = format!("The model is too detailed for this ({n} triangles).");
         return;
+    }
+    // Triangles face by face, so that a ray can skip a whole face.
+    let mut groups: Vec<(std::ops::Range<usize>, Vec3, Vec3)> = vec![];
+    for t in 0..n {
+        let v = tri(m, t);
+        let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+        match groups.last_mut().filter(|g| g.0.len() < 64 && m.tri_face[g.0.start] == m.tri_face[t]) {
+            Some(g) => *g = (g.0.start..t + 1, g.1.min(lo), g.2.max(hi)),
+            None => groups.push((t..t + 1, lo, hi)),
+        }
     }
     let mut least = f32::INFINITY;
     let mut out = Vec::with_capacity(n);
@@ -334,11 +362,16 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         let d = -normal(m, t);
         let o = (a + b + c) / 3.0 + d * 1e-3;
         let mut hit = f32::INFINITY;
-        for u in (0..n).filter(|u| *u != t) {
-            let [a, b, c] = tri(m, u);
-            if let Some(x) = crate::view::ray_tri(o, d, a, b, c) {
-                if x > 0.0 && x < hit {
-                    hit = x;
+        for (range, lo, hi) in &groups {
+            if !ray_box(o, d, *lo, *hi, hit) {
+                continue;
+            }
+            for u in range.clone().filter(|u| *u != t) {
+                let [a, b, c] = tri(m, u);
+                if let Some(x) = crate::view::ray_tri(o, d, a, b, c) {
+                    if x > 0.0 && x < hit {
+                        hit = x;
+                    }
                 }
             }
         }
@@ -507,10 +540,12 @@ fn shape_of(cad: &Cad, s: &Sel) -> Option<(Vec<DVec3>, Vec<[DVec3; 3]>)> {
             let m = &cad.out.mesh;
             let mut pts = vec![];
             let mut tris = vec![];
+            // Many triangles are small ones, which need fewer points each.
+            let steps = if m.tri_face.iter().filter(|t| **t == *f).count() > 60 { 2 } else { 8 };
             for t in (0..m.tri_face.len()).filter(|t| m.tri_face[*t] == *f) {
                 let c = tri(m, t).map(|v| v.as_dvec3());
                 for k in 0..3 {
-                    pts.extend((0..8).map(|i| c[k].lerp(c[(k + 1) % 3], i as f64 / 8.0)));
+                    pts.extend((0..steps).map(|i| c[k].lerp(c[(k + 1) % 3], i as f64 / steps as f64)));
                 }
                 tris.push(c);
             }
