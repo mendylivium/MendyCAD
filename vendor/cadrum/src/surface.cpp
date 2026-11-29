@@ -174,7 +174,8 @@ static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>&
             if (first.Magnitude() > 1e-9 && last.Magnitude() > 1e-9) fit.Load(first, last, true);
             fit.Perform();
             if (!fit.IsDone()) throw std::runtime_error("a curve could not be wrapped");
-            opencascade::handle<Geom2d_Curve> curve = fit.Curve();
+            // Through the raw pointer: GCC 11 rejects the handle upcast here.
+            opencascade::handle<Geom2d_Curve> curve = fit.Curve().get();
             BRepBuilderAPI_MakeEdge maker(curve, surface);
             if (!maker.IsDone()) throw std::runtime_error("a curve could not be wrapped");
             edge = maker.Edge();
