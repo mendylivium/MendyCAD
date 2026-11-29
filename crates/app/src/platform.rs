@@ -18,14 +18,16 @@ pub enum Pick {
     Part,
     Equations,
     Points,
+    Format,
 }
 
 impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Pick::Part => ("Mendy CAD Part", &["mendy"]),
+            Pick::Part => ("Mendy CAD Part or Drawing", &["mendy", "mendydrw"]),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
+            Pick::Format => ("Sheet Format", &["mendyfmt"]),
         }
     }
 }
@@ -51,6 +53,10 @@ pub struct Host {
     pub pick: fn(String, Box<dyn FnOnce(String, Vec<u8>)>),
     pub download: fn(&str, &[u8]),
     pub confirm: fn(&str) -> bool,
+    /// Show a PDF in a tab of its own.
+    pub show_pdf: fn(&str, &[u8]),
+    /// Seconds since 1970, local time.
+    pub now: fn() -> f64,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -82,7 +88,7 @@ pub fn open(pick: Pick) {
     #[cfg(target_arch = "wasm32")]
     if let Some(host) = HOST.get() {
         // Phones do not know ".mendy" and would refuse to pick such files.
-        let accept = if pick == Pick::Part { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
+        let accept = if matches!(pick, Pick::Part | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| deliver(Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()) })));
     }
 }
@@ -110,6 +116,62 @@ pub fn download(name: &str, bytes: &[u8]) {
     }
 }
 
+/// Show a PDF, to be printed from there.
+pub fn show_pdf(name: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = std::env::temp_dir().join(name.replace(['/', '\\'], "_"));
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        let run = std::process::Command::new("explorer").arg(&path).spawn();
+        #[cfg(target_os = "macos")]
+        let run = std::process::Command::new("open").arg(&path).spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let run = std::process::Command::new("xdg-open").arg(&path).spawn();
+        run.map(|_| ()).map_err(|e| format!("no PDF viewer could be started: {e}"))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(host) = HOST.get() {
+            (host.show_pdf)(name, bytes);
+        }
+        Ok(())
+    }
+}
+
+/// The date, as 2026-11-30.
+pub fn today() -> String {
+    // The local date, not that of Greenwich.
+    #[cfg(unix)]
+    if let Some(s) = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 10) {
+        return s;
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetLocalTime(time: *mut [u16; 8]);
+        }
+        let mut t = [0u16; 8];
+        // SAFETY: SYSTEMTIME is eight 16-bit numbers: year, month, weekday, day...
+        unsafe { GetLocalTime(&mut t) };
+        return format!("{:04}-{:02}-{:02}", t[0], t[1], t[3]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    #[cfg(target_arch = "wasm32")]
+    let secs = HOST.get().map_or(0.0, |h| (h.now)());
+    // Civil date from the number of days (Howard Hinnant's algorithm).
+    let z = (secs / 86400.0).floor() as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Unsaved work is about to be lost.
 pub fn ask_save(name: &str) -> Answer {
     #[cfg(not(target_arch = "wasm32"))]
@@ -129,13 +191,14 @@ pub fn ask_save(name: &str) -> Answer {
 
 /// Hand opened files to whoever asked for them.
 pub fn receive(mut cad: ResMut<Cad>) {
-    UNSAVED.store(cad.dirty_file, Ordering::Relaxed);
+    UNSAVED.store(cad.dirty_file || cad.drawing.as_ref().is_some_and(|d| d.dirty), Ordering::Relaxed);
     let files = std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for f in files {
         match f.pick {
             Pick::Part => crate::commands::part_opened(&mut cad, f),
             Pick::Equations => crate::equations_ui::file_opened(&mut cad, f),
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
+            Pick::Format => crate::drawing::format_opened(&mut cad, f),
         }
     }
 }

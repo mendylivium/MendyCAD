@@ -1,0 +1,784 @@
+//! Drawings: sheets with views of a part, and the annotations on them.
+//!
+//! Sheet coordinates are millimetres on paper, from the lower left corner.
+//! View coordinates are millimetres of the model along the view's two axes,
+//! measured from the part origin, so that aligned views share a coordinate.
+
+use glam::{DVec2, DVec3};
+use serde::{Deserialize, Serialize};
+
+use crate::document::{Document, EdgeRef};
+use crate::equation::DimKey;
+
+pub const EXT: &str = "mendydrw";
+pub const FORMAT_EXT: &str = "mendyfmt";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Paper {
+    A4,
+    A4Portrait,
+    A3,
+    A2,
+    A1,
+    A0,
+    Letter,
+    LetterPortrait,
+    Tabloid,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 9] = [Paper::A4, Paper::A4Portrait, Paper::A3, Paper::A2, Paper::A1, Paper::A0, Paper::Letter, Paper::LetterPortrait, Paper::Tabloid];
+
+    pub fn size(self) -> DVec2 {
+        let (w, h) = match self {
+            Paper::A4 => (297.0, 210.0),
+            Paper::A4Portrait => (210.0, 297.0),
+            Paper::A3 => (420.0, 297.0),
+            Paper::A2 => (594.0, 420.0),
+            Paper::A1 => (841.0, 594.0),
+            Paper::A0 => (1189.0, 841.0),
+            Paper::Letter => (279.4, 215.9),
+            Paper::LetterPortrait => (215.9, 279.4),
+            Paper::Tabloid => (431.8, 279.4),
+        };
+        DVec2::new(w, h)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Paper::A4 => "A4",
+            Paper::A4Portrait => "A4 (portrait)",
+            Paper::A3 => "A3",
+            Paper::A2 => "A2",
+            Paper::A1 => "A1",
+            Paper::A0 => "A0",
+            Paper::Letter => "A (ANSI)",
+            Paper::LetterPortrait => "A (ANSI, portrait)",
+            Paper::Tabloid => "B (ANSI)",
+        }
+    }
+}
+
+/// How the lines of a view are drawn.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Display {
+    Wireframe,
+    HiddenVisible,
+    HiddenRemoved,
+    ShadedEdges,
+    Shaded,
+}
+
+impl Display {
+    pub const ALL: [Display; 5] = [Display::Wireframe, Display::HiddenVisible, Display::HiddenRemoved, Display::ShadedEdges, Display::Shaded];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Display::Wireframe => "Wireframe",
+            Display::HiddenVisible => "Hidden Lines Visible",
+            Display::HiddenRemoved => "Hidden Lines Removed",
+            Display::ShadedEdges => "Shaded With Edges",
+            Display::Shaded => "Shaded",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Tangent {
+    Visible,
+    Font,
+    Removed,
+}
+
+impl Tangent {
+    pub const ALL: [Tangent; 3] = [Tangent::Visible, Tangent::Font, Tangent::Removed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tangent::Visible => "Tangent Edges Visible",
+            Tangent::Font => "Tangent Edges With Font",
+            Tangent::Removed => "Tangent Edges Removed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Round {
+    pub center: DVec2,
+    pub radius: f64,
+}
+
+/// A strip taken out of a long view.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Break {
+    /// The strip stands upright: it shortens the view sideways.
+    pub upright: bool,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// A round window through which the cut model shows.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Cutout {
+    pub region: Round,
+    /// Where the cut lies, along the view direction (towards the viewer).
+    pub depth: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum ViewKind {
+    Model,
+    /// On the side `dir` of its parent.
+    Projected { dir: DVec2 },
+    Auxiliary { dir: DVec2 },
+    /// Cut along a line of the parent; on its side `dir`.
+    Section {
+        a: DVec2,
+        b: DVec2,
+        dir: DVec2,
+        label: String,
+        /// A line with corners: jogged, or turning out for a half section.
+        #[serde(default)]
+        path: Vec<DVec2>,
+    },
+    /// Part of the parent, enlarged.
+    Detail { region: Round, label: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct View {
+    pub id: u32,
+    pub name: String,
+    pub kind: ViewKind,
+    pub parent: Option<u32>,
+    /// The view's axes in the model.
+    pub right: DVec3,
+    pub up: DVec3,
+    /// Where the part origin lies on the sheet.
+    pub pos: DVec2,
+    /// None: that of the parent, or of the sheet.
+    pub scale: Option<f64>,
+    pub style: Display,
+    pub tangent: Tangent,
+    #[serde(default)]
+    pub crop: Option<Round>,
+    #[serde(default)]
+    pub breaks: Vec<Break>,
+    #[serde(default)]
+    pub cutout: Option<Cutout>,
+    /// None: what suits the material.
+    #[serde(default)]
+    pub hatch: Option<Hatch>,
+    /// How far the bodies are moved apart.
+    #[serde(default)]
+    pub explode: f64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HatchKind {
+    /// Single lines (iron, and anything).
+    Iron,
+    /// Pairs of lines.
+    Steel,
+    /// Full and broken lines in turn.
+    Aluminum,
+    /// Crossing lines.
+    Plastic,
+    None,
+}
+
+impl HatchKind {
+    pub const ALL: [HatchKind; 5] = [HatchKind::Iron, HatchKind::Steel, HatchKind::Aluminum, HatchKind::Plastic, HatchKind::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HatchKind::Iron => "ANSI31 (Iron)",
+            HatchKind::Steel => "ANSI32 (Steel)",
+            HatchKind::Aluminum => "ANSI33 (Brass, Aluminum)",
+            HatchKind::Plastic => "ANSI37 (Plastic)",
+            HatchKind::None => "None",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Hatch {
+    pub kind: HatchKind,
+    pub angle_deg: f64,
+    /// Between the lines, on paper.
+    pub gap: f64,
+}
+
+impl Hatch {
+    pub fn of_material(name: Option<&str>) -> Hatch {
+        let kind = match name.unwrap_or("") {
+            n if n.contains("Steel") || n.contains("Stainless") || n.contains("Titanium") => HatchKind::Steel,
+            n if n.contains("Aluminum") || n.contains("Brass") || n.contains("Copper") => HatchKind::Aluminum,
+            "ABS" | "PLA" | "PETG" | "Nylon" | "Acrylic" => HatchKind::Plastic,
+            _ => HatchKind::Iron,
+        };
+        Hatch { kind, angle_deg: 45.0, gap: 3.0 }
+    }
+}
+
+/// How a line sketched on the sheet is drawn.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LineStyle {
+    Thin,
+    Thick,
+    Hidden,
+    Center,
+    Phantom,
+}
+
+impl LineStyle {
+    pub const ALL: [LineStyle; 5] = [LineStyle::Thin, LineStyle::Thick, LineStyle::Hidden, LineStyle::Center, LineStyle::Phantom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LineStyle::Thin => "Thin",
+            LineStyle::Thick => "Thick",
+            LineStyle::Hidden => "Hidden",
+            LineStyle::Center => "Center",
+            LineStyle::Phantom => "Phantom",
+        }
+    }
+}
+
+/// Width of the gap a break leaves, on paper.
+pub const BREAK_GAP: f64 = 4.0;
+
+impl View {
+    /// Towards the viewer.
+    pub fn normal(&self) -> DVec3 {
+        self.right.cross(self.up)
+    }
+
+    pub fn flat(&self, p: DVec3) -> DVec2 {
+        DVec2::new(p.dot(self.right), p.dot(self.up))
+    }
+
+    /// A point of the model that shows at `q` (at depth zero).
+    pub fn space(&self, q: DVec2) -> DVec3 {
+        self.right * q.x + self.up * q.y
+    }
+
+    /// Close up the breaks.
+    pub fn closed_up(&self, q: DVec2, scale: f64) -> DVec2 {
+        let gap = BREAK_GAP / scale;
+        let mut out = q;
+        for b in &self.breaks {
+            let v = if b.upright { q.x } else { q.y };
+            let cut = (b.to - b.from - gap).max(0.0);
+            let shift = cut * ((v - b.from) / (b.to - b.from).max(1e-9)).clamp(0.0, 1.0);
+            if b.upright {
+                out.x -= shift;
+            } else {
+                out.y -= shift;
+            }
+        }
+        out
+    }
+
+    pub fn to_sheet(&self, q: DVec2, scale: f64) -> DVec2 {
+        self.pos + self.closed_up(q, scale) * scale
+    }
+
+    /// The reverse of `to_sheet`.
+    pub fn from_sheet(&self, p: DVec2, scale: f64) -> DVec2 {
+        let want = (p - self.pos) / scale;
+        let gap = BREAK_GAP / scale;
+        let mut out = want;
+        for upright in [true, false] {
+            let mut list: Vec<&Break> = self.breaks.iter().filter(|b| b.upright == upright).collect();
+            list.sort_by(|a, b| a.from.total_cmp(&b.from));
+            let mut v = if upright { want.x } else { want.y };
+            for b in list {
+                let cut = (b.to - b.from - gap).max(0.0);
+                if v > b.to - cut {
+                    v += cut;
+                } else if v > b.from {
+                    v = b.from + (v - b.from) * (b.to - b.from) / (b.to - b.from - cut).max(1e-9);
+                }
+            }
+            if upright {
+                out.x = v;
+            } else {
+                out.y = v;
+            }
+        }
+        out
+    }
+}
+
+/// Axes of a view placed on the side `e` (a unit vector) of another. `e` keeps
+/// its direction on the sheet, and so does what is square to it.
+pub fn turned(right: DVec3, up: DVec3, e: DVec2, third_angle: bool) -> (DVec3, DVec3) {
+    let n = right.cross(up);
+    let t = DVec2::new(-e.y, e.x);
+    let along = right * t.x + up * t.y;
+    let depth = if third_angle { -n } else { n };
+    (along * t.x + depth * e.x, along * t.y + depth * e.y)
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Spot {
+    Start,
+    End,
+    Middle,
+    Center,
+}
+
+/// What an annotation is attached to.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Anchor {
+    Edge(EdgeRef),
+    Point(EdgeRef, Spot),
+    /// A place in the view, attached to nothing.
+    Free(DVec2),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DimKind {
+    Horizontal,
+    Vertical,
+    Aligned,
+    /// Square to the first anchor, a line.
+    ToLine,
+    Radius,
+    Diameter,
+    Angle,
+    /// Distance of `b` from the zero `a` sideways, or upwards.
+    OrdinateX,
+    OrdinateY,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Tol {
+    None,
+    Basic,
+    Bilateral(f64, f64),
+    Symmetric(f64),
+    Limit(f64, f64),
+    Min,
+    Max,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Dim {
+    pub kind: DimKind,
+    pub a: Anchor,
+    pub b: Option<Anchor>,
+    pub tol: Tol,
+    pub prefix: String,
+    pub suffix: String,
+    /// Shown instead of the measured value.
+    pub text: String,
+    pub decimals: Option<u32>,
+    pub reference: bool,
+    pub inspection: bool,
+    /// Arrows on the other side.
+    #[serde(default)]
+    pub flip: bool,
+}
+
+impl Dim {
+    pub fn new(kind: DimKind, a: Anchor, b: Option<Anchor>) -> Dim {
+        Dim { kind, a, b, tol: Tol::None, prefix: String::new(), suffix: String::new(), text: String::new(), decimals: None, reference: false, inspection: false, flip: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Gtol {
+    Straightness,
+    Flatness,
+    Circularity,
+    Cylindricity,
+    LineProfile,
+    SurfaceProfile,
+    Parallelism,
+    Perpendicularity,
+    Angularity,
+    Position,
+    Concentricity,
+    Symmetry,
+    CircularRunout,
+    TotalRunout,
+}
+
+impl Gtol {
+    pub const ALL: [Gtol; 14] = [Gtol::Straightness, Gtol::Flatness, Gtol::Circularity, Gtol::Cylindricity, Gtol::LineProfile, Gtol::SurfaceProfile, Gtol::Parallelism, Gtol::Perpendicularity, Gtol::Angularity, Gtol::Position, Gtol::Concentricity, Gtol::Symmetry, Gtol::CircularRunout, Gtol::TotalRunout];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Gtol::Straightness => "Straightness",
+            Gtol::Flatness => "Flatness",
+            Gtol::Circularity => "Circularity",
+            Gtol::Cylindricity => "Cylindricity",
+            Gtol::LineProfile => "Profile of a Line",
+            Gtol::SurfaceProfile => "Profile of a Surface",
+            Gtol::Parallelism => "Parallelism",
+            Gtol::Perpendicularity => "Perpendicularity",
+            Gtol::Angularity => "Angularity",
+            Gtol::Position => "Position",
+            Gtol::Concentricity => "Concentricity",
+            Gtol::Symmetry => "Symmetry",
+            Gtol::CircularRunout => "Circular Runout",
+            Gtol::TotalRunout => "Total Runout",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Weld {
+    Fillet,
+    Square,
+    Vee,
+    Bevel,
+    U,
+    J,
+    Plug,
+    Spot,
+}
+
+impl Weld {
+    pub const ALL: [Weld; 8] = [Weld::Fillet, Weld::Square, Weld::Vee, Weld::Bevel, Weld::U, Weld::J, Weld::Plug, Weld::Spot];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Weld::Fillet => "Fillet",
+            Weld::Square => "Square",
+            Weld::Vee => "V Groove",
+            Weld::Bevel => "Bevel",
+            Weld::U => "U Groove",
+            Weld::J => "J Groove",
+            Weld::Plug => "Plug",
+            Weld::Spot => "Spot",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Finish {
+    Basic,
+    Machined,
+    NotMachined,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Kind {
+    Dim(Dim),
+    /// A dimension of the part itself: changing it changes the part.
+    ModelDim { key: DimKey },
+    Note { text: String, size: f64, to: Option<Anchor> },
+    Balloon { text: String, to: Anchor },
+    /// Text worked out from the hole; `text` replaces it.
+    Callout { to: Anchor, text: String },
+    CenterMark { at: Anchor },
+    Centerline { a: Anchor, b: Anchor },
+    Datum { letter: String, to: Anchor },
+    Gtol { symbol: Gtol, diameter: bool, value: String, modifier: String, datums: [String; 3], to: Option<Anchor> },
+    Finish { kind: Finish, value: String, to: Anchor },
+    Weld { kind: Weld, size: String, length: String, both: bool, around: bool, field: bool, to: Anchor },
+    /// Positions of the holes of a view, from an origin.
+    HoleTable { origin: Anchor },
+    RevisionTable,
+    /// The bodies of the part, with how many there are of each.
+    BodyTable,
+    /// A line sketched on the sheet, measured from the item's place.
+    Line { pts: Vec<DVec2>, style: LineStyle },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Item {
+    pub id: u32,
+    /// The view it belongs to; without one it lies on the sheet.
+    pub view: Option<u32>,
+    /// In view coordinates, or on the sheet. Tables: their upper left corner,
+    /// always on the sheet.
+    pub pos: DVec2,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Revision {
+    pub rev: String,
+    pub text: String,
+    pub date: String,
+    pub by: String,
+}
+
+/// The fields of the title block. Empty ones that have a source (name of the
+/// part, its material and mass) show that.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Title {
+    pub company: String,
+    pub title: String,
+    pub number: String,
+    pub revision: String,
+    pub drawn: String,
+    pub checked: String,
+    pub approved: String,
+    pub date: String,
+    pub material: String,
+    pub finish: String,
+    pub tolerances: String,
+    pub notes: String,
+    /// Border, zones and title block.
+    pub shown: bool,
+    pub zones: bool,
+}
+
+impl Default for Title {
+    fn default() -> Self {
+        Title {
+            company: String::new(),
+            title: String::new(),
+            number: String::new(),
+            revision: String::new(),
+            drawn: String::new(),
+            checked: String::new(),
+            approved: String::new(),
+            date: String::new(),
+            material: String::new(),
+            finish: String::new(),
+            tolerances: "LINEAR: ±0.1\nANGULAR: ±1°".into(),
+            notes: "UNLESS OTHERWISE SPECIFIED:\nDIMENSIONS ARE IN MILLIMETERS\nDO NOT SCALE DRAWING".into(),
+            shown: true,
+            zones: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Sheet {
+    pub name: String,
+    pub paper: Paper,
+    /// Paper to model.
+    pub scale: (f64, f64),
+    pub third_angle: bool,
+    pub views: Vec<View>,
+    pub items: Vec<Item>,
+    pub title: Title,
+    #[serde(default)]
+    pub revisions: Vec<Revision>,
+}
+
+impl Sheet {
+    pub fn new(name: &str) -> Sheet {
+        Sheet { name: name.into(), paper: Paper::A4, scale: (1.0, 1.0), third_angle: true, views: vec![], items: vec![], title: Title::default(), revisions: vec![] }
+    }
+
+    pub fn view(&self, id: u32) -> Option<&View> {
+        self.views.iter().find(|v| v.id == id)
+    }
+
+    pub fn view_mut(&mut self, id: u32) -> Option<&mut View> {
+        self.views.iter_mut().find(|v| v.id == id)
+    }
+
+    pub fn item_mut(&mut self, id: u32) -> Option<&mut Item> {
+        self.items.iter_mut().find(|i| i.id == id)
+    }
+
+    pub fn ratio(&self) -> f64 {
+        self.scale.0 / self.scale.1.max(1e-9)
+    }
+
+    pub fn scale_of(&self, v: &View) -> f64 {
+        v.scale.or_else(|| v.parent.and_then(|p| self.view(p)).map(|p| self.scale_of(p))).unwrap_or_else(|| self.ratio())
+    }
+
+    /// The view and all views made from it.
+    pub fn family(&self, id: u32) -> Vec<u32> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            out.extend(self.views.iter().filter(|v| v.parent == Some(out[i])).map(|v| v.id).collect::<Vec<_>>().into_iter().filter(|v| !out.contains(v)).collect::<Vec<_>>());
+            i += 1;
+        }
+        out
+    }
+
+    pub fn remove_view(&mut self, id: u32) {
+        let gone = self.family(id);
+        self.views.retain(|v| !gone.contains(&v.id));
+        self.items.retain(|i| i.view.is_none_or(|v| !gone.contains(&v)));
+    }
+
+    /// Bring derived views in line with their parents: their axes, and the
+    /// line they are placed along.
+    pub fn settle(&mut self) {
+        for _ in 0..self.views.len() {
+            let before = self.views.clone();
+            for v in &mut self.views {
+                let Some(p) = v.parent.and_then(|p| before.iter().find(|x| x.id == p)) else { continue };
+                match &v.kind {
+                    ViewKind::Projected { dir } | ViewKind::Auxiliary { dir } | ViewKind::Section { dir, .. } => {
+                        let dir = *dir;
+                        (v.right, v.up) = turned(p.right, p.up, dir, self.third_angle);
+                        v.pos = p.pos + dir * (v.pos - p.pos).dot(dir);
+                    }
+                    ViewKind::Detail { .. } => (v.right, v.up) = (p.right, p.up),
+                    ViewKind::Model => {}
+                }
+            }
+            if before == self.views {
+                break;
+            }
+        }
+    }
+
+    /// The cutting line of a section view.
+    pub fn cutting_line(kind: &ViewKind) -> Vec<DVec2> {
+        match kind {
+            ViewKind::Section { a, b, path, .. } => if path.len() > 2 { path.clone() } else { vec![*a, *b] },
+            _ => vec![],
+        }
+    }
+
+    /// The next letter for a section, detail or datum.
+    pub fn next_letter(&self) -> String {
+        let used: Vec<&str> = self
+            .views
+            .iter()
+            .filter_map(|v| match &v.kind {
+                ViewKind::Section { label, .. } | ViewKind::Detail { label, .. } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        ('A'..='Z').filter(|c| !"IOQ".contains(*c)).map(|c| c.to_string()).find(|c| !used.contains(&c.as_str())).unwrap_or_else(|| "Z".into())
+    }
+
+    pub fn next_datum(&self) -> String {
+        let used: Vec<&str> = self.items.iter().filter_map(|i| if let Kind::Datum { letter, .. } = &i.kind { Some(letter.as_str()) } else { None }).collect();
+        ('A'..='Z').filter(|c| !"IOQ".contains(*c)).map(|c| c.to_string()).find(|c| !used.contains(&c.as_str())).unwrap_or_else(|| "Z".into())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Drawing {
+    pub name: String,
+    pub sheets: Vec<Sheet>,
+    pub active: usize,
+    pub next_id: u32,
+    pub decimals: u32,
+    /// Height of the letters, on paper.
+    pub text: f64,
+    /// Where the part was when the drawing was saved.
+    #[serde(default)]
+    pub part_path: Option<String>,
+}
+
+/// What a file holds: the drawing, and the part as it was last.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    drawing: Drawing,
+    part: Document,
+}
+
+impl Drawing {
+    pub fn new(name: &str) -> Drawing {
+        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, part_path: None }
+    }
+
+    pub fn sheet(&self) -> &Sheet {
+        &self.sheets[self.active.min(self.sheets.len() - 1)]
+    }
+
+    pub fn sheet_mut(&mut self) -> &mut Sheet {
+        let i = self.active.min(self.sheets.len() - 1);
+        &mut self.sheets[i]
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    /// The Section, Detail and Drawing View names count through all sheets.
+    pub fn new_view(&mut self, kind: ViewKind, parent: Option<u32>, right: DVec3, up: DVec3, pos: DVec2) -> View {
+        let id = self.new_id();
+        let n = 1 + self.sheets.iter().map(|s| s.views.len()).sum::<usize>();
+        let name = match &kind {
+            ViewKind::Section { label, .. } => format!("Section View {label}-{label}"),
+            ViewKind::Detail { label, .. } => format!("Detail View {label}"),
+            _ => format!("Drawing View{n}"),
+        };
+        let style = parent.and_then(|p| self.sheet().view(p)).map_or(Display::HiddenRemoved, |p| p.style);
+        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0 }
+    }
+
+    pub fn to_json(&self, part: &Document) -> String {
+        serde_json::to_string_pretty(&Saved { drawing: self.clone(), part: part.clone() }).unwrap_or_default()
+    }
+
+    pub fn from_json(s: &str) -> Result<(Drawing, Document), String> {
+        let mut f: Saved = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if f.drawing.sheets.is_empty() {
+            f.drawing.sheets.push(Sheet::new("Sheet1"));
+        }
+        f.drawing.active = f.drawing.active.min(f.drawing.sheets.len() - 1);
+        // Solves the sketches.
+        let part = Document::from_json(&f.part.to_json())?;
+        Ok((f.drawing, part))
+    }
+}
+
+/// The usual scales, largest first.
+pub const SCALES: [(f64, f64); 14] = [(10.0, 1.0), (5.0, 1.0), (4.0, 1.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (1.0, 3.0), (1.0, 4.0), (1.0, 5.0), (1.0, 10.0), (1.0, 20.0), (1.0, 50.0), (1.0, 100.0), (1.0, 200.0)];
+
+pub fn scale_text(s: f64) -> String {
+    let tidy = |v: f64| {
+        let t = format!("{v:.3}");
+        t.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if s >= 1.0 { format!("{}:1", tidy(s)) } else { format!("1:{}", tidy(1.0 / s.max(1e-9))) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: DVec3, b: DVec3) {
+        assert!(a.distance(b) < 1e-9, "{a} {b}");
+    }
+
+    #[test]
+    fn projected_axes() {
+        // From the front view: the top view above, the right view to the right.
+        let (r, u) = turned(DVec3::X, DVec3::Y, DVec2::Y, true);
+        close(r, DVec3::X);
+        close(u, -DVec3::Z);
+        let (r, u) = turned(DVec3::X, DVec3::Y, DVec2::X, true);
+        close(r, -DVec3::Z);
+        close(u, DVec3::Y);
+        close(r.cross(u), DVec3::X);
+        // First angle: what lies to the right is seen from the left.
+        let (r, u) = turned(DVec3::X, DVec3::Y, DVec2::X, false);
+        close(r.cross(u), -DVec3::X);
+    }
+
+    #[test]
+    fn breaks_there_and_back() {
+        let mut d = Drawing::new("t");
+        let mut v = d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, DVec2::new(50.0, 40.0));
+        v.breaks = vec![Break { upright: true, from: 20.0, to: 80.0 }, Break { upright: true, from: 100.0, to: 140.0 }];
+        for x in [0.0, 19.0, 50.0, 90.0, 120.0, 160.0] {
+            let q = DVec2::new(x, 7.0);
+            let back = v.from_sheet(v.to_sheet(q, 0.5), 0.5);
+            assert!(back.distance(q) < 1e-9, "{q} {back}");
+        }
+    }
+
+    #[test]
+    fn saves_and_loads() {
+        let mut d = Drawing::new("t");
+        let v = d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, DVec2::ZERO);
+        d.sheet_mut().views.push(v);
+        let (back, part) = Drawing::from_json(&d.to_json(&Document::new("p"))).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(part.name, "p");
+        assert_eq!(scale_text(0.5), "1:2");
+    }
+}

@@ -410,8 +410,7 @@ impl Kernel {
         Ok(out)
     }
 
-    /// The model cut by a plane: what lies on its negative side.
-    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
+    pub(crate) fn cut_bodies(&self, f: &Frame, hidden: &[bool]) -> Result<State, String> {
         let mut size = 100.0f64;
         for s in &self.last.body {
             let [p, q] = s.bounding_box();
@@ -428,7 +427,48 @@ impl Kernel {
             }
             body.extend(bodies_of(b(s) - b(&half))?);
         }
-        let out = output(&State { body, ..Default::default() });
+        Ok(State { body, ..Default::default() })
+    }
+
+    pub(crate) fn cut_by_line(&self, right: DVec3, up: DVec3, line: &[DVec2], dir: DVec2, hidden: &[bool]) -> Result<State, String> {
+        let [first, .., last] = line else { return Err("The cutting line is too short.".into()) };
+        let mut size = 100.0f64;
+        for s in &self.last.body {
+            let [p, q] = s.bounding_box();
+            size = size.max(d(p).length()).max(d(q).length());
+        }
+        size = size * 2.0 + first.length() + last.length();
+        // Around everything on that side.
+        let n = line.len();
+        let mut poly = line.to_vec();
+        poly[0] = *first + (*first - line[1]).normalize_or(DVec2::X) * size;
+        poly[n - 1] = *last + (*last - line[n - 2]).normalize_or(DVec2::X) * size;
+        let (a, b) = (poly[0], poly[n - 1]);
+        // The end of a half section already runs that way.
+        if (b - line[n - 2]).normalize_or(DVec2::X).dot(dir) < 0.9 {
+            poly.push(b + dir * size);
+        }
+        poly.push(a + dir * size);
+        if profile::signed_area(&poly) < 0.0 {
+            poly.reverse();
+        }
+        let normal = right.cross(up);
+        let f = Frame { origin: -normal * size, x: right, y: up };
+        let outer = (0..poly.len()).map(|i| Seg::Line(poly[i], poly[(i + 1) % poly.len()])).collect();
+        let edges = region_edges(&Region { outer, holes: vec![] }, &f, DVec3::ZERO)?;
+        let tool = Solid::extrude(&edges, k(normal * (2.0 * size))).map_err(|e| format!("{e:?}"))?;
+        let mut body = vec![];
+        for (i, s) in self.last.body.iter().enumerate() {
+            if !hidden.get(i).copied().unwrap_or(false) {
+                body.extend(bodies_of(self::b(s) - self::b(&tool))?);
+            }
+        }
+        Ok(State { body, ..Default::default() })
+    }
+
+    /// The model cut by a plane: what lies on its negative side.
+    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
+        let out = output(&self.cut_bodies(f, hidden)?);
         Ok((out.mesh, out.edges))
     }
 

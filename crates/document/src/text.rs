@@ -162,6 +162,15 @@ impl ttf_parser::OutlineBuilder for Pen {
     }
 }
 
+/// Width of one line in the built-in font, for capitals `height` high.
+pub fn advance(text: &str, height: f64) -> f64 {
+    let data = font_data(DEFAULT_FONT);
+    let Ok(face) = ttf_parser::Face::parse(&data, 0) else { return 0.0 };
+    let em = face.units_per_em() as f64;
+    let cap = face.capital_height().map(|c| c as f64).filter(|c| *c > 0.0).unwrap_or(em * 0.7);
+    text.chars().map(|c| face.glyph_hor_advance(face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0))).unwrap_or(0) as f64).sum::<f64>() * height / cap
+}
+
 /// Closed polygons of a text placed at `at`.
 pub fn outlines(t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
     let data = font_data(&t.font);

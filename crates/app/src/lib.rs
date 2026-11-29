@@ -3,6 +3,7 @@
 mod camera;
 mod commands;
 mod compact;
+mod drawing;
 mod equations_ui;
 mod evaluate;
 mod extra_ui;

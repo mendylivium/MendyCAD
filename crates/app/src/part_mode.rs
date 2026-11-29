@@ -133,7 +133,8 @@ pub struct LastFrameKeys;
 /// SolidWorks default shortcuts.
 #[allow(clippy::too_many_arguments)]
 pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>, vi: Res<ViewInfo>, mut kernel: NonSendMut<KernelRes>) {
-    if !layout.keyboard_free {
+    // Drawings have their own.
+    if !layout.keyboard_free || cad.in_drawing {
         return;
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);

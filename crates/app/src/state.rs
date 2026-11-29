@@ -408,6 +408,9 @@ pub struct Cad {
     /// Right-click menu of a table row.
     pub eq_menu: Option<(EqRow, bevy_egui::egui::Pos2)>,
     pub eval: crate::evaluate::Eval,
+    /// The drawing of this part, and whether it is in front.
+    pub drawing: Option<Box<crate::drawing::Dwg>>,
+    pub in_drawing: bool,
 }
 
 impl Default for Cad {
@@ -484,6 +487,8 @@ impl Default for Cad {
             eq_before: None,
             eq_menu: None,
             eval: Default::default(),
+            drawing: None,
+            in_drawing: false,
         }
     }
 }

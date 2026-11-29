@@ -671,6 +671,9 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
 
 /// Ask before throwing away unsaved work. Returns false to abort.
 pub fn confirm_discard(cad: &mut Cad) -> bool {
+    if !crate::drawing::confirm(cad) {
+        return false;
+    }
     if !cad.dirty_file {
         return true;
     }
@@ -698,7 +701,7 @@ pub fn close_doc(cad: &mut Cad) {
     }
 }
 
-fn reset_doc(cad: &mut Cad) {
+pub fn reset_doc(cad: &mut Cad) {
     let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
@@ -712,6 +715,10 @@ pub fn open_doc(cad: &mut Cad) {
 
 /// The part that was asked for is here.
 pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
+    if file.name.ends_with(mendy_document::drawing::EXT) {
+        crate::drawing::opened(cad, file);
+        return;
+    }
     match file.text.and_then(|s| Document::from_json(&s)) {
         Ok(mut doc) => {
             reset_doc(cad);

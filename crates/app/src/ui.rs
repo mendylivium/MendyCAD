@@ -63,12 +63,15 @@ pub fn setup_style(mut contexts: EguiContexts) -> Result {
     // A regular-weight UI font; egui's own is a light one.
     let candidates = ["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
     let bundled = || crate::platform::WEB.then(|| mendy_document::text::DEFAULT_DATA.to_vec());
+    let mut fonts = egui::FontDefinitions::default();
+    // Sheets are shown in the font they are printed in.
+    fonts.font_data.insert("sheet".into(), std::sync::Arc::new(egui::FontData::from_static(mendy_document::text::DEFAULT_DATA)));
+    fonts.families.insert(egui::FontFamily::Name("sheet".into()), vec!["sheet".into()]);
     if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()).or_else(bundled) {
-        let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
-        ctx.set_fonts(fonts);
     }
+    ctx.set_fonts(fonts);
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = vec2(6.0, 4.0);
     style.spacing.button_padding = vec2(6.0, 3.0);
@@ -117,6 +120,24 @@ pub fn ui_system(
         }
         return Ok(());
     }
+    if cad.in_drawing && cad.drawing.is_some() {
+        crate::drawing::drawing_ui(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
+        popups(&ctx, &mut cad, &vi);
+        // The part behind the sheet gets no mouse and no keys.
+        layout.pointer_over_ui = true;
+        layout.mid_drag_started_in_vp = false;
+        layout.keyboard_free = false;
+        if let Some(g) = &mut touch.gesture {
+            g.over_ui = Some(true);
+        }
+        labels.0.clear();
+        titlebar::edges(&ctx, &mut bar);
+        quit |= window.finish(bar);
+        if quit && commands::confirm_discard(&mut cad) {
+            exit.write(AppExit::Success);
+        }
+        return Ok(());
+    }
     let compact = ctx.viewport_rect().width() < crate::compact::WIDTH;
     if compact {
         crate::compact::bar(&mut root, &mut cad, &kernel);
@@ -124,6 +145,7 @@ pub fn ui_system(
         menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
         command_manager(&mut root, &mut cad);
         status_bar(&mut root, &cad);
+        crate::drawing::document_tabs(&mut root, &mut cad);
     }
     if !compact || cad.compact_tree || pm_wanted(&cad) {
         left_panel(&mut root, &mut cad);
@@ -210,6 +232,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                     if ui.button("Save As...").clicked() {
                         commands::save_doc(cad, true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Make Drawing from Part").clicked() {
+                        crate::drawing::make(cad);
                         ui.close();
                     }
                     ui.separator();

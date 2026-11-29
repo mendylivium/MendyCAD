@@ -1,0 +1,493 @@
+//! Drawings: the document that is open, its views, files and printing.
+
+pub mod layout;
+mod ui;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mendy_document::drawing::*;
+use mendy_document::plot;
+use mendy_document::*;
+use mendy_kernel::Kernel;
+use mendy_kernel::hlr;
+
+use crate::commands;
+use crate::platform;
+use crate::state::Cad;
+use layout::{Laid, Owner, Shown, Source, Views};
+
+pub use ui::{document_tabs, drawing_ui};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tool {
+    Select,
+    /// A view of the model with these axes.
+    View(DVec3, DVec3),
+    Projected,
+    Auxiliary,
+    Section,
+    Jogged,
+    Half,
+    Detail,
+    Crop,
+    Cutout,
+    Break(bool),
+    Dim,
+    CenterMark,
+    Centerline,
+    Note,
+    Balloon,
+    Callout,
+    Datum,
+    Gtol,
+    Finish,
+    Weld,
+    Holes,
+    Baseline,
+    Chain,
+    Ordinate,
+    Line,
+    Rectangle,
+    Circle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Drawing,
+    Annotation,
+    Sketch,
+}
+
+/// Dimensions that go on from the last one.
+#[derive(Clone, Copy, Debug)]
+struct Series {
+    view: u32,
+    kind: DimKind,
+    base: Anchor,
+    last: Anchor,
+    /// Text of the last one.
+    pos: DVec2,
+}
+
+/// A drag in progress.
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    Pan,
+    /// Something of the sheet, and where in it the mouse took hold.
+    Move(Owner, DVec2),
+}
+
+pub struct Dwg {
+    pub d: Drawing,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    undo: Vec<Drawing>,
+    redo: Vec<Drawing>,
+    /// The drawing before the change that is being made.
+    pending: Option<Drawing>,
+    tool: Tool,
+    tab: Tab,
+    /// Places clicked so far, on the sheet, and the view they are in.
+    clicks: Vec<DVec2>,
+    on: Option<u32>,
+    /// The cutting line has all its corners.
+    line_done: bool,
+    picks: Vec<(u32, Anchor)>,
+    sel: Vec<Owner>,
+    series: Option<Series>,
+    style: LineStyle,
+    /// Pixels per millimetre, and the place in the middle of the window.
+    zoom: f64,
+    middle: DVec2,
+    fit: bool,
+    drag: Option<Drag>,
+    views: Views,
+    keys: HashMap<u32, String>,
+    laid: Option<(Drawing, u64, Arc<Laid>)>,
+    mass: Option<(u64, f64)>,
+    /// Value of a dimension of the part that is being typed.
+    typing: Option<(u32, String)>,
+}
+
+impl Dwg {
+    pub fn new(d: Drawing) -> Dwg {
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None }
+    }
+
+    fn set_tool(&mut self, t: Tool) {
+        self.tool = t;
+        self.clicks.clear();
+        self.picks.clear();
+        self.on = None;
+        self.series = None;
+        self.line_done = false;
+        if t != Tool::Select {
+            self.sel.clear();
+        }
+    }
+
+    fn step(&mut self, back: bool) {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        if let Some(d) = from.pop() {
+            to.push(std::mem::replace(&mut self.d, d));
+            self.sel.clear();
+            self.dirty = true;
+        }
+    }
+
+    /// Work out the geometry of the views that changed.
+    fn refresh(&mut self, cad: &Cad, kernel: &Kernel) {
+        if cad.needs_rebuild {
+            return;
+        }
+        let sheet = self.d.sheet().clone();
+        for w in &sheet.views {
+            if let (ViewKind::Detail { .. }, Some(p)) = (&w.kind, w.parent) {
+                if let Some(s) = self.views.get(&p).cloned() {
+                    self.views.insert(w.id, s);
+                }
+                continue;
+            }
+            let parent = w.parent.and_then(|p| sheet.view(p));
+            let cut = match (&w.kind, parent) {
+                (ViewKind::Section { .. }, Some(p)) => Some((p.clone(), Sheet::cutting_line(&w.kind))),
+                _ => None,
+            };
+            let depth = w.cutout.map(|c| c.depth);
+            let key = format!("{:?} {:?} {:?} {:?} {} {} {:?}", w.right, w.up, cut.as_ref().map(|c| (c.0.right, c.0.up, &c.1)), depth, w.explode, cad.out_version, cad.hidden);
+            if self.keys.get(&w.id) == Some(&key) {
+                continue;
+            }
+            self.keys.insert(w.id, key);
+            let n = w.normal();
+            let mut shown = Shown::default();
+            let mut sliced = |at: DVec3| {
+                // Boolean operations need solids to cut.
+                match kernel.cut_away(&Frame::from_normal(at, n), &cad.hidden) {
+                    Ok(o) => Some(hlr::project(&o, w.right, w.up, &hlr::Cut { planes: vec![(at, n)], steps: vec![] }, &[])),
+                    Err(e) => {
+                        shown.error = Some(e);
+                        None
+                    }
+                }
+            };
+            let window = depth.and_then(|z| sliced(n * z));
+            shown.p = match cut {
+                Some((p, line)) => match sectioned(cad, kernel, &p, w, &line, sheet.third_angle) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        shown.error = Some(e);
+                        hlr::Projection::default()
+                    }
+                },
+                None if w.explode != 0.0 => hlr::project(&hlr::explode(&cad.out, w.explode), w.right, w.up, &hlr::Cut::default(), &cad.hidden),
+                None => hlr::project(&cad.out, w.right, w.up, &hlr::Cut::default(), &cad.hidden),
+            };
+            shown.cut = window;
+            self.views.insert(w.id, Arc::new(shown));
+            self.laid = None;
+        }
+    }
+
+    fn mass(&mut self, cad: &Cad, kernel: &Kernel) -> f64 {
+        if self.mass.is_none_or(|m| m.0 != cad.out_version) && !cad.needs_rebuild {
+            let density = cad.doc.material.as_ref().and_then(|n| mendy_document::extra::MATERIALS.iter().find(|m| m.0 == n)).map_or(0.0, |m| m.1);
+            // Without a material there is no mass to show.
+            let volume: f64 = if density > 0.0 { kernel.body_props().iter().map(|b| b.volume).sum() } else { 0.0 };
+            self.mass = Some((cad.out_version, volume * density * 1e-6));
+        }
+        self.mass.map_or(0.0, |m| m.1)
+    }
+
+    fn laid(&mut self, cad: &Cad, kernel: &Kernel) -> Arc<Laid> {
+        let mass = self.mass(cad, kernel);
+        match &self.laid {
+            Some((d, v, l)) if *d == self.d && *v == cad.out_version => l.clone(),
+            _ => {
+                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass }));
+                self.laid = Some((self.d.clone(), cad.out_version, l.clone()));
+                l
+            }
+        }
+    }
+
+    /// All sheets, laid out.
+    fn pages(&mut self, cad: &Cad, kernel: &Kernel) -> Vec<plot::Page> {
+        let mass = self.mass(cad, kernel);
+        let active = self.d.active;
+        let pages = (0..self.d.sheets.len())
+            .map(|i| {
+                self.d.active = i;
+                self.refresh(cad, kernel);
+                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass })
+            })
+            .collect();
+        self.d.active = active;
+        pages
+    }
+}
+
+/// The model cut along a line drawn on the view `p`, as the view `w` shows it.
+fn sectioned(cad: &Cad, kernel: &Kernel, p: &View, w: &View, line: &[DVec2], third_angle: bool) -> Result<hlr::Projection, String> {
+    let ViewKind::Section { dir, .. } = &w.kind else { return Err("This is not a section.".into()) };
+    // What lies towards the viewer goes.
+    let away = if third_angle { *dir } else { -*dir };
+    let out = kernel.cut_along(p.right, p.up, line, away, &cad.hidden)?;
+    let n = w.normal();
+    let mut cut = hlr::Cut::default();
+    for s in line.windows(2) {
+        let d = (s[1] - s[0]).normalize_or(DVec2::X);
+        if d.dot(away).abs() < 0.5 {
+            cut.planes.push((p.space(s[0]), n));
+        } else {
+            cut.steps.push((p.space(s[0]), p.space(d.perp())));
+        }
+    }
+    Ok(hlr::project(&out, w.right, w.up, &cut, &[]))
+}
+
+/// Size of the part as a view with these axes shows it, and its middle.
+fn extent(cad: &Cad, right: DVec3, up: DVec3) -> (DVec2, DVec2) {
+    let Some((lo, hi)) = cad.out.bbox else { return (DVec2::ONE * 20.0, DVec2::ZERO) };
+    let (mut a, mut b) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+    for i in 0..8 {
+        let c = DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        let q = DVec2::new(c.dot(right), c.dot(up));
+        a = a.min(q);
+        b = b.max(q);
+    }
+    (b - a, (a + b) / 2.0)
+}
+
+/// Axes of the isometric view.
+pub fn isometric() -> (DVec3, DVec3) {
+    let n = DVec3::ONE.normalize();
+    let right = DVec3::Y.cross(n).normalize();
+    (right, n.cross(right))
+}
+
+/// Front, top and right views (and an isometric one), at a scale that fits.
+fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
+    let third = dwg.d.sheet().third_angle;
+    let size = dwg.d.sheet().paper.size();
+    let (front, fc) = extent(cad, DVec3::X, DVec3::Y);
+    let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
+    let (wide, high) = (front.x + top.y, front.y + top.y);
+    let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
+    let k = SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k <= room_x && high * k <= room_y).unwrap_or(1.0 / 500.0);
+    if let Some(s) = SCALES.iter().find(|s| (s.0 / s.1 - k).abs() < 1e-12) {
+        dwg.d.sheet_mut().scale = *s;
+    } else {
+        dwg.d.sheet_mut().scale = (1.0, 500.0);
+    }
+    // The gaps between the views take what is left.
+    let gap = DVec2::new(((room_x - wide * k) / 3.0).clamp(15.0, 60.0), ((room_y - high * k) / 3.0).clamp(12.0, 50.0));
+    let left = 20.0 + gap.x * 0.5;
+    let low = 62.0 + gap.y * 0.3;
+    let (fx, fy) = if third { (left, low) } else { (left + top.y * k + gap.x, low + top.y * k + gap.y) };
+    let middle = DVec2::new(fx + front.x * k / 2.0, fy + front.y * k / 2.0);
+    let w = dwg.d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, middle - fc * k);
+    let (parent, at) = (w.id, w.pos);
+    dwg.d.sheet_mut().views.push(w);
+    let side = if third { 1.0 } else { -1.0 };
+    for (dir, step) in [(DVec2::Y * side, (front.y + top.y) * k / 2.0 + gap.y), (DVec2::X * side, (front.x + top.y) * k / 2.0 + gap.x)] {
+        let (r, u) = turned(DVec3::X, DVec3::Y, dir.abs() * side, third);
+        let (_, c) = extent(cad, r, u);
+        let center = middle + dir * step;
+        // Only the place along `dir` is free.
+        let pos = center - c * k;
+        let pos = at + dir * (pos - at).dot(dir);
+        let w = dwg.d.new_view(ViewKind::Projected { dir }, Some(parent), r, u, pos);
+        dwg.d.sheet_mut().views.push(w);
+    }
+    if iso {
+        let (r, u) = isometric();
+        let (_, c) = extent(cad, r, u);
+        let pos = DVec2::new(size.x - 22.0 - front.x.max(top.y) * k * 0.75, size.y - 22.0 - front.y.max(top.y) * k * 0.75) - c * k;
+        let mut w = dwg.d.new_view(ViewKind::Model, None, r, u, pos);
+        w.style = Display::HiddenRemoved;
+        dwg.d.sheet_mut().views.push(w);
+    }
+    dwg.d.sheet_mut().settle();
+}
+
+/// File > Make Drawing from Part, or back to the one there is.
+pub fn make(cad: &mut Cad) {
+    leave_part(cad);
+    if cad.drawing.is_none() {
+        if cad.out.bodies.is_empty() {
+            cad.set_status("The part has no body to draw yet.");
+            return;
+        }
+        let mut dwg = Dwg::new(Drawing::new(&cad.doc.name));
+        dwg.d.sheet_mut().title.date = platform::today();
+        standard_views(&mut dwg, cad, true);
+        dwg.dirty = true;
+        cad.drawing = Some(Box::new(dwg));
+    }
+    cad.in_drawing = true;
+    cad.set_status("");
+}
+
+/// Finish what is being edited in the part.
+fn leave_part(cad: &mut Cad) {
+    if cad.pm.is_some() {
+        commands::cancel_pm(cad);
+    }
+    if cad.sketch.is_some() {
+        commands::exit_sketch(cad, true);
+    }
+    cad.selection.clear();
+    cad.context_menu = None;
+    cad.shortcut_bar = None;
+}
+
+/// A drawing file that was asked for is here.
+pub fn opened(cad: &mut Cad, file: platform::Opened) {
+    match file.text.and_then(|s| Drawing::from_json(&s)) {
+        Ok((mut d, snapshot)) => {
+            commands::reset_doc(cad);
+            if file.path.is_none() {
+                d.name = file.name.strip_suffix(&format!(".{EXT}")).unwrap_or(&file.name).to_string();
+            }
+            // The part itself, if it is still there: it may have changed since.
+            let mut places: Vec<PathBuf> = d.part_path.iter().map(PathBuf::from).collect();
+            if let Some(dir) = file.path.as_ref().and_then(|p| p.parent()) {
+                places.push(dir.join(format!("{}.mendy", snapshot.name)));
+            }
+            let found = places.into_iter().find_map(|p| Some((Document::from_json(&std::fs::read_to_string(&p).ok()?).ok()?, p)));
+            match found {
+                Some((doc, p)) => {
+                    cad.doc = doc;
+                    cad.path = Some(p);
+                }
+                None => {
+                    cad.doc = snapshot;
+                    cad.set_status("The part was not found; the copy in the drawing is used.");
+                }
+            }
+            let mut dwg = Dwg::new(d);
+            dwg.path = file.path;
+            cad.drawing = Some(Box::new(dwg));
+            cad.in_drawing = true;
+            cad.needs_rebuild = true;
+        }
+        Err(e) => cad.set_status(format!("Open failed: {e}")),
+    }
+}
+
+pub fn save(cad: &mut Cad, save_as: bool) {
+    let Some(mut dwg) = cad.drawing.take() else { return };
+    dwg.d.part_path = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    if platform::WEB {
+        let name = format!("{}.{EXT}", dwg.d.name);
+        platform::download(&name, dwg.d.to_json(&cad.doc).as_bytes());
+        cad.set_status(format!("Downloaded {name}"));
+        dwg.dirty = false;
+        cad.drawing = Some(dwg);
+        return;
+    }
+    let path = match (&dwg.path, save_as) {
+        (Some(p), false) => Some(p.clone()),
+        _ => platform::save_path("Mendy CAD Drawing", EXT, &dwg.d.name),
+    };
+    if let Some(path) = path {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            dwg.d.name = stem.to_string();
+        }
+        match std::fs::write(&path, dwg.d.to_json(&cad.doc)) {
+            Ok(()) => {
+                cad.set_status(format!("Saved {}", path.display()));
+                dwg.path = Some(path);
+                dwg.dirty = false;
+            }
+            Err(e) => cad.set_status(format!("Save failed: {e}")),
+        }
+    }
+    cad.drawing = Some(dwg);
+    // Dimensions changed here belong to the part.
+    if cad.dirty_file && cad.path.is_some() && cad.drawing.as_ref().is_some_and(|d| !d.dirty) {
+        commands::save_doc(cad, false);
+    }
+}
+
+/// May the drawing go? Asks about unsaved changes.
+pub fn confirm(cad: &mut Cad) -> bool {
+    let Some(name) = cad.drawing.as_ref().filter(|d| d.dirty).map(|d| d.d.name.clone()) else { return true };
+    match platform::ask_save(&format!("the drawing {name}")) {
+        platform::Answer::Save => {
+            save(cad, false);
+            cad.drawing.as_ref().is_none_or(|d| !d.dirty)
+        }
+        platform::Answer::Discard => true,
+        platform::Answer::Cancel => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Pdf,
+    Print,
+    Dxf,
+}
+
+fn export(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, what: Output) {
+    let pages = dwg.pages(cad, kernel);
+    let (bytes, ext, label) = match what {
+        Output::Dxf => (plot::dxf(&pages[dwg.d.active.min(pages.len() - 1)]).into_bytes(), "dxf", "DXF"),
+        _ => (plot::pdf(&pages), "pdf", "PDF"),
+    };
+    let file = format!("{}.{ext}", dwg.d.name);
+    if what == Output::Print {
+        match platform::show_pdf(&file, &bytes) {
+            Ok(()) => cad.set_status("Print it from the PDF viewer, at 100 % (actual size)."),
+            Err(e) => cad.set_status(format!("Print failed: {e}")),
+        }
+        return;
+    }
+    if platform::WEB {
+        platform::download(&file, &bytes);
+        cad.set_status(format!("Downloaded {file}"));
+        return;
+    }
+    let Some(p) = platform::save_path(label, ext, &dwg.d.name) else { return };
+    match std::fs::write(&p, bytes) {
+        Ok(()) => cad.set_status(format!("Exported {}", p.display())),
+        Err(e) => cad.set_status(format!("Export failed: {e}")),
+    }
+}
+
+/// The title block of the sheet, as a file for other drawings.
+fn save_format(dwg: &Dwg, cad: &mut Cad) {
+    let sheet = dwg.d.sheet();
+    let Ok(json) = serde_json::to_string_pretty(&(sheet.paper, &sheet.title)) else { return };
+    if platform::WEB {
+        platform::download(&format!("{}.{FORMAT_EXT}", dwg.d.name), json.as_bytes());
+        return;
+    }
+    let Some(p) = platform::save_path("Sheet Format", FORMAT_EXT, &dwg.d.name) else { return };
+    match std::fs::write(&p, json) {
+        Ok(()) => cad.set_status(format!("Saved {}", p.display())),
+        Err(e) => cad.set_status(format!("Save failed: {e}")),
+    }
+}
+
+pub fn format_opened(cad: &mut Cad, file: platform::Opened) {
+    let read = file.text.and_then(|s| serde_json::from_str::<(Paper, Title)>(&s).map_err(|e| e.to_string()));
+    match read {
+        Ok((paper, title)) => {
+            if let Some(dwg) = &mut cad.drawing {
+                let before = dwg.d.clone();
+                let sheet = dwg.d.sheet_mut();
+                sheet.paper = paper;
+                sheet.title = title;
+                dwg.undo.push(before);
+                dwg.redo.clear();
+                dwg.dirty = true;
+            }
+        }
+        Err(e) => cad.set_status(format!("Open failed: {e}")),
+    }
+}

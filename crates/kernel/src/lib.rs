@@ -3,6 +3,7 @@
 //! display and picking.
 
 pub mod extra;
+pub mod hlr;
 mod surface;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};

@@ -2,8 +2,10 @@
 
 pub mod define;
 pub mod document;
+pub mod drawing;
 pub mod equation;
 pub mod extra;
+pub mod plot;
 pub mod profile;
 pub mod shapes;
 pub mod sketch;
