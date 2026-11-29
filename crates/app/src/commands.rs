@@ -1,0 +1,638 @@
+//! Feature commands, PropertyManager lifecycle, sketch enter/exit, rebuild.
+
+use bevy::prelude::*;
+use mendy_document::sketch::{EntityKind, Sketch};
+use mendy_document::*;
+use mendy_kernel::Kernel;
+
+use crate::state::*;
+
+pub const NO_SKETCH: FeatureId = FeatureId(0);
+pub const DRAFT_ID: FeatureId = FeatureId(u32::MAX);
+
+/// Non-Send kernel (OpenCascade handles live on the main thread).
+pub struct KernelRes(pub Kernel);
+
+#[derive(Clone, Copy, Debug)]
+pub enum ViewRequest {
+    NormalTo(Frame),
+    Std(crate::camera::StdView),
+    Fit,
+    Previous,
+}
+
+#[derive(Resource, Default)]
+pub struct ViewRequests(pub Vec<ViewRequest>);
+
+/// Selected sketch (tree or active) usable by a feature.
+fn selected_sketch(cad: &Cad) -> Option<FeatureId> {
+    if let Some(s) = &cad.sketch {
+        return Some(s.feature);
+    }
+    for s in &cad.selection {
+        if let Sel::Feature(id) = s {
+            if let Some(FeatureKind::Sketch { .. }) = cad.doc.get(*id).map(|f| &f.kind) {
+                return Some(*id);
+            }
+        }
+    }
+    None
+}
+
+fn selected_edges(cad: &Cad) -> Vec<EdgeRef> {
+    cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e).map(|e| e.edge_ref()) } else { None }).collect()
+}
+
+fn selected_faces(cad: &Cad) -> Vec<FaceRef> {
+    cad.selection.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f).map(|f| f.face_ref()) } else { None }).collect()
+}
+
+fn selected_plane(cad: &Cad) -> Option<PlaneRef> {
+    cad.selection.iter().find_map(|s| sel_to_plane(cad, s))
+}
+
+pub fn sel_to_plane(cad: &Cad, s: &Sel) -> Option<PlaneRef> {
+    match s {
+        Sel::Plane(p) => Some(PlaneRef::Std(*p)),
+        Sel::Face(f) => cad.out.faces.get(*f).filter(|f| f.planar).map(|f| PlaneRef::Face(f.face_ref())),
+        Sel::Feature(id) => match cad.doc.get(*id)?.kind {
+            FeatureKind::RefPlane { .. } => Some(PlaneRef::Feature(*id)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
+    cad.selection.iter().filter_map(|s| if let Sel::Feature(id) = s { cad.doc.get(*id).filter(|f| f.kind.is_tool_feature()).map(|f| f.id) } else { None }).collect()
+}
+
+pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
+    // Feature commands from inside a sketch exit the sketch first.
+    if cad.sketch.is_some() {
+        if cmd.needs_sketch() {
+            exit_sketch(cad, true);
+        } else {
+            return;
+        }
+        if cad.sketch.is_some() {
+            return;
+        }
+    }
+    cad.last_command = Some(cmd);
+    let sketch = selected_sketch(cad).filter(|s| cad.doc.consumer_of(*s).is_none() || cmd.needs_sketch());
+    let draft = match cmd {
+        CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut => FeatureKind::Extrude {
+            sketch: sketch.unwrap_or(NO_SKETCH),
+            cut: cmd == CadCmd::ExtrudeCut,
+            params: if cmd == CadCmd::ExtrudeCut { ExtrudeParams { end: EndCondition::Blind, depth: 10.0, ..Default::default() } } else { ExtrudeParams::default() },
+        },
+        CadCmd::RevolveBoss | CadCmd::RevolveCut => FeatureKind::Revolve { sketch: sketch.unwrap_or(NO_SKETCH), cut: cmd == CadCmd::RevolveCut, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false },
+        CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad) },
+        CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad) },
+        CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad) },
+        CadCmd::CopyBody => {
+            let mut picked: Vec<usize> = vec![];
+            for b in cad.selection.iter().filter_map(|s| cad.body_of(s)) {
+                if !picked.contains(&b) {
+                    picked.push(b);
+                }
+            }
+            if picked.is_empty() && cad.out.bodies.len() == 1 {
+                picked.push(0);
+            }
+            // Start with the copy clear of the original.
+            let step = cad.out.bbox.map_or(50.0, |(lo, hi)| (hi.x - lo.x + 10.0).round());
+            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).collect(), copy: true, count: 1, delta: DVec3::new(step, 0.0, 0.0), origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
+        }
+        CadCmd::Split => FeatureKind::Split {
+            tool: match (sketch, selected_plane(cad)) {
+                (Some(s), _) => SplitTool::Sketch(s),
+                (None, Some(p)) => SplitTool::Plane(p),
+                _ => SplitTool::Sketch(NO_SKETCH),
+            },
+            remove: vec![],
+        },
+        CadCmd::HoleWizard => FeatureKind::Hole { sketch: NO_SKETCH, params: HoleParams::default() },
+        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)) },
+        CadCmd::LinearPattern => FeatureKind::LinearPattern {
+            features: selected_tool_features(cad),
+            dir: selected_edges(cad).first().map(|e| AxisRef::Edge(*e)).unwrap_or(AxisRef::Std(StdAxis::X)),
+            reverse: false,
+            spacing: 20.0,
+            count: 3,
+            dir2: None,
+        },
+        CadCmd::CircularPattern => FeatureKind::CircularPattern {
+            features: selected_tool_features(cad),
+            axis: selected_faces(cad).first().map(|f| AxisRef::Face(*f)).or_else(|| selected_edges(cad).first().map(|e| AxisRef::Edge(*e))).unwrap_or(AxisRef::Std(StdAxis::Y)),
+            reverse: false,
+            angle_deg: 360.0,
+            count: 4,
+            equal_spacing: true,
+        },
+        CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
+    };
+    let focus = match cmd {
+        CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut => PmFocus::Sketch,
+        CadCmd::Fillet | CadCmd::Chamfer => PmFocus::Edges,
+        CadCmd::Shell => PmFocus::Faces,
+        CadCmd::HoleWizard => PmFocus::HoleFace,
+        CadCmd::CopyBody => PmFocus::Bodies,
+        CadCmd::Split => PmFocus::SplitTool,
+        CadCmd::Mirror | CadCmd::RefPlane => PmFocus::Plane,
+        CadCmd::LinearPattern => PmFocus::Axis,
+        CadCmd::CircularPattern => PmFocus::Axis,
+    };
+    let focus = if matches!(cmd, CadCmd::Mirror | CadCmd::LinearPattern | CadCmd::CircularPattern) && selected_tool_features(cad).is_empty() { PmFocus::Features } else { focus };
+    cad.selection.clear();
+    cad.pm = Some(PmState { cmd, editing: None, draft, focus, error: None, preview_dirty: true });
+    if cmd == CadCmd::Split {
+        cad.split_pieces.clear();
+        cad.set_status("Select a sketch, a plane or a planar face to split the body with.");
+    } else if cmd.needs_sketch() && sketch.is_none() {
+        cad.set_status("Select a plane, planar face, or an existing sketch to create the feature's cross-section.");
+    }
+}
+
+pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
+    let Some(f) = cad.doc.get(id).cloned() else { return };
+    let cmd = match &f.kind {
+        FeatureKind::Sketch { .. } => {
+            edit_sketch(cad, id);
+            return;
+        }
+        FeatureKind::Extrude { cut: false, .. } => CadCmd::ExtrudeBoss,
+        FeatureKind::Extrude { cut: true, .. } => CadCmd::ExtrudeCut,
+        FeatureKind::Revolve { cut: false, .. } => CadCmd::RevolveBoss,
+        FeatureKind::Revolve { cut: true, .. } => CadCmd::RevolveCut,
+        FeatureKind::Fillet { .. } => CadCmd::Fillet,
+        FeatureKind::Chamfer { .. } => CadCmd::Chamfer,
+        FeatureKind::Shell { .. } => CadCmd::Shell,
+        FeatureKind::Split { .. } => CadCmd::Split,
+        FeatureKind::CopyBody { .. } => CadCmd::CopyBody,
+        FeatureKind::Hole { .. } => CadCmd::HoleWizard,
+        FeatureKind::Mirror { .. } => CadCmd::Mirror,
+        FeatureKind::LinearPattern { .. } => CadCmd::LinearPattern,
+        FeatureKind::CircularPattern { .. } => CadCmd::CircularPattern,
+        FeatureKind::RefPlane { .. } => CadCmd::RefPlane,
+    };
+    if cad.sketch.is_some() {
+        exit_sketch(cad, true);
+    }
+    let focus = match cmd {
+        CadCmd::Fillet | CadCmd::Chamfer => PmFocus::Edges,
+        CadCmd::Shell => PmFocus::Faces,
+        CadCmd::Mirror | CadCmd::RefPlane => PmFocus::Plane,
+        CadCmd::LinearPattern | CadCmd::CircularPattern => PmFocus::Axis,
+        CadCmd::Split => PmFocus::SplitTool,
+        CadCmd::CopyBody => PmFocus::Bodies,
+        _ => PmFocus::Sketch,
+    };
+    cad.selection.clear();
+    cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, focus, error: None, preview_dirty: true });
+}
+
+pub fn cancel_pm(cad: &mut Cad) {
+    cad.pm = None;
+    cad.preview_tool = None;
+    cad.needs_rebuild = true;
+    cad.set_status("");
+}
+
+pub fn commit_pm(cad: &mut Cad) {
+    let Some(pm) = cad.pm.clone() else { return };
+    if let Some(e) = &pm.error {
+        cad.set_status(format!("Cannot create {}: {e}", pm.cmd.title()));
+        return;
+    }
+    if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } = &pm.draft {
+        if *sketch == NO_SKETCH {
+            cad.set_status("Select a sketch first.");
+            return;
+        }
+    }
+    if let FeatureKind::Hole { sketch: NO_SKETCH, .. } = &pm.draft {
+        cad.set_status("Select a planar face to place the holes on.");
+        return;
+    }
+    if unfinished(&pm.draft) {
+        cad.set_status("Select what to split the body with.");
+        return;
+    }
+    cad.checkpoint();
+    match pm.editing {
+        Some(id) => {
+            if let Some(f) = cad.doc.get_mut(id) {
+                f.kind = pm.draft.clone();
+            }
+        }
+        None => {
+            cad.doc.add_feature(pm.draft.clone());
+        }
+    }
+    cad.pm = None;
+    cad.preview_tool = None;
+    cad.selection.clear();
+    cad.needs_rebuild = true;
+    cad.set_status("");
+}
+
+/// Feed a viewport / tree pick into the focused PropertyManager box.
+/// Returns true when consumed.
+pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
+    let Some(pm) = cad.pm.as_ref() else { return false };
+    let focus = pm.focus;
+    let cmd = pm.cmd;
+    // Resolve refs before borrowing the draft mutably.
+    let face = if let Sel::Face(f) = s { cad.out.faces.get(f).cloned() } else { None };
+    let edge = if let Sel::Edge(e) = s { cad.out.edges.get(e).map(|e| e.edge_ref()) } else { None };
+    let plane = sel_to_plane(cad, &s);
+    let feature = if let Sel::Feature(id) = s { cad.doc.get(id).cloned() } else { None };
+
+    // Extrude/revolve with no sketch yet: picking a plane starts a sketch.
+    if focus == PmFocus::Sketch {
+        if let Some(f) = &feature {
+            if let FeatureKind::Sketch { .. } = f.kind {
+                let pm = cad.pm.as_mut().unwrap();
+                if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } = &mut pm.draft {
+                    *sketch = f.id;
+                    pm.preview_dirty = true;
+                }
+                return true;
+            }
+        }
+        let missing = matches!(cad.pm.as_ref().unwrap().draft, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. });
+        if missing {
+            if let Some(p) = plane {
+                cad.pm = None;
+                start_sketch(cad, p, AfterSketch::Command(cmd));
+                return true;
+            }
+        }
+        return false;
+    }
+    if focus == PmFocus::Bodies {
+        let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)) else { return false };
+        let pm = cad.pm.as_mut().unwrap();
+        if let FeatureKind::CopyBody { bodies, .. } = &mut pm.draft {
+            toggle(bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
+            pm.preview_dirty = true;
+            return true;
+        }
+        return false;
+    }
+    if focus == PmFocus::SplitTool {
+        let picked = match feature.as_ref().map(|f| (&f.kind, f.id)) {
+            Some((FeatureKind::Sketch { .. }, id)) => Some(SplitTool::Sketch(id)),
+            _ => plane.map(SplitTool::Plane),
+        };
+        let pm = cad.pm.as_mut().unwrap();
+        if let (Some(t), FeatureKind::Split { tool, remove }) = (picked, &mut pm.draft) {
+            *tool = t;
+            remove.clear();
+            pm.preview_dirty = true;
+            return true;
+        }
+        return false;
+    }
+    if focus == PmFocus::HoleFace {
+        if let Some(f) = &face {
+            if f.planar {
+                let params = match &cad.pm.as_ref().unwrap().draft {
+                    FeatureKind::Hole { params, .. } => params.clone(),
+                    _ => HoleParams::default(),
+                };
+                let editing = cad.pm.as_ref().unwrap().editing;
+                if editing.is_none() {
+                    cad.pm = None;
+                    start_sketch(cad, PlaneRef::Face(f.face_ref()), AfterSketch::Hole(params));
+                    if let Some(sess) = &mut cad.sketch {
+                        sess.tool = SketchTool::Point;
+                    }
+                    cad.set_status("Click to place hole centers. Use Smart Dimension to locate them, then click the confirmation corner.");
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    let pm = cad.pm.as_mut().unwrap();
+    let mut used = false;
+    match (&mut pm.draft, focus) {
+        (FeatureKind::Fillet { edges, faces, .. } | FeatureKind::Chamfer { edges, faces, .. }, _) => {
+            if let Some(e) = edge {
+                toggle(edges, e, |a, b| a.mid.distance(b.mid) < 1e-6);
+                used = true;
+            } else if let Some(f) = &face {
+                toggle(faces, f.face_ref(), |a, b| a.point.distance(b.point) < 1e-6);
+                used = true;
+            }
+        }
+        (FeatureKind::Shell { faces, .. }, _) => {
+            if let Some(f) = &face {
+                toggle(faces, f.face_ref(), |a, b| a.point.distance(b.point) < 1e-6);
+                used = true;
+            }
+        }
+        (FeatureKind::Mirror { plane: pl, .. }, PmFocus::Plane) | (FeatureKind::RefPlane { base: pl, .. }, PmFocus::Plane) => {
+            if let Some(p) = plane {
+                *pl = p;
+                used = true;
+            }
+        }
+        (FeatureKind::Mirror { features, .. } | FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. }, PmFocus::Features) => {
+            if let Some(f) = &feature {
+                if f.kind.is_tool_feature() {
+                    toggle(features, f.id, |a, b| a == b);
+                    used = true;
+                }
+            }
+        }
+        (FeatureKind::LinearPattern { dir, .. }, PmFocus::Axis) | (FeatureKind::CircularPattern { axis: dir, .. }, PmFocus::Axis) => {
+            if let Some(e) = edge {
+                *dir = AxisRef::Edge(e);
+                used = true;
+            } else if let Some(f) = &face {
+                *dir = AxisRef::Face(f.face_ref());
+                used = true;
+            }
+        }
+        (FeatureKind::LinearPattern { dir2, .. }, PmFocus::Axis2) => {
+            let a = edge.map(AxisRef::Edge).or(face.as_ref().map(|f| AxisRef::Face(f.face_ref())));
+            if let Some(a) = a {
+                let (rev, sp, c) = dir2.map(|d| (d.1, d.2, d.3)).unwrap_or((false, 20.0, 2));
+                *dir2 = Some((a, rev, sp, c));
+                used = true;
+            }
+        }
+        _ => {}
+    }
+    if used {
+        pm.preview_dirty = true;
+    }
+    used
+}
+
+fn toggle<T: Clone>(v: &mut Vec<T>, x: T, eq: impl Fn(&T, &T) -> bool) {
+    if let Some(i) = v.iter().position(|y| eq(y, &x)) {
+        v.remove(i);
+    } else {
+        v.push(x);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Sketch session
+// ---------------------------------------------------------------------
+
+pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
+    let Some(frame) = cad.plane_ref_frame(&plane) else {
+        cad.set_status("Could not resolve the sketch plane.");
+        return;
+    };
+    let before = cad.doc.clone();
+    cad.checkpoint();
+    let id = cad.doc.add_feature(FeatureKind::Sketch { plane, sketch: Sketch::new() });
+    cad.selection.clear();
+    cad.pm = None;
+    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Line, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
+    cad.cm_tab = CmTab::Sketch;
+    cad.needs_rebuild = true;
+    cad.view_requests.push(ViewRequest::NormalTo(frame));
+}
+
+pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
+    if cad.sketch.as_ref().is_some_and(|s| s.feature == id) {
+        return;
+    }
+    if cad.sketch.is_some() {
+        exit_sketch(cad, true);
+    }
+    let Some(frame) = cad.out.frames.get(&id).copied().or_else(|| {
+        let plane = match &cad.doc.get(id)?.kind {
+            FeatureKind::Sketch { plane, .. } => *plane,
+            _ => return None,
+        };
+        cad.plane_ref_frame(&plane)
+    }) else {
+        cad.set_status("The sketch plane could not be found.");
+        return;
+    };
+    let before = cad.doc.clone();
+    cad.pm = None;
+    cad.selection.clear();
+    if let Some(s) = cad.doc.sketch_mut(id) {
+        s.solve();
+    }
+    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: false, before, after: AfterSketch::None, modify: None, drag: None });
+    cad.cm_tab = CmTab::Sketch;
+    cad.needs_rebuild = true;
+    cad.view_requests.push(ViewRequest::NormalTo(frame));
+}
+
+pub fn exit_sketch(cad: &mut Cad, keep: bool) {
+    if keep {
+        crate::sketch_mode::finish_spline(cad, false);
+        if let Some(sk) = cad.active_sketch_mut() {
+            sk.prune_orphans();
+        }
+    }
+    let Some(sess) = cad.sketch.take() else { return };
+    cad.selection.clear();
+    cad.cursor_sk = None;
+    cad.needs_rebuild = true;
+    if !keep {
+        cad.doc = Document { globals: std::mem::take(&mut cad.doc.globals), ..sess.before };
+        cad.set_status("Sketch changes discarded.");
+        return;
+    }
+    let empty = cad.doc.sketch(sess.feature).is_none_or(|s| s.live_entities().next().is_none());
+    if empty && sess.is_new {
+        // Nothing drawn: drop the sketch silently, like SolidWorks.
+        cad.doc = Document { globals: std::mem::take(&mut cad.doc.globals), ..sess.before };
+        return;
+    }
+    match sess.after {
+        AfterSketch::None => {
+            cad.selection = vec![Sel::Feature(sess.feature)];
+        }
+        AfterSketch::Command(cmd) => {
+            cad.selection = vec![Sel::Feature(sess.feature)];
+            cad.out.frames.insert(sess.feature, sess.frame);
+            start_command(cad, cmd);
+        }
+        AfterSketch::Hole(params) => {
+            let has_points = cad.doc.sketch(sess.feature).is_some_and(|s| s.live_entities().any(|(_, e)| matches!(e.kind, EntityKind::Point { .. })));
+            if has_points {
+                cad.doc.add_feature(FeatureKind::Hole { sketch: sess.feature, params });
+            } else {
+                cad.set_status("No hole positions were placed.");
+                cad.doc = Document { globals: std::mem::take(&mut cad.doc.globals), ..sess.before };
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Rebuild
+// ---------------------------------------------------------------------
+
+/// Commands still waiting for their sketch or tool.
+fn unfinished(k: &FeatureKind) -> bool {
+    matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. })
+}
+
+pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+    if cad.needs_rebuild {
+        let errors = cad.doc.apply_equations();
+        cad.eq_errors = errors;
+    }
+    let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || (cad.pm.is_some() && cad.needs_rebuild);
+    if preview {
+        let pm = cad.pm.clone().unwrap();
+        let mut doc = cad.doc.clone();
+        let (idx, id) = match pm.editing {
+            Some(id) => {
+                let i = doc.index_of(id).unwrap_or(doc.features.len());
+                if let Some(f) = doc.get_mut(id) {
+                    f.kind = pm.draft.clone();
+                }
+                (i, id)
+            }
+            None => {
+                let at = doc.active_len();
+                doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false });
+                doc.rollback = None;
+                (at, DRAFT_ID)
+            }
+        };
+        let skip = unfinished(&pm.draft);
+        let upto = if skip { idx } else { idx + 1 };
+        let full = kernel.0.rebuild(&doc, Some(upto));
+        let err = full.errors.get(&id).cloned();
+        cad.preview_tool = if skip || err.is_some() { None } else { kernel.0.tool_mesh(id).or_else(|| kernel.0.body_mesh()) };
+        cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
+        cad.split_edges = if cad.split_pieces.is_empty() { vec![] } else { full.edges.iter().map(|e| e.points.clone()).collect() };
+        // Picks must refer to the model as it is before this feature.
+        let out = kernel.0.rebuild(&doc, Some(idx));
+        cad.preview_version += 1;
+        cad.out = out;
+        cad.refresh_hidden();
+        cad.out_version += 1;
+        let pm = cad.pm.as_mut().unwrap();
+        pm.error = if skip { None } else { err };
+        pm.preview_dirty = false;
+        cad.needs_rebuild = false;
+        return;
+    }
+    if !cad.needs_rebuild {
+        return;
+    }
+    let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
+    let problems = kernel.0.sync_converted(&mut cad.doc);
+    let mut out = kernel.0.rebuild(&cad.doc, upto);
+    out.errors.extend(problems);
+    cad.out = out;
+    cad.refresh_hidden();
+    cad.out_version += 1;
+    cad.needs_rebuild = false;
+    // Keep the session frame in sync with the (possibly moved) face.
+    let frame = cad.sketch.as_ref().and_then(|s| cad.out.frames.get(&s.feature).copied());
+    if let (Some(f), Some(s)) = (frame, cad.sketch.as_mut()) {
+        s.frame = f;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------
+
+/// Ask before throwing away unsaved work. Returns false to abort.
+pub fn confirm_discard(cad: &mut Cad) -> bool {
+    if !cad.dirty_file {
+        return true;
+    }
+    let answer = rfd::MessageDialog::new().set_title("Mendy CAD").set_description(format!("Save changes to {}?", cad.doc.name)).set_buttons(rfd::MessageButtons::YesNoCancel).show();
+    match answer {
+        rfd::MessageDialogResult::Yes => {
+            save_doc(cad, false);
+            !cad.dirty_file
+        }
+        rfd::MessageDialogResult::No => true,
+        _ => false,
+    }
+}
+
+pub fn new_doc(cad: &mut Cad) {
+    if confirm_discard(cad) {
+        reset_doc(cad);
+    }
+}
+
+fn reset_doc(cad: &mut Cad) {
+    let fresh = Cad { reverse_wheel: cad.reverse_wheel, out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
+    *cad = fresh;
+    cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
+}
+
+pub fn open_doc(cad: &mut Cad) {
+    if !confirm_discard(cad) {
+        return;
+    }
+    let Some(path) = rfd::FileDialog::new().add_filter("Mendy CAD Part", &["mendy"]).pick_file() else { return };
+    match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Document::from_json(&s)) {
+        Ok(doc) => {
+            reset_doc(cad);
+            cad.doc = doc;
+            cad.path = Some(path);
+            cad.needs_rebuild = true;
+            cad.view_requests.push(ViewRequest::Fit);
+        }
+        Err(e) => cad.set_status(format!("Open failed: {e}")),
+    }
+}
+
+pub fn save_doc(cad: &mut Cad, save_as: bool) {
+    if cad.sketch.is_some() {
+        exit_sketch(cad, true);
+    }
+    let path = match (&cad.path, save_as) {
+        (Some(p), false) => p.clone(),
+        _ => {
+            let Some(mut p) = rfd::FileDialog::new().add_filter("Mendy CAD Part", &["mendy"]).set_file_name(format!("{}.mendy", cad.doc.name)).save_file() else { return };
+            if p.extension().is_none() {
+                p.set_extension("mendy");
+            }
+            p
+        }
+    };
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        cad.doc.name = stem.to_string();
+    }
+    match std::fs::write(&path, cad.doc.to_json()) {
+        Ok(()) => {
+            cad.set_status(format!("Saved {}", path.display()));
+            cad.path = Some(path);
+            cad.dirty_file = false;
+        }
+        Err(e) => cad.set_status(format!("Save failed: {e}")),
+    }
+}
+
+pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild {
+        cad.set_status("Finish the current sketch or command before exporting.");
+        return;
+    }
+    let (name, ext) = if step { ("STEP AP214", "step") } else { ("STL", "stl") };
+    let Some(mut p) = rfd::FileDialog::new().add_filter(name, &[ext]).set_file_name(format!("{}.{ext}", cad.doc.name)).save_file() else { return };
+    if p.extension().is_none() {
+        p.set_extension(ext);
+    }
+    let r = if step { kernel.0.export_step(&p) } else { kernel.0.export_stl(&p) };
+    match r {
+        Ok(()) => cad.set_status(format!("Exported {}", p.display())),
+        Err(e) => cad.set_status(format!("Export failed: {e}")),
+    }
+}

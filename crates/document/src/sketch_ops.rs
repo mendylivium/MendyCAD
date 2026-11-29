@@ -1,0 +1,901 @@
+//! Sketch editing operations that need geometry: Power Trim, intersections.
+
+use glam::{DVec2, DVec3};
+use std::f64::consts::TAU;
+
+use crate::document::{EdgeRef, Frame};
+use crate::sketch::{Constraint, EdgeSpot, EntityId, EntityKind, OffsetItem, PointId, Sketch, angle_of};
+
+#[derive(Clone, Copy, Debug)]
+enum Curve {
+    Seg(DVec2, DVec2),
+    /// center, radius, start angle, sweep (CCW, TAU for full circle)
+    Arc(DVec2, f64, f64, f64),
+}
+
+fn curve_of(s: &Sketch, e: EntityId) -> Option<Curve> {
+    match s.entities[e].kind {
+        EntityKind::Line { a, b } => Some(Curve::Seg(s.p(a), s.p(b))),
+        EntityKind::Circle { center, radius } => Some(Curve::Arc(s.p(center), radius, 0.0, TAU)),
+        EntityKind::Arc { center, start, end } => {
+            let c = s.p(center);
+            let a0 = angle_of(s.p(start) - c);
+            let mut sw = (angle_of(s.p(end) - c) - a0).rem_euclid(TAU);
+            if sw < 1e-9 {
+                sw = TAU;
+            }
+            Some(Curve::Arc(c, s.p(start).distance(c), a0, sw))
+        }
+        EntityKind::Point { .. } | EntityKind::Spline { .. } => None,
+    }
+}
+
+/// Parameter of point `p` on curve: t∈[0,1] for segments, angle offset
+/// from the start for arcs.
+fn param(c: &Curve, p: DVec2) -> f64 {
+    match *c {
+        Curve::Seg(a, b) => {
+            let d = b - a;
+            (p - a).dot(d) / d.length_squared().max(1e-18)
+        }
+        Curve::Arc(ctr, _, a0, _) => (angle_of(p - ctr) - a0).rem_euclid(TAU),
+    }
+}
+
+fn on_curve(c: &Curve, p: DVec2, tol: f64) -> bool {
+    match *c {
+        Curve::Seg(..) => {
+            let t = param(c, p);
+            t >= -tol && t <= 1.0 + tol
+        }
+        Curve::Arc(_, _, _, sw) => {
+            if sw >= TAU - 1e-9 {
+                return true;
+            }
+            let t = param(c, p);
+            t <= sw + tol || t >= TAU - tol
+        }
+    }
+}
+
+fn intersect(a: &Curve, b: &Curve) -> Vec<DVec2> {
+    let mut pts = vec![];
+    match (*a, *b) {
+        (Curve::Seg(p, q), Curve::Seg(r, s)) => {
+            let d1 = q - p;
+            let d2 = s - r;
+            let den = d1.perp_dot(d2);
+            if den.abs() > 1e-12 {
+                let t = (r - p).perp_dot(d2) / den;
+                pts.push(p + d1 * t);
+            }
+        }
+        (Curve::Seg(p, q), Curve::Arc(c, r, ..)) | (Curve::Arc(c, r, ..), Curve::Seg(p, q)) => {
+            let d = q - p;
+            let f = p - c;
+            let (aa, bb, cc) = (d.dot(d), 2.0 * f.dot(d), f.dot(f) - r * r);
+            let disc = bb * bb - 4.0 * aa * cc;
+            if disc >= -1e-12 && aa > 1e-18 {
+                let sq = disc.max(0.0).sqrt();
+                for t in [(-bb - sq) / (2.0 * aa), (-bb + sq) / (2.0 * aa)] {
+                    pts.push(p + d * t);
+                }
+            }
+        }
+        (Curve::Arc(c1, r1, ..), Curve::Arc(c2, r2, ..)) => {
+            let dv = c2 - c1;
+            let dd = dv.length();
+            if dd > 1e-12 && dd <= r1 + r2 + 1e-9 && dd >= (r1 - r2).abs() - 1e-9 {
+                let a = (r1 * r1 - r2 * r2 + dd * dd) / (2.0 * dd);
+                let h = (r1 * r1 - a * a).max(0.0).sqrt();
+                let m = c1 + dv * (a / dd);
+                let perp = DVec2::new(-dv.y, dv.x) / dd;
+                pts.push(m + perp * h);
+                pts.push(m - perp * h);
+            }
+        }
+    }
+    let tol = 1e-7;
+    pts.into_iter().filter(|p| on_curve(a, *p, tol) && on_curve(b, *p, tol)).collect()
+}
+
+/// All intersection points between entity `e` and other live entities, with
+/// the entity they hit.
+pub fn intersections(s: &Sketch, e: EntityId) -> Vec<(DVec2, EntityId)> {
+    let Some(c) = curve_of(s, e) else { return vec![] };
+    let mut out = vec![];
+    for (o, _) in s.live_entities() {
+        if o == e {
+            continue;
+        }
+        let Some(oc) = curve_of(s, o) else { continue };
+        for p in intersect(&c, &oc) {
+            out.push((p, o));
+        }
+    }
+    out
+}
+
+fn new_point_on(s: &mut Sketch, p: DVec2, other: Option<EntityId>) -> PointId {
+    // Reuse an existing point when the intersection is at one.
+    if let Some((i, _)) = s.points.iter().enumerate().find(|(_, q)| !q.deleted && q.pos.distance(p) < 1e-7) {
+        return i;
+    }
+    let id = s.add_point(p);
+    if let Some(o) = other {
+        match s.entities[o].kind {
+            EntityKind::Line { .. } => {
+                s.add_constraint(Constraint::PointOnLine(id, o), p);
+            }
+            EntityKind::Circle { .. } | EntityKind::Arc { .. } => {
+                s.add_constraint(Constraint::PointOnCircle(id, o), p);
+            }
+            _ => {}
+        }
+    }
+    id
+}
+
+/// Remove constraints that reference a point that is no longer used by
+/// entity `e` but was before (SolidWorks drops relations on trimmed ends).
+fn drop_point_constraints_for(s: &mut Sketch, e: EntityId, p: PointId) {
+    for c in s.constraints.iter_mut() {
+        if c.deleted {
+            continue;
+        }
+        let hits_e = c.kind.entities().contains(&e);
+        let hits_p = c.kind.points().contains(&p);
+        if hits_e && hits_p {
+            c.deleted = true;
+        }
+    }
+}
+
+fn cleanup_point(s: &mut Sketch, p: PointId) {
+    if p == crate::sketch::ORIGIN {
+        return;
+    }
+    let used = s.live_entities().any(|(id, _)| s.entity_points(id).contains(&p));
+    if !used {
+        s.points[p].deleted = true;
+        for c in s.constraints.iter_mut() {
+            if !c.deleted && c.kind.points().contains(&p) {
+                c.deleted = true;
+            }
+        }
+    }
+}
+
+/// Power Trim: remove the piece of entity `e` around `click` that is bounded
+/// by its nearest intersections. Returns `true` when something changed.
+pub fn trim(s: &mut Sketch, e: EntityId, click: DVec2) -> bool {
+    if s.entities[e].converted.is_some() {
+        // Trimming breaks the On Edge link; the pieces stay fixed in place.
+        let (np, nc) = (s.points.len(), s.constraints.len());
+        s.entities[e].converted = None;
+        let changed = trim(s, e, click);
+        s.points[np..].iter_mut().for_each(|p| p.fixed = true);
+        s.constraints[nc..].iter_mut().for_each(|c| c.deleted = true);
+        return changed;
+    }
+    let Some(curve) = curve_of(s, e) else {
+        s.delete_entity(e);
+        return true;
+    };
+    let tc = param(&curve, click);
+    let hits = intersections(s, e);
+    let kind = s.entities[e].kind;
+    match (curve, kind) {
+        (Curve::Seg(..), EntityKind::Line { a, b }) | (Curve::Arc(..), EntityKind::Arc { start: a, end: b, .. }) => {
+            let end_param = match curve {
+                Curve::Seg(..) => 1.0,
+                Curve::Arc(_, _, _, sw) => sw,
+            };
+            let eps = 1e-6 * end_param.max(1.0);
+            let mut lo: Option<(f64, DVec2, EntityId)> = None;
+            let mut hi: Option<(f64, DVec2, EntityId)> = None;
+            for (p, o) in hits {
+                let t = param(&curve, p);
+                let t = if matches!(curve, Curve::Arc(..)) && t > end_param + eps { t - TAU } else { t };
+                if t <= eps || t >= end_param - eps {
+                    continue;
+                }
+                if t < tc && lo.is_none_or(|l| t > l.0) {
+                    lo = Some((t, p, o));
+                }
+                if t > tc && hi.is_none_or(|h| t < h.0) {
+                    hi = Some((t, p, o));
+                }
+            }
+            match (lo, hi) {
+                (None, None) => s.delete_entity(e),
+                (None, Some((_, p, o))) => {
+                    let np = new_point_on(s, p, Some(o));
+                    drop_point_constraints_for(s, e, a);
+                    set_start(s, e, np);
+                    cleanup_point(s, a);
+                }
+                (Some((_, p, o)), None) => {
+                    let np = new_point_on(s, p, Some(o));
+                    drop_point_constraints_for(s, e, b);
+                    set_end(s, e, np);
+                    cleanup_point(s, b);
+                }
+                (Some((_, pl, ol)), Some((_, ph, oh))) => {
+                    let p_lo = new_point_on(s, pl, Some(ol));
+                    let p_hi = new_point_on(s, ph, Some(oh));
+                    drop_point_constraints_for(s, e, b);
+                    set_end(s, e, p_lo);
+                    let construction = s.entities[e].construction;
+                    let new_kind = match kind {
+                        EntityKind::Line { .. } => EntityKind::Line { a: p_hi, b },
+                        EntityKind::Arc { center, .. } => EntityKind::Arc { center, start: p_hi, end: b },
+                        _ => unreachable!(),
+                    };
+                    let ne = s.add_entity(new_kind, construction);
+                    // Keep straight pieces collinear / arc pieces concentric & equal.
+                    match kind {
+                        EntityKind::Line { .. } => {
+                            s.add_constraint(Constraint::Collinear(e, ne), DVec2::ZERO);
+                        }
+                        _ => {
+                            s.add_constraint(Constraint::Equal(e, ne), DVec2::ZERO);
+                        }
+                    }
+                }
+            }
+            true
+        }
+        (Curve::Arc(..), EntityKind::Circle { center, .. }) => {
+            let mut ts: Vec<(f64, DVec2, EntityId)> = hits.into_iter().map(|(p, o)| (param(&curve, p), p, o)).collect();
+            ts.sort_by(|x, y| x.0.total_cmp(&y.0));
+            ts.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9);
+            if ts.len() < 2 {
+                s.delete_entity(e);
+                return true;
+            }
+            // Neighbours of tc going around the circle.
+            let hi = ts.iter().find(|t| t.0 > tc).copied().unwrap_or(ts[0]);
+            let lo = ts.iter().rev().find(|t| t.0 < tc).copied().unwrap_or(*ts.last().unwrap());
+            let p_hi = new_point_on(s, hi.1, Some(hi.2));
+            let p_lo = new_point_on(s, lo.1, Some(lo.2));
+            // Remaining arc runs CCW from hi to lo.
+            s.entities[e].kind = EntityKind::Arc { center, start: p_hi, end: p_lo };
+            true
+        }
+        _ => false,
+    }
+}
+
+fn set_start(s: &mut Sketch, e: EntityId, p: PointId) {
+    match &mut s.entities[e].kind {
+        EntityKind::Line { a, .. } => *a = p,
+        EntityKind::Arc { start, .. } => *start = p,
+        _ => {}
+    }
+}
+
+fn set_end(s: &mut Sketch, e: EntityId, p: PointId) {
+    match &mut s.entities[e].kind {
+        EntityKind::Line { b, .. } => *b = p,
+        EntityKind::Arc { end, .. } => *end = p,
+        _ => {}
+    }
+}
+
+
+// ---------------------------------------------------------------------
+// Shared helpers
+// ---------------------------------------------------------------------
+
+fn ends(s: &Sketch, e: EntityId) -> Option<(PointId, PointId)> {
+    match s.entities[e].kind {
+        EntityKind::Line { a, b } | EntityKind::Arc { start: a, end: b, .. } => Some((a, b)),
+        _ => None,
+    }
+}
+
+/// Solve after adding relations from index `first` on. Redundant new ones are
+/// dropped, so the geometry is always kept. Returns false if any were.
+fn settle(s: &mut Sketch, first: usize) -> bool {
+    let mut all = true;
+    for _ in 0..8 {
+        s.solve();
+        let bad: Vec<usize> = s.report.bad_constraints.iter().copied().filter(|c| *c >= first).collect();
+        if bad.is_empty() {
+            break;
+        }
+        all = false;
+        bad.into_iter().for_each(|c| s.delete_constraint(c));
+    }
+    all
+}
+
+/// Direction in which a curve leaves the sketch at end point `p`
+/// (continuing past the end), with the entity it belongs to.
+pub fn exit_dir(s: &Sketch, p: PointId) -> Option<(DVec2, EntityId)> {
+    let (e, ent) = s.entities.iter().enumerate().rev().find(|(i, e)| !e.deleted && !e.construction && ends(s, *i).is_some_and(|(a, b)| a == p || b == p))?;
+    let d = match ent.kind {
+        EntityKind::Line { a, b } => if b == p { s.p(b) - s.p(a) } else { s.p(a) - s.p(b) },
+        EntityKind::Arc { center, start, .. } => {
+            let t = (s.p(p) - s.p(center)).perp();
+            if start == p { -t } else { t }
+        }
+        _ => return None,
+    };
+    Some((d.try_normalize()?, e))
+}
+
+/// Center and CCW flag of the arc from `p` (leaving along `dir`) to `q`.
+pub fn tangent_arc_center(p: DVec2, dir: DVec2, q: DVec2) -> Option<(DVec2, bool)> {
+    let pq = q - p;
+    let n = dir.perp();
+    let h = n.dot(pq);
+    if h.abs() < 1e-4 * pq.length() || pq.length() < 1e-9 {
+        return None;
+    }
+    Some((p + n * (pq.length_squared() / (2.0 * h)), h > 0.0))
+}
+
+/// Add the arc tangent to whatever ends at `p`, running to point `q`.
+pub fn tangent_arc(s: &mut Sketch, p: PointId, q: PointId) -> Option<EntityId> {
+    let (dir, prev) = exit_dir(s, p)?;
+    let (c, ccw) = tangent_arc_center(s.p(p), dir, s.p(q))?;
+    let center = s.add_point(c);
+    let (start, end) = if ccw { (p, q) } else { (q, p) };
+    let e = s.add_entity(EntityKind::Arc { center, start, end }, false);
+    let n = s.constraints.len();
+    s.add_constraint(Constraint::Tangent(prev, e), DVec2::ZERO);
+    settle(s, n);
+    Some(e)
+}
+
+// ---------------------------------------------------------------------
+// Sketch Fillet
+// ---------------------------------------------------------------------
+
+/// The two lines meeting at `p`, if exactly two do.
+pub fn corner_lines(s: &Sketch, p: PointId) -> Option<(EntityId, EntityId)> {
+    let l: Vec<EntityId> = s.live_entities().filter(|(i, e)| !e.construction && s.line_points(*i).is_some_and(|(a, b)| a == p || b == p)).map(|(i, _)| i).collect();
+    (l.len() == 2).then(|| (l[0], l[1]))
+}
+
+/// Round the corner of two lines (meeting, or extended/trimmed to meet).
+pub fn fillet(s: &mut Sketch, l1: EntityId, l2: EntityId, r: f64) -> Result<EntityId, String> {
+    let (Some((a1, b1)), Some((a2, b2))) = (s.line_points(l1), s.line_points(l2)) else { return Err("Select two lines or their corner.".into()) };
+    if l1 == l2 || s.entities[l1].converted.is_some() || s.entities[l2].converted.is_some() {
+        return Err("Converted entities cannot be filleted.".into());
+    }
+    let (u, v) = (s.p(b1) - s.p(a1), s.p(b2) - s.p(a2));
+    let den = u.perp_dot(v);
+    if den.abs() < 1e-9 * u.length() * v.length() || r <= 0.0 {
+        return Err("Parallel lines cannot be filleted.".into());
+    }
+    let x = s.p(a1) + u * ((s.p(a2) - s.p(a1)).perp_dot(v) / den);
+    let split = |s: &Sketch, a: PointId, b: PointId| if s.p(a).distance(x) < s.p(b).distance(x) { (a, b) } else { (b, a) };
+    let (near1, far1) = split(s, a1, b1);
+    let (near2, far2) = split(s, a2, b2);
+    let (d1, d2) = ((s.p(far1) - x).normalize_or_zero(), (s.p(far2) - x).normalize_or_zero());
+    let half = d1.dot(d2).clamp(-1.0, 1.0).acos() / 2.0;
+    let t = r / half.tan();
+    if t >= s.p(far1).distance(x) - 1e-9 || t >= s.p(far2).distance(x) - 1e-9 {
+        return Err("The radius is too large for these lines.".into());
+    }
+    let center = s.add_point(x + (d1 + d2).normalize() * (r / half.sin()));
+    let t1 = s.add_point(x + d1 * t);
+    let t2 = s.add_point(x + d2 * t);
+    let replace = |s: &mut Sketch, l: EntityId, old: PointId, new: PointId| {
+        if let EntityKind::Line { a, b } = &mut s.entities[l].kind {
+            if *a == old { *a = new } else { *b = new }
+        }
+    };
+    replace(s, l1, near1, t1);
+    replace(s, l2, near2, t2);
+    let (start, end) = if d1.perp_dot(d2) > 0.0 { (t2, t1) } else { (t1, t2) };
+    let e = s.add_entity(EntityKind::Arc { center, start, end }, false);
+    let n = s.constraints.len();
+    s.add_constraint(Constraint::Tangent(l1, e), DVec2::ZERO);
+    s.add_constraint(Constraint::Tangent(l2, e), DVec2::ZERO);
+    let mid = x - (d1 + d2).normalize() * r * 0.6;
+    s.add_constraint(Constraint::Radius { e, value: r }, mid);
+    // Keep a virtual sharp when relations, dimensions or other geometry still
+    // refer to the corner.
+    for (l, p) in [(l1, near1), (l2, near2)] {
+        let referenced = s.live_constraints().any(|(i, c)| i < n && c.kind.points().contains(&p));
+        let used = s.live_entities().any(|(i, _)| s.entity_points(i).contains(&p));
+        if referenced || used {
+            if !used && p != crate::sketch::ORIGIN {
+                s.add_entity(EntityKind::Point { p }, true);
+            }
+            s.add_constraint(Constraint::PointOnLine(p, l), DVec2::ZERO);
+        } else {
+            cleanup_point(s, p);
+        }
+    }
+    settle(s, n);
+    Ok(e)
+}
+
+// ---------------------------------------------------------------------
+// Offset Entities
+// ---------------------------------------------------------------------
+
+/// Connected lines/arcs through `e`, in order, each with a flag telling
+/// whether it is traversed start→end. The bool is true for closed chains.
+pub fn chain(s: &Sketch, e: EntityId) -> (Vec<(EntityId, bool)>, bool) {
+    let Some((a, b)) = ends(s, e) else { return (vec![(e, true)], true) };
+    let next = |p: PointId, not: EntityId| -> Option<EntityId> {
+        let v: Vec<EntityId> = s.live_entities().filter(|(i, en)| *i != not && !en.construction && ends(s, *i).is_some_and(|(x, y)| x == p || y == p)).map(|(i, _)| i).collect();
+        (v.len() == 1).then(|| v[0])
+    };
+    let mut out = vec![(e, true)];
+    let (mut cur, mut p) = (e, b);
+    while let Some(n) = next(p, cur) {
+        if n == e {
+            return (out, true);
+        }
+        if out.iter().any(|o| o.0 == n) {
+            break;
+        }
+        let (x, y) = ends(s, n).unwrap();
+        out.push((n, x == p));
+        p = if x == p { y } else { x };
+        cur = n;
+    }
+    let (mut cur, mut p) = (e, a);
+    while let Some(n) = next(p, cur) {
+        if out.iter().any(|o| o.0 == n) {
+            break;
+        }
+        let (x, y) = ends(s, n).unwrap();
+        out.insert(0, (n, y == p));
+        p = if x == p { y } else { x };
+        cur = n;
+    }
+    (out, false)
+}
+
+/// Offset the chain through `e` by `dist`, towards `side`.
+/// Ok(false) means the copy was made without a driving offset relation.
+pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2) -> Result<bool, String> {
+    if dist <= 0.0 {
+        return Err("Enter a positive offset distance.".into());
+    }
+    let n0 = s.constraints.len();
+    match s.entities[e].kind {
+        EntityKind::Point { .. } => return Err("Points cannot be offset.".into()),
+        EntityKind::Spline { .. } => return Err("Splines cannot be offset yet.".into()),
+        EntityKind::Circle { center, radius } => {
+            let sign = if s.p(center).distance(side) > radius { 1.0 } else { -1.0 };
+            if radius + sign * dist <= 1e-9 {
+                return Err("The offset is larger than the radius.".into());
+            }
+            let k = s.add_point(s.p(center));
+            let dst = s.add_entity(EntityKind::Circle { center: k, radius: radius + sign * dist }, false);
+            s.add_constraint(Constraint::Offset { items: vec![OffsetItem::Round { src: e, dst, sign }], value: dist }, s.p(center) + DVec2::X * (radius + sign * dist / 2.0));
+            return Ok(settle(s, n0));
+        }
+        _ => {}
+    }
+    let (ch, closed) = chain(s, e);
+    // Left of travel = positive. Decide from the picked entity (never reversed).
+    let left = match curve_of(s, e).unwrap() {
+        Curve::Seg(a, b) => (b - a).perp_dot(side - a) > 0.0,
+        Curve::Arc(c, r, ..) => c.distance(side) < r,
+    };
+    let off = if left { dist } else { -dist };
+    // Signed change of radius for an arc: left of a CCW arc is inwards.
+    let grow = |fwd: bool| if fwd { -off } else { off };
+    let mut curves = vec![];
+    for &(i, fwd) in &ch {
+        curves.push(match curve_of(s, i).unwrap() {
+            Curve::Seg(a, b) => {
+                let n = (b - a).normalize_or_zero().perp() * if fwd { off } else { -off };
+                Curve::Seg(a + n, b + n)
+            }
+            Curve::Arc(c, r, a0, sw) => {
+                let r2 = r + grow(fwd);
+                if r2 <= 1e-9 {
+                    return Err("The offset is larger than an arc radius.".into());
+                }
+                Curve::Arc(c, r2, a0, sw)
+            }
+        });
+    }
+    let end_of = |c: &Curve, at_start: bool| match *c {
+        Curve::Seg(a, b) => if at_start { a } else { b },
+        Curve::Arc(k, r, a0, sw) => k + DVec2::from_angle(if at_start { a0 } else { a0 + sw }) * r,
+    };
+    // Infinite versions, for joining neighbours.
+    let cross = |a: &Curve, b: &Curve, near: DVec2| -> Option<DVec2> {
+        let full = |c: &Curve| match *c {
+            Curve::Seg(p, q) => {
+                let d = (q - p).normalize_or_zero() * 1e5;
+                Curve::Seg(p - d, q + d)
+            }
+            Curve::Arc(k, r, ..) => Curve::Arc(k, r, 0.0, TAU),
+        };
+        intersect(&full(a), &full(b)).into_iter().min_by(|x, y| x.distance(near).total_cmp(&y.distance(near)))
+    };
+    let m = ch.len();
+    // Joint i sits before element i; an open chain has m + 1 of them.
+    let joints = if closed { m } else { m + 1 };
+    let (mut pos, mut smooth) = (vec![], vec![]);
+    for j in 0..joints {
+        let before = if j > 0 { Some(j - 1) } else if closed { Some(m - 1) } else { None };
+        let after = (j < m).then_some(j);
+        let e_before = before.map(|b| end_of(&curves[b], !ch[b].1));
+        let e_after = after.map(|a| end_of(&curves[a], ch[a].1));
+        match (e_before, e_after) {
+            (Some(x), Some(y)) if x.distance(y) < 1e-6 => {
+                pos.push(x);
+                smooth.push(true);
+            }
+            (Some(x), Some(y)) => {
+                pos.push(cross(&curves[before.unwrap()], &curves[after.unwrap()], (x + y) * 0.5).ok_or("The offset curves do not meet at a corner.")?);
+                smooth.push(false);
+            }
+            (x, y) => {
+                pos.push(x.or(y).unwrap());
+                smooth.push(true);
+            }
+        }
+    }
+    // An element that vanished or flipped means the offset is too large.
+    for i in 0..m {
+        let (p, q) = (pos[i], pos[(i + 1) % joints]);
+        match curve_of(s, ch[i].0).unwrap() {
+            Curve::Seg(a, b) => {
+                let d = if ch[i].1 { b - a } else { a - b };
+                if d.dot(q - p) <= 1e-9 {
+                    return Err("The offset distance is too large.".into());
+                }
+            }
+            Curve::Arc(c, _, _, sw) => {
+                let (from, to) = if ch[i].1 { (p, q) } else { (q, p) };
+                let nsw = (angle_of(to - c) - angle_of(from - c)).rem_euclid(TAU);
+                if (nsw - sw).abs() > std::f64::consts::PI {
+                    return Err("The offset distance is too large.".into());
+                }
+            }
+        }
+    }
+    let ids: Vec<PointId> = pos.iter().map(|p| s.add_point(*p)).collect();
+    let mut items = vec![];
+    let mut label = DVec2::ZERO;
+    for i in 0..m {
+        let (src, fwd) = ch[i];
+        let (j0, j1) = (i, (i + 1) % joints);
+        let (sa, sb) = ends(s, src).unwrap();
+        // (joint, source end) in travel order
+        let pair = if fwd { [(j0, sa), (j1, sb)] } else { [(j0, sb), (j1, sa)] };
+        let (a, b) = if fwd { (ids[j0], ids[j1]) } else { (ids[j1], ids[j0]) };
+        match s.entities[src].kind {
+            EntityKind::Line { .. } => {
+                s.add_line(a, b, false);
+                let sign = if fwd { off.signum() } else { -off.signum() };
+                for (j, sp) in pair {
+                    let neighbour_is_arc = smooth[j] && (closed || (j > 0 && j < m)) && {
+                        let o = if j == i { (i + m - 1) % m } else { (i + 1) % m };
+                        matches!(s.entities[ch[o].0].kind, EntityKind::Arc { .. })
+                    };
+                    let chain_end = !closed && (j == 0 || j == m);
+                    // At a tangent arc the arc's own equations place the joint.
+                    if !neighbour_is_arc {
+                        items.push(OffsetItem::Line { src, p: ids[j], sign });
+                    }
+                    if chain_end {
+                        items.push(OffsetItem::Foot { src, src_p: sp, p: ids[j] });
+                    }
+                }
+                if src == e {
+                    label = (s.p(sa) + s.p(sb) + s.p(a) + s.p(b)) / 4.0;
+                }
+            }
+            EntityKind::Arc { center, .. } => {
+                let k = s.add_point(s.p(center));
+                let dst = s.add_entity(EntityKind::Arc { center: k, start: a, end: b }, false);
+                items.push(OffsetItem::Round { src, dst, sign: grow(fwd).signum() });
+                for (j, sp) in pair {
+                    // A joint between two tangent arcs needs the ray only once.
+                    let twice = items.iter().any(|it| matches!(it, OffsetItem::Radial { p, .. } if *p == ids[j]));
+                    if smooth[j] && !twice {
+                        items.push(OffsetItem::Radial { src, src_p: sp, p: ids[j] });
+                    }
+                }
+                if src == e {
+                    label = (s.p(sa) + s.p(a)) / 2.0;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    s.add_constraint(Constraint::Offset { items, value: dist }, label);
+    Ok(settle(s, n0))
+}
+
+// ---------------------------------------------------------------------
+// Mirror Entities
+// ---------------------------------------------------------------------
+
+/// Mirror `list` about line `axis` with Symmetric relations. Points on the
+/// axis are shared. Returns the new entities.
+pub fn mirror(s: &mut Sketch, list: &[EntityId], axis: EntityId) -> Result<Vec<EntityId>, String> {
+    let (a, b) = s.line_points(axis).ok_or("Mirror about must be a line.")?;
+    let (pa, dir) = (s.p(a), (s.p(b) - s.p(a)).try_normalize().ok_or("The mirror line has no length.")?);
+    let n0 = s.constraints.len();
+    let mut map: std::collections::HashMap<PointId, PointId> = Default::default();
+    let mut made = vec![];
+    let mut image = |s: &mut Sketch, p: PointId| -> PointId {
+        if let Some(q) = map.get(&p) {
+            return *q;
+        }
+        let d = s.p(p) - pa;
+        let off = dir.perp().dot(d);
+        let q = if off.abs() < 1e-6 {
+            let linked = p == a || p == b || s.live_constraints().any(|(_, c)| matches!(c.kind, Constraint::PointOnLine(x, l) if x == p && l == axis));
+            if !linked {
+                s.add_constraint(Constraint::PointOnLine(p, axis), DVec2::ZERO);
+            }
+            p
+        } else {
+            let q = s.add_point(s.p(p) - dir.perp() * 2.0 * off);
+            s.add_constraint(Constraint::Symmetric(p, q, axis), DVec2::ZERO);
+            q
+        };
+        map.insert(p, q);
+        q
+    };
+    for &e in list.iter().filter(|e| **e != axis) {
+        let kind = match s.entities[e].kind {
+            EntityKind::Point { p } => EntityKind::Point { p: image(s, p) },
+            EntityKind::Spline { id } => {
+                let old = s.splines[id].clone();
+                let points = old.points.iter().map(|p| image(s, *p)).collect();
+                s.splines.push(crate::sketch::SplineData { points, closed: old.closed });
+                EntityKind::Spline { id: s.splines.len() - 1 }
+            }
+            EntityKind::Line { a, b } => EntityKind::Line { a: image(s, a), b: image(s, b) },
+            EntityKind::Circle { center, radius } => EntityKind::Circle { center: image(s, center), radius },
+            EntityKind::Arc { center, start, end } => {
+                let (c, st, en) = (image(s, center), image(s, start), image(s, end));
+                EntityKind::Arc { center: c, start: en, end: st }
+            }
+        };
+        // A line crossing nothing: both ends on the axis mirrors onto itself.
+        if kind == s.entities[e].kind {
+            continue;
+        }
+        let construction = s.entities[e].construction;
+        let ne = s.add_entity(kind, construction);
+        if matches!(kind, EntityKind::Circle { .. }) {
+            s.add_constraint(Constraint::Equal(e, ne), DVec2::ZERO);
+        }
+        made.push(ne);
+    }
+    if made.is_empty() {
+        return Err("Select entities to mirror and a centerline.".into());
+    }
+    settle(s, n0);
+    Ok(made)
+}
+
+// ---------------------------------------------------------------------
+// Convert Entities
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projected {
+    Line(DVec2, DVec2),
+    Circle(DVec2, f64),
+    /// center, start, end (CCW)
+    Arc(DVec2, DVec2, DVec2),
+}
+
+/// Project a model edge (dense points on the curve) onto a sketch plane.
+pub fn project_edge(points: &[DVec3], f: &Frame) -> Result<Projected, String> {
+    let p: Vec<DVec2> = points.iter().map(|q| f.to_local(*q)).collect();
+    let size = p.iter().fold(0.0f64, |m, q| m.max(q.distance(p[0])));
+    if size < 1e-6 {
+        return Err("The edge is perpendicular to the sketch plane.".into());
+    }
+    // Straight (including a circle seen edge-on)
+    let far = *p.iter().max_by(|a, b| a.distance(p[0]).total_cmp(&b.distance(p[0]))).unwrap();
+    let dir = (far - p[0]).normalize();
+    if p.iter().all(|q| dir.perp_dot(*q - p[0]).abs() < 1e-6 * size.max(1.0)) {
+        let t = |q: &DVec2| dir.dot(*q - p[0]);
+        let lo = p.iter().map(t).fold(f64::INFINITY, f64::min);
+        let hi = p.iter().map(t).fold(f64::NEG_INFINITY, f64::max);
+        return Ok(Projected::Line(p[0] + dir * lo, p[0] + dir * hi));
+    }
+    let closed = p[0].distance(p[p.len() - 1]) < 1e-6 * size.max(1.0);
+    let (a, b, c) = (p[0], p[p.len() / 3], p[if closed { 2 * p.len() / 3 } else { p.len() - 1 }]);
+    let (ab, ac) = (b - a, c - a);
+    let den = 2.0 * ab.perp_dot(ac);
+    let o = a + DVec2::new(ac.y * ab.length_squared() - ab.y * ac.length_squared(), ab.x * ac.length_squared() - ac.x * ab.length_squared()) / den;
+    let r = o.distance(a);
+    if !r.is_finite() || p.iter().any(|q| (q.distance(o) - r).abs() > 1e-4 * r.max(1.0)) {
+        return Err("Only straight and circular edges can be converted for now.".into());
+    }
+    Ok(if closed {
+        Projected::Circle(o, r)
+    } else if den > 0.0 {
+        Projected::Arc(o, a, c)
+    } else {
+        Projected::Arc(o, c, a)
+    })
+}
+
+/// Add a converted edge. Shares end points with earlier converted edges.
+/// `None` when the same geometry was already converted.
+pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<EntityId> {
+    let same = |x: DVec2, y: DVec2| x.distance(y) < 1e-5;
+    let dup = s.live_entities().any(|(_, e)| {
+        e.converted.is_some()
+            && match (e.kind, g) {
+                (EntityKind::Line { a, b }, Projected::Line(x, y)) => same(s.p(a), x) && same(s.p(b), y) || same(s.p(a), y) && same(s.p(b), x),
+                (EntityKind::Circle { center, radius }, Projected::Circle(c, r)) => same(s.p(center), c) && (radius - r).abs() < 1e-5,
+                (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => same(s.p(center), c) && same(s.p(start), x) && same(s.p(end), y),
+                _ => false,
+            }
+    });
+    if dup {
+        return None;
+    }
+    let mut point = |s: &mut Sketch, q: DVec2| {
+        let hit = s.live_entities().filter(|(_, e)| e.converted.is_some()).filter_map(|(i, _)| ends(s, i)).flat_map(|(a, b)| [a, b]).find(|p| same(s.p(*p), q));
+        hit.unwrap_or_else(|| {
+            let p = s.add_point(q);
+            s.points[p].fixed = true;
+            p
+        })
+    };
+    let kind = match g {
+        Projected::Line(a, b) => EntityKind::Line { a: point(s, a), b: point(s, b) },
+        Projected::Circle(c, r) => {
+            let center = s.add_point(c);
+            s.points[center].fixed = true;
+            EntityKind::Circle { center, radius: r }
+        }
+        Projected::Arc(c, a, b) => {
+            let (start, end) = (point(s, a), point(s, b));
+            let center = s.add_point(c);
+            s.points[center].fixed = true;
+            EntityKind::Arc { center, start, end }
+        }
+    };
+    let e = s.add_entity(kind, false);
+    s.entities[e].converted = Some(edge);
+    Some(e)
+}
+
+/// Sketch geometry standing for part of a model edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RefHit {
+    Point(PointId),
+    Entity(EntityId),
+}
+
+/// Where a point of a model edge lies in the sketch.
+pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame) -> Option<DVec2> {
+    match spot {
+        EdgeSpot::Start => Some(f.to_local(edge.a)),
+        EdgeSpot::End => Some(f.to_local(edge.b)),
+        EdgeSpot::Mid => Some(f.to_local(edge.mid)),
+        EdgeSpot::Center => match project_edge(fine, f).ok()? {
+            Projected::Circle(c, _) | Projected::Arc(c, _, _) => Some(c),
+            Projected::Line(..) => None,
+        },
+        EdgeSpot::Edge => None,
+    }
+}
+
+/// Get (or make) fixed geometry for part of a model edge, so relations and
+/// dimensions can refer to it. It follows the model on rebuild.
+pub fn add_reference(s: &mut Sketch, spot: EdgeSpot, edge: EdgeRef, fine: &[DVec3], f: &Frame) -> Option<RefHit> {
+    let known = s.live_entities().find(|(_, e)| e.converted.is_some_and(|c| c.mid.distance(edge.mid) < 1e-6) && (e.reference == Some(spot) || (spot == EdgeSpot::Edge && e.reference.is_none()))).map(|(i, e)| (i, e.kind));
+    if spot == EdgeSpot::Edge {
+        if let Some((i, _)) = known {
+            return Some(RefHit::Entity(i));
+        }
+        let e = add_converted(s, project_edge(fine, f).ok()?, edge)?;
+        s.entities[e].construction = true;
+        s.entities[e].reference = Some(spot);
+        return Some(RefHit::Entity(e));
+    }
+    if let Some((_, EntityKind::Point { p })) = known {
+        return Some(RefHit::Point(p));
+    }
+    let p = s.add_point(reference_point(spot, &edge, fine, f)?);
+    s.points[p].fixed = true;
+    let e = s.add_entity(EntityKind::Point { p }, true);
+    s.entities[e].converted = Some(edge);
+    s.entities[e].reference = Some(spot);
+    Some(RefHit::Point(p))
+}
+
+/// Remove model references nothing uses any more.
+pub fn drop_unused_references(s: &mut Sketch) -> bool {
+    let refs: Vec<EntityId> = s.live_entities().filter(|(_, e)| e.reference.is_some()).map(|(i, _)| i).collect();
+    let mut changed = false;
+    for e in refs {
+        let pts = s.entity_points(e);
+        let constrained = s.live_constraints().any(|(_, c)| c.kind.entities().contains(&e) || c.kind.points().iter().any(|p| pts.contains(p)));
+        let shared = s.live_entities().any(|(i, x)| x.reference.is_none() && s.entity_points(i).iter().any(|p| pts.contains(p)));
+        if !constrained && !shared {
+            s.delete_entity(e);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Follow a moved edge with a reference point.
+pub fn update_reference(s: &mut Sketch, e: EntityId, fine: &[DVec3], edge: EdgeRef, f: &Frame) -> Result<bool, String> {
+    let (Some(spot), EntityKind::Point { p }) = (s.entities[e].reference, s.entities[e].kind) else { return Ok(false) };
+    let pos = reference_point(spot, &edge, fine, f).ok_or("A referenced edge changed shape.")?;
+    let changed = s.p(p).distance(pos) > 1e-9;
+    s.points[p].pos = pos;
+    s.entities[e].converted = Some(edge);
+    Ok(changed)
+}
+
+/// Move a converted entity onto its edge's new projection. Returns whether
+/// anything changed.
+pub fn update_converted(s: &mut Sketch, e: EntityId, g: Projected, edge: EdgeRef) -> Result<bool, String> {
+    let targets = match (s.entities[e].kind, g) {
+        (EntityKind::Line { a, b }, Projected::Line(x, y)) => {
+            // The edge may come back reversed.
+            let (pa, pb) = (s.p(a), s.p(b));
+            if pa.distance(x) + pb.distance(y) <= pa.distance(y) + pb.distance(x) { vec![(a, x), (b, y)] } else { vec![(a, y), (b, x)] }
+        }
+        (EntityKind::Circle { center, .. }, Projected::Circle(c, _)) => vec![(center, c)],
+        (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => vec![(center, c), (start, x), (end, y)],
+        _ => return Err("A converted edge changed shape. Convert it again.".into()),
+    };
+    let mut changed = false;
+    for (p, q) in targets {
+        changed |= s.p(p).distance(q) > 1e-9;
+        s.points[p].pos = q;
+    }
+    if let (EntityKind::Circle { radius, .. }, Projected::Circle(_, r)) = (&mut s.entities[e].kind, g) {
+        changed |= (*radius - r).abs() > 1e-9;
+        *radius = r;
+    }
+    s.entities[e].converted = Some(edge);
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_cross() {
+        let mut s = Sketch::new();
+        let a = s.add_point(DVec2::new(-10.0, 0.0));
+        let b = s.add_point(DVec2::new(10.0, 0.0));
+        let c = s.add_point(DVec2::new(0.0, -10.0));
+        let d = s.add_point(DVec2::new(0.0, 10.0));
+        let l1 = s.add_line(a, b, false);
+        s.add_line(c, d, false);
+        assert!(trim(&mut s, l1, DVec2::new(-5.0, 0.0)));
+        let (pa, pb) = s.line_points(l1).unwrap();
+        assert!(s.p(pa).distance(DVec2::ZERO) < 1e-9 || s.p(pb).distance(DVec2::ZERO) < 1e-9);
+    }
+
+    #[test]
+    fn trim_circle_to_arc() {
+        let mut s = Sketch::new();
+        let c = s.add_point(DVec2::ZERO);
+        let circ = s.add_entity(EntityKind::Circle { center: c, radius: 5.0 }, false);
+        let a = s.add_point(DVec2::new(-10.0, 0.0));
+        let b = s.add_point(DVec2::new(10.0, 0.0));
+        s.add_line(a, b, false);
+        assert!(trim(&mut s, circ, DVec2::new(0.0, 5.0)));
+        assert!(matches!(s.entities[circ].kind, EntityKind::Arc { .. }));
+        // remaining arc is the lower half
+        assert!(s.distance_to_entity(circ, DVec2::new(0.0, -5.0)) < 1e-6);
+        assert!(s.distance_to_entity(circ, DVec2::new(0.0, 5.0)) > 1.0);
+    }
+}

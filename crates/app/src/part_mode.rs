@@ -1,0 +1,255 @@
+//! Part-mode viewport input and global keyboard shortcuts.
+
+use bevy::prelude::*;
+use mendy_document::*;
+
+use crate::camera::{CadCamera, StdView, fit_scale, normal_to};
+use crate::commands::{self, KernelRes, ViewRequest};
+use crate::scene::waiting_for_plane;
+use crate::state::*;
+use crate::ui::UiLayout;
+use crate::view::{ViewInfo, pick_part};
+
+pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
+    if cad.sketch.is_some() {
+        return;
+    }
+    let Some(cur) = vi.cursor else { return };
+    if !vi.over_viewport {
+        if cad.hover.is_some_and(|h| !matches!(h, Sel::Feature(_) | Sel::Plane(_) | Sel::Body(_))) {
+            cad.hover = None;
+        }
+        return;
+    }
+    let waiting = waiting_for_plane(&cad);
+    let hit = pick_part(&cad, &vi, cur, waiting);
+    cad.hover = hit;
+    let additive = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+
+    if buttons.just_pressed(MouseButton::Left) {
+        let Some(h) = hit else {
+            if cad.pm.is_none() && !additive {
+                cad.selection.clear();
+            }
+            return;
+        };
+        if cad.awaiting_sketch_plane {
+            if let Some(p) = commands::sel_to_plane(&cad, &h) {
+                cad.awaiting_sketch_plane = false;
+                commands::start_sketch(&mut cad, p, AfterSketch::None);
+            }
+            return;
+        }
+        if cad.pm.is_some() {
+            commands::pm_pick(&mut cad, h);
+            return;
+        }
+        cad.toggle_select(h, additive);
+    }
+    if buttons.just_pressed(MouseButton::Right) {
+        cad.context_menu = Some((cur, hit));
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct LastFrameKeys;
+
+/// SolidWorks default shortcuts.
+#[allow(clippy::too_many_arguments)]
+pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>, vi: Res<ViewInfo>, mut kernel: NonSendMut<KernelRes>) {
+    if !layout.keyboard_free {
+        return;
+    }
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let modify_open = cad.sketch.as_ref().is_some_and(|s| s.modify.is_some());
+    if modify_open {
+        return;
+    }
+    if ctrl {
+        if keys.just_pressed(KeyCode::KeyZ) {
+            cad.undo();
+        }
+        if keys.just_pressed(KeyCode::KeyY) {
+            cad.redo();
+        }
+        if keys.just_pressed(KeyCode::KeyS) {
+            commands::save_doc(&mut cad, shift);
+        }
+        if keys.just_pressed(KeyCode::KeyO) {
+            commands::open_doc(&mut cad);
+        }
+        if keys.just_pressed(KeyCode::KeyN) {
+            commands::new_doc(&mut cad);
+        }
+        if keys.just_pressed(KeyCode::KeyB) || keys.just_pressed(KeyCode::KeyQ) {
+            if keys.just_pressed(KeyCode::KeyQ) {
+                kernel.0 = mendy_kernel::Kernel::new();
+            }
+            cad.needs_rebuild = true;
+            if let Some(pm) = &mut cad.pm {
+                pm.preview_dirty = true;
+            }
+        }
+        let views = [
+            (KeyCode::Digit1, StdView::Front),
+            (KeyCode::Digit2, StdView::Back),
+            (KeyCode::Digit3, StdView::Left),
+            (KeyCode::Digit4, StdView::Right),
+            (KeyCode::Digit5, StdView::Top),
+            (KeyCode::Digit6, StdView::Bottom),
+            (KeyCode::Digit7, StdView::Isometric),
+        ];
+        for (k, v) in views {
+            if keys.just_pressed(k) {
+                cad.view_requests.push(ViewRequest::Std(v));
+            }
+        }
+        if keys.just_pressed(KeyCode::Digit8) {
+            if let Some(f) = normal_to_target(&cad) {
+                cad.view_requests.push(ViewRequest::NormalTo(f));
+            }
+        }
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyF) {
+        cad.view_requests.push(ViewRequest::Fit);
+    }
+    if keys.just_pressed(KeyCode::Space) {
+        cad.orientation_popup = !cad.orientation_popup;
+    }
+    if keys.just_pressed(KeyCode::KeyS) {
+        cad.shortcut_bar = if cad.shortcut_bar.is_some() { None } else { vi.cursor };
+    }
+    if keys.just_pressed(KeyCode::Enter) && cad.pm.is_none() && cad.sketch.is_none() {
+        if let Some(c) = cad.last_command {
+            commands::start_command(&mut cad, c);
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) && cad.sketch.is_none() {
+        if cad.pm.is_some() {
+            commands::cancel_pm(&mut cad);
+        } else if cad.awaiting_sketch_plane {
+            cad.awaiting_sketch_plane = false;
+            cad.set_status("");
+        } else {
+            cad.selection.clear();
+            cad.shortcut_bar = None;
+            cad.context_menu = None;
+        }
+    }
+    if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
+        let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
+        if !feats.is_empty() {
+            cad.checkpoint();
+            for f in feats {
+                cad.doc.delete(f);
+            }
+            cad.selection.clear();
+            cad.needs_rebuild = true;
+        }
+    }
+    if keys.just_pressed(KeyCode::KeyZ) {
+        // Z zooms out, Shift+Z zooms in (SolidWorks).
+        cad.zoom_step = if shift { 0.8 } else { 1.25 };
+    }
+}
+
+/// Plane / face to look at for Normal To.
+pub fn normal_to_target(cad: &Cad) -> Option<Frame> {
+    if let Some(s) = &cad.sketch {
+        return Some(s.frame);
+    }
+    for s in &cad.selection {
+        match s {
+            Sel::Face(f) => {
+                let fi = cad.out.faces.get(*f)?;
+                if fi.planar {
+                    return Some(fi.frame());
+                }
+            }
+            Sel::Plane(p) => return Some(p.frame()),
+            Sel::Feature(id) => {
+                if let Some(f) = cad.out.frames.get(id) {
+                    return Some(*f);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Execute queued view changes (Normal To, standard views, fit, previous).
+pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Query<&mut CadCamera>) {
+    let Ok(mut cam) = q.single_mut() else { return };
+    if cad.zoom_step != 1.0 {
+        let f = cad.zoom_step;
+        cad.zoom_step = 1.0;
+        let (t, r, s) = (cam.target, cam.rot, cam.scale * f);
+        cam.animate_to(t, r, s);
+    }
+    let reqs = std::mem::take(&mut cad.view_requests);
+    for r in reqs {
+        match r {
+            ViewRequest::NormalTo(f) => {
+                let n = f.normal().as_vec3();
+                let up = f.y.as_vec3();
+                let rot = normal_to(n, up);
+                // Keep the sketch centered on what's there.
+                let (target, scale) = scene_fit(&cad, rot, layout.viewport.size()).unwrap_or((cam.target, cam.scale));
+                let _ = target;
+                let o = f.origin.as_vec3();
+                // Project current target onto the plane so the view does not jump.
+                let t = cam.target - n * (cam.target - o).dot(n);
+                let cs = cam.scale;
+                cam.animate_to(if cad.out.bbox.is_some() { target } else { t }, rot, scale.max(cs * 0.2).min(cs * 5.0));
+            }
+            ViewRequest::Std(v) => {
+                let rot = v.rotation();
+                let (t, s) = scene_fit(&cad, rot, layout.viewport.size()).unwrap_or((Vec3::ZERO, 0.25));
+                cam.animate_to(t, rot, s);
+            }
+            ViewRequest::Fit => {
+                let rot = cam.rot;
+                if let Some((t, s)) = scene_fit(&cad, rot, layout.viewport.size()) {
+                    cam.animate_to(t, rot, s);
+                }
+            }
+            ViewRequest::Previous => {
+                if let Some((t, r, s)) = cam.previous.pop() {
+                    cam.anim = Some(crate::camera::ViewAnim { from: (cam.target, cam.rot, cam.scale), to: (t, r, s), t: 0.0 });
+                }
+            }
+        }
+    }
+}
+
+fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    let mut any = false;
+    if let Some((a, b)) = cad.out.bbox {
+        lo = lo.min(a.as_vec3());
+        hi = hi.max(b.as_vec3());
+        any = true;
+    }
+    for f in &cad.doc.features[..cad.doc.active_len()] {
+        if let FeatureKind::Sketch { sketch, .. } = &f.kind {
+            let Some(frame) = cad.out.frames.get(&f.id) else { continue };
+            if let Some((a, b)) = sketch.bounds() {
+                for p in [a, b, DVec2::new(a.x, b.y), DVec2::new(b.x, a.y)] {
+                    let w = frame.to_world(p).as_vec3();
+                    lo = lo.min(w);
+                    hi = hi.max(w);
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        lo = Vec3::splat(-60.0);
+        hi = Vec3::splat(60.0);
+    }
+    Some(fit_scale(lo, hi, rot, vp))
+}

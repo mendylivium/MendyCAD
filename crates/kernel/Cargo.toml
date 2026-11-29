@@ -1,0 +1,10 @@
+[package]
+name = "mendy-kernel"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mendy-document = { path = "../document" }
+cadrum = { version = "0.9", default-features = false }
+glam.workspace = true
+serde_json.workspace = true

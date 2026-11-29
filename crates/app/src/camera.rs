@@ -1,0 +1,296 @@
+//! SolidWorks-style view navigation: orthographic camera, middle-mouse
+//! rotate, Ctrl+middle pan, Shift+middle / wheel zoom, standard views.
+
+use bevy::camera::{ScalingMode, Viewport};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+
+use crate::state::Cad;
+use crate::ui::UiLayout;
+
+/// Distance the camera sits behind its target. With an orthographic
+/// projection this only has to clear the model.
+const BACKOFF: f32 = 50_000.0;
+
+#[derive(Component)]
+pub struct CadCamera {
+    pub target: Vec3,
+    pub rot: Quat,
+    /// World units (mm) per logical pixel.
+    pub scale: f32,
+    pub anim: Option<ViewAnim>,
+    pub previous: Vec<(Vec3, Quat, f32)>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ViewAnim {
+    pub from: (Vec3, Quat, f32),
+    pub to: (Vec3, Quat, f32),
+    pub t: f32,
+}
+
+impl CadCamera {
+    pub fn forward(&self) -> Vec3 {
+        self.rot * -Vec3::Z
+    }
+
+    pub fn animate_to(&mut self, target: Vec3, rot: Quat, scale: f32) {
+        self.previous.push((self.target, self.rot, self.scale));
+        if self.previous.len() > 20 {
+            self.previous.remove(0);
+        }
+        self.anim = Some(ViewAnim { from: (self.target, self.rot, self.scale), to: (target, rot, scale), t: 0.0 });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StdView {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Isometric,
+    Trimetric,
+}
+
+impl StdView {
+    pub fn label(self) -> &'static str {
+        match self {
+            StdView::Front => "Front",
+            StdView::Back => "Back",
+            StdView::Left => "Left",
+            StdView::Right => "Right",
+            StdView::Top => "Top",
+            StdView::Bottom => "Bottom",
+            StdView::Isometric => "Isometric",
+            StdView::Trimetric => "Trimetric",
+        }
+    }
+
+    pub fn rotation(self) -> Quat {
+        // Camera looks along its local -Z. look_to gives a camera rotation.
+        let look = |dir: Vec3, up: Vec3| Transform::IDENTITY.looking_to(dir, up).rotation;
+        match self {
+            StdView::Front => look(-Vec3::Z, Vec3::Y),
+            StdView::Back => look(Vec3::Z, Vec3::Y),
+            StdView::Left => look(Vec3::X, Vec3::Y),
+            StdView::Right => look(-Vec3::X, Vec3::Y),
+            StdView::Top => look(-Vec3::Y, -Vec3::Z),
+            StdView::Bottom => look(Vec3::Y, Vec3::Z),
+            StdView::Isometric => look(-Vec3::new(1.0, 1.0, 1.0).normalize(), Vec3::Y),
+            StdView::Trimetric => look(-Vec3::new(0.62, 0.45, 0.85).normalize(), Vec3::Y),
+        }
+    }
+}
+
+/// Rotation that looks straight at a plane (SolidWorks "Normal To").
+pub fn normal_to(normal: Vec3, up: Vec3) -> Quat {
+    Transform::IDENTITY.looking_to(-normal, up).rotation
+}
+
+pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut egui_settings: ResMut<bevy_egui::EguiGlobalSettings>) {
+    // Dedicated full-window camera for the UI, so the 3D viewport can shrink
+    // to the area between the panels.
+    egui_settings.auto_create_primary_context = false;
+    commands.spawn((
+        bevy_egui::PrimaryEguiContext,
+        Camera2d,
+        bevy::camera::visibility::RenderLayers::none(),
+        Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
+    ));
+    let rot = StdView::Trimetric.rotation();
+    let cam = commands
+        .spawn((
+            Camera3d::default(),
+            Projection::Orthographic(OrthographicProjection { near: 0.0, far: BACKOFF * 2.0, scaling_mode: ScalingMode::WindowSize, scale: 0.25, ..OrthographicProjection::default_3d() }),
+            Msaa::Sample4,
+            bevy::core_pipeline::tonemapping::Tonemapping::None,
+            Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
+            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, anim: None, previous: vec![] },
+        ))
+        .id();
+    // Headlight that follows the view, like SolidWorks' default lighting.
+    commands.entity(cam).with_children(|c| {
+        c.spawn((DirectionalLight { illuminance: 3600.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.3, 0.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        // Background gradient quad, kept just in front of the far plane.
+        let mut m = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-0.5f32, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]]);
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 4]);
+        let lin = |r, g, b| Color::srgb(r, g, b).to_linear().to_f32_array();
+        let bottom = lin(0.97, 0.98, 0.99);
+        let top = lin(0.74, 0.80, 0.88);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![bottom, bottom, top, top]);
+        m.insert_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+        c.spawn((
+            Mesh3d(meshes.add(m)),
+            MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, unlit: true, ..default() })),
+            Transform::from_xyz(0.0, 0.0, -BACKOFF * 1.99),
+            Background,
+            bevy::light::NotShadowCaster,
+        ));
+    });
+}
+
+#[derive(Component)]
+pub struct Background;
+
+/// Logical-pixel rect of the 3D viewport inside the window.
+pub fn viewport_rect(layout: &UiLayout) -> Rect {
+    layout.viewport
+}
+
+pub fn update_viewport(layout: Res<UiLayout>, window: Single<&Window, With<PrimaryWindow>>, mut cams: Query<&mut Camera, With<CadCamera>>) {
+    let Ok(mut cam) = cams.single_mut() else { return };
+    let sf = window.scale_factor();
+    let r = layout.viewport;
+    if r.width() < 2.0 || r.height() < 2.0 {
+        return;
+    }
+    let pos = UVec2::new((r.min.x * sf) as u32, (r.min.y * sf) as u32);
+    let mut size = UVec2::new((r.width() * sf) as u32, (r.height() * sf) as u32);
+    size.x = size.x.min(window.physical_width().saturating_sub(pos.x)).max(1);
+    size.y = size.y.min(window.physical_height().saturating_sub(pos.y)).max(1);
+    let vp = Viewport { physical_position: pos, physical_size: size, ..default() };
+    if cam.viewport.as_ref().map(|v| (v.physical_position, v.physical_size)) != Some((vp.physical_position, vp.physical_size)) {
+        cam.viewport = Some(vp);
+    }
+}
+
+/// Apply navigation input and animation, then write the transform.
+#[allow(clippy::too_many_arguments)]
+pub fn navigate(
+    time: Res<Time>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    layout: Res<UiLayout>,
+    cad: Res<Cad>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut q: Query<(&mut CadCamera, &mut Transform, &mut Projection)>,
+    mut bg: Query<&mut Transform, (With<Background>, Without<CadCamera>)>,
+) {
+    let Ok((mut cam, mut tf, mut proj)) = q.single_mut() else { return };
+    let cursor = window.cursor_position();
+    let over_vp = cursor.is_some_and(|c| layout.viewport.contains(c)) && !layout.pointer_over_ui;
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+
+    // Rotation pivot: center of the model (SolidWorks rotates about it).
+    let pivot = match cad.out.bbox {
+        Some((lo, hi)) => ((lo + hi) * 0.5).as_vec3(),
+        None => Vec3::ZERO,
+    };
+
+    let mid = buttons.pressed(MouseButton::Middle) && (layout.mid_drag_started_in_vp || over_vp);
+    let delta = motion.delta;
+    if mid && delta != Vec2::ZERO {
+        cam.anim = None;
+        if ctrl {
+            // Pan
+            let right = cam.rot * Vec3::X;
+            let up = cam.rot * Vec3::Y;
+            let s = cam.scale;
+            cam.target -= right * delta.x * s - up * delta.y * s;
+        } else if shift {
+            // Zoom: drag down = zoom in? SolidWorks: drag up zooms in.
+            let f = (1.0 + delta.y * 0.005).clamp(0.5, 2.0);
+            cam.scale = (cam.scale * f).clamp(1e-4, 1e4);
+        } else if alt {
+            // Roll about the view direction.
+            let r = Quat::from_axis_angle(cam.forward(), delta.x * 0.005);
+            cam.rot = (r * cam.rot).normalize();
+        } else {
+            let up = cam.rot * Vec3::Y;
+            let right = cam.rot * Vec3::X;
+            let r = Quat::from_axis_angle(up, -delta.x * 0.008) * Quat::from_axis_angle(right, -delta.y * 0.008);
+            cam.target = pivot + r * (cam.target - pivot);
+            cam.rot = (r * cam.rot).normalize();
+        }
+    }
+
+    // Wheel zoom about the cursor.
+    if over_vp && scroll.delta.y != 0.0 {
+        cam.anim = None;
+        let lines = match scroll.unit {
+            MouseScrollUnit::Line => scroll.delta.y,
+            MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
+        };
+        // SolidWorks default: roll the wheel forward (away) to zoom out.
+        let dir = if cad.reverse_wheel { -1.0 } else { 1.0 };
+        let f = (1.0 + 0.12f32).powf(lines * dir);
+        let new_scale = (cam.scale * f).clamp(1e-4, 1e4);
+        if let Some(c) = cursor {
+            let center = layout.viewport.center();
+            let off = c - center;
+            let right = cam.rot * Vec3::X;
+            let up = cam.rot * Vec3::Y;
+            let world_off = right * off.x - up * off.y;
+            let ds = cam.scale - new_scale;
+            cam.target += world_off * ds;
+        }
+        cam.scale = new_scale;
+    }
+
+    // Arrow keys: rotate 15° (Shift: 90°), like SolidWorks.
+    if layout.keyboard_free && cad.sketch.as_ref().is_none_or(|s| s.modify.is_none()) {
+        let step = if shift { std::f32::consts::FRAC_PI_2 } else { 15f32.to_radians() };
+        let mut r = None;
+        let up = cam.rot * Vec3::Y;
+        let right = cam.rot * Vec3::X;
+        if keys.just_pressed(KeyCode::ArrowLeft) {
+            r = Some(Quat::from_axis_angle(up, -step));
+        }
+        if keys.just_pressed(KeyCode::ArrowRight) {
+            r = Some(Quat::from_axis_angle(up, step));
+        }
+        if keys.just_pressed(KeyCode::ArrowUp) {
+            r = Some(Quat::from_axis_angle(right, -step));
+        }
+        if keys.just_pressed(KeyCode::ArrowDown) {
+            r = Some(Quat::from_axis_angle(right, step));
+        }
+        if let Some(r) = r {
+            let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
+            cam.animate_to(t, q, s);
+        }
+    }
+
+    // Animation.
+    if let Some(mut a) = cam.anim {
+        a.t = (a.t + time.delta_secs() / 0.35).min(1.0);
+        let e = 1.0 - (1.0 - a.t).powi(3);
+        cam.target = a.from.0.lerp(a.to.0, e);
+        cam.rot = a.from.1.slerp(a.to.1, e);
+        cam.scale = a.from.2 + (a.to.2 - a.from.2) * e;
+        cam.anim = if a.t >= 1.0 { None } else { Some(a) };
+    }
+
+    tf.translation = cam.target - cam.forward() * BACKOFF;
+    tf.rotation = cam.rot;
+    if let Projection::Orthographic(o) = &mut *proj {
+        o.scale = cam.scale;
+    }
+    let vp = layout.viewport.size();
+    for mut b in bg.iter_mut() {
+        b.scale = Vec3::new(vp.x * cam.scale * 1.05 + 1.0, vp.y * cam.scale * 1.05 + 1.0, 1.0);
+    }
+}
+
+/// Fit everything (body, sketches, planes) into the viewport.
+pub fn fit_scale(lo: Vec3, hi: Vec3, rot: Quat, vp: Vec2) -> (Vec3, f32) {
+    let center = (lo + hi) * 0.5;
+    let inv = rot.inverse();
+    let mut ext = Vec2::ZERO;
+    for i in 0..8 {
+        let c = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        let l = inv * (c - center);
+        ext = ext.max(l.truncate().abs());
+    }
+    let s = (ext.x * 2.0 / (vp.x * 0.8)).max(ext.y * 2.0 / (vp.y * 0.8)).max(0.005);
+    (center, s)
+}

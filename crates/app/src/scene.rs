@@ -1,0 +1,792 @@
+//! Viewport content: body mesh, preview, highlights, planes, edges and
+//! sketch geometry.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::gizmos::config::{GizmoConfigGroup, GizmoConfigStore, GizmoLineStyle};
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EntityKind, OffsetItem, Sketch, angle_of};
+use mendy_document::*;
+use mendy_kernel::RenderMesh;
+
+use crate::state::{Cad, DisplayStyle, Mode, PmFocus, Sel, SketchTool};
+use crate::view::{ViewInfo, visible_planes};
+
+pub const BODY: Color = Color::srgb(0.79, 0.81, 0.85);
+pub const HOVER: Color = Color::srgb(1.0, 0.5, 0.0);
+pub const SELECT: Color = Color::srgb(0.15, 0.5, 1.0);
+pub const UNDER: Color = Color::srgb(0.0, 0.1, 0.95);
+pub const FULLY: Color = Color::srgb(0.0, 0.0, 0.0);
+pub const OVER: Color = Color::srgb(0.9, 0.0, 0.0);
+pub const PREVIEW: Color = Color::srgba(1.0, 0.85, 0.2, 0.45);
+
+/// Lines always drawn on top (sketch, highlights).
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct Overlay;
+
+/// Dashed lines on top (construction geometry, inference).
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct Dashed;
+
+#[derive(Component)]
+pub struct BodyMesh;
+#[derive(Component)]
+pub struct PreviewMesh;
+#[derive(Component)]
+pub struct HighlightMesh;
+#[derive(Component)]
+pub struct PlanesMesh;
+
+#[derive(Resource, Default)]
+pub struct SceneCache {
+    body_version: u64,
+    preview_version: u64,
+    highlight_key: String,
+    planes_key: String,
+}
+
+pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut store: ResMut<GizmoConfigStore>) {
+    let empty = || non_empty(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: BODY, perceptual_roughness: 0.45, metallic: 0.05, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
+        Transform::IDENTITY,
+        BodyMesh,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: PREVIEW, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, depth_bias: 10.0, ..default() })),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        PreviewMesh,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, depth_bias: 50.0, ..default() })),
+        Transform::IDENTITY,
+        HighlightMesh,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() })),
+        Transform::IDENTITY,
+        PlanesMesh,
+    ));
+    commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 380.0, ..default() });
+
+    let (cfg, _) = store.config_mut::<DefaultGizmoConfigGroup>();
+    cfg.line.width = 1.4;
+    cfg.depth_bias = -0.00001;
+    let (cfg, _) = store.config_mut::<Overlay>();
+    cfg.line.width = 2.0;
+    cfg.depth_bias = -1.0;
+    let (cfg, _) = store.config_mut::<Dashed>();
+    cfg.line.width = 1.5;
+    cfg.depth_bias = -1.0;
+    cfg.line.style = GizmoLineStyle::Dashed { gap_scale: 3.0, line_scale: 6.0 };
+}
+
+/// wgpu dislikes zero-sized buffers: give empty meshes one degenerate triangle.
+fn non_empty(mut m: Mesh) -> Mesh {
+    let n = m.attribute(Mesh::ATTRIBUTE_POSITION).map_or(0, |a| a.len());
+    if n == 0 {
+        let has_color = m.attribute(Mesh::ATTRIBUTE_COLOR).is_some();
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+        m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 3]);
+        if has_color {
+            m.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3]);
+        }
+        m.insert_indices(Indices::U32(vec![0, 1, 2]));
+    }
+    m
+}
+
+fn to_bevy_mesh(m: &RenderMesh, tris: Option<&[usize]>, color: Option<[f32; 4]>) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    match tris {
+        None => {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+            if let Some(c) = color {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![c; m.positions.len()]);
+            }
+            mesh.insert_indices(Indices::U32(m.indices.clone()));
+        }
+        Some(t) => {
+            let mut pos = vec![];
+            let mut nor = vec![];
+            for &ti in t {
+                for k in 0..3 {
+                    let i = m.indices[ti * 3 + k] as usize;
+                    pos.push(m.positions[i]);
+                    nor.push(m.normals[i]);
+                }
+            }
+            let n = pos.len();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![color.unwrap_or([1.0; 4]); n]);
+            mesh.insert_indices(Indices::U32((0..n as u32).collect()));
+        }
+    }
+    mesh
+}
+
+fn rgba(c: Color, a: f32) -> [f32; 4] {
+    let s = c.to_srgba();
+    // Vertex colors are linear.
+    let l = Color::srgba(s.red, s.green, s.blue, a).to_linear();
+    [l.red, l.green, l.blue, a]
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sync_meshes(
+    cad: Res<Cad>,
+    mut cache: ResMut<SceneCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut body: Query<(&Mesh3d, &mut Visibility), (With<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
+    mut preview: Query<(&Mesh3d, &mut Visibility), (With<PreviewMesh>, Without<BodyMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
+    highlight: Query<&Mesh3d, (With<HighlightMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<PlanesMesh>)>,
+    planes: Query<&Mesh3d, (With<PlanesMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>)>,
+) {
+    if let Ok((h, mut vis)) = body.single_mut() {
+        if cache.body_version != cad.out_version {
+            cache.body_version = cad.out_version;
+            if let Some(mut m) = meshes.get_mut(&h.0) {
+                // Leave out the triangles of hidden bodies.
+                let shown: Option<Vec<usize>> = cad.hidden.contains(&true).then(|| {
+                    let faces = &cad.out.mesh.tri_face;
+                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid))).collect()
+                });
+                *m = non_empty(to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None));
+            }
+        }
+        let want = if cad.display == DisplayStyle::Wireframe { Visibility::Hidden } else { Visibility::Inherited };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+    if let Ok((h, mut vis)) = preview.single_mut() {
+        if cache.preview_version != cad.preview_version {
+            cache.preview_version = cad.preview_version;
+            if let (Some(mut m), Some(t)) = (meshes.get_mut(&h.0), &cad.preview_tool) {
+                *m = non_empty(to_bevy_mesh(t, None, None));
+            }
+        }
+        let want = if cad.preview_tool.is_some() && cad.pm.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != want {
+            *vis = want;
+        }
+    }
+    // Face highlights.
+    if let Ok(h) = highlight.single() {
+        let mut faces: Vec<(usize, [f32; 4])> = vec![];
+        for s in &cad.selection {
+            if let Sel::Face(f) = s {
+                faces.push((*f, rgba(SELECT, 0.45)));
+            }
+        }
+        if let Some(pm) = &cad.pm {
+            for f in pm_faces(&cad, pm) {
+                faces.push((f, rgba(SELECT, 0.45)));
+            }
+        }
+        if let Some(Sel::Face(f)) = cad.hover {
+            if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Convert) {
+                faces.push((f, rgba(HOVER, 0.35)));
+            }
+        }
+        // Whole bodies, pointed at or selected in the tree.
+        let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(SELECT, 0.45))) } else { None }).collect();
+        if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
+            bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+        }
+        if let Some(Sel::Body(b)) = cad.hover {
+            bodies.push((b, rgba(HOVER, 0.35)));
+        }
+        for (b, c) in bodies {
+            if !cad.body_hidden(b) {
+                faces.extend(cad.out.faces.iter().enumerate().filter(|(_, f)| f.solid == b).map(|(i, _)| (i, c)));
+            }
+        }
+        let key = format!("{faces:?}{}", cad.out_version);
+        if key != cache.highlight_key {
+            cache.highlight_key = key;
+            let m = &cad.out.mesh;
+            let mut all = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            let mut pos: Vec<[f32; 3]> = vec![];
+            let mut nor: Vec<[f32; 3]> = vec![];
+            let mut col: Vec<[f32; 4]> = vec![];
+            for (f, c) in &faces {
+                for (ti, &tf) in m.tri_face.iter().enumerate() {
+                    if tf == *f {
+                        for k in 0..3 {
+                            let i = m.indices[ti * 3 + k] as usize;
+                            pos.push(m.positions[i]);
+                            nor.push(m.normals[i]);
+                            col.push(*c);
+                        }
+                    }
+                }
+            }
+            let n = pos.len() as u32;
+            all.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            all.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+            all.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+            all.insert_indices(Indices::U32((0..n).collect()));
+            if let Some(mut mm) = meshes.get_mut(&h.0) {
+                *mm = non_empty(all);
+            }
+        }
+    }
+    // Plane fills.
+    if let Ok(h) = planes.single() {
+        let waiting = waiting_for_plane(&cad);
+        let vp = visible_planes(&cad, waiting);
+        let key = format!("{:?}{:?}{:?}{}", vp.iter().map(|p| (p.0, p.2 as i32)).collect::<Vec<_>>(), cad.hover, cad.selection, cad.out_version);
+        if key != cache.planes_key {
+            cache.planes_key = key;
+            let mut pos: Vec<[f32; 3]> = vec![];
+            let mut col: Vec<[f32; 4]> = vec![];
+            for (sel, f, ext) in vp {
+                let c = if cad.is_selected(sel) {
+                    rgba(SELECT, 0.25)
+                } else if cad.hover == Some(sel) {
+                    rgba(HOVER, 0.22)
+                } else {
+                    rgba(Color::srgb(0.55, 0.72, 0.95), 0.16)
+                };
+                let h = ext as f64 * 0.5;
+                let q = [DVec2::new(-h, -h), DVec2::new(h, -h), DVec2::new(h, h), DVec2::new(-h, h)].map(|p| f.to_world(p).as_vec3().to_array());
+                for i in [0, 1, 2, 0, 2, 3] {
+                    pos.push(q[i]);
+                    col.push(c);
+                }
+            }
+            let n = pos.len();
+            let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; n]);
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+            mesh.insert_indices(Indices::U32((0..n as u32).collect()));
+            if let Some(mut m) = meshes.get_mut(&h.0) {
+                *m = non_empty(mesh);
+            }
+        }
+    }
+}
+
+/// Faces referenced by the open PropertyManager (resolved to current indices).
+pub fn pm_faces(cad: &Cad, pm: &crate::state::PmState) -> Vec<usize> {
+    let refs: Vec<FaceRef> = match &pm.draft {
+        FeatureKind::Fillet { faces, .. } | FeatureKind::Chamfer { faces, .. } | FeatureKind::Shell { faces, .. } => faces.clone(),
+        FeatureKind::Mirror { plane: PlaneRef::Face(r), .. } => vec![*r],
+        FeatureKind::RefPlane { base: PlaneRef::Face(r), .. } => vec![*r],
+        _ => vec![],
+    };
+    refs.iter().filter_map(|r| find_face(cad, r)).collect()
+}
+
+pub fn find_face(cad: &Cad, r: &FaceRef) -> Option<usize> {
+    let planar = r.normal.length_squared() > 0.5;
+    cad.out
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !planar || (f.planar && f.normal.dot(r.normal) > 0.999))
+        .min_by(|a, b| a.1.center.distance(r.point).total_cmp(&b.1.center.distance(r.point)))
+        .filter(|(_, f)| f.center.distance(r.point) < 1e-3 + cad.model_extent() as f64 * 0.5)
+        .map(|(i, _)| i)
+}
+
+pub fn find_edge(cad: &Cad, r: &EdgeRef) -> Option<usize> {
+    cad.out
+        .edges
+        .iter()
+        .enumerate()
+        .min_by(|a, b| {
+            let sc = |e: &mendy_kernel::EdgeInfo| e.edge_ref().mid.distance(r.mid);
+            sc(a.1).total_cmp(&sc(b.1))
+        })
+        .map(|(i, _)| i)
+}
+
+pub fn waiting_for_plane(cad: &Cad) -> bool {
+    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
+}
+
+fn sketch_missing(pm: &crate::state::PmState) -> bool {
+    matches!(pm.draft, FeatureKind::Extrude { sketch: FeatureId(0), .. } | FeatureKind::Revolve { sketch: FeatureId(0), .. })
+}
+
+// ---------------------------------------------------------------------
+// Gizmo drawing
+// ---------------------------------------------------------------------
+
+pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>) {
+    let edge_col = Color::srgb(0.05, 0.05, 0.08);
+    // Model edges
+    if cad.display != DisplayStyle::Shaded {
+        for e in cad.out.edges.iter().filter(|e| !cad.body_hidden(e.solid)) {
+            let pts = e.points.iter().map(|p| p.as_vec3());
+            if cad.display == DisplayStyle::Wireframe {
+                ov.linestrip(pts, edge_col);
+            } else {
+                g.linestrip(pts, edge_col);
+            }
+        }
+    }
+    // Outlines of the bodies a Split will produce.
+    if cad.pm.as_ref().is_some_and(|p| matches!(p.draft, FeatureKind::Split { .. })) {
+        for e in &cad.split_edges {
+            ov.linestrip(e.iter().map(|p| p.as_vec3()), Color::srgb(0.1, 0.35, 0.9));
+        }
+    }
+    // Highlighted edges
+    let mut hl_edges: Vec<(usize, Color)> = cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { Some((*e, SELECT)) } else { None }).collect();
+    if let Some(pm) = &cad.pm {
+        let refs: Vec<EdgeRef> = match &pm.draft {
+            FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => edges.clone(),
+            FeatureKind::LinearPattern { dir: AxisRef::Edge(r), dir2, .. } => {
+                let mut v = vec![*r];
+                if let Some((AxisRef::Edge(r2), ..)) = dir2 {
+                    v.push(*r2);
+                }
+                v
+            }
+            FeatureKind::CircularPattern { axis: AxisRef::Edge(r), .. } => vec![*r],
+            _ => vec![],
+        };
+        for r in refs {
+            if let Some(i) = find_edge(&cad, &r) {
+                hl_edges.push((i, SELECT));
+            }
+        }
+    }
+    if let Some(Sel::Edge(e)) = cad.hover {
+        hl_edges.push((e, HOVER));
+    }
+    if let Some(Sel::Face(f)) = cad.hover {
+        let _ = f;
+    }
+    for (e, c) in hl_edges {
+        if let Some(e) = cad.out.edges.get(e) {
+            ov.linestrip(e.points.iter().map(|p| p.as_vec3()), c);
+        }
+    }
+
+    // Planes outlines + names drawn in UI overlay.
+    let waiting = waiting_for_plane(&cad);
+    for (sel, f, ext) in visible_planes(&cad, waiting) {
+        let c = if cad.is_selected(sel) {
+            SELECT
+        } else if cad.hover == Some(sel) {
+            HOVER
+        } else {
+            Color::srgb(0.35, 0.5, 0.75)
+        };
+        let h = ext as f64 * 0.5;
+        let q = [DVec2::new(-h, -h), DVec2::new(h, -h), DVec2::new(h, h), DVec2::new(-h, h), DVec2::new(-h, -h)].map(|p| f.to_world(p).as_vec3());
+        g.linestrip(q, c);
+    }
+
+    // Part origin (SolidWorks shows a small blue-gray triad).
+    let in_sketch = cad.sketch.is_some();
+    if !in_sketch {
+        let l = vi.scale * 28.0;
+        let oc = if cad.hover == Some(Sel::Origin) { HOVER } else { Color::srgb(0.3, 0.35, 0.6) };
+        ov.arrow(Vec3::ZERO, Vec3::X * l, oc).with_tip_length(l * 0.25);
+        ov.arrow(Vec3::ZERO, Vec3::Y * l, oc).with_tip_length(l * 0.25);
+        ov.arrow(Vec3::ZERO, Vec3::Z * l, oc).with_tip_length(l * 0.25);
+    }
+
+    // Sketches: unconsumed ones in part mode, the active one in sketch mode.
+    let active = cad.sketch.as_ref().map(|s| s.feature);
+    for f in &cad.doc.features[..cad.doc.active_len()] {
+        let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
+        let is_active = Some(f.id) == active;
+        if !is_active && (cad.doc.consumer_of(f.id).is_some() || in_sketch) {
+            continue;
+        }
+        let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
+        let feature_selected = cad.is_selected(Sel::Feature(f.id)) || cad.hover == Some(Sel::Feature(f.id));
+        draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut ov, &mut dash);
+    }
+    if let Some(s) = &cad.sketch {
+        if cad.out.frames.get(&s.feature).is_none() {
+            if let Some(sk) = cad.doc.sketch(s.feature) {
+                draw_sketch(&cad, sk, &s.frame, true, false, &vi, &mut ov, &mut dash);
+            }
+        }
+        // Sketch origin: red arrows.
+        let l = vi.scale * 30.0;
+        let o = s.frame.origin.as_vec3();
+        ov.arrow(o, o + s.frame.x.as_vec3() * l, Color::srgb(0.85, 0.1, 0.1)).with_tip_length(l * 0.25);
+        ov.arrow(o, o + s.frame.y.as_vec3() * l, Color::srgb(0.85, 0.1, 0.1)).with_tip_length(l * 0.25);
+        draw_rubber_band(&cad, s, &vi, &mut ov, &mut dash);
+    }
+}
+
+pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
+    if active {
+        if cad.is_selected(Sel::SkEntity(e)) {
+            return SELECT;
+        }
+        if cad.hover == Some(Sel::SkEntity(e)) {
+            return HOVER;
+        }
+    }
+    if sk.report.state == DefinitionState::OverDefined && sk.report.bad_constraints.iter().any(|c| sk.constraints[*c].kind.entities().contains(&e) || sk.entity_points(e).iter().any(|p| sk.constraints[*c].kind.points().contains(p))) {
+        return OVER;
+    }
+    if sk.entity_defined(e) { FULLY } else { UNDER }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_selected: bool, vi: &ViewInfo, ov: &mut Gizmos<Overlay>, dash: &mut Gizmos<Dashed>) {
+    let w = |p: DVec2| frame.to_world(p).as_vec3();
+    for (_, t) in sk.live_texts() {
+        let p = sk.text_point(t);
+        let picked = |list: &[Sel]| list.contains(&Sel::SkPoint(p)) || list.contains(&Sel::SkEntity(t.anchor));
+        let c = if feature_selected || (active && picked(&cad.selection)) {
+            SELECT
+        } else if active && cad.hover == Some(Sel::SkPoint(p)) {
+            HOVER
+        } else if sk.entity_defined(t.anchor) {
+            FULLY
+        } else {
+            UNDER
+        };
+        for poly in sk.text_outlines(t) {
+            let mut pts: Vec<Vec3> = poly.into_iter().map(w).collect();
+            pts.push(pts[0]);
+            ov.linestrip(pts, c);
+        }
+    }
+    for (i, e) in sk.live_entities() {
+        let mut c = entity_color(cad, sk, i, active);
+        if feature_selected {
+            c = SELECT;
+        }
+        let pts: Vec<Vec3> = match e.kind {
+            // Model references stay invisible unless pointed at.
+            _ if e.reference.is_some() && !(active && (cad.hover == Some(Sel::SkEntity(i)) || cad.is_selected(Sel::SkEntity(i)))) => continue,
+            EntityKind::Point { .. } => continue,
+            EntityKind::Line { a, b } => vec![w(sk.p(a)), w(sk.p(b))],
+            EntityKind::Spline { .. } => sk.spline_samples(i).into_iter().map(w).collect(),
+            EntityKind::Circle { center, radius } => arc_points(sk.p(center), radius, 0.0, std::f64::consts::TAU, 96).into_iter().map(w).collect(),
+            EntityKind::Arc { center, start, end } => {
+                let c0 = sk.p(center);
+                let a0 = angle_of(sk.p(start) - c0);
+                let mut sw = (angle_of(sk.p(end) - c0) - a0).rem_euclid(std::f64::consts::TAU);
+                if sw < 1e-9 {
+                    sw = std::f64::consts::TAU;
+                }
+                arc_points(c0, sk.p(start).distance(c0), a0, sw, 64).into_iter().map(w).collect()
+            }
+        };
+        if e.construction {
+            dash.linestrip(pts, c);
+        } else {
+            ov.linestrip(pts, c);
+        }
+    }
+    if active || cad.sketch.is_none() {
+        for (ci, c) in sk.live_constraints() {
+            if !c.kind.is_dimension() || (!active && !feature_selected) {
+                continue;
+            }
+            let col = if active && (cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci))) {
+                if cad.is_selected(Sel::SkConstraint(ci)) { SELECT } else { HOVER }
+            } else if sk.report.bad_constraints.contains(&ci) {
+                OVER
+            } else {
+                Color::srgb(0.1, 0.1, 0.1)
+            };
+            if let Some(g) = dim_geometry(sk, &c.kind, c.label) {
+                for (a, b) in &g.lines {
+                    ov.line(w(*a), w(*b), col);
+                }
+                for (tip, dir) in &g.arrows {
+                    let s = vi.px() * 9.0;
+                    let n = DVec2::new(-dir.y, dir.x);
+                    let base = *tip - *dir * s;
+                    ov.line(w(*tip), w(base + n * s * 0.3), col);
+                    ov.line(w(*tip), w(base - n * s * 0.3), col);
+                }
+            }
+        }
+    }
+}
+
+pub fn arc_points(c: DVec2, r: f64, a0: f64, sweep: f64, n: usize) -> Vec<DVec2> {
+    let n = ((n as f64 * sweep.abs() / std::f64::consts::TAU).ceil() as usize).max(8);
+    (0..=n).map(|i| {
+        let a = a0 + sweep * i as f64 / n as f64;
+        c + DVec2::new(a.cos(), a.sin()) * r
+    }).collect()
+}
+
+/// Geometry of a dimension annotation in sketch coordinates.
+pub struct DimGeom {
+    pub lines: Vec<(DVec2, DVec2)>,
+    pub arrows: Vec<(DVec2, DVec2)>,
+    pub text_pos: DVec2,
+    pub text: String,
+}
+
+pub fn fmt_mm(v: f64) -> String {
+    let s = format!("{:.2}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+pub fn dim_geometry(sk: &Sketch, c: &Constraint, label: DVec2) -> Option<DimGeom> {
+    let text = match c {
+        Constraint::Diameter { value, .. } => format!("Ø{}", fmt_mm(*value)),
+        Constraint::Radius { value, .. } => format!("R{}", fmt_mm(*value)),
+        Constraint::Angle { .. } => format!("{}°", fmt_mm(c.display_value()?)),
+        _ => fmt_mm(c.display_value()?),
+    };
+    let mut g = DimGeom { lines: vec![], arrows: vec![], text_pos: label, text };
+    let gap = 0.0;
+    let _ = gap;
+    match c {
+        Constraint::Distance { a, b, orient, .. } => {
+            let (pa, pb) = (sk.p(*a), sk.p(*b));
+            let (u, n) = match orient {
+                DistOrient::Horizontal => (DVec2::X, DVec2::Y),
+                DistOrient::Vertical => (DVec2::Y, DVec2::X),
+                DistOrient::Aligned => {
+                    let u = (pb - pa).normalize_or(DVec2::X);
+                    (u, DVec2::new(-u.y, u.x))
+                }
+            };
+            dim_linear(&mut g, pa, pb, u, n, label);
+        }
+        Constraint::PointLineDistance { p, line, .. } => {
+            let (a, b) = sk.line_points(*line)?;
+            let (la, lb) = (sk.p(a), sk.p(b));
+            let u = (lb - la).normalize_or(DVec2::X);
+            let pp = sk.p(*p);
+            let foot = la + u * (pp - la).dot(u);
+            let n = (pp - foot).normalize_or(DVec2::new(-u.y, u.x));
+            // Measure along n: extension lines run along u.
+            dim_linear(&mut g, foot, pp, n, u, label);
+        }
+        Constraint::Diameter { e, .. } | Constraint::Radius { e, .. } => {
+            let c0 = sk.p(sk.center(*e)?);
+            let r = sk.radius(*e)?;
+            let d = (label - c0).normalize_or(DVec2::X);
+            let rim = c0 + d * r;
+            if matches!(c, Constraint::Diameter { .. }) {
+                let far = c0 - d * r;
+                g.lines.push((far, label));
+                g.arrows.push((rim, d));
+                g.arrows.push((far, -d));
+            } else {
+                g.lines.push((c0, label));
+                g.arrows.push((rim, d));
+            }
+        }
+        Constraint::Angle { l1, l2, value } => {
+            let (a, b) = sk.line_points(*l1)?;
+            let (c2, d2) = sk.line_points(*l2)?;
+            let (p, q) = (sk.p(a), sk.p(b));
+            let (r, s) = (sk.p(c2), sk.p(d2));
+            let d1 = q - p;
+            let dd = s - r;
+            let den = d1.perp_dot(dd);
+            if den.abs() < 1e-12 {
+                return Some(g);
+            }
+            let t = (r - p).perp_dot(dd) / den;
+            let o = p + d1 * t;
+            let rad = (label - o).length().max(1e-6);
+            // Choose the ray directions on the label's side.
+            let la = angle_of(label - o);
+            let mut best: Option<(f64, f64)> = None;
+            // The sector that really measures `value`, or the vertically
+            // opposite one, whichever is nearer the label.
+            let (from, sw) = if *value >= 0.0 { (angle_of(d1), *value) } else { (angle_of(d1) + value, -value) };
+            for a1 in [from, from + std::f64::consts::PI] {
+                let off = DVec2::from_angle(a1 + sw / 2.0).dot(DVec2::from_angle(la));
+                if best.is_none() || off > 0.0 {
+                    best = Some((a1, sw));
+                }
+            }
+            if let Some((a1, sw)) = best {
+                let pts = arc_points(o, rad, a1, sw, 48);
+                for w in pts.windows(2) {
+                    g.lines.push((w[0], w[1]));
+                }
+                let e1 = o + DVec2::new(a1.cos(), a1.sin()) * rad;
+                let e2 = o + DVec2::new((a1 + sw).cos(), (a1 + sw).sin()) * rad;
+                g.arrows.push((e1, DVec2::new(a1.sin(), -a1.cos())));
+                g.arrows.push((e2, DVec2::new(-(a1 + sw).sin(), (a1 + sw).cos())));
+            }
+        }
+        Constraint::Offset { items, value } => {
+            // Annotate the first offset pair.
+            for i in items {
+                match *i {
+                    OffsetItem::Line { src, p, sign } => {
+                        let (a, b) = sk.line_points(src)?;
+                        let u = (sk.p(b) - sk.p(a)).normalize_or(DVec2::X);
+                        let foot = sk.p(p) - u.perp() * sign * *value;
+                        dim_linear(&mut g, foot, sk.p(p), u.perp() * sign, u, label);
+                        return Some(g);
+                    }
+                    OffsetItem::Round { src, dst, sign } => {
+                        let c0 = sk.p(sk.center(src)?);
+                        let d = (label - c0).normalize_or(DVec2::X);
+                        let (r, k) = (c0 + d * sk.radius(src)?, c0 + d * sk.radius(dst)?);
+                        g.lines.push((r, k));
+                        g.lines.push((k, label));
+                        g.arrows.push((r, -d * sign));
+                        g.arrows.push((k, d * sign));
+                        return Some(g);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(g)
+}
+
+/// Linear dimension measuring along `u`; extension lines run along `n`.
+fn dim_linear(g: &mut DimGeom, pa: DVec2, pb: DVec2, u: DVec2, n: DVec2, label: DVec2) {
+    let h = (label - pa).dot(n);
+    let hb = (label - pb).dot(n);
+    let ea = pa + n * h;
+    let eb = pb + n * hb;
+    // Dimension line endpoints at the label's offset.
+    let da = ea;
+    let db = ea + u * (pb - pa).dot(u);
+    let _ = eb;
+    let ext = |p: DVec2, to: DVec2| {
+        let dir = (to - p).normalize_or(n);
+        (p + dir * 0.0, to + dir * 0.0)
+    };
+    g.lines.push(ext(pa, da));
+    g.lines.push(ext(pb, db));
+    g.lines.push((da, db));
+    // Extend to the text when it is outside.
+    let t = (label - da).dot(u);
+    let len = (db - da).dot(u);
+    if t < 0.0 {
+        g.lines.push((da, da + u * t));
+    } else if t > len {
+        g.lines.push((db, da + u * t));
+    }
+    let dir = (db - da).normalize_or(u);
+    g.arrows.push((da, -dir));
+    g.arrows.push((db, dir));
+}
+
+fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, ov: &mut Gizmos<Overlay>, dash: &mut Gizmos<Dashed>) {
+    let Some(cur) = cad.cursor_sk else { return };
+    let w = |p: DVec2| s.frame.to_world(p).as_vec3();
+    let col = Color::srgb(0.95, 0.55, 0.05);
+    let first = s.ts.clicks.first().map(|c| c.0);
+    match s.tool {
+        SketchTool::Line | SketchTool::TangentArc if s.ts.arc_mode || s.tool == SketchTool::TangentArc => {
+            let Some((a, Some(pid))) = s.ts.clicks.first().copied() else { return };
+            let Some(sk) = cad.doc.sketch(s.feature) else { return };
+            let Some((dir, _)) = mendy_document::sketch_ops::exit_dir(sk, pid) else { return };
+            if let Some((c, ccw)) = mendy_document::sketch_ops::tangent_arc_center(a, dir, cur) {
+                let (a0, a1) = (angle_of(a - c), angle_of(cur - c));
+                let sw = if ccw { (a1 - a0).rem_euclid(std::f64::consts::TAU) } else { -(a0 - a1).rem_euclid(std::f64::consts::TAU) };
+                ov.linestrip(arc_points(c, a.distance(c), a0, sw, 96).into_iter().map(w), col);
+            }
+        }
+        SketchTool::Offset => {
+            let (Some(e), Some(sk)) = (s.ts.offset_pick, cad.doc.sketch(s.feature)) else { return };
+            let mut copy = sk.clone();
+            let n = copy.entities.len();
+            if mendy_document::sketch_ops::offset(&mut copy, e, cad.offset_dist, cur).is_ok() {
+                for ent in &copy.entities[n..] {
+                    let pts = match ent.kind {
+                        EntityKind::Line { a, b } => vec![copy.p(a), copy.p(b)],
+                        EntityKind::Circle { center, radius } => arc_points(copy.p(center), radius, 0.0, std::f64::consts::TAU, 96),
+                        EntityKind::Arc { center, start, end } => {
+                            let c = copy.p(center);
+                            let a0 = angle_of(copy.p(start) - c);
+                            arc_points(c, copy.p(start).distance(c), a0, (angle_of(copy.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU), 64)
+                        }
+                        EntityKind::Point { .. } | EntityKind::Spline { .. } => continue,
+                    };
+                    ov.linestrip(pts.into_iter().map(w), col);
+                }
+            }
+        }
+        SketchTool::Line | SketchTool::Centerline => {
+            if let Some(a) = first {
+                if s.tool == SketchTool::Centerline {
+                    dash.line(w(a), w(cur), col);
+                } else {
+                    ov.line(w(a), w(cur), col);
+                }
+            }
+        }
+        SketchTool::Circle => {
+            if let Some(c) = first {
+                let r = c.distance(cur);
+                ov.linestrip(arc_points(c, r, 0.0, std::f64::consts::TAU, 96).into_iter().map(w), col);
+                dash.line(w(c), w(cur), col);
+            }
+        }
+        SketchTool::Arc => {
+            if let Some(c) = first {
+                if let Some((p1, _)) = s.ts.clicks.get(1) {
+                    let r = c.distance(*p1);
+                    let a0 = angle_of(*p1 - c);
+                    let sw = s.ts.arc_sweep;
+                    ov.linestrip(arc_points(c, r, a0, sw, 64).into_iter().map(w), col);
+                } else {
+                    dash.line(w(c), w(cur), col);
+                }
+            }
+        }
+        SketchTool::Spline => {
+            let mut pts: Vec<DVec2> = s.ts.clicks.iter().map(|c| c.0).collect();
+            pts.push(cur);
+            if pts.len() >= 2 {
+                ov.linestrip(mendy_document::spline::sample(&pts, false).into_iter().map(w), col);
+            }
+        }
+        SketchTool::Slot => match s.ts.clicks[..] {
+            [(a, _)] => dash.line(w(a), w(cur), col),
+            [(a, _), (b, _)] => {
+                let u = (b - a).normalize_or(DVec2::X);
+                let r = mendy_document::sketch::point_line_distance(cur, a, b).abs();
+                let t = angle_of(u);
+                let half = std::f64::consts::FRAC_PI_2;
+                let mut pts = arc_points(b, r, t - half, std::f64::consts::PI, 64);
+                pts.extend(arc_points(a, r, t + half, std::f64::consts::PI, 64));
+                pts.push(pts[0]);
+                ov.linestrip(pts.into_iter().map(w), col);
+                dash.line(w(a), w(b), col);
+            }
+            _ => {}
+        },
+        SketchTool::CornerRect => {
+            if let Some(a) = first {
+                let q = [a, DVec2::new(cur.x, a.y), cur, DVec2::new(a.x, cur.y), a];
+                ov.linestrip(q.map(w), col);
+            }
+        }
+        SketchTool::CenterRect => {
+            if let Some(c) = first {
+                let d = cur - c;
+                let q = [c - d, DVec2::new(c.x + d.x, c.y - d.y), c + d, DVec2::new(c.x - d.x, c.y + d.y), c - d];
+                ov.linestrip(q.map(w), col);
+                dash.line(w(c - d), w(c + d), col);
+            }
+        }
+        _ => {}
+    }
+    let _ = vi;
+}

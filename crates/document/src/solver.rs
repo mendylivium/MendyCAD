@@ -1,0 +1,649 @@
+//! Numeric geometric constraint solver.
+//!
+//! Unknowns are free point coordinates and circle radii. Every constraint
+//! contributes one or more residual equations. We minimise them with a
+//! damped, minimum-norm Gauss-Newton (Levenberg-Marquardt in the
+//! `J Jᵀ` form), which keeps under-defined geometry close to where the user
+//! drew it — the same feel as dragging in SolidWorks.
+//!
+//! After solving, the Jacobian's null space tells which unknowns are still
+//! free, giving per-entity "under/fully defined" colouring.
+
+use glam::DVec2;
+use std::collections::HashMap;
+
+use crate::sketch::{Constraint, OffsetItem, DefinitionState, DistOrient, EntityKind, Sketch, point_line_distance};
+
+#[derive(Clone, Debug, Default)]
+pub struct SolveReport {
+    pub converged: bool,
+    pub state: DefinitionState,
+    /// Indexed by point id.
+    pub point_defined: Vec<bool>,
+    /// Indexed by entity id (only meaningful for circles).
+    pub radius_defined: Vec<bool>,
+    /// Constraints that are unsatisfied or redundant (draw red).
+    pub bad_constraints: Vec<usize>,
+    /// Remaining degrees of freedom.
+    pub dof: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Var {
+    X(usize),
+    Y(usize),
+    R(usize),
+}
+
+struct System {
+    vars: Vec<Var>,
+    px: HashMap<usize, usize>,
+    py: HashMap<usize, usize>,
+    pr: HashMap<usize, usize>,
+}
+
+impl System {
+    fn build(s: &Sketch) -> Self {
+        let mut vars = vec![];
+        let (mut px, mut py, mut pr) = (HashMap::new(), HashMap::new(), HashMap::new());
+        for (i, p) in s.points.iter().enumerate() {
+            if p.deleted || p.fixed {
+                continue;
+            }
+            px.insert(i, vars.len());
+            vars.push(Var::X(i));
+            py.insert(i, vars.len());
+            vars.push(Var::Y(i));
+        }
+        for (i, e) in s.live_entities() {
+            if let (EntityKind::Circle { .. }, None) = (e.kind, e.converted) {
+                pr.insert(i, vars.len());
+                vars.push(Var::R(i));
+            }
+        }
+        System { vars, px, py, pr }
+    }
+
+    fn read(&self, s: &Sketch) -> Vec<f64> {
+        self.vars
+            .iter()
+            .map(|v| match *v {
+                Var::X(i) => s.points[i].pos.x,
+                Var::Y(i) => s.points[i].pos.y,
+                Var::R(i) => s.radius(i).unwrap_or(0.0),
+            })
+            .collect()
+    }
+
+    fn write(&self, s: &mut Sketch, x: &[f64]) {
+        for (k, v) in self.vars.iter().enumerate() {
+            match *v {
+                Var::X(i) => s.points[i].pos.x = x[k],
+                Var::Y(i) => s.points[i].pos.y = x[k],
+                Var::R(i) => {
+                    if let EntityKind::Circle { radius, .. } = &mut s.entities[i].kind {
+                        *radius = x[k];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Evaluation context reading geometry from the variable vector.
+struct Ctx<'a> {
+    s: &'a Sketch,
+    sys: &'a System,
+    x: &'a [f64],
+}
+
+impl Ctx<'_> {
+    fn p(&self, id: usize) -> DVec2 {
+        let base = self.s.points[id].pos;
+        DVec2::new(
+            self.sys.px.get(&id).map_or(base.x, |&k| self.x[k]),
+            self.sys.py.get(&id).map_or(base.y, |&k| self.x[k]),
+        )
+    }
+    fn r(&self, e: usize) -> f64 {
+        match self.s.entities[e].kind {
+            EntityKind::Circle { radius, .. } => self.sys.pr.get(&e).map_or(radius, |&k| self.x[k]),
+            EntityKind::Arc { center, start, .. } => self.p(start).distance(self.p(center)),
+            _ => 0.0,
+        }
+    }
+    fn line(&self, e: usize) -> Option<(DVec2, DVec2)> {
+        match self.s.entities.get(e)?.kind {
+            EntityKind::Line { a, b } => Some((self.p(a), self.p(b))),
+            _ => None,
+        }
+    }
+    fn center(&self, e: usize) -> Option<DVec2> {
+        self.s.center(e).map(|c| self.p(c))
+    }
+}
+
+fn wrap_angle(a: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    let mut a = a.rem_euclid(tau);
+    if a > std::f64::consts::PI {
+        a -= tau;
+    }
+    a
+}
+
+fn norm_cross(u: DVec2, v: DVec2) -> f64 {
+    let l = u.length() * v.length();
+    if l < 1e-12 { 0.0 } else { u.perp_dot(v) / l }
+}
+
+fn norm_dot(u: DVec2, v: DVec2) -> f64 {
+    let l = u.length() * v.length();
+    if l < 1e-12 { 0.0 } else { u.dot(v) / l }
+}
+
+/// End point two line/arc entities have in common.
+fn shared_end(s: &Sketch, e1: usize, e2: usize) -> Option<usize> {
+    let ends = |e: usize| match s.entities.get(e).map(|e| e.kind) {
+        Some(EntityKind::Line { a, b }) | Some(EntityKind::Arc { start: a, end: b, .. }) => vec![a, b],
+        _ => vec![],
+    };
+    let other = ends(e2);
+    ends(e1).into_iter().find(|p| other.contains(p))
+}
+
+/// Residual equations for one constraint.
+fn residuals(c: &Constraint, ctx: &Ctx, out: &mut Vec<f64>) {
+    use Constraint::*;
+    match c {
+        Coincident(a, b) => {
+            let d = ctx.p(*a) - ctx.p(*b);
+            out.push(d.x);
+            out.push(d.y);
+        }
+        Horizontal(e) => {
+            if let Some((a, b)) = ctx.line(*e) {
+                out.push(a.y - b.y);
+            }
+        }
+        Vertical(e) => {
+            if let Some((a, b)) = ctx.line(*e) {
+                out.push(a.x - b.x);
+            }
+        }
+        HorizontalPoints(a, b) => out.push(ctx.p(*a).y - ctx.p(*b).y),
+        VerticalPoints(a, b) => out.push(ctx.p(*a).x - ctx.p(*b).x),
+        Parallel(l1, l2) => {
+            if let (Some((a, b)), Some((c, d))) = (ctx.line(*l1), ctx.line(*l2)) {
+                out.push(norm_cross(b - a, d - c) * 10.0);
+            }
+        }
+        Perpendicular(l1, l2) => {
+            if let (Some((a, b)), Some((c, d))) = (ctx.line(*l1), ctx.line(*l2)) {
+                out.push(norm_dot(b - a, d - c) * 10.0);
+            }
+        }
+        Collinear(l1, l2) => {
+            if let (Some((a, b)), Some((c, d))) = (ctx.line(*l1), ctx.line(*l2)) {
+                out.push(point_line_distance(c, a, b));
+                out.push(point_line_distance(d, a, b));
+            }
+        }
+        Equal(e1, e2) => {
+            if let (Some((a, b)), Some((c, d))) = (ctx.line(*e1), ctx.line(*e2)) {
+                out.push(a.distance(b) - c.distance(d));
+            } else {
+                out.push(ctx.r(*e1) - ctx.r(*e2));
+            }
+        }
+        Tangent(e1, e2) if shared_end(ctx.s, *e1, *e2).is_some() => {
+            // Joined end to end: compare directions at the joint. Comparing
+            // distances here would be singular (the joint could slide).
+            let t = ctx.p(shared_end(ctx.s, *e1, *e2).unwrap());
+            out.push(
+                10.0 * match (ctx.line(*e1), ctx.line(*e2), ctx.center(*e1), ctx.center(*e2)) {
+                    (Some((a, b)), _, _, Some(c)) | (_, Some((a, b)), Some(c), _) => norm_dot(b - a, t - c),
+                    (_, _, Some(c1), Some(c2)) => norm_cross(t - c1, t - c2),
+                    _ => 0.0,
+                },
+            );
+        }
+        Symmetric(p, q, l) => {
+            if let Some((a, b)) = ctx.line(*l) {
+                let (p, q) = (ctx.p(*p), ctx.p(*q));
+                out.push(point_line_distance((p + q) * 0.5, a, b));
+                out.push((q - p).dot((b - a).normalize_or_zero()));
+            }
+        }
+        Offset { items, value } => {
+            for i in items {
+                match *i {
+                    OffsetItem::Line { src, p, sign } => {
+                        if let Some((a, b)) = ctx.line(src) {
+                            out.push(point_line_distance(ctx.p(p), a, b) - sign * value);
+                        }
+                    }
+                    OffsetItem::Round { src, dst, sign } => {
+                        if let (Some(c), Some(k)) = (ctx.center(src), ctx.center(dst)) {
+                            out.extend([c.x - k.x, c.y - k.y, ctx.r(dst) - ctx.r(src) - sign * value]);
+                        }
+                    }
+                    OffsetItem::Foot { src, src_p, p } => {
+                        if let Some((a, b)) = ctx.line(src) {
+                            out.push((ctx.p(p) - ctx.p(src_p)).dot((b - a).normalize_or_zero()));
+                        }
+                    }
+                    OffsetItem::Radial { src, src_p, p } => {
+                        if let Some(c) = ctx.center(src) {
+                            out.push(norm_cross(ctx.p(src_p) - c, ctx.p(p) - c) * 10.0);
+                        }
+                    }
+                }
+            }
+        }
+        Tangent(e1, e2) => {
+            let (l, circ) = if ctx.line(*e1).is_some() { (Some(*e1), *e2) } else if ctx.line(*e2).is_some() { (Some(*e2), *e1) } else { (None, *e2) };
+            match l {
+                Some(l) => {
+                    let (a, b) = ctx.line(l).unwrap();
+                    if let Some(c) = ctx.center(circ) {
+                        out.push(point_line_distance(c, a, b).abs() - ctx.r(circ));
+                    }
+                }
+                None => {
+                    if let (Some(c1), Some(c2)) = (ctx.center(*e1), ctx.center(*e2)) {
+                        let d = c1.distance(c2);
+                        let (r1, r2) = (ctx.r(*e1), ctx.r(*e2));
+                        let ext = d - (r1 + r2);
+                        let int = d - (r1 - r2).abs();
+                        out.push(if ext.abs() < int.abs() { ext } else { int });
+                    }
+                }
+            }
+        }
+        Concentric(e1, e2) => {
+            if let (Some(c1), Some(c2)) = (ctx.center(*e1), ctx.center(*e2)) {
+                out.push(c1.x - c2.x);
+                out.push(c1.y - c2.y);
+            }
+        }
+        Midpoint(p, l) => {
+            if let Some((a, b)) = ctx.line(*l) {
+                let d = ctx.p(*p) - (a + b) * 0.5;
+                out.push(d.x);
+                out.push(d.y);
+            }
+        }
+        PointOnLine(p, l) => {
+            if let Some((a, b)) = ctx.line(*l) {
+                out.push(point_line_distance(ctx.p(*p), a, b));
+            }
+        }
+        PointOnCircle(p, e) => {
+            if let Some(c) = ctx.center(*e) {
+                out.push(ctx.p(*p).distance(c) - ctx.r(*e));
+            }
+        }
+        FixPoint(p, at) => {
+            let d = ctx.p(*p) - *at;
+            out.push(d.x);
+            out.push(d.y);
+        }
+        Distance { a, b, value, orient } => {
+            let d = ctx.p(*b) - ctx.p(*a);
+            out.push(match orient {
+                DistOrient::Aligned => d.length() - value,
+                DistOrient::Horizontal => d.x.abs() - value,
+                DistOrient::Vertical => d.y.abs() - value,
+            });
+        }
+        PointLineDistance { p, line, value } => {
+            if let Some((a, b)) = ctx.line(*line) {
+                out.push(point_line_distance(ctx.p(*p), a, b).abs() - value);
+            }
+        }
+        Diameter { e, value } => out.push(2.0 * ctx.r(*e) - value),
+        Radius { e, value } => out.push(ctx.r(*e) - value),
+        Angle { l1, l2, value } => {
+            if let (Some((a, b)), Some((c, d))) = (ctx.line(*l1), ctx.line(*l2)) {
+                let (u, v) = (b - a, d - c);
+                out.push(wrap_angle(u.perp_dot(v).atan2(u.dot(v)) - value) * 10.0);
+            }
+        }
+    }
+}
+
+/// All residuals; `owners[i]` is the constraint index for equation `i`
+/// (`usize::MAX` for implicit equations, `usize::MAX - 1` for drag).
+fn eval(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], owners: Option<&mut Vec<usize>>) -> Vec<f64> {
+    let ctx = Ctx { s, sys, x };
+    let mut out = vec![];
+    let mut own = vec![];
+    for (ci, c) in s.live_constraints() {
+        let before = out.len();
+        residuals(&c.kind, &ctx, &mut out);
+        own.extend(std::iter::repeat_n(ci, out.len() - before));
+    }
+    // Implicit: arc endpoints share a radius.
+    for (_, e) in s.live_entities() {
+        if let EntityKind::Arc { center, start, end } = e.kind {
+            let c = ctx.p(center);
+            out.push(ctx.p(end).distance(c) - ctx.p(start).distance(c));
+            own.push(usize::MAX);
+        }
+    }
+    for &(p, target) in drag {
+        let d = ctx.p(p) - target;
+        out.push(d.x);
+        out.push(d.y);
+        own.push(usize::MAX - 1);
+        own.push(usize::MAX - 1);
+    }
+    if let Some(o) = owners {
+        *o = own;
+    }
+    out
+}
+
+fn jacobian(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], m: usize) -> Vec<Vec<f64>> {
+    let n = x.len();
+    let mut j = vec![vec![0.0; n]; m];
+    let mut xp = x.to_vec();
+    for k in 0..n {
+        let h = 1e-6 * x[k].abs().max(1.0);
+        xp[k] = x[k] + h;
+        let rp = eval(s, sys, &xp, drag, None);
+        xp[k] = x[k] - h;
+        let rm = eval(s, sys, &xp, drag, None);
+        xp[k] = x[k];
+        for i in 0..m {
+            j[i][k] = (rp[i] - rm[i]) / (2.0 * h);
+        }
+    }
+    j
+}
+
+fn norm2(r: &[f64]) -> f64 {
+    r.iter().map(|v| v * v).sum()
+}
+
+/// Solve the dense system `a y = b` with partial pivoting.
+fn lin_solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &k| a[i][col].abs().total_cmp(&a[k][col].abs()))?;
+        if a[piv][col].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(col, piv);
+        b.swap(col, piv);
+        for row in col + 1..n {
+            let f = a[row][col] / a[col][col];
+            if f != 0.0 {
+                for k in col..n {
+                    a[row][k] -= f * a[col][k];
+                }
+                b[row] -= f * b[col];
+            }
+        }
+    }
+    let mut y = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut s = b[i];
+        for k in i + 1..n {
+            s -= a[i][k] * y[k];
+        }
+        y[i] = s / a[i][i];
+    }
+    Some(y)
+}
+
+fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)]) -> f64 {
+    let mut r = eval(s, sys, x, drag, None);
+    let m = r.len();
+    let n = x.len();
+    if m == 0 || n == 0 {
+        return norm2(&r);
+    }
+    let mut lambda = 1e-10;
+    let mut cost = norm2(&r);
+    for _ in 0..100 {
+        if cost < 1e-20 {
+            break;
+        }
+        let j = jacobian(s, sys, x, drag, m);
+        // A = J Jᵀ (m×m)
+        let mut jjt = vec![vec![0.0; m]; m];
+        for a in 0..m {
+            for b in a..m {
+                let v: f64 = (0..n).map(|k| j[a][k] * j[b][k]).sum();
+                jjt[a][b] = v;
+                jjt[b][a] = v;
+            }
+        }
+        let mut improved = false;
+        for _ in 0..12 {
+            let mut a = jjt.clone();
+            for (i, row) in a.iter_mut().enumerate() {
+                row[i] += lambda * (1.0 + jjt[i][i]);
+            }
+            let Some(y) = lin_solve(a, r.clone()) else {
+                lambda *= 10.0;
+                continue;
+            };
+            let xn: Vec<f64> = (0..n).map(|k| x[k] - (0..m).map(|i| j[i][k] * y[i]).sum::<f64>()).collect();
+            let rn = eval(s, sys, &xn, drag, None);
+            let cn = norm2(&rn);
+            if cn < cost {
+                *x = xn;
+                r = rn;
+                cost = cn;
+                lambda = (lambda * 0.2).max(1e-14);
+                improved = true;
+                break;
+            }
+            lambda *= 10.0;
+        }
+        if !improved {
+            break;
+        }
+    }
+    cost
+}
+
+/// Row-reduce `j` in place; returns pivot columns.
+fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
+    let m = j.len();
+    let mut pivots = vec![];
+    let mut row = 0;
+    for col in 0..n {
+        if row >= m {
+            break;
+        }
+        let piv = (row..m).max_by(|&a, &b| j[a][col].abs().total_cmp(&j[b][col].abs())).unwrap();
+        if j[piv][col].abs() < 1e-7 {
+            continue;
+        }
+        j.swap(row, piv);
+        let d = j[row][col];
+        for k in 0..n {
+            j[row][k] /= d;
+        }
+        for r in 0..m {
+            if r != row {
+                let f = j[r][col];
+                if f != 0.0 {
+                    for k in 0..n {
+                        j[r][k] -= f * j[row][k];
+                    }
+                }
+            }
+        }
+        pivots.push(col);
+        row += 1;
+    }
+    (j, pivots)
+}
+
+pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
+    let sys = System::build(s);
+    let x0 = sys.read(s);
+    let mut x = x0.clone();
+
+    let mut cost = if !drag.is_empty() {
+        lm(s, &sys, &mut x, drag);
+        // Did the real constraints survive the drag?
+        let c = norm2(&eval(s, &sys, &x, &[], None));
+        if c > 1e-12 {
+            x = x0.clone();
+            lm(s, &sys, &mut x, &[])
+        } else {
+            c
+        }
+    } else {
+        lm(s, &sys, &mut x, &[])
+    };
+    let converged = cost < 1e-12;
+    if !converged {
+        // Keep the user's geometry rather than a half-solved mess.
+        x = x0.clone();
+        cost = norm2(&eval(s, &sys, &x, &[], None));
+    }
+    let _ = cost;
+    sys.write(s, &x);
+
+    // ---- definition analysis ----
+    let mut owners = vec![];
+    let r = eval(s, &sys, &x, &[], Some(&mut owners));
+    let n = x.len();
+    let m = r.len();
+    let mut bad = vec![];
+    for (i, v) in r.iter().enumerate() {
+        if v.abs() > 1e-6 && owners[i] < usize::MAX - 1 && !bad.contains(&owners[i]) {
+            bad.push(owners[i]);
+        }
+    }
+
+    let (rank, free_vars) = if n == 0 {
+        (0, vec![])
+    } else if m == 0 {
+        (0, (0..n).collect())
+    } else {
+        let j = jacobian(s, &sys, &x, &[], m);
+        let (red, pivots) = rref(j, n);
+        // Null-space basis: one vector per free column.
+        let free_cols: Vec<usize> = (0..n).filter(|c| !pivots.contains(c)).collect();
+        let mut undetermined = vec![false; n];
+        for &f in &free_cols {
+            undetermined[f] = true;
+            for (row, &pc) in pivots.iter().enumerate() {
+                if red[row][f].abs() > 1e-7 {
+                    undetermined[pc] = true;
+                }
+            }
+        }
+        // Redundant equations → over-defined. Identify their owners by
+        // incrementally checking which rows add no rank.
+        if pivots.len() < m {
+            let j = jacobian(s, &sys, &x, &[], m);
+            let mut basis: Vec<Vec<f64>> = vec![];
+            for i in 0..m {
+                let mut v = j[i].clone();
+                let n0 = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+                for b in &basis {
+                    let d: f64 = v.iter().zip(b).map(|(a, c)| a * c).sum();
+                    for (a, c) in v.iter_mut().zip(b) {
+                        *a -= d * c;
+                    }
+                }
+                let n1 = v.iter().map(|a| a * a).sum::<f64>().sqrt();
+                if n1 <= 1e-6 * n0.max(1e-12) {
+                    let o = owners[i];
+                    if o < usize::MAX - 1 && !bad.contains(&o) {
+                        bad.push(o);
+                    }
+                } else {
+                    basis.push(v.into_iter().map(|a| a / n1).collect());
+                }
+            }
+        }
+        (pivots.len(), (0..n).filter(|&k| undetermined[k]).collect())
+    };
+
+    let mut point_defined = vec![true; s.points.len()];
+    let mut radius_defined = vec![true; s.entities.len()];
+    for &k in &free_vars {
+        match sys.vars[k] {
+            Var::X(i) | Var::Y(i) => point_defined[i] = false,
+            Var::R(i) => radius_defined[i] = false,
+        }
+    }
+    let dof = n - rank;
+    let state = if !converged || !bad.is_empty() {
+        DefinitionState::OverDefined
+    } else if dof == 0 {
+        DefinitionState::FullyDefined
+    } else {
+        DefinitionState::UnderDefined
+    };
+    SolveReport { converged: converged && bad.is_empty(), state, point_defined, radius_defined, bad_constraints: bad, dof }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sketch::*;
+
+    fn rect(s: &mut Sketch, w: f64, h: f64) -> [usize; 4] {
+        let p0 = ORIGIN;
+        let p1 = s.add_point(DVec2::new(w, 0.1));
+        let p2 = s.add_point(DVec2::new(w + 0.3, h));
+        let p3 = s.add_point(DVec2::new(-0.2, h));
+        let l0 = s.add_line(p0, p1, false);
+        let l1 = s.add_line(p1, p2, false);
+        let l2 = s.add_line(p2, p3, false);
+        let l3 = s.add_line(p3, p0, false);
+        s.add_constraint(Constraint::Horizontal(l0), DVec2::ZERO);
+        s.add_constraint(Constraint::Horizontal(l2), DVec2::ZERO);
+        s.add_constraint(Constraint::Vertical(l1), DVec2::ZERO);
+        s.add_constraint(Constraint::Vertical(l3), DVec2::ZERO);
+        [l0, l1, l2, l3]
+    }
+
+    #[test]
+    fn rectangle_becomes_fully_defined() {
+        let mut s = Sketch::new();
+        let [l0, l1, ..] = rect(&mut s, 10.0, 5.0);
+        assert!(s.solve());
+        assert_eq!(s.state(), DefinitionState::UnderDefined);
+        assert_eq!(s.report.dof, 2);
+        let (a, b) = s.line_points(l0).unwrap();
+        s.add_constraint(Constraint::Distance { a, b, value: 40.0, orient: DistOrient::Aligned }, DVec2::ZERO);
+        let (a, b) = s.line_points(l1).unwrap();
+        s.add_constraint(Constraint::Distance { a, b, value: 20.0, orient: DistOrient::Aligned }, DVec2::ZERO);
+        assert!(s.solve());
+        assert_eq!(s.state(), DefinitionState::FullyDefined);
+        assert!((s.p(2) - DVec2::new(40.0, 20.0)).length() < 1e-6, "{:?}", s.p(2));
+    }
+
+    #[test]
+    fn redundant_is_over_defined() {
+        let mut s = Sketch::new();
+        let [l0, _, l2, _] = rect(&mut s, 10.0, 5.0);
+        s.add_constraint(Constraint::Parallel(l0, l2), DVec2::ZERO);
+        s.solve();
+        assert_eq!(s.state(), DefinitionState::OverDefined);
+    }
+
+    #[test]
+    fn circle_diameter() {
+        let mut s = Sketch::new();
+        let c = s.add_point(DVec2::new(3.0, 4.0));
+        let e = s.add_entity(EntityKind::Circle { center: c, radius: 2.0 }, false);
+        s.add_constraint(Constraint::Diameter { e, value: 10.0 }, DVec2::ZERO);
+        s.add_constraint(Constraint::Coincident(c, ORIGIN), DVec2::ZERO);
+        assert!(s.solve());
+        assert_eq!(s.state(), DefinitionState::FullyDefined);
+        assert!((s.radius(e).unwrap() - 5.0).abs() < 1e-9);
+    }
+}

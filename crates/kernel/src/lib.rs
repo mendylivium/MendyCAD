@@ -1,0 +1,1068 @@
+//! Geometry kernel: rebuilds a [`Document`]'s feature tree into B-rep solids
+//! using OpenCascade (through `cadrum`), and tessellates the result for
+//! display and picking.
+
+use cadrum::{BSplineEnd, Boolean, Edge, Solid, SurfaceKind, Tessellation};
+use mendy_document::profile::{self, Region, Seg};
+use mendy_document::sketch::{EntityKind, Sketch};
+use mendy_document::*;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
+// ---------- glam version bridge (bevy uses 0.33, cadrum 0.34) ----------
+fn k(v: DVec3) -> cadrum::DVec3 {
+    cadrum::DVec3::new(v.x, v.y, v.z)
+}
+fn d(v: cadrum::DVec3) -> DVec3 {
+    DVec3::new(v.x, v.y, v.z)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Add,
+    Cut,
+    Intersect,
+}
+
+#[derive(Clone)]
+struct Tool {
+    solids: Vec<Solid>,
+    op: Op,
+}
+
+#[derive(Clone, Default)]
+struct State {
+    body: Vec<Solid>,
+    tools: HashMap<FeatureId, Tool>,
+    frames: HashMap<FeatureId, Frame>,
+    errors: HashMap<FeatureId, String>,
+    /// Bodies produced by each Split: center and volume.
+    split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
+    /// Parallel to `body`: the feature that last changed each one.
+    info: Vec<BodyInfo>,
+}
+
+/// A solid body of the part.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyInfo {
+    pub center: DVec3,
+    pub volume: f64,
+    pub feature: FeatureId,
+}
+
+impl State {
+    fn deep_clone(&self) -> State {
+        State { body: self.body.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone() }
+    }
+}
+
+/// A face of the built body, for picking and references.
+#[derive(Clone, Debug)]
+pub struct FaceInfo {
+    pub id: u64,
+    pub center: DVec3,
+    /// Boundary edges, as indices into [`BuildOutput::edges`].
+    pub edges: Vec<usize>,
+    /// Outward normal at the center (planar faces: the plane normal).
+    pub normal: DVec3,
+    pub planar: bool,
+    /// Axis for cylinders / cones: (origin, direction).
+    pub axis: Option<(DVec3, DVec3)>,
+    pub solid: usize,
+}
+
+impl FaceInfo {
+    pub fn face_ref(&self) -> FaceRef {
+        FaceRef { point: self.center, normal: if self.planar { self.normal } else { DVec3::ZERO } }
+    }
+    pub fn frame(&self) -> Frame {
+        face_frame(self.center, self.normal)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EdgeInfo {
+    pub points: Vec<DVec3>,
+    /// Denser sampling, for recognising the curve.
+    pub fine: Vec<DVec3>,
+    pub solid: usize,
+    pub index: usize,
+}
+
+impl EdgeInfo {
+    pub fn edge_ref(&self) -> EdgeRef {
+        let a = self.points[0];
+        let b = *self.points.last().unwrap();
+        EdgeRef { mid: polyline_mid(&self.points), a, b }
+    }
+}
+
+fn polyline_mid(pts: &[DVec3]) -> DVec3 {
+    let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut acc = 0.0;
+    for w in pts.windows(2) {
+        let l = w[0].distance(w[1]);
+        if acc + l >= total / 2.0 && l > 0.0 {
+            return w[0].lerp(w[1], (total / 2.0 - acc) / l);
+        }
+        acc += l;
+    }
+    pts[0]
+}
+
+/// Sketch frame on a planar face: normal = outward face normal, origin = the
+/// part origin projected onto the face (SolidWorks behaviour).
+pub fn face_frame(point: DVec3, normal: DVec3) -> Frame {
+    let n = normal.normalize();
+    Frame::from_normal(n * point.dot(n), n)
+}
+
+#[derive(Clone, Default)]
+pub struct RenderMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+    /// Per-triangle index into [`BuildOutput::faces`].
+    pub tri_face: Vec<usize>,
+}
+
+impl RenderMesh {
+    fn from_solids(solids: &[Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
+        if solids.is_empty() {
+            return Ok(RenderMesh::default());
+        }
+        let mesh = Solid::mesh(solids, Tessellation { deflection_linear: 0.002, deflection_angular: 0.25, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        Ok(RenderMesh {
+            positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
+            normals: mesh.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
+            indices: mesh.indices.iter().map(|&i| i as u32).collect(),
+            tri_face: mesh.face_ids.iter().map(|id| by_id.get(id).copied().unwrap_or(usize::MAX)).collect(),
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct BuildOutput {
+    pub mesh: RenderMesh,
+    pub faces: Vec<FaceInfo>,
+    pub edges: Vec<EdgeInfo>,
+    pub frames: HashMap<FeatureId, Frame>,
+    pub errors: HashMap<FeatureId, String>,
+    pub bbox: Option<(DVec3, DVec3)>,
+    pub volume: f64,
+    pub solid_count: usize,
+    pub split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
+    pub bodies: Vec<BodyInfo>,
+}
+
+/// Rebuilds documents, caching intermediate states so editing a late
+/// feature only recomputes from that feature onwards.
+#[derive(Default)]
+pub struct Kernel {
+    cache: Vec<(u64, State)>,
+    last: State,
+}
+
+fn feature_hash(prev: u64, f: &Feature) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    prev.hash(&mut h);
+    serde_json::to_string(f).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+impl Kernel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rebuild the first `upto` features (`None` = honour rollback).
+    pub fn rebuild(&mut self, doc: &Document, upto: Option<usize>) -> BuildOutput {
+        let n = upto.unwrap_or_else(|| doc.active_len()).min(doc.features.len());
+        let mut hashes = Vec::with_capacity(n);
+        let mut h = 0u64;
+        for f in &doc.features[..n] {
+            h = feature_hash(h, f);
+            hashes.push(h);
+        }
+        // Longest valid cached prefix.
+        let mut reuse = 0;
+        while reuse < n && reuse < self.cache.len() && self.cache[reuse].0 == hashes[reuse] {
+            reuse += 1;
+        }
+        let mut state = if reuse == 0 { State::default() } else { self.cache[reuse - 1].1.deep_clone() };
+        self.cache.truncate(reuse);
+        for i in reuse..n {
+            let f = &doc.features[i];
+            if !f.suppressed {
+                // Work on a copy: a failing feature must leave the body intact.
+                let mut next = state.deep_clone();
+                match apply_feature(doc, f, &mut next) {
+                    Ok(()) => {
+                        // Bodies this feature did not touch keep their name.
+                        next.info = next
+                            .body
+                            .iter()
+                            .map(|s| {
+                                let (center, volume) = (d(s.center()), s.volume());
+                                let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
+                                let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
+                                BodyInfo { center, volume, feature }
+                            })
+                            .collect();
+                        state = next;
+                    }
+                    Err(e) => {
+                        state.errors.insert(f.id, e);
+                    }
+                }
+            }
+            self.cache.push((hashes[i], state.deep_clone()));
+        }
+        let out = output(&state);
+        self.last = state;
+        out
+    }
+
+    /// Re-project converted ("On Edge") sketch entities onto their edges.
+    /// Call before rebuilding; returns the sketches whose edges are missing.
+    pub fn sync_converted(&mut self, doc: &mut Document) -> Vec<(FeatureId, String)> {
+        let mut problems = vec![];
+        for i in 0..doc.active_len() {
+            let id = doc.features[i].id;
+            let FeatureKind::Sketch { sketch, .. } = &doc.features[i].kind else { continue };
+            if doc.features[i].suppressed || !sketch.live_entities().any(|(_, e)| e.converted.is_some()) {
+                continue;
+            }
+            let out = self.rebuild(doc, Some(i + 1));
+            let Some(frame) = out.frames.get(&id).copied() else { continue };
+            let reach = out.bbox.map_or(0.0, |(lo, hi)| (hi - lo).length());
+            let sk = doc.sketch_mut(id).unwrap();
+            let mut changed = false;
+            for e in 0..sk.entities.len() {
+                let Some(r) = sk.entities[e].converted.filter(|_| !sk.entities[e].deleted) else { continue };
+                let want = (r.b - r.a).normalize_or_zero();
+                let hit = out
+                    .edges
+                    .iter()
+                    .map(|x| (x, x.edge_ref()))
+                    .filter(|(_, x)| {
+                        let have = (x.b - x.a).normalize_or_zero();
+                        let same = if want == DVec3::ZERO || have == DVec3::ZERO { want == have } else { want.dot(have).abs() > 0.999 };
+                        same && x.mid.distance(r.mid) <= reach
+                    })
+                    .min_by(|(_, a), (_, b)| a.mid.distance(r.mid).total_cmp(&b.mid.distance(r.mid)));
+                let res = match hit {
+                    Some((info, now)) if matches!(sk.entities[e].kind, EntityKind::Point { .. }) => {
+                        // Keep start and end the way round they were.
+                        let straight = r.a.distance(now.a) + r.b.distance(now.b);
+                        let swapped = r.a.distance(now.b) + r.b.distance(now.a);
+                        let now = if swapped < straight { EdgeRef { mid: now.mid, a: now.b, b: now.a } } else { now };
+                        mendy_document::sketch_ops::update_reference(sk, e, &info.fine, now, &frame)
+                    }
+                    Some((info, now)) => mendy_document::sketch_ops::project_edge(&info.fine, &frame).and_then(|g| mendy_document::sketch_ops::update_converted(sk, e, g, now)),
+                    None => Err("A converted edge no longer exists.".to_string()),
+                };
+                match res {
+                    Ok(c) => changed |= c,
+                    Err(m) => problems.push((id, m)),
+                }
+            }
+            if changed {
+                sk.solve();
+            }
+        }
+        problems
+    }
+
+    /// Tessellated result of the last rebuild.
+    pub fn body_mesh(&self) -> Option<RenderMesh> {
+        RenderMesh::from_solids(&self.last.body, &faces_of(&self.last.body)).ok()
+    }
+
+    /// Tessellated tool body of a feature from the last rebuild (yellow preview).
+    pub fn tool_mesh(&self, id: FeatureId) -> Option<RenderMesh> {
+        let t = self.last.tools.get(&id)?;
+        let faces = faces_of(&t.solids);
+        RenderMesh::from_solids(&t.solids, &faces).ok()
+    }
+
+    pub fn body(&self) -> &[Solid] {
+        &self.last.body
+    }
+
+    pub fn export_step(&self, path: &std::path::Path) -> Result<(), String> {
+        let mut f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        Solid::write_step(&self.last.body, &mut f).map_err(|e| format!("{e:?}"))
+    }
+
+    pub fn export_stl(&self, path: &std::path::Path) -> Result<(), String> {
+        let mesh = Solid::mesh(&self.last.body, Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let mut f = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        mesh.write_stl(&mut f).map_err(|e| format!("{e:?}"))
+    }
+}
+
+fn faces_of(solids: &[Solid]) -> Vec<FaceInfo> {
+    let mut faces = vec![];
+    for (si, s) in solids.iter().enumerate() {
+        for f in s.iter_face() {
+            let c = d(f.center());
+            let (p, n) = f.project(k(c));
+            let surf = f.surface();
+            let planar = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Plane));
+            let axis = surf.and_then(|s| match s.kind {
+                SurfaceKind::Cylinder { .. } | SurfaceKind::Cone { .. } => Some((d(s.origin), d(s.axis_z))),
+                _ => None,
+            });
+            let center = if planar { d(p) } else { c };
+            faces.push(FaceInfo { id: f.id(), center, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, solid: si });
+        }
+    }
+    faces
+}
+
+fn output(state: &State) -> BuildOutput {
+    let mut faces = faces_of(&state.body);
+    let mut edge_index: HashMap<(usize, u64), usize> = HashMap::new();
+    let mut edges = vec![];
+    for (si, s) in state.body.iter().enumerate() {
+        // Seam edges (e.g. the line closing a cylinder) touch only one face;
+        // SolidWorks does not draw them.
+        let mut adjacency: HashMap<u64, usize> = HashMap::new();
+        for f in s.iter_face() {
+            for e in f.iter_edge() {
+                *adjacency.entry(e.id()).or_default() += 1;
+            }
+        }
+        for (ei, e) in s.iter_edge().enumerate() {
+            if adjacency.get(&e.id()).copied().unwrap_or(2) < 2 {
+                continue;
+            }
+            let pts: Vec<DVec3> = e.approximation_segments(Tessellation { deflection_linear: 0.002, deflection_angular: 0.2, relative_linear: true }).into_iter().map(d).collect();
+            if pts.len() >= 2 {
+                let fine = e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect();
+                edge_index.insert((si, e.id()), edges.len());
+                edges.push(EdgeInfo { points: pts, fine, solid: si, index: ei });
+            }
+        }
+    }
+    for (si, s) in state.body.iter().enumerate() {
+        for f in s.iter_face() {
+            if let Some(info) = faces.iter_mut().find(|x| x.solid == si && x.id == f.id()) {
+                info.edges = f.iter_edge().filter_map(|e| edge_index.get(&(si, e.id())).copied()).collect();
+            }
+        }
+    }
+    let mesh = RenderMesh::from_solids(&state.body, &faces).unwrap_or_default();
+    let mut bbox: Option<(DVec3, DVec3)> = None;
+    let mut volume = 0.0;
+    for s in &state.body {
+        let [lo, hi] = s.bounding_box();
+        let (lo, hi) = (d(lo), d(hi));
+        bbox = Some(match bbox {
+            None => (lo, hi),
+            Some((a, b)) => (a.min(lo), b.max(hi)),
+        });
+        volume += s.volume();
+    }
+    BuildOutput { mesh, faces, edges, frames: state.frames.clone(), errors: state.errors.clone(), bbox, volume, solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.clone() }
+}
+
+// ---------------------------------------------------------------------
+// Reference resolution
+// ---------------------------------------------------------------------
+
+fn resolve_face<'a>(faces: &'a [FaceInfo], r: &FaceRef) -> Option<&'a FaceInfo> {
+    let planar = r.normal.length_squared() > 0.5;
+    faces
+        .iter()
+        .filter(|f| !planar || (f.planar && f.normal.dot(r.normal) > 0.999))
+        .min_by(|a, b| a.center.distance(r.point).total_cmp(&b.center.distance(r.point)))
+}
+
+fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, String> {
+    match p {
+        PlaneRef::Std(s) => Ok(s.frame()),
+        PlaneRef::Feature(id) => state.frames.get(id).copied().ok_or_else(|| "reference plane is missing".to_string()),
+        PlaneRef::Face(r) => {
+            let faces = faces_of(&state.body);
+            let f = resolve_face(&faces, r).ok_or("sketch face could not be found")?;
+            if !f.planar {
+                return Err("sketch face is not planar".into());
+            }
+            let _ = doc;
+            Ok(f.frame())
+        }
+    }
+}
+
+/// Body edges matching the refs (and all edges of the referenced faces),
+/// grouped by solid index.
+fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
+    // How far a referenced edge may move between rebuilds before we call it missing.
+    let reach = state.body.iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
+    let tess = Tessellation { deflection_linear: 0.002, deflection_angular: 0.2, relative_linear: true };
+    let mut all: Vec<(usize, usize, Vec<DVec3>)> = vec![];
+    for (si, s) in state.body.iter().enumerate() {
+        for (ei, e) in s.iter_edge().enumerate() {
+            all.push((si, ei, e.approximation_segments(tess).into_iter().map(d).collect()));
+        }
+    }
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    for r in edges {
+        let want = (r.b - r.a).normalize_or_zero();
+        let same_kind = |p: &[DVec3]| {
+            let have = (p[p.len() - 1] - p[0]).normalize_or_zero();
+            if want == DVec3::ZERO || have == DVec3::ZERO { want == have } else { want.dot(have).abs() > 0.999 }
+        };
+        let best = all.iter().filter(|(_, _, p)| p.len() >= 2 && same_kind(p) && polyline_mid(p).distance(r.mid) <= reach).min_by(|a, b| {
+            let score = |p: &Vec<DVec3>| {
+                let (s, e) = (p[0], *p.last().unwrap());
+                polyline_mid(p).distance(r.mid) + (s.distance(r.a) + e.distance(r.b)).min(s.distance(r.b) + e.distance(r.a)) * 0.5
+            };
+            score(&a.2).total_cmp(&score(&b.2))
+        });
+        if let Some((si, ei, _)) = best {
+            let v = out.entry(*si).or_default();
+            if !v.contains(ei) {
+                v.push(*ei);
+            }
+        } else {
+            return Err("A referenced edge no longer exists. Edit the feature and reselect it.".into());
+        }
+    }
+    if !faces.is_empty() {
+        let finfo = faces_of(&state.body);
+        for r in faces {
+            let f = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
+            let solid = &state.body[f.solid];
+            let Some(face) = solid.iter_face().find(|x| x.id() == f.id) else { continue };
+            let face_edge_ids: Vec<u64> = face.iter_edge().map(|e| e.id()).collect();
+            for (ei, e) in solid.iter_edge().enumerate() {
+                if face_edge_ids.contains(&e.id()) {
+                    let v = out.entry(f.solid).or_default();
+                    if !v.contains(&ei) {
+                        v.push(ei);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn circle_from_polyline(p: &[DVec3]) -> Option<(DVec3, DVec3)> {
+    if p.len() < 3 {
+        return None;
+    }
+    let (a, b, c) = (p[0], p[p.len() / 3], p[2 * p.len() / 3]);
+    let ab = b - a;
+    let ac = c - a;
+    let n = ab.cross(ac);
+    if n.length_squared() < 1e-12 {
+        return None;
+    }
+    let center = a + (n.cross(ab) * ac.length_squared() + ac.cross(n) * ab.length_squared()) / (2.0 * n.length_squared());
+    Some((center, n.normalize()))
+}
+
+/// Returns (origin, unit direction).
+fn resolve_axis(state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
+    match a {
+        AxisRef::Std(s) => Ok((DVec3::ZERO, s.dir())),
+        AxisRef::Face(r) => {
+            let faces = faces_of(&state.body);
+            let f = resolve_face(&faces, r).ok_or("axis face not found")?;
+            if let Some(ax) = f.axis {
+                Ok((ax.0, ax.1.normalize()))
+            } else if f.planar {
+                Ok((f.center, f.normal))
+            } else {
+                Err("face has no axis".into())
+            }
+        }
+        AxisRef::Edge(r) => {
+            let map = resolve_edges(state, std::slice::from_ref(r), &[])?;
+            let (si, eis) = map.into_iter().next().ok_or("axis edge not found")?;
+            let e = state.body[si].iter_edge().nth(eis[0]).ok_or("axis edge not found")?;
+            let pts: Vec<DVec3> = e.approximation_segments(Tessellation::default()).into_iter().map(d).collect();
+            let (s, t) = (pts[0], *pts.last().unwrap());
+            let straight = pts.iter().all(|p| (p - s).cross(t - s).length() < 1e-6 * (t - s).length().max(1.0));
+            if straight && s.distance(t) > 1e-9 {
+                Ok((s, (t - s).normalize()))
+            } else {
+                circle_from_polyline(&pts).ok_or_else(|| "edge defines no axis".into())
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Feature application
+// ---------------------------------------------------------------------
+
+fn seg_edges(seg: &Seg, frame: &Frame, offset: DVec3) -> Result<Edge, String> {
+    let w = |p: DVec2| k(frame.to_world(p) + offset);
+    match seg {
+        Seg::Line(a, b) => Edge::line(w(*a), w(*b)).map_err(|e| format!("{e:?}")),
+        Seg::Arc { start, mid, end, .. } => Edge::arc_3pts(w(*start), w(*mid), w(*end)).map_err(|e| format!("{e:?}")),
+        Seg::Spline { pts, closed } => {
+            let p: Vec<cadrum::DVec3> = pts.iter().map(|q| w(*q)).collect();
+            Edge::bspline(&p, if *closed { BSplineEnd::Periodic } else { BSplineEnd::NotAKnot }).map_err(|e| format!("{e:?}"))
+        }
+        Seg::Circle { center, radius } => {
+            let e = Edge::circle(*radius, k(frame.normal())).map_err(|e| format!("{e:?}"))?;
+            Ok(e.translate(w(*center)))
+        }
+    }
+}
+
+fn region_edges(r: &Region, frame: &Frame, offset: DVec3) -> Result<Vec<Edge>, String> {
+    let mut v = vec![];
+    for s in &r.outer {
+        v.push(seg_edges(s, frame, offset)?);
+    }
+    for h in &r.holes {
+        for s in h {
+            v.push(seg_edges(s, frame, offset)?);
+        }
+    }
+    Ok(v)
+}
+
+fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
+    if solids.len() <= 1 {
+        return Ok(solids);
+    }
+    let b = solids.iter().map(Boolean::from).reduce(|a, s| a + s).unwrap();
+    b.build_vec().map_err(|e| format!("{e:?}"))
+}
+
+/// Run a boolean; an empty result is not an error.
+fn bodies_of(b: Boolean<Solid>) -> Result<Vec<Solid>, String> {
+    match b.build_vec() {
+        Ok(v) => Ok(v),
+        Err(cadrum::Error::NotOne(0)) => Ok(vec![]),
+        Err(e) => Err(format!("{e:?}")),
+    }
+}
+
+fn cleaned(v: Vec<Solid>) -> Vec<Solid> {
+    v.into_iter()
+        .map(|s| match s.clean() {
+            Ok(c) => c,
+            Err(_) => s,
+        })
+        .collect()
+}
+
+fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String> {
+    if tool.is_empty() {
+        return Ok(());
+    }
+    match op {
+        Op::Add if body.len() <= 1 => {
+            let mut all = std::mem::take(body);
+            all.extend(tool.iter().cloned());
+            *body = cleaned(union_all(all)?);
+        }
+        Op::Add => {
+            // Several bodies: merge only with those the tool touches, so
+            // split bodies stay separate.
+            for t in tool {
+                let mut merged = t.clone();
+                let mut rest = vec![];
+                for b in std::mem::take(body) {
+                    let mut res = bodies_of(Boolean::<Solid>::from(&merged) + Boolean::<Solid>::from(&b))?;
+                    if res.len() == 1 {
+                        merged = res.remove(0);
+                    } else {
+                        rest.push(b);
+                    }
+                }
+                rest.push(merged);
+                *body = rest;
+            }
+            *body = cleaned(std::mem::take(body));
+        }
+        Op::Cut | Op::Intersect => {
+            if body.is_empty() {
+                return Err("there is no body to cut".into());
+            }
+            // Body by body: touching bodies must not fuse.
+            let rhs = tool.iter().map(Boolean::<Solid>::from).reduce(|a, s| a + s).unwrap();
+            let mut out = vec![];
+            for b in body.iter() {
+                let lhs = Boolean::<Solid>::from(b);
+                out.extend(bodies_of(if op == Op::Cut { lhs - rhs.clone() } else { lhs * rhs.clone() })?);
+            }
+            *body = cleaned(out);
+        }
+    }
+    Ok(())
+}
+
+/// Solids covering one side of each splitting curve or plane.
+fn split_tools(doc: &Document, state: &State, tool: &SplitTool) -> Result<Vec<Solid>, String> {
+    let (sketch, frame) = match tool {
+        SplitTool::Sketch(id) => {
+            let (s, f) = get_sketch(doc, state, *id)?;
+            (Some(s), f)
+        }
+        SplitTool::Plane(p) => (None, plane_frame(doc, state, p)?),
+    };
+    let n = frame.normal();
+    let mut lo = DVec2::INFINITY;
+    let mut hi = DVec2::NEG_INFINITY;
+    let (mut near, mut far) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in &state.body {
+        let [a, b] = s.bounding_box();
+        let (a, b) = (d(a), d(b));
+        for i in 0..8 {
+            let p = DVec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z });
+            let q = frame.to_local(p);
+            lo = lo.min(q);
+            hi = hi.max(q);
+            let h = n.dot(p - frame.origin);
+            near = near.min(h);
+            far = far.max(h);
+        }
+    }
+    let Some(s) = sketch else {
+        if near > -1e-6 || far < 1e-6 {
+            return Err("The plane does not pass through the body.".into());
+        }
+        let (a, b) = (lo - DVec2::splat(10.0), hi + DVec2::splat(10.0));
+        let p = [a, DVec2::new(b.x, a.y), b, DVec2::new(a.x, b.y)];
+        let outer = (0..4).map(|i| Seg::Line(p[i], p[(i + 1) % 4])).collect();
+        let edges = region_edges(&Region { outer, holes: vec![] }, &frame, DVec3::ZERO)?;
+        return Ok(vec![Solid::extrude(&edges, k(n * (far + 10.0))).map_err(|e| format!("{e:?}"))?]);
+    };
+    if let Some((a, b)) = s.bounds() {
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    let center = (lo + hi) * 0.5;
+    let r = (hi - lo).max_element() * 0.75 + 10.0;
+    let mut regions = profile::regions(s);
+    for chain in profile::open_chains(s)? {
+        regions.push(Region { outer: profile::close_chain(&chain, center, r)?, holes: vec![] });
+    }
+    if regions.is_empty() {
+        return Err("The sketch has no lines to split with.".into());
+    }
+    let mut out = vec![];
+    for g in &regions {
+        let edges = region_edges(g, &frame, n * (near - 10.0))?;
+        out.push(Solid::extrude(&edges, k(n * (far - near + 20.0))).map_err(|e| format!("{e:?}"))?);
+    }
+    Ok(out)
+}
+
+fn through_len(state: &State, sketch_extent: f64) -> f64 {
+    let mut ext = sketch_extent;
+    for s in &state.body {
+        let [lo, hi] = s.bounding_box();
+        ext = ext.max(d(hi).length()).max(d(lo).length()).max(d(hi - lo).length());
+    }
+    ext * 4.0 + 100.0
+}
+
+fn sketch_extent(s: &Sketch, f: &Frame) -> f64 {
+    s.bounds().map_or(10.0, |(lo, hi)| f.to_world(lo).length().max(f.to_world(hi).length()) + (hi - lo).length())
+}
+
+fn get_sketch<'a>(doc: &'a Document, state: &State, id: FeatureId) -> Result<(&'a Sketch, Frame), String> {
+    let s = doc.sketch(id).ok_or("sketch is missing")?;
+    if state.errors.contains_key(&id) {
+        return Err("sketch has errors".into());
+    }
+    let f = state.frames.get(&id).copied().ok_or("sketch plane could not be resolved")?;
+    Ok((s, f))
+}
+
+fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), String> {
+    match &f.kind {
+        FeatureKind::Sketch { plane, .. } => {
+            let fr = plane_frame(doc, state, plane)?;
+            state.frames.insert(f.id, fr);
+            Ok(())
+        }
+        FeatureKind::RefPlane { base, offset, flip } => {
+            let fr = plane_frame(doc, state, base)?;
+            let fr = fr.offset(if *flip { -offset } else { *offset });
+            state.frames.insert(f.id, fr);
+            Ok(())
+        }
+        FeatureKind::Extrude { sketch, cut, params } => {
+            let (s, frame) = get_sketch(doc, state, *sketch)?;
+            let regions = profile::regions(s);
+            if regions.is_empty() {
+                return Err("The sketch has no closed contours".into());
+            }
+            let n = frame.normal();
+            let base_dir = if *cut { -n } else { n };
+            let dir = if params.reverse { -base_dir } else { base_dir };
+            let big = through_len(state, sketch_extent(s, &frame));
+            let len_of = |e: EndCondition, dpt: f64| match e {
+                EndCondition::ThroughAll => big,
+                _ => dpt,
+            };
+            // Extent along `dir`: [start, end]
+            let (mut start, mut end) = match params.end {
+                EndCondition::MidPlane => (-params.depth / 2.0, params.depth / 2.0),
+                e => (0.0, len_of(e, params.depth)),
+            };
+            if let Some((e2, d2)) = params.dir2 {
+                if params.end != EndCondition::MidPlane {
+                    start = -len_of(e2, d2);
+                }
+            }
+            if *cut && params.end == EndCondition::ThroughAll && start == 0.0 {
+                start = -0.0; // cut starts at the sketch plane
+            }
+            if (end - start).abs() < 1e-9 {
+                return Err("Depth must be greater than zero".into());
+            }
+            if end < start {
+                std::mem::swap(&mut start, &mut end);
+            }
+            let mut tool = vec![];
+            for r in &regions {
+                let edges = region_edges(r, &frame, dir * start)?;
+                let solid = Solid::extrude(&edges, k(dir * (end - start))).map_err(|e| format!("{e:?}"))?;
+                tool.push(solid);
+            }
+            let tool = union_all(tool)?;
+            let op = if *cut {
+                if params.flip_side { Op::Intersect } else { Op::Cut }
+            } else {
+                Op::Add
+            };
+            apply_op(&mut state.body, &tool, op)?;
+            state.tools.insert(f.id, Tool { solids: tool, op });
+            Ok(())
+        }
+        FeatureKind::Revolve { sketch, cut, angle_deg, axis, reverse, mid_plane } => {
+            let (s, frame) = get_sketch(doc, state, *sketch)?;
+            let axis_e = axis.or_else(|| s.first_centerline()).ok_or("Select an axis of revolution (a centerline)")?;
+            let (a, b) = s.line_points(axis_e).ok_or("axis must be a line")?;
+            let (pa, pb) = (frame.to_world(s.p(a)), frame.to_world(s.p(b)));
+            let ax = (pb - pa).normalize();
+            let regions = profile::regions(s);
+            if regions.is_empty() {
+                return Err("The sketch has no closed contours".into());
+            }
+            let mut ang = angle_deg.to_radians().clamp(1e-4, std::f64::consts::TAU);
+            if *reverse {
+                ang = -ang;
+            }
+            let mut tool = vec![];
+            for r in &regions {
+                let mut edges = region_edges(r, &frame, DVec3::ZERO)?;
+                if *mid_plane && ang.abs() < std::f64::consts::TAU - 1e-9 {
+                    edges = edges.into_iter().map(|e| e.rotate(k(pa), k(ax), -ang / 2.0)).collect();
+                }
+                tool.push(Solid::revolve(&edges, k(pa), k(ax), ang).map_err(|e| format!("{e:?}"))?);
+            }
+            let tool = union_all(tool)?;
+            let op = if *cut { Op::Cut } else { Op::Add };
+            apply_op(&mut state.body, &tool, op)?;
+            state.tools.insert(f.id, Tool { solids: tool, op });
+            Ok(())
+        }
+        FeatureKind::Hole { sketch, params } => {
+            let (s, frame) = get_sketch(doc, state, *sketch)?;
+            let n = frame.normal();
+            let pts: Vec<DVec3> = s
+                .live_entities()
+                .filter_map(|(_, e)| match e.kind {
+                    EntityKind::Point { p } if !e.construction => Some(frame.to_world(s.p(p))),
+                    _ => None,
+                })
+                .collect();
+            if pts.is_empty() {
+                return Err("Place at least one hole position (sketch point)".into());
+            }
+            let big = through_len(state, sketch_extent(s, &frame));
+            let depth = if params.through_all { big } else { params.depth };
+            let r = params.diameter / 2.0;
+            let eps = 0.01;
+            let mut tool = vec![];
+            for p in pts {
+                let top = p + n * eps;
+                let mut parts = vec![Solid::cylinder(r, k(-n * (depth + eps))).translate(k(top))];
+                match params.kind {
+                    HoleType::Simple => {}
+                    HoleType::Counterbore => {
+                        parts.push(Solid::cylinder(params.cbore_diameter / 2.0, k(-n * (params.cbore_depth + eps))).translate(k(top)));
+                    }
+                    HoleType::Countersink => {
+                        let rc = params.csk_diameter / 2.0;
+                        if rc > r {
+                            let h = (rc - r) / (params.csk_angle_deg.to_radians() / 2.0).tan();
+                            // cone: base radius at origin, apex direction along height vector
+                            parts.push(Solid::cone(rc, r, k(-n * h)).translate(k(p)));
+                        }
+                    }
+                }
+                tool.extend(union_all(parts)?);
+            }
+            let tool = union_all(tool)?;
+            apply_op(&mut state.body, &tool, Op::Cut)?;
+            state.tools.insert(f.id, Tool { solids: tool, op: Op::Cut });
+            Ok(())
+        }
+        FeatureKind::Fillet { radius, edges, faces } | FeatureKind::Chamfer { distance: radius, edges, faces } => {
+            if edges.is_empty() && faces.is_empty() {
+                return Err("Select edges or faces".into());
+            }
+            let groups = resolve_edges(state, edges, faces)?;
+            let is_fillet = matches!(f.kind, FeatureKind::Fillet { .. });
+            for (si, eis) in groups {
+                let solid = &state.body[si];
+                let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
+                let res = if is_fillet { solid.fillet_edges(*radius, chosen) } else { solid.chamfer_edges(*radius, chosen) };
+                state.body[si] = res.map_err(|e| format!("{e:?}"))?;
+            }
+            Ok(())
+        }
+        FeatureKind::Shell { thickness, faces } => {
+            if state.body.is_empty() {
+                return Err("there is no body to shell".into());
+            }
+            let finfo = faces_of(&state.body);
+            let mut per: HashMap<usize, Vec<u64>> = HashMap::new();
+            for r in faces {
+                let fi = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
+                per.entry(fi.solid).or_default().push(fi.id);
+            }
+            for si in 0..state.body.len() {
+                let ids = per.get(&si).cloned().unwrap_or_default();
+                if faces.is_empty() || !ids.is_empty() {
+                    let solid = &state.body[si];
+                    let open: Vec<_> = solid.iter_face().filter(|x| ids.contains(&x.id())).collect();
+                    state.body[si] = solid.shell(-thickness.abs(), open).map_err(|e| format!("{e:?}"))?;
+                }
+            }
+            Ok(())
+        }
+        FeatureKind::CopyBody { bodies, copy, count, delta, origin, angles_deg } => {
+            if bodies.is_empty() {
+                return Err("Select the bodies to move or copy.".into());
+            }
+            if *delta == DVec3::ZERO && *angles_deg == DVec3::ZERO {
+                return Err("Enter a distance or an angle.".into());
+            }
+            let mut chosen: Vec<usize> = vec![];
+            for m in bodies {
+                let hit = (0..state.info.len())
+                    .filter(|i| !chosen.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
+                    .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
+                    .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
+                chosen.push(hit);
+            }
+            let place = |s: &Solid, step: f64| {
+                let mut t = s.clone();
+                for (axis, angle) in [(DVec3::X, angles_deg.x), (DVec3::Y, angles_deg.y), (DVec3::Z, angles_deg.z)] {
+                    if angle != 0.0 {
+                        t = t.rotate(k(*origin), k(axis), (angle * step).to_radians());
+                    }
+                }
+                t.translate(k(*delta * step))
+            };
+            let mut made = vec![];
+            if *copy {
+                for n in 1..=(*count).max(1) {
+                    for i in &chosen {
+                        made.push(place(&state.body[*i], n as f64));
+                    }
+                }
+                // Copies stay separate bodies, even where they touch.
+                state.body.extend(made.iter().cloned());
+            } else {
+                for i in &chosen {
+                    let t = place(&state.body[*i], 1.0);
+                    state.body[*i] = t.clone();
+                    made.push(t);
+                }
+            }
+            state.tools.insert(f.id, Tool { solids: made, op: Op::Add });
+            Ok(())
+        }
+        FeatureKind::Split { tool, remove } => {
+            if state.body.is_empty() {
+                return Err("There is no body to split.".into());
+            }
+            let before = state.body.len();
+            for t in split_tools(doc, state, tool)? {
+                let mut out = vec![];
+                for b in std::mem::take(&mut state.body) {
+                    let inside = bodies_of(Boolean::<Solid>::from(&b) * Boolean::<Solid>::from(&t))?;
+                    let outside = bodies_of(Boolean::<Solid>::from(&b) - Boolean::<Solid>::from(&t))?;
+                    if inside.is_empty() || outside.is_empty() {
+                        out.push(b);
+                        continue;
+                    }
+                    let total: f64 = inside.iter().chain(&outside).map(|s| s.volume()).sum();
+                    if (total - b.volume()).abs() > 1e-4 * b.volume().abs().max(1.0) {
+                        return Err("The body could not be split cleanly here.".into());
+                    }
+                    out.extend(cleaned(inside));
+                    out.extend(cleaned(outside));
+                }
+                state.body = out;
+            }
+            if state.body.len() == before {
+                return Err("The split does not pass through the body.".into());
+            }
+            let pieces = state.body.iter().map(|s| (d(s.center()), s.volume())).collect();
+            state.split.insert(f.id, pieces);
+            let mut i = 0;
+            state.body.retain(|_| {
+                i += 1;
+                !remove.contains(&(i - 1))
+            });
+            if state.body.is_empty() {
+                return Err("Keep at least one body.".into());
+            }
+            Ok(())
+        }
+        FeatureKind::Mirror { features, plane } => {
+            let fr = plane_frame(doc, state, plane)?;
+            let (o, nrm) = (k(fr.origin), k(fr.normal()));
+            if features.is_empty() {
+                let mirrored: Vec<Solid> = state.body.iter().cloned().map(|s| s.mirror(o, nrm)).collect();
+                apply_op(&mut state.body, &mirrored, Op::Add)?;
+                return Ok(());
+            }
+            for id in features {
+                let tool = state.tools.get(id).cloned().ok_or("feature to mirror has no geometry")?;
+                let m: Vec<Solid> = tool.solids.into_iter().map(|s| s.mirror(o, nrm)).collect();
+                apply_op(&mut state.body, &m, tool.op)?;
+            }
+            Ok(())
+        }
+        FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2 } => {
+            let (_, mut v) = resolve_axis(state, dir)?;
+            if *reverse {
+                v = -v;
+            }
+            let mut offsets = vec![];
+            let (v2, s2, c2) = match dir2 {
+                Some((a, rev, s, c)) => {
+                    let (_, mut w) = resolve_axis(state, a)?;
+                    if *rev {
+                        w = -w;
+                    }
+                    (w, *s, (*c).max(1))
+                }
+                None => (DVec3::ZERO, 0.0, 1),
+            };
+            for i in 0..(*count).max(1) {
+                for j in 0..c2 {
+                    if i == 0 && j == 0 {
+                        continue;
+                    }
+                    offsets.push(v * spacing * i as f64 + v2 * s2 * j as f64);
+                }
+            }
+            pattern(state, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
+        }
+        FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing } => {
+            let (o, mut ax) = resolve_axis(state, axis)?;
+            if *reverse {
+                ax = -ax;
+            }
+            let c = (*count).max(1);
+            let total = angle_deg.to_radians();
+            let step = if *equal_spacing {
+                if (angle_deg - 360.0).abs() < 1e-6 { total / c as f64 } else { total / (c.saturating_sub(1)).max(1) as f64 }
+            } else {
+                total
+            };
+            let angles: Vec<f64> = (1..c).map(|i| step * i as f64).collect();
+            pattern(state, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
+        }
+    }
+}
+
+fn pattern(state: &mut State, features: &[FeatureId], instances: impl Fn(&Solid) -> Vec<Solid>) -> Result<(), String> {
+    if features.is_empty() {
+        return Err("Select features to pattern".into());
+    }
+    for id in features {
+        let tool = state.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
+        let mut all = vec![];
+        for s in &tool.solids {
+            all.extend(instances(s));
+        }
+        apply_op(&mut state.body, &all, tool.op)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mendy_document::sketch::*;
+
+    fn rect_sketch(w: f64, h: f64) -> Sketch {
+        let mut s = Sketch::new();
+        let p: Vec<_> = [(-w / 2., -h / 2.), (w / 2., -h / 2.), (w / 2., h / 2.), (-w / 2., h / 2.)].iter().map(|&(x, y)| s.add_point(DVec2::new(x, y))).collect();
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4], false);
+        }
+        s
+    }
+
+    #[test]
+    fn boss_then_cut() {
+        let mut doc = Document::new("t");
+        let s1 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rect_sketch(40.0, 20.0) });
+        doc.add_feature(FeatureKind::Extrude { sketch: s1, cut: false, params: ExtrudeParams { depth: 10.0, ..Default::default() } });
+        let mut kern = Kernel::new();
+        let out = kern.rebuild(&doc, None);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!((out.volume - 8000.0).abs() < 1e-3, "{}", out.volume);
+        // sketch on the top (z=10) face, cut a through-all circle
+        let top = out.faces.iter().find(|f| f.planar && f.normal.z > 0.99).unwrap().face_ref();
+        let mut s = Sketch::new();
+        let c = s.add_point(DVec2::new(0.0, 0.0));
+        s.add_entity(EntityKind::Circle { center: c, radius: 5.0 }, false);
+        let s2 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
+        doc.add_feature(FeatureKind::Extrude { sketch: s2, cut: true, params: ExtrudeParams { end: EndCondition::ThroughAll, ..Default::default() } });
+        let out = kern.rebuild(&doc, None);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let expect = 8000.0 - std::f64::consts::PI * 25.0 * 10.0;
+        assert!((out.volume - expect).abs() < 0.5, "{} vs {expect}", out.volume);
+        // fillet the 4 vertical edges? just fillet one top edge
+        let e = out.edges.iter().find(|e| e.points.iter().all(|p| (p.z - 10.0).abs() < 1e-6 && (p.y - 10.0).abs() < 1e-6)).unwrap().edge_ref();
+        doc.add_feature(FeatureKind::Fillet { radius: 2.0, edges: vec![e], faces: vec![] });
+        let out = kern.rebuild(&doc, None);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(out.volume < expect);
+        assert!(!out.mesh.indices.is_empty());
+    }
+
+    #[test]
+    fn revolve_and_pattern() {
+        let mut doc = Document::new("t");
+        let mut s = Sketch::new();
+        let p: Vec<_> = [(5., 0.), (10., 0.), (10., 20.), (5., 20.)].iter().map(|&(x, y)| s.add_point(DVec2::new(x, y))).collect();
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4], false);
+        }
+        let a = s.add_point(DVec2::new(0.0, 0.0));
+        let b = s.add_point(DVec2::new(0.0, 10.0));
+        s.add_line(a, b, true);
+        let s1 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+        doc.add_feature(FeatureKind::Revolve { sketch: s1, cut: false, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false });
+        let mut kern = Kernel::new();
+        let out = kern.rebuild(&doc, None);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        let expect = std::f64::consts::PI * (100.0 - 25.0) * 20.0;
+        assert!((out.volume - expect).abs() < 1.0, "{}", out.volume);
+    }
+}

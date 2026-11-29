@@ -1,0 +1,495 @@
+//! Drives the real tool systems with synthetic mouse and keyboard input.
+use bevy::ecs::system::RunSystemOnce;
+use bevy::prelude::*;
+use mendy_document::sketch::*;
+use mendy_document::*;
+use std::f64::consts::PI;
+
+use crate::commands::{self, KernelRes};
+use crate::sketch_mode::{self, ClickTimer, DimLabels, SnapViz};
+use crate::state::*;
+use crate::ui::{UiLayout, set_tool};
+use crate::view::ViewInfo;
+
+struct Rig(World);
+impl Rig {
+    fn new() -> Self {
+        let mut w = World::new();
+        w.insert_resource(Cad::default());
+        w.insert_resource(UiLayout::default());
+        w.init_resource::<ButtonInput<MouseButton>>();
+        w.init_resource::<ButtonInput<KeyCode>>();
+        w.init_resource::<DimLabels>();
+        w.init_resource::<SnapViz>();
+        w.init_resource::<ClickTimer>();
+        w.init_resource::<Time>();
+        w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true });
+        w.insert_non_send(KernelRes(mendy_kernel::Kernel::new()));
+        Rig(w)
+    }
+    fn cad(&mut self) -> &mut Cad { self.0.resource_mut::<Cad>().into_inner() }
+    fn look(&mut self, rot: Quat) { self.0.resource_mut::<ViewInfo>().rot = rot; }
+    fn step(&mut self) {
+        self.0.run_system_once(sketch_mode::sketch_input).unwrap();
+        self.0.run_system_once(crate::part_mode::part_input).unwrap();
+        self.0.run_system_once(commands::rebuild_system).unwrap();
+        self.0.resource_mut::<ButtonInput<MouseButton>>().clear();
+        self.0.resource_mut::<ButtonInput<KeyCode>>().clear();
+    }
+    fn at(&mut self, p: DVec3) {
+        let s = self.0.resource::<ViewInfo>().to_screen_d(p);
+        self.0.resource_mut::<ViewInfo>().cursor = Some(s);
+    }
+    fn click(&mut self, x: f64, y: f64, z: f64) {
+        self.0.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+        self.at(DVec3::new(x, y, z));
+        self.step();
+        self.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        self.step();
+        self.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        self.step();
+    }
+    fn drag(&mut self, a: DVec3, b: DVec3) {
+        self.0.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+        self.at(a); self.step();
+        self.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        self.step();
+        self.at(b); self.step();
+        self.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        self.step();
+    }
+    fn key(&mut self, k: KeyCode) {
+        let mut i = self.0.resource_mut::<ButtonInput<KeyCode>>();
+        i.press(k);
+        self.step();
+        let mut i = self.0.resource_mut::<ButtonInput<KeyCode>>();
+        i.release(k);
+        i.clear();
+    }
+    fn tool(&mut self, t: SketchTool) { set_tool(self.cad(), SketchTool::Select); set_tool(self.cad(), t); }
+    fn front_sketch(&mut self) { commands::start_sketch(self.cad(), PlaneRef::Std(StdPlane::Front), AfterSketch::None); self.step(); self.tool(SketchTool::Select); }
+    fn lines(&mut self) -> usize { self.cad().active_sketch().unwrap().live_entities().count() }
+    fn block(&mut self) {
+        self.front_sketch();
+        self.tool(SketchTool::CenterRect);
+        self.click(0., 0., 0.);
+        self.click(18., 9., 0.);
+        for ((x, y), (lx, ly), v) in [((0., 9.), (0., 16.), 40.), ((20., 0.), (26., 0.), 20.)] {
+            self.tool(SketchTool::SmartDim);
+            // Click beside the midpoint: the edge itself, not a vertex.
+            let (dx, dy) = if x == 0. { (4., 0.) } else { (0., 4.) };
+            self.click(x + dx, y + dy, 0.);
+            self.click(lx, ly, 0.);
+            let c = self.cad().sketch.as_ref().unwrap().modify.clone().expect("Modify box").0;
+            assert!(sketch_mode::apply_modify(self.cad(), c, v));
+            self.cad().sketch.as_mut().unwrap().modify = None;
+        }
+        assert_eq!(self.cad().active_sketch().unwrap().state(), DefinitionState::FullyDefined);
+        commands::start_command(self.cad(), CadCmd::ExtrudeBoss);
+        self.step();
+        assert!(self.cad().preview_tool.is_some(), "no yellow preview");
+        commands::commit_pm(self.cad());
+        self.step();
+        self.vol(8000.);
+    }
+    #[track_caller]
+    fn vol(&mut self, want: f64) {
+        let o = &self.cad().out;
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert!((o.volume - want).abs() < 0.01, "volume {} expected {want}", o.volume);
+    }
+}
+
+#[test] fn rectangle_dimension_extrude() { Rig::new().block(); }
+
+#[test] fn sketch_on_face_then_cut_and_undo() {
+    let mut r = Rig::new();
+    r.block();
+    r.click(5., 3., 10.);
+    assert!(matches!(r.cad().selection[..], [Sel::Face(_)]), "{:?}", r.cad().selection);
+    crate::ui::sketch_button(r.cad());
+    r.step();
+    r.tool(SketchTool::Circle);
+    r.click(0., 0., 10.);
+    r.click(3., 0.5, 10.);
+    let e = r.cad().active_sketch().unwrap().live_entities().next().unwrap().0;
+    let rad = r.cad().active_sketch().unwrap().radius(e).unwrap();
+    commands::start_command(r.cad(), CadCmd::ExtrudeCut);
+    if let FeatureKind::Extrude { params, .. } = &mut r.cad().pm.as_mut().unwrap().draft { params.end = EndCondition::ThroughAll; }
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(8000. - PI * rad * rad * 10.);
+    r.cad().undo();
+    r.step();
+    r.vol(8000.);
+    r.cad().redo();
+    r.step();
+    r.vol(8000. - PI * rad * rad * 10.);
+}
+
+#[test] fn fillet_two_edges_by_clicking() {
+    let mut r = Rig::new();
+    r.block();
+    commands::start_command(r.cad(), CadCmd::Fillet);
+    r.step();
+    r.click(5., 10., 10.);
+    r.click(5., -10., 10.);
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(8000. - 2. * (4. - PI) * 40.);
+}
+
+#[test] fn line_chain_closes_and_extrudes() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    for (x, y) in [(0., 0.), (20., 0.), (20., 10.), (0., 0.)] { r.click(x, y, 0.); }
+    assert_eq!(r.lines(), 3);
+    assert!(r.cad().sketch.as_ref().unwrap().ts.clicks.is_empty(), "chain should end when closed");
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(1000.);
+}
+
+#[test] fn escape_leaves_no_ghost_point() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(7., 7., 0.);
+    r.key(KeyCode::Escape);
+    r.step();
+    assert!(!r.cad().active_sketch().unwrap().live_orphans());
+}
+
+#[test] fn plane_pick_flow_from_extrude() {
+    let mut r = Rig::new();
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    r.click(10., 10., 0.);
+    assert!(r.cad().sketch.is_some(), "clicking a plane should open a sketch");
+    r.tool(SketchTool::CornerRect);
+    r.click(0., 0., 0.);
+    r.click(10., 10., 0.);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    assert!(r.cad().pm.is_some(), "Extrude should resume");
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(1000.);
+}
+
+#[test] fn arc_tool_and_trim() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Arc);
+    r.click(0., 0., 0.);
+    r.click(10., 0., 0.);
+    for a in 1..=9 { let a = a as f64 * 0.1 * PI; r.at(DVec3::new(10. * a.cos(), 10. * a.sin(), 0.)); r.step(); }
+    r.click(-10., 0., 0.);
+    assert_eq!(r.lines(), 1);
+    let sk = r.cad().active_sketch().unwrap();
+    assert!(sk.distance_to_entity(0, DVec2::new(0., 10.)) < 0.1 && sk.distance_to_entity(0, DVec2::new(0., -10.)) > 5.);
+    r.tool(SketchTool::Line);
+    r.click(0., -5., 0.);
+    r.click(0., 20., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Trim);
+    r.click(0., 16., 0.);
+    let sk = r.cad().active_sketch().unwrap();
+    assert!(sk.distance_to_entity(1, DVec2::new(0., 16.)) > 5., "upper stub should be gone");
+}
+
+#[test] fn drag_moves_free_point_but_not_defined_one() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(0., 0., 0.);
+    r.click(20., 7., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Select);
+    r.drag(DVec3::new(20., 7., 0.), DVec3::new(25., 12., 0.));
+    let (_, b) = r.cad().active_sketch().unwrap().line_points(0).unwrap();
+    let p = r.cad().active_sketch().unwrap().p(b);
+    assert!(p.distance(DVec2::new(25., 12.)) < 0.2, "{p}");
+    let o = r.cad().active_sketch().unwrap().p(ORIGIN);
+    assert_eq!(o, DVec2::ZERO);
+}
+
+#[test] fn over_defining_dimension_is_rejected() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Circle);
+    r.click(5., 5., 0.);
+    r.click(10., 5.5, 0.);
+    for _ in 0..2 {
+        r.tool(SketchTool::SmartDim);
+        r.click(5., 10.02, 0.);
+        r.click(15., 15., 0.);
+        r.cad().sketch.as_mut().unwrap().modify = None;
+    }
+    let n = r.cad().active_sketch().unwrap().live_constraints().filter(|c| c.1.kind.is_dimension()).count();
+    assert_eq!(n, 1);
+}
+
+#[test] fn hole_wizard_flow() {
+    let mut r = Rig::new();
+    r.block();
+    commands::start_command(r.cad(), CadCmd::HoleWizard);
+    r.step();
+    r.click(5., 3., 10.);
+    assert!(r.cad().sketch.is_some());
+    r.click(8., 4., 10.);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    r.vol(8000. - PI * 3.3 * 3.3 * 10.);
+}
+
+#[test] fn pick_works_from_isometric() {
+    let mut r = Rig::new();
+    r.block();
+    r.look(crate::camera::StdView::Isometric.rotation());
+    r.click(5., 3., 10.);
+    let Some(Sel::Face(f)) = r.cad().selection.first().copied() else { panic!("{:?}", r.cad().selection) };
+    assert!(r.cad().out.faces[f].normal.z > 0.99);
+}
+
+#[test] fn icons_and_views_look_the_right_way() {
+    use crate::camera::StdView::*;
+    for (v, d) in [(Front, Vec3::NEG_Z), (Back, Vec3::Z), (Left, Vec3::X), (Right, Vec3::NEG_X), (Top, Vec3::NEG_Y), (Bottom, Vec3::Y)] {
+        assert!((v.rotation() * Vec3::NEG_Z).distance(d) < 1e-4, "{v:?}");
+    }
+}
+
+#[test] fn modify_box_arithmetic() {
+    assert_eq!(crate::ui::eval_expr("50/2+5"), Some(30.));
+    assert_eq!(crate::ui::eval_expr("(2+3)*4 mm"), Some(20.));
+    assert_eq!(crate::ui::eval_expr("abc"), None);
+}
+
+// ---- sketch tools ----
+
+impl Rig {
+    fn sk(&mut self) -> &Sketch { self.cad().active_sketch().unwrap() }
+    fn extrude(&mut self) {
+        commands::start_command(self.cad(), CadCmd::ExtrudeBoss);
+        self.step();
+        commands::commit_pm(self.cad());
+        self.step();
+    }
+    fn sketch_on_top_face(&mut self) {
+        self.click(5., 3., 10.);
+        crate::ui::sketch_button(self.cad());
+        self.step();
+    }
+}
+
+#[test] fn fillet_tool_corner_and_two_lines() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CornerRect);
+    r.click(0., 0., 0.);
+    r.click(30., 20., 0.);
+    r.tool(SketchTool::Fillet);
+    r.cad().fillet_radius = 4.;
+    r.click(30., 20., 0.); // a corner
+    r.click(12., 0., 0.); // two lines
+    r.click(30., 8., 0.);
+    assert_eq!(r.sk().live_entities().filter(|e| matches!(e.1.kind, EntityKind::Arc { .. })).count(), 2);
+    r.extrude();
+    r.vol(10. * (600. - 2. * (4. - PI) * 4.));
+}
+
+#[test] fn line_to_arc_with_a_key_draws_slot() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(0., 0., 0.);
+    r.click(20., 0., 0.);
+    r.key(KeyCode::KeyA);
+    r.click(20., 10., 0.);
+    r.click(0., 10.1, 0.); // snaps tangent/horizontal
+    r.at(DVec3::new(-6., 5., 0.));
+    r.step();
+    r.key(KeyCode::KeyA);
+    r.click(0., 0., 0.);
+    assert_eq!(r.lines(), 4);
+    assert!(r.cad().sketch.as_ref().unwrap().ts.clicks.is_empty());
+    assert_ne!(r.sk().state(), DefinitionState::OverDefined);
+    r.extrude();
+    r.vol(10. * (200. + 25. * PI));
+}
+
+#[test] fn line_to_arc_by_returning_to_start() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(0., 0., 0.);
+    r.click(20., 0., 0.);
+    for x in [26., 20.] { r.at(DVec3::new(x, 0., 0.)); r.step(); }
+    r.click(20., 10., 0.);
+    assert!(r.sk().live_entities().any(|e| matches!(e.1.kind, EntityKind::Arc { .. })));
+}
+
+#[test] fn tangent_arc_tool_needs_an_end_point() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::TangentArc);
+    r.click(5., 5., 0.);
+    assert!(r.cad().sketch.as_ref().unwrap().ts.clicks.is_empty());
+    r.tool(SketchTool::Line);
+    r.click(0., 0., 0.);
+    r.click(20., 0., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::TangentArc);
+    r.click(20., 0., 0.);
+    r.click(20., 8., 0.);
+    assert_eq!(r.lines(), 2);
+}
+
+#[test] fn offset_tool() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CornerRect);
+    r.click(0., 0., 0.);
+    r.click(30., 20., 0.);
+    r.tool(SketchTool::Offset);
+    r.cad().offset_dist = 3.;
+    r.click(10., 0., 0.);
+    assert_eq!(r.cad().selection.len(), 4);
+    r.click(12., 8., 0.);
+    r.extrude();
+    r.vol(10. * (600. - 24. * 14.));
+}
+
+#[test] fn mirror_tool() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Centerline);
+    r.click(0., -15., 0.);
+    r.click(0., 25., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Circle);
+    r.click(12., 5., 0.);
+    r.click(15., 5.2, 0.);
+    crate::sketch_mode::mirror_selected(r.cad());
+    assert_eq!(r.lines(), 2, "nothing selected: no change");
+    r.cad().selection = vec![Sel::SkEntity(1), Sel::SkEntity(0)];
+    crate::sketch_mode::mirror_selected(r.cad());
+    let rad = r.sk().radius(1).unwrap();
+    r.extrude();
+    r.vol(20. * PI * rad * rad);
+}
+
+#[test] fn convert_face_then_extrude_follows_the_model() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Convert);
+    r.click(5., 3., 10.);
+    assert_eq!(r.lines(), 4);
+    assert_eq!(r.sk().state(), DefinitionState::FullyDefined);
+    r.click(5., 3., 10.);
+    assert_eq!(r.lines(), 4, "converting twice must not duplicate");
+    r.tool(SketchTool::Offset);
+    r.click(6., 10., 10.);
+    r.click(6., 4., 10.);
+    r.tool(SketchTool::Select);
+    r.drag(DVec3::new(20., 10., 10.), DVec3::new(25., 15., 10.));
+    assert!(r.sk().points.iter().any(|p| p.pos.distance(DVec2::new(20., 10.)) < 1e-9), "converted points do not drag");
+    r.extrude();
+    r.vol(8000. + 10. * (800. - 36. * 16.));
+    // resize the base: the converted loop and its offset follow
+    let base = r.cad().doc.features[0].id;
+    commands::edit_sketch(r.cad(), base);
+    r.step();
+    let c = r.sk().live_constraints().find(|c| matches!(c.1.kind, Constraint::Distance { value, .. } if value == 40.)).unwrap().0;
+    assert!(sketch_mode::apply_modify(r.cad(), c, 60.));
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    r.vol(12000. + 10. * (1200. - 56. * 16.));
+}
+
+#[test] fn convert_hole_edge_and_missing_edge_is_reported() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Circle);
+    r.click(0., 0., 10.);
+    r.click(4., 0.3, 10.);
+    commands::start_command(r.cad(), CadCmd::ExtrudeCut);
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    let id = r.cad().doc.features[2].id;
+    let rad = match r.cad().doc.sketch(id).unwrap().entities[0].kind { EntityKind::Circle { radius, .. } => radius, _ => panic!() };
+    r.cad().selection.clear();
+    r.click(12., 5., 10.);
+    crate::ui::sketch_button(r.cad());
+    r.step();
+    r.tool(SketchTool::Convert);
+    r.click(rad * 0.6, rad * 0.8, 10.);
+    assert_eq!(r.lines(), 1);
+    r.extrude();
+    // 10 deep hole, plus a 10 tall boss of the same circle
+    r.vol(8000.);
+    // suppress the hole: its edge is gone, and that must be said
+    let cut = r.cad().doc.features[3].id;
+    r.cad().doc.get_mut(cut).unwrap().suppressed = true;
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(!r.cad().out.errors.is_empty());
+}
+
+#[test] fn sketch_tools_survive_save_and_undo() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Convert);
+    r.click(5., 3., 10.);
+    let before = r.cad().doc.to_json();
+    r.tool(SketchTool::Offset);
+    r.click(6., 10., 10.);
+    r.click(6., 4., 10.);
+    let json = r.cad().doc.to_json();
+    assert!(Document::from_json(&json).unwrap() == r.cad().doc);
+    r.cad().undo();
+    assert_eq!(r.cad().doc.to_json(), before);
+}
+
+// ---- dimensions and equations ----
+
+#[test] fn dimension_select_drag_delete_with_smart_dimension_active() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Circle);
+    r.click(0., 0., 0.);
+    r.click(8., 0.3, 0.);
+    r.tool(SketchTool::SmartDim);
+    r.click(0., 8.02, 0.);
+    r.click(15., 15., 0.);
+    let c = r.cad().sketch.as_ref().unwrap().modify.clone().expect("Modify opens when placed").0;
+    r.cad().sketch.as_mut().unwrap().modify = None;
+    assert_eq!(r.cad().selection, vec![Sel::SkConstraint(c)], "stays selected after the box closes");
+    let at = r.0.resource::<ViewInfo>().to_screen_d(DVec3::new(15., 15., 0.));
+    r.0.resource_mut::<DimLabels>().0 = vec![(c, Rect::from_center_size(at, Vec2::splat(20.)))];
+    r.click(15., 15., 0.);
+    assert!(r.cad().sketch.as_ref().unwrap().modify.is_none(), "one click must not open Modify");
+    r.drag(DVec3::new(15., 15., 0.), DVec3::new(20., 12., 0.));
+    assert!(r.sk().constraints[c].label.distance(DVec2::new(20., 12.)) < 0.1);
+    r.key(KeyCode::Delete);
+    assert!(r.sk().constraints[c].deleted);
+}
+
+#[test] fn modify_box_equation_text() {
+    use crate::equations_ui::split_partial;
+    use crate::sketch_mode::equation_part;
+    assert_eq!(equation_part("=\"w\"/2"), Some("\"w\"/2"));
+    assert_eq!(equation_part("40=wid"), Some("wid"));
+    assert_eq!(equation_part("40"), None);
+    assert_eq!(split_partial("2 * wid"), ("2 * ", "wid"));
+    assert_eq!(split_partial("\"a\" + \"D1@Sk"), ("\"a\" + ", "D1@Sk"));
+    assert_eq!(split_partial("\"a\" * 25"), ("\"a\" * 25", ""));
+}

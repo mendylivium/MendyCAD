@@ -1,0 +1,551 @@
+//! Central application state shared by UI, viewport and tools.
+
+use bevy::prelude::*;
+use mendy_document::sketch::{ConstraintId, EntityId, PointId};
+use mendy_document::*;
+use mendy_kernel::{BuildOutput, RenderMesh};
+use std::path::PathBuf;
+
+/// Something the user can pick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sel {
+    Plane(StdPlane),
+    Origin,
+    Feature(FeatureId),
+    /// Index into the current [`BuildOutput::faces`].
+    Face(usize),
+    /// Index into the current [`BuildOutput::edges`].
+    Edge(usize),
+    SkEntity(EntityId),
+    SkPoint(PointId),
+    SkConstraint(ConstraintId),
+    /// Index into the current [`BuildOutput::bodies`].
+    Body(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SketchTool {
+    Select,
+    Line,
+    Centerline,
+    Circle,
+    Arc,
+    CornerRect,
+    CenterRect,
+    Point,
+    SmartDim,
+    Trim,
+    TangentArc,
+    Fillet,
+    Offset,
+    Convert,
+    Text,
+    Slot,
+    Spline,
+}
+
+impl SketchTool {
+    pub fn label(self) -> &'static str {
+        match self {
+            SketchTool::Select => "Select",
+            SketchTool::Line => "Line",
+            SketchTool::Centerline => "Centerline",
+            SketchTool::Circle => "Circle",
+            SketchTool::Arc => "Centerpoint Arc",
+            SketchTool::CornerRect => "Corner Rectangle",
+            SketchTool::CenterRect => "Center Rectangle",
+            SketchTool::Point => "Point",
+            SketchTool::SmartDim => "Smart Dimension",
+            SketchTool::Trim => "Trim Entities",
+            SketchTool::TangentArc => "Tangent Arc",
+            SketchTool::Fillet => "Sketch Fillet",
+            SketchTool::Offset => "Offset Entities",
+            SketchTool::Convert => "Convert Entities",
+            SketchTool::Text => "Text",
+            SketchTool::Slot => "Straight Slot",
+            SketchTool::Spline => "Spline",
+        }
+    }
+}
+
+/// In-progress drawing state for the active sketch tool.
+#[derive(Clone, Debug, Default)]
+pub struct ToolState {
+    /// Clicked points so far (sketch coords) with the point id they resolved to.
+    pub clicks: Vec<(DVec2, Option<PointId>)>,
+    /// Start of the line chain.
+    pub chain_start: Option<PointId>,
+    /// Smart dimension: first / second picked item.
+    pub dim_picks: Vec<Sel>,
+    /// Arc: accumulated sweep while drawing (for direction).
+    pub arc_sweep: f64,
+    pub arc_last_angle: Option<f64>,
+    /// Screen position of the mouse press (for click-drag lines).
+    pub press_screen: Option<Vec2>,
+    /// Line tool switched to a tangent arc (A key, or hovering back over the start).
+    pub arc_mode: bool,
+    pub left_start: bool,
+    /// Offset Entities: the picked entity.
+    pub offset_pick: Option<EntityId>,
+}
+
+/// What to do when the sketch is closed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AfterSketch {
+    None,
+    Command(CadCmd),
+    Hole(HoleParams),
+}
+
+#[derive(Clone, Debug)]
+pub struct SketchSession {
+    pub feature: FeatureId,
+    pub frame: Frame,
+    pub tool: SketchTool,
+    pub ts: ToolState,
+    pub is_new: bool,
+    /// Document before the edit, for "discard changes".
+    pub before: Document,
+    pub after: AfterSketch,
+    /// Dimension being edited in the Modify box.
+    pub modify: Option<(ConstraintId, String)>,
+    /// Drag in progress (select tool).
+    pub drag: Option<DragState>,
+}
+
+#[derive(Clone, Debug)]
+pub enum DragState {
+    Points { pts: Vec<(PointId, DVec2)>, grab: DVec2 },
+    CircleRadius { e: EntityId },
+    Label { c: ConstraintId, offset: DVec2 },
+    Box { start: Vec2 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CadCmd {
+    ExtrudeBoss,
+    ExtrudeCut,
+    RevolveBoss,
+    RevolveCut,
+    Fillet,
+    Chamfer,
+    Shell,
+    Split,
+    CopyBody,
+    HoleWizard,
+    Mirror,
+    LinearPattern,
+    CircularPattern,
+    RefPlane,
+}
+
+impl CadCmd {
+    pub fn title(self) -> &'static str {
+        match self {
+            CadCmd::ExtrudeBoss => "Boss-Extrude",
+            CadCmd::ExtrudeCut => "Cut-Extrude",
+            CadCmd::RevolveBoss => "Revolve",
+            CadCmd::RevolveCut => "Cut-Revolve",
+            CadCmd::Fillet => "Fillet",
+            CadCmd::Chamfer => "Chamfer",
+            CadCmd::Shell => "Shell",
+            CadCmd::Split => "Split",
+            CadCmd::CopyBody => "Move/Copy Body",
+            CadCmd::HoleWizard => "Hole Specification",
+            CadCmd::Mirror => "Mirror",
+            CadCmd::LinearPattern => "Linear Pattern",
+            CadCmd::CircularPattern => "Circular Pattern",
+            CadCmd::RefPlane => "Plane",
+        }
+    }
+    pub fn needs_sketch(self) -> bool {
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split)
+    }
+}
+
+/// Which selection box in the PropertyManager receives viewport picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmFocus {
+    Sketch,
+    Edges,
+    Faces,
+    Plane,
+    Axis,
+    Axis2,
+    Features,
+    HoleFace,
+    SplitTool,
+    Bodies,
+}
+
+#[derive(Clone, Debug)]
+pub struct PmState {
+    pub cmd: CadCmd,
+    /// Feature being edited (Edit Feature) or None for a new one.
+    pub editing: Option<FeatureId>,
+    pub draft: FeatureKind,
+    pub focus: PmFocus,
+    /// Labels for selection boxes (display only).
+    pub error: Option<String>,
+    pub preview_dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Part,
+    Sketch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayStyle {
+    ShadedEdges,
+    Shaded,
+    Wireframe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmTab {
+    Features,
+    Sketch,
+    Evaluate,
+}
+
+/// What the Equations dialog can change, as it was on opening.
+#[derive(Clone)]
+pub struct EqBefore {
+    pub globals: Vec<equation::GlobalVar>,
+    pub links: Vec<equation::DimLink>,
+    pub suppress: Vec<equation::SuppressLink>,
+    pub dims: Vec<equation::DimInfo>,
+    pub states: Vec<(FeatureId, bool)>,
+}
+
+/// A row of the Equations table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EqRow {
+    Global(usize),
+    Feature(FeatureId),
+    Dim(equation::DimKey),
+}
+
+#[derive(Resource)]
+pub struct Cad {
+    pub doc: Document,
+    pub out: BuildOutput,
+    /// Bumped whenever `out` changes, so the viewport re-uploads meshes.
+    pub out_version: u64,
+    pub needs_rebuild: bool,
+    pub preview_tool: Option<RenderMesh>,
+    pub preview_version: u64,
+    pub sketch: Option<SketchSession>,
+    pub pm: Option<PmState>,
+    pub selection: Vec<Sel>,
+    pub hover: Option<Sel>,
+    pub undo: Vec<Document>,
+    pub redo: Vec<Document>,
+    pub path: Option<PathBuf>,
+    pub dirty_file: bool,
+    pub status: String,
+    pub display: DisplayStyle,
+    pub show_planes: bool,
+    pub show_relations: bool,
+    pub cm_tab: CmTab,
+    pub last_command: Option<CadCmd>,
+    pub reverse_wheel: bool,
+    pub shortcut_bar: Option<Vec2>,
+    pub orientation_popup: bool,
+    pub context_menu: Option<(Vec2, Option<Sel>)>,
+    pub mass_props: bool,
+    pub about: bool,
+    pub options: bool,
+    /// Sketch-space cursor position (status bar).
+    pub cursor_sk: Option<DVec2>,
+    pub rename: Option<(FeatureId, String)>,
+    pub view_requests: Vec<crate::commands::ViewRequest>,
+    /// Sketch command pressed with nothing selected: waiting for a plane.
+    pub awaiting_sketch_plane: bool,
+    pub zoom_step: f32,
+    pub fillet_radius: f64,
+    pub offset_dist: f64,
+    pub equations_open: bool,
+    pub eq_editing: bool,
+    pub eq_errors: Vec<String>,
+    /// Sketch text (anchor) whose edits are already in the undo history.
+    pub text_editing: Option<EntityId>,
+    /// Put the keyboard focus into the text box next frame.
+    pub text_focus: bool,
+    /// Modify box just opened: select its whole value, so typing replaces it.
+    pub modify_select_all: bool,
+    /// Text was inserted into the Modify box: move the caret to its end.
+    pub modify_caret_end: bool,
+    /// Split preview: resulting bodies (center, volume) and their edges.
+    pub split_pieces: Vec<(DVec3, f64)>,
+    pub split_edges: Vec<Vec<DVec3>>,
+    /// Per body of `out`: is it hidden?
+    pub hidden: Vec<bool>,
+    /// Hidden bodies that do not exist in the present view (rolled back).
+    pub hidden_elsewhere: Vec<BodyMark>,
+    pub bodies_open: bool,
+    /// Show the tree instead of the PropertyManager.
+    pub left_tree: bool,
+    /// Flyout FeatureManager tree over the graphics area.
+    pub flyout_open: bool,
+    /// Entity whose Parameters edit is already in the undo history.
+    pub param_edit: Option<EntityId>,
+    // ---- Equations dialog ----
+    pub eq_filter: String,
+    pub eq_auto: bool,
+    /// Text of the cells being edited.
+    pub eq_bufs: std::collections::HashMap<String, String>,
+    pub eq_focus: Option<(String, bevy_egui::egui::Rect)>,
+    pub eq_popup: Option<bevy_egui::egui::Rect>,
+    /// State to return to on Cancel.
+    pub eq_before: Option<EqBefore>,
+    /// Right-click menu of a table row.
+    pub eq_menu: Option<(EqRow, bevy_egui::egui::Pos2)>,
+}
+
+impl Default for Cad {
+    fn default() -> Self {
+        Cad {
+            doc: Document::new("Part1"),
+            out: BuildOutput::default(),
+            out_version: 0,
+            needs_rebuild: true,
+            preview_tool: None,
+            preview_version: 0,
+            sketch: None,
+            pm: None,
+            selection: vec![],
+            hover: None,
+            undo: vec![],
+            redo: vec![],
+            path: None,
+            dirty_file: false,
+            status: String::new(),
+            display: DisplayStyle::ShadedEdges,
+            show_planes: false,
+            show_relations: true,
+            cm_tab: CmTab::Features,
+            last_command: None,
+            reverse_wheel: false,
+            shortcut_bar: None,
+            orientation_popup: false,
+            context_menu: None,
+            mass_props: false,
+            about: false,
+            options: false,
+            cursor_sk: None,
+            rename: None,
+            view_requests: vec![],
+            awaiting_sketch_plane: false,
+            zoom_step: 1.0,
+            fillet_radius: 2.0,
+            offset_dist: 2.0,
+            equations_open: false,
+            eq_editing: false,
+            eq_errors: vec![],
+            text_editing: None,
+            text_focus: false,
+            modify_select_all: false,
+            modify_caret_end: false,
+            split_pieces: vec![],
+            split_edges: vec![],
+            hidden: vec![],
+            hidden_elsewhere: vec![],
+            bodies_open: true,
+            left_tree: false,
+            flyout_open: false,
+            param_edit: None,
+            eq_filter: String::new(),
+            eq_auto: true,
+            eq_bufs: Default::default(),
+            eq_focus: None,
+            eq_popup: None,
+            eq_before: None,
+            eq_menu: None,
+        }
+    }
+}
+
+impl Cad {
+    /// Snapshot for undo before mutating the document.
+    pub fn checkpoint(&mut self) {
+        self.undo.push(self.doc.clone());
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.dirty_file = true;
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(d) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.doc, d));
+            self.after_history_jump();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(d) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.doc, d));
+            self.after_history_jump();
+        }
+    }
+
+    fn after_history_jump(&mut self) {
+        for f in self.doc.features.iter_mut() {
+            if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+                sketch.solve();
+            }
+        }
+        if let Some(s) = &self.sketch {
+            if self.doc.get(s.feature).is_none() {
+                self.sketch = None;
+            }
+        }
+        if let Some(s) = &mut self.sketch {
+            s.ts = ToolState::default();
+            s.drag = None;
+            s.modify = None;
+        }
+        self.selection.clear();
+        self.needs_rebuild = true;
+    }
+
+    pub fn body_hidden(&self, body: usize) -> bool {
+        self.hidden.get(body).copied().unwrap_or(false)
+    }
+
+    /// The body a mark stands for in the present view.
+    pub fn find_body(&self, m: &BodyMark) -> Option<usize> {
+        let b = &self.out.bodies;
+        (0..b.len()).filter(|i| (0.5..2.0).contains(&(b[*i].volume / m.volume))).min_by(|x, y| b[*x].center.distance(m.center).total_cmp(&b[*y].center.distance(m.center)))
+    }
+
+    pub fn body_mark(&self, body: usize) -> Option<BodyMark> {
+        self.out.bodies.get(body).map(|b| BodyMark { center: b.center, volume: b.volume })
+    }
+
+    /// Body a picked item belongs to.
+    pub fn body_of(&self, s: &Sel) -> Option<usize> {
+        match s {
+            Sel::Body(b) => Some(*b),
+            Sel::Face(f) => self.out.faces.get(*f).map(|f| f.solid),
+            Sel::Edge(e) => self.out.edges.get(*e).map(|e| e.solid),
+            _ => None,
+        }
+    }
+
+    /// Name shown for a body: its last feature, numbered when shared.
+    pub fn body_name(&self, body: usize) -> String {
+        let Some(b) = self.out.bodies.get(body) else { return String::new() };
+        let name = self.feature_name(b.feature);
+        let same = |i: &usize| self.out.bodies[*i].feature == b.feature;
+        if (0..self.out.bodies.len()).filter(same).count() > 1 {
+            format!("{name}[{}]", (0..=body).filter(same).count())
+        } else {
+            name
+        }
+    }
+
+    fn marks(&self) -> Vec<BodyMark> {
+        let now = self.out.bodies.iter().enumerate().filter(|(i, _)| self.body_hidden(*i)).map(|(_, b)| BodyMark { center: b.center, volume: b.volume });
+        self.hidden_elsewhere.iter().copied().chain(now).collect()
+    }
+
+    /// Find the hidden bodies again after a rebuild.
+    pub fn refresh_hidden(&mut self) {
+        let reach = self.out.bbox.map_or(0.0, |(lo, hi)| (hi - lo).length()) * 0.25;
+        let mut hidden = vec![false; self.out.bodies.len()];
+        let mut elsewhere = vec![];
+        for m in &self.doc.hidden {
+            let fits = |b: &mendy_kernel::BodyInfo| {
+                let ratio = b.volume / m.volume;
+                (0.55..1.8).contains(&ratio) && b.center.distance(m.center) <= reach
+            };
+            let hit = (0..hidden.len()).filter(|i| !hidden[*i] && fits(&self.out.bodies[*i])).min_by(|a, b| self.out.bodies[*a].center.distance(m.center).total_cmp(&self.out.bodies[*b].center.distance(m.center)));
+            match hit {
+                Some(i) => hidden[i] = true,
+                None => elsewhere.push(*m),
+            }
+        }
+        self.hidden = hidden;
+        self.hidden_elsewhere = elsewhere;
+        // Follow the bodies, but only when the whole model is built.
+        if self.sketch.is_none() && self.pm.is_none() && self.doc.rollback.is_none() {
+            self.doc.hidden = self.marks();
+        }
+    }
+
+    /// Hide exactly the bodies `hide` says (one undo step).
+    pub fn set_hidden(&mut self, hide: impl Fn(usize) -> bool) {
+        self.checkpoint();
+        self.hidden = (0..self.out.bodies.len()).map(hide).collect();
+        if !self.hidden.contains(&true) {
+            self.hidden_elsewhere.clear();
+        }
+        self.doc.hidden = self.marks();
+        self.selection.clear();
+        self.hover = None;
+        self.out_version += 1;
+    }
+
+    pub fn mode(&self) -> Mode {
+        if self.sketch.is_some() { Mode::Sketch } else { Mode::Part }
+    }
+
+    pub fn active_sketch(&self) -> Option<&mendy_document::sketch::Sketch> {
+        self.doc.sketch(self.sketch.as_ref()?.feature)
+    }
+
+    pub fn active_sketch_mut(&mut self) -> Option<&mut mendy_document::sketch::Sketch> {
+        let id = self.sketch.as_ref()?.feature;
+        self.doc.sketch_mut(id)
+    }
+
+    pub fn is_selected(&self, s: Sel) -> bool {
+        self.selection.contains(&s)
+    }
+
+    pub fn toggle_select(&mut self, s: Sel, additive: bool) {
+        if additive {
+            if let Some(i) = self.selection.iter().position(|x| *x == s) {
+                self.selection.remove(i);
+            } else {
+                self.selection.push(s);
+            }
+        } else {
+            self.selection.clear();
+            self.selection.push(s);
+        }
+    }
+
+    pub fn set_status(&mut self, s: impl Into<String>) {
+        self.status = s.into();
+    }
+
+    pub fn feature_name(&self, id: FeatureId) -> String {
+        self.doc.get(id).map(|f| f.name.clone()).unwrap_or_else(|| "?".into())
+    }
+
+    /// Frame of a plane reference in the current build.
+    pub fn plane_ref_frame(&self, p: &PlaneRef) -> Option<Frame> {
+        match p {
+            PlaneRef::Std(s) => Some(s.frame()),
+            PlaneRef::Feature(id) => self.out.frames.get(id).copied(),
+            PlaneRef::Face(r) => {
+                let f = self.out.faces.iter().filter(|f| f.planar && f.normal.dot(r.normal) > 0.999).min_by(|a, b| a.center.distance(r.point).total_cmp(&b.center.distance(r.point)))?;
+                Some(f.frame())
+            }
+        }
+    }
+
+    /// Overall size of the model for plane display / zoom.
+    pub fn model_extent(&self) -> f32 {
+        match self.out.bbox {
+            Some((lo, hi)) => ((hi - lo).length() as f32 * 0.6).max(50.0),
+            None => 50.0,
+        }
+    }
+}

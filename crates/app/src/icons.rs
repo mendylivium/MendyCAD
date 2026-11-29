@@ -1,0 +1,399 @@
+//! Vector icons drawn with the egui painter (our own artwork, in the spirit
+//! of a CAD toolbar: grey bodies, yellow highlights, blue sketch lines).
+
+use bevy_egui::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Extrude,
+    Cut,
+    Revolve,
+    RevolveCut,
+    Fillet,
+    Chamfer,
+    Shell,
+    Split,
+    CopyBody,
+    Hole,
+    Mirror,
+    LinearPattern,
+    CircularPattern,
+    Plane,
+    Sketch,
+    ExitSketch,
+    SmartDim,
+    Line,
+    Centerline,
+    Rect,
+    CenterRect,
+    Circle,
+    Arc,
+    Point,
+    Trim,
+    TangentArc,
+    SkFillet,
+    Offset,
+    Convert,
+    Text,
+    Slot,
+    Spline,
+    Equation,
+    Construction,
+    Relations,
+    MassProps,
+    Check,
+    Cross,
+    Fit,
+    PrevView,
+    ViewCube,
+    Display,
+    Eye,
+    New,
+    Open,
+    Save,
+    Undo,
+    Redo,
+    Rebuild,
+    Origin,
+    Part,
+    Folder,
+    Material,
+}
+
+const INK: Color32 = Color32::from_rgb(40, 44, 52);
+const BODY: Color32 = Color32::from_rgb(196, 200, 208);
+const BODY_DARK: Color32 = Color32::from_rgb(150, 156, 166);
+const YELLOW: Color32 = Color32::from_rgb(250, 200, 40);
+const BLUE: Color32 = Color32::from_rgb(30, 90, 220);
+const RED: Color32 = Color32::from_rgb(210, 40, 40);
+const GREEN: Color32 = Color32::from_rgb(40, 160, 60);
+
+fn p(r: Rect, x: f32, y: f32) -> Pos2 {
+    pos2(r.left() + r.width() * x, r.top() + r.height() * y)
+}
+
+fn poly(painter: &egui::Painter, r: Rect, pts: &[(f32, f32)], fill: Color32, stroke: Stroke) {
+    let v: Vec<Pos2> = pts.iter().map(|(x, y)| p(r, *x, *y)).collect();
+    painter.add(Shape::convex_polygon(v, fill, stroke));
+}
+
+fn line(painter: &egui::Painter, r: Rect, a: (f32, f32), b: (f32, f32), s: Stroke) {
+    painter.line_segment([p(r, a.0, a.1), p(r, b.0, b.1)], s);
+}
+
+fn arrow(painter: &egui::Painter, r: Rect, from: (f32, f32), to: (f32, f32), c: Color32, w: f32) {
+    let a = p(r, from.0, from.1);
+    let b = p(r, to.0, to.1);
+    painter.line_segment([a, b], Stroke::new(w, c));
+    let d = (b - a).normalized();
+    let n = vec2(-d.y, d.x);
+    let s = r.width() * 0.12;
+    painter.add(Shape::convex_polygon(vec![b + d * s * 0.3, b - d * s + n * s * 0.6, b - d * s - n * s * 0.6], c, Stroke::NONE));
+}
+
+/// A little isometric block.
+fn block(painter: &egui::Painter, r: Rect, x0: f32, y0: f32, w: f32, h: f32, d: f32, top: Color32, front: Color32) {
+    let s = Stroke::new(1.0, INK);
+    // front face
+    poly(painter, r, &[(x0, y0 + d), (x0 + w, y0 + d), (x0 + w, y0 + d + h), (x0, y0 + d + h)], front, s);
+    // top face
+    poly(painter, r, &[(x0, y0 + d), (x0 + d, y0), (x0 + w + d, y0), (x0 + w, y0 + d)], top, s);
+    // side face
+    poly(painter, r, &[(x0 + w, y0 + d), (x0 + w + d, y0), (x0 + w + d, y0 + h), (x0 + w, y0 + d + h)], BODY_DARK, s);
+}
+
+pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
+    let r = rect.shrink(rect.width() * 0.08);
+    let ink = Stroke::new((r.width() / 18.0).max(1.0), if enabled { INK } else { Color32::GRAY });
+    let blue = Stroke::new((r.width() / 14.0).max(1.2), if enabled { BLUE } else { Color32::GRAY });
+    match icon {
+        Icon::Extrude => {
+            block(painter, r, 0.1, 0.35, 0.55, 0.4, 0.22, YELLOW, BODY);
+            arrow(painter, r, (0.48, 0.42), (0.48, 0.02), INK, r.width() / 16.0);
+        }
+        Icon::Cut => {
+            block(painter, r, 0.08, 0.3, 0.62, 0.45, 0.22, BODY, BODY);
+            poly(painter, r, &[(0.3, 0.42), (0.38, 0.36), (0.58, 0.36), (0.5, 0.42)], Color32::from_rgb(120, 60, 40), Stroke::new(1.0, INK));
+            arrow(painter, r, (0.44, 0.02), (0.44, 0.38), RED, r.width() / 16.0);
+        }
+        Icon::Revolve | Icon::RevolveCut => {
+            let c = if icon == Icon::Revolve { YELLOW } else { BODY };
+            poly(painter, r, &[(0.3, 0.2), (0.7, 0.2), (0.78, 0.8), (0.22, 0.8)], c, Stroke::new(1.0, INK));
+            painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.2), vec2(r.width() * 0.2, r.height() * 0.07), Stroke::new(1.0, INK)));
+            line(painter, r, (0.5, 0.05), (0.5, 0.95), Stroke::new(1.0, if icon == Icon::Revolve { INK } else { RED }));
+            arrow(painter, r, (0.15, 0.55), (0.3, 0.62), if icon == Icon::Revolve { INK } else { RED }, r.width() / 18.0);
+        }
+        Icon::Fillet => {
+            block(painter, r, 0.1, 0.3, 0.55, 0.45, 0.2, BODY, BODY);
+            painter.add(Shape::circle_stroke(p(r, 0.62, 0.52), r.width() * 0.13, Stroke::new(2.0, YELLOW)));
+            painter.add(Shape::circle_stroke(p(r, 0.62, 0.52), r.width() * 0.13, Stroke::new(1.0, INK)));
+        }
+        Icon::Chamfer => {
+            poly(painter, r, &[(0.1, 0.3), (0.55, 0.3), (0.8, 0.55), (0.8, 0.85), (0.1, 0.85)], BODY, Stroke::new(1.0, INK));
+            line(painter, r, (0.55, 0.3), (0.8, 0.55), Stroke::new(3.0, YELLOW));
+        }
+        Icon::CopyBody => {
+            block(painter, r, 0.0, 0.4, 0.36, 0.34, 0.16, BODY, BODY);
+            block(painter, r, 0.48, 0.14, 0.34, 0.34, 0.16, YELLOW, BODY);
+            arrow(painter, r, (0.3, 0.92), (0.8, 0.72), BLUE, r.width() / 16.0);
+        }
+        Icon::Slot => {
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.06, 0.3), p(r, 0.94, 0.7)), r.height() * 0.2, blue, StrokeKind::Middle);
+            painter.circle_filled(p(r, 0.26, 0.5), r.width() * 0.04, INK);
+            painter.circle_filled(p(r, 0.74, 0.5), r.width() * 0.04, INK);
+        }
+        Icon::Spline => {
+            let pts: Vec<Pos2> = (0..=24).map(|i| { let t = i as f32 / 24.0; p(r, 0.08 + 0.84 * t, 0.5 - 0.32 * (t * std::f32::consts::TAU).sin()) }).collect();
+            painter.add(Shape::line(pts, blue));
+            for x in [0.08, 0.5, 0.92] {
+                painter.circle_filled(p(r, x, 0.5), r.width() * 0.06, INK);
+            }
+        }
+        Icon::Split => {
+            block(painter, r, 0.02, 0.32, 0.28, 0.42, 0.16, YELLOW, BODY);
+            block(painter, r, 0.52, 0.32, 0.28, 0.42, 0.16, BODY, BODY);
+            painter.add(Shape::line(vec![p(r, 0.55, 0.05), p(r, 0.44, 0.35), p(r, 0.54, 0.6), p(r, 0.42, 0.95)], Stroke::new(1.5, RED)));
+        }
+        Icon::Shell => {
+            block(painter, r, 0.1, 0.3, 0.55, 0.45, 0.22, BODY, BODY);
+            poly(painter, r, &[(0.2, 0.47), (0.32, 0.37), (0.67, 0.37), (0.55, 0.47)], Color32::from_rgb(90, 96, 110), Stroke::new(1.0, INK));
+        }
+        Icon::Hole => {
+            block(painter, r, 0.08, 0.35, 0.62, 0.35, 0.22, BODY, BODY);
+            painter.add(Shape::ellipse_filled(p(r, 0.45, 0.46), vec2(r.width() * 0.16, r.height() * 0.06), Color32::from_rgb(70, 70, 80)));
+            painter.add(Shape::ellipse_stroke(p(r, 0.45, 0.46), vec2(r.width() * 0.24, r.height() * 0.09), Stroke::new(1.0, INK)));
+            arrow(painter, r, (0.45, 0.0), (0.45, 0.32), BLUE, r.width() / 16.0);
+        }
+        Icon::Mirror => {
+            poly(painter, r, &[(0.05, 0.8), (0.42, 0.8), (0.42, 0.25)], YELLOW, Stroke::new(1.0, INK));
+            poly(painter, r, &[(0.58, 0.8), (0.95, 0.8), (0.58, 0.25)], BODY, Stroke::new(1.0, INK));
+            for i in 0..5 {
+                let y = 0.1 + i as f32 * 0.18;
+                line(painter, r, (0.5, y), (0.5, y + 0.1), Stroke::new(1.0, BLUE));
+            }
+        }
+        Icon::LinearPattern => {
+            for i in 0..3 {
+                let x = 0.05 + i as f32 * 0.3;
+                poly(painter, r, &[(x, 0.35), (x + 0.24, 0.35), (x + 0.24, 0.6), (x, 0.6)], if i == 0 { YELLOW } else { BODY }, Stroke::new(1.0, INK));
+            }
+            arrow(painter, r, (0.1, 0.8), (0.9, 0.8), INK, r.width() / 20.0);
+        }
+        Icon::CircularPattern => {
+            for i in 0..6 {
+                let a = i as f32 * std::f32::consts::TAU / 6.0;
+                let c = p(r, 0.5 + 0.33 * a.cos(), 0.5 + 0.33 * a.sin());
+                painter.circle(c, r.width() * 0.1, if i == 0 { YELLOW } else { BODY }, Stroke::new(1.0, INK));
+            }
+            painter.circle_stroke(p(r, 0.5, 0.5), r.width() * 0.06, Stroke::new(1.0, INK));
+        }
+        Icon::Plane => {
+            poly(painter, r, &[(0.05, 0.75), (0.3, 0.25), (0.95, 0.25), (0.7, 0.75)], Color32::from_rgba_unmultiplied(140, 180, 240, 200), Stroke::new(1.0, Color32::from_rgb(50, 80, 140)));
+        }
+        Icon::Sketch | Icon::ExitSketch => {
+            poly(painter, r, &[(0.05, 0.85), (0.25, 0.45), (0.95, 0.45), (0.75, 0.85)], Color32::from_rgba_unmultiplied(220, 230, 245, 255), Stroke::new(1.0, Color32::from_rgb(90, 110, 150)));
+            line(painter, r, (0.25, 0.75), (0.6, 0.55), blue);
+            // pencil
+            poly(painter, r, &[(0.55, 0.45), (0.85, 0.08), (0.95, 0.16), (0.65, 0.53)], YELLOW, Stroke::new(1.0, INK));
+            poly(painter, r, &[(0.55, 0.45), (0.65, 0.53), (0.5, 0.58)], INK, Stroke::NONE);
+            if icon == Icon::ExitSketch {
+                arrow(painter, r, (0.05, 0.2), (0.4, 0.2), GREEN, r.width() / 12.0);
+            }
+        }
+        Icon::SmartDim => {
+            line(painter, r, (0.1, 0.25), (0.1, 0.75), ink);
+            line(painter, r, (0.9, 0.25), (0.9, 0.75), ink);
+            arrow(painter, r, (0.5, 0.6), (0.12, 0.6), INK, r.width() / 22.0);
+            arrow(painter, r, (0.5, 0.6), (0.88, 0.6), INK, r.width() / 22.0);
+            poly(painter, r, &[(0.5, 0.12), (0.62, 0.28), (0.5, 0.44), (0.38, 0.28)], BLUE, Stroke::NONE);
+        }
+        Icon::Line => {
+            line(painter, r, (0.12, 0.85), (0.88, 0.15), blue);
+            painter.circle_filled(p(r, 0.12, 0.85), r.width() * 0.06, INK);
+            painter.circle_filled(p(r, 0.88, 0.15), r.width() * 0.06, INK);
+        }
+        Icon::Centerline => {
+            for i in 0..4 {
+                let t0 = i as f32 * 0.25;
+                let t1 = t0 + 0.15;
+                line(painter, r, (0.1 + 0.8 * t0, 0.85 - 0.7 * t0), (0.1 + 0.8 * t1, 0.85 - 0.7 * t1), blue);
+            }
+        }
+        Icon::Rect => {
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.25), p(r, 0.9, 0.78)), 0.0, blue, StrokeKind::Middle);
+            painter.circle_filled(p(r, 0.1, 0.78), r.width() * 0.06, INK);
+            painter.circle_filled(p(r, 0.9, 0.25), r.width() * 0.06, INK);
+        }
+        Icon::CenterRect => {
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.25), p(r, 0.9, 0.78)), 0.0, blue, StrokeKind::Middle);
+            painter.add(Shape::dashed_line(&[p(r, 0.1, 0.78), p(r, 0.9, 0.25)], Stroke::new(1.0, BLUE), 3.0, 2.0));
+            painter.circle_filled(p(r, 0.5, 0.515), r.width() * 0.06, INK);
+        }
+        Icon::Circle => {
+            painter.circle_stroke(p(r, 0.5, 0.5), r.width() * 0.38, blue);
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.05, INK);
+        }
+        Icon::Arc => {
+            let pts: Vec<Pos2> = (0..=20).map(|i| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 / 20.0);
+                p(r, 0.5 + 0.4 * a.cos(), 0.7 + 0.4 * a.sin())
+            }).collect();
+            painter.add(Shape::line(pts, blue));
+            painter.circle_filled(p(r, 0.5, 0.7), r.width() * 0.05, INK);
+        }
+        Icon::Point => {
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.12, BLUE);
+        }
+        Icon::Trim => {
+            line(painter, r, (0.1, 0.5), (0.9, 0.5), blue);
+            line(painter, r, (0.5, 0.1), (0.5, 0.9), Stroke::new(1.0, INK));
+            painter.circle_stroke(p(r, 0.25, 0.25), r.width() * 0.1, Stroke::new(1.5, RED));
+            painter.circle_stroke(p(r, 0.25, 0.75), r.width() * 0.1, Stroke::new(1.5, RED));
+            line(painter, r, (0.32, 0.3), (0.75, 0.62), Stroke::new(1.5, RED));
+            line(painter, r, (0.32, 0.7), (0.75, 0.38), Stroke::new(1.5, RED));
+        }
+        Icon::TangentArc | Icon::SkFillet => {
+            // a line running smoothly into an arc (and, for the fillet, out again)
+            let mut pts = vec![p(r, 0.1, 0.85), p(r, 0.45, 0.85)];
+            if icon == Icon::SkFillet {
+                pts = vec![p(r, 0.15, 0.9), p(r, 0.15, 0.55)];
+                pts.extend((0..=8).map(|i| { let a = i as f32 / 8.0 * std::f32::consts::FRAC_PI_2; p(r, 0.55 - 0.4 * a.cos(), 0.55 - 0.4 * a.sin()) }));
+                pts.push(p(r, 0.95, 0.15));
+                painter.circle_filled(p(r, 0.15, 0.15), r.width() * 0.05, RED);
+            } else {
+                pts.extend((0..=8).map(|i| { let a = i as f32 / 8.0 * std::f32::consts::PI; p(r, 0.45 + 0.35 * a.sin(), 0.5 + 0.35 * a.cos()) }));
+                painter.circle_filled(p(r, 0.45, 0.85), r.width() * 0.06, INK);
+            }
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::Text => {
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(r.height() * 0.95), if enabled { BLUE } else { Color32::GRAY });
+        }
+        Icon::Equation => {
+            // a sigma
+            painter.add(Shape::line(vec![p(r, 0.85, 0.25), p(r, 0.85, 0.12), p(r, 0.18, 0.12), p(r, 0.55, 0.5), p(r, 0.18, 0.88), p(r, 0.85, 0.88), p(r, 0.85, 0.75)], Stroke::new((r.width() / 10.0).max(1.5), RED)));
+        }
+        Icon::Offset => {
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.1, 0.15), p(r, 0.9, 0.85)), r.width() * 0.2, blue, StrokeKind::Middle);
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.28, 0.33), p(r, 0.72, 0.67)), r.width() * 0.08, Stroke::new(1.5, YELLOW), StrokeKind::Middle);
+        }
+        Icon::Convert => {
+            block(painter, r, 0.1, 0.1, 0.55, 0.3, 0.2, BODY, BODY);
+            poly(painter, r, &[(0.1, 0.95), (0.3, 0.75), (0.85, 0.75), (0.65, 0.95)], Color32::TRANSPARENT, blue);
+        }
+        Icon::Construction => {
+            painter.add(Shape::dashed_line(&[p(r, 0.1, 0.8), p(r, 0.9, 0.2)], Stroke::new(1.5, BLUE), 4.0, 3.0));
+            painter.circle_stroke(p(r, 0.5, 0.5), r.width() * 0.25, Stroke::new(1.0, Color32::GRAY));
+        }
+        Icon::Relations => {
+            painter.rect_filled(Rect::from_min_max(p(r, 0.15, 0.15), p(r, 0.55, 0.55)), 2.0, Color32::from_rgb(70, 170, 70));
+            line(painter, r, (0.22, 0.35), (0.48, 0.35), Stroke::new(2.0, Color32::WHITE));
+            painter.rect_filled(Rect::from_min_max(p(r, 0.45, 0.45), p(r, 0.85, 0.85)), 2.0, Color32::from_rgb(70, 170, 70));
+            line(painter, r, (0.65, 0.5), (0.65, 0.8), Stroke::new(2.0, Color32::WHITE));
+        }
+        Icon::MassProps => {
+            line(painter, r, (0.5, 0.15), (0.5, 0.85), ink);
+            line(painter, r, (0.15, 0.3), (0.85, 0.3), ink);
+            poly(painter, r, &[(0.05, 0.6), (0.25, 0.3), (0.45, 0.6)], YELLOW, Stroke::new(1.0, INK));
+            poly(painter, r, &[(0.55, 0.6), (0.75, 0.3), (0.95, 0.6)], YELLOW, Stroke::new(1.0, INK));
+            line(painter, r, (0.3, 0.85), (0.7, 0.85), ink);
+        }
+        Icon::Check => {
+            let s = Stroke::new(r.width() / 6.0, if enabled { GREEN } else { Color32::GRAY });
+            painter.add(Shape::line(vec![p(r, 0.12, 0.55), p(r, 0.4, 0.82), p(r, 0.9, 0.2)], s));
+        }
+        Icon::Cross => {
+            let s = Stroke::new(r.width() / 6.0, if enabled { RED } else { Color32::GRAY });
+            line(painter, r, (0.18, 0.18), (0.82, 0.82), s);
+            line(painter, r, (0.82, 0.18), (0.18, 0.82), s);
+        }
+        Icon::Fit => {
+            painter.circle_stroke(p(r, 0.42, 0.42), r.width() * 0.28, ink);
+            line(painter, r, (0.62, 0.62), (0.9, 0.9), Stroke::new(r.width() / 9.0, INK));
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.3, 0.3), p(r, 0.54, 0.54)), 0.0, Stroke::new(1.0, BLUE), StrokeKind::Middle);
+        }
+        Icon::PrevView => {
+            painter.circle_stroke(p(r, 0.42, 0.42), r.width() * 0.28, ink);
+            line(painter, r, (0.62, 0.62), (0.9, 0.9), Stroke::new(r.width() / 9.0, INK));
+            arrow(painter, r, (0.55, 0.42), (0.28, 0.42), BLUE, r.width() / 14.0);
+        }
+        Icon::ViewCube => {
+            block(painter, r, 0.12, 0.2, 0.5, 0.5, 0.25, Color32::from_rgb(150, 190, 240), Color32::from_rgb(200, 220, 250));
+        }
+        Icon::Display => {
+            block(painter, r, 0.12, 0.2, 0.5, 0.5, 0.25, BODY, Color32::from_rgb(220, 222, 228));
+            line(painter, r, (0.12, 0.45), (0.62, 0.45), Stroke::new(2.0, INK));
+        }
+        Icon::Eye => {
+            painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.5), vec2(r.width() * 0.42, r.height() * 0.22), ink));
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.13, BLUE);
+        }
+        Icon::New => {
+            poly(painter, r, &[(0.2, 0.08), (0.62, 0.08), (0.82, 0.28), (0.82, 0.92), (0.2, 0.92)], Color32::WHITE, Stroke::new(1.0, INK));
+            line(painter, r, (0.62, 0.08), (0.62, 0.28), Stroke::new(1.0, INK));
+            line(painter, r, (0.62, 0.28), (0.82, 0.28), Stroke::new(1.0, INK));
+        }
+        Icon::Open => {
+            poly(painter, r, &[(0.05, 0.25), (0.35, 0.25), (0.42, 0.35), (0.9, 0.35), (0.9, 0.85), (0.05, 0.85)], YELLOW, Stroke::new(1.0, INK));
+        }
+        Icon::Save => {
+            painter.rect(Rect::from_min_max(p(r, 0.12, 0.12), p(r, 0.88, 0.88)), 1.0, Color32::from_rgb(60, 100, 180), Stroke::new(1.0, INK), StrokeKind::Middle);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.28, 0.12), p(r, 0.72, 0.4)), 0.0, Color32::WHITE);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.25, 0.6), p(r, 0.75, 0.88)), 0.0, Color32::from_rgb(220, 220, 220));
+        }
+        Icon::Undo | Icon::Redo => {
+            let flip = icon == Icon::Redo;
+            let x = |v: f32| if flip { 1.0 - v } else { v };
+            let pts: Vec<Pos2> = (0..=12).map(|i| {
+                let a = std::f32::consts::PI * (i as f32 / 12.0);
+                p(r, x(0.5 + 0.3 * a.cos()), 0.55 - 0.3 * a.sin())
+            }).collect();
+            painter.add(Shape::line(pts, Stroke::new(r.width() / 10.0, BLUE)));
+            arrow(painter, r, (x(0.2), 0.45), (x(0.2), 0.7), BLUE, r.width() / 10.0);
+        }
+        Icon::Rebuild => {
+            painter.add(Shape::convex_polygon(vec![p(r, 0.15, 0.5), p(r, 0.85, 0.15), p(r, 0.85, 0.85)], Color32::TRANSPARENT, Stroke::NONE));
+            poly(painter, r, &[(0.55, 0.05), (0.25, 0.55), (0.48, 0.55), (0.4, 0.95), (0.75, 0.4), (0.52, 0.4)], YELLOW, Stroke::new(1.0, INK));
+            painter.rect_filled(Rect::from_min_max(p(r, 0.6, 0.6), p(r, 0.95, 0.95)), 2.0, GREEN);
+        }
+        Icon::Origin => {
+            arrow(painter, r, (0.3, 0.7), (0.9, 0.7), RED, r.width() / 14.0);
+            arrow(painter, r, (0.3, 0.7), (0.3, 0.1), Color32::from_rgb(40, 140, 40), r.width() / 14.0);
+            arrow(painter, r, (0.3, 0.7), (0.05, 0.95), BLUE, r.width() / 14.0);
+        }
+        Icon::Part => {
+            block(painter, r, 0.1, 0.2, 0.5, 0.5, 0.25, YELLOW, BODY);
+        }
+        Icon::Folder => {
+            poly(painter, r, &[(0.05, 0.25), (0.35, 0.25), (0.42, 0.35), (0.92, 0.35), (0.92, 0.82), (0.05, 0.82)], Color32::from_rgb(240, 210, 120), Stroke::new(1.0, Color32::from_rgb(150, 120, 40)));
+        }
+        Icon::Material => {
+            painter.rect(Rect::from_min_max(p(r, 0.15, 0.25), p(r, 0.85, 0.75)), 1.0, Color32::from_rgb(170, 175, 185), Stroke::new(1.0, INK), StrokeKind::Middle);
+            for i in 0..4 {
+                let x = 0.2 + i as f32 * 0.17;
+                line(painter, r, (x, 0.7), (x + 0.12, 0.3), Stroke::new(1.0, INK));
+            }
+        }
+    }
+}
+
+/// An icon-only or icon+label button. Returns the response.
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, selected: bool, enabled: bool, tip: &str) -> egui::Response {
+    let label_h = if label.is_some() { 26.0 } else { 0.0 };
+    let w = if label.is_some() { (size + 16.0).max(if label.is_some_and(|l| l.split('\n').any(|w| w.len() > 9)) { 78.0 } else { 62.0 }) } else { size + 6.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, size + 6.0 + label_h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let painter = ui.painter_at(rect);
+    if selected {
+        painter.rect(rect, 3.0, Color32::from_rgb(204, 228, 247), Stroke::new(1.0, Color32::from_rgb(120, 170, 220)), StrokeKind::Inside);
+    } else if resp.hovered() && enabled {
+        painter.rect(rect, 3.0, Color32::from_rgb(229, 241, 251), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)), StrokeKind::Inside);
+    }
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
+    paint(&painter, icon_rect, icon, enabled);
+    if let Some(l) = label {
+        let galley = painter.layout(l.to_string(), egui::FontId::proportional(10.5), if enabled { Color32::from_rgb(30, 30, 30) } else { Color32::GRAY }, w - 4.0);
+        let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + size + 7.0);
+        painter.galley(pos, galley, Color32::BLACK);
+    }
+    resp.on_hover_text(tip)
+}

@@ -1,0 +1,436 @@
+//! Part document: an ordered, parametric feature tree.
+
+use glam::{DVec2, DVec3};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use crate::sketch::{EntityId, Sketch};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FeatureId(pub u32);
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum StdPlane {
+    Front,
+    Top,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum StdAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl StdAxis {
+    pub fn dir(self) -> DVec3 {
+        match self {
+            StdAxis::X => DVec3::X,
+            StdAxis::Y => DVec3::Y,
+            StdAxis::Z => DVec3::Z,
+        }
+    }
+}
+
+/// An oriented plane with in-plane axes (a sketch's coordinate system).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Frame {
+    pub origin: DVec3,
+    pub x: DVec3,
+    pub y: DVec3,
+}
+
+impl Frame {
+    pub fn normal(&self) -> DVec3 {
+        self.x.cross(self.y).normalize()
+    }
+    pub fn to_world(&self, p: DVec2) -> DVec3 {
+        self.origin + self.x * p.x + self.y * p.y
+    }
+    pub fn to_local(&self, p: DVec3) -> DVec2 {
+        let d = p - self.origin;
+        DVec2::new(d.dot(self.x), d.dot(self.y))
+    }
+    pub fn offset(&self, d: f64) -> Frame {
+        Frame { origin: self.origin + self.normal() * d, ..*self }
+    }
+    pub fn flipped(&self) -> Frame {
+        // Keep x, flip y so the normal reverses.
+        Frame { origin: self.origin, x: -self.x, y: self.y }
+    }
+    /// Build a frame from a plane point + normal, choosing in-plane axes the
+    /// way SolidWorks does for faces: x along the most "horizontal" world axis.
+    pub fn from_normal(origin: DVec3, n: DVec3) -> Frame {
+        let n = n.normalize();
+        for (std, frame) in [StdPlane::Front, StdPlane::Top, StdPlane::Right].map(|p| (p, StdPlane::frame(p))) {
+            let _ = std;
+            if frame.normal().dot(n) > 0.9999 {
+                return Frame { origin, ..frame };
+            }
+            if frame.normal().dot(n) < -0.9999 {
+                return Frame { origin, x: -frame.x, y: frame.y };
+            }
+        }
+        let up = if n.y.abs() < 0.9 { DVec3::Y } else { DVec3::Z };
+        let x = up.cross(n).normalize();
+        let y = n.cross(x).normalize();
+        Frame { origin, x, y }
+    }
+}
+
+impl StdPlane {
+    /// SolidWorks conventions: Front = XY, Top = XZ (looking down -Y), Right = YZ.
+    pub fn frame(self) -> Frame {
+        match self {
+            StdPlane::Front => Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y },
+            StdPlane::Top => Frame { origin: DVec3::ZERO, x: DVec3::X, y: -DVec3::Z },
+            StdPlane::Right => Frame { origin: DVec3::ZERO, x: -DVec3::Z, y: DVec3::Y },
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            StdPlane::Front => "Front Plane",
+            StdPlane::Top => "Top Plane",
+            StdPlane::Right => "Right Plane",
+        }
+    }
+}
+
+/// Geometric signature used to re-find a face after rebuilds.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct FaceRef {
+    pub point: DVec3,
+    /// Outward normal for planar faces, zero otherwise.
+    pub normal: DVec3,
+}
+
+/// Geometric signature used to re-find an edge after rebuilds.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct EdgeRef {
+    pub mid: DVec3,
+    pub a: DVec3,
+    pub b: DVec3,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum PlaneRef {
+    Std(StdPlane),
+    Face(FaceRef),
+    Feature(FeatureId),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum AxisRef {
+    Std(StdAxis),
+    Edge(EdgeRef),
+    /// Axis of a cylindrical/conical face.
+    Face(FaceRef),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum EndCondition {
+    Blind,
+    ThroughAll,
+    MidPlane,
+}
+
+impl EndCondition {
+    pub fn label(self) -> &'static str {
+        match self {
+            EndCondition::Blind => "Blind",
+            EndCondition::ThroughAll => "Through All",
+            EndCondition::MidPlane => "Mid Plane",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ExtrudeParams {
+    pub end: EndCondition,
+    pub depth: f64,
+    pub reverse: bool,
+    pub dir2: Option<(EndCondition, f64)>,
+    /// Cut only: remove material outside the profile.
+    pub flip_side: bool,
+}
+
+impl Default for ExtrudeParams {
+    fn default() -> Self {
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HoleType {
+    Simple,
+    Counterbore,
+    Countersink,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct HoleParams {
+    pub kind: HoleType,
+    pub diameter: f64,
+    pub depth: f64,
+    pub through_all: bool,
+    pub cbore_diameter: f64,
+    pub cbore_depth: f64,
+    pub csk_diameter: f64,
+    pub csk_angle_deg: f64,
+}
+
+impl Default for HoleParams {
+    fn default() -> Self {
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum SplitTool {
+    /// Open chains or closed contours of a sketch.
+    Sketch(FeatureId),
+    /// Plane or planar face.
+    Plane(PlaneRef),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum FeatureKind {
+    Sketch { plane: PlaneRef, sketch: Sketch },
+    RefPlane { base: PlaneRef, offset: f64, flip: bool },
+    Extrude { sketch: FeatureId, cut: bool, params: ExtrudeParams },
+    Revolve { sketch: FeatureId, cut: bool, angle_deg: f64, axis: Option<EntityId>, reverse: bool, mid_plane: bool },
+    Fillet { radius: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
+    Chamfer { distance: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
+    Shell { thickness: f64, faces: Vec<FaceRef> },
+    /// Move bodies, or make `count` copies, each one step further.
+    CopyBody { bodies: Vec<BodyMark>, copy: bool, count: u32, delta: DVec3, origin: DVec3, angles_deg: DVec3 },
+    /// Cut bodies apart; `remove` lists the resulting bodies to discard.
+    Split { tool: SplitTool, remove: Vec<usize> },
+    Hole { sketch: FeatureId, params: HoleParams },
+    Mirror { features: Vec<FeatureId>, plane: PlaneRef },
+    LinearPattern { features: Vec<FeatureId>, dir: AxisRef, reverse: bool, spacing: f64, count: u32, dir2: Option<(AxisRef, bool, f64, u32)> },
+    CircularPattern { features: Vec<FeatureId>, axis: AxisRef, reverse: bool, angle_deg: f64, count: u32, equal_spacing: bool },
+}
+
+impl PartialEq for Sketch {
+    fn eq(&self, other: &Self) -> bool {
+        // Structural comparison through serialisation keeps this simple.
+        serde_json::to_string(self).ok() == serde_json::to_string(other).ok()
+    }
+}
+
+impl FeatureKind {
+    pub fn base_name(&self) -> &'static str {
+        match self {
+            FeatureKind::Sketch { .. } => "Sketch",
+            FeatureKind::RefPlane { .. } => "Plane",
+            FeatureKind::Extrude { cut: false, .. } => "Boss-Extrude",
+            FeatureKind::Extrude { cut: true, .. } => "Cut-Extrude",
+            FeatureKind::Revolve { cut: false, .. } => "Revolve",
+            FeatureKind::Revolve { cut: true, .. } => "Cut-Revolve",
+            FeatureKind::Fillet { .. } => "Fillet",
+            FeatureKind::Chamfer { .. } => "Chamfer",
+            FeatureKind::Shell { .. } => "Shell",
+            FeatureKind::Split { .. } => "Split",
+            FeatureKind::CopyBody { .. } => "Body-Move/Copy",
+            FeatureKind::Hole { .. } => "Hole",
+            FeatureKind::Mirror { .. } => "Mirror",
+            FeatureKind::LinearPattern { .. } => "LPattern",
+            FeatureKind::CircularPattern { .. } => "CirPattern",
+        }
+    }
+
+    /// Sketch consumed (absorbed) by this feature.
+    pub fn sketch_input(&self) -> Option<FeatureId> {
+        match self {
+            FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Hole { sketch, .. } => Some(*sketch),
+            FeatureKind::Split { tool: SplitTool::Sketch(s), .. } => Some(*s),
+            _ => None,
+        }
+    }
+
+    /// Features that produce or remove body material (patternable).
+    pub fn is_tool_feature(&self) -> bool {
+        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Feature {
+    pub id: FeatureId,
+    pub name: String,
+    pub kind: FeatureKind,
+    #[serde(default)]
+    pub suppressed: bool,
+}
+
+/// Recognises a body again after a rebuild.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BodyMark {
+    pub center: DVec3,
+    pub volume: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Document {
+    pub name: String,
+    pub features: Vec<Feature>,
+    pub next_id: u32,
+    /// Features at index >= rollback are rolled back (not built).
+    pub rollback: Option<usize>,
+    pub counters: HashMap<String, u32>,
+    #[serde(default = "default_color")]
+    pub color: [f32; 3],
+    /// Global variables (Tools > Equations).
+    #[serde(default)]
+    pub globals: Vec<crate::equation::GlobalVar>,
+    /// Equations driving dimensions.
+    #[serde(default)]
+    pub links: Vec<crate::equation::DimLink>,
+    /// Equations deciding whether features are suppressed.
+    #[serde(default)]
+    pub suppress: Vec<crate::equation::SuppressLink>,
+    /// Hidden solid bodies.
+    #[serde(default)]
+    pub hidden: Vec<BodyMark>,
+}
+
+fn default_color() -> [f32; 3] {
+    [0.78, 0.80, 0.84]
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new("Part1")
+    }
+}
+
+impl Document {
+    pub fn new(name: &str) -> Self {
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], hidden: vec![] }
+    }
+
+    fn make_name(&mut self, base: &str) -> String {
+        let c = self.counters.entry(base.to_string()).or_insert(0);
+        *c += 1;
+        format!("{base}{c}")
+    }
+
+    /// Insert a feature at the rollback position (or the end).
+    pub fn add_feature(&mut self, kind: FeatureKind) -> FeatureId {
+        let id = FeatureId(self.next_id);
+        self.next_id += 1;
+        let name = self.make_name(kind.base_name());
+        let at = self.rollback.unwrap_or(self.features.len());
+        self.features.insert(at, Feature { id, name, kind, suppressed: false });
+        if let Some(r) = &mut self.rollback {
+            *r += 1;
+        }
+        id
+    }
+
+    pub fn index_of(&self, id: FeatureId) -> Option<usize> {
+        self.features.iter().position(|f| f.id == id)
+    }
+
+    pub fn get(&self, id: FeatureId) -> Option<&Feature> {
+        self.features.iter().find(|f| f.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: FeatureId) -> Option<&mut Feature> {
+        self.features.iter_mut().find(|f| f.id == id)
+    }
+
+    pub fn sketch(&self, id: FeatureId) -> Option<&Sketch> {
+        match &self.get(id)?.kind {
+            FeatureKind::Sketch { sketch, .. } => Some(sketch),
+            _ => None,
+        }
+    }
+
+    pub fn sketch_mut(&mut self, id: FeatureId) -> Option<&mut Sketch> {
+        match &mut self.get_mut(id)?.kind {
+            FeatureKind::Sketch { sketch, .. } => Some(sketch),
+            _ => None,
+        }
+    }
+
+    /// The feature that absorbs a sketch, if any.
+    pub fn consumer_of(&self, sketch: FeatureId) -> Option<FeatureId> {
+        self.features.iter().find(|f| f.kind.sketch_input() == Some(sketch)).map(|f| f.id)
+    }
+
+    /// Delete a feature and everything that depends on it.
+    pub fn delete(&mut self, id: FeatureId) -> Vec<String> {
+        let mut doomed = vec![id];
+        // Consumed sketch goes with its feature, like SolidWorks offers.
+        if let Some(s) = self.get(id).and_then(|f| f.kind.sketch_input()) {
+            doomed.push(s);
+        }
+        loop {
+            let before = doomed.len();
+            for f in &self.features {
+                if doomed.contains(&f.id) {
+                    continue;
+                }
+                let depends = match &f.kind {
+                    FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Hole { sketch, .. } => doomed.contains(sketch),
+                    FeatureKind::Split { tool: SplitTool::Sketch(s), .. } => doomed.contains(s),
+                    FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Feature(p)), .. } => doomed.contains(p),
+                    FeatureKind::Sketch { plane: PlaneRef::Feature(p), .. } | FeatureKind::RefPlane { base: PlaneRef::Feature(p), .. } => doomed.contains(p),
+                    FeatureKind::Mirror { features, plane } => features.iter().all(|x| doomed.contains(x)) || matches!(plane, PlaneRef::Feature(p) if doomed.contains(p)),
+                    FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } => features.iter().all(|x| doomed.contains(x)),
+                    _ => false,
+                };
+                if depends {
+                    doomed.push(f.id);
+                }
+            }
+            if doomed.len() == before {
+                break;
+            }
+        }
+        let names = self.features.iter().filter(|f| doomed.contains(&f.id)).map(|f| f.name.clone()).collect();
+        for f in self.features.iter_mut() {
+            match &mut f.kind {
+                FeatureKind::Mirror { features, .. } | FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } => features.retain(|x| !doomed.contains(x)),
+                _ => {}
+            }
+        }
+        let rb = self.rollback;
+        let mut removed_before_rb = 0;
+        for (i, f) in self.features.iter().enumerate() {
+            if doomed.contains(&f.id) && rb.is_some_and(|r| i < r) {
+                removed_before_rb += 1;
+            }
+        }
+        self.features.retain(|f| !doomed.contains(&f.id));
+        if let Some(r) = &mut self.rollback {
+            *r -= removed_before_rb;
+            if *r >= self.features.len() {
+                self.rollback = None;
+            }
+        }
+        names
+    }
+
+    /// Number of features currently active (not rolled back).
+    pub fn active_len(&self) -> usize {
+        self.rollback.unwrap_or(self.features.len()).min(self.features.len())
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap()
+    }
+
+    pub fn from_json(s: &str) -> Result<Self, String> {
+        let mut d: Document = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        for f in d.features.iter_mut() {
+            if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
+                sketch.solve();
+            }
+        }
+        Ok(d)
+    }
+}

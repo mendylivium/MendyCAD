@@ -1,0 +1,13 @@
+[package]
+name = "mendy-cad"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mendy-document = { path = "../document" }
+mendy-kernel = { path = "../kernel" }
+bevy = "0.20"
+bevy_egui = "0.43"
+glam.workspace = true
+serde_json.workspace = true
+rfd = "0.18"
