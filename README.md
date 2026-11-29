@@ -78,14 +78,18 @@ only.
 1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
    - **Windows:** `mendy-cad-windows-x64.zip`
    - **Linux:** `mendy-cad-linux-x64.tar.gz`
-2. Extract it and run `mendy-cad`. There is no installer.
+2. Extract it. On Windows, run `mendy-cad.exe`; there is no installer.
 
-On Linux:
+On Linux, starting with version 0.1.5, the included script adds Mendy CAD and
+its icon to the applications menu:
 
 ```bash
 tar -xzf mendy-cad-linux-x64.tar.gz
-./mendy-cad
+./mendy-cad/install.sh
 ```
+
+To undo it, run `./mendy-cad/install.sh --remove`. You can also run
+`./mendy-cad/mendy-cad` without installing.
 
 ## Controls
 

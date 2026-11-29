@@ -13,16 +13,21 @@ const LOGO: &[u8] = include_bytes!("../assets/home_logo.png");
 const MENU_BANNER: &[u8] = include_bytes!("../assets/menu_banner.png");
 const BANNER: &[u8] = include_bytes!("../assets/home_banner.png");
 
+/// The pixels of a PNG, and its size.
+pub fn decode(png: &[u8]) -> Option<(Vec<u8>, [usize; 2])> {
+    let img = Image::from_buffer(png, ImageType::Extension("png"), CompressedImageFormats::NONE, true, ImageSampler::Default, RenderAssetUsages::MAIN_WORLD).ok()?;
+    let size = [img.width() as usize, img.height() as usize];
+    Some((img.data.filter(|d| d.len() == size[0] * size[1] * 4)?, size))
+}
+
 /// A built-in picture, uploaded the first time it is needed.
 fn picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
     let id = egui::Id::new(("home_picture", name));
     if let Some(t) = ctx.data_mut(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(t);
     }
-    let img = Image::from_buffer(png, ImageType::Extension("png"), CompressedImageFormats::NONE, true, ImageSampler::Default, RenderAssetUsages::MAIN_WORLD).ok()?;
-    let size = [img.width() as usize, img.height() as usize];
-    let data = img.data.as_ref().filter(|d| d.len() == size[0] * size[1] * 4)?;
-    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, data);
+    let (data, size) = decode(png)?;
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &data);
     let t = ctx.load_texture(name, pixels, TextureOptions::LINEAR);
     ctx.data_mut(|d| {
         d.insert_temp(id, t.clone());

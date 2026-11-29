@@ -1,0 +1,55 @@
+#!/bin/sh
+# Add Mendy CAD to the applications menu of the current user.
+#   ./install.sh            install the mendy-cad next to this script
+#   ./install.sh <program>  only make a menu entry for that program
+#   ./install.sh --remove   undo
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+bin=$HOME/.local/bin/mendy-cad
+entry=$data/applications/mendy-cad.desktop
+sizes="16 24 32 48 64 128 256 512"
+
+refresh() {
+    update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+    gtk-update-icon-cache -q -t -f "$data/icons/hicolor" >/dev/null 2>&1 || true
+}
+
+if [ "${1:-}" = "--remove" ]; then
+    rm -f "$bin" "$entry"
+    for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/mendy-cad.png"; done
+    refresh
+    echo "Mendy CAD was removed."
+    exit 0
+fi
+
+if [ $# -gt 0 ]; then
+    [ -f "$1" ] || { echo "No such program: $1" >&2; exit 1; }
+    program=$(CDPATH= cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+else
+    [ -f "$here/mendy-cad" ] || { echo "mendy-cad is not next to this script." >&2; exit 1; }
+    mkdir -p "$(dirname "$bin")"
+    install -m 755 "$here/mendy-cad" "$bin"
+    program=$bin
+fi
+
+mkdir -p "$data/applications"
+for s in $sizes; do
+    dir=$data/icons/hicolor/${s}x${s}/apps
+    mkdir -p "$dir"
+    install -m 644 "$here/icons/$s.png" "$dir/mendy-cad.png"
+done
+cat > "$entry" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Mendy CAD
+Comment=Parametric 3D part modeler
+Exec="$program"
+Icon=mendy-cad
+Terminal=false
+Categories=Graphics;Engineering;
+StartupWMClass=mendy-cad
+EOF
+refresh
+echo "Mendy CAD was added to the applications menu."

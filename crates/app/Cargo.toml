@@ -11,3 +11,5 @@ bevy_egui = "0.43"
 glam.workspace = true
 serde_json.workspace = true
 rfd = "0.18"
+# Only for the window icon; the version must be the one Bevy uses.
+winit = { version = "0.30", default-features = false }

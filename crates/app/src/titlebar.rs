@@ -1,7 +1,7 @@
 //! Our own title bar: the window has no native one, so the menu bar carries
 //! the window buttons and moves the window, and its edges resize it.
 
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::system::{NonSendMarker, SystemParam};
 use bevy::input::ButtonState;
 use bevy::input::mouse::MouseButtonInput;
 use bevy::math::CompassOctant;
@@ -67,6 +67,25 @@ impl WindowControl<'_, '_> {
         }
         false
     }
+}
+
+/// Give the window its icon, once it exists. (Wayland takes the icon from
+/// the desktop entry instead.)
+pub fn window_icon(_main_thread: NonSendMarker, mut done: Local<bool>, window: Query<Entity, With<PrimaryWindow>>) {
+    let Ok(entity) = window.single() else { return };
+    if *done {
+        return;
+    }
+    bevy::winit::WINIT_WINDOWS.with(|all| {
+        let Ok(all) = all.try_borrow() else { return };
+        let Some(w) = all.get_window(entity) else { return };
+        *done = true;
+        let Some((rgba, [width, height])) = crate::home::decode(include_bytes!("../assets/icon.png")) else { return };
+        let Ok(icon) = winit::window::Icon::from_rgba(rgba, width as u32, height as u32) else { return };
+        #[cfg(target_os = "windows")]
+        winit::platform::windows::WindowExtWindows::set_taskbar_icon(&**w, Some(icon.clone()));
+        w.set_window_icon(Some(icon));
+    });
 }
 
 /// Fill the rest of the menu bar: title, free space to drag, window buttons.

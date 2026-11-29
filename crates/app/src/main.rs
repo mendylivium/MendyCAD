@@ -32,6 +32,8 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Mendy CAD".into(),
+                // Ties the window to mendy-cad.desktop, hence to its icon.
+                name: Some("mendy-cad".into()),
                 // The menu bar is the title bar (see `titlebar`).
                 decorations: false,
                 resolution: WindowResolution::new(1600, 950),
@@ -72,7 +74,7 @@ fn main() {
             )
                 .chain(),
         )
-        .add_systems(Update, (debug_automation, close_window))
+        .add_systems(Update, (debug_automation, close_window, titlebar::window_icon))
         .run();
 }
 
