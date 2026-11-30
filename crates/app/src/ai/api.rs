@@ -31,6 +31,29 @@ pub struct Call {
     pub args: Result<Value, String>,
 }
 
+/// A model that can be chosen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    pub id: String,
+    /// Not every provider tells.
+    pub sees: Option<bool>,
+    pub free: bool,
+}
+
+/// Models that turned out, or are known, not to understand pictures.
+static BLIND: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(vec![]);
+
+fn blind(way: &Way) -> bool {
+    BLIND.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|b| b.0 == way.url && b.1 == way.model)
+}
+
+fn set_blind(url: &str, model: &str) {
+    let mut b = BLIND.lock().unwrap_or_else(|e| e.into_inner());
+    if !b.iter().any(|x| x.0 == url && x.1 == model) {
+        b.push((url.into(), model.into()));
+    }
+}
+
 #[derive(Default)]
 pub struct Answer {
     /// For the history.
@@ -58,7 +81,7 @@ fn modern(model: &str) -> bool {
 }
 
 fn tools(way: &Way) -> Vec<Value> {
-    crate::mcp::tool_list().into_iter().filter(|t| way.pictures || t["name"] != "render_view").collect()
+    crate::mcp::tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").collect()
 }
 
 /// The request: the rest of the address, headers, and what is sent.
@@ -91,6 +114,9 @@ fn request(way: &Way, history: &[Value]) -> (&'static str, Vec<(&'static str, St
             let list: Vec<Value> = tools(way).into_iter().map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })).collect();
             let mut messages = vec![json!({ "role": "system", "content": super::instructions() })];
             messages.extend_from_slice(history);
+            if blind(way) {
+                messages.iter_mut().for_each(without_pictures);
+            }
             ("/chat/completions", head, json!({ "model": way.model, "stream": true, "stream_options": { "include_usage": true }, "tools": list, "messages": messages }))
         }
     }
@@ -112,11 +138,28 @@ fn plainer(head: &mut Vec<(&'static str, String)>, body: &mut Value) {
     }
 }
 
+/// For a model that does not understand pictures.
+fn without_pictures(m: &mut Value) {
+    if let Some(parts) = m["content"].as_array_mut() {
+        let n = parts.len();
+        parts.retain(|p| p["type"] != "image_url");
+        if parts.len() < n {
+            parts.push(json!({ "type": "text", "text": "(There was a picture here, but you cannot see pictures.)" }));
+        }
+    }
+}
+
 /// What went wrong, for people.
 fn complaint(status: u16, text: &str) -> String {
     let v: Value = serde_json::from_str(text).unwrap_or_default();
     let v = if v.is_array() { v[0].clone() } else { v };
     let said = v["error"]["message"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).unwrap_or_default();
+    // OpenRouter tells only here what its own provider said.
+    let raw = v["error"]["metadata"]["raw"].as_str().unwrap_or_default();
+    let said = if raw.is_empty() || raw.starts_with(['{', '<']) { said } else { raw };
+    if said.contains("support tool use") {
+        return "This model cannot use tools, so it cannot build anything. Choose another one in the settings: press Load models, and only those that can are listed.".into();
+    }
     let said: String = said.chars().take(400).collect();
     let what = match status {
         401 => "The provider does not accept the API key. Check it in the settings.",
@@ -141,7 +184,7 @@ fn failed(e: ureq::Error) -> String {
     }
 }
 
-pub fn models(way: &Way) -> Result<Vec<String>, String> {
+pub fn models(way: &Way) -> Result<Vec<Model>, String> {
     let (_, head, _) = request(way, &[]);
     let path = if way.kind == Kind::Claude { "/models?limit=100" } else { "/models" };
     let mut r = agent(30).get(format!("{}{path}", way.url));
@@ -154,9 +197,24 @@ pub fn models(way: &Way) -> Result<Vec<String>, String> {
         return Err(complaint(r.status().as_u16(), &text));
     }
     let v: Value = serde_json::from_str(&text).map_err(|_| "This is not the answer of an AI provider. Check the address.")?;
-    let mut l: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| Some(m["id"].as_str()?.trim_start_matches("models/").to_string())).collect();
+    let has = |v: &Value, what: &str| v.as_array().map(|l| l.iter().any(|x| x == what));
+    let mut l: Vec<Model> = vec![];
+    for m in v["data"].as_array().into_iter().flatten() {
+        let Some(id) = m["id"].as_str() else { continue };
+        // Without tools it can do nothing here; batches take hours.
+        if has(&m["supported_parameters"], "tools") == Some(false) || id.ends_with(":batch") {
+            continue;
+        }
+        let sees = has(&m["architecture"]["input_modalities"], "image");
+        let id = id.trim_start_matches("models/").to_string();
+        if sees == Some(false) {
+            set_blind(&way.url, &id);
+        }
+        let zero = |k: &str| m["pricing"][k].as_str().and_then(|p| p.parse::<f64>().ok()) == Some(0.0);
+        l.push(Model { free: zero("prompt") && zero("completion"), id, sees });
+    }
     if way.kind != Kind::Claude {
-        l.sort();
+        l.sort_by(|a, b| a.id.cmp(&b.id));
     }
     Ok(l)
 }
@@ -193,6 +251,13 @@ pub fn ask(way: &Way, history: &[Value], go: &mut dyn FnMut() -> bool, say: &mut
                 let wait = r.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).unwrap_or(2 << tries);
                 let text = r.body_mut().read_to_string().unwrap_or_default();
                 let error = complaint(status, &text);
+                // It cannot see: again, without pictures, and so from now on.
+                if matches!(status, 400 | 404 | 422) && way.kind == Kind::OpenAi && !blind(way) && text.to_lowercase().contains("image") && body.to_string().contains("image_url") {
+                    set_blind(&way.url, &way.model);
+                    (_, head, body) = request(way, history);
+                    tries = 0;
+                    continue;
+                }
                 if status == 400 && !plain && !error.contains("credit") {
                     plain = true;
                     tries = 0;

@@ -361,6 +361,12 @@ pub fn make(cad: &mut Cad) {
             return;
         }
         let mut dwg = Dwg::new(Drawing::new(&cad.doc.name));
+        let p = crate::prefs::get();
+        dwg.d.text = p.text;
+        dwg.d.decimals = cad.units().decimals as u32;
+        let sheet = dwg.d.sheet_mut();
+        sheet.third_angle = p.third_angle;
+        sheet.paper = *Paper::ALL.get(p.paper as usize).unwrap_or(&Paper::A4);
         dwg.d.sheet_mut().title.date = platform::today();
         standard_views(&mut dwg, cad, true);
         dwg.dirty = true;
@@ -468,9 +474,9 @@ pub fn save(cad: &mut Cad, save_as: bool) {
 }
 
 /// May the drawing go? Asks about unsaved changes.
-pub fn confirm(cad: &mut Cad) -> bool {
+pub fn confirm(cad: &mut Cad, next: crate::prompt::Next) -> bool {
     let Some(name) = cad.drawing.as_ref().filter(|d| d.dirty).map(|d| d.d.name.clone()) else { return true };
-    match platform::ask_save(&format!("the drawing {name}")) {
+    match crate::prompt::ask(cad, &format!("the drawing {name}"), next) {
         platform::Answer::Save => {
             save(cad, false);
             cad.drawing.as_ref().is_none_or(|d| !d.dirty)

@@ -64,6 +64,13 @@ impl Solid {
 		Ok(Solid::new(made, Default::default(), Default::default()))
 	}
 
+	/// A body made of triangles, whose flat parts become one face each. Open if the
+	/// triangles do not enclose a space. `points` are coordinates, three for each.
+	pub fn from_triangles(points: &[f64], triangles: &[u32]) -> Result<Vec<Solid>, Error> {
+		let made = ffi::make_mesh_body(points, triangles).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
 	fn pick_faces(&self, ids: &[u64]) -> Faces {
 		let mut v = ffi::face_vec_new();
 		for f in self.iter_face().filter(|f| ids.contains(&f.id())) {

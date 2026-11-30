@@ -16,7 +16,6 @@ use crate::state::Cad;
 /// Size of the pictures, and how many documents are remembered.
 pub const W: usize = 256;
 pub const H: usize = 160;
-const MOST: usize = 24;
 /// They are drawn this much larger, then smoothed.
 const FINE: usize = 2;
 
@@ -149,7 +148,7 @@ fn change(f: impl FnOnce(&mut Vec<Entry>)) {
     let v = l.get_or_insert_default();
     let before: Vec<PathBuf> = v.iter().map(|e| e.path.clone()).collect();
     f(v);
-    v.truncate(MOST);
+    v.truncate(crate::prefs::get().recent as usize);
     for p in before.iter().filter(|p| !v.iter().any(|e| e.path == **p)) {
         if let Some(f) = picture_file(p) {
             let _ = std::fs::remove_file(f);
@@ -409,7 +408,7 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
         if !seen(mesh.tri_face[ti]) {
             continue;
         }
-        let color = if lit(mesh.tri_face[ti]) { [1.0, 0.62, 0.25] } else { cad.tint.get(ti).map_or(cad.doc.color, |t| srgb(*t)) };
+        let color = if lit(mesh.tri_face[ti]) { [1.0, 0.62, 0.25] } else { cad.looks.of(mesh.tri_face[ti]).map(|a| a.color).unwrap_or_else(|| cad.tint.get(ti).map_or(cad.doc.color, |t| srgb(*t))) };
         // Lit from both sides: surfaces have no inside.
         let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(mesh.normals[t[i] as usize])).dot(sun).abs());
         c.triangle([0, 1, 2].map(|i| put(pos[t[i] as usize])), light, color);

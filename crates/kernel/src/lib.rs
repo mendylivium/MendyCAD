@@ -4,6 +4,7 @@
 
 pub mod assembly;
 pub mod extra;
+pub mod import;
 pub mod hlr;
 mod surface;
 

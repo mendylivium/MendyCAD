@@ -49,7 +49,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "mass_properties", about: "Volume, area, center of mass, bounding box and, if materials are set, mass.", args: NONE, need: &[], reads: true },
     Tool { name: "check_interference", about: "Bodies or components that overlap.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
-    Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step or .stl file of the model, or a .pdf or .dxf of the drawing in front.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving.", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point"]},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
@@ -74,7 +74,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "delete_feature", about: "Delete a feature, its sketch, and what depends on them.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "undo", about: "Take back the last change.", args: NONE, need: &[], reads: false },
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
-    Tool { name: "set_appearance", about: "The material of the part, its color, or both.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"}}"#, need: &[], reads: false },
+    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"type":"integer"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
     Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"}}"#, need: &["component"], reads: false },
@@ -159,7 +159,14 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "open_document" => {
             keep_work(cad, a)?;
-            let path = path(a, &["mendy", "mendyasm", "mendydrw"])?;
+            let path = path(a, &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"])?;
+            if import::foreign(&path.to_string_lossy()) {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let told = crate::import_ui::open(cad, &name, Some(&path), bytes)?;
+                commands::rebuild(cad, kernel);
+                return Ok(text(json!({ "opened": told, "note": "It is a new part now, without a file of its own." }).to_string()));
+            }
             let content = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text: Ok(content) });
@@ -523,6 +530,7 @@ fn state(cad: &Cad) -> Value {
         "kind": kind,
         "path": cad.path,
         "unsaved_changes": cad.dirty_file,
+        "shown_in": format!("{} and {}; but tools always use mm", cad.units().length.name(), cad.units().mass.name()),
         "features": cad.doc.features.iter().map(|f| {
             let mut x = json!({ "name": f.name, "id": f.id, "type": f.kind.base_name() });
             if f.suppressed { x["suppressed"] = true.into(); }
@@ -1065,6 +1073,40 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
 }
 
 fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
+    if let Some(n) = a["scene"].as_str() {
+        let all: Vec<looks::Scene> = looks::scenes().into_iter().flat_map(|g| g.1).collect();
+        let s = all.iter().find(|s| s.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| format!("There is no scene like this. There are: {}.", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+        crate::looks::set_scene(cad, s);
+    }
+    if let Some(n) = a["appearance"].as_str() {
+        let mut look = looks::find(n).ok_or_else(|| format!("There is no appearance like this. There are: {}.", looks::library().into_iter().flat_map(|g| g.1).map(|a| a.name).collect::<Vec<_>>().join(", ")))?;
+        if let Some(c) = a["color"].as_array().filter(|c| c.len() == 3) {
+            look.color = [0, 1, 2].map(|i| c[i].as_f64().unwrap_or(0.5) as f32);
+            look = look.sound();
+        }
+        let mut on = vec![];
+        for f in a["faces"].as_array().into_iter().flatten() {
+            let f = f.as_u64().and_then(|i| cad.out.faces.get(i as usize)).ok_or("There is no such face. Use list_faces.")?;
+            on.push(looks::Target::Face(f.face_ref()));
+        }
+        if let Some(b) = a["body"].as_u64() {
+            on.push(looks::Target::Body(cad.body_mark(b as usize).ok_or("There is no such body.")?));
+        }
+        cad.checkpoint();
+        if on.is_empty() {
+            cad.doc.color = look.color;
+            cad.doc.look = Some(look);
+        } else {
+            on.into_iter().for_each(|t| crate::looks_ui::paint(cad, t, look.clone()));
+        }
+        cad.dirty_file = true;
+        if a["material"].is_null() {
+            return Ok(json!({ "ok": true }));
+        }
+    } else if a["material"].is_null() && a["color"].is_null() && a["scene"].is_string() {
+        return Ok(json!({ "ok": true }));
+    }
+
     let material = match a["material"].as_str() {
         Some(m) => Some(MATERIALS.iter().position(|x| x.0.eq_ignore_ascii_case(m)).ok_or_else(|| format!("The material must be one of: {}.", MATERIALS.map(|x| x.0).join(", ")))?),
         None => None,

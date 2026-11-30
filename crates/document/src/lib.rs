@@ -6,6 +6,8 @@ pub mod document;
 pub mod drawing;
 pub mod equation;
 pub mod extra;
+pub mod import;
+pub mod looks;
 pub mod plot;
 pub mod profile;
 pub mod repair;
@@ -16,6 +18,7 @@ pub mod sketch_ops;
 pub mod solver;
 pub mod spline;
 pub mod text;
+pub mod units;
 
 pub use document::*;
 pub use glam::{DMat3, DQuat, DVec2, DVec3};

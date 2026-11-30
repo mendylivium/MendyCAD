@@ -26,7 +26,7 @@ pub enum Pick {
 impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Pick::Part => ("Mendy CAD Part, Assembly or Drawing", &["mendy", "mendyasm", "mendydrw"]),
+            Pick::Part => ("All that can be opened", &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"]),
             Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
@@ -43,6 +43,7 @@ pub struct Opened {
     pub text: Result<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Save,
     Discard,
@@ -83,9 +84,21 @@ fn deliver(o: Opened) {
 pub fn open(pick: Pick) {
     let (_filter, exts) = pick.filter();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = rfd::FileDialog::new().add_filter(_filter, exts).pick_file() {
+    let mut dialog = rfd::FileDialog::new();
+    if pick == Pick::Part {
+        let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
+        let both: Vec<&str> = exts.iter().copied().chain(upper.iter().map(String::as_str)).collect();
+        dialog = dialog.add_filter(_filter, &both);
+        for (n, e) in [("Mendy CAD", &["mendy", "mendyasm", "mendydrw"][..]), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
+            dialog = dialog.add_filter(n, e);
+        }
+    } else {
+        dialog = dialog.add_filter(_filter, exts);
+    }
+    if let Some(path) = dialog.pick_file() {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+        // Others are read where they are needed.
+        let text = if mendy_document::import::foreign(&name) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
         deliver(Opened { pick, name, path: Some(path), text });
     }
     #[cfg(target_arch = "wasm32")]
@@ -180,23 +193,6 @@ pub fn today() -> String {
     let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Unsaved work is about to be lost.
-pub fn ask_save(name: &str) -> Answer {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match rfd::MessageDialog::new().set_title("Mendy CAD").set_description(format!("Save changes to {name}?")).set_buttons(rfd::MessageButtons::YesNoCancel).show() {
-            rfd::MessageDialogResult::Yes => Answer::Save,
-            rfd::MessageDialogResult::No => Answer::Discard,
-            _ => Answer::Cancel,
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    match HOST.get() {
-        Some(host) if !(host.confirm)(&format!("{name} has unsaved changes. Discard them?")) => Answer::Cancel,
-        _ => Answer::Discard,
-    }
 }
 
 /// Hand opened files to whoever asked for them.

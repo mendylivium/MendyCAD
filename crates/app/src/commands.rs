@@ -198,6 +198,10 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         cad.set_status(format!("This body comes from {}. Right-click and choose Open Source Part to change it there.", path.as_deref().unwrap_or("another part")));
         return;
     }
+    if let FeatureKind::Extra(mendy_document::extra::Extra::Imported { file, .. }) = &f.kind {
+        cad.set_status(format!("This body was imported from {file}. It has no history; add features to it, or delete faces."));
+        return;
+    }
     let cmd = match &f.kind {
         FeatureKind::Sketch { .. } => {
             edit_sketch(cad, id);
@@ -506,7 +510,9 @@ pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
     cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Line, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
-    cad.view_requests.push(ViewRequest::NormalTo(frame));
+    if crate::prefs::get().normal_to {
+        cad.view_requests.push(ViewRequest::NormalTo(frame));
+    }
 }
 
 pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
@@ -535,7 +541,9 @@ pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
     cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: false, before, after: AfterSketch::None, modify: None, drag: None });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
-    cad.view_requests.push(ViewRequest::NormalTo(frame));
+    if crate::prefs::get().normal_to {
+        cad.view_requests.push(ViewRequest::NormalTo(frame));
+    }
 }
 
 pub fn exit_sketch(cad: &mut Cad, keep: bool) {
@@ -695,21 +703,31 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
 // Files
 // ---------------------------------------------------------------------
 
-/// Ask before throwing away unsaved work. Returns false to abort.
-pub fn confirm_discard(cad: &mut Cad) -> bool {
+/// Ask before throwing away unsaved work. Returns false to abort; what wanted
+/// this is done again once the question is answered.
+pub fn confirm_discard(cad: &mut Cad, next: crate::prompt::Next) -> bool {
+    cad.pending = Some(next.clone());
+    let free = may_discard(cad, next);
+    cad.pending = None;
+    free
+}
+
+fn may_discard(cad: &mut Cad, next: crate::prompt::Next) -> bool {
+    crate::looks_ui::cancel(cad);
     // From a part back to its assembly: that is what would be lost.
     while cad.asm.as_ref().is_some_and(|a| a.way_back().is_some()) {
         if !crate::assembly::back(cad) {
             return false;
         }
     }
-    if !crate::drawing::confirm(cad) {
+    if !crate::drawing::confirm(cad, next.clone()) {
         return false;
     }
     if !cad.dirty_file {
         return true;
     }
-    match platform::ask_save(&cad.doc.name) {
+    let name = cad.doc.name.clone();
+    match crate::prompt::ask(cad, &name, next) {
         platform::Answer::Save => {
             save_doc(cad, false);
             !cad.dirty_file
@@ -720,33 +738,43 @@ pub fn confirm_discard(cad: &mut Cad) -> bool {
 }
 
 pub fn new_doc(cad: &mut Cad) {
-    if confirm_discard(cad) {
+    if confirm_discard(cad, crate::prompt::Next::NewPart) {
         reset_doc(cad);
     }
 }
 
 /// Back to the start page.
 pub fn close_doc(cad: &mut Cad) {
-    if confirm_discard(cad) {
+    if confirm_discard(cad, crate::prompt::Next::Close) {
         reset_doc(cad);
         cad.home = true;
     }
 }
 
 pub fn reset_doc(cad: &mut Cad) {
-    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
+    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
 }
 
 pub fn open_doc(cad: &mut Cad) {
-    if confirm_discard(cad) {
+    if confirm_discard(cad, crate::prompt::Next::Open) {
         platform::open(platform::Pick::Part);
     }
 }
 
 /// The part that was asked for is here.
 pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
+    if mendy_document::import::foreign(&file.name) {
+        // Read again, as bytes.
+        let bytes = match &file.path {
+            Some(p) => std::fs::read(p).map_err(|e| e.to_string()),
+            None => file.text.map(String::into_bytes),
+        };
+        let r = crate::import_ui::open(cad, &file.name, file.path.as_deref(), bytes);
+        crate::import_ui::tell(cad, r);
+        return;
+    }
     if file.name.ends_with(mendy_document::drawing::EXT) {
         crate::drawing::opened(cad, file);
         return;

@@ -1,0 +1,264 @@
+//! Preferences: how the program looks and behaves, for this user.
+
+use std::sync::Mutex;
+
+use bevy::prelude::*;
+use mendy_document::units::Units;
+use serde::{Deserialize, Serialize};
+
+use crate::state::DisplayStyle;
+
+pub type Rgb = [f32; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Back {
+    Gradient,
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    // ---- display ----
+    pub style: u8,
+    pub perspective: bool,
+    pub planes: bool,
+    pub relations: bool,
+    pub triad: bool,
+    pub antialias: bool,
+    pub edge_width: f32,
+    pub sketch_width: f32,
+    pub brightness: f32,
+    pub shine: f32,
+    // ---- colors ----
+    pub back: Back,
+    pub top: Rgb,
+    pub bottom: Rgb,
+    pub edge: Rgb,
+    pub select: Rgb,
+    pub hover: Rgb,
+    pub under: Rgb,
+    pub fully: Rgb,
+    pub over: Rgb,
+    pub part: Rgb,
+    // ---- view ----
+    pub reverse_wheel: bool,
+    pub zoom_to_cursor: bool,
+    pub zoom_speed: f32,
+    pub rotate_speed: f32,
+    /// Seconds that a change of the view takes.
+    pub transition: f32,
+    // ---- sketch ----
+    pub auto_relations: bool,
+    pub snap: bool,
+    pub normal_to: bool,
+    pub input_value: bool,
+    // ---- new documents ----
+    pub units: Units,
+    pub third_angle: bool,
+    pub paper: u8,
+    pub text: f64,
+    pub recent: u8,
+}
+
+pub const DEFAULT: Prefs = Prefs {
+    style: 0,
+    perspective: false,
+    planes: false,
+    relations: true,
+    triad: true,
+    antialias: true,
+    edge_width: 1.4,
+    sketch_width: 2.0,
+    brightness: 1.0,
+    shine: 0.55,
+    back: Back::Gradient,
+    top: [0.74, 0.80, 0.88],
+    bottom: [0.97, 0.98, 0.99],
+    edge: [0.05, 0.05, 0.08],
+    select: [0.15, 0.5, 1.0],
+    hover: [1.0, 0.5, 0.0],
+    under: [0.0, 0.1, 0.95],
+    fully: [0.0, 0.0, 0.0],
+    over: [0.9, 0.0, 0.0],
+    part: [0.78, 0.80, 0.84],
+    reverse_wheel: false,
+    zoom_to_cursor: true,
+    zoom_speed: 1.0,
+    rotate_speed: 1.0,
+    transition: 0.35,
+    auto_relations: true,
+    snap: true,
+    normal_to: true,
+    input_value: true,
+    units: mendy_document::units::SYSTEMS[0].2,
+    third_angle: true,
+    paper: 0,
+    text: 3.0,
+    recent: 24,
+};
+
+impl Default for Prefs {
+    fn default() -> Self {
+        DEFAULT
+    }
+}
+
+/// Whole looks to start from: background and colors.
+pub const SCHEMES: [(&str, Back, Rgb, Rgb, Rgb, Rgb); 6] = [
+    ("SolidWorks blue (default)", Back::Gradient, DEFAULT.top, DEFAULT.bottom, DEFAULT.edge, DEFAULT.under),
+    ("Plain white", Back::Plain, [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [0.05, 0.05, 0.08], DEFAULT.under),
+    ("Light gray", Back::Gradient, [0.82, 0.83, 0.85], [0.95, 0.95, 0.96], [0.05, 0.05, 0.08], DEFAULT.under),
+    ("Warm", Back::Gradient, [0.90, 0.86, 0.78], [0.99, 0.98, 0.95], [0.10, 0.07, 0.05], DEFAULT.under),
+    ("Steel", Back::Gradient, [0.42, 0.49, 0.58], [0.78, 0.82, 0.87], [0.03, 0.03, 0.05], [0.0, 0.05, 0.75]),
+    ("Dark", Back::Gradient, [0.15, 0.17, 0.21], [0.29, 0.32, 0.37], [0.01, 0.01, 0.02], [0.45, 0.65, 1.0]),
+];
+
+static NOW: Mutex<Option<Prefs>> = Mutex::new(None);
+
+pub fn get() -> Prefs {
+    if cfg!(test) {
+        return DEFAULT;
+    }
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(load)
+}
+
+fn path() -> Option<std::path::PathBuf> {
+    Some(crate::recent::dir()?.join("preferences.json"))
+}
+
+fn load() -> Prefs {
+    let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    read(&text)
+}
+
+/// Each value that makes sense; the others are as they come.
+pub fn read(text: &str) -> Prefs {
+    let Ok(serde_json::Value::Object(given)) = serde_json::from_str(text) else { return DEFAULT };
+    let Ok(mut all) = serde_json::to_value(DEFAULT) else { return DEFAULT };
+    for (k, v) in given {
+        let old = all[&k].clone();
+        if old.is_null() {
+            continue;
+        }
+        all[&k] = v;
+        if serde_json::from_value::<Prefs>(all.clone()).is_err() {
+            all[&k] = old;
+        }
+    }
+    serde_json::from_value::<Prefs>(all).unwrap_or(DEFAULT).sound()
+}
+
+impl Prefs {
+    fn sound(mut self) -> Prefs {
+        let c = |v: &mut f32, lo: f32, hi: f32, d: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
+        c(&mut self.edge_width, 0.5, 5.0, 1.4);
+        c(&mut self.sketch_width, 0.5, 6.0, 2.0);
+        c(&mut self.brightness, 0.3, 2.0, 1.0);
+        c(&mut self.shine, 0.0, 1.0, 0.55);
+        c(&mut self.zoom_speed, 0.2, 4.0, 1.0);
+        c(&mut self.rotate_speed, 0.2, 4.0, 1.0);
+        c(&mut self.transition, 0.0, 2.0, 0.35);
+        for rgb in [&mut self.top, &mut self.bottom, &mut self.edge, &mut self.select, &mut self.hover, &mut self.under, &mut self.fully, &mut self.over, &mut self.part] {
+            rgb.iter_mut().for_each(|v| c(v, 0.0, 1.0, 0.5));
+        }
+        self.text = if self.text.is_finite() { self.text.clamp(0.5, 20.0) } else { 3.0 };
+        self.units.decimals = self.units.decimals.min(8);
+        self.units.angle_decimals = self.units.angle_decimals.min(8);
+        self.recent = self.recent.clamp(5, 100);
+        self
+    }
+
+    pub fn display(&self) -> DisplayStyle {
+        match self.style {
+            1 => DisplayStyle::Shaded,
+            2 => DisplayStyle::Wireframe,
+            3 => DisplayStyle::HiddenVisible,
+            4 => DisplayStyle::HiddenRemoved,
+            _ => DisplayStyle::ShadedEdges,
+        }
+    }
+}
+
+/// From now on, and for the next time.
+pub fn set(p: Prefs) -> Result<(), String> {
+    let p = p.sound();
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    let Some(f) = path() else { return Ok(()) };
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let part = f.with_extension("part");
+    std::fs::write(&part, serde_json::to_string_pretty(&p).unwrap_or_default()).and_then(|_| std::fs::rename(&part, &f)).map_err(|e| e.to_string())
+}
+
+fn color(c: Rgb) -> Color {
+    Color::srgb(c[0], c[1], c[2])
+}
+
+pub fn select() -> Color {
+    color(get().select)
+}
+pub fn hover() -> Color {
+    color(get().hover)
+}
+pub fn under() -> Color {
+    color(get().under)
+}
+pub fn fully() -> Color {
+    color(get().fully)
+}
+pub fn over() -> Color {
+    color(get().over)
+}
+pub fn edge() -> Color {
+    color(get().edge)
+}
+
+/// What of it the 3D view consists of.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn apply(
+    mut last: Local<Option<Prefs>>,
+    mut commands: Commands,
+    mut gizmos: ResMut<GizmoConfigStore>,
+    body: Query<&MeshMaterial3d<StandardMaterial>, With<crate::scene::BodyMesh>>,
+    cams: Query<Entity, With<crate::camera::CadCamera>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let p = get();
+    if *last == Some(p) {
+        return;
+    }
+    let old = last.replace(p);
+    gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
+    gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
+    gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
+    for m in &body {
+        if let Some(mut m) = mats.get_mut(&m.0) {
+            m.perceptual_roughness = 1.0 - p.shine.min(0.95);
+        }
+    }
+    // Other numbers of samples are not possible everywhere.
+    if old.is_none_or(|o| o.antialias != p.antialias) {
+        for c in &cams {
+            commands.entity(c).insert(if p.antialias { Msaa::Sample4 } else { Msaa::Off });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files() {
+        let mut p = DEFAULT;
+        p.zoom_speed = 2.0;
+        p.units = mendy_document::units::SYSTEMS[3].2;
+        assert_eq!(read(&serde_json::to_string(&p).unwrap()), p);
+        // What is missing, wrong or unknown does not spoil the rest.
+        let r = read(r#"{"zoom_speed": 3, "back": "Nonsense", "top": [1], "new": 5, "perspective": true, "edge_width": 900}"#);
+        assert!((r.zoom_speed, r.back, r.top, r.perspective, r.edge_width) == (3.0, Back::Gradient, DEFAULT.top, true, 5.0), "{r:?}");
+        assert_eq!(read("garbage"), DEFAULT);
+    }
+}

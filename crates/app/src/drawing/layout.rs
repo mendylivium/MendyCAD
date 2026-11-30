@@ -110,6 +110,16 @@ pub fn fmt(x: f64, decimals: u32) -> String {
     if s == "-0" { "0".into() } else { s }
 }
 
+/// The standard note names the units of the part, whatever they are by now.
+fn unit_note(s: &str) -> String {
+    s.replace("DIMENSIONS ARE IN MILLIMETERS", &format!("DIMENSIONS ARE IN {}", crate::units::now().length.name().to_uppercase()))
+}
+
+/// A length, in the units of the part.
+pub fn fmt_len(mm: f64, decimals: u32) -> String {
+    fmt(crate::units::now().from_mm(mm), decimals)
+}
+
 /// The curve of the model that a reference was made from.
 pub fn curve_of<'a>(p: &'a Projection, r: &EdgeRef) -> Option<&'a Curve> {
     let score = |c: &Curve| {
@@ -259,7 +269,7 @@ fn border(s: &Source, sheet: &Sheet, out: &mut Laid) {
     for x in [52.0, 104.0] {
         p.path(vec![at(x, 0.0), at(x, h)], THICK, Dash::Solid);
     }
-    for (i, l) in t.notes.lines().chain(t.tolerances.lines()).take(10).enumerate() {
+    for (i, l) in unit_note(&t.notes).lines().chain(t.tolerances.lines()).take(10).enumerate() {
         p.text(at(1.5, h - 4.0 - 4.2 * i as f64), 1.7, l, 0.0);
     }
     let rows = [("DRAWN", &t.drawn), ("CHECKED", &t.checked), ("APPROVED", &t.approved), ("DATE", &t.date)];
@@ -293,7 +303,7 @@ fn border(s: &Source, sheet: &Sheet, out: &mut Laid) {
     p.text(at(173.0, 10.0), 3.5, &rev, 0.5);
     p.text(at(105.0, 2.5), 2.0, &format!("SCALE {}", scale_text(sheet.ratio())), 0.0);
     if s.mass > 0.0 {
-        p.text(at(128.0, 2.5), 2.0, &format!("MASS {} g", fmt(s.mass, 2)), 0.0);
+        p.text(at(128.0, 2.5), 2.0, &format!("MASS {}", crate::units::now().mass(s.mass)), 0.0);
     }
     p.text(at(158.0, 2.5), 2.0, &format!("SHEET {} OF {}", s.d.active + 1, s.d.sheets.len()), 0.0);
     // Projection symbol: a cone from its side and from its end.
@@ -1005,17 +1015,18 @@ fn draw_dim(p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, 
         p.arrow(*tip, *dir);
     }
     let _ = a;
+    let num = |x: f64, d: u32| if g.angle { fmt(x, d) } else { fmt_len(x, d) };
     let unit = if g.angle { "°" } else { "" };
-    let mut main = if d.text.is_empty() { format!("{}{}{unit}", g.symbol, fmt(g.value, decimals)) } else { d.text.clone() };
+    let mut main = if d.text.is_empty() { format!("{}{}{unit}", g.symbol, num(g.value, decimals)) } else { d.text.clone() };
     let mut stack: Option<(String, String)> = None;
-    let signed = |x: f64| if x > 0.0 { format!("+{}", fmt(x, decimals)) } else { fmt(x, decimals) };
+    let signed = |x: f64| if x > 0.0 { format!("+{}", num(x, decimals)) } else { num(x, decimals) };
     match d.tol {
         Tol::None | Tol::Basic => {}
-        Tol::Symmetric(t) => main += &format!(" ±{}{unit}", fmt(t, decimals)),
+        Tol::Symmetric(t) => main += &format!(" ±{}{unit}", num(t, decimals)),
         Tol::Bilateral(hi, lo) => stack = Some((signed(hi) + unit, signed(lo) + unit)),
         Tol::Limit(hi, lo) => {
             main.clear();
-            stack = Some((format!("{}{}{unit}", g.symbol, fmt(g.value + hi, decimals)), format!("{}{}{unit}", g.symbol, fmt(g.value + lo, decimals))));
+            stack = Some((format!("{}{}{unit}", g.symbol, num(g.value + hi, decimals)), format!("{}{}{unit}", g.symbol, num(g.value + lo, decimals))));
         }
         Tol::Min => main += " MIN",
         Tol::Max => main += " MAX",
@@ -1086,7 +1097,7 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
             let map = |q: DVec2| a.to(a.w.flat(frame.to_world(q)));
             g.lines = geo.lines.iter().map(|(x, y)| vec![map(*x), map(*y)]).collect();
             g.arrows = geo.arrows.iter().map(|(x, d)| (map(*x), a.w.flat(frame.x * d.x + frame.y * d.y).normalize_or(DVec2::X))).collect();
-            let value = fmt(c.display_value()?, s.d.decimals);
+            let value = if matches!(c, mendy_document::sketch::Constraint::Angle { .. }) { fmt(c.display_value()?, s.d.decimals) } else { fmt_len(c.display_value()?, s.d.decimals) };
             // dim_geometry rounds its own way; only its symbols are wanted.
             g.text = if geo.text.starts_with('Ø') { format!("Ø{value}") } else if geo.text.starts_with('R') { format!("R{value}") } else if geo.text.ends_with('°') { format!("{value}°") } else { value };
         }
@@ -1106,7 +1117,7 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
             let corner = [lo, hi, v(lo.x, hi.y), v(hi.x, lo.y)].into_iter().map(|c| frame.to_world(c)).min_by(|x, y| a.w.flat(*x).distance(label).total_cmp(&a.w.flat(*y).distance(label)))?;
             let (x, y) = (a.w.flat(corner + dir * from), a.w.flat(corner + dir * to));
             linear(a, &mut g, x, y, (y - x).normalize_or(DVec2::X), label);
-            g.text = fmt(params.depth, s.d.decimals);
+            g.text = fmt_len(params.depth, s.d.decimals);
         }
         _ => {
             let (spot, text) = feature_dim(s, f, key.index, g.value)?;
@@ -1121,7 +1132,9 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
 
 /// Where the dimension of a feature without a sketch points, and what it says.
 fn feature_dim(s: &Source, f: &Feature, index: usize, value: f64) -> Option<(DVec3, String)> {
-    let t = fmt(value, s.d.decimals);
+    let key = mendy_document::equation::DimKey { feature: f.id, index };
+    let length = s.doc.dims().iter().any(|d| d.key == key && d.length);
+    let t = if length { fmt_len(value, s.d.decimals) } else { fmt(value, s.d.decimals) };
     let edge_or_face = |edges: &[EdgeRef], faces: &[FaceRef]| edges.first().map(|e| e.mid).or_else(|| faces.first().map(|x| x.point));
     let middle = |id: FeatureId| {
         let (lo, hi) = s.doc.sketch(id)?.bounds()?;
@@ -1225,7 +1238,7 @@ fn hole_text(s: &Source, a: &At, to: &Anchor) -> String {
     let same: Vec<DVec2> = circles(a).into_iter().filter(|c| (c.1 - r).abs() < 1e-4).map(|c| c.0).collect();
     let count = same.len().max(1);
     let mut t = if count > 1 { format!("{count}X ") } else { String::new() };
-    t += &format!("Ø{}", fmt(2.0 * r, s.d.decimals));
+    t += &format!("Ø{}", fmt_len(2.0 * r, s.d.decimals));
     // Faces around the same axis, seen along it.
     let round: Vec<_> = s.out.faces.iter().filter(|f| f.axis.is_some_and(|(o, d)| d.normalize().dot(n).abs() > 0.999 && a.w.flat(o).distance(center) < 1e-3) && !f.planar).collect();
     let ends = |f: &mendy_kernel::FaceInfo| {
@@ -1244,14 +1257,14 @@ fn hole_text(s: &Source, a: &At, to: &Anchor) -> String {
             if (all.0 - b0).abs() < 1e-3 && (all.1 - b1).abs() < 1e-3 || !bottom {
                 t += " THRU";
             } else {
-                t += &format!(" DEPTH {}", fmt(z1 - z0, s.d.decimals));
+                t += &format!(" DEPTH {}", fmt_len(z1 - z0, s.d.decimals));
             }
         }
         // A wider hole around it: counterbore or countersink.
         for f in round.iter().filter(|f| f.radius.is_some_and(|x| x > r + 1e-4)) {
             let (c0, c1) = ends(f);
             if c0 >= z1 - 1e-3 && c0.is_finite() {
-                t += &format!("\nC'BORE Ø{} DEPTH {}", fmt(f.radius.unwrap_or(0.0) * 2.0, s.d.decimals), fmt(c1 - c0, s.d.decimals));
+                t += &format!("\nC'BORE Ø{} DEPTH {}", fmt_len(f.radius.unwrap_or(0.0) * 2.0, s.d.decimals), fmt_len(c1 - c0, s.d.decimals));
             }
         }
     }
@@ -1293,7 +1306,7 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
         }
         let tag = format!("{}{n}", char::from(b'A' + letter % 26));
         p.text(a.to(*c + DVec2::splat(r * 0.75)) + v(0.5, 0.5), th * 0.8, &tag, 0.0);
-        rows.push(vec![tag, fmt(c.x - o.x, s.d.decimals), fmt(c.y - o.y, s.d.decimals), format!("Ø{}", fmt(2.0 * r, s.d.decimals))]);
+        rows.push(vec![tag, fmt_len(c.x - o.x, s.d.decimals), fmt_len(c.y - o.y, s.d.decimals), format!("Ø{}", fmt_len(2.0 * r, s.d.decimals))]);
     }
     let q = a.to(o);
     for (d, t) in [(DVec2::X, "X"), (DVec2::Y, "Y")] {

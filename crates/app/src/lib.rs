@@ -17,6 +17,13 @@ pub mod mcp;
 pub mod ai;
 mod part_mode;
 pub mod platform;
+pub mod import_ui;
+pub mod looks;
+pub mod looks_ui;
+pub mod prefs;
+mod prompt;
+pub mod prefs_ui;
+pub mod units;
 mod recent;
 mod repair_ui;
 mod scene;
@@ -72,6 +79,9 @@ pub fn run() {
         .init_resource::<sketch_mode::SnapViz>()
         .init_resource::<sketch_mode::DimLabels>()
         .init_resource::<sketch_mode::ClickTimer>()
+        .add_systems(First, units::sync)
+        .add_plugins(looks::plugin)
+        .add_systems(Update, (prefs::apply, import_ui::dropped))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(
@@ -234,7 +244,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
 }
 
 fn close_window(mut req: MessageReader<bevy::window::WindowCloseRequested>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
-    if req.read().count() > 0 && commands::confirm_discard(&mut cad) {
+    if req.read().count() > 0 && commands::confirm_discard(&mut cad, prompt::Next::Quit) {
         exit.write(AppExit::Success);
     }
 }

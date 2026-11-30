@@ -996,3 +996,344 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
     r.key(KeyCode::Enter);
     assert!(r.lines() > n + 5 && r.cad().status.contains("one outline"), "{}", r.cad().status);
 }
+
+#[test] fn inches_are_shown_and_typed_but_mm_is_kept() {
+    use crate::units::*;
+    let mut r = Rig::new();
+    r.block();
+    r.cad().set_units(SYSTEMS[3].2);
+    assert!(r.cad().dirty_file && r.cad().units().length == Length::Inch);
+    assert_eq!((crate::scene::fmt_mm(25.4), crate::units::len(12.7)), ("1".into(), "0.5 in".into()));
+    // A dimension opens in inches, exactly, and is typed in inches or others.
+    let id = r.cad().doc.features[0].id;
+    commands::edit_sketch(r.cad(), id);
+    r.step();
+    let c = r.sk().live_constraints().find(|c| c.1.kind.display_value().is_some()).unwrap().0;
+    let old = r.sk().constraints[c].kind.display_value().unwrap();
+    sketch_mode::open_modify(r.cad(), c);
+    let text = r.cad().sketch.as_ref().unwrap().modify.clone().unwrap().1;
+    assert!((crate::units::parse(&text).unwrap() - old).abs() < 1e-6 && text != format!("{old}"), "{text}");
+    assert!((crate::units::parse("2").unwrap() - 50.8).abs() < 1e-9 && (crate::units::parse("30mm").unwrap() - 30.0).abs() < 1e-9);
+    // Angles have no length unit.
+    assert_eq!(crate::scene::fmt_dim(&mendy_document::sketch::Constraint::Angle { l1: 0, l2: 1, value: 0.5 }, 28.65), "28.65°");
+    // In the file, with the part; old files are in mm.
+    let text = r.cad().doc.to_json();
+    assert_eq!(Document::from_json(&text).unwrap().units.system(), "IPS");
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v.as_object_mut().unwrap().remove("units");
+    assert_eq!(Document::from_json(&v.to_string()).unwrap().units.system(), "MMGS");
+    set_now(Units::default());
+}
+
+#[test] fn foreign_files() {
+    use crate::import_ui::open;
+    let mut r = Rig::new();
+    r.block();
+    let before = r.cad().doc.clone();
+    let o = r.0.non_send::<KernelRes>();
+    let mut step = vec![];
+    o.0.write_step(&mut step).unwrap();
+    // What does not work leaves everything as it was.
+    for (n, b) in [("a.step", &b"nothing"[..]), ("a.dxf", b"x"), ("a.stl", b""), ("a.sldprt", b"x"), ("a.IPT", b"x"), ("a.igs", b"x")] {
+        assert!(open(r.cad(), n, None, Ok(b.to_vec())).is_err(), "{n}");
+        assert!(r.cad().doc == before, "{n}");
+    }
+    assert!(r.cad().notice.as_ref().unwrap().text.contains("STEP"));
+    r.cad().notice = None;
+    let e = open(r.cad(), "b.sldprt", None, Ok(vec![])).unwrap_err();
+    assert!(e.contains("SolidWorks"), "{e}");
+    r.cad().notice = None;
+    // STEP is a body that can be worked on, without a file yet.
+    let told = open(r.cad(), "My Block.STEP", None, Ok(step)).unwrap();
+    assert!(told.contains("1 solid body"), "{told}");
+    r.step();
+    let c = r.cad();
+    assert_eq!((c.doc.name.as_str(), c.path.is_none(), c.dirty_file), ("My Block", true, true));
+    r.vol(8000.);
+    r.click(5., 3., 10.);
+    assert!(matches!(r.cad().selection[..], [Sel::Face(_)]));
+    // DXF is a sketch, which can be extruded.
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n70\n1\n10\n0\n20\n0\n10\n30\n20\n0\n10\n30\n20\n20\n10\n0\n20\n20\n0\nCIRCLE\n10\n15\n20\n10\n40\n5\n0\nENDSEC\n0\nEOF\n";
+    let told = open(r.cad(), "/x/plan.dxf", None, Ok(dxf.into())).unwrap();
+    assert!(told.contains("5 lines and curves"), "{told}");
+    let id = r.cad().doc.features[0].id;
+    r.cad().selection = vec![Sel::Feature(id)];
+    r.extrude();
+    r.vol(10. * (600. - PI * 25.));
+    // A dialog that is open, and a chat being written, outlive the document.
+    r.cad().ai_text = "x".into();
+    commands::reset_doc(r.cad());
+    assert_eq!(r.cad().ai_text, "x");
+}
+
+#[test] fn drawings_are_in_the_units_of_the_part() {
+    use crate::units::*;
+    let mut r = Rig::new();
+    r.block();
+    r.cad().set_units(SYSTEMS[3].2);
+    crate::drawing::make(r.cad());
+    let text = |r: &mut Rig| -> String {
+        let k = r.0.remove_non_send::<KernelRes>().unwrap();
+        crate::drawing::put_dimensions(r.cad(), &k.0);
+        let page = crate::drawing::front_page(r.cad(), &k.0).unwrap();
+        r.0.insert_non_send(k);
+        page.prims.iter().filter_map(|p| if let mendy_document::plot::Prim::Text { text, .. } = p { Some(text.clone()) } else { None }).collect::<Vec<_>>().join("|")
+    };
+    let t = text(&mut r);
+    assert!(t.contains("DIMENSIONS ARE IN INCHES") && t.contains("|1.575|"), "{t}");
+    r.cad().set_units(Units::default());
+    let t = text(&mut r);
+    assert!(t.contains("DIMENSIONS ARE IN MILLIMETERS") && t.contains("|40|"), "{t}");
+}
+
+#[test] fn trim_in_five_ways() {
+    use crate::state::TrimMode as T;
+    let mut r = Rig::new();
+    let start = |r: &mut Rig, m: T| {
+        r.cad().sketch = None;
+        commands::reset_doc(r.cad());
+        r.front_sketch();
+        for (a, b) in [((-20., 0.), (20., 0.)), ((-8., -10.), (-8., 11.)), ((8., -10.), (8., 11.))] {
+            r.tool(SketchTool::Line);
+            r.click(a.0, a.1, 0.);
+            r.click(b.0, b.1, 0.);
+            r.key(KeyCode::Escape);
+        }
+        r.tool(SketchTool::Trim);
+        r.cad().trim_mode = m;
+    };
+    let gone = |r: &mut Rig, x: f64, y: f64| {
+        let s = r.sk();
+        !s.live_entities().any(|(e, _)| s.distance_to_entity(e, DVec2::new(x, y)) < 0.3)
+    };
+    start(&mut r, T::Closest);
+    r.click(0., 0., 0.);
+    assert!(gone(&mut r, 0., 0.) && !gone(&mut r, 15., 0.) && !gone(&mut r, -15., 0.));
+    start(&mut r, T::Inside);
+    r.click(-8., 6., 0.);
+    r.click(8., 6., 0.);
+    assert_eq!(r.cad().selection.len(), 2);
+    r.click(15., 0., 0.);
+    assert!(gone(&mut r, 0., 0.) && !gone(&mut r, 15., 0.));
+    start(&mut r, T::Outside);
+    r.click(-8., 6., 0.);
+    r.click(8., 6., 0.);
+    r.click(0., 0., 0.);
+    assert!(!gone(&mut r, 0., 0.) && gone(&mut r, 15., 0.) && gone(&mut r, -15., 0.));
+    // Escape drops the boundaries, not the tool.
+    r.key(KeyCode::Escape);
+    let s = r.cad().sketch.as_ref().unwrap();
+    assert!(s.ts.trim_bounds.is_empty() && s.tool == SketchTool::Trim);
+    start(&mut r, T::Corner);
+    r.click(-15., 0., 0.);
+    r.click(8., 6., 0.);
+    assert!(!gone(&mut r, 8., 6.) && gone(&mut r, 8., -6.) && gone(&mut r, 15., 0.) && !gone(&mut r, 0., 0.));
+    // Dragged across two at once, and taken back as one step.
+    start(&mut r, T::Power);
+    r.drag(DVec3::new(-12., 6., 0.), DVec3::new(12., 6., 0.));
+    assert!(gone(&mut r, -8., 6.) && gone(&mut r, 8., 6.) && !gone(&mut r, 8., -6.) && !gone(&mut r, 0., 0.));
+    r.cad().undo();
+    assert!(!gone(&mut r, -8., 6.) && !gone(&mut r, 8., 6.));
+    start(&mut r, T::Power);
+    r.click(0., 0., 0.);
+    assert!(gone(&mut r, 0., 0.) && !gone(&mut r, 15., 0.));
+}
+
+#[test] fn appearances_of_faces_bodies_and_the_part() {
+    use crate::looks_ui::{self as l, Level};
+    use mendy_document::looks::*;
+    let mut r = Rig::new();
+    r.block();
+    r.click(5., 3., 10.);
+    let Some(Sel::Face(f)) = r.cad().selection.first().copied() else { panic!() };
+    let undo = r.cad().undo.len();
+    let edit = |r: &mut Rig, level: Level, name: &str| {
+        l::start_look(r.cad(), level);
+        if let Some(l::Edit::Look { a, .. }) = r.cad().look_edit.as_deref_mut() {
+            *a = find(name).unwrap();
+        }
+        l::apply(r.cad());
+        crate::looks::resolve(r.cad());
+    };
+    // Shown at once, but only there once it is OK.
+    edit(&mut r, Level::Face, "polished brass");
+    assert_eq!(r.cad().looks.of(f).unwrap().name, "polished brass");
+    assert_eq!(r.cad().looks.face.iter().filter(|x| **x > 0).count(), 1);
+    l::cancel(r.cad());
+    crate::looks::resolve(r.cad());
+    assert!(r.cad().looks.of(f).is_none() && r.cad().doc.paints.is_empty() && r.cad().undo.len() == undo);
+    edit(&mut r, Level::Face, "polished brass");
+    l::finish(r.cad());
+    assert_eq!(r.cad().undo.len(), undo + 1);
+    // Painted once more, it is replaced; a body is weaker, the part weakest.
+    for (level, name) in [(Level::Face, "chrome"), (Level::Body, "matte rubber"), (Level::Part, "oak")] {
+        r.cad().selection = vec![Sel::Face(f)];
+        edit(&mut r, level, name);
+        l::finish(r.cad());
+    }
+    assert_eq!((r.cad().doc.paints.len(), r.cad().doc.look.as_ref().unwrap().name.as_str()), (2, "oak"));
+    let names: Vec<String> = (0..6).map(|i| r.cad().looks.of(i).unwrap().name.clone()).collect();
+    assert_eq!(names.iter().filter(|n| *n == "matte rubber").count(), 5, "{names:?}");
+    assert_eq!(names[f], "chrome");
+    // Found again after a rebuild, and kept in the file.
+    let text = r.cad().doc.to_json();
+    let doc = Document::from_json(&text).unwrap();
+    assert!(doc == r.cad().doc);
+    r.cad().needs_rebuild = true;
+    r.step();
+    crate::looks::resolve(r.cad());
+    assert_eq!(r.cad().looks.of(f).unwrap().name, "chrome");
+    r.cad().undo();
+    assert!(r.cad().doc.look.is_none());
+    // Old files have none of this.
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for k in ["look", "paints", "scene", "decals"] {
+        v.as_object_mut().unwrap().remove(k);
+    }
+    assert!(Document::from_json(&v.to_string()).unwrap().paints.is_empty());
+}
+
+#[test] fn decals_cover_their_place() {
+    use crate::looks::{decal_frame, decal_mesh};
+    let mut r = Rig::new();
+    r.block();
+    let f = r.cad().out.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap();
+    let at = DVec3::new(5., 2., 10.);
+    let px: Vec<u8> = (0..8 * 4).flat_map(|i| [i as u8 * 7, 10, 200, if i % 2 == 0 { 255 } else { 0 }]).collect();
+    let png = mendy_document::import::png(8, 4, &px);
+    let id = crate::looks_ui::add_decal(r.cad(), "logo", &png, f, at).unwrap();
+    let d = r.cad().doc.decals[0].clone();
+    assert!((d.id, (d.width / d.height - 2.0).abs() < 1e-9) == (id, true));
+    let (back, size) = crate::home::decode(&d.image.unpack().unwrap()).unwrap();
+    assert_eq!((size, back.len()), ([8, 4], 128));
+    assert!(crate::looks_ui::add_decal(r.cad(), "x", b"nothing", f, at).is_err());
+    let span = |p: &[[f32; 3]], i: usize| p.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p[i]), a.1.max(p[i])));
+    let mut d = Decal2 { w: 10.0, h: 4.0, ..Default::default() }.of(d);
+    let (p, _, uv) = decal_mesh(&r.cad().out, &d).unwrap();
+    assert_eq!((span(&p, 0), span(&p, 1)), ((0.0, 10.0), (0.0, 4.0)));
+    // Its right side is right, its top is up.
+    let i = p.iter().position(|p| p[0] > 9.9 && p[1] > 3.9).unwrap();
+    assert!(uv[i][0] > 0.99 && uv[i][1] < 0.01, "{:?}", uv[i]);
+    // Beyond the edge of the face there is nothing of it; turned, it is upright.
+    d.at = DVec3::new(19., 0., 10.);
+    let (p, ..) = decal_mesh(&r.cad().out, &d).unwrap();
+    assert!((span(&p, 0).1 - 20.0).abs() < 1e-4, "{:?}", span(&p, 0));
+    (d.at, d.angle) = (DVec3::new(0., 0., 10.), 90.0);
+    let (p, ..) = decal_mesh(&r.cad().out, &d).unwrap();
+    assert!((span(&p, 0).1 - 2.0).abs() < 1e-4 && (span(&p, 1).1 - 5.0).abs() < 1e-4);
+    // Around a cylinder: as long as it is wide.
+    let mut r = Rig::new();
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::ZERO);
+    s.add_entity(mendy_document::sketch::EntityKind::Circle { center: c, radius: 10.0 }, false);
+    let id = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    r.cad().doc.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 30.0, ..Default::default() } });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let o = r.cad().out.clone();
+    let side = o.faces.iter().position(|f| !f.planar).unwrap();
+    // On all sides, also where its angle begins anew.
+    for t in 0..12 {
+        let a = t as f64 * PI / 6.0 + 0.1;
+        let at = DVec3::new(10.0 * a.cos(), 15.0, 10.0 * a.sin());
+        crate::looks_ui::add_decal(r.cad(), "label", &png, side, at).unwrap();
+        let mut d = r.cad().doc.decals.last().unwrap().clone();
+        (d.width, d.height) = (12.0, 8.0);
+        let (p, n, uv) = decal_mesh(&o, &d).unwrap();
+        assert!((span(&p, 1).0 - 11.0).abs() < 1e-3 && (span(&p, 1).1 - 19.0).abs() < 1e-3, "{:?}", span(&p, 1));
+        let angles: Vec<f64> = p.iter().map(|p| { let d = (p[2] as f64).atan2(p[0] as f64) - a; (d + PI).rem_euclid(2.0 * PI) - PI }).collect();
+        let wide = angles.iter().cloned().fold(f64::MIN, f64::max) - angles.iter().cloned().fold(f64::MAX, f64::min);
+        assert!((wide - 1.2).abs() < 0.03, "{t}: {wide}");
+        let (right, _, out) = decal_frame(&o.faces[side], at);
+        assert!(out.dot(at - DVec3::Y * 15.0) > 9.9);
+        for i in 0..p.len() {
+            let q = Vec3::from(p[i]).as_dvec3();
+            assert!(Vec3::from(n[i]).as_dvec3().dot(q - DVec3::Y * q.y) > 9.0);
+            if (q - at).dot(right) > 4.0 { assert!(uv[i][0] > 0.6, "{t}: mirrored"); }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Decal2 { w: f64, h: f64 }
+impl Decal2 {
+    fn of(self, mut d: mendy_document::looks::Decal) -> mendy_document::looks::Decal { (d.width, d.height) = (self.w, self.h); d }
+}
+
+#[test] fn scenes_light_and_floor() {
+    use mendy_document::looks::*;
+    let mut r = Rig::new();
+    r.block();
+    let n = r.cad().undo.len();
+    let night = scenes().into_iter().flat_map(|g| g.1).find(|s| s.name == "Night").unwrap();
+    crate::looks::set_scene(r.cad(), night.clone());
+    assert!(crate::looks::scene_of(r.cad()) == night && r.cad().undo.len() == n + 1);
+    crate::looks::set_scene(r.cad(), Scene::default());
+    assert!(r.cad().doc.scene.is_none());
+    // A lamp is brighter than the sky around it.
+    let day = Scene::default();
+    let lamp = Vec3::from(day.lamps[0].0).normalize();
+    assert!(crate::looks::sky(&day, lamp).x > crate::looks::sky(&day, -lamp).x + 1.0);
+    // Dark below the model, not far from it.
+    let (px, c) = crate::looks::shadow(&r.cad().out, |_| true, 64).unwrap();
+    let a = |x: usize, y: usize| px[(y * 64 + x) * 4 + 3];
+    assert!(a(32, 32) > 60 && a(0, 0) < 5 && a(63, 63) < 5 && c[0].y < -10.0, "{} {}", a(32, 32), c[0]);
+    assert!(crate::looks::shadow(&r.cad().out, |_| false, 64).unwrap().0.chunks(4).all(|p| p[3] == 0));
+    // The outline of a cylinder, from the side: two lines.
+    let mut s = Sketch::new();
+    let k = s.add_point(DVec2::ZERO);
+    s.add_entity(mendy_document::sketch::EntityKind::Circle { center: k, radius: 10.0 }, false);
+    r.cad().doc = Document::new("x");
+    let id = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    r.cad().doc.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 30.0, ..Default::default() } });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let mut rims = crate::looks::Rims::default();
+    rims.update(r.cad());
+    let l: Vec<_> = rims.seen(r.cad(), -Vec3::Z, None, 0.0).collect();
+    assert!(!l.is_empty() && l.iter().all(|(a, b)| a.x.abs() > 9.5 && b.x.abs() > 9.5), "{l:?}");
+    assert!(l.iter().any(|x| x.0.x > 0.0) && l.iter().any(|x| x.0.x < 0.0));
+    assert_eq!(rims.seen(r.cad(), -Vec3::Y, None, 0.0).count(), 0, "from above there is none");
+}
+
+#[test] fn questions_are_asked_in_the_window() {
+    use crate::platform::Answer;
+    use crate::prompt::{Next, answer};
+    let mut r = Rig::new();
+    r.block();
+    r.cad().dirty_file = true;
+    let doc = r.cad().doc.clone();
+    commands::new_doc(r.cad());
+    assert!(r.cad().prompt.is_some() && r.cad().doc == doc, "nothing happens before the answer");
+    answer(r.cad(), Answer::Cancel);
+    assert!(r.cad().prompt.is_none() && r.cad().doc == doc && r.cad().answers.is_empty());
+    // Asked again the next time.
+    commands::new_doc(r.cad());
+    assert!(r.cad().prompt.is_some());
+    answer(r.cad(), Answer::Discard);
+    assert!(r.cad().prompt.is_none() && r.cad().doc.features.is_empty() && r.cad().answers.is_empty() && !r.cad().dirty_file);
+    // Saved, if there is a file; then what was wanted is done.
+    let dir = std::env::temp_dir().join(format!("mendy-prompt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = Rig::new();
+    r.block();
+    r.cad().path = Some(dir.join("a.mendy"));
+    r.cad().dirty_file = true;
+    commands::close_doc(r.cad());
+    answer(r.cad(), Answer::Save);
+    assert!(r.cad().home && dir.join("a.mendy").exists());
+    crate::bodies::open_source(r.cad(), dir.join("a.mendy"));
+    r.step();
+    r.vol(8000.);
+    // The drawing and the part each ask, one after the other; only then it quits.
+    crate::drawing::make(r.cad());
+    r.cad().dirty_file = true;
+    assert!(!commands::confirm_discard(r.cad(), Next::Quit));
+    let first = r.cad().prompt.clone().unwrap().name;
+    answer(r.cad(), Answer::Discard);
+    let second = r.cad().prompt.clone().unwrap().name;
+    assert!(first.contains("drawing") && second == "a" && !r.cad().quit, "{first} {second}");
+    answer(r.cad(), Answer::Discard);
+    assert!(r.cad().quit && r.cad().prompt.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

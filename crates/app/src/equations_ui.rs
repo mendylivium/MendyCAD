@@ -384,7 +384,7 @@ fn table(ui: &mut egui::Ui, cad: &mut Cad, w: &[f32; 5]) {
             let tip = describe(cad, d.key);
             put_text(ui, c[1], "Dim.", Color32::from_rgb(120, 125, 135));
             ui.interact(c[0], egui::Id::new(("eq_dim", key.clone())), egui::Sense::hover()).on_hover_text(tip);
-            let shown = if expr.is_empty() { crate::scene::fmt_mm(d.value) } else { expr };
+            let shown = if expr.is_empty() { crate::scene::fmt_num(d.value) } else { expr };
             if let Some(t) = cell(ui, cad, c[2], &key, &shown, "", true) {
                 let t = t.trim().to_string();
                 begin_edit(cad);
@@ -405,8 +405,8 @@ fn table(ui: &mut egui::Ui, cad: &mut Cad, w: &[f32; 5]) {
                 }
             }
             let value = match &link {
-                Some(l) => cad.doc.eval_number(&l.expr).map(crate::scene::fmt_mm),
-                None => Ok(crate::scene::fmt_mm(d.value)),
+                Some(l) => cad.doc.eval_number(&l.expr).map(crate::scene::fmt_num),
+                None => Ok(crate::scene::fmt_num(d.value)),
             };
             result_cell(ui, c[3], value);
             if let Some(l) = link {
@@ -685,7 +685,7 @@ pub fn equation_menu(ui: &mut egui::Ui, cad: &Cad, expr: &str, own: &str, unit: 
         }
         ui.label(egui::RichText::new("Dimensions (or click one in the sketch)").strong());
         for d in cad.doc.dims().into_iter().filter(|d| d.name != own && hit(&d.name)) {
-            if ui.selectable_label(false, format!("{} = {}", d.name, crate::scene::fmt_mm(d.value))).clicked() {
+            if ui.selectable_label(false, format!("{} = {}", d.name, crate::scene::fmt_num(d.value))).clicked() {
                 out.expr = Some(format!("{head}\"{}\"", d.name));
             }
         }

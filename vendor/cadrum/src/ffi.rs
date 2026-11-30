@@ -162,6 +162,7 @@ mod ffi_bridge {
 		fn solid_share(shape: &TopoDS_Solid) -> UniquePtr<TopoDS_Solid>;
 		fn solid_same(a: &TopoDS_Solid, b: &TopoDS_Solid) -> bool;
 		fn solid_mass(shape: &TopoDS_Solid, out: &mut [f64]) -> Result<()>;
+		fn make_mesh_body(points: &[f64], triangles: &[u32]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn make_wrapped(ox: f64, oy: f64, oz: f64, zx: f64, zy: f64, zz: f64, xx: f64, xy: f64, xz: f64, r1: f64, r2: f64, data: &[f64]) -> Result<UniquePtr<TopoDS_Solid>>;
 
 		fn edge_vec_new() -> UniquePtr<CxxVector<TopoDS_Edge>>;

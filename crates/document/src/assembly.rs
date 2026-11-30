@@ -261,11 +261,15 @@ pub struct Assembly {
     pub next_id: u32,
     /// How many mates of each kind were made, for their names.
     pub counters: std::collections::BTreeMap<String, u32>,
+    #[serde(default)]
+    pub units: crate::units::Units,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<crate::looks::Scene>,
 }
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default() }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None }
     }
 
     pub fn new_id(&mut self) -> u32 {

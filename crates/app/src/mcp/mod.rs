@@ -281,6 +281,15 @@ fn serve(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, proxy: Option<
 
 /// Run a tool. If it fails, the document is as it was.
 pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value) -> Value {
+    // Some put what should be an object or a list into quotes.
+    let mut args = args.clone();
+    for (k, v) in args.as_object_mut().into_iter().flatten() {
+        let inner = v.as_str().filter(|s| s.trim_start().starts_with(['{', '[']) && !matches!(k.as_str(), "path" | "name" | "new_name"));
+        if let Some(x) = inner.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            *v = x;
+        }
+    }
+    let args = &args;
     // This must not touch what the user is in the middle of.
     if let Some(e) = tools::blocked(cad, tool) {
         return failure(e);
@@ -410,6 +419,9 @@ mod tests {
         plate(&mut ai);
         let f = ai.ok("list_faces", json!({}));
         let top = f["faces"].as_array().unwrap().iter().find(|f| f["kind"] == "plane" && f["normal"] == json!([0.0, 0.0, 1.0])).unwrap()["index"].clone();
+        let quoted = ai.ok("create_sketch", json!({ "plane": json!({ "face": top }).to_string(), "entities": "[{\"type\": \"circle\", \"center\": [1, 1], \"diameter\": 1}]" }));
+        assert!(!quoted.is_null());
+        ai.ok("undo", json!({}));
         ai.ok("create_sketch", json!({ "plane": { "face": top }, "entities": [{ "type": "circle", "center": [8, 8], "diameter": 4 }] }));
         let before = ai.volume();
         ai.ok("extrude", json!({ "sketch": "Sketch2", "cut": true, "end": "through_all" }));
@@ -456,6 +468,20 @@ mod tests {
         ai.ok("open_document", json!({ "path": file("Asm.mendyasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn looks() {
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        ai.ok("set_appearance", json!({ "appearance": "Polished Brass" }));
+        ai.ok("set_appearance", json!({ "appearance": "matte rubber", "faces": [0, 1] }));
+        ai.ok("set_appearance", json!({ "scene": "night" }));
+        assert_eq!((ai.0.doc.look.as_ref().unwrap().name.as_str(), ai.0.doc.paints.len(), ai.0.doc.scene.as_ref().unwrap().name.as_str()), ("polished brass", 2, "Night"));
+        ai.ok("undo", json!({}));
+        assert!(ai.0.doc.scene.is_none());
+        assert!(ai.fails("set_appearance", json!({ "appearance": "x" })).contains("chrome") && ai.fails("set_appearance", json!({ "scene": "x" })).contains("Rooftop"));
+        ai.fails("set_appearance", json!({ "appearance": "gold", "faces": [999] }));
     }
 
     #[test]

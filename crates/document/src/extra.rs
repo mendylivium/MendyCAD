@@ -51,6 +51,7 @@ pub enum ExtraKind {
     SurfaceExtrude,
     DeleteFace,
     Stock,
+    Imported,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -100,6 +101,8 @@ pub enum Extra {
         /// The feature of that part that made the body.
         from: FeatureId,
     },
+    /// Bodies from a file of another program.
+    Imported { file: String, data: crate::import::Blob },
 }
 
 const NONE: FeatureId = FeatureId(0);
@@ -125,6 +128,7 @@ impl ExtraKind {
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
+            ExtraKind::Imported => "Imported",
         }
     }
 
@@ -147,6 +151,7 @@ impl ExtraKind {
             ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
+            ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
             ExtraKind::Stock => Extra::Stock { part: Default::default(), path: None, body: BodyMark { center: DVec3::ZERO, volume: 0.0, surface: false }, from: NONE },
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
         }
@@ -174,6 +179,7 @@ impl Extra {
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
+            Extra::Imported { .. } => ExtraKind::Imported,
         }
     }
 
@@ -306,7 +312,7 @@ impl Extra {
             Extra::Wrap { sketch, face, .. } => *sketch == NONE || face.is_none(),
             Extra::SurfaceExtrude { sketch, .. } => *sketch == NONE,
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
-            Extra::Stock { .. } => false,
+            Extra::Stock { .. } | Extra::Imported { .. } => false,
         }
     }
 }

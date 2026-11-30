@@ -115,9 +115,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    ui.radio_value(&mut cad.display, DisplayStyle::ShadedEdges, "Shaded With Edges");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
+                    for (d, t) in DisplayStyle::ALL {
+                        ui.radio_value(&mut cad.display, d, t);
+                    }
                     ui.separator();
                     ui.checkbox(&mut cad.perspective, "Perspective");
                     ui.checkbox(&mut cad.show_planes, "Planes");
@@ -180,7 +180,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cad.mcp_open = true;
                     }
                     if item(ui, "Options...") {
-                        cad.options = true;
+                        crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                     }
                 });
                 ui.menu_button("Help", |ui| {
@@ -431,10 +431,11 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     for m in asm.a.mates.iter().filter(|_| !asm.mates_closed) {
         let s = Sel::Mate(m.id);
+        let val = |v: f64| if m.kind == MateKind::Angle { format!("{}°", crate::units::now().angle(v)) } else { crate::scene::fmt_mm(v) };
         let value = match (m.kind.has_value(), m.limit) {
             (false, _) => String::new(),
-            (_, Some((a, b))) => format!(" [{}..{}]", crate::scene::fmt_mm(a), crate::scene::fmt_mm(b)),
-            _ => format!(" = {}", crate::scene::fmt_mm(m.value)),
+            (_, Some((a, b))) => format!(" [{}..{}]", val(a), val(b)),
+            _ => format!(" = {}", val(m.value)),
         };
         let text = format!("{}{value} ({}, {})", m.name, short(&asm, &m.a), short(&asm, &m.b));
         let e = asm.errors.get(&m.id);

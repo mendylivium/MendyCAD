@@ -108,6 +108,26 @@ struct Shape {
     broken: bool,
 }
 
+impl Asm {
+    /// The parts that are shown, their output by themselves, and where their
+    /// faces begin in that of the assembly.
+    pub fn shown_parts(&self) -> Vec<(Arc<Document>, Arc<BuildOutput>, usize)> {
+        self.spans.iter().filter_map(|s| {
+            let x = self.shapes.get(&s.part).filter(|x| x.sub.is_none())?;
+            Some((x.doc.clone(), x.out.clone(), s.face))
+        }).collect()
+    }
+
+    /// Those with decals, and where they are.
+    pub fn shown_decals(&self) -> Vec<(Arc<Document>, Arc<BuildOutput>, Pose)> {
+        self.spans.iter().filter_map(|s| {
+            let x = self.shapes.get(&s.part).filter(|x| x.sub.is_none() && !x.doc.decals.is_empty())?;
+            let c = self.a.comp(s.comp).filter(|c| !c.hidden && self.explode == 0.0)?;
+            Some((x.doc.clone(), x.out.clone(), c.pose))
+        }).collect()
+    }
+}
+
 impl Shape {
     fn current(&self, s: &Slot) -> bool {
         Arc::ptr_eq(&self.doc, &s.doc) && match (&self.sub, &s.sub) {
@@ -1115,7 +1135,7 @@ fn new_part(cad: &mut Cad) {
     let mut made = None;
     change(cad, |asm| {
         let name = asm.a.new_name("Part");
-        let part = asm.a.add_part(Document::new(&name), None);
+        let part = asm.a.add_part(Document { units: asm.a.units, color: crate::prefs::get().part, ..Document::new(&name) }, None);
         made = Some(asm.a.add_comp(part, Pose::default()));
     });
     if let Some(c) = made {
@@ -1137,7 +1157,7 @@ fn install(cad: &mut Cad, a: Assembly, path: Option<PathBuf>) {
 }
 
 pub fn new_assembly(cad: &mut Cad) {
-    if commands::confirm_discard(cad) {
+    if commands::confirm_discard(cad, crate::prompt::Next::NewAssembly) {
         start_new(cad);
     }
 }
@@ -1145,7 +1165,7 @@ pub fn new_assembly(cad: &mut Cad) {
 /// Without asking about what is open.
 pub fn start_new(cad: &mut Cad) {
     commands::reset_doc(cad);
-    install(cad, Assembly::new("Assem1"), None);
+    install(cad, Assembly { units: crate::prefs::get().units, ..Assembly::new("Assem1") }, None);
     cad.set_status("Insert Components brings in parts.");
 }
 
@@ -1214,7 +1234,7 @@ pub fn make_from_part(cad: &mut Cad) {
     if cad.pm.is_some() {
         commands::cancel_pm(cad);
     }
-    if !crate::drawing::confirm(cad) {
+    if !crate::drawing::confirm(cad, crate::prompt::Next::MakeAssembly) {
         return;
     }
     let (doc, path, dirty) = (cad.doc.clone(), cad.path.clone(), cad.dirty_file);
@@ -1471,7 +1491,7 @@ pub fn back(cad: &mut Cad) -> bool {
     if cad.pm.is_some() {
         commands::cancel_pm(cad);
     }
-    if !crate::drawing::confirm(cad) {
+    if !crate::drawing::confirm(cad, crate::prompt::Next::Back) {
         return false;
     }
     if cad.asm.as_ref().is_some_and(|a| a.busy()) {

@@ -447,6 +447,19 @@ pub struct Document {
     /// Sketches, curves, planes and axes shown or hidden by hand.
     #[serde(default)]
     pub shown: Vec<(FeatureId, bool)>,
+    /// In which lengths and the like are shown. Everything is kept in mm.
+    #[serde(default)]
+    pub units: crate::units::Units,
+    /// How the whole part looks, if it is more than a color; what looks
+    /// different; pictures; and what is around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<crate::looks::Appearance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paints: Vec<crate::looks::Paint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decals: Vec<crate::looks::Decal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<crate::looks::Scene>,
 }
 
 fn default_color() -> [f32; 3] {
@@ -461,7 +474,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], shown: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None }
     }
 
     fn make_name(&mut self, base: &str) -> String {

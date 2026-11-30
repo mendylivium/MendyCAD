@@ -67,7 +67,7 @@ pub struct Chat {
     wake: Option<EventLoopProxy<WinitUserEvent>>,
     pub settings: Option<Settings>,
     /// Models the provider has, or why that is not known.
-    models: Option<Result<Vec<String>, String>>,
+    models: Option<Result<Vec<api::Model>, String>>,
     asking_models: u64,
 }
 

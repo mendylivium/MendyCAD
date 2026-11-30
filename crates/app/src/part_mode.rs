@@ -30,8 +30,15 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     let waiting = waiting_for_plane(&cad);
     let hit = pick_part(&cad, &vi, cur, waiting);
     cad.hover = hit;
-    let additive = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]) || (cad.eval.measure && cad.pm.is_none());
+    let additive = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]) || (cad.eval.measure && cad.pm.is_none()) || cad.look_edit.is_some();
 
+    if let (true, Some(crate::looks_ui::Edit::Decal { .. })) = (buttons.just_pressed(MouseButton::Left), cad.look_edit.as_deref()) {
+        if let Some((f, t)) = crate::view::pick_face(&cad, &vi, cur) {
+            let (o, d) = vi.ray(cur);
+            crate::looks_ui::clicked(&mut cad, f, (o + d * t).as_dvec3());
+        }
+        return;
+    }
     if buttons.just_pressed(MouseButton::Left) {
         let Some(h) = hit else {
             if cad.eval.measure {

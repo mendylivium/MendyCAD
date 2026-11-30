@@ -116,7 +116,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
                     todo = Some(if r.zoom { Do::Zoom } else { Do::Fit });
                 }
             });
-            let size = if p.size > 0.0 { format!("   {} mm", if p.size < 0.01 { format!("{:.6}", p.size) } else { fmt_mm(p.size) }) } else { String::new() };
+            let size = if p.size > 0.0 { format!("   {} {}", if p.size < 0.01 { mendy_document::units::trim(crate::units::now().from_mm(p.size), 8) } else { fmt_mm(p.size) }, crate::units::sym()) } else { String::new() };
             ui.label(egui::RichText::new(format!("{}{size}", p.title())).color(red).strong());
             ui.label(egui::RichText::new(p.hint()).weak());
             ui.horizontal(|ui| {

@@ -3,7 +3,7 @@
 use bevy_egui::egui::{self, Color32};
 use serde_json::{Value, json};
 
-use super::api::{Kind, Way};
+use super::api::{Kind, Model, Way};
 use super::chat;
 use crate::state::Cad;
 
@@ -147,6 +147,147 @@ struct Draft {
     s: Settings,
     show: bool,
     error: String,
+    pick: Pick,
+}
+
+/// The list below the model's name.
+#[derive(Clone, Default)]
+struct Pick {
+    open: bool,
+    /// Something was typed since: only what fits is listed.
+    typed: bool,
+    at: usize,
+}
+
+fn chat_idle() -> bool {
+    chat().asking_models == 0
+}
+
+/// Those that have every word in their name, in any order.
+pub(super) fn fitting<'a>(list: &'a [Model], text: &str) -> Vec<&'a Model> {
+    let words: Vec<String> = text.to_lowercase().split_whitespace().map(String::from).collect();
+    let hit = |m: &&Model| {
+        let id = m.id.to_lowercase();
+        words.iter().all(|w| id.contains(w) || (w == "free" && m.free))
+    };
+    let mut v: Vec<&Model> = list.iter().filter(hit).collect();
+    // What begins like it comes first.
+    v.sort_by_key(|m| !words.first().is_some_and(|w| m.id.to_lowercase().starts_with(w.as_str())));
+    v
+}
+
+/// A text box with an arrow, and a list below it that what is typed filters.
+/// Was the list just opened?
+fn model_box(ui: &mut egui::Ui, text: &mut String, list: &[Model], pick: &mut Pick) -> bool {
+    use egui::{Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+    let was = pick.open;
+    let (rect, _) = ui.allocate_exact_size(vec2(246.0, 24.0), Sense::hover());
+    let line = if pick.open { Color32::from_rgb(0, 102, 204) } else { Color32::from_rgb(150, 154, 162) };
+    ui.painter().rect(rect, 2.0, Color32::WHITE, Stroke::new(1.0, line), StrokeKind::Inside);
+    let arrow = Rect::from_min_max(pos2(rect.right() - 24.0, rect.top()), rect.max);
+    let field = Rect::from_min_max(rect.min + vec2(5.0, 1.0), pos2(arrow.left() - 2.0, rect.bottom() - 1.0));
+    let id = egui::Id::new("ai_model_text");
+    // Keys of the list, before the text box gets them.
+    let mut chosen = None;
+    let fit = fitting(list, if pick.typed { text.as_str() } else { "" });
+    if pick.open && ui.memory(|m| m.has_focus(id)) {
+        let key = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if key(Key::ArrowDown) {
+            pick.at = (pick.at + 1).min(fit.len().saturating_sub(1));
+        }
+        if key(Key::ArrowUp) {
+            pick.at = pick.at.saturating_sub(1);
+        }
+        if key(Key::Enter) {
+            chosen = fit.get(pick.at).map(|m| m.id.clone());
+            pick.open = false;
+        }
+        if key(Key::Escape) {
+            pick.open = false;
+        }
+    }
+    // `put` would move what comes next.
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let r = inner.add_sized(field.size(), egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).hint_text("Type to search").desired_width(field.width()));
+    if r.changed() {
+        (pick.open, pick.typed, pick.at) = (true, true, 0);
+    } else if r.gained_focus() || r.clicked() {
+        pick.open = true;
+    }
+    let a = ui.interact(arrow, id.with("arrow"), Sense::click());
+    if a.hovered() {
+        ui.painter().rect_filled(arrow.shrink(1.0), 1.0, Color32::from_rgb(222, 235, 250));
+    }
+    ui.painter().vline(arrow.left(), arrow.y_range().shrink(1.0), Stroke::new(1.0, Color32::from_rgb(205, 208, 214)));
+    let c = arrow.center();
+    ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-4.5, -2.5), c + vec2(4.5, -2.5), c + vec2(0.0, 3.0)], Color32::from_rgb(70, 78, 92), Stroke::NONE));
+    if a.clicked() {
+        pick.open = !pick.open;
+        r.request_focus();
+    }
+    if pick.open && !was {
+        // All of them at first, at the one there is.
+        if !r.changed() {
+            pick.typed = false;
+            pick.at = list.iter().position(|m| m.id == *text).unwrap_or(0);
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(id.with("go"), true));
+    }
+    let fit = fitting(list, if pick.typed { text.as_str() } else { "" });
+    pick.at = pick.at.min(fit.len().saturating_sub(1));
+    if pick.open {
+        const ROW: f32 = 22.0;
+        let h = (fit.len().clamp(1, 9) as f32) * ROW;
+        let screen = ui.ctx().content_rect();
+        let below = rect.bottom() + h + 10.0 < screen.bottom();
+        let pos = if below { rect.left_bottom() } else { rect.left_top() - vec2(0.0, h + 8.0) };
+        let moved = ui.ctx().data_mut(|d| d.remove_temp::<bool>(id.with("go"))).unwrap_or(false) || ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)) || r.changed();
+        let shown = egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+            egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(0, 102, 204))).inner_margin(egui::Margin::same(2)).shadow(ui.style().visuals.popup_shadow).show(ui, |ui| {
+                ui.set_width(rect.width() + 110.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if fit.is_empty() {
+                    ui.label(egui::RichText::new(if list.is_empty() { "Press Load models to see which there are." } else { "No model has a name like this." }).weak());
+                    return;
+                }
+                let at = (pick.at as f32 - 4.0).max(0.0) * ROW;
+                let mut area = egui::ScrollArea::vertical().id_salt("ai_models").max_height(h).min_scrolled_height(h).auto_shrink([false, true]);
+                if moved {
+                    area = area.vertical_scroll_offset(at);
+                }
+                area.show_rows(ui, ROW, fit.len(), |ui, rows| {
+                    for n in rows {
+                        let m = fit[n];
+                        let (q, s) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                        let fill = if n == pick.at { Color32::from_rgb(204, 228, 247) } else if s.hovered() { Color32::from_rgb(229, 241, 251) } else { Color32::TRANSPARENT };
+                        ui.painter().rect_filled(q, 0.0, fill);
+                        let mut tags = String::new();
+                        if m.free {
+                            tags += "free";
+                        }
+                        if m.sees == Some(false) {
+                            tags += if m.free { ", no pictures" } else { "no pictures" };
+                        }
+                        let g = ui.painter().layout_no_wrap(tags, FontId::proportional(11.0), Color32::from_rgb(120, 125, 135));
+                        let w = g.size().x;
+                        ui.painter().galley(pos2(q.right() - w - 12.0, q.center().y - g.size().y / 2.0), g, Color32::GRAY);
+                        let p = ui.painter_at(Rect::from_min_max(q.min, pos2(q.right() - w - 18.0, q.bottom())));
+                        p.text(pos2(q.left() + 5.0, q.center().y), Align2::LEFT_CENTER, &m.id, FontId::proportional(12.5), Color32::from_rgb(20, 22, 26));
+                        if s.clicked() {
+                            chosen = Some(m.id.clone());
+                        }
+                    }
+                });
+            });
+        });
+        let outside = ui.input(|i| i.pointer.any_pressed()) && ui.ctx().pointer_latest_pos().is_some_and(|p| !rect.contains(p) && !shown.response.rect.contains(p));
+        pick.open &= !outside;
+    }
+    if let Some(m) = chosen {
+        *text = m;
+        (pick.open, pick.typed) = (false, false);
+    }
+    pick.open && !was
 }
 
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {
@@ -154,9 +295,9 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     if !cad.ai_settings {
         return;
     }
-    let mut d = ctx.data_mut(|m| m.get_temp::<Draft>(id)).unwrap_or_else(|| Draft { s: chat().settings().clone(), show: false, error: String::new() });
+    let mut d = ctx.data_mut(|m| m.get_temp::<Draft>(id)).unwrap_or_else(|| Draft { s: chat().settings().clone(), show: false, error: String::new(), pick: Pick::default() });
     let before = d.s.clone();
-    let (mut open, mut ok, mut cancel) = (true, false, false);
+    let (mut open, mut ok, mut cancel, mut load) = (true, false, false, false);
     egui::Window::new("AI Assistant Settings").default_pos(egui::pos2(360.0, 160.0)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.set_width(460.0);
         let p = &PROVIDERS[d.s.provider];
@@ -190,24 +331,17 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             ui.label("Model");
             ui.horizontal(|ui| {
                 let i = d.s.provider;
-                let found = chat().models.clone();
-                let list: Vec<String> = match &found {
-                    Some(Ok(l)) if !l.is_empty() => l.clone(),
-                    _ => p.models.iter().map(|m| m.to_string()).collect(),
+                let list = match chat().models.clone() {
+                    Some(Ok(l)) if !l.is_empty() => l,
+                    _ => p.models.iter().map(|m| Model { id: m.to_string(), ..Default::default() }).collect(),
                 };
-                ui.add(egui::TextEdit::singleline(&mut d.s.models[i]).hint_text("Name of the model").desired_width(194.0));
-                egui::ComboBox::from_id_salt("ai_model").width(24.0).selected_text("").show_ui(ui, |ui| {
-                    ui.set_min_width(260.0);
-                    if list.is_empty() {
-                        ui.label("Press Load models first.");
-                    }
-                    for m in list {
-                        if ui.selectable_label(d.s.models[i] == m, &m).clicked() {
-                            d.s.models[i] = m;
-                        }
-                    }
-                });
-                if ui.button("Load models").on_hover_text("Ask the provider which models there are. This also shows whether the key works.").clicked() {
+                let mut text = std::mem::take(&mut d.s.models[i]);
+                let opened = model_box(ui, &mut text, &list, &mut d.pick);
+                d.s.models[i] = text;
+                // Opened for the first time: ask which there are.
+                load |= opened && chat().models.is_none() && chat_idle() && d.s.way().is_ok();
+                load |= ui.button("Load models").on_hover_text("Ask the provider which models there are. This also shows whether the key works.").clicked();
+                if load {
                     let mut c = chat();
                     let old = c.settings().clone();
                     c.settings = Some(d.s.clone());
@@ -233,7 +367,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         };
         match (asked, state) {
             (true, Some(Ok(l))) => {
-                ui.colored_label(Color32::from_rgb(20, 130, 60), format!("The connection works: {} models.", l.len()));
+                ui.colored_label(Color32::from_rgb(20, 130, 60), format!("The connection works: {} models that can build.", l.len()));
             }
             (true, Some(Err(e))) => {
                 ui.add(egui::Label::new(egui::RichText::new(e).color(Color32::from_rgb(190, 0, 0))).wrap());

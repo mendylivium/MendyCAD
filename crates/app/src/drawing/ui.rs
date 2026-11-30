@@ -960,7 +960,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
         Kind::Dim(d) => {
             group_opt(ui, "Dimension", |ui| {
                 if let Some((value, symbol, angle)) = measured {
-                    ui.label(egui::RichText::new(format!("{symbol}{}{}", layout::fmt(value, 4), if angle { "°" } else { " mm" })).strong());
+                    ui.label(egui::RichText::new(if angle { format!("{symbol}{}°", layout::fmt(value, 4)) } else { format!("{symbol}{} {}", layout::fmt_len(value, 4), crate::units::sym()) }).strong());
                 }
                 let kinds = match (&d.kind, &d.b) {
                     (DimKind::Radius | DimKind::Diameter, _) => vec![(DimKind::Radius, "Radius"), (DimKind::Diameter, "Diameter")],
@@ -1085,7 +1085,7 @@ fn model_dim_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32
         return;
     };
     let link = cad.doc.link(key).map(|e| format!("={}", e.trim_start_matches('=')));
-    let now = link.unwrap_or_else(|| layout::fmt(d.value, 4));
+    let now = link.unwrap_or_else(|| if d.length { layout::fmt_len(d.value, 6) } else { layout::fmt(d.value, 4) });
     let mut text = match &dwg.typing {
         Some((i, t)) if *i == id => t.clone(),
         _ => now.clone(),
@@ -1116,7 +1116,7 @@ fn set_dimension(cad: &mut Cad, d: &mendy_document::equation::DimInfo, text: &st
         cad.doc.set_link(d.key, text);
         cad.doc.apply_equations()
     } else {
-        match crate::ui::eval_expr(text) {
+        match if d.length { crate::units::parse(text) } else { crate::ui::eval_expr(text) } {
             Some(v) => cad.doc.set_dim(d.key, v),
             None => {
                 cad.set_status("Enter a number, or an equation that starts with =.");

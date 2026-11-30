@@ -9,17 +9,12 @@ use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EntityKind
 use mendy_document::*;
 use mendy_kernel::RenderMesh;
 
-use crate::state::{Cad, DisplayStyle, Mode, PmFocus, Sel, SketchTool};
+use crate::state::{Cad, DisplayStyle, Mode, PmFocus, Sel, SketchTool, TrimMode};
 use crate::view::{ViewInfo, visible_planes};
 
 pub const BODY: Color = Color::srgb(0.79, 0.81, 0.85);
-pub const HOVER: Color = Color::srgb(1.0, 0.5, 0.0);
-pub const SELECT: Color = Color::srgb(0.15, 0.5, 1.0);
-pub const UNDER: Color = Color::srgb(0.0, 0.1, 0.95);
 /// Sketches that are shown but not being edited.
 pub const IDLE: Color = Color::srgb(0.45, 0.45, 0.47);
-pub const FULLY: Color = Color::srgb(0.0, 0.0, 0.0);
-pub const OVER: Color = Color::srgb(0.9, 0.0, 0.0);
 pub const PREVIEW: Color = Color::srgba(1.0, 0.85, 0.2, 0.45);
 
 /// Lines always drawn on top (sketch, highlights).
@@ -152,14 +147,15 @@ pub fn sync_meshes(
     planes: Query<&Mesh3d, (With<PlanesMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>)>,
 ) {
     if let Ok((h, mut vis)) = body.single_mut() {
-        let version = cad.out_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version);
+        let version = cad.out_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64);
         if cache.body_version != version {
             cache.body_version = version;
             if let Some(mut m) = meshes.get_mut(&h.0) {
                 // Leave out the triangles of hidden bodies.
-                let shown: Option<Vec<usize>> = cad.hidden.contains(&true).then(|| {
+                let some = cad.looks.face.iter().enumerate().any(|f| *f.1 > 0 && crate::looks::covered(&cad, f.0));
+                let shown: Option<Vec<usize>> = (some || cad.hidden.contains(&true)).then(|| {
                     let faces = &cad.out.mesh.tri_face;
-                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid))).collect()
+                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid)) && !crate::looks::covered(&cad, faces[*t])).collect()
                 });
                 let colors = if cad.eval.tri_colors.is_empty() { &cad.tint } else { &cad.eval.tri_colors };
                 *m = non_empty(if let Some(s) = &cad.eval.section {
@@ -175,7 +171,7 @@ pub fn sync_meshes(
                 });
             }
         }
-        let want = if cad.display == DisplayStyle::Wireframe { Visibility::Hidden } else { Visibility::Inherited };
+        let want = if matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some() { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
@@ -195,44 +191,45 @@ pub fn sync_meshes(
     // Face highlights.
     if let Ok(h) = highlight.single() {
         let mut faces: Vec<(usize, [f32; 4])> = vec![];
-        for s in &cad.selection {
+        // While an appearance is chosen, the color must be seen.
+        for s in cad.selection.iter().filter(|_| cad.look_edit.is_none()) {
             if let Sel::Face(f) = s {
-                faces.push((*f, rgba(SELECT, 0.45)));
+                faces.push((*f, rgba(crate::prefs::select(), 0.45)));
             }
         }
         if let Some(pm) = &cad.pm {
             for f in pm_faces(&cad, pm) {
-                faces.push((f, rgba(SELECT, 0.45)));
+                faces.push((f, rgba(crate::prefs::select(), 0.45)));
             }
         }
         if let Some(Sel::Face(f)) = cad.hover {
             if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| matches!(s.tool, SketchTool::Convert | SketchTool::Offset)) {
-                faces.push((f, rgba(HOVER, 0.35)));
+                faces.push((f, rgba(crate::prefs::hover(), 0.35)));
             }
         }
         // Whole bodies, pointed at or selected in the tree.
-        let mut comps: Vec<(u32, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Comp(c) = s { Some((*c, rgba(SELECT, 0.45))) } else { None }).collect();
+        let mut comps: Vec<(u32, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Comp(c) = s { Some((*c, rgba(crate::prefs::select(), 0.45))) } else { None }).collect();
         if let Some(Sel::Comp(c)) = cad.hover {
-            comps.push((c, rgba(HOVER, 0.35)));
+            comps.push((c, rgba(crate::prefs::hover(), 0.35)));
         }
-        let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(SELECT, 0.45))) } else { None }).collect();
+        let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter(|_| cad.look_edit.is_none()).filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(crate::prefs::select(), 0.45))) } else { None }).collect();
         if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
-            bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+            bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(crate::prefs::select(), 0.45))));
         }
         if let Some(crate::state::PmState { draft: FeatureKind::Extra(e), .. }) = &cad.pm {
-            bodies.extend(e.marks().iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+            bodies.extend(e.marks().iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(crate::prefs::select(), 0.45))));
         }
         if let Some(pm) = cad.pm.as_ref().filter(|p| !p.scope.all && p.draft.has_scope()) {
-            bodies.extend(pm.scope.bodies.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
+            bodies.extend(pm.scope.bodies.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(crate::prefs::select(), 0.45))));
         }
         if let (Some(Sel::Face(f)), true) = (cad.pm_hot, cad.pm.is_some()) {
-            faces.push((f, rgba(HOVER, 0.55)));
+            faces.push((f, rgba(crate::prefs::hover(), 0.55)));
         }
         if let (Some(Sel::Body(b)), true) = (cad.pm_hot, cad.pm.is_some()) {
-            bodies.push((b, rgba(HOVER, 0.55)));
+            bodies.push((b, rgba(crate::prefs::hover(), 0.55)));
         }
         if let Some(Sel::Body(b)) = cad.hover {
-            bodies.push((b, rgba(HOVER, 0.35)));
+            bodies.push((b, rgba(crate::prefs::hover(), 0.35)));
         }
         if let Some(a) = &cad.asm {
             bodies.extend(comps.into_iter().flat_map(|(id, c)| a.bodies_of(id).map(move |b| (b, c))));
@@ -284,9 +281,9 @@ pub fn sync_meshes(
             let mut col: Vec<[f32; 4]> = vec![];
             for (sel, f, ext) in vp {
                 let c = if cad.is_selected(sel) {
-                    rgba(SELECT, 0.25)
+                    rgba(crate::prefs::select(), 0.25)
                 } else if cad.hover == Some(sel) {
-                    rgba(HOVER, 0.22)
+                    rgba(crate::prefs::hover(), 0.22)
                 } else {
                     rgba(Color::srgb(0.55, 0.72, 0.95), 0.16)
                 };
@@ -381,17 +378,40 @@ fn sketch_missing(pm: &crate::state::PmState) -> bool {
 // Gizmo drawing
 // ---------------------------------------------------------------------
 
-pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>) {
-    let edge_col = Color::srgb(0.05, 0.05, 0.08);
+pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks::Rims>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>) {
+    let edge_col = crate::prefs::edge();
     // Model edges
     if cad.display != DisplayStyle::Shaded {
         let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
         for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid)) {
             let pts = e.points.iter().map(|p| p.as_vec3());
-            if cad.display == DisplayStyle::Wireframe {
-                ov.linestrip(pts, edge_col);
-            } else {
-                g.linestrip(pts, edge_col);
+            match cad.display {
+                DisplayStyle::Wireframe => ov.linestrip(pts, edge_col),
+                DisplayStyle::HiddenVisible => {
+                    // What is in front covers its dashes with a line.
+                    for (a, b) in dashes(&pts.clone().collect::<Vec<_>>(), vi.scale) {
+                        ov.line(a, b, edge_col.with_alpha(0.45));
+                    }
+                    g.linestrip(pts, edge_col);
+                }
+                _ => g.linestrip(pts, edge_col),
+            }
+        }
+        // The outline of what is round.
+        if cut.is_none() && matches!(cad.display, DisplayStyle::Wireframe | DisplayStyle::HiddenVisible | DisplayStyle::HiddenRemoved) {
+            rims.update(&cad);
+            let eye = vi.eye.map(|e| vi.target - vi.forward() * e);
+            for (a, b) in rims.seen(&cad, vi.forward(), eye, vi.scale) {
+                match cad.display {
+                    DisplayStyle::Wireframe => ov.line(a, b, edge_col),
+                    DisplayStyle::HiddenVisible => {
+                        for (a, b) in dashes(&[a, b], vi.scale) {
+                            ov.line(a, b, edge_col.with_alpha(0.45));
+                        }
+                        g.line(a, b, edge_col);
+                    }
+                    _ => g.line(a, b, edge_col),
+                }
             }
         }
     }
@@ -405,7 +425,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         if !cad.doc.visible(*id) && cad.pm.is_none() {
             continue;
         }
-        let c = if cad.is_selected(Sel::Feature(*id)) { SELECT } else if cad.hover == Some(Sel::Feature(*id)) { HOVER } else { Color::srgb(0.1, 0.3, 0.85) };
+        let c = if cad.is_selected(Sel::Feature(*id)) { crate::prefs::select() } else if cad.hover == Some(Sel::Feature(*id)) { crate::prefs::hover() } else { Color::srgb(0.1, 0.3, 0.85) };
         for pts in curves {
             ov.linestrip(pts.iter().map(|p| p.as_vec3()), c);
         }
@@ -422,11 +442,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         if !cad.doc.visible(*id) && !cad.is_selected(s) && cad.hover != Some(s) {
             continue;
         }
-        let c = if cad.is_selected(s) { SELECT } else if cad.hover == Some(s) { HOVER } else { Color::srgb(0.35, 0.5, 0.75) };
+        let c = if cad.is_selected(s) { crate::prefs::select() } else if cad.hover == Some(s) { crate::prefs::hover() } else { Color::srgb(0.35, 0.5, 0.75) };
         dash.line((*o - *d * l).as_vec3(), (*o + *d * l).as_vec3(), c);
     }
     for p in &cad.eval.points {
-        ov.sphere(p.as_vec3(), vi.scale * 4.0, SELECT);
+        ov.sphere(p.as_vec3(), vi.scale * 4.0, crate::prefs::select());
     }
     // Outlines of the bodies a Split will produce.
     if cad.pm.as_ref().is_some_and(|p| matches!(p.draft, FeatureKind::Split { .. })) {
@@ -435,7 +455,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         }
     }
     // Highlighted edges
-    let mut hl_edges: Vec<(usize, Color)> = cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { Some((*e, SELECT)) } else { None }).collect();
+    let mut hl_edges: Vec<(usize, Color)> = cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { Some((*e, crate::prefs::select())) } else { None }).collect();
     if let Some(pm) = &cad.pm {
         let refs: Vec<EdgeRef> = match &pm.draft {
             FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => edges.clone(),
@@ -452,15 +472,15 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         };
         for r in refs {
             if let Some(i) = find_edge(&cad, &r) {
-                hl_edges.push((i, SELECT));
+                hl_edges.push((i, crate::prefs::select()));
             }
         }
     }
     if let (Some(Sel::Edge(e)), true) = (cad.pm_hot, cad.pm.is_some()) {
-        hl_edges.push((e, HOVER));
+        hl_edges.push((e, crate::prefs::hover()));
     }
     if let Some(Sel::Edge(e)) = cad.hover {
-        hl_edges.push((e, HOVER));
+        hl_edges.push((e, crate::prefs::hover()));
     }
     if let Some(Sel::Face(f)) = cad.hover {
         let _ = f;
@@ -472,9 +492,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     }
 
     // Sketch lines used as references
-    let mut lines: Vec<(FeatureId, usize, Color)> = cad.pm.iter().flat_map(|p| crate::extra_ui::line_refs(&p.draft)).map(|(id, e)| (id, e, SELECT)).collect();
+    let mut lines: Vec<(FeatureId, usize, Color)> = cad.pm.iter().flat_map(|p| crate::extra_ui::line_refs(&p.draft)).map(|(id, e)| (id, e, crate::prefs::select())).collect();
     if let Some(Sel::SketchLine(id, e)) = cad.hover {
-        lines.push((id, e, HOVER));
+        lines.push((id, e, crate::prefs::hover()));
     }
     for (id, e, c) in lines {
         if let Some((a, b)) = crate::extra_ui::line_ends(&cad, id, e) {
@@ -486,9 +506,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     let waiting = waiting_for_plane(&cad);
     for (sel, f, ext) in visible_planes(&cad, waiting) {
         let c = if cad.is_selected(sel) {
-            SELECT
+            crate::prefs::select()
         } else if cad.hover == Some(sel) {
-            HOVER
+            crate::prefs::hover()
         } else {
             Color::srgb(0.35, 0.5, 0.75)
         };
@@ -501,7 +521,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
     let in_sketch = cad.sketch.is_some();
     if !in_sketch {
         let l = vi.scale * 28.0;
-        let oc = if cad.hover == Some(Sel::Origin) { HOVER } else { Color::srgb(0.3, 0.35, 0.6) };
+        let oc = if cad.hover == Some(Sel::Origin) { crate::prefs::hover() } else { Color::srgb(0.3, 0.35, 0.6) };
         ov.arrow(Vec3::ZERO, Vec3::X * l, oc).with_tip_length(l * 0.25);
         ov.arrow(Vec3::ZERO, Vec3::Y * l, oc).with_tip_length(l * 0.25);
         ov.arrow(Vec3::ZERO, Vec3::Z * l, oc).with_tip_length(l * 0.25);
@@ -533,7 +553,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
                 let on = i == r.at;
                 let rings: &[f64] = if on { &[13.0, 15.0] } else { &[6.0] };
                 for k in rings {
-                    ov.linestrip(arc_points(p.at, vi.px() * k, 0.0, std::f64::consts::TAU, 40).into_iter().map(|q| s.frame.to_world(q).as_vec3()), OVER);
+                    ov.linestrip(arc_points(p.at, vi.px() * k, 0.0, std::f64::consts::TAU, 40).into_iter().map(|q| s.frame.to_world(q).as_vec3()), crate::prefs::over());
                 }
             }
         }
@@ -549,18 +569,18 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
 pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
     if active {
         if cad.is_selected(Sel::SkEntity(e)) {
-            return SELECT;
+            return crate::prefs::select();
         }
         if cad.hover == Some(Sel::SkEntity(e)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
-            return HOVER;
+            return crate::prefs::hover();
         }
     } else {
         return IDLE;
     }
     if sk.report.state == DefinitionState::OverDefined && sk.report.bad_constraints.iter().any(|c| sk.constraints[*c].kind.entities().contains(&e) || sk.entity_points(e).iter().any(|p| sk.constraints[*c].kind.points().contains(p))) {
-        return OVER;
+        return crate::prefs::over();
     }
-    if sk.entity_defined(e) { FULLY } else { UNDER }
+    if sk.entity_defined(e) { crate::prefs::fully() } else { crate::prefs::under() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -570,15 +590,15 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
         let p = sk.text_point(t);
         let picked = |list: &[Sel]| list.contains(&Sel::SkPoint(p)) || list.contains(&Sel::SkEntity(t.anchor));
         let c = if feature_selected || (active && picked(&cad.selection)) {
-            SELECT
+            crate::prefs::select()
         } else if active && cad.hover == Some(Sel::SkPoint(p)) {
-            HOVER
+            crate::prefs::hover()
         } else if !active {
             IDLE
         } else if sk.entity_defined(t.anchor) {
-            FULLY
+            crate::prefs::fully()
         } else {
-            UNDER
+            crate::prefs::under()
         };
         for poly in sk.text_outlines(t) {
             let mut pts: Vec<Vec3> = poly.into_iter().map(w).collect();
@@ -589,7 +609,7 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
     for (i, e) in sk.live_entities() {
         let mut c = entity_color(cad, sk, i, active);
         if feature_selected {
-            c = SELECT;
+            c = crate::prefs::select();
         }
         let pts: Vec<Vec3> = match e.kind {
             // Model references stay invisible unless pointed at.
@@ -620,9 +640,9 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
                 continue;
             }
             let col = if active && (cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci))) {
-                if cad.is_selected(Sel::SkConstraint(ci)) { SELECT } else { HOVER }
+                if cad.is_selected(Sel::SkConstraint(ci)) { crate::prefs::select() } else { crate::prefs::hover() }
             } else if sk.report.bad_constraints.contains(&ci) {
-                OVER
+                crate::prefs::over()
             } else if c.driven {
                 Color::srgb(0.5, 0.5, 0.5)
             } else {
@@ -689,17 +709,51 @@ pub struct DimGeom {
     pub text: String,
 }
 
+/// A line in pieces, 7 points long with gaps of 4.
+fn dashes(line: &[Vec3], px: f32) -> Vec<(Vec3, Vec3)> {
+    let (on, off) = (7.0 * px, 4.0 * px);
+    let mut out = vec![];
+    let mut at = 0.0f32;
+    for w in line.windows(2) {
+        let len = w[0].distance(w[1]);
+        if len <= 0.0 || out.len() > 20_000 {
+            continue;
+        }
+        let mut t = 0.0;
+        while t < len {
+            let phase = at.rem_euclid(on + off);
+            let left = if phase < on { on - phase } else { on + off - phase };
+            let step = left.min(len - t).max(len * 1e-4);
+            if phase < on {
+                out.push((w[0].lerp(w[1], t / len), w[0].lerp(w[1], ((t + step) / len).min(1.0))));
+            }
+            t += step;
+            at += step;
+        }
+    }
+    out
+}
+
+/// A length, in the units of the document, as a number.
 pub fn fmt_mm(v: f64) -> String {
-    let s = format!("{:.2}", v);
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.to_string() }
+    crate::units::now().len(v)
+}
+
+/// Any other number.
+pub fn fmt_num(v: f64) -> String {
+    mendy_document::units::trim(v, 2)
+}
+
+/// The value of a dimension.
+pub fn fmt_dim(c: &Constraint, v: f64) -> String {
+    if matches!(c, Constraint::Angle { .. }) { format!("{}°", crate::units::now().angle(v)) } else { fmt_mm(v) }
 }
 
 pub fn dim_geometry(sk: &Sketch, c: &Constraint, label: DVec2) -> Option<DimGeom> {
     let text = match c {
         Constraint::Diameter { value, .. } => format!("Ø{}", fmt_mm(*value)),
         Constraint::Radius { value, .. } => format!("R{}", fmt_mm(*value)),
-        Constraint::Angle { .. } => format!("{}°", fmt_mm(c.display_value()?)),
+        Constraint::Angle { .. } => format!("{}°", crate::units::now().angle(c.display_value()?)),
         _ => fmt_mm(c.display_value()?),
     };
     let mut g = DimGeom { lines: vec![], arrows: vec![], text_pos: label, text };
@@ -848,6 +902,19 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
         for line in crate::sketch_mode::offset_preview(cad, sk, s).iter() {
             ov.linestrip(line.iter().copied().map(w), col);
         }
+    }
+    // What Trim will remove, and the way of the mouse.
+    if let (SketchTool::Trim, Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
+        if let (Some(Sel::SkEntity(e)), Some(q), true) = (cad.hover, cad.cursor_sk, matches!(cad.trim_mode, TrimMode::Closest | TrimMode::Power) && s.ts.trim_path.is_empty()) {
+            if !sk.entities[e].deleted {
+                let p = match sk.entities[e].kind {
+                    EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => entity_polyline(sk, e),
+                    _ => mendy_document::sketch_ops::trim_piece(sk, e, q),
+                };
+                ov.linestrip(p.into_iter().map(w), Color::srgb(0.9, 0.0, 0.1));
+            }
+        }
+        ov.linestrip(s.ts.trim_path.iter().copied().map(w), Color::srgb(0.5, 0.5, 0.55));
     }
     // Corners that will be rounded or beveled.
     if let (SketchTool::Fillet | SketchTool::Chamfer, Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {

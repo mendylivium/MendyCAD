@@ -24,7 +24,7 @@ mouse and keyboard habits.
 
 ![A flange modeled in Mendy CAD](docs/images/part.png)
 
-> **Early software.** Mendy CAD is at version 0.4. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.4.5. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -68,6 +68,9 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 | **Start page** | Recent parts, assemblies and drawings, each with a picture |
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access) |
 | **AI assistant** | Chat beside the model: say what to build, and it does it. With your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
+| **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, background, graphics, mouse, sketch and drawing defaults; type any unit anywhere (1in, 3/8", 2.5cm) |
+| **Appearance** | DisplayManager: a library of appearances for parts, bodies and faces (metal, plastic, wood, glass, textures), decals, scenes with lights and reflections; shaded, hidden lines removed or visible, wireframe |
+| **Import** | STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
 | **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
 
 Units are millimeters.

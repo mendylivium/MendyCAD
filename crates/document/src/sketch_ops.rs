@@ -169,11 +169,172 @@ fn cleanup_point(s: &mut Sketch, p: PointId) {
 /// Power Trim: remove the piece of entity `e` around `click` that is bounded
 /// by its nearest intersections. Returns `true` when something changed.
 pub fn trim(s: &mut Sketch, e: EntityId, click: DVec2) -> bool {
+    let hits = intersections(s, e);
+    trim_at(s, e, click, hits)
+}
+
+/// The piece of `e` around `click` that `trim` would remove.
+pub fn trim_piece(s: &Sketch, e: EntityId, click: DVec2) -> Vec<DVec2> {
+    let whole = crate::silhouette::sample(s, e);
+    let (Some(curve), true) = (curve_of(s, e), whole.len() > 1) else { return whole };
+    let (end, ring) = match curve {
+        Curve::Seg(..) => (1.0, false),
+        Curve::Arc(_, _, _, sw) => (sw, matches!(s.entities[e].kind, EntityKind::Circle { .. })),
+    };
+    let tc = param(&curve, click);
+    let tc = if !ring && matches!(curve, Curve::Arc(..)) && tc > end { if tc - end > (TAU - end) / 2.0 { 0.0 } else { end } } else { tc };
+    let mut t: Vec<f64> = intersections(s, e).into_iter().map(|h| param(&curve, h.0)).filter(|t| ring || (*t > 1e-6 * end && *t < end * (1.0 - 1e-6))).collect();
+    t.sort_by(f64::total_cmp);
+    t.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    if ring && t.len() < 2 {
+        return whole;
+    }
+    let lo = t.iter().rev().find(|x| **x < tc).copied();
+    let hi = t.iter().find(|x| **x > tc).copied();
+    let (lo, hi) = if ring {
+        let lo = lo.unwrap_or(t[t.len() - 1] - TAU);
+        (lo, hi.unwrap_or(t[0] + TAU))
+    } else {
+        (lo.unwrap_or(0.0), hi.unwrap_or(end))
+    };
+    let at = |t: f64| match curve {
+        Curve::Seg(a, b) => a + (b - a) * t,
+        Curve::Arc(c, r, a0, _) => c + DVec2::from_angle(a0 + t) * r,
+    };
+    let n = if matches!(curve, Curve::Seg(..)) { 1 } else { 32 };
+    (0..=n).map(|i| at(lo + (hi - lo) * i as f64 / n as f64)).collect()
+}
+
+/// What a path crosses, and where (Power trim).
+pub fn crossed(s: &Sketch, from: DVec2, to: DVec2) -> Vec<(EntityId, DVec2)> {
+    if from.distance(to) < 1e-12 {
+        return vec![];
+    }
+    let path = Curve::Seg(from, to);
+    let mut out = vec![];
+    for (e, x) in s.live_entities().filter(|(_, x)| x.reference.is_none()) {
+        if matches!(x.kind, EntityKind::Point { .. }) {
+            continue;
+        }
+        match curve_of(s, e) {
+            Some(c) => out.extend(intersect(&path, &c).into_iter().map(|p| (e, p))),
+            None => {
+                let pts = s.spline_samples(e);
+                out.extend(pts.windows(2).flat_map(|w| intersect(&path, &Curve::Seg(w[0], w[1]))).map(|p| (e, p)).take(1));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.1.distance(from).total_cmp(&b.1.distance(from)));
+    out
+}
+
+/// Trim or extend two entities until they meet in a corner. What was clicked
+/// of each stays.
+pub fn trim_corner(s: &mut Sketch, one: (EntityId, DVec2), two: (EntityId, DVec2)) -> Result<(), String> {
+    if one.0 == two.0 {
+        return Err("Select two different entities.".into());
+    }
+    for e in [one.0, two.0] {
+        if ends(s, e).is_none() {
+            return Err("A corner can be made of lines and arcs only.".into());
+        }
+        if s.entities[e].converted.is_some() {
+            return Err("Converted entities cannot be trimmed to a corner.".into());
+        }
+    }
+    let full = |c: Curve| match c {
+        Curve::Seg(a, b) => {
+            let d = (b - a).normalize_or_zero() * 1e4;
+            Curve::Seg(a - d, b + d)
+        }
+        Curve::Arc(c, r, ..) => Curve::Arc(c, r, 0.0, TAU),
+    };
+    let (a, b) = (curve_of(s, one.0).unwrap(), curve_of(s, two.0).unwrap());
+    let reach = |p: &DVec2| p.distance(one.1) + p.distance(two.1);
+    let x = intersect(&full(a), &full(b)).into_iter().min_by(|p, q| reach(p).total_cmp(&reach(q))).ok_or("These entities do not meet.")?;
+    // The end that moves: the one beyond the corner, seen from the click.
+    let mut moved = vec![];
+    for (e, click) in [one, two] {
+        let (pa, pb) = ends(s, e).unwrap();
+        let c = curve_of(s, e).unwrap();
+        let first = match c {
+            Curve::Seg(..) => param(&c, x) < param(&c, click),
+            Curve::Arc(_, _, _, sw) => {
+                let (tx, tc) = (param(&c, x), param(&c, click));
+                // Outside of the arc: the nearer end goes there.
+                if tx > sw { TAU - tx < tx - sw } else { tx < tc }
+            }
+        };
+        let other = s.p(if first { pb } else { pa });
+        if other.distance(x) < 1e-7 {
+            return Err("Nothing of this entity would be left.".into());
+        }
+        moved.push((e, first, if first { pa } else { pb }));
+    }
+    let n = s.constraints.len();
+    let shared = moved[0].2 == moved[1].2;
+    if shared && s.p(moved[0].2).distance(x) < 1e-7 {
+        return Ok(());
+    }
+    let np = new_point_on(s, x, None);
+    for (e, first, old) in moved {
+        if old == np {
+            continue;
+        }
+        drop_point_constraints_for(s, e, old);
+        if first { set_start(s, e, np) } else { set_end(s, e, np) }
+        cleanup_point(s, old);
+    }
+    settle(s, n);
+    Ok(())
+}
+
+/// Remove what of `e` lies between two others, or all but that.
+pub fn trim_between(s: &mut Sketch, e: EntityId, bounds: [EntityId; 2], inside: bool) -> Result<(), String> {
+    if bounds.contains(&e) {
+        return Err("This is one of the boundaries.".into());
+    }
+    let curve = curve_of(s, e).ok_or("Only lines, arcs and circles can be trimmed like this.")?;
+    let hits: Vec<(DVec2, EntityId)> = intersections(s, e).into_iter().filter(|h| bounds.contains(&h.1)).collect();
+    let ring = matches!(s.entities[e].kind, EntityKind::Circle { .. });
+    let end = match curve {
+        Curve::Seg(..) => 1.0,
+        Curve::Arc(_, _, _, sw) => sw,
+    };
+    let mut on: Vec<(f64, DVec2, EntityId)> = hits.into_iter().map(|(p, o)| (param(&curve, p), p, o)).filter(|h| ring || (h.0 > 1e-6 * end && h.0 < end * (1.0 - 1e-6))).collect();
+    on.sort_by(|a, b| a.0.total_cmp(&b.0));
+    on.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+    if on.len() < 2 || bounds.iter().any(|b| !on.iter().any(|h| h.2 == *b)) {
+        return Err("The entity must cross both boundaries.".into());
+    }
+    let at = |t: f64| match curve {
+        Curve::Seg(a, b) => a + (b - a) * t,
+        Curve::Arc(c, r, a0, _) => c + DVec2::from_angle(a0 + t) * r,
+    };
+    if ring {
+        return Err("A circle has no ends: use Trim to closest.".into());
+    }
+    // The nearest crossing of each.
+    let pair = on.iter().zip(on.iter().skip(1)).find(|(a, b)| a.2 != b.2).map(|(a, b)| (*a, *b)).ok_or("The entity must cross both boundaries.")?;
+    let (a, b) = pair;
+    if inside {
+        trim_at(s, e, at((a.0 + b.0) / 2.0), vec![(a.1, a.2), (b.1, b.2)]);
+    } else {
+        // The far end first: it does not move the parameters of the other.
+        let late = at((b.0 + end) / 2.0);
+        let early = at(a.0 / 2.0);
+        trim_at(s, e, late, vec![(b.1, b.2)]);
+        trim_at(s, e, early, vec![(a.1, a.2)]);
+    }
+    Ok(())
+}
+
+fn trim_at(s: &mut Sketch, e: EntityId, click: DVec2, hits: Vec<(DVec2, EntityId)>) -> bool {
     if s.entities[e].converted.is_some() {
         // Trimming breaks the On Edge link; the pieces stay fixed in place.
         let (np, nc) = (s.points.len(), s.constraints.len());
         s.entities[e].converted = None;
-        let changed = trim(s, e, click);
+        let changed = trim_at(s, e, click, hits);
         s.points[np..].iter_mut().for_each(|p| p.fixed = true);
         s.constraints[nc..].iter_mut().for_each(|c| c.deleted = true);
         return changed;
@@ -183,7 +344,6 @@ pub fn trim(s: &mut Sketch, e: EntityId, click: DVec2) -> bool {
         return true;
     };
     let tc = param(&curve, click);
-    let hits = intersections(s, e);
     let kind = s.entities[e].kind;
     match (curve, kind) {
         (Curve::Seg(..), EntityKind::Line { a, b }) | (Curve::Arc(..), EntityKind::Arc { start: a, end: b, .. }) => {

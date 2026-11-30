@@ -51,9 +51,9 @@ pub fn bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
                     }
                 }
                 ui.separator();
-                ui.radio_value(&mut cad.display, DisplayStyle::ShadedEdges, "Shaded With Edges");
-                ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
-                ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
+                for (d, t) in DisplayStyle::ALL {
+                    ui.radio_value(&mut cad.display, d, t);
+                }
                 ui.checkbox(&mut cad.perspective, "Perspective");
             });
             ui.menu_button("Evaluate", |ui| {

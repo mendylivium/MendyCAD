@@ -7,7 +7,6 @@ use mendy_document::sketch::{Constraint, DefinitionState};
 use mendy_document::*;
 
 use crate::commands::{NO_SKETCH, sel_to_plane};
-use crate::scene::fmt_mm;
 use crate::state::*;
 use crate::ui::{Removed, group_opt, mm_field, num_field, sel_list};
 
@@ -131,7 +130,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::Stock { .. } => false,
+        Extra::Stock { .. } | Extra::Imported { .. } => false,
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => match body.filter(|m| deleting || !m.surface) {
             Some(m) => {
                 flip(bodies, m, |t| near(t, &m));
@@ -283,7 +282,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 r.from(tools);
             }
         }
-        Extra::Stock { .. } => {}
+        Extra::Stock { .. } | Extra::Imported { .. } => {}
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => r.from(bodies),
         Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } => *sketch = NO_SKETCH,
         Extra::Thread { edge, .. } => *edge = None,
@@ -396,7 +395,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Main Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the body to keep"));
             group_opt(ui, "Bodies to Combine", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the other bodies"));
         }
-        Extra::Stock { .. } => {}
+        Extra::Stock { .. } | Extra::Imported { .. } => {}
         Extra::DeleteBody { bodies, keep } => {
             group_opt(ui, "Type", |ui| {
                 ui.radio_value(keep, false, "Delete bodies");
@@ -667,7 +666,7 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
             .map(|sk| {
                 sk.live_constraints()
                     .map(|(i, c)| {
-                        let value = c.kind.display_value().map(|v| format!("  {}", fmt_mm(v))).unwrap_or_default();
+                        let value = c.kind.display_value().map(|v| format!("  {}", crate::scene::fmt_dim(&c.kind, v))).unwrap_or_default();
                         (i, format!("{}{value}{}", c.kind.name(), if c.driven { "  (driven)" } else { "" }), sk.report.bad_constraints.contains(&i))
                     })
                     .collect()

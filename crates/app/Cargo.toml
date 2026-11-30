@@ -11,6 +11,7 @@ name = "mendy_app"
 mendy-document = { path = "../document" }
 mendy-kernel = { path = "../kernel" }
 glam.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Must be listed here: Bevy's macros do not look at the target sections below.
 # Those only add the features.

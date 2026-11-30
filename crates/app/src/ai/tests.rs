@@ -286,7 +286,7 @@ fn settings() {
 #[test]
 fn models_of_a_provider() {
     let (url, asked) = provider(vec![(200, r#"{"data":[{"id":"models/b"},{"id":"a"}]}"#.into()), (200, "<html>".into())]);
-    assert_eq!(api::models(&way(api::Kind::OpenAi, &url)).unwrap(), ["a", "b"]);
+    assert_eq!(api::models(&way(api::Kind::OpenAi, &url)).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>(), ["a", "b"]);
     assert!(asked.recv().unwrap().0.starts_with("GET /models"));
     assert!(api::models(&way(api::Kind::OpenAi, &url)).is_err());
 }
@@ -393,4 +393,35 @@ fn files_as_attachments() {
     let a = attach::file("photo.png", png).unwrap().image.unwrap();
     assert!(a.1.len() / 4 * 3 <= 3_500_000);
     assert!(attach::file("bad.png", [&[0x89, b'P', b'N', b'G'][..], &vec![0; 4_000_000]].concat()).is_err());
+}
+
+#[test]
+fn models_that_cannot_build_are_left_out() {
+    let list = r#"{"data":[{"id":"x/no-tools","supported_parameters":["seed"],"architecture":{"input_modalities":["text"]}},{"id":"x/blind:free","supported_parameters":["tools"],"architecture":{"input_modalities":["text"]},"pricing":{"prompt":"0","completion":"0"}},{"id":"x/all","supported_parameters":["tools"],"architecture":{"input_modalities":["text","image"]},"pricing":{"prompt":"0.1","completion":"0.2"}},{"id":"x/all:batch","supported_parameters":["tools"]}]}"#;
+    let (url, _a) = provider(vec![(200, list.into())]);
+    let l = api::models(&way(api::Kind::OpenAi, &url)).unwrap();
+    assert_eq!(l, [api::Model { id: "x/all".into(), sees: Some(true), free: false }, api::Model { id: "x/blind:free".into(), sees: Some(false), free: true }]);
+    let ids = |t: &str| settings::fitting(&l, t).into_iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(""), ["x/all", "x/blind:free"]);
+    assert_eq!((ids("ALL"), ids("free x"), ids("b x/")), (vec!["x/all".to_string()], vec!["x/blind:free".into()], vec!["x/blind:free".into()]));
+    assert!(ids("nothing").is_empty());
+}
+
+#[test]
+fn a_model_without_eyes_is_asked_again_without_pictures() {
+    let (_g, mut cad, mut kernel) = fresh();
+    let call = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "a", "function": { "name": "render_view", "arguments": "{\"width\":64}" } }] }, "finish_reason": "tool_calls" }] });
+    let refuse = (404, r#"{"error":{"message":"No endpoints found that support image input","code":404}}"#.to_string());
+    let (url, asked) = provider(vec![(200, sse(&[call])), refuse, (200, sse(&[json!({ "choices": [{ "delta": { "content": "ok" }, "finish_reason": "stop" }] })]))]);
+    crate::mcp::perform(&mut cad, &mut kernel, "new_document", &json!({ "kind": "part" }));
+    talk(&way(api::Kind::OpenAi, &url), "x", &mut cad, &mut kernel, true).unwrap();
+    let named = |v: &Value| v["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "render_view");
+    let a: Vec<Value> = (0..3).map(|_| asked.recv().unwrap().1).collect();
+    assert!(named(&a[0]) && a[1].to_string().contains("image_url"));
+    assert!(!named(&a[2]) && !a[2].to_string().contains("image_url") && a[2].to_string().contains("cannot see pictures"));
+    assert_eq!(a[1]["messages"].as_array().unwrap().len(), a[2]["messages"].as_array().unwrap().len());
+    // Without tools there is nothing it could do.
+    let (url, _a) = provider(vec![(404, r#"{"error":{"message":"No endpoints found that support tool use. Try disabling x.","code":404}}"#.into())]);
+    let e = talk(&way(api::Kind::OpenAi, &url), "x", &mut cad, &mut kernel, true).unwrap_err();
+    assert!(e.contains("cannot use tools"), "{e}");
 }

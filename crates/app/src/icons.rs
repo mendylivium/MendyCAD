@@ -66,6 +66,9 @@ pub enum Icon {
     ViewCube,
     Display,
     Eye,
+    Appearance,
+    Decal,
+    Scene,
     New,
     Open,
     Save,
@@ -572,6 +575,28 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Eye => {
             painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.5), vec2(r.width() * 0.42, r.height() * 0.22), ink));
             painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.13, BLUE);
+        }
+        Icon::Appearance => {
+            let (c, k) = (p(r, 0.5, 0.5), r.width() * 0.42);
+            for (i, a) in [Color32::from_rgb(60, 90, 190), Color32::from_rgb(90, 130, 225), Color32::from_rgb(130, 170, 245), Color32::from_rgb(190, 215, 255)].into_iter().enumerate() {
+                let t = i as f32 / 4.0;
+                painter.circle_filled(c - vec2(k, k) * 0.32 * t, k * (1.0 - 0.8 * t), a);
+            }
+            painter.circle_stroke(c, k, Stroke::new(1.0, INK));
+        }
+        Icon::Decal => {
+            painter.rect(Rect::from_min_max(p(r, 0.12, 0.18), p(r, 0.88, 0.82)), 1.0, Color32::from_rgb(225, 238, 252), ink, StrokeKind::Inside);
+            painter.add(Shape::convex_polygon(vec![p(r, 0.18, 0.76), p(r, 0.42, 0.42), p(r, 0.66, 0.76)], Color32::from_rgb(70, 150, 90), Stroke::NONE));
+            painter.add(Shape::convex_polygon(vec![p(r, 0.5, 0.76), p(r, 0.68, 0.54), p(r, 0.84, 0.76)], Color32::from_rgb(50, 120, 75), Stroke::NONE));
+            painter.circle_filled(p(r, 0.7, 0.34), r.width() * 0.08, Color32::from_rgb(250, 180, 40));
+        }
+        Icon::Scene => {
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.14), p(r, 0.92, 0.6)), 1.0, Color32::from_rgb(150, 195, 245));
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.6), p(r, 0.92, 0.86)), 1.0, Color32::from_rgb(196, 200, 206));
+            painter.add(Shape::ellipse_filled(p(r, 0.5, 0.74), vec2(r.width() * 0.24, r.height() * 0.05), Color32::from_black_alpha(70)));
+            painter.circle_filled(p(r, 0.5, 0.52), r.width() * 0.2, Color32::from_rgb(90, 130, 225));
+            painter.circle_filled(p(r, 0.44, 0.45), r.width() * 0.07, Color32::from_rgb(200, 220, 255));
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.08, 0.14), p(r, 0.92, 0.86)), 1.0, Stroke::new(1.0, INK), StrokeKind::Inside);
         }
         Icon::New => {
             poly(painter, r, &[(0.2, 0.08), (0.62, 0.08), (0.82, 0.28), (0.82, 0.92), (0.2, 0.92)], Color32::WHITE, Stroke::new(1.0, INK));

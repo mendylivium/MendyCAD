@@ -31,6 +31,16 @@ pub enum Sel {
     CompPattern(u32),
 }
 
+/// The ways of Trim Entities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimMode {
+    Power,
+    Corner,
+    Inside,
+    Outside,
+    Closest,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SketchTool {
     Select,
@@ -149,6 +159,12 @@ pub struct ToolState {
     pub offset_flip: bool,
     /// Model faces and sketch texts (by their points) to offset.
     pub offset_shapes: Vec<Sel>,
+    /// Trim: the boundaries, the first of two for a corner and where it was
+    /// clicked, and the way of the mouse (Power trim).
+    pub trim_bounds: Vec<EntityId>,
+    pub trim_first: Option<(EntityId, DVec2)>,
+    pub trim_path: Vec<DVec2>,
+    pub trim_done: bool,
     /// Sketch Fillet and Chamfer: pairs of lines.
     pub corners: Vec<(EntityId, EntityId)>,
     /// Convert Entities: model edges and faces.
@@ -323,6 +339,19 @@ pub enum DisplayStyle {
     ShadedEdges,
     Shaded,
     Wireframe,
+    HiddenVisible,
+    HiddenRemoved,
+}
+
+impl DisplayStyle {
+    /// As they are listed in the menus.
+    pub const ALL: [(DisplayStyle, &'static str); 5] = [
+        (DisplayStyle::ShadedEdges, "Shaded With Edges"),
+        (DisplayStyle::Shaded, "Shaded"),
+        (DisplayStyle::HiddenRemoved, "Hidden Lines Removed"),
+        (DisplayStyle::HiddenVisible, "Hidden Lines Visible"),
+        (DisplayStyle::Wireframe, "Wireframe"),
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,7 +416,19 @@ pub struct Cad {
     pub context_menu: Option<(Vec2, Option<Sel>)>,
     pub mass_props: bool,
     pub about: bool,
-    pub options: bool,
+    pub options: Option<Box<crate::prefs_ui::Draft>>,
+    /// A question that is open, what was answered so far, and what asked.
+    pub prompt: Option<crate::prompt::Prompt>,
+    pub answers: Vec<(String, crate::platform::Answer)>,
+    pub pending: Option<crate::prompt::Next>,
+    pub quit: bool,
+    /// How the model looks, and the DisplayManager.
+    pub looks: crate::looks::Looks,
+    pub look_edit: Option<Box<crate::looks_ui::Edit>>,
+    pub show_display: bool,
+    pub display_tab: crate::looks_ui::Tab,
+    pub scene_drag: Option<()>,
+    pub notice: Option<crate::import_ui::Notice>,
     /// Sketch-space cursor position (status bar).
     pub cursor_sk: Option<DVec2>,
     pub rename: Option<(FeatureId, String)>,
@@ -402,6 +443,7 @@ pub struct Cad {
     pub offset_silhouette: bool,
     /// Offset whole chains, rather than only what is picked.
     pub offset_chain: bool,
+    pub trim_mode: TrimMode,
     pub equations_open: bool,
     pub eq_editing: bool,
     pub eq_errors: Vec<String>,
@@ -483,7 +525,7 @@ pub struct Cad {
 impl Default for Cad {
     fn default() -> Self {
         Cad {
-            doc: Document::new("Part1"),
+            doc: Document { units: crate::prefs::get().units, color: crate::prefs::get().part, ..Document::new("Part1") },
             out: BuildOutput::default(),
             out_version: 0,
             needs_rebuild: true,
@@ -498,22 +540,32 @@ impl Default for Cad {
             path: None,
             dirty_file: false,
             status: String::new(),
-            display: DisplayStyle::ShadedEdges,
-            perspective: false,
+            display: crate::prefs::get().display(),
+            perspective: crate::prefs::get().perspective,
             home: true,
             compact_tree: false,
             pm_hot: None,
-            show_planes: false,
-            show_relations: true,
+            show_planes: crate::prefs::get().planes,
+            show_relations: crate::prefs::get().relations,
             cm_tab: CmTab::Features,
             last_command: None,
-            reverse_wheel: false,
+            reverse_wheel: crate::prefs::get().reverse_wheel,
             shortcut_bar: None,
             orientation_popup: false,
             context_menu: None,
             mass_props: false,
             about: false,
-            options: false,
+            options: None,
+            notice: None,
+            prompt: None,
+            answers: vec![],
+            pending: None,
+            quit: false,
+            looks: Default::default(),
+            look_edit: None,
+            show_display: false,
+            display_tab: crate::looks_ui::Tab::Appearances,
+            scene_drag: None,
             cursor_sk: None,
             rename: None,
             view_requests: vec![],
@@ -524,6 +576,7 @@ impl Default for Cad {
             offset_both: false,
             offset_silhouette: false,
             offset_chain: true,
+            trim_mode: TrimMode::Closest,
             equations_open: false,
             eq_editing: false,
             eq_errors: vec![],

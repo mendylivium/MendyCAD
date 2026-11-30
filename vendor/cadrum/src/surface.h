@@ -24,4 +24,7 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out);
 // Solid between two coaxial cylinders, bounded by a loop of (angle, height) points.
 std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double r1, double r2, rust::Slice<const double> data);
 
+// A body of triangles that share their points; flat parts become one face.
+std::unique_ptr<std::vector<TopoDS_Solid>> make_mesh_body(rust::Slice<const double> points, rust::Slice<const uint32_t> triangles);
+
 } // namespace cadrum

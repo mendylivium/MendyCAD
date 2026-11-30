@@ -1,0 +1,133 @@
+//! Questions in the middle of the window. Nothing waits for the answer: what
+//! asked is simply done again once it is there.
+
+use bevy_egui::egui::{self, Align2, Color32, FontId, RichText, Stroke, pos2, vec2};
+
+use crate::commands;
+use crate::icons::{Icon, paint};
+use crate::platform::Answer;
+use crate::state::Cad;
+
+/// What wanted to know, to be done again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Next {
+    Quit,
+    NewPart,
+    NewAssembly,
+    Open,
+    Close,
+    OpenPath(std::path::PathBuf),
+    Drop(std::path::PathBuf),
+    /// Save Bodies made this assembly.
+    Made(String, Option<std::path::PathBuf>, String),
+    Back,
+    MakeAssembly,
+}
+
+#[derive(Clone, Debug)]
+pub struct Prompt {
+    pub name: String,
+    next: Next,
+}
+
+/// Save what has this name? Cancel, as long as it is not known.
+pub fn ask(cad: &mut Cad, name: &str, next: Next) -> Answer {
+    if let Some(a) = cad.answers.iter().find(|a| a.0 == name) {
+        return a.1;
+    }
+    let next = cad.pending.clone().unwrap_or(next);
+    cad.prompt = Some(Prompt { name: name.to_string(), next });
+    Answer::Cancel
+}
+
+pub fn answer(cad: &mut Cad, a: Answer) {
+    let Some(p) = cad.prompt.take() else { return };
+    if a == Answer::Cancel {
+        cad.answers.clear();
+        return;
+    }
+    cad.answers.push((p.name, a));
+    match p.next {
+        Next::Quit => cad.quit = commands::confirm_discard(cad, Next::Quit),
+        Next::NewPart => commands::new_doc(cad),
+        Next::NewAssembly => crate::assembly::new_assembly(cad),
+        Next::Open => commands::open_doc(cad),
+        Next::Close => commands::close_doc(cad),
+        Next::OpenPath(p) => crate::bodies::open_source(cad, p),
+        Next::Drop(p) => crate::import_ui::drop_file(cad, p),
+        Next::Made(name, path, text) => crate::bodies::open_made(cad, name, path, text),
+        Next::Back => {
+            crate::assembly::back(cad);
+        }
+        Next::MakeAssembly => crate::assembly::make_from_part(cad),
+    }
+    if cad.prompt.is_none() {
+        cad.answers.clear();
+    }
+}
+
+/// A modal window in the colors of the program.
+pub fn modal<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let frame = egui::Frame::new().fill(Color32::from_rgb(248, 248, 249)).stroke(Stroke::new(1.0, Color32::from_rgb(150, 156, 168))).corner_radius(4.0).shadow(ctx.global_style().visuals.window_shadow);
+    egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(Color32::from_black_alpha(70)).show(ctx, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, Color32::from_rgb(232, 234, 238));
+        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, Color32::from_rgb(205, 208, 214)));
+        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(13.0), Color32::from_rgb(40, 44, 52));
+        egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 16, bottom: 14 }).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            add(ui)
+        }).inner
+    }).inner
+}
+
+pub fn button(ui: &mut egui::Ui, text: &str, main: bool) -> bool {
+    let b = if main {
+        egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(Color32::from_rgb(0, 102, 204))
+    } else {
+        egui::Button::new(text)
+    };
+    ui.add(b.min_size(vec2(92.0, 28.0))).clicked()
+}
+
+pub fn window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(p) = cad.prompt.clone() else { return };
+    let mut out = None;
+    modal(ctx, "prompt", "Mendy CAD", 400.0, |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 21.0, Color32::from_rgb(226, 238, 251));
+            paint(ui.painter(), egui::Rect::from_center_size(r.center(), vec2(24.0, 24.0)), Icon::Save, true);
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(format!("Save changes to {}?", p.name)).size(14.5).strong()).wrap());
+                ui.label(RichText::new("What is not saved will be lost.").weak());
+            });
+        });
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if button(ui, "Cancel", false) {
+                out = Some(Answer::Cancel);
+            }
+            if button(ui, "Don't Save", false) {
+                out = Some(Answer::Discard);
+            }
+            if button(ui, "Save", true) {
+                out = Some(Answer::Save);
+            }
+        });
+    });
+    ctx.input(|i| {
+        if i.key_pressed(egui::Key::Escape) {
+            out = Some(Answer::Cancel);
+        } else if i.key_pressed(egui::Key::Enter) && out.is_none() {
+            out = Some(Answer::Save);
+        }
+    });
+    if let Some(a) = out {
+        answer(cad, a);
+    }
+}

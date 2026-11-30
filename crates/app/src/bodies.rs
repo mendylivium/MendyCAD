@@ -217,12 +217,19 @@ pub fn save(cad: &mut Cad, d: &SaveBodies) -> Result<(), String> {
             std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
-    if d.assembly && d.open && commands::confirm_discard(cad) {
+    if d.assembly && d.open {
         let path = (!platform::WEB).then_some(asm_path);
-        crate::assembly::opened(cad, platform::Opened { pick: platform::Pick::Part, name: format!("{}.{}", d.assembly_name, asm_doc::EXT), path, text: Ok(asm.to_json()) });
+        open_made(cad, format!("{}.{}", d.assembly_name, asm_doc::EXT), path, asm.to_json());
     }
     cad.set_status(format!("Saved {} file(s)", files.len()));
     Ok(())
+}
+
+/// The assembly that was made.
+pub fn open_made(cad: &mut Cad, name: String, path: Option<PathBuf>, text: String) {
+    if commands::confirm_discard(cad, crate::prompt::Next::Made(name.clone(), path.clone(), text.clone())) {
+        crate::assembly::opened(cad, platform::Opened { pick: platform::Pick::Part, name, path, text: Ok(text) });
+    }
 }
 
 /// A part that was saved from the same place before: only its link changes.
@@ -262,7 +269,7 @@ pub fn source_of(cad: &Cad, id: FeatureId) -> Option<PathBuf> {
 }
 
 pub fn open_source(cad: &mut Cad, path: PathBuf) {
-    if !commands::confirm_discard(cad) {
+    if !commands::confirm_discard(cad, crate::prompt::Next::OpenPath(path.clone())) {
         return;
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));

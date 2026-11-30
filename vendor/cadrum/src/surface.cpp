@@ -44,13 +44,17 @@
 #include <TopoDS_Shell.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir2d.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 #include <gp_XY.hxx>
 #include <gp_XYZ.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <algorithm>
+#include <map>
+#include <utility>
 #include <cmath>
 #include <stdexcept>
 
@@ -95,6 +99,58 @@ std::unique_ptr<std::vector<TopoDS_Solid>> make_surface_prism(const std::vector<
         }
     }
     if (out->empty()) throw std::runtime_error("nothing to extrude");
+    return out;
+}
+
+std::unique_ptr<std::vector<TopoDS_Solid>> make_mesh_body(rust::Slice<const double> points, rust::Slice<const uint32_t> triangles) {
+    BRep_Builder builder;
+    auto at = [&](uint32_t i) { return gp_Pnt(points[3 * size_t(i)], points[3 * size_t(i) + 1], points[3 * size_t(i) + 2]); };
+    for (uint32_t i : triangles) {
+        if (3 * size_t(i) + 2 >= points.size()) throw std::runtime_error("a triangle has no points");
+    }
+    std::vector<TopoDS_Vertex> vertices(points.size() / 3);
+    std::map<std::pair<uint32_t, uint32_t>, TopoDS_Edge> edges;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+        const gp_Pnt p[3] = {at(triangles[t]), at(triangles[t + 1]), at(triangles[t + 2])};
+        const gp_Vec n = gp_Vec(p[0], p[1]).Crossed(gp_Vec(p[0], p[2]));
+        if (n.Magnitude() < 1e-14) continue;
+        TopoDS_Wire wire;
+        builder.MakeWire(wire);
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t i = triangles[t + k], j = triangles[t + (k + 1) % 3];
+            for (uint32_t v : {i, j}) {
+                if (vertices[v].IsNull()) builder.MakeVertex(vertices[v], at(v), 1e-7);
+            }
+            auto found = edges.find({std::min(i, j), std::max(i, j)});
+            if (found == edges.end()) {
+                BRepBuilderAPI_MakeEdge maker(vertices[std::min(i, j)], vertices[std::max(i, j)]);
+                if (!maker.IsDone()) throw std::runtime_error("an edge could not be made");
+                found = edges.insert({{std::min(i, j), std::max(i, j)}, maker.Edge()}).first;
+            }
+            builder.Add(wire, found->second.Oriented(i < j ? TopAbs_FORWARD : TopAbs_REVERSED));
+        }
+        wire.Closed(true);
+        BRepBuilderAPI_MakeFace face(gp_Pln(p[0], gp_Dir(n)), wire, true);
+        if (!face.IsDone()) throw std::runtime_error("a triangle could not be made");
+        builder.Add(shell, face.Face());
+    }
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    const TopoDS_Solid rough = carry(shell);
+    // Flat parts become one face. If that fails, the triangles remain.
+    try {
+        ShapeUpgrade_UnifySameDomain unify(rough, true, true, false);
+        unify.SetAngularTolerance(1e-4);
+        unify.SetLinearTolerance(1e-5);
+        unify.Build();
+        TopExp_Explorer x(unify.Shape(), TopAbs_SOLID);
+        if (x.More() && BRep_Tool::IsClosed(rough) == BRep_Tool::IsClosed(x.Current())) {
+            out->push_back(TopoDS::Solid(x.Current()));
+        }
+    } catch (const Standard_Failure&) {
+    }
+    if (out->empty()) out->push_back(rough);
     return out;
 }
 

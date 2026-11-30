@@ -106,6 +106,8 @@ pub struct DimInfo {
     /// `D1@Sketch1`
     pub name: String,
     pub value: f64,
+    /// A length in mm, rather than an angle or a number of things.
+    pub length: bool,
 }
 
 // ---------------------------------------------------------------------
@@ -540,10 +542,10 @@ impl Document {
     pub fn dims(&self) -> Vec<DimInfo> {
         let mut out = vec![];
         for f in &self.features {
-            let mut push = |index: usize, value: f64| out.push(DimInfo { key: DimKey { feature: f.id, index }, name: format!("D{index}@{}", f.name), value });
+            let mut push = |index: usize, value: f64, length: bool| out.push(DimInfo { key: DimKey { feature: f.id, index }, name: format!("D{index}@{}", f.name), value, length });
             if let FeatureKind::Sketch { sketch, .. } = &f.kind {
                 for (n, c) in sketch_dims(sketch) {
-                    push(n, sketch.constraints[c].kind.display_value().unwrap_or(0.0));
+                    push(n, sketch.constraints[c].kind.display_value().unwrap_or(0.0), !matches!(sketch.constraints[c].kind, Constraint::Angle { .. }));
                 }
             } else {
                 let mut k = f.kind.clone();
@@ -552,7 +554,16 @@ impl Document {
                         Slot::Real(v) => *v,
                         Slot::Count(c) => *c as f64,
                     };
-                    push(i + 1, v);
+                    let length = match &f.kind {
+                        FeatureKind::Extra(e) => e.clone().numbers().get(i).is_some_and(|n| !matches!(n.0, "Factor" | "Instances" | "Angle" | "Revolutions" | "Taper" | "Sides" | "Stagger Angle")),
+                        FeatureKind::Helix { .. } => i == 0,
+                        FeatureKind::Revolve { .. } | FeatureKind::CircularPattern { .. } => false,
+                        FeatureKind::CopyBody { .. } => i < 3,
+                        FeatureKind::Hole { .. } => i != 5,
+                        FeatureKind::LinearPattern { .. } => i % 2 == 0,
+                        _ => true,
+                    };
+                    push(i + 1, v, length);
                 }
             }
         }

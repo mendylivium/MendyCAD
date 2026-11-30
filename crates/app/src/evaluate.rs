@@ -137,7 +137,7 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
             }
             Some((_, Ok(v))) => {
                 for (i, c) in v.iter().enumerate() {
-                    ui.label(egui::RichText::new(format!("Interference{}:  {} mm³", i + 1, fmt_mm(c.volume))).color(Color32::from_rgb(190, 0, 0)));
+                    ui.label(egui::RichText::new(format!("Interference{}:  {}", i + 1, u().volume(c.volume))).color(Color32::from_rgb(190, 0, 0)));
                     ui.label(format!("    {}  with  {}", cad.body_name(c.a), cad.body_name(c.b)));
                 }
             }
@@ -377,7 +377,7 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         out.push(if hit < cad.eval.thin as f32 { red } else { blue });
     }
     cad.eval.tri_colors = out;
-    cad.eval.color_note = if least.is_finite() { format!("Thinnest place: about {} mm", fmt_mm(least as f64)) } else { String::new() };
+    cad.eval.color_note = if least.is_finite() { format!("Thinnest place: about {} {}", fmt_mm(least as f64), sym()) } else { String::new() };
 }
 
 // ---------------------------------------------------------------------
@@ -385,7 +385,15 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
 // ---------------------------------------------------------------------
 
 /// Eigenvalues of a symmetric matrix (Jacobi), smallest first.
-pub fn principal(mut m: [[f64; 3]; 3]) -> [f64; 3] {
+pub fn u() -> crate::units::Units {
+    crate::units::now()
+}
+
+fn sym() -> &'static str {
+    crate::units::sym()
+}
+
+fn principal(mut m: [[f64; 3]; 3]) -> [f64; 3] {
     for _ in 0..30 {
         for (p, q) in [(0, 1), (0, 2), (1, 2)] {
             if m[p][q].abs() < 1e-12 * (m[0][0].abs() + m[1][1].abs() + m[2][2].abs()) {
@@ -463,10 +471,10 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         } else {
             ui.label(format!("Density = {density} kilograms per cubic meter"));
         }
-        ui.label(format!("Mass = {:.3} grams", mass));
-        ui.label(format!("Volume = {} cubic millimeters", fmt_mm(vol)));
-        ui.label(format!("Surface area = {} square millimeters", fmt_mm(area)));
-        ui.label(format!("Center of mass: ( {}, {}, {} ) mm", fmt_mm(c.x), fmt_mm(c.y), fmt_mm(c.z)));
+        ui.label(format!("Mass = {}", u().mass(mass)));
+        ui.label(format!("Volume = {}", u().volume(vol)));
+        ui.label(format!("Surface area = {}", u().area(area)));
+        ui.label(format!("Center of mass: ( {}, {}, {} ) {}", fmt_mm(c.x), fmt_mm(c.y), fmt_mm(c.z), sym()));
         let mut at_origin = [[0.0; 3]; 3];
         for i in &used {
             for r in 0..3 {
@@ -501,12 +509,12 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         ui.separator();
         if let Some((lo, hi)) = cad.out.bbox {
             let d = hi - lo;
-            ui.label(format!("Bounding box = {} × {} × {} mm", fmt_mm(d.x), fmt_mm(d.y), fmt_mm(d.z)));
+            ui.label(format!("Bounding box = {} × {} × {} {}", fmt_mm(d.x), fmt_mm(d.y), fmt_mm(d.z), sym()));
         }
         if all.len() > 1 {
             ui.label(format!("Bodies = {}", all.len()));
             for i in used {
-                ui.label(format!("    {}:  {} mm³,  {:.3} g", cad.body_name(i), fmt_mm(all[i].volume), all[i].volume * rho(i)));
+                ui.label(format!("    {}:  {},  {}", cad.body_name(i), u().volume(all[i].volume), u().mass(all[i].volume * rho(i))));
             }
         }
     });
@@ -602,10 +610,10 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
             Sel::Edge(e) => {
                 let Some(e) = cad.out.edges.get(*e) else { continue };
                 let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
-                lines.push(format!("Edge<{}>   Length: {} mm", i + 1, fmt_mm(len)));
+                lines.push(format!("Edge<{}>   Length: {} {}", i + 1, fmt_mm(len), sym()));
                 let r = e.edge_ref();
                 if let Some((c, r)) = circle(e) {
-                    lines.push(format!("    Diameter: {}   Radius: {} mm", fmt_mm(r * 2.0), fmt_mm(r)));
+                    lines.push(format!("    Diameter: {}   Radius: {} {}", fmt_mm(r * 2.0), fmt_mm(r), sym()));
                     lines.push(format!("    Center: {}", xyz(c)));
                     centers.push(c);
                 } else if (r.a.distance(r.b) - len).abs() < 1e-6 * len.max(1.0) {
@@ -617,11 +625,11 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
             Sel::Face(f) => {
                 let Some(f) = cad.out.faces.get(*f) else { continue };
                 let around: f64 = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
-                lines.push(format!("Face<{}>   Area: {} mm²   Perimeter: {} mm", i + 1, fmt_mm(f.area), fmt_mm(around)));
+                lines.push(format!("Face<{}>   Area: {}   Perimeter: {}", i + 1, u().area(f.area), crate::units::len(around)));
                 if f.planar {
                     flat.push((f.center, f.normal));
                 } else if let (Some(r), Some(_)) = (f.radius, f.axis) {
-                    lines.push(format!("    Diameter: {}   Radius: {} mm", fmt_mm(r * 2.0), fmt_mm(r)));
+                    lines.push(format!("    Diameter: {}   Radius: {} {}", fmt_mm(r * 2.0), fmt_mm(r), sym()));
                 }
             }
             _ => {}
@@ -632,14 +640,14 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
     }
     if let [p, q] = cad.eval.points[..] {
         let d = q - p;
-        lines.push(format!("Distance: {} mm", fmt_mm(d.length())));
+        lines.push(format!("Distance: {} {}", fmt_mm(d.length()), sym()));
         lines.push(format!("    dX {}   dY {}   dZ {}", fmt_mm(d.x.abs()), fmt_mm(d.y.abs()), fmt_mm(d.z.abs())));
     }
     if let ([p], [s]) = (&cad.eval.points[..], &sel[..]) {
         if let Some((_, tris)) = shape_of(cad, s) {
             let d = tris.iter().map(|t| closest_on_tri(*p, *t).distance(*p)).fold(f64::INFINITY, f64::min);
             if d.is_finite() {
-                lines.push(format!("Distance: {} mm", fmt_mm(d)));
+                lines.push(format!("Distance: {} {}", fmt_mm(d), sym()));
             }
         }
     }
@@ -661,24 +669,24 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
             }
         }
         if let Some(d) = parallel {
-            lines.push(format!("Normal distance: {} mm   (parallel)", fmt_mm(d)));
+            lines.push(format!("Normal distance: {} {}   (parallel)", fmt_mm(d), sym()));
         }
         if let Some(a) = angle {
-            lines.push(format!("Angle: {}°", fmt_mm(a)));
+            lines.push(format!("Angle: {}°", u().angle(a)));
         }
         if let [p, q] = centers[..] {
-            lines.push(format!("Center distance: {} mm", fmt_mm(p.distance(q))));
+            lines.push(format!("Center distance: {} {}", fmt_mm(p.distance(q)), sym()));
         }
         if let (Some(a), Some(b)) = (shape_of(cad, x), shape_of(cad, y)) {
             if let Some(d) = nearest(&a, &b).filter(|d| d.is_finite()) {
-                lines.push(format!("Minimum distance: about {} mm", fmt_mm(d)));
+                lines.push(format!("Minimum distance: about {} {}", fmt_mm(d), sym()));
             }
         }
     }
     if sel.len() > 2 {
         let len: f64 = sel.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e) } else { None }).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
         let area: f64 = sel.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f) } else { None }).map(|f| f.area).sum();
-        lines.push(format!("Total length: {} mm   Total area: {} mm²", fmt_mm(len), fmt_mm(area)));
+        lines.push(format!("Total length: {}   Total area: {}", crate::units::len(len), u().area(area)));
     }
     egui::Window::new("Measure").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
         ui.set_min_width(280.0);

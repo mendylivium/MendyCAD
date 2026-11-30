@@ -4129,7 +4129,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-cad"
-version = "0.4.0"
+version = "0.4.5"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4138,6 +4138,7 @@ dependencies = [
  "mendy-kernel",
  "miniz_oxide 0.8.9",
  "rfd",
+ "serde",
  "serde_json",
  "ureq",
  "winit",
@@ -4145,9 +4146,10 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.4.0"
+version = "0.4.5"
 dependencies = [
  "glam 0.33.12",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "ttf-parser",
@@ -4155,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-kernel"
-version = "0.4.0"
+version = "0.4.5"
 dependencies = [
  "cadrum",
  "glam 0.33.12",

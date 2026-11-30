@@ -270,7 +270,16 @@ pub fn sketch_input(
     let after_arc = exit.filter(|e| matches!(sk.entities[e.1].kind, EntityKind::Arc { .. })).map(|e| e.0);
     let line_tool = (!arc_mode && matches!(sess.tool, SketchTool::Line | SketchTool::Centerline)) || (sess.tool == SketchTool::Slot && sess.ts.clicks.len() == 1);
     let (mut sp, snp, rel, inf) = match q {
-        Some(q) if drawing => snap(sk, q, px, from, line_tool, after_arc),
+        Some(q) if drawing => {
+            let p = crate::prefs::get();
+            match (p.snap, snap(sk, q, px, from, line_tool, after_arc)) {
+                (true, s) if p.auto_relations => s,
+                // Ends still join: a profile could not be closed without.
+                (true, (a, s, _, _)) => (a, s, AutoRel::None, vec![]),
+                (false, (a, s @ Snap::Point(_), _, _)) => (a, s, AutoRel::None, vec![]),
+                (false, _) => (q, Snap::None, AutoRel::None, vec![]),
+            }
+        }
         Some(q) => (q, Snap::None, AutoRel::None, vec![]),
         None => (DVec2::ZERO, Snap::None, AutoRel::None, vec![]),
     };
@@ -408,7 +417,7 @@ pub fn sketch_input(
     }
     if keys.just_pressed(KeyCode::Escape) && sess.modify.is_none() {
         let s = cad.sketch.as_mut().unwrap();
-        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.pending() {
+        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.pending() || s.ts.trim_first.is_some() || !s.ts.trim_bounds.is_empty() {
             s.ts = ToolState::default();
             cad.selection.clear();
         } else if s.tool != SketchTool::Select {
@@ -986,23 +995,117 @@ pub fn sketch_input(
                 cad.text_focus = true;
             }
         }
-        SketchTool::Trim => {
-            if pressed {
-                if let Some(Sel::SkEntity(e)) = hover {
-                    cad.checkpoint();
-                    let sk = cad.active_sketch_mut().unwrap();
-                    mendy_document::sketch_ops::trim(sk, e, qraw);
-                    sk.solve();
-                    cad.selection.clear();
-                }
-            }
-        }
+        SketchTool::Trim => trim_tool(&mut cad, hover, qraw, pressed, &buttons, px),
         // An existing dimension behaves the same as with Select: click selects,
         // drag moves, double-click modifies.
         SketchTool::SmartDim if sess.drag.is_some() || (sess.ts.dim_picks.is_empty() && matches!(hover, Some(Sel::SkConstraint(_)))) => select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi),
         SketchTool::SmartDim => smart_dim(&mut cad, hover, qraw, pressed),
         SketchTool::Select => select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi),
     }
+}
+
+/// Trim Entities, in its five ways.
+fn trim_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, pressed: bool, buttons: &ButtonInput<MouseButton>, px: f64) {
+    // Also where an end or the origin is nearer than the line.
+    let near = || {
+        let sk = cad.active_sketch()?;
+        let all = sk.live_entities().filter(|(_, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none());
+        all.map(|(i, _)| (i, sk.distance_to_entity(i, q))).filter(|x| x.1 < px * 7.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    };
+    let on = if let Some(Sel::SkEntity(e)) = hover { Some(e) } else { near() };
+    let mode = cad.trim_mode;
+    let Some(ts) = cad.sketch.as_ref().map(|s| s.ts.clone()) else { return };
+    if mode == TrimMode::Power {
+        if pressed {
+            if let Some(s) = &mut cad.sketch {
+                (s.ts.trim_path, s.ts.trim_done) = (vec![q], false);
+            }
+        } else if let (true, Some(last)) = (buttons.pressed(MouseButton::Left), ts.trim_path.last().copied()) {
+            // Whatever the mouse crosses. One thing after another, since each
+            // changes what the next is bounded by.
+            if last.distance(q) < px {
+                return;
+            }
+            let mut done = ts.trim_done;
+            for _ in 0..40 {
+                let Some((e, p)) = cad.active_sketch().and_then(|sk| sketch_ops::crossed(sk, last, q).into_iter().next()) else { break };
+                if !done {
+                    cad.checkpoint();
+                    done = true;
+                }
+                let Some(sk) = cad.active_sketch_mut() else { break };
+                if !sketch_ops::trim(sk, e, p) {
+                    break;
+                }
+                sk.solve();
+            }
+            if let Some(s) = &mut cad.sketch {
+                s.ts.trim_path.push(q);
+                s.ts.trim_done = done;
+            }
+            cad.selection.clear();
+        } else if buttons.just_released(MouseButton::Left) && !ts.trim_path.is_empty() {
+            // Without a way: a click, which trims what is under it.
+            if let (1, Some(e)) = (ts.trim_path.len(), on) {
+                trim_click(cad, e, q);
+            }
+            if let Some(s) = &mut cad.sketch {
+                (s.ts.trim_path, s.ts.trim_done) = (vec![], false);
+            }
+        }
+        return;
+    }
+    let Some(e) = on.filter(|_| pressed) else { return };
+    match mode {
+        TrimMode::Closest | TrimMode::Power => trim_click(cad, e, q),
+        TrimMode::Corner => match ts.trim_first {
+            None => {
+                if let Some(s) = &mut cad.sketch {
+                    s.ts.trim_first = Some((e, q));
+                }
+                cad.selection = vec![Sel::SkEntity(e)];
+            }
+            Some(first) => {
+                if run_op(cad, |s| sketch_ops::trim_corner(s, first, (e, q)).map(|_| true)) {
+                    if let Some(s) = &mut cad.sketch {
+                        s.ts.trim_first = None;
+                    }
+                    cad.selection.clear();
+                }
+            }
+        },
+        TrimMode::Inside | TrimMode::Outside => {
+            let mut b = ts.trim_bounds.clone();
+            if b.len() < 2 {
+                match b.iter().position(|x| *x == e) {
+                    Some(i) => {
+                        b.remove(i);
+                    }
+                    None => b.push(e),
+                }
+            } else {
+                let pair = [b[0], b[1]];
+                run_op(cad, |s| {
+                    sketch_ops::trim_between(s, e, pair, mode == TrimMode::Inside)?;
+                    s.solve();
+                    Ok(true)
+                });
+            }
+            cad.selection = b.iter().map(|e| Sel::SkEntity(*e)).collect();
+            if let Some(s) = &mut cad.sketch {
+                s.ts.trim_bounds = b;
+            }
+        }
+    }
+}
+
+fn trim_click(cad: &mut Cad, e: usize, q: DVec2) {
+    cad.checkpoint();
+    if let Some(sk) = cad.active_sketch_mut() {
+        sketch_ops::trim(sk, e, q);
+        sk.solve();
+    }
+    cad.selection.clear();
 }
 
 /// Turn the points clicked with the Spline tool into a curve.
@@ -1626,7 +1729,9 @@ fn smart_dim(cad: &mut Cad, hover: Option<Sel>, q: DVec2, pressed: bool) {
     } else {
         // Stays selected after the Modify box closes, so Delete works.
         cad.selection = vec![Sel::SkConstraint(id)];
-        open_modify(cad, id);
+        if crate::prefs::get().input_value {
+            open_modify(cad, id);
+        }
     }
     let s = cad.sketch.as_mut().unwrap();
     s.ts.dim_picks.clear();
@@ -1647,10 +1752,11 @@ pub fn open_modify(cad: &mut Cad, c: usize) {
         cad.set_status("A driven dimension only measures; it cannot be changed.");
         return;
     }
+    let angle = sk.constraints[c].kind.clone();
     // A dimension with an equation opens with it.
     let link = dim_key(cad, c).and_then(|k| cad.doc.link(k)).map(|e| format!("={}", e.trim_start_matches('=')));
     let s = cad.sketch.as_mut().unwrap();
-    s.modify = Some((c, link.unwrap_or_else(|| crate::scene::fmt_mm(v))));
+    s.modify = Some((c, link.unwrap_or_else(|| if matches!(angle, Constraint::Angle { .. }) { crate::scene::fmt_num(v) } else { crate::units::now().exact(v) })));
     s.drag = None;
     s.ts.press_screen = None;
     cad.modify_select_all = true;

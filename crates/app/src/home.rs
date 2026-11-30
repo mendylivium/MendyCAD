@@ -91,6 +91,10 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
                             cad.mcp_open = true;
                             ui.close();
                         }
+                        if ui.button("Options...").clicked() {
+                            crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
+                            ui.close();
+                        }
                     });
                 }
                 ui.menu_button("Help", |ui| {

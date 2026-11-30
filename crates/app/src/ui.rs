@@ -115,9 +115,12 @@ pub fn ui_system(
         window.finish(bar);
         return Ok(());
     }
+    if cad.quit {
+        exit.write(AppExit::Success);
+    }
     if cad.home {
         crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
-        status_bar(&mut root, &cad);
+        status_bar(&mut root, &mut cad);
         #[cfg(not(target_arch = "wasm32"))]
         crate::ai::panel(&mut root, &mut cad);
         layout.viewport = to_rect(root.available_rect_before_wrap());
@@ -150,7 +153,7 @@ pub fn ui_system(
         labels.0.clear();
         titlebar::edges(&ctx, &mut bar);
         quit |= window.finish(bar);
-        if quit && commands::confirm_discard(&mut cad) {
+        if quit && commands::confirm_discard(&mut cad, crate::prompt::Next::Quit) {
             exit.write(AppExit::Success);
         }
         return Ok(());
@@ -159,14 +162,14 @@ pub fn ui_system(
     let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
     if assembly {
         crate::assembly::bars(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
-        status_bar(&mut root, &cad);
+        status_bar(&mut root, &mut cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
     } else if compact {
         crate::compact::bar(&mut root, &mut cad, &kernel);
     } else {
         menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
         command_manager(&mut root, &mut cad);
-        status_bar(&mut root, &cad);
+        status_bar(&mut root, &mut cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -199,7 +202,9 @@ pub fn ui_system(
     if !compact && !assembly {
         flyout_tree(&ctx, vp, &mut cad);
     }
-    triad(&painter, vp, &vi);
+    if crate::prefs::get().triad {
+        triad(&painter, vp, &vi);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::attach::pins(&painter, &cad, &vi);
     popups(&ctx, &mut cad, &vi);
@@ -222,15 +227,15 @@ pub fn ui_system(
     // ---- input routing ----
     let pos = ctx.pointer_latest_pos();
     let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
-    layout.pointer_over_ui = pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
-    layout.keyboard_free = !ctx.egui_wants_keyboard_input();
+    layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
+    layout.keyboard_free = !ctx.egui_wants_keyboard_input() && cad.prompt.is_none();
     if buttons.just_pressed(MouseButton::Middle) {
         layout.mid_drag_started_in_vp = !layout.pointer_over_ui;
     }
     if !buttons.pressed(MouseButton::Middle) {
         layout.mid_drag_started_in_vp = false;
     }
-    if quit && commands::confirm_discard(&mut cad) {
+    if quit && commands::confirm_discard(&mut cad, crate::prompt::Next::Quit) {
         exit.write(AppExit::Success);
     }
     Ok(())
@@ -336,9 +341,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                 });
                 ui.menu_button("View", |ui| {
                     ui.label(egui::RichText::new("Display").weak());
-                    ui.radio_value(&mut cad.display, DisplayStyle::ShadedEdges, "Shaded With Edges");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
+                    for (d, t) in DisplayStyle::ALL {
+                        ui.radio_value(&mut cad.display, d, t);
+                    }
                     ui.separator();
                     ui.checkbox(&mut cad.perspective, "Perspective");
                     ui.separator();
@@ -476,7 +481,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         ui.close();
                     }
                     if ui.button("Options...").clicked() {
-                        cad.options = true;
+                        crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                         ui.close();
                     }
                 });
@@ -878,14 +883,16 @@ fn toggle_construction(cad: &mut Cad) {
 // Status bar
 // ---------------------------------------------------------------------
 
-fn status_bar(ui: &mut egui::Ui, cad: &Cad) {
+fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
     egui::Panel::bottom("status").frame(egui::Frame::new().fill(Color32::from_rgb(232, 234, 238)).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| {
         ui.horizontal(|ui| {
             let msg = if cad.status.is_empty() { hint(cad) } else { cad.status.clone() };
             ui.label(egui::RichText::new(msg).size(12.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("MMGS").size(12.0).strong());
-                ui.separator();
+                if !cad.home {
+                    crate::units::chooser(ui, cad);
+                    ui.separator();
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::mcp::badge(ui);
                 if let Some(e) = cad.eq_errors.first() {
@@ -905,7 +912,7 @@ fn status_bar(ui: &mut egui::Ui, cad: &Cad) {
                         ui.separator();
                     }
                     if let Some(c) = cad.cursor_sk {
-                        ui.label(egui::RichText::new(format!("{}mm   {}mm   0mm", fmt_mm(c.x), fmt_mm(c.y))).size(12.0).monospace());
+                        ui.label(egui::RichText::new(format!("{}{u}   {}{u}   0{u}", fmt_mm(c.x), fmt_mm(c.y), u = crate::units::sym())).size(12.0).monospace());
                     }
                 } else if !cad.home {
                     ui.label(egui::RichText::new(format!("Editing {}", cad.doc.name)).size(12.0));
@@ -944,7 +951,8 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Spline => "Click points. Double-click, right-click or Esc to finish; click the first point to close the curve.".into(),
             SketchTool::Text => "Click to place the text, then type it in the PropertyManager.".into(),
             SketchTool::Convert => "Click model edges, or faces for all of their edges; then OK (Enter or right-click).".into(),
-            SketchTool::Trim => "Click a segment to trim it to the nearest intersections.".into(),
+            SketchTool::Trim if cad.trim_mode == crate::state::TrimMode::Power => "Drag across the entities to trim, or click them.".into(),
+            SketchTool::Trim => "Click a segment to trim it. The PropertyManager has the other ways to trim.".into(),
             SketchTool::Select => "Select entities to add relations or drag them. Double-click a dimension to modify it.".into(),
         };
     }
@@ -972,11 +980,12 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             cad.left_tree = false;
         }
         let show_pm = wanted && !cad.left_tree;
+        let display = !show_pm && cad.show_display;
         // Manager tabs
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
         ui.painter().rect_filled(bar, 0.0, PANEL_BG);
-        for (i, (icon, tip, on)) in [(Icon::Part, "FeatureManager Design Tree", !show_pm), (Icon::Relations, "PropertyManager", show_pm)].into_iter().enumerate() {
+        for (i, (icon, tip, on)) in [(Icon::Part, "FeatureManager Design Tree", !show_pm && !display), (Icon::Relations, "PropertyManager", show_pm), (Icon::Appearance, "DisplayManager", display)].into_iter().enumerate() {
             let r = ERect::from_min_size(bar.min + vec2(6.0 + i as f32 * 38.0, 2.0), vec2(36.0, 28.0));
             let resp = ui.interact(r, egui::Id::new(("manager_tab", i)), egui::Sense::click()).on_hover_text(tip);
             if on {
@@ -985,14 +994,21 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             } else if resp.hovered() {
                 ui.painter().rect_filled(r, 0.0, Color32::from_rgb(229, 241, 251));
             }
-            paint(ui.painter(), ERect::from_center_size(r.center(), egui::Vec2::splat(18.0)), icon, i == 0 || wanted);
-            if resp.clicked() && wanted {
-                cad.left_tree = i == 0;
+            paint(ui.painter(), ERect::from_center_size(r.center(), egui::Vec2::splat(18.0)), icon, i != 1 || wanted);
+            if resp.clicked() && i != 1 {
+                if cad.look_edit.is_none() || i == 2 {
+                    cad.show_display = i == 2;
+                }
+                cad.left_tree = wanted;
+            } else if resp.clicked() && wanted {
+                cad.left_tree = false;
             }
         }
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, Color32::from_rgb(205, 208, 214)));
-        egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
-            if !show_pm {
+        egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else if display { "display_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
+            if display {
+                crate::looks_ui::panel(ui, cad);
+            } else if !show_pm {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add_space(2.0);
                 feature_tree(ui, cad);
@@ -1083,7 +1099,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Wrap => Icon::Wrap,
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
-        X::Stock => Icon::Part,
+        X::Stock | X::Imported => Icon::Part,
     }
 }
 
@@ -1871,20 +1887,36 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
             k.weak_bg_fill = Color32::TRANSPARENT;
             k.bg_stroke = Stroke::NONE;
         }
-        let decimals = if unit == "mm" { 2 } else { 0 };
+        // Lengths are kept in mm, and shown and typed in the document's units.
+        let length = unit == "mm";
+        let u = crate::units::now();
+        let shown = move |v: f64| {
+            if length {
+                let d = u.decimals as usize;
+                let s = format!("{:.*}", d + 1, u.from_mm(v));
+                let short = s.trim_end_matches('0').trim_end_matches('.');
+                // Two places, unless there are more.
+                if short.len() + 1 < s.len() || d == 0 { format!("{:.*}", d, u.from_mm(v)) } else { short.to_string() }
+            } else {
+                let s = format!("{v:.3}");
+                // 4 instances, not 4.0.
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+        };
+        let (old, old_text) = (*v, shown(*v));
         let drag = egui::DragValue::new(&mut *v)
             .speed(speed)
             .range(range.clone())
-            .suffix(unit.to_string())
-            .min_decimals(decimals)
-            .max_decimals(3)
-            // 4 instances, not 4.0.
-            .custom_formatter(move |v, _| {
-                let s = format!("{v:.3}");
-                let short = s.trim_end_matches('0').trim_end_matches('.');
-                if decimals == 2 && short.len() + 1 < s.len() { format!("{v:.2}") } else { short.to_string() }
-            })
-            .custom_parser(|s| eval_expr(s.trim().trim_end_matches(['°', '%'])));
+            .suffix(if length { u.length.symbol().to_string() } else { unit.to_string() })
+            .max_decimals(if length { 6 } else { 3 })
+            .custom_formatter(move |v, _| shown(v))
+            .custom_parser(move |s| {
+                // Left as it is, nothing is rounded.
+                if s.trim() == old_text {
+                    return Some(old);
+                }
+                if length { crate::units::parse(s) } else { eval_expr(s.trim().trim_end_matches(['°', '%'])) }
+            });
         let mut changed = child.add(drag).changed();
         // Up / down arrows
         let mid = rect.center().y;
@@ -1897,7 +1929,13 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
             let (c, k) = (r.center(), sign as f32);
             ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.5, 1.8 * k), c + vec2(3.5, 1.8 * k), c + vec2(0.0, -2.2 * k)], Color32::from_rgb(80, 90, 110), Stroke::NONE));
             if resp.clicked() {
-                *v = (*v + sign * (speed * 2.0).max(1.0)).clamp(*range.start(), *range.end());
+                let step = match u.length {
+                    _ if !length => (speed * 2.0).max(1.0),
+                    crate::units::Length::Inch | crate::units::Length::Foot => 2.54,
+                    crate::units::Length::Micrometer => 0.01,
+                    _ => (speed * 2.0).max(1.0),
+                };
+                *v = (*v + sign * step).clamp(*range.start(), *range.end());
                 changed = true;
             }
         }
@@ -2299,7 +2337,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 num_field(ui, "Pitch", pitch, 0.1, 0.001..=1e5, "mm");
                 num_field(ui, "Revolutions", revolutions, 0.1, 0.01..=1000.0, "");
                 num_field(ui, "Start angle", start_deg, 1.0, -360.0..=360.0, "°");
-                ui.label(format!("Height: {} mm", fmt_mm(*pitch * *revolutions)));
+                ui.label(format!("Height: {}", crate::units::len(*pitch * *revolutions)));
                 ui.checkbox(reverse, "Reverse direction");
                 ui.radio_value(clockwise, true, "Clockwise");
                 ui.radio_value(clockwise, false, "Counterclockwise");
@@ -2396,7 +2434,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
                 for (i, (_, volume)) in cad.split_pieces.iter().enumerate() {
                     let mut keep = !remove.contains(&i);
-                    if ui.checkbox(&mut keep, format!("{}:  {} mm³", i + 1, fmt_mm(*volume))).changed() {
+                    if ui.checkbox(&mut keep, format!("{}:  {}", i + 1, crate::units::now().volume(*volume))).changed() {
                         remove.retain(|x| *x != i);
                         if !keep {
                             remove.push(i);
@@ -2591,6 +2629,90 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         commands::commit_pm(cad);
     } else if cancel {
         commands::cancel_pm(cad);
+    }
+}
+
+/// PropertyManager of Trim Entities.
+fn trim_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession) {
+    use crate::state::TrimMode as T;
+    let msg = match cad.trim_mode {
+        T::Power => "Hold down the mouse button and drag across the entities to trim, or click them.",
+        T::Corner => "Select two entities, on the parts to keep. They are trimmed or extended to their corner.",
+        T::Inside if sess.ts.trim_bounds.len() < 2 => "Select two bounding entities.",
+        T::Inside => "Select entities that cross both boundaries. What lies between is trimmed away.",
+        T::Outside if sess.ts.trim_bounds.len() < 2 => "Select two bounding entities.",
+        T::Outside => "Select entities that cross both boundaries. What lies outside is trimmed away.",
+        T::Closest => "Select an entity: it is trimmed to the closest intersections. What will be removed is shown in red.",
+    };
+    group_opt(ui, "Message", |ui| {
+        ui.add(egui::Label::new(msg).wrap());
+    });
+    group_opt(ui, "Options", |ui| {
+        for (m, t) in [(T::Power, "Power trim"), (T::Corner, "Corner"), (T::Inside, "Trim away inside"), (T::Outside, "Trim away outside"), (T::Closest, "Trim to closest")] {
+            let on = cad.trim_mode == m;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::click());
+            if let Some(s) = crate::icons::button_frame(r, on, resp.hovered()) {
+                ui.painter().add(s);
+            }
+            trim_icon(ui.painter(), ERect::from_center_size(pos2(r.left() + 18.0, r.center().y), egui::Vec2::splat(22.0)), m);
+            ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, t, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
+            if resp.clicked() && !on {
+                cad.trim_mode = m;
+                cad.selection.clear();
+                if let Some(s) = &mut cad.sketch {
+                    s.ts = ToolState::default();
+                }
+            }
+        }
+    });
+    if matches!(cad.trim_mode, T::Inside | T::Outside) {
+        let mut removed = None;
+        group_opt(ui, "Boundaries", |ui| {
+            let items: Vec<String> = sess.ts.trim_bounds.iter().map(|e| format!("Entity<{}>", e + 1)).collect();
+            removed = sel_list(ui, &items, true, "Select two entities").removed;
+        });
+        if let (Some(r), Some(s)) = (removed, &mut cad.sketch) {
+            r.from(&mut s.ts.trim_bounds);
+            cad.selection = s.ts.trim_bounds.iter().map(|e| Sel::SkEntity(*e)).collect();
+        }
+    }
+}
+
+fn trim_icon(p: &egui::Painter, r: ERect, m: crate::state::TrimMode) {
+    use crate::state::TrimMode as T;
+    let at = |x: f32, y: f32| pos2(r.left() + r.width() * x, r.top() + r.height() * y);
+    let (blue, red) = (Stroke::new(1.8, Color32::from_rgb(30, 90, 200)), Stroke::new(1.6, Color32::from_rgb(215, 40, 40)));
+    let gone = Stroke::new(1.2, Color32::from_rgb(170, 178, 190));
+    let line = |a: (f32, f32), b: (f32, f32), s: Stroke| {
+        p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
+    };
+    match m {
+        T::Power => {
+            line((0.25, 0.1), (0.25, 0.9), blue);
+            line((0.7, 0.1), (0.7, 0.9), blue);
+            p.add(egui::Shape::line(vec![at(0.02, 0.7), at(0.3, 0.35), at(0.6, 0.65), at(0.98, 0.25)], red));
+        }
+        T::Corner => {
+            line((0.3, 0.75), (1.0, 0.75), blue);
+            line((0.3, 0.75), (0.3, 0.0), blue);
+            line((0.0, 0.75), (0.3, 0.75), gone);
+            line((0.3, 0.75), (0.3, 1.0), gone);
+        }
+        T::Inside | T::Outside => {
+            let (mid, out) = if m == T::Inside { (gone, blue) } else { (blue, gone) };
+            line((0.3, 0.05), (0.3, 0.95), red);
+            line((0.7, 0.05), (0.7, 0.95), red);
+            line((0.0, 0.5), (0.3, 0.5), out);
+            line((0.3, 0.5), (0.7, 0.5), mid);
+            line((0.7, 0.5), (1.0, 0.5), out);
+        }
+        T::Closest => {
+            line((0.55, 0.05), (0.55, 0.95), blue);
+            line((0.0, 0.5), (0.55, 0.5), blue);
+            line((0.55, 0.5), (1.0, 0.5), gone);
+            line((0.75, 0.3), (0.95, 0.7), red);
+            line((0.95, 0.3), (0.75, 0.7), red);
+        }
     }
 }
 
@@ -2825,6 +2947,10 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         picks_panel(ui, cad, &sess, &sk);
         return;
     }
+    if sess.tool == SketchTool::Trim {
+        trim_panel(ui, cad, &sess);
+        return;
+    }
     if sel.len() > 1 {
         let mut removed = None;
         group_opt(ui, "Selected Entities", |ui| {
@@ -2886,7 +3012,7 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 .map(|ci| {
                     let k = &sk.constraints[*ci].kind;
                     let label = match k.display_value() {
-                        Some(v) => format!("{}  {}", k.name(), fmt_mm(v)),
+                        Some(v) => format!("{}  {}", k.name(), crate::scene::fmt_dim(k, v)),
                         None => k.name().to_string(),
                     };
                     (label, k.name(), sk.report.bad_constraints.contains(ci))
@@ -3006,7 +3132,7 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             EntityKind::Ellipse { center, a, b } => {
                 let c = sk.p(center);
-                ui.label(format!("Radii: {} and {} mm. Drag its points to change them.", fmt_mm(sk.p(a).distance(c)), fmt_mm(sk.p(b).distance(c))));
+                ui.label(format!("Radii: {} and {} {}. Drag its points to change them.", fmt_mm(sk.p(a).distance(c)), fmt_mm(sk.p(b).distance(c)), crate::units::sym()));
             }
             EntityKind::Spline { .. } => {
                 ui.label(format!("{} points. Drag a point to reshape the curve.", sk.entity_points(e).len()));
@@ -3098,7 +3224,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             let n = Vec2::new(-u.y, u.x);
             painter.line_segment([to_pos(a), to_pos(b)], Stroke::new(2.0, col));
             painter.add(egui::Shape::convex_polygon(vec![to_pos(b + u * 12.0), to_pos(b - u * 4.0 + n * 7.0), to_pos(b - u * 4.0 - n * 7.0)], col, Stroke::new(1.0, Color32::from_rgb(30, 60, 30))));
-            painter.text(to_pos(b + u * 12.0 + n * 14.0), Align2::CENTER_CENTER, format!("{} mm", fmt_mm(depth)), FontId::proportional(12.5), Color32::from_rgb(20, 40, 20));
+            painter.text(to_pos(b + u * 12.0 + n * 14.0), Align2::CENTER_CENTER, crate::units::len(depth), FontId::proportional(12.5), Color32::from_rgb(20, 40, 20));
         }
     }
 
@@ -3262,7 +3388,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
                     SketchTool::Circle => Some(format!("R = {}", fmt_mm(first.distance(cur)))),
                     SketchTool::CornerRect => Some(format!("{} × {}", fmt_mm((cur - *first).x.abs()), fmt_mm((cur - *first).y.abs()))),
                     SketchTool::CenterRect => Some(format!("{} × {}", fmt_mm((cur - *first).x.abs() * 2.0), fmt_mm((cur - *first).y.abs() * 2.0))),
-                    SketchTool::Arc => Some(format!("A = {}°", fmt_mm(sess.ts.arc_sweep.to_degrees().abs()))),
+                    SketchTool::Arc => Some(format!("A = {}°", crate::units::now().angle(sess.ts.arc_sweep.to_degrees().abs()))),
                     _ => None,
                 };
                 if let Some(t) = txt {
@@ -3294,7 +3420,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
 }
 
 fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
-    egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 120.0, vp.top() + 6.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 146.0, vp.top() + 6.0)).order(egui::Order::Foreground).show(ctx, |ui| {
         egui::Frame::new().fill(Color32::from_rgba_unmultiplied(250, 250, 252, 225)).corner_radius(4).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -3314,9 +3440,9 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 }
                 let r = icon_button(ui, Icon::Display, 20.0, None, false, true, "Display Style");
                 egui::Popup::menu(&r).show(|ui| {
-                    ui.radio_value(&mut cad.display, DisplayStyle::ShadedEdges, "Shaded With Edges");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Shaded, "Shaded");
-                    ui.radio_value(&mut cad.display, DisplayStyle::Wireframe, "Wireframe");
+                    for (d, t) in DisplayStyle::ALL {
+                        ui.radio_value(&mut cad.display, d, t);
+                    }
                     ui.separator();
                     ui.checkbox(&mut cad.perspective, "Perspective");
                 });
@@ -3325,6 +3451,7 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                     ui.checkbox(&mut cad.show_planes, "View Planes");
                     ui.checkbox(&mut cad.show_relations, "View Sketch Relations");
                 });
+                crate::looks_ui::toolbar(ui, cad);
             });
         });
     });
@@ -3457,29 +3584,9 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             cad.shortcut_bar = None;
         }
     }
-    if cad.options {
-        let mut open = true;
-        egui::Window::new("System Options").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.heading("View");
-            ui.checkbox(&mut cad.reverse_wheel, "Reverse direction of mouse wheel zoom");
-            ui.label(egui::RichText::new("Units: MMGS (millimeter, gram, second)").weak());
-            if !crate::platform::WEB {
-                ui.separator();
-                ui.heading("AI");
-                ui.horizontal(|ui| {
-                    if ui.button("AI Assistant and API keys...").clicked() {
-                        cad.ai_settings = true;
-                    }
-                    if ui.button("AI Access (MCP)...").clicked() {
-                        cad.mcp_open = true;
-                    }
-                });
-            }
-        });
-        if !open {
-            cad.options = false;
-        }
-    }
+    crate::prefs_ui::window(ctx, cad);
+    crate::import_ui::window(ctx, cad);
+    crate::prompt::window(ctx, cad);
     if cad.about {
         let mut open = true;
         egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -3521,7 +3628,8 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some(sess) = cad.sketch.clone() else { return };
     let Some((ci, mut text)) = sess.modify.clone() else { return };
     let Some(c) = cad.doc.sketch(sess.feature).and_then(|sk| sk.constraints.get(ci)).cloned() else { return };
-    let unit = if matches!(c.kind, Constraint::Angle { .. }) { "deg" } else { "mm" };
+    let angle = matches!(c.kind, Constraint::Angle { .. });
+    let unit = if angle { "deg" } else { crate::units::sym() };
     let title = sketch_mode::dim_key(cad, ci).map(|k| format!("D{}@{}", k.index, cad.feature_name(k.feature))).unwrap_or_default();
     // Beside the dimension, but inside the graphics area.
     let area = vi.viewport;
@@ -3558,7 +3666,7 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             });
             if let Some(expr) = sketch_mode::equation_part(&text).map(|e| e.to_string()) {
                 ui.separator();
-                let pick = crate::equations_ui::equation_menu(ui, cad, &expr, &title, unit);
+                let pick = crate::equations_ui::equation_menu(ui, cad, &expr, &title, if angle { "deg" } else { "mm" });
                 if let Some(new) = pick.expr {
                     text = format!("={new}");
                     cad.modify_caret_end = true;
@@ -3583,7 +3691,7 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     if let Some(name) = create {
         // New global variable holding the dimension's present value.
         cad.checkpoint();
-        let source = fmt_mm(c.kind.display_value().unwrap_or(0.0));
+        let source = crate::scene::fmt_num(c.kind.display_value().unwrap_or(0.0));
         text = format!("=\"{name}\"");
         cad.doc.globals.push(mendy_document::equation::GlobalVar { name, kind: mendy_document::equation::VarKind::Number, source, comment: String::new() });
         cad.modify_caret_end = true;
@@ -3596,7 +3704,7 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 close |= sketch_mode::apply_equation(cad, ci, &expr);
             }
         } else {
-            match eval_expr(&text) {
+            match if angle { eval_expr(&text) } else { crate::units::parse(&text) } {
                 Some(v) if v > 0.0 => {
                     if sketch_mode::apply_modify(cad, ci, v) {
                         cad.eq_errors = cad.doc.apply_equations();
@@ -3745,6 +3853,14 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 }
                 _ => {}
             }
+            let place = crate::view::pick_face(cad, vi, at).map(|(_, t)| {
+                let (o, d) = vi.ray(at);
+                (o + d * t).as_dvec3()
+            });
+            if matches!(hit, Some(Sel::Face(_))) && !cad.in_assembly() && cad.sketch.is_none() && cad.pm.is_none() {
+                ui.separator();
+            }
+            crate::looks_ui::menu(cad, &mut |t| item(ui, t), hit, place);
             // Body under the cursor
             let body = match hit {
                 Some(Sel::Face(f)) => cad.out.faces.get(f).map(|x| x.solid),

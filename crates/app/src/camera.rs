@@ -184,6 +184,7 @@ pub fn navigate(
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
 
+    let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
     let pivot = match cad.out.bbox {
         Some((lo, hi)) => ((lo + hi) * 0.5).as_vec3(),
@@ -211,7 +212,7 @@ pub fn navigate(
         } else {
             let up = cam.rot * Vec3::Y;
             let right = cam.rot * Vec3::X;
-            let r = Quat::from_axis_angle(up, -delta.x * 0.008) * Quat::from_axis_angle(right, -delta.y * 0.008);
+            let r = Quat::from_axis_angle(up, -delta.x * 0.008 * prefs.rotate_speed) * Quat::from_axis_angle(right, -delta.y * 0.008 * prefs.rotate_speed);
             cam.target = pivot + r * (cam.target - pivot);
             cam.rot = (r * cam.rot).normalize();
         }
@@ -226,9 +227,9 @@ pub fn navigate(
         };
         // SolidWorks default: roll the wheel forward (away) to zoom out.
         let dir = if cad.reverse_wheel { -1.0 } else { 1.0 };
-        let f = (1.0 + 0.12f32).powf(lines * dir);
+        let f = (1.0 + 0.12f32).powf(lines * dir * prefs.zoom_speed);
         let new_scale = (cam.scale * f).clamp(1e-4, 1e4);
-        if let Some(c) = cursor {
+        if let Some(c) = cursor.filter(|_| prefs.zoom_to_cursor) {
             let center = layout.viewport.center();
             let off = c - center;
             let right = cam.rot * Vec3::X;
@@ -266,7 +267,7 @@ pub fn navigate(
 
     // Animation.
     if let Some(mut a) = cam.anim {
-        a.t = (a.t + time.delta_secs() / 0.35).min(1.0);
+        a.t = (a.t + time.delta_secs() / prefs.transition.max(1e-4)).min(1.0);
         let e = 1.0 - (1.0 - a.t).powi(3);
         cam.target = a.from.0.lerp(a.to.0, e);
         cam.rot = a.from.1.slerp(a.to.1, e);

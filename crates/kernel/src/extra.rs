@@ -42,6 +42,10 @@ fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<Vec<DVec3>, 
 
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
+        Extra::Imported { data, .. } => {
+            state.body.extend(crate::import::bodies(data)?);
+            Ok(())
+        }
         Extra::Stock { part, body, from, .. } => {
             let source = Kernel::new().build(part, &hashes(part, part.active_len()));
             // The body its feature made that is nearest to where it was.
