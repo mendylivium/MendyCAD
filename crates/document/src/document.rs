@@ -605,11 +605,15 @@ impl Document {
 
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut d: Document = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        for f in d.features.iter_mut() {
+        d.solve_sketches();
+        Ok(d)
+    }
+
+    pub fn solve_sketches(&mut self) {
+        for f in self.features.iter_mut() {
             if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
                 sketch.solve();
             }
         }
-        Ok(d)
     }
 }

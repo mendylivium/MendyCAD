@@ -32,7 +32,7 @@ impl ViewInfo {
         self.rot * -Vec3::Z
     }
     /// How much smaller things look at this depth behind the target plane.
-    fn magnify(&self, depth: f32) -> f32 {
+    pub fn magnify(&self, depth: f32) -> f32 {
         // Nothing at or behind the eye can be projected.
         self.eye.map_or(1.0, |e| (1.0 + depth / e).max(1e-3))
     }
@@ -176,6 +176,14 @@ pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f3
         let sel = Sel::Plane(p);
         if cad.show_planes || waiting_for_plane || cad.is_selected(sel) || cad.hover == Some(sel) {
             v.push((sel, p.frame(), ext));
+        }
+    }
+    if let Some(a) = cad.asm.as_ref().filter(|a| a.editing.is_none()) {
+        // Planes of components show while they are pointed at or selected.
+        for s in cad.selection.iter().chain(&cad.hover) {
+            if let Sel::CompPlane(c, p) = s {
+                v.extend(a.plane_frame(*c, *p).map(|f| (*s, f, ext * 0.6)));
+            }
         }
     }
     for f in &cad.doc.features[..cad.doc.active_len()] {

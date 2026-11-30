@@ -24,7 +24,7 @@ mouse and keyboard habits.
 
 ![A flange modeled in Mendy CAD](docs/images/part.png)
 
-> **Early software.** Mendy CAD is at version 0.2. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.3. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -63,17 +63,18 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 | **Reference geometry** | Planes, axes, helices, curves through points |
 | **Equations** | Global variables, text variables, equations that drive dimensions |
 | **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
+| **Assemblies** | Insert parts, drag and rotate them; subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision and body tables; title block, several sheets |
-| **Files** | Native `.mendy` parts and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
+| **Start page** | Recent parts, assemblies and drawings, each with a picture |
+| **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
 
 Units are millimeters.
 
 ### Not available yet
 
-Assemblies and sheet metal are not implemented. Drawings show a single part,
-so there is a table of its bodies but no bill of materials. Surface bodies cannot
-yet be filleted, shelled, patterned or exported, and Wrap works on cylinders
-only.
+Sheet metal is not implemented. A subassembly is rigid in the assembly it is in.
+Surface bodies cannot yet be filleted, shelled, patterned or exported, and Wrap
+works on cylinders only.
 
 ## Install
 

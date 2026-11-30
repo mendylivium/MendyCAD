@@ -192,6 +192,10 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
 
 pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
     let Some(f) = cad.doc.get(id).cloned() else { return };
+    if let FeatureKind::Extra(mendy_document::extra::Extra::Stock { path, .. }) = &f.kind {
+        cad.set_status(format!("This body comes from {}. Right-click and choose Open Source Part to change it there.", path.as_deref().unwrap_or("another part")));
+        return;
+    }
     let cmd = match &f.kind {
         FeatureKind::Sketch { .. } => {
             edit_sketch(cad, id);
@@ -495,6 +499,8 @@ pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
     let id = cad.doc.add_feature(FeatureKind::Sketch { plane, sketch: Sketch::new() });
     cad.selection.clear();
     cad.pm = None;
+    // What it asked for has been done; the tool has a hint of its own.
+    cad.set_status("");
     cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Line, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
@@ -585,6 +591,15 @@ fn unfinished(k: &FeatureKind) -> bool {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+    if cad.in_assembly() {
+        if cad.insert_next.is_some() {
+            crate::assembly::place_inserted(&mut cad, &mut kernel.0);
+        }
+        if cad.needs_rebuild {
+            crate::assembly::rebuild(&mut cad, &mut kernel.0);
+        }
+        return;
+    }
     if cad.needs_rebuild {
         let errors = cad.doc.apply_equations();
         cad.eq_errors = errors;
@@ -623,13 +638,14 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
         if pm.draft.is_curve() {
             cad.preview_tool = None;
         }
+        if pm.draft.is_plane() {
+            let h = cad.model_extent() as f64 * 0.5;
+            cad.preview_tool = None;
+            cad.split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
+        }
         if let FeatureKind::Extra(e) = &pm.draft {
             // Reference geometry is previewed as an outline.
             let h = cad.model_extent() as f64 * 0.5;
-            if e.is_plane() {
-                cad.preview_tool = None;
-                cad.split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
-            }
             if e.kind() == mendy_document::extra::ExtraKind::Axis {
                 cad.preview_tool = None;
                 cad.split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
@@ -671,6 +687,12 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
 
 /// Ask before throwing away unsaved work. Returns false to abort.
 pub fn confirm_discard(cad: &mut Cad) -> bool {
+    // From a part back to its assembly: that is what would be lost.
+    while cad.asm.as_ref().is_some_and(|a| a.way_back().is_some()) {
+        if !crate::assembly::back(cad) {
+            return false;
+        }
+    }
     if !crate::drawing::confirm(cad) {
         return false;
     }
@@ -719,8 +741,13 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
         crate::drawing::opened(cad, file);
         return;
     }
+    if file.name.ends_with(mendy_document::assembly::EXT) {
+        crate::assembly::opened(cad, file);
+        return;
+    }
     match file.text.and_then(|s| Document::from_json(&s)) {
         Ok(mut doc) => {
+            crate::bodies::refresh(&mut doc, file.path.as_deref().and_then(|p| p.parent()), 0);
             reset_doc(cad);
             if file.path.is_none() {
                 // It will be saved under the name it has in the browser.
@@ -728,6 +755,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
             }
             cad.doc = doc;
             cad.path = file.path;
+            cad.recent_note = true;
             cad.needs_rebuild = true;
             cad.view_requests.push(ViewRequest::Fit);
         }
@@ -736,8 +764,16 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
 }
 
 pub fn save_doc(cad: &mut Cad, save_as: bool) {
+    if cad.in_assembly() {
+        crate::assembly::save(cad, save_as);
+        return;
+    }
     if cad.sketch.is_some() {
         exit_sketch(cad, true);
+    }
+    // Not asked where to put it: a part may live in the assembly.
+    if !save_as && crate::assembly::save_virtual(cad) {
+        return;
     }
     if platform::WEB {
         let name = format!("{}.mendy", cad.doc.name);
@@ -761,13 +797,14 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
             cad.set_status(format!("Saved {}", path.display()));
             cad.path = Some(path);
             cad.dirty_file = false;
+            cad.recent_note = true;
         }
         Err(e) => cad.set_status(format!("Save failed: {e}")),
     }
 }
 
 pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
-    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| a.busy()) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
     }
@@ -794,7 +831,7 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
 
 /// One STL file for every body, numbered.
 pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
-    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| a.busy()) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
     }

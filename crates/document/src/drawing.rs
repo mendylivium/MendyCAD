@@ -675,6 +675,8 @@ pub struct Drawing {
 struct Saved {
     drawing: Drawing,
     part: Document,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assembly: Option<crate::assembly::Assembly>,
 }
 
 impl Drawing {
@@ -710,10 +712,19 @@ impl Drawing {
     }
 
     pub fn to_json(&self, part: &Document) -> String {
-        serde_json::to_string_pretty(&Saved { drawing: self.clone(), part: part.clone() }).unwrap_or_default()
+        self.pack(part, None)
+    }
+
+    /// With a copy of what is drawn: a part, or else an assembly.
+    pub fn pack(&self, part: &Document, assembly: Option<&crate::assembly::Assembly>) -> String {
+        serde_json::to_string_pretty(&Saved { drawing: self.clone(), part: part.clone(), assembly: assembly.cloned() }).unwrap_or_default()
     }
 
     pub fn from_json(s: &str) -> Result<(Drawing, Document), String> {
+        Drawing::unpack(s).map(|(d, part, _)| (d, part))
+    }
+
+    pub fn unpack(s: &str) -> Result<(Drawing, Document, Option<crate::assembly::Assembly>), String> {
         let mut f: Saved = serde_json::from_str(s).map_err(|e| e.to_string())?;
         if f.drawing.sheets.is_empty() {
             f.drawing.sheets.push(Sheet::new("Sheet1"));
@@ -721,7 +732,7 @@ impl Drawing {
         f.drawing.active = f.drawing.active.min(f.drawing.sheets.len() - 1);
         // Solves the sketches.
         let part = Document::from_json(&f.part.to_json())?;
-        Ok((f.drawing, part))
+        Ok((f.drawing, part, f.assembly))
     }
 }
 

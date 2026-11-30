@@ -92,6 +92,12 @@ pub enum Icon {
     Wrap,
     SurfExtrude,
     DeleteFace,
+    Assembly,
+    InsertPart,
+    Mate,
+    Explode,
+    Drawing,
+    Body,
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -126,6 +132,21 @@ fn arrow(painter: &egui::Painter, r: Rect, from: (f32, f32), to: (f32, f32), c: 
 }
 
 /// A little isometric block.
+/// Top, left and right of a cube.
+type Faces = [Color32; 3];
+const GOLD: Faces = [Color32::from_rgb(255, 222, 120), Color32::from_rgb(245, 188, 52), Color32::from_rgb(206, 146, 24)];
+const AZURE: Faces = [Color32::from_rgb(160, 200, 255), Color32::from_rgb(86, 148, 240), Color32::from_rgb(38, 98, 200)];
+const STEEL: Faces = [Color32::from_rgb(226, 230, 237), Color32::from_rgb(188, 195, 207), Color32::from_rgb(142, 151, 167)];
+
+/// A cube seen from a corner.
+fn cube(painter: &egui::Painter, r: Rect, (x, y): (f32, f32), s: f32, faces: Faces, edge: Stroke) {
+    let (w, h) = (s * 0.88, s * 0.5);
+    let edge = Stroke::new(edge.width * 0.9, edge.color.gamma_multiply(0.85));
+    poly(painter, r, &[(x, y - s), (x + w, y - h), (x, y), (x - w, y - h)], faces[0], edge);
+    poly(painter, r, &[(x - w, y - h), (x, y), (x, y + s), (x - w, y + h)], faces[1], edge);
+    poly(painter, r, &[(x, y), (x + w, y - h), (x + w, y + h), (x, y + s)], faces[2], edge);
+}
+
 fn block(painter: &egui::Painter, r: Rect, x0: f32, y0: f32, w: f32, h: f32, d: f32, top: Color32, front: Color32) {
     let s = Stroke::new(1.0, INK);
     // front face
@@ -257,6 +278,28 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             block(painter, r, 0.08, 0.15, 0.55, 0.5, 0.2, YELLOW, BODY);
             line(painter, r, (0.6, 0.6), (0.94, 0.94), Stroke::new(2.0, RED));
             line(painter, r, (0.94, 0.6), (0.6, 0.94), Stroke::new(2.0, RED));
+        }
+        Icon::Assembly => {
+            cube(painter, r, (0.68, 0.32), 0.31, AZURE, ink);
+            cube(painter, r, (0.32, 0.66), 0.33, GOLD, ink);
+        }
+        Icon::InsertPart => {
+            block(painter, r, 0.04, 0.4, 0.42, 0.42, 0.18, YELLOW, BODY);
+            line(painter, r, (0.8, 0.1), (0.8, 0.5), Stroke::new(2.4, GREEN));
+            line(painter, r, (0.6, 0.3), (1.0, 0.3), Stroke::new(2.4, GREEN));
+        }
+        Icon::Mate => {
+            // A paper clip
+            let path = [(0.3, 0.72), (0.3, 0.3), (0.38, 0.18), (0.54, 0.18), (0.62, 0.3), (0.62, 0.8), (0.68, 0.9), (0.78, 0.9), (0.84, 0.8), (0.84, 0.26)];
+            for w in path.windows(2) {
+                line(painter, r, w[0], w[1], blue);
+            }
+            line(painter, r, (0.46, 0.34), (0.46, 0.74), blue);
+        }
+        Icon::Explode => {
+            block(painter, r, 0.04, 0.62, 0.34, 0.26, 0.12, YELLOW, BODY);
+            block(painter, r, 0.5, 0.14, 0.34, 0.26, 0.12, BLUE, BODY);
+            arrow(painter, r, (0.36, 0.58), (0.54, 0.44), INK, r.width() / 18.0);
         }
         Icon::DeleteBody => {
             block(painter, r, 0.1, 0.2, 0.5, 0.5, 0.2, BODY, BODY);
@@ -564,8 +607,16 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             arrow(painter, r, (0.3, 0.7), (0.3, 0.1), Color32::from_rgb(40, 140, 40), r.width() / 14.0);
             arrow(painter, r, (0.3, 0.7), (0.05, 0.95), BLUE, r.width() / 14.0);
         }
-        Icon::Part => {
-            block(painter, r, 0.1, 0.2, 0.5, 0.5, 0.25, YELLOW, BODY);
+        Icon::Part => cube(painter, r, (0.5, 0.5), 0.47, GOLD, ink),
+        Icon::Body => cube(painter, r, (0.5, 0.5), 0.42, STEEL, ink),
+        Icon::Drawing => {
+            poly(painter, r, &[(0.06, 0.12), (0.76, 0.12), (0.95, 0.31), (0.95, 0.88), (0.06, 0.88)], Color32::WHITE, ink);
+            poly(painter, r, &[(0.76, 0.12), (0.95, 0.31), (0.76, 0.31)], Color32::from_rgb(190, 226, 208), ink);
+            let pen = Stroke::new((r.width() / 13.0).max(1.2), Color32::from_rgb(30, 140, 100));
+            for (a, b) in [((0.18, 0.28), (0.5, 0.28)), ((0.5, 0.28), (0.5, 0.56)), ((0.5, 0.56), (0.18, 0.56)), ((0.18, 0.56), (0.18, 0.28)), ((0.6, 0.45), (0.82, 0.45))] {
+                line(painter, r, a, b, pen);
+            }
+            poly(painter, r, &[(0.5, 0.68), (0.95, 0.68), (0.95, 0.88), (0.5, 0.88)], Color32::from_rgb(214, 236, 226), ink);
         }
         Icon::Folder => {
             poly(painter, r, &[(0.05, 0.25), (0.35, 0.25), (0.42, 0.35), (0.92, 0.35), (0.92, 0.82), (0.05, 0.82)], Color32::from_rgb(240, 210, 120), Stroke::new(1.0, Color32::from_rgb(150, 120, 40)));
@@ -605,16 +656,21 @@ pub fn button_frame(rect: Rect, selected: bool, hovered: bool) -> Option<Shape> 
 
 /// A toolbar button without its background.
 pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, enabled: bool, tip: &str) -> egui::Response {
-    let label_h = if label.is_some() { 26.0 } else { 0.0 };
-    let w = if label.is_some() { (size + 16.0).max(if label.is_some_and(|l| l.split('\n').any(|w| w.len() > 9)) { 78.0 } else { 62.0 }) } else { size + 6.0 };
+    // As wide as its text, which is centered under the icon.
+    let color = if enabled { Color32::from_rgb(30, 30, 30) } else { Color32::GRAY };
+    let galley = label.map(|l| {
+        let mut job = egui::text::LayoutJob::simple(l.to_string(), egui::FontId::proportional(10.5), color, f32::INFINITY);
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
+    });
+    let label_h = if label.is_some() { 32.0 } else { 0.0 };
+    let w = galley.as_ref().map_or(size + 6.0, |g| (g.size().x + 10.0).max(size + 16.0).max(60.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(w, size + 6.0 + label_h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let painter = ui.painter_at(rect);
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
     paint(&painter, icon_rect, icon, enabled);
-    if let Some(l) = label {
-        let galley = painter.layout(l.to_string(), egui::FontId::proportional(10.5), if enabled { Color32::from_rgb(30, 30, 30) } else { Color32::GRAY }, w - 4.0);
-        let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + size + 7.0);
-        painter.galley(pos, galley, Color32::BLACK);
+    if let Some(g) = galley {
+        painter.galley(pos2(rect.center().x, rect.top() + size + 5.0), g, color);
     }
     resp.on_hover_text(tip)
 }

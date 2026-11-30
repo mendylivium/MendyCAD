@@ -715,6 +715,17 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             let material = s.doc.material.clone().unwrap_or_default();
             let density = mendy_document::extra::MATERIALS.iter().find(|m| m.0 == material).map_or(0.0, |m| m.1) * 1e-6;
             for (n, (b, count)) in bodies(s).into_iter().enumerate() {
+                if let Some(l) = s.out.labels.get(b) {
+                    let name = l.name.rsplit_once('<').map_or(l.name.as_str(), |x| x.0).to_string();
+                    // A subassembly has bodies of several materials.
+                    let own: Vec<(&Option<String>, f64)> = s.out.labels.iter().zip(&s.out.bodies).filter(|(x, _)| x.comp == l.comp).map(|(x, b)| (&x.material, b.volume)).collect();
+                    let density = |m: &Option<String>| mendy_document::extra::MATERIALS.iter().find(|x| m.as_deref() == Some(x.0)).map_or(0.0, |x| x.1) * 1e-6;
+                    let material = if own.iter().all(|o| *o.0 == l.material) { l.material.clone().unwrap_or_default() } else { String::new() };
+                    let grams: f64 = own.iter().map(|(m, v)| density(m) * v).sum();
+                    let mass = if grams > 0.0 { fmt(grams * count as f64, 2) } else { "-".into() };
+                    rows.push(vec![(n + 1).to_string(), name, count.to_string(), material, mass]);
+                    continue;
+                }
                 let name = s.doc.get(s.out.bodies[b].feature).map_or(String::new(), |f| f.name.clone());
                 let mass = if density > 0.0 { fmt(s.out.bodies[b].volume * density * count as f64, 2) } else { "-".into() };
                 rows.push(vec![(n + 1).to_string(), name, count.to_string(), material.clone(), mass]);
@@ -746,6 +757,21 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
 /// The solid bodies, one of each kind, with how many there are.
 pub fn bodies(s: &Source) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = vec![];
+    // Of an assembly: the parts, and how many components there are of each.
+    if !s.out.labels.is_empty() {
+        let mut seen = vec![];
+        for (i, l) in s.out.labels.iter().enumerate() {
+            if seen.contains(&l.comp) {
+                continue;
+            }
+            seen.push(l.comp);
+            match out.iter_mut().find(|o| s.out.labels[o.0].part == l.part) {
+                Some(o) => o.1 += 1,
+                None => out.push((i, 1)),
+            }
+        }
+        return out;
+    }
     for (i, b) in s.out.bodies.iter().enumerate().filter(|(_, b)| !b.surface) {
         // Copies have the same volume.
         match out.iter_mut().find(|o| (s.out.bodies[o.0].volume - b.volume).abs() < 1e-6 * b.volume.abs().max(1e-9)) {
@@ -945,6 +971,32 @@ fn arrows_between(g: &mut Measured, fx: DVec2, fy: DVec2, l: DVec2) {
     g.lines.push(ends);
 }
 
+/// The text of a linear dimension must not lie on its arrows: between them if
+/// there is room, else beyond one of them.
+fn clear_of_arrows(p: &mut Pen, g: &Measured, place: DVec2, size: DVec2) -> DVec2 {
+    let ([(a, da), (b, _)], false, true) = (&g.arrows[..], g.angle, g.symbol.is_empty()) else { return place };
+    let d = (*b - *a).normalize_or_zero();
+    // Off the line, for example of a radius, it is free.
+    if d == DVec2::ZERO || (place - *a).dot(d.perp()).abs() > size.y {
+        return place;
+    }
+    let (len, t) = (a.distance(*b), (place - *a).dot(d));
+    let half = (d.x.abs() * size.x + d.y.abs() * size.y) / 2.0 + 1.0;
+    let inside = da.dot(d) < 0.0;
+    let edge = half + if inside { 3.2 } else { 0.0 };
+    if t > 0.0 && t < len && len >= 2.0 * edge {
+        return place + d * (t.clamp(edge, len - edge) - t);
+    }
+    let out = half + if inside { 0.0 } else { 6.0 };
+    if t <= -out || t >= len + out {
+        return place;
+    }
+    let (from, to) = if t < len / 2.0 { (*a, -out) } else { (*b, len + out) };
+    let new = place + d * (to - t);
+    p.path(vec![from, new], THIN, Dash::Solid);
+    new
+}
+
 fn draw_dim(p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, place: DVec2) {
     for l in &g.lines {
         p.path(l.clone(), THIN, Dash::Solid);
@@ -981,6 +1033,7 @@ fn draw_dim(p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, 
     let gap = if w1 > 0.0 && w2 > 0.0 { 1.0 } else { 0.0 };
     let w = w1 + gap + w2 + w3;
     let h = if stack.is_some() { small * 2.0 + 1.2 } else { th };
+    let place = clear_of_arrows(p, g, place, v(w, h));
     let (lo, hi) = (place - v(w / 2.0, h / 2.0), place + v(w / 2.0, h / 2.0));
     let pad = DVec2::splat(0.8);
     p.clear(lo - pad, hi + pad);

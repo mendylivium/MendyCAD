@@ -4113,7 +4113,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-cad"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4127,7 +4127,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "glam 0.33.12",
  "serde",
@@ -4137,7 +4137,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-kernel"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "cadrum",
  "glam 0.33.12",

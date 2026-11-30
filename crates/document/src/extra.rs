@@ -50,6 +50,7 @@ pub enum ExtraKind {
     Wrap,
     SurfaceExtrude,
     DeleteFace,
+    Stock,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -89,6 +90,16 @@ pub enum Extra {
     SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
     /// Delete faces (the body becomes a surface), or close the gap they leave.
     DeleteFace { faces: Vec<FaceRef>, patch: bool },
+    /// A body of another part (Save Bodies). A copy of that part comes along,
+    /// without its name counters.
+    Stock {
+        #[serde(with = "crate::assembly::shared")]
+        part: std::sync::Arc<crate::document::Document>,
+        path: Option<String>,
+        body: BodyMark,
+        /// The feature of that part that made the body.
+        from: FeatureId,
+    },
 }
 
 const NONE: FeatureId = FeatureId(0);
@@ -113,6 +124,7 @@ impl ExtraKind {
             ExtraKind::Wrap => "Wrap",
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
+            ExtraKind::Stock => "Stock",
         }
     }
 
@@ -135,6 +147,7 @@ impl ExtraKind {
             ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
+            ExtraKind::Stock => Extra::Stock { part: Default::default(), path: None, body: BodyMark { center: DVec3::ZERO, volume: 0.0, surface: false }, from: NONE },
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
         }
     }
@@ -160,6 +173,7 @@ impl Extra {
             Extra::Wrap { .. } => ExtraKind::Wrap,
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
+            Extra::Stock { .. } => ExtraKind::Stock,
         }
     }
 
@@ -292,6 +306,7 @@ impl Extra {
             Extra::Wrap { sketch, face, .. } => *sketch == NONE || face.is_none(),
             Extra::SurfaceExtrude { sketch, .. } => *sketch == NONE,
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
+            Extra::Stock { .. } => false,
         }
     }
 }

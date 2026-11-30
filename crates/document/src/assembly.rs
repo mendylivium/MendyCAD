@@ -1,0 +1,1406 @@
+//! Assemblies: components (placed parts), the mates between them, and
+//! component patterns.
+
+use std::sync::Arc;
+
+use glam::{DMat3, DQuat, DVec2, DVec3};
+use serde::{Deserialize, Serialize};
+
+use crate::document::{Document, EdgeRef, FaceRef, StdAxis, StdPlane};
+use crate::sketch::EdgeSpot;
+
+pub const EXT: &str = "mendyasm";
+
+/// Where a component is: turned, then moved.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Pose {
+    pub t: DVec3,
+    pub q: DQuat,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Pose { t: DVec3::ZERO, q: DQuat::IDENTITY }
+    }
+}
+
+impl Pose {
+    pub fn point(&self, p: DVec3) -> DVec3 {
+        self.q * p + self.t
+    }
+    pub fn dir(&self, v: DVec3) -> DVec3 {
+        self.q * v
+    }
+    /// From the space of the assembly into that of the component.
+    pub fn back(&self, p: DVec3) -> DVec3 {
+        self.q.conjugate() * (p - self.t)
+    }
+    /// This pose as seen from another one.
+    pub fn within(&self, o: &Pose) -> Pose {
+        Pose { t: o.back(self.t), q: (o.q.conjugate() * self.q).normalize() }
+    }
+    /// What `o`, given in the space of this pose, is in the space around it.
+    pub fn then(&self, o: &Pose) -> Pose {
+        Pose { t: self.point(o.t), q: (self.q * o.q).normalize() }
+    }
+    /// The pose that a part mirrored about its own plane x = 0 has, where
+    /// this one is the pose of the part, in a space that is mirrored as well.
+    pub fn flipped(&self) -> Pose {
+        Pose { t: DVec3::new(-self.t.x, self.t.y, self.t.z), q: DQuat::from_xyzw(self.q.x, -self.q.y, -self.q.z, self.q.w) }
+    }
+    /// Turned by `turn` about a place, then moved.
+    pub fn moved(&self, about: DVec3, turn: DQuat, shift: DVec3) -> Pose {
+        Pose { t: about + turn * (self.t - about) + shift, q: (turn * self.q).normalize() }
+    }
+}
+
+/// What a mate holds on to, in the space of its component.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Geo {
+    Plane(StdPlane),
+    Origin,
+    Face(FaceRef),
+    Edge(EdgeRef),
+    Vertex(EdgeRef, EdgeSpot),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MateRef {
+    /// None: the assembly itself.
+    pub comp: Option<u32>,
+    pub geo: Geo,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum MateKind {
+    Coincident,
+    Parallel,
+    Perpendicular,
+    Tangent,
+    Concentric,
+    Lock,
+    Distance,
+    Angle,
+    Width,
+    Gear,
+    Cam,
+}
+
+impl MateKind {
+    pub const ALL: [MateKind; 8] = [MateKind::Coincident, MateKind::Parallel, MateKind::Perpendicular, MateKind::Tangent, MateKind::Concentric, MateKind::Lock, MateKind::Distance, MateKind::Angle];
+
+    pub const ADVANCED: [MateKind; 3] = [MateKind::Width, MateKind::Gear, MateKind::Cam];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MateKind::Coincident => "Coincident",
+            MateKind::Parallel => "Parallel",
+            MateKind::Perpendicular => "Perpendicular",
+            MateKind::Tangent => "Tangent",
+            MateKind::Concentric => "Concentric",
+            MateKind::Lock => "Lock",
+            MateKind::Distance => "Distance",
+            MateKind::Angle => "Angle",
+            MateKind::Width => "Width",
+            MateKind::Gear => "Gear",
+            MateKind::Cam => "Cam",
+        }
+    }
+
+    pub fn has_value(self) -> bool {
+        matches!(self, MateKind::Distance | MateKind::Angle)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Mate {
+    pub id: u32,
+    pub name: String,
+    pub kind: MateKind,
+    pub a: MateRef,
+    pub b: MateRef,
+    /// The normals or axes point the same way.
+    pub align: bool,
+    /// Distance and Tangent: the other side.
+    pub flip: bool,
+    /// Millimetres or degrees.
+    pub value: f64,
+    /// Any value from the first to the second.
+    #[serde(default)]
+    pub limit: Option<(f64, f64)>,
+    /// Lock: the second component as seen from the first.
+    #[serde(default)]
+    pub held: Option<Pose>,
+    /// Width: the second face of either component.
+    #[serde(default)]
+    pub more: Option<(MateRef, MateRef)>,
+    /// Gear: teeth (or diameters) of the first and the second one.
+    #[serde(default = "one_to_one")]
+    pub teeth: (f64, f64),
+    #[serde(default)]
+    pub suppressed: bool,
+}
+
+fn one_to_one() -> (f64, f64) {
+    (1.0, 1.0)
+}
+
+impl Mate {
+    pub fn refs(&self) -> Vec<MateRef> {
+        let mut v = vec![self.a, self.b];
+        v.extend(self.more.iter().flat_map(|m| [m.0, m.1]));
+        v
+    }
+}
+
+/// A part used by the assembly, once for all its components.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub id: u32,
+    /// None: the part lives in the assembly only (a virtual component).
+    pub path: Option<String>,
+    #[serde(with = "shared")]
+    pub doc: Arc<Document>,
+    /// A subassembly. `doc` is then empty but for its name.
+    #[serde(default, with = "nested", skip_serializing_if = "Option::is_none")]
+    pub sub: Option<Arc<Assembly>>,
+    /// The opposite-hand version of another part.
+    #[serde(default)]
+    pub mirror_of: Option<u32>,
+    /// Changed since it was read from or written to its file.
+    #[serde(skip)]
+    pub dirty: bool,
+}
+
+mod nested {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(a: &Option<Arc<Assembly>>, s: S) -> Result<S::Ok, S::Error> {
+        a.as_deref().serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Arc<Assembly>>, D::Error> {
+        Ok(Option::<Assembly>::deserialize(d)?.map(Arc::new))
+    }
+}
+
+/// A copy of the part is kept in the file of the assembly.
+pub(crate) mod shared {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(d: &Arc<Document>, s: S) -> Result<S::Ok, S::Error> {
+        (**d).serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<Document>, D::Error> {
+        let mut doc = Document::deserialize(d)?;
+        doc.solve_sketches();
+        Ok(Arc::new(doc))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Component {
+    pub id: u32,
+    pub part: u32,
+    /// The number in "Bracket<2>".
+    pub number: u32,
+    pub pose: Pose,
+    pub fixed: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub suppressed: bool,
+    /// Made by a pattern from the component `seed`, as its n-th instance.
+    #[serde(default)]
+    pub made_by: Option<Instance>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Instance {
+    pub pattern: u32,
+    pub seed: u32,
+    pub n: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Along {
+    Std(StdAxis),
+    Ref(MateRef),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Pattern {
+    pub id: u32,
+    pub name: String,
+    pub circular: bool,
+    pub along: Along,
+    pub reverse: bool,
+    /// Distance, or the angle between neighbours.
+    pub step: f64,
+    /// Including the original.
+    pub count: u32,
+    pub seeds: Vec<u32>,
+    /// Mirror Components, instead of a pattern.
+    #[serde(default)]
+    pub mirror: Option<Mirror>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Mirror {
+    pub plane: MateRef,
+    /// Make opposite-hand parts. Otherwise the parts are symmetric, about a
+    /// plane across their own axis `across`.
+    pub hand: bool,
+    pub across: StdAxis,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Assembly {
+    pub name: String,
+    pub parts: Vec<Slot>,
+    pub comps: Vec<Component>,
+    pub mates: Vec<Mate>,
+    pub patterns: Vec<Pattern>,
+    pub next_id: u32,
+    /// How many mates of each kind were made, for their names.
+    pub counters: std::collections::BTreeMap<String, u32>,
+}
+
+impl Assembly {
+    pub fn new(name: &str) -> Assembly {
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default() }
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    pub fn new_name(&mut self, base: &str) -> String {
+        let n = self.counters.entry(base.to_string()).or_insert(0);
+        *n += 1;
+        format!("{base}{n}")
+    }
+
+    pub fn comp(&self, id: u32) -> Option<&Component> {
+        self.comps.iter().find(|c| c.id == id)
+    }
+
+    pub fn comp_mut(&mut self, id: u32) -> Option<&mut Component> {
+        self.comps.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn slot(&self, id: u32) -> Option<&Slot> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+
+    pub fn slot_mut(&mut self, id: u32) -> Option<&mut Slot> {
+        self.parts.iter_mut().find(|p| p.id == id)
+    }
+
+    /// "Bracket<2>"
+    pub fn comp_name(&self, id: u32) -> String {
+        let Some(c) = self.comp(id) else { return "?".into() };
+        format!("{}<{}>", self.slot(c.part).map_or("?", |s| s.doc.name.as_str()), c.number)
+    }
+
+    pub fn add_part(&mut self, doc: Document, path: Option<String>) -> u32 {
+        if let Some(s) = self.parts.iter().find(|s| path.is_some() && s.path == path) {
+            return s.id;
+        }
+        let id = self.new_id();
+        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, dirty: false });
+        id
+    }
+
+    pub fn add_sub(&mut self, sub: Assembly, path: Option<String>) -> u32 {
+        let id = self.add_part(Document::new(&sub.name), path);
+        if let Some(s) = self.slot_mut(id) {
+            s.sub.get_or_insert_with(|| Arc::new(sub));
+        }
+        id
+    }
+
+    /// The part that is drawn in this slot, and whether mirrored.
+    pub fn source(&self, part: u32) -> Option<(&Slot, bool)> {
+        let s = self.slot(part)?;
+        match s.mirror_of {
+            Some(o) => Some((self.slot(o)?, true)),
+            None => Some((s, false)),
+        }
+    }
+
+    fn opposite(&mut self, part: u32) -> u32 {
+        // Opposite of the opposite: the part itself.
+        if let Some(o) = self.slot(part).and_then(|s| s.mirror_of) {
+            return o;
+        }
+        if let Some(s) = self.parts.iter().find(|s| s.mirror_of == Some(part)) {
+            return s.id;
+        }
+        let name = format!("Mirror{}", self.slot(part).map_or("", |s| s.doc.name.as_str()));
+        let id = self.add_part(Document::new(&name), None);
+        if let Some(s) = self.slot_mut(id) {
+            s.mirror_of = Some(part);
+        }
+        id
+    }
+
+    /// Is an assembly with this file in here, at any depth?
+    pub fn uses_file(&self, path: &str) -> bool {
+        self.parts.iter().any(|s| s.sub.as_ref().is_some_and(|a| s.path.as_deref() == Some(path) || a.uses_file(path)))
+    }
+
+    /// The same file, wherever it is used in here, is the same part.
+    pub fn spread(&mut self, from: &Slot) {
+        for s in &mut self.parts {
+            if s.path.is_some() && s.path == from.path && s.sub.is_some() == from.sub.is_some() {
+                if s.doc != from.doc || s.sub != from.sub {
+                    s.doc = from.doc.clone();
+                    s.sub = from.sub.clone();
+                    s.dirty = from.dirty;
+                }
+            } else if let Some(a) = s.sub.as_mut().filter(|a| from.path.as_deref().is_some_and(|p| a.holds(p))) {
+                Arc::make_mut(a).spread(from);
+            }
+        }
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.parts.iter().any(|s| s.path.as_deref() == Some(path) || s.sub.as_ref().is_some_and(|a| a.holds(path)))
+    }
+
+    /// The first component is fixed, like in SolidWorks.
+    pub fn add_comp(&mut self, part: u32, pose: Pose) -> u32 {
+        let id = self.new_id();
+        let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
+        let fixed = self.comps.is_empty();
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None });
+        id
+    }
+
+    /// Delete a component, its mates, and what patterns made of it.
+    pub fn delete_comp(&mut self, id: u32) {
+        let gone: Vec<u32> = self.comps.iter().filter(|c| c.id == id || c.made_by.is_some_and(|m| m.seed == id)).map(|c| c.id).collect();
+        let gone_ref = |r: &MateRef| r.comp.is_some_and(|c| gone.contains(&c));
+        self.mates.retain(|m| !m.refs().iter().any(&gone_ref));
+        self.comps.retain(|c| !gone.contains(&c.id));
+        for p in &mut self.patterns {
+            p.seeds.retain(|s| !gone.contains(s));
+            if matches!(&p.along, Along::Ref(r) if gone_ref(r)) {
+                p.along = Along::Std(StdAxis::X);
+            }
+            if p.mirror.is_some_and(|m| gone_ref(&m.plane)) {
+                p.seeds.clear();
+            }
+        }
+        self.patterns.retain(|p| !p.seeds.is_empty());
+        let left: Vec<u32> = self.patterns.iter().map(|p| p.id).collect();
+        self.comps.retain(|c| c.made_by.is_none_or(|m| left.contains(&m.pattern)));
+        self.drop_unused();
+    }
+
+    pub fn delete_pattern(&mut self, id: u32) {
+        let made: Vec<u32> = self.comps.iter().filter(|c| c.made_by.is_some_and(|m| m.pattern == id)).map(|c| c.id).collect();
+        for c in made {
+            self.delete_comp(c);
+        }
+        self.patterns.retain(|p| p.id != id);
+    }
+
+    fn drop_unused(&mut self) {
+        let comps = &self.comps;
+        let mut used: Vec<u32> = comps.iter().map(|c| c.part).collect();
+        used.extend(self.parts.iter().filter(|s| used.contains(&s.id)).filter_map(|s| s.mirror_of).collect::<Vec<_>>());
+        self.parts.retain(|p| used.contains(&p.id));
+    }
+
+    /// Make the instances of a pattern as many as it asks for.
+    pub fn sync_pattern(&mut self, id: u32) {
+        let Some(p) = self.patterns.iter().find(|p| p.id == id).cloned() else { return };
+        let extra: Vec<u32> = self.comps.iter().filter(|c| c.made_by.is_some_and(|m| m.pattern == id && (m.n >= p.count || !p.seeds.contains(&m.seed)))).map(|c| c.id).collect();
+        for c in extra {
+            self.delete_comp(c);
+        }
+        for seed in &p.seeds {
+            let Some(mut c) = self.comp(*seed).cloned() else { continue };
+            if p.mirror.is_some_and(|m| m.hand) {
+                c.part = self.opposite(c.part);
+            }
+            for n in 1..p.count {
+                let want = Instance { pattern: id, seed: *seed, n };
+                let old = self.comps.iter().find(|c| c.made_by == Some(want)).map(|c| (c.id, c.part));
+                if let Some((id, part)) = old {
+                    // Opposite hand was turned on or off.
+                    if part != c.part {
+                        let number = 1 + self.comps.iter().filter(|x| x.part == c.part).map(|x| x.number).max().unwrap_or(0);
+                        if let Some(x) = self.comp_mut(id) {
+                            (x.part, x.number) = (c.part, number);
+                        }
+                    }
+                } else {
+                    let new = self.add_comp(c.part, c.pose);
+                    if let Some(x) = self.comp_mut(new) {
+                        x.made_by = Some(want);
+                    }
+                }
+            }
+        }
+        self.drop_unused();
+    }
+
+    /// Is the component held by any mate?
+    pub fn is_mated(&self, id: u32) -> bool {
+        self.mates.iter().any(|m| !m.suppressed && m.refs().iter().any(|r| r.comp == Some(id)))
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn from_json(s: &str) -> Result<Assembly, String> {
+        serde_json::from_str(s).map_err(|e| e.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------
+// Mate geometry
+// ---------------------------------------------------------------------
+
+/// What a reference turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Geom {
+    Point(DVec3),
+    Line(DVec3, DVec3),
+    /// Point, outward normal.
+    Plane(DVec3, DVec3),
+    /// Point of the axis, its direction, radius.
+    Cylinder(DVec3, DVec3, f64),
+    /// Center, direction of its axis, radius.
+    Circle(DVec3, DVec3, f64),
+    Sphere(DVec3, f64),
+    /// A whole coordinate system.
+    Frame(Pose),
+}
+
+impl Geom {
+    pub fn placed(&self, p: &Pose) -> Geom {
+        match *self {
+            Geom::Point(a) => Geom::Point(p.point(a)),
+            Geom::Line(a, d) => Geom::Line(p.point(a), p.dir(d)),
+            Geom::Plane(a, n) => Geom::Plane(p.point(a), p.dir(n)),
+            Geom::Cylinder(a, d, r) => Geom::Cylinder(p.point(a), p.dir(d), r),
+            Geom::Circle(a, d, r) => Geom::Circle(p.point(a), p.dir(d), r),
+            Geom::Sphere(a, r) => Geom::Sphere(p.point(a), r),
+            Geom::Frame(f) => Geom::Frame(Pose { t: p.point(f.t), q: (p.q * f.q).normalize() }),
+        }
+    }
+
+    /// Point or center.
+    fn dot(&self) -> Option<DVec3> {
+        match *self {
+            Geom::Point(p) | Geom::Sphere(p, _) => Some(p),
+            Geom::Frame(f) => Some(f.t),
+            _ => None,
+        }
+    }
+
+    /// Straight edge or axis.
+    fn line(&self) -> Option<(DVec3, DVec3)> {
+        match *self {
+            Geom::Line(p, d) | Geom::Cylinder(p, d, _) | Geom::Circle(p, d, _) => Some((p, d)),
+            _ => None,
+        }
+    }
+
+    fn plane(&self) -> Option<(DVec3, DVec3)> {
+        if let Geom::Plane(p, n) = *self { Some((p, n)) } else { None }
+    }
+
+    /// A line or axis, or the normal of a plane.
+    fn way(&self) -> Option<DVec3> {
+        self.line().or(self.plane()).map(|x| x.1)
+    }
+
+    /// Something round, seen across: its radius.
+    fn radius(&self) -> Option<f64> {
+        if let Geom::Cylinder(.., r) = *self { Some(r) } else { None }
+    }
+}
+
+/// A mate with its geometry found: what to solve.
+#[derive(Clone, Debug)]
+pub struct Tie {
+    /// Index of the body, or None for the assembly itself.
+    pub a: Option<usize>,
+    pub b: Option<usize>,
+    pub ga: Geom,
+    pub gb: Geom,
+    pub kind: MateKind,
+    pub align: bool,
+    pub flip: bool,
+    pub value: f64,
+    pub limit: Option<(f64, f64)>,
+    pub held: Option<Pose>,
+    /// Width: the other face of either body.
+    pub more: Option<(Geom, Geom)>,
+    /// Gear: turns count from these poses.
+    pub teeth: (f64, f64),
+    pub from: (Pose, Pose),
+    /// Cam: its closed outline, in the space of the first body.
+    pub outline: Option<Arc<Outline>>,
+}
+
+/// A closed curve in a plane.
+#[derive(Clone, Debug)]
+pub struct Outline {
+    pub origin: DVec3,
+    pub x: DVec3,
+    pub y: DVec3,
+    pub pts: Vec<DVec2>,
+}
+
+impl Outline {
+    /// From points around it, the last one not repeating the first.
+    pub fn new(pts: &[DVec3], normal: DVec3) -> Outline {
+        let x = normal.any_orthonormal_vector();
+        let y = normal.cross(x);
+        let origin = pts.iter().copied().sum::<DVec3>() / pts.len().max(1) as f64;
+        Outline { origin, x, y, pts: pts.iter().map(|p| DVec2::new((*p - origin).dot(x), (*p - origin).dot(y))).collect() }
+    }
+
+    fn flat(&self, p: DVec3) -> DVec2 {
+        DVec2::new((p - self.origin).dot(self.x), (p - self.origin).dot(self.y))
+    }
+
+    /// How far a point is outside (or, negative, inside).
+    fn outside(&self, p: DVec3) -> f64 {
+        let q = self.flat(p);
+        let (mut near, mut within) = (f64::INFINITY, false);
+        for i in 0..self.pts.len() {
+            let (a, b) = (self.pts[i], self.pts[(i + 1) % self.pts.len()]);
+            let d = b - a;
+            let k = ((q - a).dot(d) / d.length_squared().max(1e-18)).clamp(0.0, 1.0);
+            near = near.min(q.distance(a + d * k));
+            if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * d.x {
+                within = !within;
+            }
+        }
+        if within { -near } else { near }
+    }
+
+    /// How far it stays from a plane whose normal points at it.
+    fn above(&self, p: DVec3, n: DVec3) -> f64 {
+        let m = DVec2::new(n.dot(self.x), n.dot(self.y));
+        (self.origin - p).dot(n) + self.pts.iter().map(|q| q.dot(m)).fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// By how much a body turned about an axis.
+fn turned(now: &Pose, from: &Pose, axis: DVec3) -> f64 {
+    let q = now.q * from.q.conjugate();
+    let a = 2.0 * DVec3::new(q.x, q.y, q.z).dot(axis).atan2(q.w);
+    (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
+}
+
+/// Residuals, all in millimetres.
+struct Sum<'a> {
+    v: &'a mut Vec<f64>,
+    /// How many millimetres a radian counts.
+    l: f64,
+}
+
+impl Sum<'_> {
+    fn add(&mut self, x: f64) {
+        self.v.push(x);
+    }
+    fn vec(&mut self, x: DVec3) {
+        self.v.extend(x.to_array());
+    }
+    /// Directions that agree, or are opposite.
+    fn same(&mut self, u: DVec3, v: DVec3, align: bool) {
+        self.vec((if align { u - v } else { u + v }) * self.l);
+    }
+    fn across(&mut self, u: DVec3, v: DVec3) {
+        self.add(u.dot(v) * self.l);
+    }
+}
+
+fn off_line(p: DVec3, (o, d): (DVec3, DVec3)) -> DVec3 {
+    (p - o) - d * (p - o).dot(d)
+}
+
+impl Tie {
+    /// How far `x` is from the value, or from the range of values, asked for.
+    fn gap(&self, x: f64, scale: f64) -> f64 {
+        match self.limit {
+            Some((lo, hi)) => x - x.clamp(lo.min(hi) * scale, hi.max(lo) * scale),
+            None => x - self.value * scale,
+        }
+    }
+
+    fn mirrored(&self) -> Tie {
+        Tie { a: self.b, b: self.a, ga: self.gb, gb: self.ga, ..self.clone() }
+    }
+
+    /// What is wrong, given where both are. False if the kind does not suit
+    /// this geometry.
+    fn residual(&self, a: &Geom, b: &Geom, s: &mut Sum) -> bool {
+        let side = if self.flip { -1.0 } else { 1.0 };
+        match self.kind {
+            MateKind::Lock => {
+                let (Geom::Frame(a), Geom::Frame(b), Some(h)) = (a, b, &self.held) else { return false };
+                s.vec(b.t - a.point(h.t));
+                let off = b.q * (a.q * h.q).conjugate();
+                let off = if off.w < 0.0 { -off } else { off };
+                s.vec(DVec3::new(off.x, off.y, off.z) * 2.0 * s.l);
+            }
+            MateKind::Width => {
+                let (Some((p, n)), Some((q, m))) = (a.plane(), b.plane()) else { return false };
+                // Not all faces chosen yet.
+                let Some((c, d)) = self.more else { return true };
+                let (Some((c, u)), Some((d, _))) = (c.plane(), d.plane()) else { return false };
+                if n.cross(u).length() > 1e-6 {
+                    return false;
+                }
+                s.same(n, m, self.align);
+                s.add(((q + d) - (p + c)).dot(n) / 2.0);
+            }
+            // Those two need the poses; see `System::tie`.
+            MateKind::Gear => return a.line().is_some() && b.line().is_some() && self.a != self.b,
+            MateKind::Cam => return matches!(b, Geom::Plane(..) | Geom::Cylinder(..) | Geom::Sphere(..) | Geom::Point(_)),
+            MateKind::Concentric => match (a.line(), b.line(), a.dot(), b.dot()) {
+                (Some(x), Some(y), ..) => {
+                    s.same(x.1, y.1, self.align);
+                    s.vec(off_line(y.0, x));
+                }
+                (Some(x), _, _, Some(p)) | (_, Some(x), Some(p), _) => s.vec(off_line(p, x)),
+                (_, _, Some(p), Some(q)) => s.vec(q - p),
+                _ => return false,
+            },
+            MateKind::Coincident => match (*a, *b) {
+                // A hole onto a peg: both the axes and the planes of the rims.
+                (Geom::Circle(p, u, _), Geom::Circle(q, v, _)) => {
+                    s.same(u, v, self.align);
+                    s.vec(q - p);
+                }
+                (Geom::Circle(p, u, _), Geom::Plane(q, n)) | (Geom::Plane(q, n), Geom::Circle(p, u, _)) => {
+                    s.same(u, n, self.align);
+                    s.add((p - q).dot(n));
+                }
+                (Geom::Plane(p, n), Geom::Plane(q, m)) => {
+                    s.same(n, m, self.align);
+                    s.add((q - p).dot(n));
+                }
+                _ => match (a.dot(), b.dot(), a.line(), b.line(), a.plane(), b.plane()) {
+                    (Some(p), Some(q), ..) => s.vec(q - p),
+                    (Some(p), _, _, Some(l), ..) => self.on_round(p, l, b, s),
+                    (_, Some(p), Some(l), ..) => self.on_round(p, l, a, s),
+                    (Some(p), _, _, _, _, Some((q, n))) | (_, Some(p), _, _, Some((q, n)), _) => s.add((p - q).dot(n)),
+                    (_, _, Some(x), Some(y), ..) => {
+                        s.same(x.1, y.1, self.align);
+                        s.vec(off_line(y.0, x));
+                    }
+                    (_, _, Some((p, d)), _, _, Some((q, n))) | (_, _, _, Some((p, d)), Some((q, n)), _) => {
+                        s.across(d, n);
+                        s.add((p - q).dot(n));
+                    }
+                    _ => return false,
+                },
+            },
+            MateKind::Parallel | MateKind::Perpendicular => {
+                let (Some(u), Some(v)) = (a.way(), b.way()) else { return false };
+                // The direction of a plane is its normal.
+                let alike = a.plane().is_some() == b.plane().is_some();
+                if alike == (self.kind == MateKind::Parallel) { s.same(u, v, self.align) } else { s.across(u, v) }
+            }
+            MateKind::Angle => {
+                let (Some(u), Some(v)) = (a.way(), b.way()) else { return false };
+                let v = if self.align { v } else { -v };
+                let mut x = u.cross(v).length().atan2(u.dot(v));
+                if a.plane().is_some() != b.plane().is_some() {
+                    x = (std::f64::consts::FRAC_PI_2 - x).abs();
+                }
+                s.add(self.gap(x, std::f64::consts::PI / 180.0) * s.l);
+            }
+            MateKind::Distance => match (a.dot(), b.dot(), a.line(), b.line(), a.plane(), b.plane()) {
+                (Some(p), Some(q), ..) => s.add(self.gap(q.distance(p), 1.0)),
+                (Some(p), _, _, Some(l), ..) | (_, Some(p), Some(l), ..) => s.add(self.gap(off_line(p, l).length(), 1.0)),
+                (_, _, _, _, Some((p, n)), Some((q, m))) => {
+                    s.same(n, m, self.align);
+                    s.add(self.gap((q - p).dot(n) * side, 1.0));
+                }
+                (Some(p), _, _, _, _, Some((q, n))) | (_, Some(p), _, _, Some((q, n)), _) => s.add(self.gap((p - q).dot(n) * side, 1.0)),
+                (_, _, Some(x), Some(y), ..) => {
+                    s.same(x.1, y.1, self.align);
+                    s.add(self.gap(off_line(y.0, x).length(), 1.0));
+                }
+                (_, _, Some((p, d)), _, _, Some((q, n))) | (_, _, _, Some((p, d)), Some((q, n)), _) => {
+                    // The rim of a hole lies in a plane of its own.
+                    if matches!(a, Geom::Circle(..)) || matches!(b, Geom::Circle(..)) { s.same(d, n, self.align) } else { s.across(d, n) }
+                    s.add(self.gap((p - q).dot(n) * side, 1.0));
+                }
+                _ => return false,
+            },
+            MateKind::Tangent => {
+                // Balls first: they need no direction.
+                let ball = |g: &Geom| if let Geom::Sphere(c, r) = *g { Some((c, r)) } else { None };
+                match (ball(a), ball(b)) {
+                    (Some((p, r)), Some((q, t))) => s.add(p.distance(q) - if self.flip { (r - t).abs() } else { r + t }),
+                    (Some((p, r)), None) | (None, Some((p, r))) => {
+                        let o = if ball(a).is_some() { b } else { a };
+                        match (o.plane(), o.radius(), o.line()) {
+                            (Some((q, n)), ..) => s.add((p - q).dot(n) * side - r),
+                            (_, Some(t), Some(l)) => s.add(off_line(p, l).length() - if self.flip { (r - t).abs() } else { r + t }),
+                            (_, None, Some(l)) => s.add(off_line(p, l).length() - r),
+                            _ => return false,
+                        }
+                    }
+                    _ => match (a.radius(), b.radius(), a.line(), b.line(), a.plane(), b.plane()) {
+                        (Some(r), _, Some((p, d)), _, _, Some((q, n))) | (_, Some(r), _, Some((p, d)), Some((q, n)), _) => {
+                            s.across(d, n);
+                            s.add((p - q).dot(n) * side - r);
+                        }
+                        (r, t, Some(x), Some(y), ..) if r.is_some() || t.is_some() => {
+                            let (r, t) = (r.unwrap_or(0.0), t.unwrap_or(0.0));
+                            s.same(x.1, y.1, self.align);
+                            s.add(off_line(y.0, x).length() - if self.flip { (r - t).abs() } else { r + t });
+                        }
+                        _ => return false,
+                    },
+                }
+            }
+        }
+        true
+    }
+
+    fn on_round(&self, p: DVec3, l: (DVec3, DVec3), round: &Geom, s: &mut Sum) {
+        match round.radius() {
+            Some(r) => s.add(off_line(p, l).length() - r),
+            None => s.vec(off_line(p, l)),
+        }
+    }
+
+    pub fn suits(&self) -> bool {
+        if self.kind == MateKind::Cam && self.outline.as_ref().is_none_or(|o| o.pts.len() < 3) {
+            return false;
+        }
+        let t = Tie { held: self.held.or(Some(Pose::default())), ..self.clone() };
+        t.residual(&self.ga, &self.gb, &mut Sum { v: &mut vec![], l: 1.0 })
+    }
+
+    /// The alignment and side that change least, for these placed geometries.
+    pub fn closest(&self, a: &Geom, b: &Geom) -> (bool, bool) {
+        let score = |align: bool, flip: bool| {
+            let mut v = vec![];
+            Tie { align, flip, ..self.clone() }.residual(a, b, &mut Sum { v: &mut v, l: 50.0 });
+            v.iter().map(|x| x * x).sum::<f64>()
+        };
+        let mut best = (score(true, false), true, false);
+        for (x, y) in [(false, false), (true, true), (false, true)] {
+            let s = score(x, y);
+            if s < best.0 - 1e-9 {
+                best = (s, x, y);
+            }
+        }
+        (best.1, best.2)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Solving
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rigid {
+    pub pose: Pose,
+    /// What it turns about, in its own space.
+    pub pivot: DVec3,
+    pub fixed: bool,
+}
+
+/// The mouse pulling at a place of a body.
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    pub body: usize,
+    pub at: DVec3,
+    pub to: DVec3,
+    /// Where the user looks: how deep the place lies does not matter. Zero
+    /// if it does.
+    pub view: DVec3,
+}
+
+/// Larger errors mean that a mate does not hold.
+pub const HOLDS: f64 = 1e-4;
+
+/// Small motion of a body: three shifts, then three turns times `l`.
+fn nudged(r: &Rigid, x: &[f64], l: f64) -> Pose {
+    let w = DVec3::new(x[3], x[4], x[5]) / l;
+    r.pose.moved(r.pose.point(r.pivot), DQuat::from_scaled_axis(w), DVec3::new(x[0], x[1], x[2]))
+}
+
+struct System<'a> {
+    ties: &'a [Tie],
+    pulls: &'a [Pull],
+    start: Vec<Rigid>,
+    l: f64,
+    /// Where the unknowns of each body begin.
+    slot: Vec<Option<usize>>,
+    n: usize,
+}
+
+const PULL: f64 = 0.03;
+const KEEP: f64 = 0.003;
+
+impl System<'_> {
+    fn tie(&self, t: &Tie, pa: Option<&Pose>, pb: Option<&Pose>, out: &mut Vec<f64>) {
+        let still = Pose::default();
+        let (a, b) = (t.ga.placed(pa.unwrap_or(&still)), t.gb.placed(pb.unwrap_or(&still)));
+        match t.kind {
+            MateKind::Gear => {
+                let (Some((_, u)), Some((_, v))) = (a.line(), b.line()) else { return };
+                // Both counted about the same direction, if there is one.
+                let v = if u.dot(v) < 0.0 { -v } else { v };
+                let (x, y) = (turned(pa.unwrap_or(&still), &t.from.0, u), turned(pb.unwrap_or(&still), &t.from.1, v));
+                let side = if t.flip { -1.0 } else { 1.0 };
+                out.push((x * t.teeth.0 + side * y * t.teeth.1) / t.teeth.0.max(t.teeth.1).max(1e-9) * self.l);
+            }
+            MateKind::Cam => {
+                let Some(o) = &t.outline else { return };
+                let pose = pa.unwrap_or(&still);
+                let back = |p: DVec3| pose.back(p);
+                out.push(match b {
+                    Geom::Plane(p, n) => o.above(back(p), pose.q.conjugate() * n),
+                    Geom::Cylinder(p, d, r) => {
+                        // Where the roller's axis crosses the plane of the outline.
+                        let (p, d, n) = (back(p), pose.q.conjugate() * d, o.x.cross(o.y));
+                        let k = d.dot(n);
+                        o.outside(if k.abs() > 1e-6 { p + d * ((o.origin - p).dot(n) / k) } else { p }) - r
+                    }
+                    Geom::Sphere(p, r) => o.outside(back(p)) - r,
+                    Geom::Point(p) => o.outside(back(p)),
+                    _ => return,
+                });
+            }
+            MateKind::Width => {
+                let more = t.more.map(|(c, d)| (c.placed(pa.unwrap_or(&still)), d.placed(pb.unwrap_or(&still))));
+                Tie { more, ..t.clone() }.residual(&a, &b, &mut Sum { v: out, l: self.l });
+            }
+            _ => {
+                t.residual(&a, &b, &mut Sum { v: out, l: self.l });
+            }
+        }
+    }
+
+    fn pull(&self, p: &Pull, pose: &Pose, out: &mut Vec<f64>) {
+        let off = pose.point(p.at) - p.to;
+        out.extend(((off - p.view * off.dot(p.view)) * PULL).to_array());
+        // Rather move than turn.
+        let off = pose.q * self.start[p.body].pose.q.conjugate();
+        let off = if off.w < 0.0 { -off } else { off };
+        out.extend((DVec3::new(off.x, off.y, off.z) * 2.0 * self.l * KEEP).to_array());
+    }
+
+    fn cost(&self, b: &[Rigid]) -> f64 {
+        let mut v = vec![];
+        for t in self.ties {
+            self.tie(t, t.a.map(|i| &b[i].pose), t.b.map(|i| &b[i].pose), &mut v);
+        }
+        for p in self.pulls {
+            self.pull(p, &b[p.body].pose, &mut v);
+        }
+        v.iter().map(|x| x * x).sum()
+    }
+
+    /// For each tie and pull: its residuals, and for every unknown it depends
+    /// on their derivatives.
+    fn rows(&self, b: &[Rigid]) -> Vec<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
+        const H: f64 = 1e-5;
+        let eval = |k: usize, body: usize, pose: &Pose, out: &mut Vec<f64>| {
+            out.clear();
+            if let Some(t) = self.ties.get(k) {
+                let at = |i: Option<usize>| i.map(|i| if i == body { *pose } else { b[i].pose });
+                let (pa, pb) = (at(t.a), at(t.b));
+                self.tie(t, pa.as_ref(), pb.as_ref(), out);
+            } else {
+                self.pull(&self.pulls[k - self.ties.len()], pose, out);
+            }
+        };
+        (0..self.ties.len() + self.pulls.len())
+            .map(|k| {
+                let bodies = match self.ties.get(k) {
+                    Some(t) => [t.a, t.b],
+                    None => [Some(self.pulls[k - self.ties.len()].body), None],
+                };
+                let mut r = vec![];
+                match self.ties.get(k) {
+                    Some(t) => self.tie(t, t.a.map(|i| &b[i].pose), t.b.map(|i| &b[i].pose), &mut r),
+                    None => {
+                        let p = &self.pulls[k - self.ties.len()];
+                        self.pull(p, &b[p.body].pose, &mut r);
+                    }
+                }
+                let mut cols = vec![];
+                let (mut up, mut down) = (vec![], vec![]);
+                for (which, body) in bodies.into_iter().enumerate() {
+                    let Some(i) = body else { continue };
+                    let Some(at) = self.slot[i] else { continue };
+                    if which == 1 && bodies[0] == body {
+                        continue;
+                    }
+                    for c in 0..6 {
+                        let mut x = [0.0; 6];
+                        x[c] = H;
+                        eval(k, i, &nudged(&b[i], &x, self.l), &mut up);
+                        x[c] = -H;
+                        eval(k, i, &nudged(&b[i], &x, self.l), &mut down);
+                        cols.push((at + c, up.iter().zip(&down).map(|(u, d)| (u - d) / (2.0 * H)).collect()));
+                    }
+                }
+                (r, cols)
+            })
+            .collect()
+    }
+
+    /// Levenberg-Marquardt: of all solutions, one near the start.
+    fn run(&self, b: &mut [Rigid]) {
+        let n = self.n;
+        if n == 0 {
+            return;
+        }
+        let mut damp = 1e-4;
+        let mut cost = self.cost(b);
+        for _ in 0..200 {
+            if cost < 1e-22 {
+                return;
+            }
+            let rows = self.rows(b);
+            let mut m = vec![0.0; n * n];
+            let mut g = vec![0.0; n];
+            for (r, cols) in &rows {
+                for (i, x) in cols {
+                    g[*i] -= x.iter().zip(r).map(|(a, b)| a * b).sum::<f64>();
+                    for (j, y) in cols {
+                        m[i * n + j] += x.iter().zip(y).map(|(a, b)| a * b).sum::<f64>();
+                    }
+                }
+            }
+            let mut better = false;
+            while damp < 1e8 {
+                if let Some(x) = cholesky(&m, &g, n, damp) {
+                    // No more than half a radian at a time.
+                    let most = (0..n).filter(|i| i % 6 >= 3).map(|i| x[i].abs() / self.l).fold(0.0, f64::max);
+                    let k = if most > 0.5 { 0.5 / most } else { 1.0 };
+                    let x: Vec<f64> = x.iter().map(|v| v * k).collect();
+                    let mut next = b.to_vec();
+                    for (i, s) in self.slot.iter().enumerate() {
+                        if let Some(s) = s {
+                            next[i].pose = nudged(&b[i], &x[*s..*s + 6], self.l);
+                        }
+                    }
+                    let c = self.cost(&next);
+                    if c < cost {
+                        let slow = cost - c < 1e-13 * cost;
+                        b.copy_from_slice(&next);
+                        cost = c;
+                        damp = (damp * 0.1).max(1e-9);
+                        better = !slow;
+                        break;
+                    }
+                }
+                damp *= 10.0;
+            }
+            if !better {
+                return;
+            }
+        }
+    }
+}
+
+/// Solve (m + damp) x = g.
+fn cholesky(m: &[f64], g: &[f64], n: usize, damp: f64) -> Option<Vec<f64>> {
+    let mut a = m.to_vec();
+    for i in 0..n {
+        a[i * n + i] += damp;
+        for j in 0..=i {
+            let mut s = a[i * n + j];
+            for k in 0..j {
+                s -= a[i * n + k] * a[j * n + k];
+            }
+            if i == j {
+                if s <= 0.0 {
+                    return None;
+                }
+                a[i * n + i] = s.sqrt();
+            } else {
+                a[i * n + j] = s / a[j * n + j];
+            }
+        }
+    }
+    let mut x = g.to_vec();
+    for i in 0..n {
+        for k in 0..i {
+            x[i] -= a[i * n + k] * x[k];
+        }
+        x[i] /= a[i * n + i];
+    }
+    for i in (0..n).rev() {
+        for k in i + 1..n {
+            x[i] -= a[k * n + i] * x[k];
+        }
+        x[i] /= a[i * n + i];
+    }
+    Some(x)
+}
+
+/// A length for turns to count as: the reach of the geometry.
+fn reach(bodies: &[Rigid], ties: &[Tie]) -> f64 {
+    let arm = |i: Option<usize>, g: &Geom| {
+        let p = match *g {
+            Geom::Point(p) | Geom::Line(p, _) | Geom::Plane(p, _) | Geom::Cylinder(p, ..) | Geom::Circle(p, ..) | Geom::Sphere(p, _) => p,
+            Geom::Frame(f) => f.t,
+        };
+        i.map_or(0.0, |i| p.distance(bodies[i].pivot))
+    };
+    ties.iter().map(|t| arm(t.a, &t.ga).max(arm(t.b, &t.gb))).fold(0.0, f64::max).clamp(5.0, 1000.0)
+}
+
+fn system<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull]) -> System<'a> {
+    let mut n = 0;
+    let slot = (0..bodies.len())
+        .map(|i| {
+            let used = ties.iter().any(|t| t.a == Some(i) || t.b == Some(i)) || pulls.iter().any(|p| p.body == i);
+            (used && !bodies[i].fixed).then(|| {
+                n += 6;
+                n - 6
+            })
+        })
+        .collect();
+    System { ties, pulls, start: bodies.to_vec(), l: reach(bodies, ties), slot, n }
+}
+
+/// Move the bodies so that the mates hold; returns the error left in each.
+pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
+    if pulls.is_empty() {
+        // What points the opposite way gets a push: it has no way to choose.
+        for t in ties.iter().filter(|t| !matches!(t.kind, MateKind::Gear | MateKind::Cam)).flat_map(|t| [t.clone(), t.mirrored()]) {
+            let Some(i) = t.b.filter(|i| !bodies[*i].fixed) else { continue };
+            let ga = t.ga.placed(&t.a.map_or(Pose::default(), |a| bodies[a].pose));
+            let gb = t.gb.placed(&bodies[i].pose);
+            let (Some(u), Some(v)) = (ga.way(), gb.way()) else { continue };
+            let mut r = vec![];
+            t.residual(&ga, &gb, &mut Sum { v: &mut r, l: 1.0 });
+            // Parallel directions say nothing about which way to turn.
+            let along = u.dot(v).abs() > 0.9995;
+            let ways = r.iter().take(3).map(|x| x * x).sum::<f64>();
+            let stuck = match t.kind {
+                MateKind::Angle => r.iter().any(|x| x.abs() > 1e-6),
+                _ => ways > 3.9 || r.first().is_some_and(|x| (x.abs() - 1.0).abs() < 1e-2),
+            };
+            if along && stuck {
+                let turn = DQuat::from_axis_angle(u.any_orthonormal_vector(), 0.2);
+                let p = bodies[i].pose.point(bodies[i].pivot);
+                bodies[i].pose = bodies[i].pose.moved(p, turn, DVec3::ZERO);
+            }
+        }
+        system(bodies, ties, &[]).run(bodies);
+    } else {
+        // Follow the mouse as far as the mates let it, then hold them exactly.
+        system(bodies, ties, pulls).run(bodies);
+        system(bodies, ties, &[]).run(bodies);
+    }
+    errors(bodies, ties)
+}
+
+pub fn errors(bodies: &[Rigid], ties: &[Tie]) -> Vec<f64> {
+    let s = system(bodies, ties, &[]);
+    ties.iter()
+        .map(|t| {
+            let mut r = vec![];
+            s.tie(t, t.a.map(|i| &bodies[i].pose), t.b.map(|i| &bodies[i].pose), &mut r);
+            r.iter().fold(0.0, |m: f64, x| m.max(x.abs()))
+        })
+        .collect()
+}
+
+/// Which bodies cannot move at all.
+pub fn defined(bodies: &[Rigid], ties: &[Tie]) -> Vec<bool> {
+    let s = system(bodies, ties, &[]);
+    let n = s.n;
+    let mut rows: Vec<Vec<f64>> = vec![];
+    for (r, cols) in s.rows(bodies) {
+        for k in 0..r.len() {
+            let mut row = vec![0.0; n];
+            for (i, x) in &cols {
+                row[*i] = x[k];
+            }
+            rows.push(row);
+        }
+    }
+    // Reduced row echelon form; an unknown whose row has nothing else is fixed.
+    let mut pivots: Vec<(usize, usize)> = vec![];
+    let mut at = 0;
+    for c in 0..n {
+        let Some(p) = (at..rows.len()).max_by(|a, b| rows[*a][c].abs().total_cmp(&rows[*b][c].abs())).filter(|p| rows[*p][c].abs() > 1e-5) else { continue };
+        rows.swap(at, p);
+        let k = rows[at][c];
+        rows[at].iter_mut().for_each(|x| *x /= k);
+        let lead = rows[at].clone();
+        for (i, row) in rows.iter_mut().enumerate() {
+            let f = row[c];
+            if i != at && f != 0.0 {
+                for j in c..n {
+                    row[j] -= f * lead[j];
+                }
+            }
+        }
+        pivots.push((c, at));
+        at += 1;
+    }
+    let free: Vec<usize> = (0..n).filter(|c| !pivots.iter().any(|p| p.0 == *c)).collect();
+    let set = |c: usize| pivots.iter().find(|p| p.0 == c).is_some_and(|p| free.iter().all(|f| rows[p.1][*f].abs() < 1e-4));
+    (0..bodies.len()).map(|i| bodies[i].fixed || s.slot[i].is_some_and(|k| (k..k + 6).all(set))).collect()
+}
+
+/// Where the mirror image of a component stands. `middle` is the middle of
+/// the part, in its own space.
+pub fn mirror_pose(seed: &Pose, plane: (DVec3, DVec3), m: &Mirror, middle: DVec3) -> Pose {
+    let (p, n) = plane;
+    let image = |v: DVec3| v - n * (2.0 * v.dot(n));
+    let place = |x: DVec3| p + image(x - p);
+    // Columns of the turn: those of the seed, mirrored, with one of them
+    // turned round so that it stays a turn.
+    let across = if m.hand { DVec3::X } else { m.across.dir() };
+    let col = |e: DVec3| image(seed.dir(e)) * if e == across { -1.0 } else { 1.0 };
+    let q = DQuat::from_mat3(&DMat3::from_cols(col(DVec3::X), col(DVec3::Y), col(DVec3::Z))).normalize();
+    let t = if m.hand { place(seed.t) } else { place(seed.point(middle)) - q * middle };
+    Pose { t, q }
+}
+
+/// Where the n-th instance of a pattern stands, given its seed and the axis.
+pub fn instance_pose(seed: &Pose, axis: (DVec3, DVec3), p: &Pattern, n: u32) -> Pose {
+    let k = p.step * n as f64 * if p.reverse { -1.0 } else { 1.0 };
+    if p.circular { seed.moved(axis.0, DQuat::from_axis_angle(axis.1, k.to_radians()), DVec3::ZERO) } else { seed.moved(DVec3::ZERO, DQuat::IDENTITY, axis.1 * k) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tie(kind: MateKind, ga: Geom, gb: Geom) -> Tie {
+        Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
+    }
+
+    fn pair() -> Vec<Rigid> {
+        let q = DQuat::from_scaled_axis(DVec3::new(0.3, -0.5, 0.2));
+        vec![Rigid { pose: Pose::default(), pivot: DVec3::ZERO, fixed: true }, Rigid { pose: Pose { t: DVec3::new(30.0, 12.0, -7.0), q }, pivot: DVec3::splat(5.0), fixed: false }]
+    }
+
+    fn held(bodies: &mut [Rigid], ties: &[Tie]) {
+        let e = solve(bodies, ties, &[]);
+        assert!(e.iter().all(|x| *x < HOLDS), "{e:?}");
+    }
+
+    /// Three faces of a box against three others: it cannot move.
+    #[test]
+    fn three_planes() {
+        let mut b = pair();
+        let ties: Vec<Tie> = [DVec3::X, DVec3::Y, DVec3::Z].into_iter().map(|n| tie(MateKind::Coincident, Geom::Plane(n * 10.0, n), Geom::Plane(DVec3::ZERO, n))).collect();
+        held(&mut b, &ties);
+        assert!(b[1].pose.t.distance(DVec3::splat(10.0)) < 1e-6, "{:?}", b[1].pose);
+        assert_eq!(defined(&b, &ties), [true, true]);
+        assert_eq!(defined(&b, &ties[..2]), [true, false]);
+    }
+
+    /// A face that looks the wrong way turns around.
+    #[test]
+    fn opposite() {
+        let mut b = pair();
+        b[1].pose.q = DQuat::IDENTITY;
+        let mut t = tie(MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z));
+        t.align = false;
+        held(&mut b, &[t]);
+        assert!(b[1].pose.dir(DVec3::Z).distance(-DVec3::Z) < 1e-6);
+    }
+
+    /// A pin in a hole, on a face: it can only turn. Pulled, it does.
+    #[test]
+    fn hinge() {
+        let mut b = pair();
+        let ties = [
+            tie(MateKind::Concentric, Geom::Cylinder(DVec3::new(5.0, 5.0, 0.0), DVec3::Z, 3.0), Geom::Cylinder(DVec3::ZERO, DVec3::Z, 2.9)),
+            tie(MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z)),
+        ];
+        held(&mut b, &ties);
+        assert_eq!(defined(&b, &ties), [true, false]);
+        let tip = DVec3::X * 20.0;
+        b[1].pose = Pose { t: DVec3::new(5.0, 5.0, 0.0), q: DQuat::IDENTITY };
+        for k in 1..=10 {
+            let a = std::f64::consts::FRAC_PI_2 * k as f64 / 10.0;
+            let to = DVec3::new(5.0 + 20.0 * a.cos(), 5.0 + 20.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 1, at: tip, to, view: DVec3::ZERO }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{e:?}");
+        }
+        assert!(b[1].pose.point(tip).distance(DVec3::new(5.0, 25.0, 0.0)) < 1.0, "{:?}", b[1].pose.point(tip));
+    }
+
+    /// Seen at an angle, what slides keeps up with the mouse on the screen.
+    #[test]
+    fn slides_under_the_mouse() {
+        let mut b = pair();
+        b[1].pose = Pose::default();
+        let z = Geom::Line(DVec3::ZERO, DVec3::Z);
+        let view = DVec3::new(-1.0, 0.0, -1.0).normalize();
+        let right = DVec3::new(1.0, 0.0, -1.0).normalize();
+        solve(&mut b, &[tie(MateKind::Concentric, z, z)], &[Pull { body: 1, at: DVec3::ZERO, to: right * 10.0, view }]);
+        assert!((b[1].pose.t.dot(right) - 10.0).abs() < 0.2, "{:?}", b[1].pose);
+    }
+
+    #[test]
+    fn values() {
+        let mut b = pair();
+        let (p, q) = (Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z));
+        held(&mut b, &[Tie { value: 25.0, ..tie(MateKind::Distance, p, q) }]);
+        assert!((b[1].pose.t.z - 25.0).abs() < 1e-6);
+        held(&mut b, &[Tie { value: 25.0, flip: true, ..tie(MateKind::Distance, p, q) }]);
+        assert!((b[1].pose.t.z + 25.0).abs() < 1e-6);
+        held(&mut b, &[Tie { value: 40.0, ..tie(MateKind::Angle, p, q) }]);
+        assert!((b[1].pose.dir(DVec3::Z).z.acos().to_degrees() - 40.0).abs() < 1e-5);
+        // Within its limits a mate does not move anything.
+        let before = b[1].pose;
+        held(&mut b, &[Tie { limit: Some((10.0, 60.0)), ..tie(MateKind::Angle, p, q) }]);
+        assert_eq!(before, b[1].pose);
+        held(&mut b, &[tie(MateKind::Tangent, p, Geom::Cylinder(DVec3::ZERO, DVec3::X, 4.0))]);
+        assert!((b[1].pose.t.z - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lock_and_conflict() {
+        let mut b = pair();
+        let h = Pose { t: DVec3::new(1.0, 2.0, 3.0), q: DQuat::from_rotation_z(0.7) };
+        let f = Geom::Frame(Pose::default());
+        let lock = Tie { held: Some(h), ..tie(MateKind::Lock, f, f) };
+        held(&mut b, &[lock.clone()]);
+        assert!(b[1].pose.t.distance(h.t) < 1e-6);
+        assert_eq!(defined(&b, &[lock.clone()]), [true, true]);
+        let far = tie(MateKind::Coincident, Geom::Point(DVec3::ZERO), Geom::Point(DVec3::ZERO));
+        assert!(solve(&mut b, &[lock, far], &[]).iter().any(|e| *e > HOLDS));
+    }
+
+    /// A tab in the middle of a slot.
+    #[test]
+    fn width() {
+        let mut b = pair();
+        let f = |x: f64, s: f64| Geom::Plane(DVec3::X * x, DVec3::X * s);
+        // The walls of the slot face each other; those of the tab do not.
+        let t = Tie { align: false, more: Some((f(30.0, -1.0), f(4.0, 1.0))), ..tie(MateKind::Width, f(10.0, 1.0), f(0.0, -1.0)) };
+        held(&mut b, &[t]);
+        assert!((b[1].pose.point(DVec3::X * 2.0).x - 20.0).abs() < 1e-6);
+    }
+
+    /// Two hinged wheels; pulling one turns the other the opposite way.
+    #[test]
+    fn gears() {
+        let wheel = |x: f64| Rigid { pose: Pose { t: DVec3::X * x, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed: false };
+        let mut b = vec![wheel(0.0), wheel(30.0)];
+        let z = Geom::Line(DVec3::ZERO, DVec3::Z);
+        let floor = Geom::Plane(DVec3::ZERO, DVec3::Z);
+        let on = |i: usize, kind: MateKind, gb: Geom, ga: Geom| Tie { a: None, b: Some(i), ..tie(kind, ga, gb) };
+        let mut ties = vec![];
+        for i in 0..2 {
+            ties.push(on(i, MateKind::Concentric, z, Geom::Line(DVec3::X * 30.0 * i as f64, DVec3::Z)));
+            ties.push(on(i, MateKind::Coincident, floor, floor));
+        }
+        ties.push(Tie { teeth: (20.0, 10.0), ..tie(MateKind::Gear, z, z) });
+        for k in 1..=30 {
+            let gear = ties.len() - 1;
+            ties[gear].from = (b[0].pose, b[1].pose);
+            let a = k as f64 * 0.1;
+            let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 0, at: DVec3::X * 10.0, to, view: DVec3::ZERO }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
+        }
+        let at = |i: usize| b[i].pose.dir(DVec3::X);
+        let (x, y) = (at(0).y.atan2(at(0).x), at(1).y.atan2(at(1).x));
+        assert!((x - 3.0).abs() < 0.05, "{x}");
+        assert!((DVec2::from_angle(-2.0 * x) - DVec2::from_angle(y)).length() < 1e-3, "{x} {y}");
+    }
+
+    /// An eccentric disc lifts a flat follower, and a roller.
+    #[test]
+    fn cam() {
+        let pts: Vec<DVec3> = (0..360).map(|i| DVec3::new(5.0 + 10.0 * (i as f64).to_radians().cos(), 10.0 * (i as f64).to_radians().sin(), 0.0)).collect();
+        let outline = Some(Arc::new(Outline::new(&pts, DVec3::Z)));
+        for (gb, rest) in [(Geom::Plane(DVec3::ZERO, -DVec3::Y), 0.0), (Geom::Cylinder(DVec3::ZERO, DVec3::Z, 2.0), 2.0)] {
+            let mut b = vec![Rigid { pose: Pose::default(), pivot: DVec3::ZERO, fixed: true }, Rigid { pose: Pose { t: DVec3::Y * 30.0, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed: false }];
+            let mut ties = vec![Tie { outline: outline.clone(), ..tie(MateKind::Cam, Geom::Line(DVec3::ZERO, DVec3::Z), gb) }];
+            for n in [DVec3::X, DVec3::Z] {
+                ties.push(Tie { a: None, ..tie(MateKind::Coincident, Geom::Plane(DVec3::ZERO, n), Geom::Plane(DVec3::ZERO, n)) });
+            }
+            for deg in [0.0f64, 45.0, 90.0, 200.0] {
+                b[0].pose.q = DQuat::from_rotation_z(deg.to_radians());
+                held(&mut b, &ties);
+                let c = DVec2::from_angle(deg.to_radians()) * 5.0;
+                let want = if rest == 0.0 { c.y + 10.0 } else { c.y + (144.0 - c.x * c.x).sqrt() };
+                assert!((b[1].pose.t.y - want).abs() < 2e-2, "{deg} {rest}: {} {want}", b[1].pose.t.y);
+            }
+        }
+    }
+
+    #[test]
+    fn mirrored_components() {
+        let seed = Pose { t: DVec3::new(20.0, 3.0, 1.0), q: DQuat::from_scaled_axis(DVec3::new(0.2, 0.5, -0.4)) };
+        let plane = (DVec3::X * 2.0, DVec3::X);
+        let plane_ref = MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) };
+        let m = Mirror { plane: plane_ref, hand: true, across: StdAxis::X };
+        let p = mirror_pose(&seed, plane, &m, DVec3::ZERO);
+        let v = DVec3::new(4.0, -7.0, 9.0);
+        // Opposite hand: every point is where the mirror shows it.
+        let image = |x: DVec3| DVec3::new(4.0 - x.x, x.y, x.z);
+        assert!(p.point(DVec3::new(-v.x, v.y, v.z)).distance(image(seed.point(v))) < 1e-9);
+        // A part symmetric about z = 5: likewise.
+        let p = mirror_pose(&seed, plane, &Mirror { hand: false, across: StdAxis::Z, ..m }, DVec3::new(1.0, 1.0, 5.0));
+        assert!(p.point(DVec3::new(v.x, v.y, 10.0 - v.z)).distance(image(seed.point(v))) < 1e-9);
+        // Mirroring a pose: the same as mirroring what it places.
+        let f = seed.flipped();
+        let x = |p: DVec3| DVec3::new(-p.x, p.y, p.z);
+        assert!(f.point(x(v)).distance(x(seed.point(v))) < 1e-9);
+    }
+
+    #[test]
+    fn subassemblies() {
+        let mut inner = Assembly::new("Inner");
+        let part = inner.add_part(Document::new("P"), Some("/p.mendy".into()));
+        inner.add_comp(part, Pose::default());
+        let mut a = Assembly::new("Outer");
+        let sub = a.add_sub(inner, Some("/inner.mendyasm".into()));
+        let c = a.add_comp(sub, Pose::default());
+        assert_eq!(a.comp_name(c), "Inner<1>");
+        assert!(a.uses_file("/inner.mendyasm") && !a.uses_file("/p.mendy"));
+        assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
+        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, dirty: true };
+        a.spread(&new);
+        assert_eq!(a.slot(sub).unwrap().sub.as_ref().unwrap().parts[0].doc.name, "Q");
+        // Mirrored, the part stays while its opposite is used.
+        let id = a.new_id();
+        let m = Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: true, across: StdAxis::X };
+        a.patterns.push(Pattern { id, name: "MirrorComponent1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 1.0, count: 2, seeds: vec![c], mirror: Some(m) });
+        a.sync_pattern(id);
+        assert_eq!((a.comps.len(), a.parts.len()), (2, 2));
+        assert_eq!(a.source(a.comps[1].part).map(|s| (s.0.id, s.1)), Some((sub, true)));
+    }
+
+    #[test]
+    fn saved_and_deleted() {
+        let mut a = Assembly::new("A");
+        let part = a.add_part(Document::new("P"), None);
+        let x = a.add_comp(part, Pose::default());
+        let y = a.add_comp(part, Pose::default());
+        assert_eq!((a.comp_name(x), a.comp_name(y)), ("P<1>".to_string(), "P<2>".to_string()));
+        assert!(a.comps[0].fixed && !a.comps[1].fixed);
+        let id = a.new_id();
+        a.patterns.push(Pattern { id, name: "LocalLPattern1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 10.0, count: 4, seeds: vec![y], mirror: None });
+        a.sync_pattern(id);
+        assert_eq!(a.comps.len(), 5);
+        assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
+        a.delete_comp(y);
+        assert_eq!((a.comps.len(), a.patterns.len()), (1, 0));
+    }
+}

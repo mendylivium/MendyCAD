@@ -1,5 +1,7 @@
 //! Mendy CAD — a SolidWorks-style parametric part modeler.
 
+mod assembly;
+mod bodies;
 mod camera;
 mod commands;
 mod compact;
@@ -11,8 +13,10 @@ mod home;
 mod icons;
 mod part_mode;
 pub mod platform;
+mod recent;
 mod scene;
 mod sketch_mode;
+mod splash;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -29,8 +33,8 @@ use commands::KernelRes;
 
 pub fn run() {
     App::new()
-        .insert_resource(ClearColor(Color::srgb(0.9, 0.92, 0.95)))
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+        .insert_resource(ClearColor(Color::srgb_u8(splash::BACK[0], splash::BACK[1], splash::BACK[2])))
+        .add_plugins(quiet(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Mendy CAD".into(),
                 // Ties the window to mendy-cad.desktop, hence to its icon.
@@ -50,7 +54,7 @@ pub fn run() {
             // We ask about unsaved changes first (see `close_window`).
             close_when_requested: false,
             ..default()
-        }))
+        })))
         .add_plugins(EguiPlugin::default())
         .init_gizmo_group::<scene::Overlay>()
         .init_gizmo_group::<scene::Dashed>()
@@ -77,16 +81,27 @@ pub fn run() {
                 part_mode::shortcuts,
                 sketch_mode::sketch_input,
                 part_mode::part_input,
+                assembly::assembly_input,
                 commands::rebuild_system,
+                recent::update,
                 scene::sync_meshes,
+                scene::sync_ghost,
                 scene::draw_scene,
                 body_color,
             )
                 .chain(),
         )
         .add_systems(Update, (debug_automation, close_window))
-        .add_plugins(desktop_only)
+        .add_plugins((desktop_only, splash::plugin))
         .run();
+}
+
+/// Without sound: there is none, and opening the device can hang.
+fn quiet(plugins: bevy::app::PluginGroupBuilder) -> bevy::app::PluginGroupBuilder {
+    #[cfg(not(target_arch = "wasm32"))]
+    return plugins.disable::<bevy::audio::AudioPlugin>();
+    #[cfg(target_arch = "wasm32")]
+    plugins
 }
 
 fn desktop_only(_app: &mut App) {
@@ -123,7 +138,8 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
     }
     let Ok(h) = q.single() else { return };
     // Analysis colors must not be tinted.
-    let [r, g, b] = if cad.eval.tri_colors.is_empty() { cad.doc.color } else { [1.0; 3] };
+    let plain = cad.eval.tri_colors.is_empty() && (cad.tint.is_empty() || cad.eval.section.is_some());
+    let [r, g, b] = if plain { cad.doc.color } else { [1.0; 3] };
     if let Some(mut m) = mats.get_mut(&h.0) {
         let c = Color::srgb(r, g, b);
         if m.base_color != c {
@@ -141,15 +157,13 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
     *frame += 1;
     if *frame == 2 {
         if let Ok(path) = std::env::var("MENDY_OPEN") {
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| mendy_document::Document::from_json(&s)) {
-                Ok(doc) => {
-                    cad.home = false;
-                    cad.doc = doc;
-                    cad.needs_rebuild = true;
-                }
-                Err(e) => eprintln!("MENDY_OPEN failed: {e}"),
-            }
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+            let name = path.rsplit('/').next().unwrap_or_default().to_string();
+            commands::part_opened(&mut cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path.into()), text });
         }
+    }
+    if *frame == 12 && std::env::var("MENDY_DRAWING").is_ok() {
+        drawing::make(&mut cad);
     }
     if *frame == 6 {
         let v = std::env::var("MENDY_VIEW").unwrap_or_default();
@@ -188,7 +202,13 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 "fillet" => Some(state::CadCmd::Fillet),
                 "extrude" => Some(state::CadCmd::ExtrudeBoss),
                 "cut" => Some(state::CadCmd::ExtrudeCut),
-                _ => None,
+                // Any other, by its title.
+                title => {
+                    use mendy_document::extra::ExtraKind as X;
+                    use state::CadCmd as C;
+                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::SurfaceExtrude, X::DeleteFace].map(C::Extra);
+                    [C::RevolveBoss, C::RevolveCut, C::Chamfer, C::Shell, C::Split, C::CopyBody, C::Helix, C::SweepBoss, C::SweepCut, C::LoftBoss, C::LoftCut, C::HoleWizard, C::Mirror, C::LinearPattern, C::CircularPattern, C::RefPlane].into_iter().chain(extras).find(|c| c.title() == title)
+                }
             };
             if let Some(cmd) = cmd {
                 commands::start_command(&mut cad, cmd);

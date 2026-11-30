@@ -161,7 +161,7 @@ pub fn sync_meshes(
                     let faces = &cad.out.mesh.tri_face;
                     (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid))).collect()
                 });
-                let colors = &cad.eval.tri_colors;
+                let colors = if cad.eval.tri_colors.is_empty() { &cad.tint } else { &cad.eval.tri_colors };
                 *m = non_empty(if let Some(s) = &cad.eval.section {
                     to_bevy_mesh(&s.mesh, None, None)
                 } else if !colors.is_empty() && colors.len() == cad.out.mesh.tri_face.len() {
@@ -211,6 +211,10 @@ pub fn sync_meshes(
             }
         }
         // Whole bodies, pointed at or selected in the tree.
+        let mut comps: Vec<(u32, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Comp(c) = s { Some((*c, rgba(SELECT, 0.45))) } else { None }).collect();
+        if let Some(Sel::Comp(c)) = cad.hover {
+            comps.push((c, rgba(HOVER, 0.35)));
+        }
         let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(SELECT, 0.45))) } else { None }).collect();
         if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
             bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(SELECT, 0.45))));
@@ -229,6 +233,9 @@ pub fn sync_meshes(
         }
         if let Some(Sel::Body(b)) = cad.hover {
             bodies.push((b, rgba(HOVER, 0.35)));
+        }
+        if let Some(a) = &cad.asm {
+            bodies.extend(comps.into_iter().flat_map(|(id, c)| a.bodies_of(id).map(move |b| (b, c))));
         }
         for (b, c) in bodies {
             if !cad.body_hidden(b) {
@@ -303,6 +310,29 @@ pub fn sync_meshes(
     }
 }
 
+#[derive(Component)]
+pub struct GhostMesh;
+
+/// The neighbours of a part that is edited in its assembly.
+pub fn sync_ghost(cad: Res<Cad>, mut commands: Commands, mut shown: Local<Option<std::sync::Arc<mendy_kernel::BuildOutput>>>, old: Query<Entity, With<GhostMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
+    let same = match (&*shown, &cad.ghost) {
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    *shown = cad.ghost.clone();
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    if let Some(g) = cad.ghost.as_ref().filter(|g| !g.mesh.indices.is_empty()) {
+        let look = StandardMaterial { base_color: Color::srgba(0.6, 0.7, 0.85, 0.28), alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() };
+        commands.spawn((Mesh3d(meshes.add(to_bevy_mesh(&g.mesh, None, None))), MeshMaterial3d(mats.add(look)), Transform::IDENTITY, GhostMesh));
+    }
+}
+
 /// Faces referenced by the open PropertyManager (resolved to current indices).
 pub fn pm_faces(cad: &Cad, pm: &crate::state::PmState) -> Vec<usize> {
     let refs: Vec<FaceRef> = match &pm.draft {
@@ -365,6 +395,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
             }
         }
     }
+    if let Some(ghost) = &cad.ghost {
+        for e in &ghost.edges {
+            g.linestrip(e.points.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.6, 0.7));
+        }
+    }
     // Helices not yet used by a sweep.
     for (id, curves) in &cad.out.curves {
         if !cad.doc.visible(*id) && cad.pm.is_none() {
@@ -376,7 +411,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
         }
     }
     // The helix being created.
-    if let Some(crate::state::PmState { draft: FeatureKind::Helix { .. } | FeatureKind::Extra(_), .. }) = &cad.pm {
+    if let Some(crate::state::PmState { draft: FeatureKind::Helix { .. } | FeatureKind::RefPlane { .. } | FeatureKind::Extra(_), .. }) = &cad.pm {
         for pts in &cad.split_edges {
             ov.linestrip(pts.iter().map(|p| p.as_vec3()), Color::srgb(0.95, 0.55, 0.05));
         }
@@ -590,12 +625,26 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
             } else {
                 Color::srgb(0.1, 0.1, 0.1)
             };
-            if let Some(g) = dim_geometry(sk, &c.kind, c.label) {
+            if let Some(mut g) = dim_geometry(sk, &c.kind, c.label) {
                 for (a, b) in &g.lines {
                     ov.line(w(*a), w(*b), col);
                 }
+                let s = vi.px() * 9.0;
+                // No room between them: the arrows come from outside.
+                let tight = match g.arrows[..] {
+                    [(a, u), (b, w)] => u.dot(w) < -0.99 && a.distance(b) < vi.px() * 52.0 && !matches!(c.kind, Constraint::Diameter { .. }),
+                    _ => false,
+                };
+                if tight {
+                    for (tip, dir) in &mut g.arrows {
+                        g.lines.push((*tip, *tip + *dir * s * 2.0));
+                        *dir = -*dir;
+                    }
+                    for (a, b) in &g.lines[g.lines.len() - 2..] {
+                        ov.line(w(*a), w(*b), col);
+                    }
+                }
                 for (tip, dir) in &g.arrows {
-                    let s = vi.px() * 9.0;
                     let n = DVec2::new(-dir.y, dir.x);
                     let base = *tip - *dir * s;
                     ov.line(w(*tip), w(base + n * s * 0.3), col);

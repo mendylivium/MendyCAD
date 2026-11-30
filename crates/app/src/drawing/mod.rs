@@ -146,7 +146,11 @@ impl Dwg {
         for w in &sheet.views {
             if let (ViewKind::Detail { .. }, Some(p)) = (&w.kind, w.parent) {
                 if let Some(s) = self.views.get(&p).cloned() {
-                    self.views.insert(w.id, s);
+                    let old = self.views.insert(w.id, s.clone());
+                    // It was laid out without its picture, or with an old one.
+                    if old.is_none_or(|o| !Arc::ptr_eq(&o, &s)) {
+                        self.laid = None;
+                    }
                 }
                 continue;
             }
@@ -193,10 +197,10 @@ impl Dwg {
 
     fn mass(&mut self, cad: &Cad, kernel: &Kernel) -> f64 {
         if self.mass.is_none_or(|m| m.0 != cad.out_version) && !cad.needs_rebuild {
-            let density = cad.doc.material.as_ref().and_then(|n| mendy_document::extra::MATERIALS.iter().find(|m| m.0 == n)).map_or(0.0, |m| m.1);
             // Without a material there is no mass to show.
-            let volume: f64 = if density > 0.0 { kernel.body_props().iter().map(|b| b.volume).sum() } else { 0.0 };
-            self.mass = Some((cad.out_version, volume * density * 1e-6));
+            let known = (0..cad.out.bodies.len()).any(|b| cad.density(b).is_some());
+            let mass: f64 = if known { kernel.body_props().iter().enumerate().map(|(i, b)| b.volume * cad.density(i).unwrap_or(0.0)).sum() } else { 0.0 };
+            self.mass = Some((cad.out_version, mass * 1e-6));
         }
         self.mass.map_or(0.0, |m| m.1)
     }
@@ -246,6 +250,15 @@ fn sectioned(cad: &Cad, kernel: &Kernel, p: &View, w: &View, line: &[DVec2], thi
         }
     }
     Ok(hlr::project(&out, w.right, w.up, &cut, &[]))
+}
+
+/// The sheet in front, laid out.
+pub fn front_page(cad: &mut Cad, kernel: &Kernel) -> Option<plot::Page> {
+    let mut dwg = cad.drawing.take()?;
+    let i = dwg.d.active;
+    let mut pages = dwg.pages(cad, kernel);
+    cad.drawing = Some(dwg);
+    (i < pages.len()).then(|| pages.swap_remove(i))
 }
 
 /// Size of the part as a view with these axes shows it, and its middle.
@@ -318,7 +331,7 @@ pub fn make(cad: &mut Cad) {
     leave_part(cad);
     if cad.drawing.is_none() {
         if cad.out.bodies.is_empty() {
-            cad.set_status("The part has no body to draw yet.");
+            cad.set_status("There is no body to draw yet.");
             return;
         }
         let mut dwg = Dwg::new(Drawing::new(&cad.doc.name));
@@ -346,11 +359,21 @@ fn leave_part(cad: &mut Cad) {
 
 /// A drawing file that was asked for is here.
 pub fn opened(cad: &mut Cad, file: platform::Opened) {
-    match file.text.and_then(|s| Drawing::from_json(&s)) {
-        Ok((mut d, snapshot)) => {
+    match file.text.and_then(|s| Drawing::unpack(&s)) {
+        Ok((mut d, snapshot, assembly)) => {
             commands::reset_doc(cad);
             if file.path.is_none() {
                 d.name = file.name.strip_suffix(&format!(".{EXT}")).unwrap_or(&file.name).to_string();
+            }
+            if let Some(a) = assembly {
+                let dir = file.path.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
+                crate::assembly::install_for_drawing(cad, a, d.part_path.clone(), dir.as_deref());
+                let mut dwg = Dwg::new(d);
+                dwg.path = file.path;
+                cad.drawing = Some(Box::new(dwg));
+                cad.in_drawing = true;
+                cad.recent_note = true;
+                return;
             }
             // The part itself, if it is still there: it may have changed since.
             let mut places: Vec<PathBuf> = d.part_path.iter().map(PathBuf::from).collect();
@@ -359,7 +382,8 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             }
             let found = places.into_iter().find_map(|p| Some((Document::from_json(&std::fs::read_to_string(&p).ok()?).ok()?, p)));
             match found {
-                Some((doc, p)) => {
+                Some((mut doc, p)) => {
+                    crate::bodies::refresh(&mut doc, p.parent(), 0);
                     cad.doc = doc;
                     cad.path = Some(p);
                 }
@@ -372,6 +396,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             dwg.path = file.path;
             cad.drawing = Some(Box::new(dwg));
             cad.in_drawing = true;
+            cad.recent_note = true;
             cad.needs_rebuild = true;
         }
         Err(e) => cad.set_status(format!("Open failed: {e}")),
@@ -381,9 +406,11 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
 pub fn save(cad: &mut Cad, save_as: bool) {
     let Some(mut dwg) = cad.drawing.take() else { return };
     dwg.d.part_path = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let assembly = cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| a.a.clone());
+    let json = |d: &Drawing, cad: &Cad| d.pack(&cad.doc, assembly.as_ref());
     if platform::WEB {
         let name = format!("{}.{EXT}", dwg.d.name);
-        platform::download(&name, dwg.d.to_json(&cad.doc).as_bytes());
+        platform::download(&name, json(&dwg.d, cad).as_bytes());
         cad.set_status(format!("Downloaded {name}"));
         dwg.dirty = false;
         cad.drawing = Some(dwg);
@@ -397,11 +424,12 @@ pub fn save(cad: &mut Cad, save_as: bool) {
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             dwg.d.name = stem.to_string();
         }
-        match std::fs::write(&path, dwg.d.to_json(&cad.doc)) {
+        match std::fs::write(&path, json(&dwg.d, cad)) {
             Ok(()) => {
                 cad.set_status(format!("Saved {}", path.display()));
                 dwg.path = Some(path);
                 dwg.dirty = false;
+                cad.recent_note = true;
             }
             Err(e) => cad.set_status(format!("Save failed: {e}")),
         }

@@ -22,12 +22,24 @@ const CAP: f64 = 0.729;
 
 /// The documents at the bottom: the part and its drawing.
 pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
-    let Some(dwg) = &cad.drawing else { return };
-    let names = [format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" }), format!("{} - Drawing{}", dwg.d.name, if dwg.dirty { " *" } else { "" })];
+    // A part opened from an assembly: the way back.
+    let parent = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
+    if cad.drawing.is_none() && parent.is_none() {
+        return;
+    }
+    let mut names = vec![format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" })];
+    names.extend(cad.drawing.as_ref().map(|dwg| format!("{} - Drawing{}", dwg.d.name, if dwg.dirty { " *" } else { "" })));
     egui::Panel::bottom("doc_tabs").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
         ui.horizontal(|ui| {
+            if let Some(p) = &parent {
+                if doc_tab(ui, Icon::Assembly, false, &format!("< {p} - Assembly")).on_hover_text("Back to the assembly").clicked() {
+                    crate::assembly::back(cad);
+                    return;
+                }
+            }
             for (i, name) in names.into_iter().enumerate() {
-                if ui.selectable_label(cad.in_drawing == (i == 1), name).clicked() {
+                let icon = if i == 1 { Icon::Drawing } else if cad.in_assembly() { Icon::Assembly } else { Icon::Part };
+                if doc_tab(ui, icon, cad.in_drawing == (i == 1), &name).clicked() {
                     if i == 1 {
                         make(cad);
                     } else {
@@ -37,6 +49,18 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         });
     });
+}
+
+fn doc_tab(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(12.5), Color32::from_rgb(25, 28, 34));
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 23.0), Sense::click());
+    if on || resp.hovered() {
+        let (fill, line) = if on { (Color32::WHITE, ACCENT) } else { (Color32::from_rgb(222, 232, 244), LINE) };
+        ui.painter().rect(r, 3.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    }
+    paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), vec2(18.0, 18.0)), icon, true);
+    ui.painter().galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, Color32::BLACK);
+    resp
 }
 
 /// Everything, while a drawing is in front.
@@ -50,6 +74,10 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     sheet_tabs(root, &mut dwg);
     cad.drawing = Some(dwg);
     document_tabs(root, cad);
+    // Another document came to the front, maybe with a drawing of its own.
+    if !cad.in_drawing {
+        return;
+    }
     let Some(mut dwg) = cad.drawing.take() else { return };
     dwg.refresh(cad, &kernel.0);
     side_panel(root, &mut dwg, cad, &kernel.0);
@@ -175,6 +203,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                 ui.menu_button("File", |ui| {
                     item(ui, "New...                Ctrl+N", Act::New);
                     item(ui, "Open...               Ctrl+O", Act::Open);
+                    crate::home::recent_menu(ui, &mut cad.open_next);
                     item(ui, "Close                  Ctrl+W", Act::Close);
                     item(ui, "Save                    Ctrl+S", Act::Save);
                     item(ui, "Save As...", Act::SaveAs);
@@ -206,7 +235,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                         dwg.fit = true;
                         ui.close();
                     }
-                    if ui.button("Part").clicked() {
+                    if ui.button(if cad.in_assembly() { "Assembly" } else { "Part" }).clicked() {
                         cad.in_drawing = false;
                         ui.close();
                     }
@@ -295,7 +324,7 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
     egui::Panel::top("dwg_cmdmgr").frame(egui::Frame::new().fill(Color32::from_rgb(240, 241, 243)).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
         egui::ScrollArea::horizontal().id_salt("dwg_cm").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.set_min_height(64.0);
+                ui.set_min_height(68.0);
                 match dwg.tab {
                     Tab::Drawing => {
                         if picture_button(ui, "Standard\n3 View", None, false, "Front, top and right views of the part.") {
@@ -360,14 +389,16 @@ fn picture_button(ui: &mut egui::Ui, label: &str, t: Option<Tool>, on: bool, tip
 }
 
 fn picture_response(ui: &mut egui::Ui, label: &str, t: Option<Tool>, on: bool, tip: &str) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(66.0, 62.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(68.0, 66.0), Sense::click());
     if on || resp.hovered() {
         let (fill, line) = if on { (Color32::from_rgb(204, 228, 247), Color32::from_rgb(120, 170, 220)) } else { (Color32::from_rgb(229, 241, 251), Color32::from_rgb(160, 200, 235)) };
         ui.painter().rect(r, 3.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
     }
     tool_picture(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, r.top() + 18.0), vec2(28.0, 28.0)), t);
-    let galley = ui.painter().layout(label.to_string(), FontId::proportional(10.5), Color32::from_rgb(30, 30, 30), 64.0);
-    ui.painter().galley(pos2(r.center().x - galley.size().x / 2.0, r.top() + 35.0), galley, Color32::BLACK);
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), FontId::proportional(10.5), Color32::from_rgb(30, 30, 30), 72.0);
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(r.center().x, r.top() + 34.0), galley, Color32::BLACK);
     resp.on_hover_text(tip)
 }
 
@@ -709,7 +740,16 @@ fn tree(ui: &mut egui::Ui, dwg: &mut Dwg) {
     ui.spacing_mut().item_spacing.y = 1.0;
     let rows: Vec<(Owner, String, usize)> = {
         let s = dwg.d.sheet();
-        std::iter::once((Owner::Sheet, s.name.clone(), 0)).chain(s.views.iter().map(|v| (Owner::View(v.id), v.name.clone(), if v.parent.is_some() { 2 } else { 1 }))).collect()
+        // Each view under the one it was made from.
+        let mut rows = vec![(Owner::Sheet, s.name.clone(), 0)];
+        let mut left: Vec<(u32, usize)> = s.views.iter().rev().filter(|v| v.parent.is_none_or(|p| s.view(p).is_none())).map(|v| (v.id, 1)).collect();
+        while let Some((id, depth)) = left.pop() {
+            if let Some(v) = s.view(id) {
+                rows.push((Owner::View(id), v.name.clone(), depth));
+            }
+            left.extend(s.views.iter().rev().filter(|v| v.parent == Some(id)).map(|v| (v.id, depth + 1)));
+        }
+        rows
     };
     for (o, name, depth) in rows {
         let on = dwg.sel.contains(&o) || (o == Owner::Sheet && dwg.sel.is_empty());
@@ -718,7 +758,7 @@ fn tree(ui: &mut egui::Ui, dwg: &mut Dwg) {
             ui.painter().rect_filled(r, 0.0, if on { Color32::from_rgb(204, 228, 247) } else { Color32::from_rgb(232, 242, 252) });
         }
         let x = r.left() + 8.0 + 14.0 * depth as f32;
-        paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 8.0, r.center().y), vec2(16.0, 16.0)), if o == Owner::Sheet { Icon::New } else { Icon::ViewCube }, true);
+        paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 8.0, r.center().y), vec2(16.0, 16.0)), if o == Owner::Sheet { Icon::Drawing } else { Icon::ViewCube }, true);
         ui.painter_at(r).text(pos2(x + 22.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(13.0), Color32::from_rgb(20, 20, 20));
         if resp.clicked() {
             dwg.set_tool(Tool::Select);
@@ -1319,6 +1359,13 @@ fn view_at(dwg: &Dwg, q: DVec2) -> Option<u32> {
     }
 }
 
+/// The view at a place, or close by: cutting lines begin outside of it.
+fn view_near(dwg: &Dwg, q: DVec2) -> Option<u32> {
+    let s = dwg.d.sheet();
+    let gap = |w: &View| dwg.views.get(&w.id).map(|v| layout::bounds(s, w, v)).map_or(f64::INFINITY, |(a, b)| q.distance(q.clamp(a, b)));
+    view_at(dwg, q).or_else(|| s.views.iter().filter(|w| gap(w) < 15.0).min_by(|a, b| gap(a).total_cmp(&gap(b))).map(|w| w.id))
+}
+
 /// The main direction from a view to a place: one of four.
 fn side_of(dwg: &Dwg, w: &View, q: DVec2) -> DVec2 {
     let s = dwg.d.sheet();
@@ -1512,7 +1559,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
         },
         Tool::Section => match (view(dwg), dwg.clicks.len()) {
             (None, _) => {
-                dwg.on = view_at(dwg, q);
+                dwg.on = view_near(dwg, q);
                 match dwg.on {
                     Some(_) => dwg.clicks = vec![snap(dwg, q)],
                     None => cad.set_status("Begin the cutting line on a view."),
@@ -1537,7 +1584,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
         },
         Tool::Jogged | Tool::Half => {
             let Some(w) = view(dwg) else {
-                dwg.on = view_at(dwg, q);
+                dwg.on = view_near(dwg, q);
                 match dwg.on {
                     Some(_) => dwg.clicks = vec![snap(dwg, q)],
                     None => cad.set_status("Begin the cutting line on a view."),
@@ -1584,7 +1631,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
         Tool::Line | Tool::Rectangle | Tool::Circle => sketch_click(dwg, q),
         Tool::Detail | Tool::Crop | Tool::Cutout => match (view(dwg), dwg.clicks.len()) {
             (None, _) => {
-                dwg.on = view_at(dwg, q);
+                dwg.on = view_near(dwg, q);
                 match dwg.on {
                     Some(_) => dwg.clicks = vec![q],
                     None => cad.set_status("Click inside a view."),
@@ -1622,7 +1669,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
         },
         Tool::Break(upright) => match view(dwg) {
             None => {
-                dwg.on = view_at(dwg, q);
+                dwg.on = view_near(dwg, q);
                 match dwg.on {
                     Some(_) => dwg.clicks = vec![q],
                     None => cad.set_status("Click inside a view."),

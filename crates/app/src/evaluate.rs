@@ -127,15 +127,15 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     if cad.mass_props {
         mass(ctx, cad, kernel);
     }
-    let idle = cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
+    let idle = !cad.asm.as_ref().is_some_and(|a| a.dragging()) && cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
     if cad.eval.clash {
         if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) {
             cad.eval.clashes = Some((cad.out_version, kernel.interference()));
         }
         let mut open = true;
-        egui::Window::new("Interference Detection").open(&mut open).resizable(false).show(ctx, |ui| match &cad.eval.clashes {
+        egui::Window::new("Interference Detection").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| match &cad.eval.clashes {
             Some((_, Ok(v))) if v.is_empty() => {
-                ui.label(if cad.out.bodies.len() < 2 { "The part has only one body." } else { "No interferences." });
+                ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "No interferences." });
             }
             Some((_, Ok(v))) => {
                 for (i, c) in v.iter().enumerate() {
@@ -157,7 +157,7 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
             cad.eval.checked = Some((cad.out_version, kernel.check()));
         }
         let mut open = true;
-        egui::Window::new("Check").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Check").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             let found = cad.eval.checked.as_ref().map(|c| c.1.as_slice()).unwrap_or(&[]);
             if found.is_empty() && cad.out.errors.is_empty() {
                 ui.label("No problems were found.");
@@ -177,7 +177,7 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         let mut rows: Vec<(FeatureId, f64)> = cad.doc.features.iter().filter_map(|f| cad.out.times.get(&f.id).map(|t| (f.id, *t))).collect();
         rows.sort_by(|a, b| b.1.total_cmp(&a.1));
         let total: f64 = rows.iter().map(|r| r.1).sum();
-        egui::Window::new("Performance Evaluation").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Performance Evaluation").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(format!("{} features, {} bodies, {} faces, {} triangles", cad.doc.features.len(), cad.out.bodies.len(), cad.out.faces.len(), cad.out.mesh.tri_face.len()));
             ui.label(format!("Total rebuild time: {total:.1} ms"));
             ui.separator();
@@ -201,7 +201,7 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     let mut keep = true;
     if s.dialog {
         let mut open = true;
-        egui::Window::new("Section View").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Section View").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
                     ui.selectable_value(&mut s.plane, p, p.name());
@@ -228,7 +228,7 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         return;
     }
     let key = format!("{:?} {} {} {} {:?}", s.plane, s.offset, s.flip, cad.out_version, cad.hidden);
-    if key != s.key {
+    if key != s.key && !cad.asm.as_ref().is_some_and(|a| a.dragging()) {
         match kernel.section(&s.frame(), &cad.hidden) {
             Ok((mesh, edges)) => {
                 s.mesh = mesh;
@@ -281,7 +281,7 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
     let Some(kind) = cad.eval.colors else { return };
     let mut open = true;
     let title = if kind == Colors::Draft { "Draft Analysis" } else { "Thickness Analysis" };
-    egui::Window::new(title).open(&mut open).resizable(false).show(ctx, |ui| {
+    egui::Window::new(title).default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
         let e = &mut cad.eval;
         let legend = |ui: &mut egui::Ui, c: [u8; 3], t: &str| {
             ui.horizontal(|ui| {
@@ -441,11 +441,13 @@ pub fn material_menu(ui: &mut egui::Ui, cad: &mut Cad) {
 
 fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     let mut open = true;
-    egui::Window::new("Mass Properties").open(&mut open).resizable(false).show(ctx, |ui| {
-        egui::ComboBox::from_label("Material").selected_text(cad.doc.material.clone().unwrap_or_else(|| "<not specified>".to_string())).show_ui(ui, |ui| material_menu(ui, cad));
-        let density = cad.doc.material.as_ref().and_then(|n| MATERIALS.iter().find(|m| m.0 == n)).map_or(DEFAULT_DENSITY, |m| m.1);
+    egui::Window::new("Mass Properties").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        if !cad.in_assembly() {
+            egui::ComboBox::from_label("Material").selected_text(cad.doc.material.clone().unwrap_or_else(|| "<not specified>".to_string())).show_ui(ui, |ui| material_menu(ui, cad));
+        }
+        let density = cad.density(0).unwrap_or(DEFAULT_DENSITY);
         // g/mm³
-        let rho = density * 1e-6;
+        let rho = |body: usize| cad.density(body).unwrap_or(DEFAULT_DENSITY) * 1e-6;
         let all = kernel.body_props();
         let picked: Vec<usize> = cad.selection.iter().filter_map(|s| cad.body_of(s)).collect();
         let used: Vec<usize> = (0..all.len()).filter(|i| if picked.is_empty() { !cad.body_hidden(*i) } else { picked.contains(i) }).collect();
@@ -456,9 +458,14 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
             return;
         }
         let area: f64 = used.iter().map(|i| all[*i].area).sum();
-        let c = used.iter().map(|i| all[*i].center * all[*i].volume).sum::<DVec3>() / vol;
-        ui.label(format!("Density = {density} kilograms per cubic meter"));
-        ui.label(format!("Mass = {:.3} grams", vol * rho));
+        let mass: f64 = used.iter().map(|i| all[*i].volume * rho(*i)).sum();
+        let c = used.iter().map(|i| all[*i].center * (all[*i].volume * rho(*i))).sum::<DVec3>() / mass;
+        if cad.in_assembly() {
+            ui.label("Density: that of each part's material");
+        } else {
+            ui.label(format!("Density = {density} kilograms per cubic meter"));
+        }
+        ui.label(format!("Mass = {:.3} grams", mass));
         ui.label(format!("Volume = {} cubic millimeters", fmt_mm(vol)));
         ui.label(format!("Surface area = {} square millimeters", fmt_mm(area)));
         ui.label(format!("Center of mass: ( {}, {}, {} ) mm", fmt_mm(c.x), fmt_mm(c.y), fmt_mm(c.z)));
@@ -466,7 +473,7 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         for i in &used {
             for r in 0..3 {
                 for k in 0..3 {
-                    at_origin[r][k] += all[*i].inertia[r][k];
+                    at_origin[r][k] += all[*i].inertia[r][k] * rho(*i);
                 }
             }
         }
@@ -475,19 +482,19 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         for r in 0..3 {
             for k in 0..3 {
                 let e = if r == k { c.length_squared() } else { 0.0 };
-                at_center[r][k] -= vol * (e - v[r] * v[k]);
+                at_center[r][k] -= mass * (e - v[r] * v[k]);
             }
         }
         let p = principal(at_center);
         ui.separator();
         ui.label("Principal moments of inertia, at the center of mass (g·mm²):");
-        ui.label(format!("Px = {:.2}   Py = {:.2}   Pz = {:.2}", p[0] * rho, p[1] * rho, p[2] * rho));
+        ui.label(format!("Px = {:.2}   Py = {:.2}   Pz = {:.2}", p[0], p[1], p[2]));
         for (title, m) in [("Inertia tensor at the center of mass (g·mm²):", at_center), ("Inertia tensor at the origin (g·mm²):", at_origin)] {
             ui.label(title);
             egui::Grid::new(title).show(ui, |ui| {
                 for row in m {
                     for x in row {
-                        ui.label(egui::RichText::new(format!("{:.2}", x * rho)).monospace());
+                        ui.label(egui::RichText::new(format!("{x:.2}")).monospace());
                     }
                     ui.end_row();
                 }
@@ -501,7 +508,7 @@ fn mass(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         if all.len() > 1 {
             ui.label(format!("Bodies = {}", all.len()));
             for i in used {
-                ui.label(format!("    {}:  {} mm³,  {:.3} g", cad.body_name(i), fmt_mm(all[i].volume), all[i].volume * rho));
+                ui.label(format!("    {}:  {} mm³,  {:.3} g", cad.body_name(i), fmt_mm(all[i].volume), all[i].volume * rho(i)));
             }
         }
     });
@@ -564,7 +571,7 @@ fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[DVec3; 3]>))
 }
 
 /// Center and radius of a circular edge.
-fn circle(e: &EdgeInfo) -> Option<(DVec3, f64)> {
+pub(crate) fn circle(e: &EdgeInfo) -> Option<(DVec3, f64)> {
     let p = &e.fine;
     if p.len() < 4 {
         return None;
@@ -675,7 +682,7 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
         let area: f64 = sel.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f) } else { None }).map(|f| f.area).sum();
         lines.push(format!("Total length: {} mm   Total area: {} mm²", fmt_mm(len), fmt_mm(area)));
     }
-    egui::Window::new("Measure").open(&mut open).resizable(false).show(ctx, |ui| {
+    egui::Window::new("Measure").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
         ui.set_min_width(280.0);
         if lines.is_empty() {
             ui.label("Click edges, faces, or the ends of edges.");

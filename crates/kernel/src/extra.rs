@@ -42,6 +42,17 @@ fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<Vec<DVec3>, 
 
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
+        Extra::Stock { part, body, from, .. } => {
+            let source = Kernel::new().build(part, &hashes(part, part.active_len()));
+            // The body its feature made that is nearest to where it was.
+            let near = (0..source.info.len()).filter(|i| source.info[*i].feature == *from).min_by(|a, b| source.info[*a].center.distance(body.center).total_cmp(&source.info[*b].center.distance(body.center)));
+            let i = match near {
+                Some(i) => i,
+                None => bodies(&source, &[*body]).ok().and_then(|v| v.first().copied()).ok_or("The body no longer exists in the part it came from.")?,
+            };
+            state.body.push(source.body[i].share());
+            Ok(())
+        }
         Extra::Combine { target, tools, op } => {
             let t = bodies(state, target.as_slice())?;
             let [t] = t[..] else { return Err("Select the main body.".into()) };

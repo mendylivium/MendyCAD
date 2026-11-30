@@ -16,6 +16,8 @@ pub const WEB: bool = cfg!(target_arch = "wasm32");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     Part,
+    /// A part to put into the assembly.
+    Component,
     Equations,
     Points,
     Format,
@@ -24,7 +26,8 @@ pub enum Pick {
 impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Pick::Part => ("Mendy CAD Part or Drawing", &["mendy", "mendydrw"]),
+            Pick::Part => ("Mendy CAD Part, Assembly or Drawing", &["mendy", "mendyasm", "mendydrw"]),
+            Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
@@ -88,7 +91,7 @@ pub fn open(pick: Pick) {
     #[cfg(target_arch = "wasm32")]
     if let Some(host) = HOST.get() {
         // Phones do not know ".mendy" and would refuse to pick such files.
-        let accept = if matches!(pick, Pick::Part | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
+        let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| deliver(Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()) })));
     }
 }
@@ -108,6 +111,13 @@ pub fn save_path(filter: &str, ext: &str, name: &str) -> Option<PathBuf> {
         let _ = (filter, ext, name);
         None
     }
+}
+
+pub fn pick_folder() -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return rfd::FileDialog::new().pick_folder();
+    #[cfg(target_arch = "wasm32")]
+    None
 }
 
 pub fn download(name: &str, bytes: &[u8]) {
@@ -191,11 +201,12 @@ pub fn ask_save(name: &str) -> Answer {
 
 /// Hand opened files to whoever asked for them.
 pub fn receive(mut cad: ResMut<Cad>) {
-    UNSAVED.store(cad.dirty_file || cad.drawing.as_ref().is_some_and(|d| d.dirty), Ordering::Relaxed);
+    UNSAVED.store(cad.dirty_file || cad.asm.as_ref().is_some_and(|a| a.unsaved()) || cad.drawing.as_ref().is_some_and(|d| d.dirty), Ordering::Relaxed);
     let files = std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for f in files {
         match f.pick {
             Pick::Part => crate::commands::part_opened(&mut cad, f),
+            Pick::Component => crate::assembly::inserted(&mut cad, f),
             Pick::Equations => crate::equations_ui::file_opened(&mut cad, f),
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
             Pick::Format => crate::drawing::format_opened(&mut cad, f),

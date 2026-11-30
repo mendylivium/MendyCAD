@@ -1,0 +1,147 @@
+//! Mouse in assemblies: selecting, and dragging components.
+
+use bevy::prelude::*;
+use mendy_document::assembly::Pose;
+use mendy_document::sketch::EdgeSpot;
+use mendy_document::{DQuat, DVec3};
+
+use super::{Asm, Drag, pm_pick, show, with};
+use crate::state::{Cad, Sel};
+use crate::view::{ViewInfo, pick_part};
+
+pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
+    // Measuring selects as in a part (see `part_input`).
+    if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home {
+        return;
+    }
+    let Some(cur) = vi.cursor else { return };
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let additive = ctrl || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    with(&mut cad, |asm, cad| step(asm, cad, &vi, &buttons, cur, ctrl, additive));
+}
+
+fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<MouseButton>, cur: Vec2, ctrl: bool, additive: bool) {
+    match asm.drag {
+        Some(Drag::Move { right, .. }) => {
+            if buttons.pressed(if right { MouseButton::Right } else { MouseButton::Left }) {
+                follow(asm, cad, vi, cur);
+            } else {
+                asm.drag = None;
+                // Now the kernel may know, too.
+                cad.needs_rebuild = true;
+            }
+            return;
+        }
+        Some(Drag::Press { at, hit, right }) => {
+            let button = if right { MouseButton::Right } else { MouseButton::Left };
+            if buttons.pressed(button) {
+                if cur.distance(at) > 5.0 {
+                    asm.drag = None;
+                    take_hold(asm, cad, vi, at, hit, right, ctrl);
+                }
+            } else {
+                asm.drag = None;
+                if right {
+                    asm.menu = Some((cur, hit.and_then(|h| asm.comp_of(&h))));
+                } else {
+                    click(asm, cad, vi, cur, hit, additive);
+                }
+            }
+            return;
+        }
+        None => {}
+    }
+    if !vi.over_viewport {
+        if cad.hover.is_some_and(|h| matches!(h, Sel::Face(_) | Sel::Edge(_) | Sel::Origin)) {
+            cad.hover = None;
+        }
+        return;
+    }
+    let hit = pick_part(cad, vi, cur, false);
+    cad.hover = hit;
+    for (b, right) in [(MouseButton::Left, false), (MouseButton::Right, true)] {
+        if buttons.just_pressed(b) {
+            asm.menu = None;
+            asm.drag = Some(Drag::Press { at: cur, hit, right });
+        }
+    }
+}
+
+fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel>, additive: bool) {
+    let Some(h) = hit else {
+        if asm.pm.is_none() && !additive {
+            cad.selection.clear();
+        }
+        return;
+    };
+    if asm.pm.is_some() {
+        // The end of an edge stands for the vertex there.
+        let near = match h {
+            Sel::Edge(e) => cad.out.edges.get(e).map(|e| e.edge_ref()).filter(|r| r.a.distance(r.b) > 1e-6).and_then(|r| if vi.to_screen_d(r.a).distance(cur) < 8.0 { Some(EdgeSpot::Start) } else if vi.to_screen_d(r.b).distance(cur) < 8.0 { Some(EdgeSpot::End) } else { None }),
+            _ => None,
+        };
+        pm_pick(asm, cad, h, near);
+    } else {
+        cad.toggle_select(h, additive);
+    }
+}
+
+fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<Sel>, right: bool, ctrl: bool) {
+    if asm.pm.is_some() || asm.explode != 0.0 || cad.needs_rebuild {
+        return;
+    }
+    let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };
+    let Some(c) = asm.a.comp(id).cloned() else { return };
+    let copy = ctrl && !right;
+    if !copy && (c.fixed || c.made_by.is_some()) {
+        cad.set_status(if c.fixed { "This component is fixed. Right-click and choose Float to move it." } else { "This component belongs to a pattern; move the original." });
+        return;
+    }
+    asm.checkpoint();
+    cad.dirty_file = true;
+    if copy {
+        id = asm.a.add_comp(c.part, c.pose);
+    }
+    // The place under the mouse, or at least as far away as it.
+    let (o, d) = vi.ray(at);
+    let depth = crate::view::pick_face(cad, vi, at).map_or_else(|| vi.depth(c.pose.point(asm.middle(id)).as_vec3()), |f| f.1);
+    let from = (o + d * depth).as_dvec3();
+    asm.drag = Some(Drag::Move { comp: id, grab: c.pose.back(from), from, start: at, last: at, right });
+}
+
+fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
+    let Some(Drag::Move { comp, grab, from, start, last, right }) = asm.drag else { return };
+    if cur == last {
+        return;
+    }
+    let before: Vec<Pose> = asm.a.comps.iter().map(|c| c.pose).collect();
+    let mated = asm.a.is_mated(comp);
+    let middle = asm.middle(comp);
+    let Some(c) = asm.a.comp_mut(comp) else { return };
+    let mut pull = None;
+    if right {
+        let by = cur - last;
+        let turn = DQuat::from_axis_angle(vi.up().as_dvec3(), by.x as f64 * 0.008) * DQuat::from_axis_angle(vi.right().as_dvec3(), by.y as f64 * 0.008);
+        c.pose = c.pose.moved(c.pose.point(middle), turn, DVec3::ZERO);
+    } else {
+        let size = (vi.scale * vi.magnify(vi.depth(from.as_vec3()))) as f64;
+        let shift = |a: Vec2, b: Vec2| vi.right().as_dvec3() * ((b.x - a.x) as f64 * size) - vi.up().as_dvec3() * ((b.y - a.y) as f64 * size);
+        if mated {
+            pull = Some((comp, grab, from + shift(start, cur), vi.forward().as_dvec3()));
+        } else {
+            c.pose.t += shift(last, cur);
+        }
+    }
+    // Gears follow from where they were before this step.
+    asm.turn_from = asm.a.comps.iter().zip(&before).map(|(c, p)| (c.id, *p)).collect();
+    let held = asm.solve(pull);
+    asm.turn_from.clear();
+    if !held {
+        // Against a stop.
+        for (c, p) in asm.a.comps.iter_mut().zip(before) {
+            c.pose = p;
+        }
+    }
+    asm.drag = Some(Drag::Move { comp, grab, from, start, last: cur, right });
+    show(asm, cad);
+}

@@ -651,3 +651,178 @@ fn offset_other_side() {
     let p = mendy_document::sketch_ops::other_side(&s, e, DVec2::new(3., 2.));
     assert!(p.distance(DVec2::new(3., -2.)) < 1e-9);
 }
+
+// ---------------------------------------------------------------------
+// Assemblies
+// ---------------------------------------------------------------------
+
+/// A 20 × 10 × 5 block, with a corner at its origin.
+fn block_part() -> Document {
+    let mut d = Document::new("Block");
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
+    d
+}
+
+impl Rig {
+    fn frame(&mut self) {
+        self.0.run_system_once(crate::assembly::assembly_input).unwrap();
+        self.step();
+    }
+    fn insert_block(&mut self) {
+        let text = Ok(block_part().to_json());
+        crate::assembly::inserted(self.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Block.mendy".into(), path: Some("/nowhere/Block.mendy".into()), text });
+        self.frame();
+    }
+    fn pose(&mut self, i: usize) -> DVec3 {
+        self.cad().asm.as_ref().unwrap().a.comps[i].pose.t
+    }
+}
+
+#[test]
+fn assembly_drags_and_undoes() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    // The same file is one part; the second component stands clear of the first.
+    let a = &r.cad().asm.as_ref().unwrap().a;
+    assert_eq!((a.parts.len(), a.comps.len()), (1, 2));
+    assert!(r.pose(1).distance(DVec3::new(30.0, 0.0, 0.0)) < 1e-3);
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    let drag = |r: &mut Rig, from: DVec3, to: DVec3| {
+        r.at(from);
+        r.frame();
+        r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        r.frame();
+        for k in 1..=4 {
+            r.at(from.lerp(to, k as f64 / 4.0));
+            r.frame();
+        }
+        r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        r.frame();
+    };
+    // The first is fixed, the second follows the mouse.
+    drag(&mut r, DVec3::new(10.0, 5.0, 5.0), DVec3::new(10.0, 25.0, 5.0));
+    assert_eq!(r.pose(0), DVec3::ZERO);
+    drag(&mut r, DVec3::new(40.0, 5.0, 5.0), DVec3::new(40.0, 25.0, 5.0));
+    assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 0.0)) < 0.05, "{}", r.pose(1));
+    r.cad().undo();
+    r.frame();
+    assert!(r.pose(1).distance(DVec3::new(30.0, 0.0, 0.0)) < 1e-3);
+}
+
+#[test]
+fn part_edited_in_assembly() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    r.insert_block();
+    let id = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    crate::assembly::open_comp(r.cad(), id, true);
+    r.step();
+    assert!(!r.cad().in_assembly());
+    assert_eq!(r.cad().out.bodies.len(), 1);
+    // Around it stands the other one.
+    assert_eq!(r.cad().ghost.as_ref().unwrap().bodies.len(), 1);
+    r.cad().checkpoint();
+    if let FeatureKind::Extrude { params, .. } = &mut r.cad().doc.features[1].kind {
+        params.depth = 8.0;
+    }
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(crate::assembly::back(r.cad()));
+    r.frame();
+    assert!(r.cad().in_assembly() && r.cad().dirty_file);
+    // Both components are of the part that changed.
+    let vol = r.cad().out.volume;
+    assert!((vol - 2.0 * 20.0 * 10.0 * 8.0).abs() < 1e-6, "{vol}");
+}
+
+#[test]
+fn subassembly_opened_and_changed() {
+    use mendy_document::assembly::*;
+    let mut inner = Assembly::new("Inner");
+    let part = inner.add_part(block_part(), None);
+    inner.add_comp(part, Pose::default());
+    inner.add_comp(part, Pose { t: DVec3::Y * 40.0, ..Default::default() });
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    let file = || crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Inner.mendyasm".into(), path: None, text: Ok(inner.to_json()) };
+    crate::assembly::inserted(r.cad(), file());
+    r.frame();
+    assert_eq!((r.cad().out.bodies.len(), r.cad().asm.as_ref().unwrap().a.comps.len()), (2, 1));
+    r.insert_block();
+    let c = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    crate::assembly::open_comp(r.cad(), c, true);
+    r.frame();
+    assert_eq!(r.cad().asm.as_ref().unwrap().way_back(), Some("Assem1"));
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    // One of its two blocks goes.
+    r.cad().selection = vec![Sel::Face(r.cad().out.faces.len() - 1)];
+    crate::assembly::delete_selected(r.cad());
+    r.frame();
+    assert_eq!(r.cad().out.bodies.len(), 1);
+    assert!(crate::assembly::back(r.cad()));
+    r.frame();
+    assert_eq!(r.cad().asm.as_ref().unwrap().way_back(), None);
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    // The kernel agrees, body by body.
+    let centers: Vec<DVec3> = r.cad().out.bodies.iter().map(|b| b.center).collect();
+    let props = r.0.get_non_send::<KernelRes>().unwrap().0.body_props();
+    assert!(props.iter().zip(&centers).all(|(p, c)| p.center.distance(*c) < 1e-6));
+}
+
+#[test]
+fn bodies_saved_as_assembly() {
+    let dir = std::env::temp_dir().join(format!("mendy-bodies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = block_part();
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(50.0, 0.0), (60.0, 0.0), (60.0, 10.0), (50.0, 10.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let id = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    let boss = doc.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
+    let source = dir.join("Block.mendy");
+    std::fs::write(&source, doc.to_json()).unwrap();
+    let load = |r: &mut Rig, name: &str| {
+        let path = dir.join(name);
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+        commands::part_opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: name.into(), path: Some(path), text });
+        r.frame();
+    };
+    let mut r = Rig::new();
+    load(&mut r, "Block.mendy");
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    crate::bodies::start(r.cad(), None);
+    let d = r.cad().save_bodies.take().unwrap();
+    crate::bodies::save(r.cad(), &d).unwrap();
+    r.frame();
+    // The assembly is in front, with both bodies where they were.
+    assert!(r.cad().in_assembly());
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    let (vol, fixed) = (r.cad().out.volume, r.cad().asm.as_ref().unwrap().a.comps.iter().all(|c| c.fixed));
+    assert!((vol - 1500.0).abs() < 1e-6 && fixed, "{vol}");
+    // Again, it would overwrite the assembly.
+    load(&mut r, "Block.mendy");
+    assert!(crate::bodies::save(r.cad(), &d).is_err());
+    // The source changes: so does the assembly.
+    if let Some(FeatureKind::Extrude { params, .. }) = doc.get_mut(boss).map(|f| &mut f.kind) {
+        params.depth = 15.0;
+    }
+    std::fs::write(&source, doc.to_json()).unwrap();
+    load(&mut r, "Block-Assembly.mendyasm");
+    let vol = r.cad().out.volume;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!((vol - 2500.0).abs() < 1e-6, "{vol}");
+}

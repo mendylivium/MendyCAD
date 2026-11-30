@@ -1,5 +1,6 @@
 //! Mendy CAD document model — pure data and math, no rendering, no kernel.
 
+pub mod assembly;
 pub mod define;
 pub mod document;
 pub mod drawing;
@@ -15,4 +16,4 @@ pub mod spline;
 pub mod text;
 
 pub use document::*;
-pub use glam::{DVec2, DVec3};
+pub use glam::{DMat3, DQuat, DVec2, DVec3};

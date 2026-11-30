@@ -11,7 +11,9 @@ use crate::ui::UiLayout;
 use crate::view::{ViewInfo, pick_part};
 
 pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
-    if cad.sketch.is_some() {
+    // Components are dragged as well as selected (see `assembly`).
+    let assembly = cad.in_assembly();
+    if cad.sketch.is_some() || (assembly && !cad.eval.measure) {
         return;
     }
     let Some(cur) = vi.cursor else { return };
@@ -79,7 +81,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         }
         cad.toggle_select(h, additive);
     }
-    if buttons.just_pressed(MouseButton::Right) {
+    if buttons.just_pressed(MouseButton::Right) && !assembly {
         cad.context_menu = Some((cur, hit));
     }
 }
@@ -174,6 +176,9 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         if keys.just_pressed(KeyCode::KeyB) || keys.just_pressed(KeyCode::KeyQ) {
             if keys.just_pressed(KeyCode::KeyQ) {
                 kernel.0 = mendy_kernel::Kernel::new();
+                if let Some(a) = &mut cad.asm {
+                    a.forget_shapes();
+                }
             }
             cad.needs_rebuild = true;
             if let Some(pm) = &mut cad.pm {
@@ -207,15 +212,17 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     if keys.just_pressed(KeyCode::Space) {
         cad.orientation_popup = !cad.orientation_popup;
     }
-    if keys.just_pressed(KeyCode::KeyS) {
+    let assembly = cad.in_assembly();
+    if keys.just_pressed(KeyCode::KeyS) && !assembly {
         cad.shortcut_bar = if cad.shortcut_bar.is_some() { None } else { vi.cursor };
     }
-    if keys.just_pressed(KeyCode::Enter) && cad.pm.is_none() && cad.sketch.is_none() {
+    if keys.just_pressed(KeyCode::Enter) && !assembly && cad.pm.is_none() && cad.sketch.is_none() {
         if let Some(c) = cad.last_command {
             commands::start_command(&mut cad, c);
         }
     }
-    if keys.just_pressed(KeyCode::Escape) && cad.sketch.is_none() {
+    // An open assembly command sees to its own.
+    if keys.just_pressed(KeyCode::Escape) && !cad.asm.as_ref().is_some_and(|a| a.busy()) && cad.sketch.is_none() {
         if cad.pm.is_some() {
             commands::cancel_pm(&mut cad);
         } else if cad.awaiting_sketch_plane {
@@ -227,7 +234,12 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
             cad.context_menu = None;
         }
     }
-    if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
+    let busy = cad.asm.as_ref().is_some_and(|a| a.busy());
+    if keys.just_pressed(KeyCode::Delete) && assembly {
+        if !busy {
+            crate::assembly::delete_selected(&mut cad);
+        }
+    } else if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
         let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
         if !feats.is_empty() {
             cad.checkpoint();
@@ -258,6 +270,7 @@ pub fn normal_to_target(cad: &Cad) -> Option<Frame> {
                 }
             }
             Sel::Plane(p) => return Some(p.frame()),
+            Sel::CompPlane(c, p) => return cad.asm.as_ref()?.plane_frame(*c, *p),
             Sel::Feature(id) => {
                 if let Some(f) = cad.out.frames.get(id) {
                     return Some(*f);
@@ -277,6 +290,10 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
         cad.zoom_step = 1.0;
         let (t, r, s) = (cam.target, cam.rot, cam.scale * f);
         cam.animate_to(t, r, s);
+    }
+    // A view can only be fitted to a model that has been built.
+    if cad.needs_rebuild {
+        return;
     }
     let reqs = std::mem::take(&mut cad.view_requests);
     for r in reqs {
@@ -327,6 +344,16 @@ fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
         if let FeatureKind::Sketch { sketch, .. } = &f.kind {
             let Some(frame) = cad.out.frames.get(&f.id) else { continue };
             if let Some((a, b)) = sketch.bounds() {
+                // While it is edited, its dimensions should show, too.
+                let (mut a, mut b) = (a, b);
+                if cad.sketch.as_ref().is_some_and(|s| s.feature == f.id) {
+                    // One that was dragged far away must not shrink all the rest.
+                    let (lo, hi) = (a - (b - a).max_element() * 0.6, b + (b - a).max_element() * 0.6);
+                    for (_, c) in sketch.live_constraints().filter(|(_, c)| c.kind.is_dimension()) {
+                        let l = c.label.clamp(lo, hi);
+                        (a, b) = (a.min(l), b.max(l));
+                    }
+                }
                 for p in [a, b, DVec2::new(a.x, b.y), DVec2::new(b.x, a.y)] {
                     let w = frame.to_world(p).as_vec3();
                     lo = lo.min(w);

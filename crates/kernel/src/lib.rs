@@ -2,6 +2,7 @@
 //! using OpenCascade (through `cadrum`), and tessellates the result for
 //! display and picking.
 
+pub mod assembly;
 pub mod extra;
 pub mod hlr;
 mod surface;
@@ -105,6 +106,8 @@ pub struct FaceInfo {
     pub planar: bool,
     /// Axis for cylinders / cones: (origin, direction).
     pub axis: Option<(DVec3, DVec3)>,
+    /// Center, for spheres.
+    pub ball: Option<DVec3>,
     pub solid: usize,
 }
 
@@ -201,6 +204,8 @@ pub struct BuildOutput {
     pub solid_count: usize,
     pub split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
     pub bodies: Vec<BodyInfo>,
+    /// Assemblies: the component each body belongs to.
+    pub labels: Vec<assembly::Label>,
     /// Helices and other curves, for display.
     pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
     pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
@@ -219,6 +224,8 @@ pub struct Kernel {
     /// Display data of bodies, for those that did not change.
     parts: Vec<Rc<Part>>,
     last: State,
+    /// Parts of the open assembly.
+    assembled: HashMap<u32, assembly::Built>,
     times: HashMap<FeatureId, f64>,
     /// Mass properties of `last`, once they were asked for.
     props: std::cell::RefCell<Option<Vec<extra::BodyProps>>>,
@@ -464,8 +471,9 @@ fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
                 SurfaceKind::Cylinder { radius } | SurfaceKind::Sphere { radius } | SurfaceKind::Cone { radius, .. } => Some(radius),
                 _ => None,
             });
+            let ball = surf.and_then(|s| if let SurfaceKind::Sphere { .. } = s.kind { Some(d(s.origin)) } else { None });
             let center = if planar { d(p) } else { c };
-            faces.push(FaceInfo { id: f.id(), center, area: f.area(), radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, solid: si });
+            faces.push(FaceInfo { id: f.id(), center, area: f.area(), radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, ball, solid: si });
         }
     }
     faces

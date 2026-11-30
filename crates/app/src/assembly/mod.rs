@@ -1,0 +1,1459 @@
+//! Assemblies: the document that is open, its components, mates and files.
+
+mod input;
+mod ui;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bevy::prelude::{Color, Vec2};
+use mendy_document::assembly::*;
+use mendy_document::sketch::EdgeSpot;
+use mendy_document::*;
+use mendy_kernel::assembly::{Label, compose};
+use mendy_kernel::{BuildOutput, Kernel};
+
+use crate::commands::{self, ViewRequest};
+use crate::platform;
+use crate::state::{Cad, Sel};
+
+pub use input::assembly_input;
+pub use ui::{bars, overlays, panel};
+
+/// What the Mate command is making.
+#[derive(Clone, Debug)]
+struct MateDraft {
+    editing: Option<u32>,
+    kind: MateKind,
+    /// The kind was chosen by hand.
+    chosen: bool,
+    refs: Vec<(MateRef, Sel)>,
+    align: bool,
+    flip: bool,
+    value: f64,
+    limits: bool,
+    limit: (f64, f64),
+    held: Option<Pose>,
+    teeth: (f64, f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repeat {
+    Linear,
+    Circular,
+    Mirror,
+}
+
+impl Repeat {
+    fn of(p: &Pattern) -> Repeat {
+        if p.mirror.is_some() {
+            Repeat::Mirror
+        } else if p.circular {
+            Repeat::Circular
+        } else {
+            Repeat::Linear
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PatternDraft {
+    editing: Option<u32>,
+    p: Pattern,
+    /// Clicks choose the direction rather than components.
+    axis_focus: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Draft {
+    Mate(MateDraft),
+    Pattern(PatternDraft),
+}
+
+struct Pm {
+    draft: Draft,
+    /// The assembly without it.
+    saved: Assembly,
+    /// The mate or pattern it makes.
+    made: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Drag {
+    /// Pressed, not moved yet.
+    Press { at: Vec2, hit: Option<Sel>, right: bool },
+    /// A component: the place taken hold of, in its space and at first.
+    Move { comp: u32, grab: DVec3, from: DVec3, start: Vec2, last: Vec2, right: bool },
+}
+
+/// Which faces, edges and bodies of the picture belong to a component.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    comp: u32,
+    part: u32,
+    face: usize,
+    edge: usize,
+    body: usize,
+}
+
+/// A part or subassembly as it was built last.
+struct Shape {
+    doc: Arc<Document>,
+    sub: Option<Arc<Assembly>>,
+    out: Arc<BuildOutput>,
+    /// Color and material of each body.
+    looks: Vec<([f32; 3], Option<String>)>,
+    leaves: Vec<(Arc<Document>, Pose, bool)>,
+    broken: bool,
+}
+
+impl Shape {
+    fn current(&self, s: &Slot) -> bool {
+        Arc::ptr_eq(&self.doc, &s.doc) && match (&self.sub, &s.sub) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Build a part or a subassembly, down to its last part.
+fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
+    let mut shape = Shape { doc: s.doc.clone(), sub: s.sub.clone(), out: Arc::new(BuildOutput::default()), looks: vec![], leaves: vec![], broken: false };
+    let Some(sub) = &s.sub else {
+        let out = kernel.assembly_shape(&s.doc, flip);
+        shape.looks = vec![(s.doc.color, s.doc.material.clone()); out.bodies.len()];
+        shape.leaves = vec![(s.doc.clone(), Pose::default(), flip)];
+        shape.broken = !out.errors.is_empty();
+        shape.out = Arc::new(out);
+        return shape;
+    };
+    if depth > 16 {
+        shape.broken = true;
+        return shape;
+    }
+    // Its own mates place its components; from outside it is rigid.
+    let mut asm = Asm::new((**sub).clone());
+    asm.build(kernel, depth + 1);
+    shape.broken = !asm.solve(None) || asm.shapes.values().any(|s| s.broken);
+    let comps: Vec<Component> = asm.a.comps.iter().filter(|c| !c.suppressed && !c.hidden).cloned().collect();
+    if flip {
+        let parts: Vec<u32> = comps.iter().map(|c| c.part).collect();
+        for p in asm.a.parts.iter().filter(|p| parts.contains(&p.id)) {
+            if let Some((s, f)) = asm.a.source(p.id) {
+                asm.shapes.insert(p.id, build_shape(kernel, s, !f, depth + 1));
+            }
+        }
+    }
+    let mut items = vec![];
+    for c in &comps {
+        let Some(x) = asm.shapes.get(&c.part) else { continue };
+        let pose = if flip { c.pose.flipped() } else { c.pose };
+        items.push((&*x.out, pose, Label { part: 0, comp: 0, name: String::new(), material: None }));
+        shape.looks.extend(x.looks.iter().cloned());
+        shape.leaves.extend(x.leaves.iter().map(|(d, p, f)| (d.clone(), pose.then(p), *f)));
+    }
+    shape.out = Arc::new(compose(items));
+    shape
+}
+
+pub struct Asm {
+    pub a: Assembly,
+    undo: Vec<Assembly>,
+    redo: Vec<Assembly>,
+    /// Parts as they were built last.
+    shapes: HashMap<u32, Shape>,
+    /// Gears count turns from here, if not from where they are.
+    turn_from: HashMap<u32, Pose>,
+    spans: Vec<Span>,
+    /// What is wrong with a mate or pattern.
+    errors: HashMap<u32, String>,
+    /// Components that cannot move.
+    defined: HashSet<u32>,
+    pm: Option<Pm>,
+    drag: Option<Drag>,
+    pub explode: f64,
+    pub explode_open: bool,
+    evaluate: bool,
+    open_rows: HashSet<u32>,
+    mates_closed: bool,
+    menu: Option<(Vec2, Option<u32>)>,
+    /// The part that is in front, instead of the assembly. What belongs to
+    /// the assembly waits here meanwhile.
+    pub editing: Option<u32>,
+    path: Option<PathBuf>,
+    dirty: bool,
+    aside: Option<Box<crate::drawing::Dwg>>,
+    /// The assembly this one was opened from.
+    parent: Option<Box<Asm>>,
+    /// What is around it there.
+    ghost: Option<Arc<BuildOutput>>,
+}
+
+impl Asm {
+    fn new(a: Assembly) -> Asm {
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn checkpoint(&mut self) {
+        self.remember(self.a.clone());
+    }
+
+    fn remember(&mut self, before: Assembly) {
+        self.undo.push(before);
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn step(&mut self, back: bool) -> bool {
+        self.cancel();
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let Some(mut a) = from.pop() else { return false };
+        // Parts have a history of their own.
+        for s in &mut a.parts {
+            if let Some(now) = self.a.slot(s.id) {
+                *s = now.clone();
+            }
+        }
+        a.next_id = a.next_id.max(self.a.next_id);
+        to.push(std::mem::replace(&mut self.a, a));
+        true
+    }
+
+    pub fn dragging(&self) -> bool {
+        matches!(self.drag, Some(Drag::Move { .. }))
+    }
+
+    /// While a part is in front: are there changes that closing would lose?
+    pub fn unsaved(&self) -> bool {
+        let here = self.editing.is_some() && (self.dirty || self.aside.as_ref().is_some_and(|d| d.dirty));
+        here || self.parent.as_ref().is_some_and(|p| p.unsaved())
+    }
+
+    /// Name of the assembly that what is in front was opened from.
+    pub fn way_back(&self) -> Option<&str> {
+        if self.editing.is_some() { Some(&self.a.name) } else { self.parent.as_ref().map(|p| p.a.name.as_str()) }
+    }
+
+    /// Build what changed. Returns the parts that were built.
+    fn build(&mut self, kernel: &mut Kernel, depth: u32) -> Vec<u32> {
+        let mut done = vec![];
+        for p in &self.a.parts {
+            let Some((s, flip)) = self.a.source(p.id) else { continue };
+            if self.shapes.get(&p.id).is_none_or(|x| !x.current(s)) {
+                self.shapes.insert(p.id, build_shape(kernel, s, flip, depth));
+                done.push(p.id);
+            }
+        }
+        done
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pm.is_some()
+    }
+
+    /// After Ctrl+Q nothing the kernel knew is left.
+    pub fn forget_shapes(&mut self) {
+        self.shapes.clear();
+    }
+
+    fn shape(&self, part: u32) -> Option<&Arc<BuildOutput>> {
+        self.shapes.get(&part).map(|s| &s.out)
+    }
+
+    fn span_of(&self, s: &Sel) -> Option<Span> {
+        let find = |i: usize, start: fn(&Span) -> usize| self.spans.iter().rev().find(|x| start(x) <= i).copied();
+        match s {
+            Sel::Face(f) => find(*f, |s| s.face),
+            Sel::Edge(e) => find(*e, |s| s.edge),
+            Sel::Body(b) => find(*b, |s| s.body),
+            _ => None,
+        }
+    }
+
+    /// The component a picked item belongs to.
+    pub fn comp_of(&self, s: &Sel) -> Option<u32> {
+        match s {
+            Sel::Comp(c) | Sel::CompPlane(c, _) | Sel::CompOrigin(c) => Some(*c),
+            _ => self.span_of(s).map(|x| x.comp),
+        }
+    }
+
+    /// Bodies of the picture that belong to a component.
+    pub fn bodies_of(&self, comp: u32) -> std::ops::Range<usize> {
+        match self.spans.iter().find(|s| s.comp == comp) {
+            Some(s) => s.body..s.body + self.shape(s.part).map_or(0, |o| o.bodies.len()),
+            None => 0..0,
+        }
+    }
+
+    fn middle(&self, comp: u32) -> DVec3 {
+        let b = self.a.comp(comp).and_then(|c| self.shape(c.part)).and_then(|o| o.bbox);
+        b.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0)
+    }
+
+    /// Frame of a plane of a component.
+    pub fn plane_frame(&self, comp: u32, p: StdPlane) -> Option<Frame> {
+        let pose = self.a.comp(comp)?.pose;
+        let f = p.frame();
+        Some(Frame { origin: pose.point(f.origin), x: pose.dir(f.x), y: pose.dir(f.y) })
+    }
+
+    // ---- references ----
+
+    /// What a mate should hold on to for a picked item. `near` is the end of
+    /// the edge that was clicked, if it was its end.
+    fn reference(&self, s: &Sel, near: Option<EdgeSpot>) -> Option<MateRef> {
+        let of = |comp: u32, geo: Geo| Some(MateRef { comp: Some(comp), geo });
+        match *s {
+            Sel::Plane(p) => Some(MateRef { comp: None, geo: Geo::Plane(p) }),
+            Sel::Origin => Some(MateRef { comp: None, geo: Geo::Origin }),
+            Sel::CompPlane(c, p) => of(c, Geo::Plane(p)),
+            Sel::CompOrigin(c) | Sel::Comp(c) => of(c, Geo::Origin),
+            Sel::Face(i) => {
+                let x = self.span_of(s)?;
+                of(x.comp, Geo::Face(self.shape(x.part)?.faces.get(i - x.face)?.face_ref()))
+            }
+            Sel::Edge(i) => {
+                let x = self.span_of(s)?;
+                let r = self.shape(x.part)?.edges.get(i - x.edge)?.edge_ref();
+                of(x.comp, near.map_or(Geo::Edge(r), |n| Geo::Vertex(r, n)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The geometry of a reference, in the space of its component.
+    fn geom(&self, r: &MateRef) -> Option<Geom> {
+        let out = match r.comp {
+            Some(c) => Some(self.shape(self.a.comp(c)?.part)?),
+            None => None,
+        };
+        match &r.geo {
+            Geo::Plane(p) => Some(Geom::Plane(DVec3::ZERO, p.frame().normal())),
+            Geo::Origin => Some(Geom::Frame(Pose::default())),
+            Geo::Face(f) => {
+                let hit = &out?.faces[find_face(out?, f)?];
+                match (hit.planar, hit.axis, hit.ball, hit.radius) {
+                    (true, ..) => Some(Geom::Plane(hit.center, hit.normal)),
+                    (_, Some((o, d)), _, Some(r)) => Some(Geom::Cylinder(o, d.normalize_or(DVec3::Z), r)),
+                    (_, _, Some(c), Some(r)) => Some(Geom::Sphere(c, r)),
+                    _ => None,
+                }
+            }
+            Geo::Edge(e) => edge_geom(find_edge(out?, e)?),
+            Geo::Vertex(e, spot) => {
+                let was = if *spot == EdgeSpot::End { e.b } else { e.a };
+                let now = find_edge(out?, e)?.edge_ref();
+                Some(Geom::Point(if now.a.distance(was) <= now.b.distance(was) { now.a } else { now.b }))
+            }
+        }
+    }
+
+    /// The closed outline of a cam, given one of the faces around it.
+    fn outline(&self, r: &MateRef) -> Option<Outline> {
+        let Geo::Face(f) = &r.geo else { return None };
+        let out = self.shape(self.a.comp(r.comp?)?.part)?;
+        let i = find_face(out, f)?;
+        let side = &out.faces[i];
+        // The flat end that shares an edge with it.
+        let mut best: Option<(f64, Outline)> = None;
+        for (g, end) in out.faces.iter().enumerate() {
+            let square = match side.axis {
+                Some((_, d)) => end.normal.cross(d).length() < 1e-3,
+                None => end.normal.dot(side.normal).abs() < 1e-2,
+            };
+            if g == i || !end.planar || !square || end.solid != side.solid {
+                continue;
+            }
+            let Some(pts) = end.edges.iter().find(|e| side.edges.contains(e)).and_then(|e| around(out, &end.edges, *e)) else { continue };
+            let len: f64 = (0..pts.len()).map(|k| pts[k].distance(pts[(k + 1) % pts.len()])).sum();
+            if best.as_ref().is_none_or(|b| len > b.0) {
+                best = Some((len, Outline::new(&pts, end.normal)));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    fn pose_of(&self, r: &MateRef) -> Pose {
+        r.comp.and_then(|c| self.a.comp(c)).map_or(Pose::default(), |c| c.pose)
+    }
+
+    fn ref_name(&self, r: &MateRef) -> String {
+        let what = match r.geo {
+            Geo::Plane(p) => p.name().to_string(),
+            Geo::Origin => "Origin".into(),
+            Geo::Face(_) => "Face".into(),
+            Geo::Edge(_) => "Edge".into(),
+            Geo::Vertex(..) => "Vertex".into(),
+        };
+        format!("{what}@{}", r.comp.map_or(self.a.name.clone(), |c| self.a.comp_name(c)))
+    }
+
+    /// Direction of a pattern.
+    fn axis(&self, along: &Along) -> Option<(DVec3, DVec3)> {
+        match along {
+            Along::Std(a) => Some((DVec3::ZERO, a.dir())),
+            Along::Ref(r) => match self.geom(r)?.placed(&self.pose_of(r)) {
+                Geom::Line(p, d) | Geom::Plane(p, d) | Geom::Cylinder(p, d, _) | Geom::Circle(p, d, _) => Some((p, d)),
+                _ => None,
+            },
+        }
+    }
+
+    // ---- solving ----
+
+    fn tie(&self, m: &Mate, index: &HashMap<u32, usize>) -> Result<Tie, String> {
+        let at = |r: &MateRef| match r.comp {
+            None => Ok(None),
+            Some(c) => index.get(&c).copied().map(Some).ok_or("A component of this mate is suppressed.".to_string()),
+        };
+        let gone = "The face, edge or point this mate used no longer exists. Edit the mate and select it again.";
+        let (a, b) = (at(&m.a)?, at(&m.b)?);
+        let cam = m.kind == MateKind::Cam;
+        // The face of a cam may be any curved one.
+        let ga = if cam { self.geom(&m.a).unwrap_or(Geom::Frame(Pose::default())) } else { self.geom(&m.a).ok_or(gone)? };
+        let more = match &m.more {
+            Some((c, d)) => Some((self.geom(c).ok_or(gone)?, self.geom(d).ok_or(gone)?)),
+            None => None,
+        };
+        let from = |r: &MateRef| r.comp.and_then(|c| self.turn_from.get(&c).copied()).unwrap_or(self.pose_of(r));
+        let t = Tie { a, b, ga, gb: self.geom(&m.b).ok_or(gone)?, kind: m.kind, align: m.align, flip: m.flip, value: m.value, limit: m.limit, held: m.held, more, teeth: m.teeth, from: (from(&m.a), from(&m.b)), outline: if cam { self.outline(&m.a).map(Arc::new) } else { None } };
+        if t.suits() { Ok(t) } else { Err(format!("{} does not suit these selections.", m.kind.label())) }
+    }
+
+    fn bodies(&self) -> (Vec<u32>, Vec<Rigid>) {
+        let ids: Vec<u32> = self.a.comps.iter().filter(|c| !c.suppressed).map(|c| c.id).collect();
+        let bodies = self.a.comps.iter().filter(|c| !c.suppressed).map(|c| Rigid { pose: c.pose, pivot: self.middle(c.id), fixed: c.fixed || c.made_by.is_some() }).collect();
+        (ids, bodies)
+    }
+
+    /// Satisfy the mates. False, and nothing moves, if that is impossible.
+    fn solve(&mut self, pull: Option<(u32, DVec3, DVec3, DVec3)>) -> bool {
+        let (ids, mut bodies) = self.bodies();
+        let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let mut errors = HashMap::new();
+        let (mut ties, mut owners) = (vec![], vec![]);
+        for m in self.a.mates.iter().filter(|m| !m.suppressed) {
+            match self.tie(m, &index) {
+                Ok(t) => {
+                    ties.push(t);
+                    owners.push(m.id);
+                }
+                Err(e) => {
+                    errors.insert(m.id, e);
+                }
+            }
+        }
+        let pulls: Vec<Pull> = pull.into_iter().filter_map(|(c, at, to, view)| Some(Pull { body: *index.get(&c)?, at, to, view })).collect();
+        let left = solve(&mut bodies, &ties, &pulls);
+        let fine = left.iter().all(|e| *e < HOLDS);
+        if !fine {
+            // Of those that failed, the newest are the likeliest to be wrong.
+            for (id, e) in owners.iter().zip(&left) {
+                if *e >= HOLDS {
+                    errors.insert(*id, "This mate cannot hold together with the others.".into());
+                }
+            }
+        } else {
+            for (id, b) in ids.iter().zip(&bodies) {
+                if let Some(c) = self.a.comp_mut(*id) {
+                    c.pose = b.pose;
+                }
+            }
+        }
+        for p in self.a.patterns.clone() {
+            if let Some(m) = p.mirror {
+                let Some(Geom::Plane(o, n)) = self.geom(&m.plane).map(|g| g.placed(&self.pose_of(&m.plane))) else {
+                    errors.insert(p.id, "The mirror plane no longer exists.".into());
+                    continue;
+                };
+                let made: Vec<(u32, u32)> = self.a.comps.iter().filter_map(|c| Some((c.id, c.made_by.filter(|x| x.pattern == p.id)?.seed))).collect();
+                for (id, seed) in made {
+                    let Some(pose) = self.a.comp(seed).map(|c| mirror_pose(&c.pose, (o, n), &m, self.middle(seed))) else { continue };
+                    if let Some(c) = self.a.comp_mut(id) {
+                        c.pose = pose;
+                    }
+                }
+                continue;
+            }
+            let Some(axis) = self.axis(&p.along) else {
+                errors.insert(p.id, "The direction of this pattern no longer exists.".into());
+                continue;
+            };
+            let made: Vec<(u32, Instance)> = self.a.comps.iter().filter_map(|c| Some((c.id, c.made_by.filter(|m| m.pattern == p.id)?))).collect();
+            for (id, m) in made {
+                let Some(seed) = self.a.comp(m.seed).map(|c| c.pose) else { continue };
+                if let Some(c) = self.a.comp_mut(id) {
+                    c.pose = instance_pose(&seed, axis, &p, m.n);
+                }
+            }
+        }
+        if pull.is_none() {
+            let fixed = defined(&bodies, &ties);
+            self.defined = ids.into_iter().zip(fixed).filter(|x| x.1).map(|x| x.0).collect();
+        }
+        self.errors = errors;
+        fine
+    }
+
+    // ---- commands with a PropertyManager ----
+
+    /// Put what the open command makes into the assembly.
+    fn preview(&mut self) {
+        let Some(mut pm) = self.pm.take() else { return };
+        self.a = pm.saved.clone();
+        pm.made = None;
+        match &mut pm.draft {
+            Draft::Mate(d) => {
+                if let Some((a, b, more)) = chosen(d) {
+                    if d.kind == MateKind::Lock && d.held.is_none() {
+                        d.held = Some(self.pose_of(&b).within(&self.pose_of(&a)));
+                    }
+                    let (a, b) = if d.kind == MateKind::Lock { (MateRef { geo: Geo::Origin, ..a }, MateRef { geo: Geo::Origin, ..b }) } else { (a, b) };
+                    let old = d.editing.and_then(|id| self.a.mates.iter().position(|m| m.id == id));
+                    let (id, name) = match old {
+                        Some(i) => (self.a.mates[i].id, self.a.mates[i].name.clone()),
+                        None => (self.a.new_id(), self.a.new_name(d.kind.label())),
+                    };
+                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| d.kind == MateKind::Lock), more, teeth: d.teeth, suppressed: false };
+                    match old {
+                        Some(i) => self.a.mates[i] = m,
+                        None => self.a.mates.push(m),
+                    }
+                    pm.made = Some(id);
+                }
+            }
+            Draft::Pattern(d) if !d.p.seeds.is_empty() => {
+                match d.editing.and_then(|id| self.a.patterns.iter().position(|p| p.id == id)) {
+                    Some(i) => self.a.patterns[i] = d.p.clone(),
+                    None => {
+                        d.p.id = self.a.new_id();
+                        d.p.name = self.a.new_name(match Repeat::of(&d.p) {
+                            Repeat::Linear => "LocalLPattern",
+                            Repeat::Circular => "LocalCirPattern",
+                            Repeat::Mirror => "MirrorComponent",
+                        });
+                        self.a.patterns.push(d.p.clone());
+                    }
+                }
+                self.a.sync_pattern(d.p.id);
+                pm.made = Some(d.p.id);
+            }
+            Draft::Pattern(_) => {}
+        }
+        self.pm = Some(pm);
+    }
+
+    fn cancel(&mut self) {
+        if let Some(pm) = self.pm.take() {
+            self.a = pm.saved;
+        }
+    }
+
+    fn pm_error(&self) -> Option<&String> {
+        self.errors.get(&self.pm.as_ref()?.made?)
+    }
+
+    /// With two selections: the kind that suits them best, and the alignment
+    /// that moves them least.
+    fn guess(&self, d: &mut MateDraft) {
+        if d.kind == MateKind::Width && d.chosen {
+            if let Some((a, b, _)) = chosen(d) {
+                let way = |r: &MateRef| match self.geom(r)?.placed(&self.pose_of(r)) {
+                    Geom::Plane(_, n) => Some(n),
+                    _ => None,
+                };
+                d.align = way(&a).zip(way(&b)).is_none_or(|(u, v)| u.dot(v) >= 0.0);
+            }
+            return;
+        }
+        let [(a, _), (b, _)] = d.refs[..] else { return };
+        let (Some(ga), Some(gb)) = (self.geom(&a), self.geom(&b)) else { return };
+        let (pa, pb) = (self.pose_of(&a), self.pose_of(&b));
+        let mut t = Tie { align: d.align, flip: d.flip, value: d.value, ..probe(ga, gb, d.kind) };
+        if !d.chosen {
+            let round = |g: &Geom| matches!(g, Geom::Cylinder(..) | Geom::Sphere(..));
+            let order = if round(&ga) && round(&gb) { [MateKind::Concentric, MateKind::Coincident, MateKind::Tangent] } else if round(&ga) != round(&gb) && matches!((ga, gb), (Geom::Plane(..), _) | (_, Geom::Plane(..))) { [MateKind::Tangent, MateKind::Coincident, MateKind::Concentric] } else { [MateKind::Coincident, MateKind::Concentric, MateKind::Tangent] };
+            if let Some(k) = order.into_iter().find(|k| Tie { kind: *k, ..t.clone() }.suits()) {
+                d.kind = k;
+            }
+        }
+        t.kind = d.kind;
+        if d.kind == MateKind::Gear {
+            let size = |g: &Geom| if let Geom::Cylinder(.., r) | Geom::Circle(.., r) = *g { 2.0 * r } else { 1.0 };
+            d.teeth = (size(&ga), size(&gb));
+        }
+        (d.align, d.flip) = t.closest(&ga.placed(&pa), &gb.placed(&pb));
+    }
+
+    fn suits(&self, d: &MateDraft, kind: MateKind) -> bool {
+        let [(a, _), (b, _)] = d.refs[..] else { return true };
+        if kind == MateKind::Lock {
+            return a.comp != b.comp;
+        }
+        if kind == MateKind::Cam {
+            let Some(gb) = self.geom(&b) else { return false };
+            return Tie { outline: self.outline(&a).map(Arc::new), ..probe(Geom::Frame(Pose::default()), gb, kind) }.suits();
+        }
+        let (Some(ga), Some(gb)) = (self.geom(&a), self.geom(&b)) else { return false };
+        probe(ga, gb, kind).suits()
+    }
+}
+
+/// The references of a mate, once there are enough of them.
+type Chosen = (MateRef, MateRef, Option<(MateRef, MateRef)>);
+
+fn chosen(d: &MateDraft) -> Option<Chosen> {
+    let refs: Vec<MateRef> = d.refs.iter().map(|r| r.0).collect();
+    if d.kind != MateKind::Width {
+        let [a, b] = refs[..] else { return None };
+        return Some((a, b, None));
+    }
+    // Two faces of each of two components.
+    let first = refs.first()?.comp;
+    let (x, y): (Vec<MateRef>, Vec<MateRef>) = refs.iter().partition(|r| r.comp == first);
+    let ([a, c], [b, e]) = (&x[..], &y[..]) else { return None };
+    (b.comp == e.comp).then_some((*a, *b, Some((*c, *e))))
+}
+
+/// Just to see whether a kind suits two geometries.
+fn probe(ga: Geom, gb: Geom, kind: MateKind) -> Tie {
+    Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
+}
+
+fn find_face(out: &BuildOutput, f: &FaceRef) -> Option<usize> {
+    let planar = f.normal.length_squared() > 0.5;
+    let reach = out.bbox.map_or(0.0, |(a, b)| a.distance(b));
+    let fits = |x: &mendy_kernel::FaceInfo| if planar { x.planar && x.normal.dot(f.normal) > 0.999 } else { !x.planar };
+    (0..out.faces.len()).filter(|i| fits(&out.faces[*i])).min_by(|a, b| mendy_kernel::face_gap(&out.faces[*a], f).total_cmp(&mendy_kernel::face_gap(&out.faces[*b], f))).filter(|i| out.faces[*i].center.distance(f.point) <= reach)
+}
+
+/// The closed loop of these edges that the edge `first` is part of.
+fn around(out: &BuildOutput, edges: &[usize], first: usize) -> Option<Vec<DVec3>> {
+    let mut pts = out.edges.get(first)?.fine.clone();
+    let mut left: Vec<usize> = edges.iter().copied().filter(|e| *e != first).collect();
+    while pts.first()?.distance(*pts.last()?) > 1e-5 {
+        let tail = *pts.last()?;
+        let ends = |e: usize| out.edges.get(e).and_then(|x| Some((*x.fine.first()?, *x.fine.last()?)));
+        let k = left.iter().position(|e| ends(*e).is_some_and(|(a, b)| a.distance(tail) < 1e-5 || b.distance(tail) < 1e-5))?;
+        let e = left.remove(k);
+        let mut more = out.edges[e].fine.clone();
+        if ends(e)?.0.distance(tail) > 1e-5 {
+            more.reverse();
+        }
+        pts.extend(more.into_iter().skip(1));
+    }
+    pts.pop();
+    Some(pts)
+}
+
+fn find_edge<'a>(out: &'a BuildOutput, r: &EdgeRef) -> Option<&'a mendy_kernel::EdgeInfo> {
+    let reach = out.bbox.map_or(0.0, |(a, b)| a.distance(b));
+    let closed = r.a.distance(r.b) < 1e-6;
+    let gap = |e: &mendy_kernel::EdgeInfo| {
+        let x = e.edge_ref();
+        x.mid.distance(r.mid) + 0.5 * (x.a.distance(r.a) + x.b.distance(r.b)).min(x.a.distance(r.b) + x.b.distance(r.a))
+    };
+    out.edges.iter().filter(|e| (e.points[0].distance(e.points[e.points.len() - 1]) < 1e-6) == closed).min_by(|a, b| gap(a).total_cmp(&gap(b))).filter(|e| e.edge_ref().mid.distance(r.mid) <= reach)
+}
+
+fn edge_geom(e: &mendy_kernel::EdgeInfo) -> Option<Geom> {
+    let r = e.edge_ref();
+    let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if (r.a.distance(r.b) - len).abs() < 1e-6 * len.max(1.0) {
+        return Some(Geom::Line(r.a, (r.b - r.a).normalize_or(DVec3::X)));
+    }
+    let (c, radius) = crate::evaluate::circle(e)?;
+    let n = (e.fine[0] - c).cross(e.fine[e.fine.len() / 3] - c).normalize_or_zero();
+    (n != DVec3::ZERO && e.fine.iter().all(|p| (*p - c).dot(n).abs() < 1e-3 * radius)).then_some(Geom::Circle(c, n, radius))
+}
+
+/// Change the assembly; None while there is none in front.
+fn with<R>(cad: &mut Cad, f: impl FnOnce(&mut Asm, &mut Cad) -> R) -> Option<R> {
+    if !cad.in_assembly() {
+        return None;
+    }
+    let mut asm = cad.asm.take()?;
+    let r = f(&mut asm, cad);
+    cad.asm = Some(asm);
+    Some(r)
+}
+
+/// One step to undo.
+fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
+    with(cad, |asm, cad| {
+        asm.cancel();
+        asm.checkpoint();
+        f(asm);
+        cad.dirty_file = true;
+        cad.needs_rebuild = true;
+        cad.selection.clear();
+        cad.hover = None;
+    });
+}
+
+pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
+    with(cad, |asm, cad| {
+        for p in asm.build(kernel, 0) {
+            if let Some(x) = asm.shapes.get(&p) {
+                kernel.assembly_group(p, &x.leaves);
+            }
+        }
+        for s in &asm.a.parts {
+            if let Some(x) = asm.shapes.get(&s.id).filter(|_| !kernel.has_assembly_part(s.id)) {
+                kernel.assembly_group(s.id, &x.leaves);
+            }
+        }
+        let broken: Vec<String> = asm.a.parts.iter().filter(|s| asm.shapes.get(&s.id).is_some_and(|x| x.broken)).map(|s| s.doc.name.clone()).collect();
+        if !broken.is_empty() {
+            cad.set_status(format!("{} has rebuild errors.", broken.join(", ")));
+        }
+        asm.preview();
+        // Opposite-hand parts that the preview has just made.
+        for p in asm.build(kernel, 0) {
+            if let Some(x) = asm.shapes.get(&p) {
+                kernel.assembly_group(p, &x.leaves);
+            }
+        }
+        asm.solve(None);
+        show(asm, cad);
+        let items: Vec<(u32, Pose)> = asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).map(|c| (c.part, c.pose)).collect();
+        kernel.set_assembly(&items);
+        cad.doc.name = asm.a.name.clone();
+        cad.needs_rebuild = false;
+    });
+}
+
+/// Show the components where they are now.
+fn show(asm: &mut Asm, cad: &mut Cad) {
+    let comps: Vec<Component> = asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).cloned().collect();
+    let centers: Vec<DVec3> = comps.iter().map(|c| c.pose.point(asm.middle(c.id))).collect();
+    let middle = centers.iter().copied().sum::<DVec3>() / centers.len().max(1) as f64;
+    let mut spans = vec![];
+    let (mut face, mut edge, mut body) = (0, 0, 0);
+    cad.tint.clear();
+    cad.hidden.clear();
+    cad.hidden_elsewhere.clear();
+    let mut items = vec![];
+    let mut materials = vec![];
+    for (c, at) in comps.iter().zip(&centers) {
+        let Some(shape) = asm.shapes.get(&c.part) else { continue };
+        let out = &shape.out;
+        spans.push(Span { comp: c.id, part: c.part, face, edge, body });
+        face += out.faces.len();
+        edge += out.edges.len();
+        body += out.bodies.len();
+        let colors: Vec<[f32; 4]> = shape
+            .looks
+            .iter()
+            .map(|(c, _)| {
+                let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+                [l.red, l.green, l.blue, 1.0]
+            })
+            .collect();
+        cad.tint.extend(out.mesh.tri_face.iter().map(|f| out.faces.get(*f).and_then(|f| colors.get(f.solid)).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])));
+        materials.extend(shape.looks.iter().map(|l| l.1.clone()));
+        cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
+        let pose = Pose { t: c.pose.t + (*at - middle) * asm.explode, ..c.pose };
+        items.push((&**out, pose, Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None }));
+    }
+    cad.out = compose(items);
+    for (l, m) in cad.out.labels.iter_mut().zip(materials) {
+        l.material = m;
+    }
+    cad.out_version += 1;
+    asm.spans = spans;
+}
+
+// ---------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------
+
+/// Components that are selected, directly or by a face or an edge.
+fn selected(asm: &Asm, cad: &Cad) -> Vec<u32> {
+    let mut v: Vec<u32> = vec![];
+    for c in cad.selection.iter().filter_map(|s| asm.comp_of(s)) {
+        if !v.contains(&c) && asm.a.comp(c).is_some() {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// Start (or go on with) the Mate command.
+fn start_mate(cad: &mut Cad, editing: Option<u32>) {
+    with(cad, |asm, cad| {
+        asm.cancel();
+        asm.explode = 0.0;
+        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0) };
+        if let Some(m) = editing.and_then(|id| asm.a.mates.iter().find(|m| m.id == id)) {
+            let shown = |r: &MateRef| r.comp.map_or(Sel::Origin, Sel::Comp);
+            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth };
+        }
+        let picked = std::mem::take(&mut cad.selection);
+        asm.pm = Some(Pm { draft: Draft::Mate(d), saved: asm.a.clone(), made: None });
+        if editing.is_none() {
+            for s in picked.into_iter().filter(|s| matches!(s, Sel::Face(_) | Sel::Edge(_) | Sel::Plane(_) | Sel::CompPlane(..))) {
+                pm_pick(asm, cad, s, None);
+            }
+        }
+        cad.set_status("Select two faces, edges, vertices or planes of different components.");
+        cad.needs_rebuild = true;
+    });
+}
+
+fn start_pattern(cad: &mut Cad, what: Repeat, editing: Option<u32>) {
+    let circular = what == Repeat::Circular;
+    with(cad, |asm, cad| {
+        asm.cancel();
+        asm.explode = 0.0;
+        let old = editing.and_then(|id| asm.a.patterns.iter().find(|p| p.id == id).cloned());
+        let seeds: Vec<u32> = selected(asm, cad);
+        let p = old.unwrap_or_else(|| Pattern { id: 0, name: String::new(), circular, along: Along::Std(if circular { StdAxis::Y } else { StdAxis::X }), reverse: false, step: if circular { 90.0 } else { 50.0 }, count: if what == Repeat::Mirror { 2 } else if circular { 4 } else { 3 }, seeds, mirror: (what == Repeat::Mirror).then_some(Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: false, across: StdAxis::X }) });
+        let axis_focus = !p.seeds.is_empty();
+        cad.selection.clear();
+        asm.pm = Some(Pm { draft: Draft::Pattern(PatternDraft { editing, p, axis_focus }), saved: asm.a.clone(), made: None });
+        cad.set_status("Select the components to pattern, then an edge, axis or face for the direction.");
+        cad.needs_rebuild = true;
+    });
+}
+
+/// Give a picked item to the open command.
+fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
+    let Some(mut pm) = asm.pm.take() else { return };
+    // Commands refer to the assembly as it is without them.
+    let preview = std::mem::replace(&mut asm.a, pm.saved.clone());
+    match &mut pm.draft {
+        Draft::Mate(d) => {
+            let hit = asm.reference(&s, near);
+            let cam = d.kind == MateKind::Cam && d.refs.is_empty();
+            match hit.filter(|r| asm.geom(r).is_some() || (cam && asm.outline(r).is_some())) {
+                None => cad.set_status("That item cannot be used for a mate."),
+                Some(r) => {
+                    let fresh = match d.refs.iter().position(|x| x.0 == r) {
+                        Some(i) => {
+                            d.refs.remove(i);
+                            false
+                        }
+                        None => {
+                            // Another one of the same component replaces it.
+                            if d.kind == MateKind::Width && d.chosen {
+                                // The oldest one of the same component makes room.
+                                let same: Vec<usize> = (0..d.refs.len()).filter(|i| d.refs[*i].0.comp == r.comp).collect();
+                                if same.len() > 1 {
+                                    d.refs.remove(same[0]);
+                                }
+                                d.refs.truncate(3);
+                            } else {
+                                d.refs.retain(|x| x.0.comp != r.comp);
+                                d.refs.truncate(1);
+                            }
+                            d.refs.push((r, s));
+                            true
+                        }
+                    };
+                    d.held = None;
+                    if fresh {
+                        asm.guess(d);
+                        if d.kind == MateKind::Distance || d.kind == MateKind::Angle {
+                            d.limits = false;
+                        }
+                    }
+                    cad.set_status("");
+                }
+            }
+            cad.selection = d.refs.iter().map(|r| r.1).collect();
+        }
+        Draft::Pattern(d) => {
+            if d.axis_focus {
+                let r = asm.reference(&s, None);
+                if let Some(m) = &mut d.p.mirror {
+                    match r.filter(|r| matches!(asm.geom(r), Some(Geom::Plane(..)))) {
+                        Some(r) => m.plane = r,
+                        None => cad.set_status("Select a plane or a planar face."),
+                    }
+                }
+                let along = r.map(Along::Ref).filter(|a| asm.axis(a).is_some());
+                match along {
+                    _ if d.p.mirror.is_some() => {}
+                    Some(a) => d.p.along = a,
+                    None => cad.set_status("That item has no direction."),
+                }
+            } else if let Some(c) = asm.comp_of(&s).filter(|c| asm.a.comp(*c).is_some_and(|c| c.made_by.is_none_or(|m| Some(m.pattern) != d.editing))) {
+                match d.p.seeds.iter().position(|x| *x == c) {
+                    Some(i) => {
+                        d.p.seeds.remove(i);
+                    }
+                    None => d.p.seeds.push(c),
+                }
+            }
+            cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
+        }
+    }
+    asm.a = preview;
+    asm.pm = Some(pm);
+    cad.needs_rebuild = true;
+}
+
+pub fn commit(cad: &mut Cad) {
+    // The preview must be the one of the present values.
+    if cad.needs_rebuild {
+        return;
+    }
+    let mate = with(cad, |asm, cad| {
+        let Some(pm) = &asm.pm else { return None };
+        let made = pm.made.is_some();
+        let mate = matches!(&pm.draft, Draft::Mate(d) if d.editing.is_none());
+        if made {
+            if let Some(e) = asm.pm_error() {
+                let e = e.clone();
+                cad.set_status(e);
+                return None;
+            }
+            let pm = asm.pm.take()?;
+            asm.remember(pm.saved);
+            cad.dirty_file = true;
+        } else {
+            asm.cancel();
+        }
+        cad.selection.clear();
+        cad.set_status("");
+        cad.needs_rebuild = true;
+        Some(made && mate)
+    });
+    // The next mate, like in SolidWorks.
+    if mate.flatten() == Some(true) {
+        start_mate(cad, None);
+    }
+}
+
+pub fn cancel(cad: &mut Cad) {
+    with(cad, |asm, cad| {
+        asm.cancel();
+        cad.selection.clear();
+        cad.set_status("");
+        cad.needs_rebuild = true;
+    });
+}
+
+fn delete(cad: &mut Cad, items: Vec<Sel>) {
+    change(cad, |asm| {
+        for s in &items {
+            match s {
+                Sel::Mate(m) => asm.a.mates.retain(|x| x.id != *m),
+                Sel::CompPattern(p) => asm.a.delete_pattern(*p),
+                s => {
+                    // An instance goes with its pattern only.
+                    if let Some(c) = asm.comp_of(s).filter(|c| asm.a.comp(*c).is_some_and(|c| c.made_by.is_none())) {
+                        asm.a.delete_comp(c);
+                    }
+                }
+            }
+        }
+    });
+}
+
+pub fn delete_selected(cad: &mut Cad) {
+    let items = cad.selection.clone();
+    if !items.is_empty() {
+        delete(cad, items);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Do {
+    Open,
+    /// Open, with what is around it.
+    Edit,
+    Fix,
+    Hide,
+    Suppress,
+    Copy,
+    Delete,
+    ShowAll,
+}
+
+fn act(cad: &mut Cad, comp: u32, what: Do) {
+    match what {
+        Do::Open => open_comp(cad, comp, false),
+        Do::Edit => open_comp(cad, comp, true),
+        Do::Delete => delete(cad, vec![Sel::Comp(comp)]),
+        Do::Copy => change(cad, |asm| {
+            if let Some(c) = asm.a.comp(comp).cloned() {
+                let pose = beside(asm, c.part, c.pose);
+                asm.a.add_comp(c.part, pose);
+            }
+        }),
+        Do::ShowAll => change(cad, |asm| asm.a.comps.iter_mut().for_each(|c| c.hidden = false)),
+        _ => change(cad, |asm| {
+            if let Some(c) = asm.a.comp_mut(comp) {
+                match what {
+                    Do::Fix => c.fixed = !c.fixed,
+                    Do::Hide => c.hidden = !c.hidden,
+                    _ => c.suppressed = !c.suppressed,
+                }
+            }
+        }),
+    }
+}
+
+/// A free place to the right of everything, for a component turned like `like`.
+fn beside(asm: &Asm, part: u32, like: Pose) -> Pose {
+    let reach = |part: u32, pose: Pose| {
+        let mut x = (f64::INFINITY, f64::NEG_INFINITY);
+        if let Some((a, b)) = asm.shape(part).and_then(|o| o.bbox) {
+            for i in 0..8 {
+                let p = pose.point(DVec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z }));
+                x = (x.0.min(p.x), x.1.max(p.x));
+            }
+        }
+        x
+    };
+    let right = asm.a.comps.iter().filter(|c| !c.suppressed).map(|c| reach(c.part, c.pose).1).fold(f64::NEG_INFINITY, f64::max);
+    let left = reach(part, like).0;
+    if right.is_finite() && left.is_finite() { Pose { t: like.t + DVec3::X * (right + 10.0 - left), ..like } } else { like }
+}
+
+fn path_text(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// A part that Insert Components asked for is here.
+pub fn inserted(cad: &mut Cad, file: platform::Opened) {
+    if let Some(name) = file.name.strip_suffix(&format!(".{EXT}")) {
+        let path = file.path.as_deref().map(path_text);
+        // An assembly cannot contain itself.
+        let mut open: Vec<String> = cad.path.as_deref().map(path_text).into_iter().collect();
+        let mut up = cad.asm.as_ref().and_then(|a| a.parent.as_ref());
+        while let Some(a) = up {
+            open.extend(a.path.as_deref().map(path_text));
+            up = a.parent.as_ref();
+        }
+        match file.text.and_then(|s| Assembly::from_json(&s)) {
+            Ok(mut a) => {
+                a.name = name.to_string();
+                refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
+                if path.as_ref().is_some_and(|p| open.contains(p)) || open.iter().any(|p| a.uses_file(p)) {
+                    cad.set_status("An assembly cannot contain itself.");
+                } else {
+                    cad.insert_next = Some((Document::new(name), Some(a), path));
+                }
+            }
+            Err(e) => cad.set_status(format!("Insert failed: {e}")),
+        }
+        return;
+    }
+    let doc = match file.text.and_then(|s| Document::from_json(&s)) {
+        Ok(mut d) => {
+            crate::bodies::refresh(&mut d, file.path.as_deref().and_then(Path::parent), 0);
+            d.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
+            d
+        }
+        Err(e) => {
+            cad.set_status(format!("Insert failed: {e}"));
+            return;
+        }
+    };
+    cad.insert_next = Some((doc, None, file.path.map(|p| path_text(&p))));
+}
+
+/// Its size is needed to find a place for it, so the kernel must see it first.
+pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
+    let Some((doc, sub, path)) = cad.insert_next.take() else { return };
+    change(cad, |asm| {
+        // The same file again is the same part.
+        let part = match sub {
+            Some(a) => asm.a.add_sub(a, path),
+            None => asm.a.add_part(doc, path),
+        };
+        if !asm.shapes.contains_key(&part) {
+            if let Some(s) = asm.a.slot(part) {
+                let x = build_shape(kernel, s, false, 0);
+                kernel.assembly_group(part, &x.leaves);
+                asm.shapes.insert(part, x);
+            }
+        }
+        let pose = beside(asm, part, Pose::default());
+        asm.a.add_comp(part, pose);
+    });
+    cad.view_requests.push(ViewRequest::Fit);
+}
+
+/// A part that exists in this assembly only.
+fn new_part(cad: &mut Cad) {
+    let mut made = None;
+    change(cad, |asm| {
+        let name = asm.a.new_name("Part");
+        let part = asm.a.add_part(Document::new(&name), None);
+        made = Some(asm.a.add_comp(part, Pose::default()));
+    });
+    if let Some(c) = made {
+        open_comp(cad, c, true);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Documents
+// ---------------------------------------------------------------------
+
+fn install(cad: &mut Cad, a: Assembly, path: Option<PathBuf>) {
+    cad.doc = Document::new(&a.name);
+    cad.asm = Some(Box::new(Asm::new(a)));
+    cad.path = path;
+    cad.needs_rebuild = true;
+    cad.selection.clear();
+    cad.hover = None;
+}
+
+pub fn new_assembly(cad: &mut Cad) {
+    if commands::confirm_discard(cad) {
+        commands::reset_doc(cad);
+        install(cad, Assembly::new("Assem1"), None);
+        cad.set_status("Insert Components brings in parts.");
+    }
+}
+
+/// File > Make Assembly from Part.
+pub fn make_from_part(cad: &mut Cad) {
+    if cad.asm.is_some() {
+        return;
+    }
+    if cad.sketch.is_some() {
+        commands::exit_sketch(cad, true);
+    }
+    if cad.pm.is_some() {
+        commands::cancel_pm(cad);
+    }
+    if !crate::drawing::confirm(cad) {
+        return;
+    }
+    let (doc, path, dirty) = (cad.doc.clone(), cad.path.clone(), cad.dirty_file);
+    commands::reset_doc(cad);
+    let mut a = Assembly::new("Assem1");
+    let part = a.add_part(doc, path.map(|p| path_text(&p)));
+    if let Some(s) = a.slot_mut(part) {
+        s.dirty = dirty;
+    }
+    a.add_comp(part, Pose::default());
+    install(cad, a, None);
+    cad.dirty_file = true;
+    cad.view_requests.push(ViewRequest::Fit);
+}
+
+/// Read the parts again: their files may have changed. Returns those missing.
+fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String> {
+    let mut missing = vec![];
+    if depth > 16 {
+        return missing;
+    }
+    for s in a.parts.iter_mut().filter(|s| s.mirror_of.is_none()) {
+        let p = s.path.clone().map(PathBuf::from);
+        // Moved along with the assembly, maybe.
+        let near = dir.zip(p.as_ref().and_then(|p| p.file_name())).map(|(d, n)| d.join(n));
+        let places = || [p.clone(), near.clone()].into_iter().flatten();
+        let stem = |p: &Path| p.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        if let Some(old) = &s.sub {
+            let read = |p: &Path| Assembly::from_json(&std::fs::read_to_string(p).ok()?).ok();
+            let found = places().find_map(|p| Some((read(&p)?, p)));
+            let (mut sub, at) = match found {
+                Some((mut sub, p)) => {
+                    sub.name = stem(&p);
+                    s.path = Some(path_text(&p));
+                    (sub, Some(p))
+                }
+                None => {
+                    if p.is_some() {
+                        missing.push(s.doc.name.clone());
+                    }
+                    ((**old).clone(), None)
+                }
+            };
+            missing.extend(refresh_parts(&mut sub, at.as_deref().and_then(Path::parent).or(dir), depth + 1));
+            s.doc = Arc::new(Document::new(&sub.name));
+            s.sub = Some(Arc::new(sub));
+            continue;
+        }
+        if p.is_none() {
+            continue;
+        }
+        let read = |p: &Path| Document::from_json(&std::fs::read_to_string(p).ok()?).ok();
+        match places().find_map(|p| Some((read(&p)?, p))) {
+            Some((mut doc, p)) => {
+                crate::bodies::refresh(&mut doc, p.parent(), 0);
+                s.doc = Arc::new(Document { name: stem(&p), ..doc });
+                s.path = Some(path_text(&p));
+            }
+            None => missing.push(s.doc.name.clone()),
+        }
+    }
+    missing
+}
+
+/// An assembly file that was asked for is here.
+pub fn opened(cad: &mut Cad, file: platform::Opened) {
+    match file.text.and_then(|s| Assembly::from_json(&s)) {
+        Ok(mut a) => {
+            commands::reset_doc(cad);
+            if let Some(n) = file.name.strip_suffix(&format!(".{EXT}")) {
+                a.name = n.to_string();
+            }
+            let missing = refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
+            install(cad, a, file.path);
+            cad.recent_note = true;
+            if !missing.is_empty() {
+                cad.set_status(format!("Not found, so the copies in the assembly are used: {}", missing.join(", ")));
+            }
+            cad.view_requests.push(ViewRequest::Fit);
+        }
+        Err(e) => cad.set_status(format!("Open failed: {e}")),
+    }
+}
+
+/// The assembly of a drawing that was opened.
+pub fn install_for_drawing(cad: &mut Cad, snapshot: Assembly, path: Option<String>, dir: Option<&Path>) {
+    let mut places: Vec<PathBuf> = path.into_iter().map(PathBuf::from).collect();
+    if let Some(d) = dir {
+        places.push(d.join(format!("{}.{EXT}", snapshot.name)));
+    }
+    let found = places.into_iter().find_map(|p| Some((Assembly::from_json(&std::fs::read_to_string(&p).ok()?).ok()?, p)));
+    let (mut a, path) = match found {
+        Some((a, p)) => (a, Some(p)),
+        None => (snapshot, None),
+    };
+    let missing = refresh_parts(&mut a, path.as_deref().and_then(Path::parent).or(dir), 0);
+    let lost = path.is_none();
+    install(cad, a, path);
+    if lost {
+        cad.set_status("The assembly was not found; the copy in the drawing is used.");
+    } else if !missing.is_empty() {
+        cad.set_status(format!("Not found, so the copies in the assembly are used: {}", missing.join(", ")));
+    }
+}
+
+fn any_dirty(a: &Assembly) -> bool {
+    a.parts.iter().any(|s| s.dirty || s.sub.as_ref().is_some_and(|a| any_dirty(a)))
+}
+
+/// Write the files of parts and subassemblies that were changed here.
+fn write_parts(a: &mut Assembly) -> Result<(), String> {
+    for s in &mut a.parts {
+        if let Some(sub) = s.sub.as_mut().filter(|a| any_dirty(a)) {
+            write_parts(Arc::make_mut(sub))?;
+        }
+        if let (true, Some(p)) = (s.dirty, &s.path) {
+            let text = s.sub.as_ref().map_or_else(|| s.doc.to_json(), |a| a.to_json());
+            std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;
+        }
+        s.dirty = false;
+    }
+    Ok(())
+}
+
+pub fn save(cad: &mut Cad, save_as: bool) {
+    let was_open = cad.asm.as_ref().is_some_and(|a| a.busy());
+    if was_open {
+        cancel(cad);
+    }
+    with(cad, |asm, cad| {
+        if platform::WEB {
+            let name = format!("{}.{EXT}", asm.a.name);
+            platform::download(&name, asm.a.to_json().as_bytes());
+            cad.set_status(format!("Downloaded {name}"));
+            cad.dirty_file = false;
+            return;
+        }
+        if cad.path.is_none() && !save_as && asm.parent.is_some() {
+            cad.dirty_file = false;
+            cad.set_status("Kept in the assembly above; saving that one writes it. Save As gives it a file of its own.");
+            return;
+        }
+        let path = match (&cad.path, save_as) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let Some(p) = platform::save_path("Mendy CAD Assembly", EXT, &asm.a.name) else { return };
+                p
+            }
+        };
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            asm.a.name = stem.to_string();
+            cad.doc.name = stem.to_string();
+        }
+        // Parts that were changed here are saved along with it.
+        if let Err(e) = write_parts(&mut asm.a) {
+            cad.set_status(format!("Save failed: {e}"));
+            return;
+        }
+        match std::fs::write(&path, asm.a.to_json()) {
+            Ok(()) => {
+                cad.set_status(format!("Saved {}", path.display()));
+                cad.path = Some(path);
+                cad.dirty_file = false;
+                cad.recent_note = true;
+            }
+            Err(e) => cad.set_status(format!("Save failed: {e}")),
+        }
+    });
+}
+
+/// Start afresh in the same window with another document in front.
+fn clear_view(cad: &mut Cad) {
+    cad.selection.clear();
+    cad.hover = None;
+    cad.undo.clear();
+    cad.redo.clear();
+    cad.pm = None;
+    cad.sketch = None;
+    cad.preview_tool = None;
+    cad.hidden.clear();
+    cad.hidden_elsewhere.clear();
+    cad.tint.clear();
+    cad.ghost = None;
+    cad.context_menu = None;
+    cad.shortcut_bar = None;
+    cad.equations_open = false;
+    let version = cad.eval.version + 1;
+    cad.eval = Default::default();
+    cad.eval.version = version;
+    cad.in_drawing = false;
+    cad.needs_rebuild = true;
+    cad.set_status("");
+    cad.view_requests.push(ViewRequest::Fit);
+}
+
+/// What is around a component, in its space.
+fn surroundings(asm: &Asm, comp: &Component) -> Arc<BuildOutput> {
+    let near = asm.a.comps.iter().filter(|c| c.id != comp.id && !c.hidden && !c.suppressed);
+    Arc::new(compose(near.filter_map(|c| Some((&**asm.shape(c.part)?, c.pose.within(&comp.pose), Label { part: c.part, comp: c.id, name: String::new(), material: None })))))
+}
+
+/// Open Part or Open Subassembly: it comes to the front, the assembly waits.
+pub fn open_comp(cad: &mut Cad, comp: u32, around: bool) {
+    cancel(cad);
+    let Some(mut asm) = cad.asm.take() else { return };
+    let found = asm.a.comp(comp).cloned().and_then(|c| asm.a.source(c.part).map(|(s, flip)| (c, s.clone(), flip)));
+    let Some((c, s, flip)) = found else {
+        cad.asm = Some(asm);
+        return;
+    };
+    // Around an opposite-hand part everything would be mirrored.
+    let ghost = (around && !flip).then(|| surroundings(&asm, &c));
+    asm.editing = Some(s.id);
+    asm.path = cad.path.take();
+    asm.dirty = cad.dirty_file;
+    asm.aside = cad.drawing.take();
+    cad.path = s.path.map(PathBuf::from);
+    cad.dirty_file = s.dirty;
+    cad.doc = (*s.doc).clone();
+    clear_view(cad);
+    cad.ghost = ghost.clone();
+    cad.asm = Some(match s.sub {
+        Some(sub) => {
+            let mut inner = Box::new(Asm::new((*sub).clone()));
+            inner.ghost = ghost;
+            inner.parent = Some(asm);
+            inner
+        }
+        None => asm,
+    });
+}
+
+/// Hand the part that is in front to the assembly.
+fn keep_part(asm: &mut Asm, cad: &mut Cad) {
+    let Some(s) = asm.editing.and_then(|id| asm.a.slot_mut(id)) else { return };
+    let path = cad.path.as_deref().map(path_text);
+    if *s.doc != cad.doc || s.path != path {
+        s.doc = Arc::new(cad.doc.clone());
+        s.path = path;
+        // The assembly file holds a copy of it.
+        asm.dirty = true;
+    }
+    s.dirty = cad.dirty_file;
+    if s.dirty {
+        asm.dirty = true;
+    }
+}
+
+/// Back from a part to the assembly. False if the user had second thoughts.
+pub fn back(cad: &mut Cad) -> bool {
+    if cad.sketch.is_some() {
+        commands::exit_sketch(cad, true);
+    }
+    if cad.pm.is_some() {
+        commands::cancel_pm(cad);
+    }
+    if !crate::drawing::confirm(cad) {
+        return false;
+    }
+    if cad.asm.as_ref().is_some_and(|a| a.busy()) {
+        cancel(cad);
+    }
+    let Some(mut asm) = cad.asm.take() else { return true };
+    if asm.editing.is_some() {
+        keep_part(&mut asm, cad);
+        // It may be used in subassemblies, too.
+        if let Some(s) = asm.editing.and_then(|id| asm.a.slot(id)).cloned() {
+            asm.a.spread(&s);
+        }
+    } else if let Some(mut outer) = asm.parent.take() {
+        keep_sub(&mut outer, &asm, cad);
+        asm = outer;
+        // The kernel remembers parts by numbers, which mean others here.
+        asm.shapes.clear();
+    } else {
+        cad.asm = Some(asm);
+        return true;
+    }
+    asm.editing = None;
+    cad.path = asm.path.take();
+    cad.dirty_file = asm.dirty;
+    cad.drawing = asm.aside.take();
+    cad.doc = Document::new(&asm.a.name);
+    clear_view(cad);
+    cad.ghost = asm.ghost.clone();
+    cad.asm = Some(asm);
+    true
+}
+
+/// Hand the subassembly that is in front to the one it was opened from.
+fn keep_sub(outer: &mut Asm, inner: &Asm, cad: &Cad) {
+    let path = cad.path.as_deref().map(path_text);
+    let Some(s) = outer.editing.and_then(|id| outer.a.slot_mut(id)) else { return };
+    if s.sub.as_deref() != Some(&inner.a) || s.path != path {
+        s.sub = Some(Arc::new(inner.a.clone()));
+        s.doc = Arc::new(Document::new(&inner.a.name));
+        s.path = path;
+        outer.dirty = true;
+    }
+    s.dirty = cad.dirty_file;
+    outer.dirty |= s.dirty;
+    // Parts edited in there may be used out here as well.
+    for p in &inner.a.parts {
+        outer.a.spread(p);
+    }
+}
+
+/// Saving a part that has no file of its own keeps it in the assembly.
+pub fn save_virtual(cad: &mut Cad) -> bool {
+    if cad.path.is_some() || !cad.asm.as_ref().is_some_and(|a| a.editing.is_some()) {
+        return false;
+    }
+    if let Some(mut asm) = cad.asm.take() {
+        cad.dirty_file = false;
+        keep_part(&mut asm, cad);
+        cad.asm = Some(asm);
+        cad.set_status("Kept in the assembly; saving the assembly writes it. Save As gives it a file of its own.");
+    }
+    true
+}

@@ -94,12 +94,27 @@ pub fn ui_system(
     mut exit: MessageWriter<AppExit>,
     mut window: WindowControl,
     mut touch: ResMut<crate::touch::TouchNav>,
+    splash: Res<crate::splash::Splash>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let mut root = egui::Ui::new(ctx.clone(), "root".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
 
     let mut quit = false;
     let mut bar = window.begin();
+    crate::splash::draw(&ctx, &splash);
+    if splash.covers() {
+        layout.viewport = to_rect(root.available_rect_before_wrap());
+        layout.pointer_over_ui = true;
+        layout.mid_drag_started_in_vp = false;
+        layout.keyboard_free = false;
+        if let Some(g) = &mut touch.gesture {
+            g.over_ui = Some(true);
+        }
+        labels.0.clear();
+        titlebar::edges(&ctx, &mut bar);
+        window.finish(bar);
+        return Ok(());
+    }
     if cad.home {
         crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
         status_bar(&mut root, &cad);
@@ -138,8 +153,13 @@ pub fn ui_system(
         }
         return Ok(());
     }
-    let compact = ctx.viewport_rect().width() < crate::compact::WIDTH;
-    if compact {
+    let assembly = cad.in_assembly();
+    let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
+    if assembly {
+        crate::assembly::bars(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
+        status_bar(&mut root, &cad);
+        crate::drawing::document_tabs(&mut root, &mut cad);
+    } else if compact {
         crate::compact::bar(&mut root, &mut cad, &kernel);
     } else {
         menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
@@ -147,7 +167,12 @@ pub fn ui_system(
         status_bar(&mut root, &cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
     }
-    if !compact || cad.compact_tree || pm_wanted(&cad) {
+    if assembly {
+        // The menus may have closed it.
+        if cad.in_assembly() {
+            crate::assembly::panel(&mut root, &mut cad);
+        }
+    } else if !compact || cad.compact_tree || pm_wanted(&cad) {
         left_panel(&mut root, &mut cad);
     }
 
@@ -162,13 +187,17 @@ pub fn ui_system(
         heads_up_toolbar(&ctx, vp, &mut cad);
     }
     confirmation_corner(&ctx, vp, &mut cad);
-    if !compact {
+    if assembly && cad.in_assembly() {
+        crate::assembly::overlays(&ctx, vp, &mut cad);
+    }
+    if !compact && !assembly {
         flyout_tree(&ctx, vp, &mut cad);
     }
     triad(&painter, vp, &vi);
     popups(&ctx, &mut cad, &vi);
     crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
     crate::extra_ui::dialogs(&ctx, &mut cad);
+    crate::bodies::window(&ctx, &mut cad);
     modify_box(&ctx, &mut cad, &vi);
     crate::equations_ui::equations_window(&ctx, &mut cad);
     context_menu(&ctx, &mut cad);
@@ -214,14 +243,19 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                 ui.menu_button("File", |ui| {
-                    if ui.button("New...                Ctrl+N").clicked() {
+                    if ui.button("New Part...           Ctrl+N").clicked() {
                         commands::new_doc(cad);
+                        ui.close();
+                    }
+                    if ui.button("New Assembly...").clicked() {
+                        crate::assembly::new_assembly(cad);
                         ui.close();
                     }
                     if ui.button("Open...               Ctrl+O").clicked() {
                         commands::open_doc(cad);
                         ui.close();
                     }
+                    crate::home::recent_menu(ui, &mut cad.open_next);
                     if ui.button("Close                  Ctrl+W").clicked() {
                         commands::close_doc(cad);
                         ui.close();
@@ -237,6 +271,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.separator();
                     if ui.button("Make Drawing from Part").clicked() {
                         crate::drawing::make(cad);
+                        ui.close();
+                    }
+                    if ui.add_enabled(cad.asm.is_none(), egui::Button::new("Make Assembly from Part")).clicked() {
+                        crate::assembly::make_from_part(cad);
                         ui.close();
                     }
                     ui.separator();
@@ -335,6 +373,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Wrap...", CadCmd::Extra(mendy_document::extra::ExtraKind::Wrap));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
+                        if ui.button("Save Bodies...").clicked() {
+                            crate::bodies::start(cad, None);
+                            ui.close();
+                        }
                         cmd_item(ui, cad, "Delete/Keep Body...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteBody));
                     });
                     ui.menu_button("Pattern/Mirror", |ui| {
@@ -511,7 +553,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Too wide for a tablet: it can be dragged sideways.
         let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll").auto_shrink([false, true]);
         scroll.show(ui, |ui| ui.horizontal(|ui| {
-            ui.set_min_height(64.0);
+            ui.set_min_height(68.0);
             let in_sketch = cad.sketch.is_some();
             let big = 30.0;
             let tool = cad.sketch.as_ref().map(|s| s.tool);
@@ -874,6 +916,10 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Select => "Select entities to add relations or drag them. Double-click a dimension to modify it.".into(),
         };
     }
+    if let Some(a) = cad.asm.as_ref().filter(|a| a.editing.is_none()) {
+        let text = if a.busy() { "Set the options, then OK or Enter. Esc cancels." } else { "Drag components to move them, with the right button to rotate them, with Ctrl to copy them." };
+        return text.into();
+    }
     if cad.home {
         return "Create a new part (Ctrl+N) or open one (Ctrl+O).".into();
     }
@@ -964,7 +1010,7 @@ fn flyout_tree(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     });
 }
 
-fn tree_row(ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, selected: bool, hovered_ext: bool, dim: bool, error: bool) -> egui::Response {
+pub fn tree_row(ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, selected: bool, hovered_ext: bool, dim: bool, error: bool) -> egui::Response {
     let h = 20.0;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click_and_drag());
@@ -1005,6 +1051,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Wrap => Icon::Wrap,
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
+        X::Stock => Icon::Part,
     }
 }
 
@@ -1192,6 +1239,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                     action = Some((f.id, "edit"));
                     ui.close();
                 }
+                if crate::bodies::source_of(cad, f.id).is_some() && ui.button("Open Source Part").clicked() {
+                    action = Some((f.id, "source"));
+                    ui.close();
+                }
                 if let Some(s) = f.kind.sketch_input() {
                     if ui.button("Edit Sketch").clicked() {
                         action = Some((s, "edit_sketch"));
@@ -1238,6 +1289,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         match what {
             "edit" => commands::edit_feature(cad, id),
             "edit_sketch" => commands::edit_sketch(cad, id),
+            "source" => {
+                if let Some(p) = crate::bodies::source_of(cad, id) {
+                    crate::bodies::open_source(cad, p);
+                }
+            }
             "sketch_on" => commands::start_sketch(cad, PlaneRef::Feature(id), AfterSketch::None),
             "suppress" => {
                 cad.checkpoint();
@@ -1325,6 +1381,13 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
             cad.set_hidden(|i| was(i) || list.contains(&i));
             ui.close();
         }
+        if !surface {
+            ui.separator();
+            if ui.button("Save Bodies...").clicked() {
+                crate::bodies::start(cad, None);
+                ui.close();
+            }
+        }
     });
     if !cad.bodies_open {
         return;
@@ -1340,7 +1403,7 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
             Some(Sel::Edge(e)) => cad.out.edges.get(e).is_some_and(|e| e.solid == i),
             _ => false,
         };
-        let r = tree_row(ui, Icon::Part, &label, 30.0, cad.is_selected(sel), lit, hidden, false);
+        let r = tree_row(ui, Icon::Body, &label, 30.0, cad.is_selected(sel), lit, hidden, false);
         if r.hovered() {
             *hover = Some(sel);
         }
@@ -1375,6 +1438,10 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
     if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && ui.button("Move/Copy Body...").clicked() {
         cad.selection = group.iter().map(|b| Sel::Body(*b)).collect();
         commands::start_command(cad, CadCmd::CopyBody);
+        ui.close();
+    }
+    if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && ui.button("Save Body as Part...").clicked() {
+        crate::bodies::start(cad, Some(group));
         ui.close();
     }
     if cad.hidden.contains(&true) && ui.button("Show All Bodies").clicked() {
@@ -1435,7 +1502,7 @@ pub fn triangle(p: &egui::Painter, c: Pos2, open: bool) {
     p.add(egui::Shape::convex_polygon(pts, Color32::from_rgb(90, 95, 105), Stroke::NONE));
 }
 
-fn pm_header(ui: &mut egui::Ui, title: &str, icon: Icon) -> (bool, bool) {
+pub fn pm_header(ui: &mut egui::Ui, title: &str, icon: Icon) -> (bool, bool) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, HEADER_BG);
@@ -1725,7 +1792,9 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
         if field_icon(ui.painter(), probe, label) {
             ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::hover()).1.on_hover_text(label);
         } else {
-            let (r, _) = ui.allocate_exact_size(vec2(84.0, 22.0), egui::Sense::hover());
+            // Room for the whole text, as far as the panel allows.
+            let text = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), Color32::BLACK).size().x + 6.0;
+            let (r, _) = ui.allocate_exact_size(vec2(text.clamp(84.0, (ui.available_width() - 80.0).max(84.0)), 22.0), egui::Sense::hover());
             ui.painter_at(r).text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
         }
         let w = ui.available_width().max(60.0);
@@ -1748,6 +1817,12 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
             .suffix(unit.to_string())
             .min_decimals(decimals)
             .max_decimals(3)
+            // 4 instances, not 4.0.
+            .custom_formatter(move |v, _| {
+                let s = format!("{v:.3}");
+                let short = s.trim_end_matches('0').trim_end_matches('.');
+                if decimals == 2 && short.len() + 1 < s.len() { format!("{v:.2}") } else { short.to_string() }
+            })
             .custom_parser(|s| eval_expr(s.trim().trim_end_matches(['°', '%'])));
         let mut changed = child.add(drag).changed();
         // Up / down arrows
@@ -2310,10 +2385,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     HoleType::Countersink => {
                         mm_field(ui, "C'sink Dia", &mut params.csk_diameter, 0.01);
-                        ui.horizontal(|ui| {
-                            ui.label("C'sink Angle");
-                            ui.add(egui::DragValue::new(&mut params.csk_angle_deg).range(30.0..=150.0).suffix("°"));
-                        });
+                        num_field(ui, "C'sink Angle", &mut params.csk_angle_deg, 1.0, 30.0..=150.0, "°");
                     }
                     HoleType::Simple => {}
                 }
@@ -2418,10 +2490,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         *reverse = !*reverse;
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Angle");
-                    ui.add(egui::DragValue::new(angle_deg).range(0.1..=360.0).suffix("°"));
-                });
+                num_field(ui, "Angle", angle_deg, 1.0, 0.1..=360.0, "°");
                 count_field(ui, "Instances", count);
                 ui.checkbox(equal_spacing, "Equal spacing");
             });
@@ -2898,6 +2967,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let name = match sel {
             Sel::Plane(p) => p.name().to_string(),
             Sel::Feature(id) => cad.feature_name(id),
+            Sel::CompPlane(_, p) => p.name().to_string(),
             _ => continue,
         };
         painter.text(to_pos(corner) + vec2(4.0, 4.0), Align2::LEFT_TOP, name, FontId::proportional(12.0), Color32::from_rgb(40, 60, 110));
@@ -2988,7 +3058,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         };
         let galley = painter.layout_no_wrap(g.text.clone(), FontId::proportional(14.0), col);
         let rect = ERect::from_center_size(pos, galley.size() + vec2(6.0, 2.0));
-        painter.rect_filled(rect, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 170));
+        painter.rect_filled(rect, 2.0, Color32::from_rgba_unmultiplied(238, 242, 248, 245));
         painter.galley(rect.min + vec2(3.0, 1.0), galley, col);
         labels.0.push((ci, to_rect(rect)));
         // Hovering or selecting shows the dimension's name and equation.
@@ -3253,7 +3323,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     }
     if cad.options {
         let mut open = true;
-        egui::Window::new("System Options").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("System Options").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.heading("View");
             ui.checkbox(&mut cad.reverse_wheel, "Reverse direction of mouse wheel zoom");
             ui.label(egui::RichText::new("Units: MMGS (millimeter, gram, second)").weak());
@@ -3264,7 +3334,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     }
     if cad.about {
         let mut open = true;
-        egui::Window::new("Mendy CAD").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(egui::RichText::new(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"))).strong());
             ui.label("Parametric part modeling with a SolidWorks-style workflow.");
             ui.separator();
@@ -3305,7 +3375,10 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some(c) = cad.doc.sketch(sess.feature).and_then(|sk| sk.constraints.get(ci)).cloned() else { return };
     let unit = if matches!(c.kind, Constraint::Angle { .. }) { "deg" } else { "mm" };
     let title = sketch_mode::dim_key(cad, ci).map(|k| format!("D{}@{}", k.index, cad.feature_name(k.feature))).unwrap_or_default();
+    // Beside the dimension, but inside the graphics area.
+    let area = vi.viewport;
     let pos = vi.to_screen_d(sess.frame.to_world(c.label)) + Vec2::new(20.0, 10.0);
+    let pos = pos.clamp(area.min + 4.0, (area.max - Vec2::new(250.0, 92.0)).max(area.min + 4.0));
     let mut apply = false;
     let mut close = false;
     let mut create: Option<String> = None;
@@ -3534,6 +3607,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad) {
                 if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Move/Copy Body...") {
                     cad.selection = vec![Sel::Body(b)];
                     commands::start_command(cad, CadCmd::CopyBody);
+                }
+                if cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Save Body as Part...") {
+                    crate::bodies::start(cad, Some(vec![b]));
                 }
                 if item(ui, "Isolate") {
                     cad.set_hidden(|i| i != b);

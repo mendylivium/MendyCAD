@@ -131,6 +131,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
+        Extra::Stock { .. } => false,
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => match body.filter(|m| deleting || !m.surface) {
             Some(m) => {
                 flip(bodies, m, |t| near(t, &m));
@@ -282,6 +283,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 r.from(tools);
             }
         }
+        Extra::Stock { .. } => {}
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => r.from(bodies),
         Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } => *sketch = NO_SKETCH,
         Extra::Thread { edge, .. } => *edge = None,
@@ -394,6 +396,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Main Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the body to keep"));
             group_opt(ui, "Bodies to Combine", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the other bodies"));
         }
+        Extra::Stock { .. } => {}
         Extra::DeleteBody { bodies, keep } => {
             group_opt(ui, "Type", |ui| {
                 ui.radio_value(keep, false, "Delete bodies");
@@ -658,7 +661,7 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
     if cad.eval.curve_open {
         let mut open = true;
         let mut ok = false;
-        egui::Window::new("Equation Driven Curve").open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Equation Driven Curve").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             let (text, x0, x1) = &mut cad.eval.curve;
             ui.horizontal(|ui| {
                 ui.label("y =");
@@ -690,7 +693,7 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
                     .collect()
             })
             .unwrap_or_default();
-        egui::Window::new("Display/Delete Relations").open(&mut open).default_width(280.0).show(ctx, |ui| {
+        egui::Window::new("Display/Delete Relations").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).default_width(280.0).show(ctx, |ui| {
             egui::ComboBox::from_id_salt("rel_filter").selected_text(if cad.eval.only_bad { "Over defining" } else { "All in this sketch" }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut cad.eval.only_bad, false, "All in this sketch");
                 ui.selectable_value(&mut cad.eval.only_bad, true, "Over defining");

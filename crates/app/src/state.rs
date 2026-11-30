@@ -23,6 +23,12 @@ pub enum Sel {
     SkConstraint(ConstraintId),
     /// Index into the current [`BuildOutput::bodies`].
     Body(usize),
+    // ---- assemblies ----
+    Comp(u32),
+    CompPlane(u32, StdPlane),
+    CompOrigin(u32),
+    Mate(u32),
+    CompPattern(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,6 +417,19 @@ pub struct Cad {
     /// The drawing of this part, and whether it is in front.
     pub drawing: Option<Box<crate::drawing::Dwg>>,
     pub in_drawing: bool,
+    /// The assembly that is open; a part of it may be in front.
+    pub asm: Option<Box<crate::assembly::Asm>>,
+    /// One color per triangle (assemblies).
+    pub tint: Vec<[f32; 4]>,
+    /// A part on its way into the assembly, and its file.
+    pub insert_next: Option<(Document, Option<assembly::Assembly>, Option<String>)>,
+    pub save_bodies: Option<Box<crate::bodies::SaveBodies>>,
+    /// A recent document to open next.
+    pub open_next: Option<PathBuf>,
+    /// What is in front was just opened or saved: remember it.
+    pub recent_note: bool,
+    /// What is around the part that is edited in its assembly.
+    pub ghost: Option<std::sync::Arc<BuildOutput>>,
 }
 
 impl Default for Cad {
@@ -489,6 +508,13 @@ impl Default for Cad {
             eval: Default::default(),
             drawing: None,
             in_drawing: false,
+            asm: None,
+            tint: vec![],
+            insert_next: None,
+            open_next: None,
+            recent_note: false,
+            ghost: None,
+            save_bodies: None,
         }
     }
 }
@@ -496,6 +522,13 @@ impl Default for Cad {
 impl Cad {
     /// Snapshot for undo before mutating the document.
     pub fn checkpoint(&mut self) {
+        if self.in_assembly() {
+            if let Some(a) = &mut self.asm {
+                a.checkpoint();
+            }
+            self.dirty_file = true;
+            return;
+        }
         self.undo.push(self.doc.clone());
         if self.undo.len() > 200 {
             self.undo.remove(0);
@@ -504,7 +537,24 @@ impl Cad {
         self.dirty_file = true;
     }
 
+    /// Is an assembly in front, rather than a part?
+    pub fn in_assembly(&self) -> bool {
+        self.asm.as_ref().is_some_and(|a| a.editing.is_none())
+    }
+
+    fn step_assembly(&mut self, back: bool) {
+        if self.asm.as_mut().is_some_and(|a| a.step(back)) {
+            self.dirty_file = true;
+        }
+        self.selection.clear();
+        self.needs_rebuild = true;
+    }
+
     pub fn undo(&mut self) {
+        if self.in_assembly() {
+            self.step_assembly(true);
+            return;
+        }
         if let Some(d) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();
@@ -512,6 +562,10 @@ impl Cad {
     }
 
     pub fn redo(&mut self) {
+        if self.in_assembly() {
+            self.step_assembly(false);
+            return;
+        }
         if let Some(d) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();
@@ -552,6 +606,12 @@ impl Cad {
             .map(|(i, _)| i)
     }
 
+    /// Density of a body (kg/m³), if its material is known.
+    pub fn density(&self, body: usize) -> Option<f64> {
+        let material = self.out.labels.get(body).map_or(&self.doc.material, |l| &l.material).as_ref()?;
+        mendy_document::extra::MATERIALS.iter().find(|m| m.0 == material).map(|m| m.1)
+    }
+
     pub fn body_mark(&self, body: usize) -> Option<BodyMark> {
         self.out.bodies.get(body).map(|b| BodyMark { center: b.center, volume: b.volume, surface: b.surface })
     }
@@ -569,6 +629,9 @@ impl Cad {
     /// Name shown for a body: its last feature, numbered when shared.
     pub fn body_name(&self, body: usize) -> String {
         let Some(b) = self.out.bodies.get(body) else { return String::new() };
+        if let Some(l) = self.out.labels.get(body) {
+            return l.name.clone();
+        }
         let name = self.feature_name(b.feature);
         let same = |i: &usize| self.out.bodies[*i].feature == b.feature;
         if (0..self.out.bodies.len()).filter(same).count() > 1 {
