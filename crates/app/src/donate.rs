@@ -5,6 +5,8 @@ use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, pos2, vec2};
 use crate::state::Cad;
 
 const URL: &str = "https://ko-fi.com/mendyliv";
+/// With the white margin that cameras need around it.
+const QR: &[u8] = include_bytes!("../assets/gcash_qr.png");
 const BLUE: Color32 = Color32::from_rgb(41, 171, 224);
 const RED: Color32 = Color32::from_rgb(255, 94, 91);
 
@@ -44,6 +46,7 @@ pub fn button(ui: &mut egui::Ui, cad: &mut Cad) {
     ui.painter().text(pos2(r.left() + 31.0, r.center().y), egui::Align2::LEFT_CENTER, "Donate", FontId::proportional(12.5), Color32::from_rgb(40, 44, 52));
     if resp.on_hover_text("Support Mendy CAD on Ko-fi").clicked() {
         cad.donate = true;
+        cad.donate_qr = false;
     }
 }
 
@@ -51,31 +54,60 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     if !cad.donate {
         return;
     }
+    let close = if cad.donate_qr { gcash(ctx, cad) } else { choice(ctx, cad) };
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        cad.donate = false;
+    }
+}
+
+fn choice(ctx: &egui::Context, cad: &mut Cad) -> bool {
     let (mut go, mut close) = (false, false);
-    crate::prompt::modal(ctx, "donate", "Support Mendy CAD", 440.0, |ui| {
+    crate::prompt::modal(ctx, "donate", "Support Mendy CAD", 460.0, |ui| {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::hover());
             ui.painter().circle_filled(r.center(), 31.0, BLUE);
             cup(ui.painter(), r.center() - vec2(1.0, 0.0), 38.0, Color32::from_rgb(32, 32, 32));
             ui.add_space(10.0);
             ui.vertical(|ui| {
-                ui.add(egui::Label::new(RichText::new("Help keep Mendy CAD free").size(16.0).strong()).wrap());
-                ui.add(egui::Label::new("Your support keeps the development of this app going, so that everyone can use it, without a subscription.").wrap());
+                ui.add(egui::Label::new(RichText::new("Help with the development of Mendy CAD").size(16.0).strong()).wrap());
+                ui.add(egui::Label::new("If you like using Mendy CAD, you can donate to help its development, or just buy me a coffee to keep me going on the next feature.").wrap());
             });
         });
         ui.add_space(4.0);
-        ui.add(egui::Label::new("Every donation, of any size, helps. Thank you!").wrap());
-        ui.label(RichText::new(URL.trim_start_matches("https://")).weak());
-        ui.add_space(10.0);
+        ui.add(egui::Label::new("Donating is entirely up to you. Mendy CAD is free and open source, with no subscription. Thank you!").wrap());
+        ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = crate::prompt::button(ui, "Maybe Later", false);
-            go = crate::prompt::button(ui, "Donate on Ko-fi", true);
+            cad.donate_qr = crate::prompt::button(ui, "GCash", true);
+            go = crate::prompt::button(ui, "Ko-fi", true);
         });
     });
     if go {
         ctx.open_url(egui::OpenUrl::new_tab(URL));
     }
-    if go || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        cad.donate = false;
-    }
+    go || close
+}
+
+fn gcash(ctx: &egui::Context, cad: &mut Cad) -> bool {
+    let mut close = false;
+    crate::prompt::modal(ctx, "donate_qr", "Donate with GCash", 420.0, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Label::new("Scan this code with GCash, or with any bank app that takes InstaPay.").wrap());
+            if let Some(t) = crate::home::picture(ui.ctx(), "gcash_qr", QR) {
+                // Small windows still show all of it.
+                let side = (ui.ctx().viewport_rect().height() - 210.0).clamp(160.0, 360.0);
+                let (r, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+                ui.painter().image(t.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            ui.label("Thank you for the coffee!");
+        });
+        ui.add_space(8.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = crate::prompt::button(ui, "Close", true);
+            if crate::prompt::button(ui, "Back", false) {
+                cad.donate_qr = false;
+            }
+        });
+    });
+    close
 }

@@ -25,7 +25,7 @@ pub fn decode(png: &[u8]) -> Option<(Vec<u8>, [usize; 2])> {
 }
 
 /// A built-in picture, uploaded the first time it is needed.
-fn picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
+pub fn picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHandle> {
     let id = egui::Id::new(("home_picture", name));
     if let Some(t) = ctx.data_mut(|d| d.get_temp::<TextureHandle>(id)) {
         return Some(t);

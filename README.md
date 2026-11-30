@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  A parametric 3D part modeler for Linux and Windows,<br>
-  written in Rust.
+  A parametric 3D CAD program for Windows and Linux: parts, assemblies and drawings.<br>
+  Free, open source, written in Rust.
 </p>
 
 <p align="center">
@@ -12,19 +12,21 @@
   <a href="#showcase">Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#build-from-source">Build</a> ·
+  <a href="#help-with-the-development">Donate</a> ·
   <a href="#independence-and-trademarks">Independence</a>
 </p>
 
 ---
 
 Mendy CAD lets you draw a constrained sketch, turn it into a solid, and go back
-to change any dimension later. If you have used SolidWorks, the workflow will
+to change any dimension later. Put parts together in an assembly, and make
+drawings of them. If you have used SolidWorks, the workflow will
 feel familiar: a feature tree, a PropertyManager, smart dimensions and the same
 mouse and keyboard habits.
 
-![A flange modeled in Mendy CAD](docs/images/part.png)
+![A coupling that is moved and then exploded](docs/images/assembly.webp)
 
-> **Early software.** Mendy CAD is at version 0.4.6. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.4.7. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -34,20 +36,59 @@ mouse and keyboard habits.
 Sketches turn fully defined as you add relations and driving dimensions.
 Double-click a dimension to change it, or drive it with an equation.
 
-![Sketching a bolt hole on the face of a flange](docs/images/sketch.png)
+![A sketch with two dimensioned circles](docs/images/sketch.webp)
 
 ### Features with a live preview
 
 Set the parameters in the PropertyManager, or drag the arrow in the view.
-Feature Scope chooses which bodies a boss merges with.
+Nothing is built until you press the check mark.
 
-![Boss-Extrude with its preview and Feature Scope](docs/images/extrude.png)
+![Boss-Extrude with its preview](docs/images/extrude.webp)
+
+### Parts with a history
+
+Every feature stays in the tree, to be edited, reordered, suppressed or rolled
+back. The section view looks inside.
+
+| Part | Section view |
+|---|---|
+| ![A flange and its feature tree](docs/images/part.webp) | ![Section view of the flange](docs/images/section.webp) |
+
+### Assemblies
+
+Mates decide what may move. Drag a component, look for interference, or explode
+the assembly.
+
+![An exploded coupling](docs/images/exploded.webp)
+
+### Drawings
+
+Standard views and sections come from the model, and follow it.
+
+![A drawing of a flange with section A-A](docs/images/drawing.webp)
+
+### Appearances and scenes
+
+![A flange in blue plastic in the Rooftop scene](docs/images/looks.webp)
+
+### Indent
+
+Forms a body around another one.
+
+![Section through an indent](docs/images/indent.webp)
+
+### AI Assistant
+
+A chat beside the model that builds what you describe, with your own API key or
+a local model.
+
+![The AI Assistant panel](docs/images/ai.webp)
 
 ### Start page
 
-![Start page](docs/images/home.png)
+![Start page](docs/images/home.webp)
 
-The flange above is included as [examples/flange.mendy](examples/flange.mendy).
+An example is included as [examples/flange.mendy](examples/flange.mendy).
 
 ## Features
 
@@ -73,7 +114,7 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 | **Import** | STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
 | **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
 
-Units are millimeters.
+A new document starts in millimeters. Equations are always in millimeters.
 
 ### Not available yet
 
@@ -109,7 +150,7 @@ To undo it, run `./mendy-cad/install.sh --remove`. You can also run
 | F | Zoom to fit |
 | Space | View orientation |
 | Ctrl + 1 to 7 | Standard views |
-| Ctrl + 8 | Normal to |
+| Ctrl + 8 | Normal to; again for the other side |
 | S | Shortcut bar |
 | Enter | Repeat the last command |
 | Ctrl + B | Rebuild |
@@ -152,6 +193,17 @@ underneath comes from OpenCASCADE, an open-source C++ kernel.
 Built on [Bevy](https://bevyengine.org), [egui](https://github.com/emilk/egui),
 [cadrum](https://github.com/lzpel/cadrum) and
 [OpenCASCADE](https://dev.opencascade.org).
+
+## Website
+
+The source of the website is in [`website`](website), with how to publish it on
+Cloudflare Pages.
+
+## Help with the development
+
+If you like using Mendy CAD, you can help its development by
+[donating on Ko-fi](https://ko-fi.com/mendyliv). Donations go into new features
+and fixes for everyone who uses it. Bug reports and code are just as welcome.
 
 ## Independence and trademarks
 

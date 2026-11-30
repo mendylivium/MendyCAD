@@ -417,6 +417,8 @@ pub struct Cad {
     pub mass_props: bool,
     pub about: bool,
     pub donate: bool,
+    /// Show the code to scan with GCash.
+    pub donate_qr: bool,
     pub options: Option<Box<crate::prefs_ui::Draft>>,
     /// A question that is open, what was answered so far, and what asked.
     pub prompt: Option<crate::prompt::Prompt>,
@@ -557,6 +559,7 @@ impl Default for Cad {
             mass_props: false,
             about: false,
             donate: false,
+            donate_qr: false,
             options: None,
             notice: None,
             prompt: None,

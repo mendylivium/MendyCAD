@@ -1,0 +1,25 @@
+<script setup>
+import { LINUX, VERSION, WINDOWS } from '../data'
+import ClipVideo from './ClipVideo.vue'
+
+const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+</script>
+
+<template>
+  <section class="sky">
+    <div class="wrap grid items-center gap-8 py-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] lg:gap-12 lg:py-16">
+      <div>
+        <h1 class="text-[clamp(2.6rem,1.6rem+4vw,4.4rem)]"><span class="block">Sketch it.</span> <span class="block">Build it.</span> <span class="block">Change your mind.</span></h1>
+        <p class="mt-5 max-w-[46ch] text-lg leading-relaxed">
+          Mendy CAD is a parametric 3D CAD program for Windows and Linux. Parts, assemblies and drawings stay tied to their dimensions, so any of them can change later.
+        </p>
+        <div class="mt-7 flex flex-wrap gap-3">
+          <a :href="WINDOWS" class="btn btn-lg" :class="linux ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
+          <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
+        </div>
+        <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>
+      </div>
+      <ClipVideo id="assembly" eager label="A shaft sliding in a flanged coupling, which is then exploded into its parts" />
+    </div>
+  </section>
+</template>

@@ -1,0 +1,28 @@
+# Mendy CAD website
+
+Vue, Vite, Tailwind CSS and daisyUI. A static page, without trackers.
+
+```bash
+npm ci
+npm run dev      # http://localhost:5173
+npm run build    # into dist/
+```
+
+## Cloudflare Pages
+
+Create a project from this repository, with these settings:
+
+| Setting | Value |
+|---|---|
+| Framework preset | None |
+| Root directory | `website` |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| Environment variable (optional) | `SITE_URL` = your domain, like `https://example.com` |
+
+The version on the page comes from `Cargo.toml` at the top of the repository.
+
+## Pictures and videos
+
+They are in `public/media`, recorded in the program itself. The texts beside
+them are in `src/data.js`.

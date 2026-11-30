@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mendy CAD: free, open-source parametric CAD</title>
+    <meta name="description" content="A parametric 3D CAD program for Windows and Linux: sketches, parts, assemblies and drawings. Free and open source." />
+    <meta name="theme-color" content="#dfe6ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151a21" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Mendy CAD" />
+    <meta property="og:description" content="Sketches, parts, assemblies and drawings. A free, open-source parametric CAD for Windows and Linux." />
+    <meta property="og:image" content="%SITE%/og.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href="/icon.png" />
+    <script>
+      try {
+        const t = localStorage.getItem('theme')
+        if (t) document.documentElement.dataset.theme = t
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <noscript>Mendy CAD is a free, open-source parametric CAD program. Get it from <a href="https://github.com/mendylivium/MendyCAD/releases/latest">GitHub</a>.</noscript>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
