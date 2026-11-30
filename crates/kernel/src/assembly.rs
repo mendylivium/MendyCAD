@@ -65,7 +65,7 @@ impl Kernel {
             }
             let Some((_, _, s)) = known.iter().find(|k| k.0 == id && k.1 == *flip) else { continue };
             built.body.extend(s.body.iter().map(|b| at(b, pose)));
-            built.info.extend(s.info.iter().map(|i| BodyInfo { center: pose.point(i.center), ..*i }));
+            built.info.extend(s.info.iter().map(|i| BodyInfo { center: pose.point(i.center), home: pose.point(i.home), ..*i }));
         }
         self.assembled.insert(key, built);
     }
@@ -80,7 +80,7 @@ impl Kernel {
         for (key, pose) in items {
             let Some(b) = self.assembled.get(key) else { continue };
             state.body.extend(b.body.iter().map(|s| at(s, pose)));
-            state.info.extend(b.info.iter().map(|i| BodyInfo { center: pose.point(i.center), ..*i }));
+            state.info.extend(b.info.iter().map(|i| BodyInfo { center: pose.point(i.center), home: pose.point(i.home), ..*i }));
         }
         self.last = state;
         self.props.take();
@@ -99,7 +99,7 @@ pub fn compose<'a>(items: impl IntoIterator<Item = (&'a BuildOutput, Pose, Label
         out.mesh.normals.extend(part.mesh.normals.iter().map(|n| pose.dir(DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64)).as_vec3().to_array()));
         out.mesh.indices.extend(part.mesh.indices.iter().map(|i| i + v0));
         out.mesh.tri_face.extend(part.mesh.tri_face.iter().map(|f| if *f == usize::MAX { *f } else { f + f0 }));
-        out.bodies.extend(part.bodies.iter().map(|b| BodyInfo { center: put(&b.center), ..*b }));
+        out.bodies.extend(part.bodies.iter().map(|b| BodyInfo { center: put(&b.center), home: put(&b.home), ..*b }));
         out.labels.extend(part.bodies.iter().map(|_| label.clone()));
         out.volume += part.volume;
         out.solid_count += part.solid_count;

@@ -732,7 +732,12 @@ MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, doub
     TopoDS_Compound shape = compound_of(solids);
 
     // BRepMesh_IncrementalMesh(shape, linDeflection, isRelative, angDeflection, isInParallel)
-    BRepMesh_IncrementalMesh mesher(shape, linear, relative, angular, false);
+    #ifdef __wasm__
+    const bool parallel = false;
+#else
+    const bool parallel = true;
+#endif
+    BRepMesh_IncrementalMesh mesher(shape, linear, relative, angular, parallel);
     if (!mesher.IsDone()) {
         return result;
     }

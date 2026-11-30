@@ -21,6 +21,10 @@ std::unique_ptr<TopoDS_Solid> solid_share(const TopoDS_Solid& shape);
 bool solid_same(const TopoDS_Solid& a, const TopoDS_Solid& b);
 // Exact mass properties, also with splines; see surface.cpp.
 void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out);
+// Volume and center of mass, the faces being worked out side by side.
+void solid_quick(const TopoDS_Solid& shape, rust::Slice<double> out);
+// Area and center of each face.
+void faces_quick(const std::vector<TopoDS_Face>& faces, rust::Slice<double> out);
 // Solid between two coaxial cylinders, bounded by a loop of (angle, height) points.
 std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double r1, double r2, rust::Slice<const double> data);
 

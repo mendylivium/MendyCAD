@@ -247,3 +247,64 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     near(make(true, true, 0.5, true, false).0, 3200. - 121. * 2., 1e-3);
     near(make(true, false, 0.5, true, true).0, 3200. + PI * (6.5f64.powi(2) * 9.5 - 5.5f64.powi(2) * 10.5), 0.1);
 }
+#[test] fn drafted_box_with_round_corners_shells() {
+    // As it was found: draft, the slanted edges rounded, then the top, then hollow.
+    let mut d = Document::new("t");
+    let sketch = sk(&mut d, rect(-60., -45., 60., 45.));
+    d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 20., draft_deg: 3., ..Default::default() } });
+    let o = out(&d);
+    assert!(o.faces.iter().all(|f| f.planar) && o.faces.len() == 6, "flat faces");
+    let t = 20. * 3f64.to_radians().tan();
+    let (a, b) = (120. * 90., (120. - 2. * t) * (90. - 2. * t));
+    near(o.volume, 20. / 3. * (a + b + (a * b).sqrt()), 1.);
+    let edges: Vec<_> = o.edges.iter().filter(|e| (e.points[0].z - e.points[e.points.len() - 1].z).abs() > 10.).map(|e| e.edge_ref()).collect();
+    assert_eq!(edges.len(), 4);
+    d.add_feature(FeatureKind::Fillet { radius: 10., edges, faces: vec![] });
+    let o = out(&d);
+    // What is shown; the bounding box allows for control points.
+    let (lo, hi) = o.mesh.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| {
+        let q = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+        (a.min(q), b.max(q))
+    });
+    assert!(lo.min_element() > -60.001 && lo.z > -0.001 && hi.x < 60.001 && hi.y < 45.001 && hi.z < 20.001, "no spikes: {lo} {hi}");
+    let top = o.faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
+    d.add_feature(FeatureKind::Fillet { radius: 3., edges: vec![], faces: vec![top] });
+    let o = out(&d);
+    let open = o.faces.iter().find(|f| f.planar && f.normal.z < -0.9).unwrap().face_ref();
+    d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![open], outward: false });
+    let o = out(&d);
+    assert!(o.volume > 30000. && o.volume < 45000., "{}", o.volume);
+    // The other way, a notched outline and a hole.
+    for reverse in [false, true] {
+        let mut d = Document::new("t");
+        let mut s = Sketch::new();
+        let p = [v(0., 0.), v(40., 0.), v(40., 30.), v(25., 30.), v(25., 15.), v(0., 15.)].map(|q| s.add_point(q));
+        for i in 0..6 { s.add_line(p[i], p[(i + 1) % 6], false); }
+        let sketch = sk(&mut d, s);
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 10., draft_deg: 5., reverse, ..Default::default() } });
+        let o = out(&d);
+        assert!(o.faces.iter().all(|f| f.planar) && o.faces.len() == 8);
+        assert!(o.volume > 0.8 * 8250. && o.volume < 8250.);
+    }
+}
+#[test] fn a_body_is_copied_in_place_and_remembers_home() {
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 10., 10.), 10., true);
+    let o = out(&d);
+    let copy = |copy, delta| FeatureKind::CopyBody { bodies: vec![mark(&o, 0)], copy, count: 1, delta, origin: DVec3::ZERO, angles_deg: DVec3::ZERO };
+    d.add_feature(copy(true, DVec3::ZERO));
+    let o2 = out(&d);
+    assert_eq!(o2.solid_count, 2);
+    near(o2.volume, 2000., 1e-6);
+    d.features.pop();
+    let id = d.add_feature(copy(false, DVec3::new(50., 0., 0.)));
+    for x in [50., 80.] {
+        if let Some(FeatureKind::CopyBody { delta, .. }) = d.get_mut(id).map(|f| &mut f.kind) { delta.x = x; }
+        let o3 = out(&d);
+        near(o3.bodies[0].center.x, x + 5., 1e-9);
+        near(o3.bodies[0].home.x, 5., 1e-9);
+    }
+    d.features.pop();
+    d.add_feature(copy(false, DVec3::ZERO));
+    assert_eq!(Kernel::new().rebuild(&d, None).errors.len(), 1);
+}

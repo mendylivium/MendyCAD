@@ -349,6 +349,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.separator();
                     ui.label(egui::RichText::new("Hide/Show").weak());
                     ui.checkbox(&mut cad.show_planes, "Planes");
+                    ui.checkbox(&mut cad.show_ref_planes, "Created Planes");
                     ui.checkbox(&mut cad.show_relations, "Sketch Relations");
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
@@ -3452,6 +3453,7 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 let r = icon_button(ui, Icon::Eye, 20.0, None, false, true, "Hide/Show Items");
                 egui::Popup::menu(&r).show(|ui| {
                     ui.checkbox(&mut cad.show_planes, "View Planes");
+                    ui.checkbox(&mut cad.show_ref_planes, "View Created Planes");
                     ui.checkbox(&mut cad.show_relations, "View Sketch Relations");
                 });
                 crate::looks_ui::toolbar(ui, cad);
@@ -3649,9 +3651,12 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 ui.label(egui::RichText::new(title.as_str()).weak());
             });
             let mut edit_id = None;
+            let (mut held, mut typed) = (false, false);
             ui.horizontal(|ui| {
                 let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0).font(FontId::monospace(14.0)));
                 edit_id = Some(resp.id);
+                held = resp.has_focus() && !resp.gained_focus();
+                typed = resp.changed();
                 if !resp.has_focus() && !resp.lost_focus() {
                     resp.request_focus();
                 }
@@ -3680,11 +3685,19 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             // Select the old value on opening; caret to the end after inserting.
             if let (Some(id), true) = (edit_id, cad.modify_select_all || cad.modify_caret_end) {
                 let n = text.chars().count();
-                let from = if cad.modify_select_all { 0 } else { n };
                 let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(n))));
-                egui::TextEdit::store_state(ui.ctx(), id, st);
-                cad.modify_select_all = false;
+                // Getting the focus, and what the input method says when it is
+                // turned on, drop the selection. So it is made again until the
+                // user does something.
+                let used = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::PointerButton { pressed: true, .. })));
+                if typed || held && used {
+                    cad.modify_select_all = false;
+                }
+                if cad.modify_select_all || cad.modify_caret_end {
+                    let from = if cad.modify_select_all { 0 } else { n };
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(n))));
+                    egui::TextEdit::store_state(ui.ctx(), id, st);
+                }
                 cad.modify_caret_end = false;
             }
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

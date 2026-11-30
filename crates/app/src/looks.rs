@@ -45,9 +45,19 @@ fn face_for(out: &BuildOutput, r: &mendy_document::FaceRef) -> Option<usize> {
         .map(|f| f.0)
 }
 
-fn body_for(out: &BuildOutput, m: &mendy_document::BodyMark) -> Option<usize> {
+/// The body an appearance is on. It goes along when the body is moved.
+pub fn body_for(out: &BuildOutput, m: &mendy_document::BodyMark) -> Option<usize> {
     let b = &out.bodies;
-    (0..b.len()).filter(|i| b[*i].surface == m.surface).filter_map(|i| Some((i, mendy_document::document::mark_gap(m, b[i].center, b[i].volume)?))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
+    let gap = |i: usize| {
+        let at = |c: DVec3| mendy_document::document::mark_gap(m, c, b[i].volume);
+        // Files of before 0.4.8 remember where it is now.
+        Some(at(b[i].home)?.min(at(b[i].center)? + 1e-5))
+    };
+    (0..b.len()).filter(|i| b[*i].surface == m.surface).filter_map(|i| Some((i, gap(i)?))).min_by(|x, y| x.1.total_cmp(&y.1)).map(|x| x.0)
+}
+
+pub fn body_target(out: &BuildOutput, body: usize) -> Option<Target> {
+    out.bodies.get(body).map(|b| Target::Body(mendy_document::BodyMark { center: b.home, volume: b.volume, surface: b.surface }))
 }
 
 /// The appearances of a part, put on the faces of it that begin at `first`.
@@ -148,12 +158,32 @@ pub fn plugin(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Veil>::default());
     app.init_resource::<Store>();
     let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(VEIL.id(), Shader::from_wgsl(VEIL_CODE, "veil.wgsl"));
+    app.add_systems(Startup, warm_up);
     app.add_systems(Update, (update_looks, show_looks, show_decals, show_scene, show_floor, show_veil).chain().after(crate::commands::rebuild_system).before(crate::scene::sync_meshes));
 }
 
 #[derive(Resource, Default)]
 struct Store {
     tiles: HashMap<Pattern, Handle<Image>>,
+}
+
+/// Something with each kind of material is drawn from the start, too small to
+/// be seen. The first time one is needed it is ready, else the model would be
+/// gone until the graphics card has it.
+fn warm_up(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+    let mesh = meshes.add(mesh);
+    let white = images.add(image(1, 1, vec![255; 4], 1, true));
+    for transparency in [0.0, 0.5] {
+        for texture in [None, Some(white.clone())] {
+            let a = Appearance { transparency, ..Appearance::plain([1.0; 3]) };
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mats.add(material(&a, texture))), Transform::IDENTITY, bevy::camera::visibility::NoFrustumCulling));
+        }
+    }
 }
 
 fn update_looks(mut cad: ResMut<Cad>) {

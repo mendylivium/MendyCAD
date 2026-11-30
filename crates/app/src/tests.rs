@@ -1337,3 +1337,18 @@ impl Decal2 {
     assert!(r.cad().quit && r.cad().prompt.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test] fn created_planes_can_be_hidden() {
+    let mut r = Rig::new();
+    r.block();
+    let id = r.cad().doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 30.0, flip: false });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let seen = |r: &mut Rig| crate::view::visible_planes(r.cad(), false).iter().any(|p| p.0 == Sel::Feature(id));
+    r.cad().hover = None;
+    assert!(seen(&mut r));
+    r.cad().show_ref_planes = false;
+    assert!(!seen(&mut r));
+    r.cad().selection = vec![Sel::Feature(id)];
+    assert!(seen(&mut r), "a selected one shows");
+}

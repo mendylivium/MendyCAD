@@ -33,6 +33,7 @@
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <NCollection_HArray1.hxx>
+#include <OSD_Parallel.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
@@ -495,6 +496,67 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
     const gp_Mat m = total.MatrixOfInertia();
     const double all[11] = {total.Mass(), area, c.X(), c.Y(), c.Z(), m.Value(1, 1), m.Value(2, 2), m.Value(3, 3), m.Value(1, 2), m.Value(1, 3), m.Value(2, 3)};
     std::copy(all, all + 11, out.begin());
+}
+
+namespace {
+
+// The browser has no threads.
+#ifdef __wasm__
+constexpr bool SINGLE = true;
+#else
+constexpr bool SINGLE = false;
+#endif
+
+std::vector<GProp_GProps> properties(const std::vector<TopoDS_Face>& faces, bool volume) {
+    std::vector<GProp_GProps> parts(faces.size());
+    auto one = [&](int i) {
+        // Nothing may be thrown across threads.
+        try {
+            const TopoDS_Face& face = faces[size_t(i)];
+            if (volume) {
+                if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) return;
+                // All of them as seen from the same place.
+                BRepGProp_Face surface(face);
+                BRepGProp_Vinert part;
+                part.SetLocation(gp_Pnt(0.0, 0.0, 0.0));
+                if (surface.NaturalRestriction()) {
+                    part.Perform(surface);
+                } else {
+                    BRepGProp_Domain domain(face);
+                    part.Perform(surface, domain);
+                }
+                parts[size_t(i)] = part;
+                return;
+            }
+            BRepGProp::SurfaceProperties(face, parts[size_t(i)]);
+        } catch (...) {
+        }
+    };
+    OSD_Parallel::For(0, int(faces.size()), one, SINGLE || faces.size() < 4);
+    return parts;
+}
+
+} // namespace
+
+void solid_quick(const TopoDS_Solid& shape, rust::Slice<double> out) {
+    if (out.size() != 4) return;
+    std::vector<TopoDS_Face> faces;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) faces.push_back(TopoDS::Face(x.Current()));
+    GProp_GProps total;
+    for (const GProp_GProps& part : properties(faces, true)) total.Add(part);
+    const gp_Pnt c = total.CentreOfMass();
+    const double all[4] = {total.Mass(), c.X(), c.Y(), c.Z()};
+    std::copy(all, all + 4, out.begin());
+}
+
+void faces_quick(const std::vector<TopoDS_Face>& faces, rust::Slice<double> out) {
+    if (out.size() != 4 * faces.size()) return;
+    const std::vector<GProp_GProps> parts = properties(faces, false);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const gp_Pnt c = parts[i].CentreOfMass();
+        const double all[4] = {parts[i].Mass(), c.X(), c.Y(), c.Z()};
+        std::copy(all, all + 4, out.begin() + 4 * i);
+    }
 }
 
 } // namespace cadrum

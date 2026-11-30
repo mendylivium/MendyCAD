@@ -93,7 +93,7 @@ pub fn apply(cad: &mut Cad) {
             let mut b: Vec<usize> = cad.selection.iter().filter_map(|s| cad.body_of(s)).collect();
             b.sort_unstable();
             b.dedup();
-            b.into_iter().filter_map(|b| Some(Target::Body(cad.body_mark(b)?))).collect()
+            b.into_iter().filter_map(|b| crate::looks::body_target(&cad.out, b)).collect()
         }
     };
     for on in targets {
@@ -105,7 +105,7 @@ pub fn apply(cad: &mut Cad) {
 pub fn paint(cad: &mut Cad, on: Target, look: Appearance) {
     let same = |t: &Target| match (t, &on) {
         (Target::Face(a), Target::Face(b)) => crate::scene::find_face(cad, a) == crate::scene::find_face(cad, b),
-        (Target::Body(a), Target::Body(b)) => cad.find_body(a) == cad.find_body(b),
+        (Target::Body(a), Target::Body(b)) => crate::looks::body_for(&cad.out, a) == crate::looks::body_for(&cad.out, b),
         _ => false,
     };
     let keep: Vec<bool> = cad.doc.paints.iter().map(|p| !same(&p.on)).collect();
@@ -334,7 +334,7 @@ fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
                 Some(f) => (format!("Face<{}>", f + 1), Some(Sel::Face(f))),
                 None => ("missing face".into(), None),
             },
-            Target::Body(m) => match cad.find_body(m) {
+            Target::Body(m) => match crate::looks::body_for(&cad.out, m) {
                 Some(b) => (cad.body_name(b), Some(Sel::Body(b))),
                 None => ("missing body".into(), None),
             },
@@ -371,7 +371,7 @@ fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
         Some((Some(i), false)) => {
             let (sel, level) = match &cad.doc.paints[i].on {
                 Target::Face(r) => (crate::scene::find_face(cad, r).map(Sel::Face), Level::Face),
-                Target::Body(m) => (cad.find_body(m).map(Sel::Body), Level::Body),
+                Target::Body(m) => (crate::looks::body_for(&cad.out, m).map(Sel::Body), Level::Body),
             };
             cad.selection = sel.into_iter().collect();
             start_look(cad, level);

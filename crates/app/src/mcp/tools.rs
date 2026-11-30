@@ -907,6 +907,7 @@ fn create_sketch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let id = cad.doc.add_feature(FeatureKind::Sketch { plane, sketch: pen.s });
     let mut v = rebuilt(cad, kernel, before)?;
     v["created"] = cad.feature_name(id).into();
+    v["id"] = json!(id);
     v["drawn"] = pen.made.into();
     Ok(v)
 }
@@ -1078,8 +1079,14 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
         let s = all.iter().find(|s| s.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| format!("There is no scene like this. There are: {}.", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
         crate::looks::set_scene(cad, s);
     }
-    if let Some(n) = a["appearance"].as_str() {
-        let mut look = looks::find(n).ok_or_else(|| format!("There is no appearance like this. There are: {}.", looks::library().into_iter().flat_map(|g| g.1).map(|a| a.name).collect::<Vec<_>>().join(", ")))?;
+    // For faces or a body, a color alone is an appearance, too.
+    let only_there = a["body"].is_u64() || a["faces"].as_array().is_some_and(|f| !f.is_empty());
+    let named = a["appearance"].as_str().or((only_there && a["color"].is_array()).then_some("color"));
+    if only_there && named.is_none() {
+        return Err("Give an appearance or a color for the faces or the body.".into());
+    }
+    if let Some(n) = named {
+        let mut look = if a["appearance"].is_null() { Some(looks::Appearance::plain([0.7; 3])) } else { looks::find(n) }.ok_or_else(|| format!("There is no appearance like this. There are: {}.", looks::library().into_iter().flat_map(|g| g.1).map(|a| a.name).collect::<Vec<_>>().join(", ")))?;
         if let Some(c) = a["color"].as_array().filter(|c| c.len() == 3) {
             look.color = [0, 1, 2].map(|i| c[i].as_f64().unwrap_or(0.5) as f32);
             look = look.sound();
@@ -1090,7 +1097,7 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
             on.push(looks::Target::Face(f.face_ref()));
         }
         if let Some(b) = a["body"].as_u64() {
-            on.push(looks::Target::Body(cad.body_mark(b as usize).ok_or("There is no such body.")?));
+            on.push(crate::looks::body_target(&cad.out, b as usize).ok_or("There is no such body.")?);
         }
         cad.checkpoint();
         if on.is_empty() {

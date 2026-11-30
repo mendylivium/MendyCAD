@@ -189,7 +189,7 @@ pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f3
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if f.kind.is_plane() {
             let sel = Sel::Feature(f.id);
-            let seen = waiting_for_plane || cad.doc.visible(f.id) || cad.is_selected(sel) || cad.hover == Some(sel);
+            let seen = waiting_for_plane || cad.show_ref_planes && cad.doc.visible(f.id) || cad.is_selected(sel) || cad.hover == Some(sel);
             if let Some(fr) = cad.out.frames.get(&f.id).filter(|_| seen) {
                 v.push((Sel::Feature(f.id), *fr, ext));
             }

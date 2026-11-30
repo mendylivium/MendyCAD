@@ -482,6 +482,47 @@ mod tests {
         assert!(ai.0.doc.scene.is_none());
         assert!(ai.fails("set_appearance", json!({ "appearance": "x" })).contains("chrome") && ai.fails("set_appearance", json!({ "scene": "x" })).contains("Rooftop"));
         ai.fails("set_appearance", json!({ "appearance": "gold", "faces": [999] }));
+        // A color for a body leaves the rest of the part alone.
+        let before = ai.0.doc.color;
+        ai.ok("set_appearance", json!({ "body": 0, "color": [1, 0, 0] }));
+        ai.fails("set_appearance", json!({ "body": 0 }));
+        assert_eq!((ai.0.doc.color, ai.0.doc.paints.last().unwrap().look.color), (before, [1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn colors_go_along_with_moved_bodies() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        let block = |ai: &mut Ai, x: f64| {
+            let s = ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "center": [x, 0], "width": 20, "height": 20 }] }));
+            // The id a new sketch has is told.
+            let f = ai.ok("get_feature", json!({ "name": s["created"] }));
+            assert_eq!(f["id"], s["id"]);
+            ai.ok("extrude", json!({ "sketch": s["created"], "depth": 20, "merge": false }));
+        };
+        block(&mut ai, 0.0);
+        block(&mut ai, 40.0);
+        let red = |ai: &mut Ai| {
+            crate::looks::resolve(&mut ai.0);
+            let f = (0..ai.0.out.faces.len()).find(|f| ai.0.looks.of(*f).is_some_and(|l| l.color == [1.0, 0.0, 0.0])).unwrap();
+            let b = ai.0.out.faces[f].solid;
+            ai.0.out.bodies[b].center.x
+        };
+        let mark = |ai: &Ai, b: usize| json!({ "center": ai.0.out.bodies[b].center, "volume": ai.0.out.bodies[b].volume });
+        ai.ok("set_appearance", json!({ "body": 0, "color": [1, 0, 0] }));
+        assert!((red(&mut ai) - 0.0).abs() < 1e-6);
+        // Beyond the other one, which is just as large and now nearer.
+        let m = mark(&ai, 0);
+        let moved = |x: f64| json!({ "CopyBody": { "bodies": [m], "copy": false, "count": 1, "delta": [x, 0, 0], "origin": [0, 0, 0], "angles_deg": [0, 0, 0] } });
+        let f = ai.ok("add_feature", json!({ "kind": moved(90.0) }));
+        assert!((red(&mut ai) - 90.0).abs() < 1e-6);
+        // Painted where it is now, and then moved elsewhere.
+        ai.ok("set_appearance", json!({ "body": 0, "color": [1, 0, 0] }));
+        assert_eq!(ai.0.doc.paints.len(), 1);
+        for x in [300.0, 5.0, 90.0] {
+            ai.ok("edit_feature", json!({ "name": f["created"], "changes": { "CopyBody": { "delta": [x, 0, 0] } } }));
+            assert!((red(&mut ai) - x).abs() < 1e-6);
+        }
     }
 
     #[test]

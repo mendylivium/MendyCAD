@@ -407,6 +407,8 @@ pub struct Cad {
     /// Item pointed at in a PropertyManager list.
     pub pm_hot: Option<Sel>,
     pub show_planes: bool,
+    /// Planes that are features of the part.
+    pub show_ref_planes: bool,
     pub show_relations: bool,
     pub cm_tab: CmTab,
     pub last_command: Option<CadCmd>,
@@ -548,6 +550,7 @@ impl Default for Cad {
             home: true,
             compact_tree: false,
             pm_hot: None,
+            show_ref_planes: true,
             show_planes: crate::prefs::get().planes,
             show_relations: crate::prefs::get().relations,
             cm_tab: CmTab::Features,

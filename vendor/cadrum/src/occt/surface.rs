@@ -44,6 +44,28 @@ impl Solid {
 		ffi::solid_is_closed(self.inner())
 	}
 
+	/// Volume and center of mass, like `volume` and `center` but in one go and on all cores.
+	pub fn volume_and_center(&self) -> (f64, DVec3) {
+		let mut v = [0.0; 4];
+		match ffi::solid_quick(self.inner(), &mut v) {
+			Ok(()) => (v[0], DVec3::new(v[1], v[2], v[3])),
+			Err(_) => (self.volume(), self.center()),
+		}
+	}
+
+	/// Area and center of every face, in the order of `iter_face`.
+	pub fn face_properties(&self) -> Vec<(f64, DVec3)> {
+		let mut all = ffi::face_vec_new();
+		for f in self.iter_face() {
+			ffi::face_vec_push(all.pin_mut(), &f.inner);
+		}
+		let mut v = vec![0.0; 4 * all.len()];
+		match ffi::faces_quick(&all, &mut v) {
+			Ok(()) => v.chunks_exact(4).map(|c| (c[0], DVec3::new(c[1], c[2], c[3]))).collect(),
+			Err(_) => self.iter_face().map(|f| (f.area(), f.center())).collect(),
+		}
+	}
+
 	/// Volume, area, center of mass, and second moments about the world origin. Unlike
 	/// `volume` and the like this is exact for splines too, but slower.
 	pub fn mass(&self) -> Result<(f64, f64, DVec3, [[f64; 3]; 3]), Error> {

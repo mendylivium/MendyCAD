@@ -1282,7 +1282,7 @@ fn draw(p: &egui::Painter, prim: &Prim, px: &dyn Fn(DVec2) -> Pos2, zoom: f64, l
             let pattern: Vec<f32> = dash.pattern().iter().map(|v| (v * zoom) as f32).collect();
             // Too fine to see, and slow to draw.
             if *dash == Dash::Solid || pattern.iter().sum::<f32>() < 3.0 {
-                p.add(egui::Shape::line(line, s));
+                p.extend(runs(line).into_iter().map(|l| egui::Shape::line(l, s)));
             } else {
                 let on: Vec<f32> = pattern.iter().step_by(2).copied().collect();
                 let off: Vec<f32> = pattern.iter().skip(1).step_by(2).copied().collect();
@@ -2071,7 +2071,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
         match a {
             Anchor::Edge(r) => {
                 if let Some(c) = curve_of(&v.p, r) {
-                    p.add(egui::Shape::line(c.pts.iter().map(|x| px(w.to_sheet(w.flat(*x), k))).collect(), s));
+                    p.extend(runs(c.pts.iter().map(|x| px(w.to_sheet(w.flat(*x), k))).collect()).into_iter().map(|l| egui::Shape::line(l, s)));
                 }
             }
             a => {
@@ -2168,6 +2168,60 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
             match anchor_at(dwg, q, corners).filter(|_| free) {
                 Some((id, a)) => trace(id, &a, orange),
                 None => {}
+            }
+        }
+    }
+}
+
+/// A line in pieces that can be drawn. Where it turns back on itself, or has
+/// points on top of each other, its corner would reach across the window.
+fn runs(line: Vec<Pos2>) -> Vec<Vec<Pos2>> {
+    let mut out: Vec<Vec<Pos2>> = vec![vec![]];
+    let last = line.len().saturating_sub(1);
+    for (i, q) in line.into_iter().enumerate() {
+        let run = out.last_mut().unwrap();
+        let n = run.len();
+        if n > 0 && run[n - 1].distance(q) < 0.2 {
+            // The end counts more than what is just before it.
+            if i == last && n > 1 {
+                run[n - 1] = q;
+            }
+            continue;
+        }
+        if n > 1 {
+            let (a, b) = ((run[n - 1] - run[n - 2]).normalized(), (q - run[n - 1]).normalized());
+            if a.dot(b) < -0.8 {
+                let p = run[n - 1];
+                out.push(vec![p, q]);
+                continue;
+            }
+        }
+        run.push(q);
+    }
+    out.retain(|r| r.len() > 1);
+    out
+}
+
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn lines_have_no_spikes() {
+        let p = |x: f32, y: f32| pos2(x, y);
+        // Straight on and round a corner it stays in one piece.
+        assert_eq!(runs(vec![p(0., 0.), p(10., 0.), p(10., 10.)]).len(), 1);
+        // It comes back along itself.
+        let r = runs(vec![p(0., 0.), p(10., 0.), p(0.5, 0.01), p(0.5, 8.)]);
+        assert_eq!(r.len(), 2);
+        // Points on top of each other.
+        let r = runs(vec![p(0., 0.), p(5., 0.), p(5.0001, 0.00001), p(5., 0.0001), p(5., 9.)]);
+        assert_eq!(r, vec![vec![p(0., 0.), p(5., 0.), p(5., 9.)]]);
+        assert!(runs(vec![p(1., 1.), p(1.01, 1.)]).is_empty() && runs(vec![]).is_empty());
+        for l in r {
+            for w in l.windows(3) {
+                assert!((w[1] - w[0]).normalized().dot((w[2] - w[1]).normalized()) > -0.81);
             }
         }
     }

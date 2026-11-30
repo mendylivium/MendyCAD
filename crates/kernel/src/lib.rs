@@ -65,6 +65,8 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 pub struct BodyInfo {
     pub center: DVec3,
+    /// Where its center was before it was moved, if it was.
+    pub home: DVec3,
     /// Area, for surface bodies.
     pub volume: f64,
     pub feature: FeatureId,
@@ -294,17 +296,21 @@ impl Kernel {
                 match limit(f, &mut next).and_then(|_| apply_feature(doc, f, &mut next)) {
                     Ok(()) => {
                         // Bodies this feature did not touch keep their name.
+                        let moved = matches!(f.kind, FeatureKind::CopyBody { copy: false, .. }) && next.body.len() == state.body.len();
                         next.info = next
                             .body
                             .iter()
-                            .map(|s| {
+                            .enumerate()
+                            .map(|(i, s)| {
                                 if let Some(k) = state.body.iter().position(|b| b.is_same(s)) {
                                     return state.info[k];
                                 }
-                                let (center, volume) = (d(s.center()), s.volume());
+                                let (volume, center) = s.volume_and_center();
+                                let center = d(center);
                                 let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
                                 let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
-                                BodyInfo { center, volume, feature, surface: false }
+                                let home = if moved { state.info[i].home } else { center };
+                                BodyInfo { center, home, volume, feature, surface: false }
                             })
                             .collect();
                         next.surf_info = next
@@ -318,7 +324,7 @@ impl Kernel {
                                 let center = s.iter_face().map(|f| d(f.center()) * f.area()).sum::<DVec3>() / volume.max(1e-12);
                                 let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.max(1.0);
                                 let feature = state.surf_info.iter().find(same).map_or(f.id, |b| b.feature);
-                                BodyInfo { center, volume, feature, surface: true }
+                                BodyInfo { center, home: center, volume, feature, surface: true }
                             })
                             .collect();
                         state = next;
@@ -459,8 +465,8 @@ impl Kernel {
 fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
     let mut faces = vec![];
     for (si, s) in solids.into_iter().enumerate() {
-        for f in s.iter_face() {
-            let c = d(f.center());
+        for (f, (area, c)) in s.iter_face().zip(s.face_properties()) {
+            let c = d(c);
             let (p, n) = f.project(k(c));
             let surf = f.surface();
             let planar = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Plane));
@@ -474,7 +480,7 @@ fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
             });
             let ball = surf.and_then(|s| if let SurfaceKind::Sphere { .. } = s.kind { Some(d(s.origin)) } else { None });
             let center = if planar { d(p) } else { c };
-            faces.push(FaceInfo { id: f.id(), center, area: f.area(), radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, ball, solid: si });
+            faces.push(FaceInfo { id: f.id(), center, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, ball, solid: si });
         }
     }
     faces
@@ -912,10 +918,81 @@ fn thin_regions(s: &Sketch, regions: Vec<Region>, t: &Thin) -> Result<Vec<Region
 }
 
 /// Tapered prism from the sketch plane along `along`.
+/// Between two polygons with parallel sides: all faces are truly flat, which
+/// fillets and shells need.
+fn frustum(near: &profile::Loop, far: &profile::Loop, frame: &Frame, along: DVec3) -> Option<Solid> {
+    let corners = |l: &profile::Loop| l.iter().map(|s| if let Seg::Line(a, _) = s { Some(*a) } else { None }).collect::<Option<Vec<DVec2>>>();
+    let (mut a, mut b) = (corners(near)?, corners(far)?);
+    let n = a.len();
+    if n < 3 || b.len() != n {
+        return None;
+    }
+    // The same corner first, the same way round.
+    let turn = |p: &[DVec2]| (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>();
+    if (turn(&a) > 0.0) != (turn(&b) > 0.0) {
+        return None;
+    }
+    if turn(&a) < 0.0 {
+        a.reverse();
+        b.reverse();
+    }
+    let parallel = |k: usize| {
+        (0..n).all(|i| {
+            let (u, v) = ((a[(i + 1) % n] - a[i]).normalize_or_zero(), (b[(i + 1 + k) % n] - b[(i + k) % n]).normalize_or_zero());
+            u.dot(v) > 1.0 - 1e-9
+        })
+    };
+    let gap = |k: usize| (0..n).map(|i| a[i].distance(b[(i + k) % n])).sum::<f64>();
+    let k0 = (0..n).filter(|k| parallel(*k)).min_by(|x, y| gap(*x).total_cmp(&gap(*y)))?;
+    b.rotate_left(k0);
+    let caps = ears(&a)?;
+    let mut points = vec![];
+    for p in a.iter().map(|p| frame.to_world(*p)).chain(b.iter().map(|p| frame.to_world(*p) + along)) {
+        points.extend([p.x, p.y, p.z]);
+    }
+    let mut tris: Vec<u32> = vec![];
+    for t in ears(&b)? {
+        tris.extend(t.map(|i| (i + n) as u32));
+    }
+    for t in caps {
+        tris.extend([t[0], t[2], t[1]].map(|i| i as u32));
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        tris.extend([i, j, j + n, i, j + n, i + n].map(|i| i as u32));
+    }
+    if along.dot(frame.normal()) < 0.0 {
+        tris.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
+    let s = Solid::from_triangles(&points, &tris).ok()?.into_iter().next()?;
+    (s.is_closed() && s.volume() > 0.0).then_some(s)
+}
+
+/// Triangles of a polygon that runs counterclockwise.
+fn ears(p: &[DVec2]) -> Option<Vec<[usize; 3]>> {
+    let mut left: Vec<usize> = (0..p.len()).collect();
+    let mut out = vec![];
+    while left.len() > 3 {
+        let n = left.len();
+        let ear = (0..n).find(|&i| {
+            let [a, b, c] = [left[(i + n - 1) % n], left[i], left[(i + 1) % n]];
+            let side = |x: usize, y: usize, q: usize| (p[y] - p[x]).perp_dot(p[q] - p[x]);
+            side(a, b, c) > 1e-12 && left.iter().all(|&q| q == a || q == b || q == c || side(a, b, q) < -1e-12 || side(b, c, q) < -1e-12 || side(c, a, q) < -1e-12)
+        })?;
+        out.push([left[(ear + n - 1) % n], left[ear], left[(ear + 1) % n]]);
+        left.remove(ear);
+    }
+    out.push([left[0], left[1], left[2]]);
+    Some(out)
+}
+
 fn drafted(r: &Region, frame: &Frame, along: DVec3, params: &ExtrudeParams) -> Result<Vec<Solid>, String> {
     let d = along.length() * params.draft_deg.to_radians().tan() * if params.draft_outward { 1.0 } else { -1.0 };
     let side = |l: &profile::Loop, by: f64| -> Result<Solid, String> {
         let far = profile::grow(l, by)?;
+        if let Some(s) = frustum(l, &far, frame, along) {
+            return Ok(s);
+        }
         let a: Vec<Edge> = l.iter().map(|s| seg_edges(s, frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
         let b: Vec<Edge> = far.iter().map(|s| seg_edges(s, frame, along)).collect::<Result<_, _>>()?;
         Solid::loft([a.iter(), b.iter()], true).map_err(|e| format!("{e:?}"))
@@ -1360,7 +1437,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if bodies.is_empty() {
                 return Err("Select the bodies to move or copy.".into());
             }
-            if *delta == DVec3::ZERO && *angles_deg == DVec3::ZERO {
+            if !*copy && *delta == DVec3::ZERO && *angles_deg == DVec3::ZERO {
                 return Err("Enter a distance or an angle.".into());
             }
             let mut chosen: Vec<usize> = vec![];

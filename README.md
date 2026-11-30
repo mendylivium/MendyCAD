@@ -26,7 +26,7 @@ mouse and keyboard habits.
 
 ![A coupling that is moved and then exploded](docs/images/assembly.webp)
 
-> **Early software.** Mendy CAD is at version 0.4.7. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.4.8. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
