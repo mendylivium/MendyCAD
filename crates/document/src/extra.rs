@@ -48,6 +48,7 @@ pub enum ExtraKind {
     TaperHelix,
     FillPattern,
     Wrap,
+    Indent,
     SurfaceExtrude,
     DeleteFace,
     Stock,
@@ -88,6 +89,9 @@ pub enum Extra {
     FillPattern { face: Option<FaceRef>, sketch: FeatureId, features: Vec<FeatureId>, create: bool, shape: SeedShape, size: f64, sides: f64, through: bool, depth: f64, reverse: bool, layout: FillLayout, spacing: f64, loop_spacing: f64, stagger_deg: f64, angle_deg: f64, margin: f64 },
     /// Closed contours rolled onto a cylinder, raised or sunk.
     Wrap { sketch: FeatureId, face: Option<FaceRef>, thickness: f64, deboss: bool },
+    /// A pocket in the target, shaped by the bodies that `faces` belong to. The
+    /// material goes round the part of them that is picked (keep), or the rest.
+    Indent { target: Option<BodyMark>, faces: Vec<FaceRef>, keep: bool, cut: bool, thickness: f64, clearance: f64 },
     SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
     /// Delete faces (the body becomes a surface), or close the gap they leave.
     DeleteFace { faces: Vec<FaceRef>, patch: bool },
@@ -125,6 +129,7 @@ impl ExtraKind {
             ExtraKind::TaperHelix => "Tapered Helix / Spiral",
             ExtraKind::FillPattern => "Fill Pattern",
             ExtraKind::Wrap => "Wrap",
+            ExtraKind::Indent => "Indent",
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
@@ -149,6 +154,7 @@ impl ExtraKind {
             ExtraKind::Curve => Extra::Curve { points: vec![DVec3::ZERO, DVec3::new(20.0, 10.0, 0.0), DVec3::new(40.0, 0.0, 10.0)], closed: false },
             ExtraKind::FillPattern => Extra::FillPattern { face: None, sketch: NONE, features: vec![], create: true, shape: SeedShape::Circle, size: 5.0, sides: 6.0, through: true, depth: 5.0, reverse: false, layout: FillLayout::Perforation, spacing: 10.0, loop_spacing: 10.0, stagger_deg: 60.0, angle_deg: 0.0, margin: 0.0 },
             ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
+            ExtraKind::Indent => Extra::Indent { target: None, faces: vec![], keep: true, cut: false, thickness: 2.0, clearance: 0.0 },
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
             ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
@@ -176,6 +182,7 @@ impl Extra {
             Extra::TaperHelix { .. } => ExtraKind::TaperHelix,
             Extra::FillPattern { .. } => ExtraKind::FillPattern,
             Extra::Wrap { .. } => ExtraKind::Wrap,
+            Extra::Indent { .. } => ExtraKind::Indent,
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
@@ -254,6 +261,7 @@ impl Extra {
             Extra::TaperHelix { pitch, revolutions, taper_deg, .. } => vec![("Pitch", pitch), ("Revolutions", revolutions), ("Taper", taper_deg)],
             Extra::FillPattern { size, sides, depth, spacing, loop_spacing, stagger_deg, angle_deg, margin, .. } => vec![("Size", size), ("Sides", sides), ("Depth", depth), ("Spacing", spacing), ("Loop Spacing", loop_spacing), ("Stagger Angle", stagger_deg), ("Angle", angle_deg), ("Margins", margin)],
             Extra::Wrap { thickness, .. } => vec![("Thickness", thickness)],
+            Extra::Indent { thickness, clearance, .. } => vec![("Thickness", thickness), ("Clearance", clearance)],
             Extra::SurfaceExtrude { depth, depth2, .. } => vec![("Depth", depth), ("Depth 2", depth2)],
             _ => vec![],
         }
@@ -264,6 +272,7 @@ impl Extra {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
             Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => bodies.clone(),
+            Extra::Indent { target, .. } => target.iter().copied().collect(),
             _ => vec![],
         }
     }
@@ -278,7 +287,7 @@ impl Extra {
 
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
-            Extra::DeleteFace { faces, .. } => return faces.clone(),
+            Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } => return faces.clone(),
             Extra::Wrap { face, .. } | Extra::FillPattern { face, .. } => return face.iter().copied().collect(),
             _ => {}
         }
@@ -310,6 +319,7 @@ impl Extra {
             Extra::PlaneNormal { curve, .. } => *curve == NONE,
             Extra::FillPattern { face, sketch, features, create, .. } => (face.is_none() && *sketch == NONE) || (!*create && features.is_empty()),
             Extra::Wrap { sketch, face, .. } => *sketch == NONE || face.is_none(),
+            Extra::Indent { target, faces, .. } => target.is_none() || faces.is_empty(),
             Extra::SurfaceExtrude { sketch, .. } => *sketch == NONE,
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
             Extra::Stock { .. } | Extra::Imported { .. } => false,

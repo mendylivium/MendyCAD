@@ -227,8 +227,8 @@ pub fn ui_system(
     // ---- input routing ----
     let pos = ctx.pointer_latest_pos();
     let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
-    layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
-    layout.keyboard_free = !ctx.egui_wants_keyboard_input() && cad.prompt.is_none();
+    layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || cad.donate || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
+    layout.keyboard_free = !ctx.egui_wants_keyboard_input() && cad.prompt.is_none() && !cad.donate;
     if buttons.just_pressed(MouseButton::Middle) {
         layout.mid_drag_started_in_vp = !layout.pointer_over_ui;
     }
@@ -385,6 +385,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Rib...", CadCmd::Extra(mendy_document::extra::ExtraKind::Rib));
                         cmd_item(ui, cad, "Thread...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thread));
                         cmd_item(ui, cad, "Wrap...", CadCmd::Extra(mendy_document::extra::ExtraKind::Wrap));
+                        cmd_item(ui, cad, "Indent...", CadCmd::Extra(mendy_document::extra::ExtraKind::Indent));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
                         if ui.button("Save Bodies...").clicked() {
@@ -515,6 +516,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
+            crate::donate::button(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });
@@ -612,7 +614,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     ui.separator();
                     flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
                     flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
-                    flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face.")]);
+                    flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
                     flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
                     ui.separator();
                     flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
@@ -1097,6 +1099,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::TaperHelix => Icon::Helix,
         X::FillPattern => Icon::FillPattern,
         X::Wrap => Icon::Wrap,
+        X::Indent => Icon::Indent,
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
         X::Stock | X::Imported => Icon::Part,
@@ -1182,7 +1185,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 ui.close();
             }
             if ui.button("Normal To").clicked() {
-                cad.view_requests.push(ViewRequest::NormalTo(p.frame()));
+                cad.view_requests.push(ViewRequest::NormalToggle(p.frame()));
                 ui.close();
             }
         });
@@ -1269,7 +1272,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             if let Some(fr) = cad.out.frames.get(&f.id).copied() {
                 if ui.button("Normal To").clicked() {
-                    cad.view_requests.push(ViewRequest::NormalTo(fr));
+                    cad.view_requests.push(ViewRequest::NormalToggle(fr));
                     ui.close();
                 }
             }
@@ -3542,7 +3545,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 b(ui, StdView::Trimetric);
                 if ui.add(egui::Button::new("Normal To").min_size(vec2(72.0, 22.0))).clicked() {
                     if let Some(f) = crate::part_mode::normal_to_target(cad) {
-                        cad.view_requests.push(ViewRequest::NormalTo(f));
+                        cad.view_requests.push(ViewRequest::NormalToggle(f));
                     }
                     cad.orientation_popup = false;
                 }
@@ -3587,6 +3590,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::prefs_ui::window(ctx, cad);
     crate::import_ui::window(ctx, cad);
     crate::prompt::window(ctx, cad);
+    crate::donate::window(ctx, cad);
     if cad.about {
         let mut open = true;
         egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -3603,7 +3607,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     ("F", "Zoom to Fit"),
                     ("Space", "Orientation"),
                     ("Ctrl+1..7", "Front, Back, Left, Right, Top, Bottom, Iso"),
-                    ("Ctrl+8", "Normal To"),
+                    ("Ctrl+8", "Normal To (again: from the other side)"),
                     ("S", "Shortcut bar"),
                     ("A (while drawing a line)", "Switch between line and tangent arc"),
                     ("Enter", "Repeat last command"),
@@ -3795,7 +3799,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                         commands::start_sketch(cad, PlaneRef::Face(r), AfterSketch::None);
                     }
                     if planar && item(ui, "Normal To") {
-                        cad.view_requests.push(ViewRequest::NormalTo(cad.out.faces[f].frame()));
+                        cad.view_requests.push(ViewRequest::NormalToggle(cad.out.faces[f].frame()));
                     }
                     if item(ui, "Fillet") {
                         cad.selection = vec![Sel::Face(f)];
@@ -3825,7 +3829,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                         commands::start_sketch(cad, PlaneRef::Std(p), AfterSketch::None);
                     }
                     if item(ui, "Normal To") {
-                        cad.view_requests.push(ViewRequest::NormalTo(p.frame()));
+                        cad.view_requests.push(ViewRequest::NormalToggle(p.frame()));
                     }
                 }
                 Some(Sel::Feature(id)) if can_hide(cad, id) => {
@@ -3838,7 +3842,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     }
                     if let Some(fr) = cad.out.frames.get(&id).copied() {
                         if item(ui, "Normal To") {
-                            cad.view_requests.push(ViewRequest::NormalTo(fr));
+                            cad.view_requests.push(ViewRequest::NormalToggle(fr));
                         }
                     }
                     if free && is_sketch && item(ui, "Edit Sketch") {

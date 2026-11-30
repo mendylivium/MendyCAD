@@ -32,4 +32,4 @@ winit = { version = "0.30", default-features = false }
 # must stay: its type registration also runs OpenCASCADE's constructors.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { version = "0.20", default-features = false, features = ["default_app", "std", "bevy_winit", "bevy_window", "webgl2", "bevy_camera", "bevy_color", "bevy_image", "bevy_mesh", "bevy_core_pipeline", "bevy_pbr", "bevy_gizmos_render", "png", "mouse", "keyboard", "touch", "gestures"] }
-bevy_egui = { version = "0.43", default-features = false, features = ["default_fonts", "render", "manage_clipboard"] }
+bevy_egui = { version = "0.43", default-features = false, features = ["default_fonts", "render", "manage_clipboard", "open_url"] }

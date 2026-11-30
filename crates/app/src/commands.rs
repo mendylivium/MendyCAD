@@ -17,6 +17,8 @@ pub struct KernelRes(pub Kernel);
 #[derive(Clone, Copy, Debug)]
 pub enum ViewRequest {
     NormalTo(Frame),
+    /// The same, or from the other side if the view is there already.
+    NormalToggle(Frame),
     Std(crate::camera::StdView),
     Fit,
     /// A place, and how much around it should be seen (mm).

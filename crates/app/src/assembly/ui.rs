@@ -212,6 +212,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
+            crate::donate::button(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });

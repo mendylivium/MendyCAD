@@ -302,6 +302,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
+            crate::donate::button(ui, cad);
             let title = format!("{} - {}{}", dwg.d.name, dwg.d.sheet().name, if dwg.dirty { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });

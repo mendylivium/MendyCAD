@@ -1,0 +1,81 @@
+//! The Donate button in the menu bar, and what it opens.
+
+use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, pos2, vec2};
+
+use crate::state::Cad;
+
+const URL: &str = "https://ko-fi.com/mendyliv";
+const BLUE: Color32 = Color32::from_rgb(41, 171, 224);
+const RED: Color32 = Color32::from_rgb(255, 94, 91);
+
+/// The Ko-fi cup: a mug with a heart, `w` wide.
+fn cup(p: &egui::Painter, c: egui::Pos2, w: f32, edge: Color32) {
+    let at = |x: f32, y: f32| pos2(c.x + x * w, c.y + y * w);
+    let line = Stroke::new((w * 0.075).max(1.2), edge);
+    p.circle_stroke(at(0.3, -0.03), w * 0.17, line);
+    let body = egui::Rect::from_min_max(at(-0.5, -0.32), at(0.28, 0.34));
+    let round = |v: f32| (v * w) as u8;
+    p.rect(body, egui::CornerRadius { nw: round(0.06), ne: round(0.06), sw: round(0.2), se: round(0.2) }, Color32::WHITE, line, egui::StrokeKind::Middle);
+    let h = at(-0.11, 0.0);
+    let pts = (0..40).map(|i| {
+        let t = i as f32 / 40.0 * std::f32::consts::TAU;
+        let (x, y) = (16.0 * t.sin().powi(3), 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos());
+        h + vec2(x, -y) * (w * 0.0135)
+    });
+    // Not convex, so it is filled as a fan about its middle.
+    let pts: Vec<egui::Pos2> = pts.collect();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(h, RED);
+    for q in &pts {
+        mesh.colored_vertex(*q, RED);
+    }
+    for i in 0..pts.len() as u32 {
+        mesh.add_triangle(0, i + 1, (i + 1) % pts.len() as u32 + 1);
+    }
+    p.add(mesh);
+}
+
+pub fn button(ui: &mut egui::Ui, cad: &mut Cad) {
+    let (r, resp) = ui.allocate_exact_size(vec2(80.0, 22.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 4.0, Color32::from_rgb(214, 230, 248));
+    }
+    cup(ui.painter(), pos2(r.left() + 17.0, r.center().y), 18.0, Color32::from_rgb(32, 32, 32));
+    ui.painter().text(pos2(r.left() + 31.0, r.center().y), egui::Align2::LEFT_CENTER, "Donate", FontId::proportional(12.5), Color32::from_rgb(40, 44, 52));
+    if resp.on_hover_text("Support Mendy CAD on Ko-fi").clicked() {
+        cad.donate = true;
+    }
+}
+
+pub fn window(ctx: &egui::Context, cad: &mut Cad) {
+    if !cad.donate {
+        return;
+    }
+    let (mut go, mut close) = (false, false);
+    crate::prompt::modal(ctx, "donate", "Support Mendy CAD", 440.0, |ui| {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 31.0, BLUE);
+            cup(ui.painter(), r.center() - vec2(1.0, 0.0), 38.0, Color32::from_rgb(32, 32, 32));
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(RichText::new("Help keep Mendy CAD free").size(16.0).strong()).wrap());
+                ui.add(egui::Label::new("Your support keeps the development of this app going, so that everyone can use it, without a subscription.").wrap());
+            });
+        });
+        ui.add_space(4.0);
+        ui.add(egui::Label::new("Every donation, of any size, helps. Thank you!").wrap());
+        ui.label(RichText::new(URL.trim_start_matches("https://")).weak());
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = crate::prompt::button(ui, "Maybe Later", false);
+            go = crate::prompt::button(ui, "Donate on Ko-fi", true);
+        });
+    });
+    if go {
+        ctx.open_url(egui::OpenUrl::new_tab(URL));
+    }
+    if go || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        cad.donate = false;
+    }
+}

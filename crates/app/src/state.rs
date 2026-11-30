@@ -416,6 +416,7 @@ pub struct Cad {
     pub context_menu: Option<(Vec2, Option<Sel>)>,
     pub mass_props: bool,
     pub about: bool,
+    pub donate: bool,
     pub options: Option<Box<crate::prefs_ui::Draft>>,
     /// A question that is open, what was answered so far, and what asked.
     pub prompt: Option<crate::prompt::Prompt>,
@@ -555,6 +556,7 @@ impl Default for Cad {
             context_menu: None,
             mass_props: false,
             about: false,
+            donate: false,
             options: None,
             notice: None,
             prompt: None,

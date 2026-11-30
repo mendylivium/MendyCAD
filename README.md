@@ -24,7 +24,7 @@ mouse and keyboard habits.
 
 ![A flange modeled in Mendy CAD](docs/images/part.png)
 
-> **Early software.** Mendy CAD is at version 0.4.5. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.4.6. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -56,7 +56,7 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 | **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines and text; trim, extend, offset (with an outer silhouette of letters and faces, for keychain bases), mirror, fillet, chamfer, convert entities |
 | **Relations** | Coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, concentric, equal, midpoint, symmetric, fix |
 | **Boss and cut** | Extrude, revolve, sweep, loft; draft, thin walls, two directions, up to a surface or vertex |
-| **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, Hole Wizard, scale |
+| **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, indent, Hole Wizard, scale |
 | **Patterns** | Linear, circular, curve driven, sketch driven, fill, mirror |
 | **Bodies** | Multibody parts, split, combine, move/copy, delete/keep, hide/show, Feature Scope |
 | **Surfaces** | Extruded surface, delete face |

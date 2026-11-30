@@ -208,7 +208,7 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         }
         if keys.just_pressed(KeyCode::Digit8) {
             if let Some(f) = normal_to_target(&cad) {
-                cad.view_requests.push(ViewRequest::NormalTo(f));
+                cad.view_requests.push(ViewRequest::NormalToggle(f));
             }
         }
         return;
@@ -305,10 +305,16 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
     let reqs = std::mem::take(&mut cad.view_requests);
     for r in reqs {
         match r {
-            ViewRequest::NormalTo(f) => {
-                let n = f.normal().as_vec3();
+            ViewRequest::NormalTo(f) | ViewRequest::NormalToggle(f) => {
+                let mut n = f.normal().as_vec3();
                 let up = f.y.as_vec3();
-                let rot = normal_to(n, up);
+                let mut rot = normal_to(n, up);
+                // Where the view is, or is on its way to.
+                let now = cam.anim.as_ref().map_or(cam.rot, |a| a.to.1);
+                if matches!(r, ViewRequest::NormalToggle(_)) && now.dot(rot).abs() > 0.99999 {
+                    n = -n;
+                    rot = normal_to(n, up);
+                }
                 // Keep the sketch centered on what's there.
                 let (target, scale) = scene_fit(&cad, rot, layout.viewport.size()).unwrap_or((cam.target, cam.scale));
                 let _ = target;

@@ -215,3 +215,35 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let t = Kernel::new().rebuild(&d, None);
     assert!(t.errors.contains_key(&id) && t.solid_count == 2);
 }
+
+#[test] fn indent_forms_a_pocket() {
+    // Plate 40 x 40, z 0..2, and a block 10 x 10, z -8..5, through it.
+    let make = |keep: bool, cut: bool, clearance: f64, bottom: bool, round: bool| {
+        let mut d = Document::new("t");
+        boss(&mut d, rect(0., 0., 40., 40.), 2., true);
+        let sketch = sk(&mut d, if round { circle(20., 20., 5.) } else { rect(15., 15., 25., 25.) });
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 5., merge: false, dir2: Some((EndCondition::Blind, 8.)), ..Default::default() } });
+        let o = out(&d);
+        assert_eq!(o.solid_count, 2);
+        let plate = (0..2).find(|i| (o.bodies[*i].volume - 3200.).abs() < 1.).unwrap();
+        let f = o.faces.iter().find(|f| f.solid != plate && f.planar && (f.center.z - if bottom { -8. } else { 5. }).abs() < 1e-6).unwrap().face_ref();
+        d.add_feature(FeatureKind::Extra(Extra::Indent { target: Some(mark(&o, plate)), faces: vec![f], keep, cut, thickness: 1., clearance }));
+        let o = out(&d);
+        assert_eq!(o.solid_count, 2);
+        let tool = if round { 13. * 25. * PI } else { 1300. };
+        (o.volume - tool, o.bbox.unwrap())
+    };
+    // Walls 12 x 12 outside, 10 x 10 inside, with a bottom or a top.
+    let below = 3200. - 200. + (144. * 9. - 100. * 8.);
+    let above = 3200. - 200. + (144. * 4. - 100. * 3.);
+    let (got, (lo, hi)) = make(true, false, 0., true, false);
+    near(got, below, 1e-3);
+    near(lo.z, -9., 1e-6);
+    near(hi.z, 5., 1e-6);
+    near(make(false, false, 0., true, false).0, above, 1e-3);
+    near(make(true, false, 0., false, false).0, above, 1e-3);
+    // With clearance everything is wider; the cut has no walls.
+    near(make(true, false, 0.5, true, false).0, 3200. - 121. * 2. + (169. * 9.5 - 121. * 8.5), 1e-3);
+    near(make(true, true, 0.5, true, false).0, 3200. - 121. * 2., 1e-3);
+    near(make(true, false, 0.5, true, true).0, 3200. + PI * (6.5f64.powi(2) * 9.5 - 5.5f64.powi(2) * 10.5), 0.1);
+}

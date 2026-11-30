@@ -93,6 +93,7 @@ pub enum Icon {
     Perf,
     FillPattern,
     Wrap,
+    Indent,
     SurfExtrude,
     DeleteFace,
     Assembly,
@@ -267,6 +268,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
                     painter.circle(p(r, x, 0.26 + j as f32 * 0.24), r.width() * 0.07, YELLOW, ink);
                 }
             }
+        }
+        Icon::Indent => {
+            poly(painter, r, &[(0.04, 0.4), (0.26, 0.4), (0.26, 0.78), (0.74, 0.78), (0.74, 0.4), (0.96, 0.4), (0.96, 0.54), (0.88, 0.54), (0.88, 0.94), (0.12, 0.94), (0.12, 0.54), (0.04, 0.54)], BODY, ink);
+            poly(painter, r, &[(0.34, 0.06), (0.66, 0.06), (0.66, 0.7), (0.34, 0.7)], YELLOW, ink);
         }
         Icon::Wrap => {
             painter.rect(Rect::from_min_max(p(r, 0.2, 0.08), p(r, 0.8, 0.92)), r.width() * 0.2, BODY, ink, StrokeKind::Middle);

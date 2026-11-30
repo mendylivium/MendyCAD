@@ -261,6 +261,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             state.paths.insert(f.id, vec![e]);
             Ok(())
         }
+        Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
         Extra::FillPattern { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
     }
 }
@@ -269,6 +270,104 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
 fn turn(axis: DVec3, angle: f64) -> impl Fn(DVec3) -> DVec3 {
     let (s, c) = angle.sin_cos();
     move |v: DVec3| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+}
+
+/// The body with every face moved outwards.
+fn grown(s: &Solid, by: f64) -> Result<Solid, String> {
+    if by <= 1e-9 {
+        return Ok(s.clone());
+    }
+    let (v, area) = (s.volume(), s.area());
+    let fits = |g: &Solid| g.is_closed() && g.volume() > v + area * by * 0.5;
+    if let Some(g) = s.offset(by, s.iter_face()).ok().filter(fits) {
+        return Ok(g);
+    }
+    // With round corners it works on more shapes.
+    let skin = s.shell(by, std::iter::empty()).map_err(|_| "The tool body cannot be enlarged by this thickness and clearance.")?;
+    bodies_of(b(s) + b(&skin))?.into_iter().find(fits).ok_or("The tool body cannot be enlarged by this thickness and clearance.".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn indent(f: &Feature, state: &mut State, target: &Option<BodyMark>, faces: &[FaceRef], keep: bool, cut: bool, thickness: f64, clearance: f64) -> Result<(), String> {
+    let t = bodies(state, target.as_slice())?;
+    let [t] = t[..] else { return Err("Select the target body.".into()) };
+    if clearance < 0.0 || (!cut && thickness <= 1e-6) {
+        return Err("The thickness must be greater than zero, and the clearance not less.".into());
+    }
+    let info = faces_of(&state.body);
+    // The tool bodies, with the corners of their picked faces.
+    let mut tools: Vec<(usize, Vec<Vec<DVec3>>)> = vec![];
+    for r in faces {
+        let hit = resolve_face(&info, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
+        if hit.solid == t {
+            return Err("The tool body region must be on another body than the target.".into());
+        }
+        let fc = state.body[hit.solid].iter_face().find(|x| x.id() == hit.id).ok_or("A referenced face no longer exists.")?;
+        let corners = fc.iter_edge().flat_map(|e| [d(e.start_point()), d(e.end_point())]).collect();
+        match tools.iter_mut().find(|x| x.0 == hit.solid) {
+            Some(x) => x.1.push(corners),
+            None => tools.push((hit.solid, vec![corners])),
+        }
+    }
+    if tools.is_empty() {
+        return Err("Select a face of the tool body.".into());
+    }
+    let body = &state.body[t];
+    let mut walls: Vec<Solid> = vec![];
+    let mut spaces: Vec<Solid> = vec![];
+    for (i, picked) in &tools {
+        let tool = &state.body[*i];
+        spaces.push(grown(tool, clearance)?);
+        if cut {
+            continue;
+        }
+        // The target divides the tool. Which parts are picked?
+        let parts = bodies_of(b(tool) - b(body))?;
+        let mut on = vec![false; parts.len()];
+        for corners in picked {
+            let touches = |p: &Solid| p.iter_edge().flat_map(|e| [d(e.start_point()), d(e.end_point())]).any(|q| corners.iter().any(|c| c.distance(q) < 1e-5));
+            // A face on both sides stands for the larger one.
+            if let Some(j) = (0..parts.len()).filter(|j| touches(&parts[*j])).max_by(|a, c| parts[*a].volume().total_cmp(&parts[*c].volume())) {
+                on[j] = true;
+            }
+        }
+        let chosen: Vec<&Solid> = parts.iter().zip(&on).filter(|(_, on)| **on == keep).map(|(p, _)| p).collect();
+        if chosen.is_empty() {
+            return Err(if keep { "The selected face lies inside the target. Select a face where the tool sticks out." } else { "The tool does not stick out of the target on the other side." }.into());
+        }
+        for hull in bodies_of(b(&grown(tool, clearance + thickness)?) - b(body))? {
+            for p in &chosen {
+                if bodies_of(b(&hull) * b(p))?.iter().map(|s| s.volume()).sum::<f64>() > 1e-9 {
+                    walls.push(hull);
+                    break;
+                }
+            }
+        }
+    }
+    let all = |v: &[Solid], mut acc: Boolean<Solid>, add: bool| {
+        for s in v {
+            acc = if add { acc + b(s) } else { acc - b(s) };
+        }
+        acc
+    };
+    let before = body.volume();
+    let joined = cleaned(bodies_of(all(&walls, b(body), true))?);
+    let mut made = vec![];
+    for s in &joined {
+        made.extend(bodies_of(all(&spaces, b(s), false))?);
+    }
+    let made = cleaned(made);
+    if made.is_empty() {
+        return Err("Nothing is left of the target body.".into());
+    }
+    if cut && made.len() == 1 && (made[0].volume() - before).abs() < 1e-9 * before {
+        return Err("The tool body does not meet the target body.".into());
+    }
+    state.body.splice(t..=t, made);
+    // Only for the preview: an indent cannot be patterned.
+    let (solids, op) = if cut { (spaces, Op::Cut) } else { (walls, Op::Add) };
+    state.tools.insert(f.id, Rc::new(Tool { solids, op }));
+    Ok(())
 }
 
 fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickness: f64, flip: bool) -> Result<(), String> {

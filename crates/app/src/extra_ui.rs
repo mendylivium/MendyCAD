@@ -218,6 +218,19 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             _ => false,
         },
         Extra::Curve { .. } => false,
+        Extra::Indent { target, faces, .. } => match (body.filter(|m| !m.surface), face) {
+            (Some(m), _) if slot == 0 => {
+                *target = Some(m);
+                next = 1;
+                true
+            }
+            (Some(m), Some(i)) if !target.as_ref().is_some_and(|t| near(t, &m)) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            _ => false,
+        },
         Extra::SurfaceExtrude { sketch: to, .. } => match sketch {
             Some(id) => {
                 *to = id;
@@ -320,6 +333,13 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         }
         Extra::Curve { .. } => {}
         Extra::DeleteFace { faces, .. } => r.from(faces),
+        Extra::Indent { target, faces, .. } => {
+            if slot == 0 {
+                *target = None;
+            } else {
+                r.from(faces);
+            }
+        }
         Extra::Wrap { sketch, face, .. } => {
             if slot == 0 {
                 *sketch = NO_SKETCH;
@@ -347,6 +367,8 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => body(bodies.get(i)),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
+        Extra::Indent { target, .. } if slot == 0 => body(target.as_ref()),
+        Extra::Indent { faces, .. } => face(faces.get(i)),
         Extra::Wrap { face: f, .. } if slot == 1 => face(f.as_ref()),
         Extra::FillPattern { face: f, .. } if slot == 0 => face(f.as_ref()),
         _ => None,
@@ -537,6 +559,26 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Options", |ui| {
                 ui.radio_value(patch, false, "Delete");
                 ui.radio_value(patch, true, "Delete and Patch");
+            });
+        }
+        Extra::Indent { target, faces, keep, cut, thickness, clearance } => {
+            group_opt(ui, "Selections", |ui| {
+                ui.label("Target body");
+                boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the body to form");
+                ui.label("Tool body region");
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 1, &items, "Click a face of the tool, on the side to go round");
+                ui.add_enabled_ui(!*cut, |ui| {
+                    ui.radio_value(keep, true, "Keep selections");
+                    ui.radio_value(keep, false, "Remove selections");
+                });
+                ui.checkbox(cut, "Cut");
+            });
+            group_opt(ui, "Parameters", |ui| {
+                if !*cut {
+                    mm_field(ui, "Thickness", thickness, 0.001);
+                }
+                mm_field(ui, "Clearance", clearance, 0.0);
             });
         }
         Extra::Wrap { sketch, face, thickness, deboss } => {
