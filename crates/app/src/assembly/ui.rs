@@ -169,6 +169,16 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if item(ui, "Mass Properties...") {
                         cad.mass_props = true;
                     }
+                    if !platform::WEB && item(ui, "AI Assistant") {
+                        cad.ai_open = true;
+                        cad.ai_focus = true;
+                    }
+                    if !platform::WEB && item(ui, "AI Assistant Settings...") {
+                        cad.ai_settings = true;
+                    }
+                    if !platform::WEB && item(ui, "AI Access (MCP)...") {
+                        cad.mcp_open = true;
+                    }
                     if item(ui, "Options...") {
                         cad.options = true;
                     }
@@ -200,6 +210,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             if q(ui, Icon::Rebuild, true, "Rebuild (Ctrl+B)") {
                 cad.needs_rebuild = true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::ai::toggle(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });
@@ -303,6 +315,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
 /// What a click on a row asks for.
 enum Row {
     Pick(Sel),
+    Comment(Sel),
     Toggle(u32),
     Comp(u32, Do),
     EditMate(u32),
@@ -363,9 +376,19 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some(Row::Comp(c.id, Do::Open));
         }
         let mut chosen = None;
-        r.context_menu(|ui| chosen = comp_menu(ui, c));
+        let mut comment = false;
+        r.context_menu(|ui| {
+            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+                comment = true;
+                ui.close();
+            }
+            chosen = comp_menu(ui, c);
+        });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
+        }
+        if comment {
+            todo = Some(Row::Comment(sel));
         }
         if open {
             for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
@@ -426,6 +449,10 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some(Row::EditMate(m.id));
         }
         r.context_menu(|ui| {
+            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+                todo = Some(Row::Comment(s));
+                ui.close();
+            }
             if ui.button("Edit Feature").clicked() {
                 todo = Some(Row::EditMate(m.id));
                 ui.close();
@@ -463,6 +490,10 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }
         Some(Row::Comp(c, d)) => act(cad, c, d),
+        Some(Row::Comment(s)) => {
+            let p = ui.ctx().pointer_latest_pos().unwrap_or_default();
+            crate::ui::begin_comment(cad, s, p);
+        }
         Some(Row::EditMate(m)) => start_mate(cad, Some(m)),
         Some(Row::EditPattern(p)) => start_pattern(cad, Repeat::Linear, Some(p)),
         Some(Row::SuppressMate(id)) => change(cad, |asm| {
@@ -768,6 +799,13 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     let r = egui::Area::new("asm_menu".into()).fixed_pos(pos2(at.x, at.y)).order(egui::Order::Foreground).constrain(true).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(140.0);
+            let w = &mut ui.visuals_mut().widgets;
+            (w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (Color32::TRANSPARENT, Stroke::NONE);
+            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+                close = true;
+                let on = comp.map(Sel::Comp).into_iter().collect();
+                cad.ai_comment = Some(crate::state::AiComment { on, point: None, sheet: None, text: String::new(), pick: true, at, fresh: true });
+            }
             if let Some(c) = &c {
                 ui.label(egui::RichText::new(cad.asm.as_ref().map_or(String::new(), |a| a.a.comp_name(c.id))).weak());
                 todo = comp_menu(ui, c);

@@ -66,7 +66,6 @@ pub struct Eval {
     /// Bumped when the shown mesh changes without a rebuild.
     pub version: u64,
     // ---- sketch dialogs ----
-    pub open_ends: Vec<DVec2>,
     pub curve_open: bool,
     pub curve: (String, f64, f64),
     pub relations: bool,
@@ -92,7 +91,6 @@ impl Default for Eval {
             draft_deg: 1.0,
             thin: 2.0,
             version: 0,
-            open_ends: vec![],
             curve_open: false,
             curve: ("10 * sin(x * 9)".to_string(), 0.0, 40.0),
             relations: false,

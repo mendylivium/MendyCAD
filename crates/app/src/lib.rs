@@ -11,9 +11,14 @@ mod evaluate;
 mod extra_ui;
 mod home;
 mod icons;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ai;
 mod part_mode;
 pub mod platform;
 mod recent;
+mod repair_ui;
 mod scene;
 mod sketch_mode;
 mod splash;
@@ -113,6 +118,7 @@ fn desktop_only(_app: &mut App) {
         // second regardless, for what notices changes by looking.
         _app.insert_resource(WinitSettings { focused_mode: UpdateMode::reactive(Duration::from_millis(100)), unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(500)) });
         _app.add_systems(Update, (titlebar::window_icon, stay_awake));
+        _app.add_plugins(mcp::plugin);
     }
 }
 
@@ -121,7 +127,7 @@ fn desktop_only(_app: &mut App) {
 #[allow(clippy::too_many_arguments)]
 fn stay_awake(cad: Res<state::Cad>, cams: Query<&camera::CadCamera>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, mut moved: MessageReader<bevy::input::mouse::MouseMotion>, mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, mut left: Local<u32>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
     let input = moved.read().count() + wheel.read().count() > 0 || mouse.get_pressed().next().is_some() || keys.get_pressed().next().is_some();
-    let busy = cad.needs_rebuild || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
+    let busy = ai::chat().busy() && cad.ai_open || cad.needs_rebuild || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
     if input || busy {
         *left = 20;
     }
@@ -193,8 +199,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Some(e) = std::env::var("MENDY_OFFSET").ok().and_then(|v| v.parse().ok()) {
             ui::set_tool(&mut cad, state::SketchTool::Offset);
             if let Some(s) = &mut cad.sketch {
-                s.ts.offset_pick = Some(e);
-                s.ts.offset_side = Some(mendy_document::DVec2::ZERO);
+                s.ts.offset_picks = vec![e];
             }
         }
         if let Ok(c) = std::env::var("MENDY_CMD") {

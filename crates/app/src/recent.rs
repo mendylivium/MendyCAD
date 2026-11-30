@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard};
 use bevy::prelude::*;
 use bevy_egui::egui;
 use mendy_document::plot::{self, Prim};
-use mendy_document::DVec2;
+use mendy_document::{DVec2, DVec3};
 
 use crate::commands::KernelRes;
 use crate::icons::Icon;
@@ -84,7 +84,7 @@ impl Entry {
 static LIST: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 
 /// Where they are remembered; the browser has no files to come back to.
-fn dir() -> Option<PathBuf> {
+pub fn dir() -> Option<PathBuf> {
     if platform::WEB || cfg!(test) {
         return None;
     }
@@ -216,7 +216,7 @@ pub fn update(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
     let Some(path) = drawing.clone().unwrap_or_else(|| cad.path.clone()) else { return };
     let path = std::path::absolute(&path).unwrap_or(path);
     let Some(kind) = Kind::of(&path.to_string_lossy()) else { return };
-    let pixels = if drawing.is_some() { crate::drawing::front_page(&mut cad, &kernel.0).map(|p| sheet(&p)) } else { Some(model(&cad)) };
+    let pixels = if drawing.is_some() { crate::drawing::front_page(&mut cad, &kernel.0).map(|p| sheet(&p, W, H)) } else { Some(model(&cad, crate::camera::StdView::Trimetric.rotation(), W, H)) };
     if let (Some(px), Some(f)) = (pixels, picture_file(&path)) {
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -241,8 +241,8 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(top: [f32; 3], bottom: [f32; 3]) -> Canvas {
-        let (w, h) = (W * FINE, H * FINE);
+    fn new(w: usize, h: usize, top: [f32; 3], bottom: [f32; 3]) -> Canvas {
+        let (w, h) = (w * FINE, h * FINE);
         let px = (0..w * h).map(|i| mix(top, bottom, (i / w) as f32 / h as f32)).collect();
         Canvas { w, h, px, depth: vec![f32::INFINITY; w * h] }
     }
@@ -321,9 +321,10 @@ impl Canvas {
     }
 
     fn finish(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(W * H * 3);
-        for y in 0..H {
-            for x in 0..W {
+        let (w, h) = (self.w / FINE, self.h / FINE);
+        let mut out = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
                 for c in 0..3 {
                     let sum: f32 = (0..FINE * FINE).map(|k| self.px[(y * FINE + k / FINE) * self.w + x * FINE + k % FINE][c]).sum();
                     out.push((sum / (FINE * FINE) as f32 * 255.0).round().clamp(0.0, 255.0) as u8);
@@ -343,11 +344,41 @@ fn shade(c: &plot::Rgb, light: f32) -> [f32; 3] {
     mix(c.map(|v| f32::from(v) / 255.0), [1.0; 3], light)
 }
 
-/// A part or an assembly, as the view it opens in shows it.
-fn model(cad: &Cad) -> Vec<u8> {
-    let mut c = Canvas::new([0.85, 0.89, 0.95], [0.97, 0.98, 0.99]);
+/// A part or an assembly, seen from somewhere.
+pub fn model(cad: &Cad, view: Quat, w: usize, h: usize) -> Vec<u8> {
+    marked(cad, view, w, h, &[], None)
+}
+
+/// The number of a comment, in a red ring around its place.
+fn mark(c: &mut Canvas, at: Vec2, number: usize) {
+    const RED: [f32; 3] = [0.84, 0.15, 0.15];
+    let r = c.w.min(c.h) as f32 / 26.0;
+    let ring = |r: f32| -> Vec<Vec2> { (0..40).map(|i| at + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 40.0) * r).collect() };
+    c.fill(&[ring(r), ring(r * 0.78)], RED);
+    let tag = at + Vec2::new(r * 1.5, -r * 1.5);
+    let disk: Vec<Vec2> = (0..40).map(|i| tag + Vec2::from_angle(i as f32 * std::f32::consts::TAU / 40.0) * r).collect();
+    c.fill(&[disk], RED);
+    let size = r as f64 * 1.1;
+    let digits: Vec<Vec<Vec2>> = plot::text_polys(DVec2::ZERO, size, &number.to_string(), 0.0, 0.5).into_iter().map(|p| p.into_iter().map(|q| tag + Vec2::new(q.x as f32, (size * 0.5 - q.y) as f32)).collect()).collect();
+    c.fill(&digits, [1.0; 3]);
+}
+
+/// The same, with a comment marked, and what it is on in another color.
+pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel], place: Option<(DVec3, usize)>) -> Vec<u8> {
+    use crate::state::Sel;
+    // A face says more than the whole it belongs to.
+    let exact = on.iter().any(|s| matches!(s, Sel::Face(_) | Sel::Edge(_)));
+    let lit = |f: usize| {
+        on.iter().any(|s| match s {
+            Sel::Face(i) => *i == f,
+            Sel::Body(b) if !exact => cad.out.faces.get(f).is_some_and(|x| x.solid == *b),
+            Sel::Comp(c) if !exact => cad.asm.as_ref().is_some_and(|a| cad.out.faces.get(f).is_some_and(|x| a.bodies_of(*c).contains(&x.solid))),
+            _ => false,
+        })
+    };
+    let mut c = Canvas::new(w, h, [0.85, 0.89, 0.95], [0.97, 0.98, 0.99]);
     let out = &cad.out;
-    let rot = crate::camera::StdView::Trimetric.rotation().inverse();
+    let rot = view.inverse();
     let shown = |solid: usize| !cad.body_hidden(solid);
     let mesh = &out.mesh;
     let seen = |f: usize| out.faces.get(f).is_none_or(|f| shown(f.solid));
@@ -378,23 +409,36 @@ fn model(cad: &Cad) -> Vec<u8> {
         if !seen(mesh.tri_face[ti]) {
             continue;
         }
-        let color = cad.tint.get(ti).map_or(cad.doc.color, |t| srgb(*t));
+        let color = if lit(mesh.tri_face[ti]) { [1.0, 0.62, 0.25] } else { cad.tint.get(ti).map_or(cad.doc.color, |t| srgb(*t)) };
         // Lit from both sides: surfaces have no inside.
         let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(mesh.normals[t[i] as usize])).dot(sun).abs());
         c.triangle([0, 1, 2].map(|i| put(pos[t[i] as usize])), light, color);
     }
-    for e in out.edges.iter().filter(|e| shown(e.solid)) {
+    for (i, e) in out.edges.iter().enumerate().filter(|e| shown(e.1.solid)) {
+        let lit = on.contains(&Sel::Edge(i));
         let pts: Vec<Vec3> = e.points.iter().map(|p| put(rot * p.as_vec3())).collect();
         for w in pts.windows(2) {
-            c.line(w[0], w[1], 2.0, 1.5, [0.13, 0.15, 0.19]);
+            if lit {
+                c.line(w[0], w[1], 7.0, 1e6, [0.95, 0.4, 0.0]);
+            } else {
+                c.line(w[0], w[1], 2.0, 1.5, [0.13, 0.15, 0.19]);
+            }
         }
+    }
+    if let Some((p, n)) = place {
+        let q = put(rot * p.as_vec3());
+        mark(&mut c, Vec2::new(q.x, q.y), n);
     }
     c.finish()
 }
 
 /// A drawing: its sheet on a table.
-fn sheet(page: &plot::Page) -> Vec<u8> {
-    let mut c = Canvas::new([0.80, 0.83, 0.88], [0.86, 0.88, 0.92]);
+pub fn sheet(page: &plot::Page, w: usize, h: usize) -> Vec<u8> {
+    sheet_marked(page, w, h, None)
+}
+
+pub fn sheet_marked(page: &plot::Page, w: usize, h: usize, place: Option<(DVec2, usize)>) -> Vec<u8> {
+    let mut c = Canvas::new(w, h, [0.80, 0.83, 0.88], [0.86, 0.88, 0.92]);
     let k = (c.w as f64 * 0.92 / page.size.x).min(c.h as f64 * 0.9 / page.size.y);
     let mid = DVec2::new(c.w as f64, c.h as f64) / 2.0;
     let put = |p: &DVec2| Vec2::new((mid.x + (p.x - page.size.x / 2.0) * k) as f32, (mid.y - (p.y - page.size.y / 2.0) * k) as f32);
@@ -419,6 +463,10 @@ fn sheet(page: &plot::Page) -> Vec<u8> {
             }
         }
     }
+    if let Some((q, n)) = place {
+        let q = put(&q);
+        mark(&mut c, q, n);
+    }
     c.finish()
 }
 
@@ -439,7 +487,7 @@ mod tests {
     /// A triangle in front of another hides it, and lines behind both.
     #[test]
     fn nearest_wins() {
-        let mut c = Canvas::new([1.0; 3], [1.0; 3]);
+        let mut c = Canvas::new(W, H, [1.0; 3], [1.0; 3]);
         let tri = |z: f32| [Vec3::new(10.0, 10.0, z), Vec3::new(400.0, 10.0, z), Vec3::new(10.0, 300.0, z)];
         c.triangle(tri(1.0), [1.0; 3], [1.0, 0.0, 0.0]);
         c.triangle(tri(5.0), [1.0; 3], [0.0, 1.0, 0.0]);

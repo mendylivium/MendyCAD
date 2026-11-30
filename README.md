@@ -24,7 +24,7 @@ mouse and keyboard habits.
 
 ![A flange modeled in Mendy CAD](docs/images/part.png)
 
-> **Early software.** Mendy CAD is at version 0.3. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.4. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -53,7 +53,7 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 
 | Area | What you can do |
 |---|---|
-| **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines and text; trim, extend, offset, mirror, fillet, chamfer, convert entities |
+| **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines and text; trim, extend, offset (with an outer silhouette of letters and faces, for keychain bases), mirror, fillet, chamfer, convert entities |
 | **Relations** | Coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, concentric, equal, midpoint, symmetric, fix |
 | **Boss and cut** | Extrude, revolve, sweep, loft; draft, thin walls, two directions, up to a surface or vertex |
 | **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, Hole Wizard, scale |
@@ -66,6 +66,8 @@ The flange above is included as [examples/flange.mendy](examples/flange.mendy).
 | **Assemblies** | Insert parts, drag and rotate them; subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision and body tables; title block, several sheets |
 | **Start page** | Recent parts, assemblies and drawings, each with a picture |
+| **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access) |
+| **AI assistant** | Chat beside the model: say what to build, and it does it. With your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
 | **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
 
 Units are millimeters.

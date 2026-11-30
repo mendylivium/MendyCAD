@@ -20,6 +20,10 @@ bevy = { version = "0.20", default-features = false }
 bevy = "0.20"
 bevy_egui = "0.43"
 rfd = "0.18"
+# Pictures for AI programs.
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+# The AI assistant talks to the provider the user chose.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Only for the window icon; the version must be the one Bevy uses.
 winit = { version = "0.30", default-features = false }
 

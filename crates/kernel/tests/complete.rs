@@ -163,8 +163,9 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let p = [v(0., 0.), v(10., 0.), v(10.1, 0.1), v(10., 10.)].map(|q| s.add_point(q));
     s.add_line(p[0], p[1], false);
     s.add_line(p[2], p[3], false);
-    let (ends, pairs) = open_ends(&s);
-    assert_eq!((ends.len(), pairs.len()), (4, 1));
+    // Of its four ends, two nearly meet.
+    let kinds: Vec<&str> = mendy_document::repair::find(&s, 0.5).iter().map(|p| p.title()).collect();
+    assert_eq!(kinds, ["Two point gap", "Open end", "Open end"]);
     split_entity(&mut s, 0, v(4., 0.)).unwrap();
     assert_eq!(s.live_entities().count(), 3);
     let e = equation_curve(&mut s, "x ^ 2 / 10", 0., 10., &mut |n: &str| Err(n.to_string())).unwrap();

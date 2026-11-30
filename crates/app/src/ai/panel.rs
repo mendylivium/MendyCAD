@@ -1,0 +1,364 @@
+//! The chat, on the right side of the window.
+
+use bevy_egui::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, pos2, text::LayoutJob, vec2};
+
+use super::settings::PROVIDERS;
+use super::{Item, chat};
+use crate::state::Cad;
+
+const INK: Color32 = Color32::from_rgb(30, 32, 36);
+const WEAK: Color32 = Color32::from_rgb(110, 115, 125);
+const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
+const LINE: Color32 = Color32::from_rgb(205, 208, 214);
+const VIOLET: Color32 = Color32::from_rgb(112, 72, 200);
+
+/// Two sparkles.
+fn sparkle(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
+    for (c, r) in [(c + vec2(-0.1 * r, 0.1 * r), r * 0.85), (c + vec2(0.75 * r, -0.7 * r), r * 0.35)] {
+        let pts: Vec<egui::Pos2> = (0..8).map(|i| c + egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * if i % 2 == 0 { r } else { r * 0.32 }).collect();
+        // Not convex: each point of the star by itself.
+        for i in [0, 2, 4, 6] {
+            p.add(egui::Shape::convex_polygon(vec![c, pts[(i + 7) % 8], pts[i], pts[i + 1]], color, Stroke::NONE));
+        }
+    }
+}
+
+/// The button that shows and hides the chat.
+pub fn toggle(ui: &mut egui::Ui, cad: &mut Cad) {
+    let (r, resp) = ui.allocate_exact_size(vec2(46.0, 22.0), egui::Sense::click());
+    if cad.ai_open || resp.hovered() {
+        let (fill, line) = if cad.ai_open { (Color32::from_rgb(228, 220, 250), Color32::from_rgb(170, 145, 225)) } else { (Color32::from_rgb(238, 233, 250), Color32::from_rgb(200, 185, 235)) };
+        ui.painter().rect(r, 4.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    }
+    sparkle(ui.painter(), pos2(r.left() + 14.0, r.center().y), 7.0, VIOLET);
+    ui.painter().text(pos2(r.left() + 26.0, r.center().y), egui::Align2::LEFT_CENTER, "AI", FontId::proportional(12.5), VIOLET);
+    if resp.on_hover_text("AI Assistant: say what it should build").clicked() {
+        cad.ai_open = !cad.ai_open;
+        cad.ai_focus = cad.ai_open;
+    }
+}
+
+/// Simple Markdown as a text: bold, code, lists and headings.
+pub(super) fn markdown(text: &str, size: f32, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let plain = |color| egui::TextFormat { font_id: FontId::proportional(size), color, line_height: Some(size * 1.4), ..Default::default() };
+    let code_format = || egui::TextFormat { font_id: FontId::monospace(size - 1.0), color: INK, valign: egui::Align::Center, background: Color32::from_rgb(232, 234, 240), line_height: Some(size * 1.4), ..Default::default() };
+    let mut fence = false;
+    let mut first = true;
+    for line in text.trim().lines() {
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if !first {
+            job.append("\n", 0.0, plain(INK));
+        }
+        first = false;
+        if fence {
+            job.append(line, 0.0, code_format());
+            continue;
+        }
+        let t = line.trim_start();
+        let (t, head) = match t.trim_start_matches('#') {
+            h if h.len() < t.len() && h.starts_with(' ') => (h.trim_start(), true),
+            _ => (t, false),
+        };
+        let t = match t.strip_prefix("- ").or(t.strip_prefix("* ")) {
+            Some(rest) => {
+                job.append("•  ", if line.starts_with("  ") { 20.0 } else { 6.0 }, plain(WEAK));
+                rest
+            }
+            None => t,
+        };
+        // Bold has no font of its own: it is darker blue.
+        let strong = Color32::from_rgb(0, 60, 140);
+        for (i, part) in t.split("**").enumerate() {
+            for (k, x) in part.split('`').enumerate() {
+                if !x.is_empty() {
+                    let f = if k % 2 == 1 { code_format() } else { plain(if i % 2 == 1 || head { strong } else { INK }) };
+                    job.append(x, 0.0, f);
+                }
+            }
+        }
+    }
+    job
+}
+
+pub fn panel(root: &mut egui::Ui, cad: &mut Cad) {
+    if !cad.ai_open {
+        return;
+    }
+    let mut focus = std::mem::take(&mut cad.ai_focus);
+    egui::Panel::right("ai_panel").resizable(true).default_size(330.0).min_size(260.0).max_size(620.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 252)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
+        // The head.
+        egui::Frame::new().inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                sparkle(ui.painter(), r.center(), 8.0, VIOLET);
+                ui.label(RichText::new("AI Assistant").size(14.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("×").size(16.0)).frame(false)).on_hover_text("Close").clicked() {
+                        cad.ai_open = false;
+                    }
+                    if ui.small_button("Settings").clicked() {
+                        cad.ai_settings = true;
+                    }
+                    let some = !chat().items.is_empty();
+                    if ui.add_enabled(some, egui::Button::new("New chat").small()).on_hover_text("Forget this conversation. The model stays as it is.").clicked() {
+                        chat().clear();
+                        focus = true;
+                    }
+                });
+            });
+        });
+        let y = ui.cursor().top() - ui.spacing().item_spacing.y;
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, LINE));
+        let (ready, busy, name, model, used) = {
+            let mut c = chat();
+            let s = c.settings();
+            let (r, n, m) = (s.ready(), PROVIDERS[s.provider].name, s.model().to_string());
+            (r, c.busy(), n, m, c.used)
+        };
+        // The box to write in, at the bottom.
+        egui::Panel::bottom("ai_input").show_separator_line(false).frame(egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 8 })).show(ui, |ui| {
+            if ready {
+                input(ui, cad, busy, focus);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Label::new(RichText::new(if model.is_empty() { name } else { &model }).size(11.0).color(WEAK)).truncate());
+                    if used.0 > 0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{} in, {} out", count(used.0), count(used.1))).size(11.0).color(WEAK)).on_hover_text("Tokens of this chat. Parts that repeat cost less.");
+                        });
+                    }
+                });
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("ai_chat").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !ready {
+                    welcome(ui, cad);
+                } else if chat().items.is_empty() {
+                    ideas(ui, cad);
+                }
+                items(ui, busy);
+            });
+        });
+    });
+}
+
+fn count(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.2}M", n as f64 / 1e6),
+    }
+}
+
+fn welcome(ui: &mut egui::Ui, cad: &mut Cad) {
+    ui.add_space(30.0);
+    ui.vertical_centered(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), egui::Sense::hover());
+        sparkle(ui.painter(), r.center(), 24.0, VIOLET);
+        ui.add_space(6.0);
+        ui.label(RichText::new("Tell the AI what to build").size(16.0).strong());
+        ui.add_space(4.0);
+        ui.label(RichText::new("It draws, extrudes and changes the model for you, right here. It needs an API key from Claude, ChatGPT, Gemini or another provider.").color(WEAK));
+        ui.add_space(12.0);
+        if ui.add(egui::Button::new(RichText::new("Set up the API key...").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(170.0, 30.0))).clicked() {
+            cad.ai_settings = true;
+        }
+    });
+}
+
+fn ideas(ui: &mut egui::Ui, cad: &mut Cad) {
+    ui.add_space(8.0);
+    ui.label(RichText::new("What should we make?").size(15.0).strong());
+    ui.label(RichText::new("Write in any language. What it does can be undone with Ctrl+Z. To point at something, right-click it in the model: Add Comment for AI.").color(WEAK));
+    ui.add_space(8.0);
+    for t in ["A plate of 80 × 50 × 6 mm with four 5 mm holes, 8 mm from the corners", "Round all outer edges by 2 mm", "Check this model: is anything wrong with it?", "Make a drawing of this with dimensions"] {
+        let b = egui::Button::new(RichText::new(t).color(INK)).wrap().fill(Color32::WHITE).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).min_size(vec2(ui.available_width(), 30.0));
+        if ui.add(b).clicked() {
+            cad.ai_text = t.into();
+            cad.ai_focus = true;
+        }
+    }
+}
+
+fn bubble<R>(ui: &mut egui::Ui, fill: Color32, line: Color32, left: i8, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, line))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(9, 6))
+        .outer_margin(Margin { left, right: 0, top: 4, bottom: 4 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+fn items(ui: &mut egui::Ui, busy: bool) {
+    let mut reply = None;
+    let mut c = chat();
+    let last = c.items.len();
+    for (n, item) in c.items.iter().enumerate() {
+        match item {
+            Item::User(t, with) => bubble(ui, Color32::from_rgb(222, 234, 250), Color32::from_rgb(190, 212, 240), 28, |ui| {
+                for w in with {
+                    ui.add(egui::Label::new(RichText::new(w).size(11.5).color(Color32::from_rgb(170, 40, 40))).truncate()).on_hover_text(w);
+                }
+                if t.is_empty() {
+                    return;
+                }
+                ui.add(egui::Label::new(RichText::new(t).size(13.0).color(INK)).wrap());
+            }),
+            Item::Ai(t) if t.trim().is_empty() => {}
+            Item::Ai(t) => {
+                ui.add_space(3.0);
+                let job = markdown(t, 13.0, ui.available_width());
+                ui.add(egui::Label::new(job).wrap());
+                ui.add_space(3.0);
+            }
+            Item::Tool { name, about, done } => {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                    let c = r.center();
+                    let p = ui.painter();
+                    match done {
+                        None => {
+                            p.circle_stroke(c, 5.0, Stroke::new(1.5, VIOLET));
+                        }
+                        Some(Ok(())) => {
+                            let s = Stroke::new(1.8, Color32::from_rgb(20, 140, 60));
+                            p.line_segment([c + vec2(-4.5, 0.0), c + vec2(-1.0, 3.5)], s);
+                            p.line_segment([c + vec2(-1.0, 3.5), c + vec2(5.0, -4.0)], s);
+                        }
+                        Some(Err(_)) => {
+                            let s = Stroke::new(1.6, Color32::from_rgb(200, 120, 0));
+                            p.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], s);
+                            p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], s);
+                        }
+                    }
+                    let mut label = name.clone();
+                    if let Some(f) = label.get_mut(0..1) {
+                        f.make_ascii_uppercase();
+                    }
+                    let t = if about.is_empty() { label } else { format!("{label}: {about}") };
+                    let r = ui.add(egui::Label::new(RichText::new(t).size(12.0).color(WEAK)).truncate());
+                    if let Some(Err(e)) = done {
+                        r.on_hover_text(e);
+                    }
+                });
+            }
+            Item::Ask { what, answer } => bubble(ui, Color32::from_rgb(255, 247, 224), Color32::from_rgb(230, 200, 120), 0, |ui| {
+                ui.add(egui::Label::new(RichText::new(format!("{what}?")).size(13.0).color(INK)).wrap());
+                match answer {
+                    None => {
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new("Allow").min_size(vec2(70.0, 24.0))).clicked() {
+                                reply = Some(true);
+                            }
+                            if ui.add(egui::Button::new("Don't allow").min_size(vec2(84.0, 24.0))).clicked() {
+                                reply = Some(false);
+                            }
+                        });
+                    }
+                    Some(yes) => {
+                        ui.label(RichText::new(if *yes { "Allowed" } else { "Not allowed" }).size(11.5).color(WEAK));
+                    }
+                }
+            }),
+            Item::Note(t) => {
+                ui.add(egui::Label::new(RichText::new(t).size(12.0).italics().color(WEAK)).wrap());
+            }
+            Item::Error(t) => bubble(ui, Color32::from_rgb(253, 236, 236), Color32::from_rgb(235, 180, 180), 0, |ui| {
+                ui.add(egui::Label::new(RichText::new(t).size(12.5).color(Color32::from_rgb(160, 20, 20))).wrap());
+            }),
+        }
+        let waits = matches!(item, Item::Ask { answer: None, .. });
+        if n + 1 == last && busy && !waits {
+            dots(ui);
+        }
+    }
+    if let Some(yes) = reply {
+        c.reply(yes);
+    }
+}
+
+/// It thinks.
+fn dots(ui: &mut egui::Ui) {
+    let t = ui.input(|i| i.time);
+    let (r, _) = ui.allocate_exact_size(vec2(40.0, 18.0), egui::Sense::hover());
+    for i in 0..3 {
+        let k = ((t * 4.0 - i as f64 * 0.7).sin() * 0.5 + 0.5) as f32;
+        ui.painter().circle_filled(pos2(r.left() + 6.0 + i as f32 * 10.0, r.center().y), 2.0 + k, VIOLET.gamma_multiply(0.35 + 0.65 * k));
+    }
+}
+
+/// What will be sent along.
+fn chips(ui: &mut egui::Ui) {
+    let mut gone = None;
+    let mut c = chat();
+    for (i, a) in c.attached.iter().enumerate() {
+        egui::Frame::new().fill(Color32::from_rgb(250, 238, 238)).stroke(Stroke::new(1.0, Color32::from_rgb(230, 190, 190))).corner_radius(5.0).inner_margin(Margin::symmetric(5, 2)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if a.number > 0 {
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 9.0, Color32::from_rgb(214, 48, 49));
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, a.number, FontId::proportional(11.0), Color32::WHITE);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("×").size(14.0)).frame(false)).on_hover_text("Remove").clicked() {
+                        gone = Some(i);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&a.title).size(12.0).color(INK)).truncate()).on_hover_text(&a.title);
+                    });
+                });
+            });
+        });
+    }
+    if let Some(i) = gone {
+        c.attached.remove(i);
+    }
+}
+
+fn input(ui: &mut egui::Ui, cad: &mut Cad, busy: bool, focus: bool) {
+    let id = egui::Id::new("ai_text");
+    let send_key = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let mut send = send_key && !busy;
+    egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(170, 176, 190))).corner_radius(8.0).inner_margin(Margin::same(6)).show(ui, |ui| {
+        chips(ui);
+        egui::ScrollArea::vertical().id_salt("ai_text_scroll").max_height(140.0).show(ui, |ui| {
+            let e = egui::TextEdit::multiline(&mut cad.ai_text).id(id).hint_text("Tell the AI what to build...").desired_rows(2).desired_width(f32::INFINITY).frame(egui::Frame::NONE).font(FontId::proportional(13.0));
+            let r = ui.add(e);
+            if focus {
+                r.request_focus();
+            }
+        });
+        ui.horizontal(|ui| {
+            let tip = "Attach pictures or text files. To comment on a place of the model, right-click it.";
+            if ui.add(egui::Button::new("+ Attach").min_size(vec2(58.0, 24.0))).on_hover_text(tip).clicked() {
+                super::attach::pick_file();
+            }
+            ui.label(RichText::new("Enter sends").size(10.5).color(WEAK)).on_hover_text("Shift+Enter: new line");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if busy {
+                    if ui.add(egui::Button::new(RichText::new("Stop").color(Color32::WHITE)).fill(Color32::from_rgb(190, 60, 60)).min_size(vec2(58.0, 24.0))).clicked() {
+                        chat().stop();
+                    }
+                } else {
+                    let some = !cad.ai_text.trim().is_empty() || !chat().attached.is_empty();
+                    send |= ui.add_enabled(some, egui::Button::new(RichText::new("Send").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(58.0, 24.0))).clicked();
+                }
+            });
+        });
+    });
+    if send && (!cad.ai_text.trim().is_empty() || !chat().attached.is_empty()) {
+        let t = std::mem::take(&mut cad.ai_text);
+        chat().send(&t);
+    }
+}

@@ -78,7 +78,19 @@ pub struct XformParams {
     pub count: u32,
 }
 
+impl ToolState {
+    /// Has anything been picked for a tool that waits for OK?
+    pub fn pending(&self) -> bool {
+        !self.offset_picks.is_empty() || !self.offset_shapes.is_empty() || !self.corners.is_empty() || !self.convert.is_empty() || !self.mirror_list.is_empty() || self.mirror_axis.is_some()
+    }
+}
+
 impl SketchTool {
+    /// Tools that collect picks, and do nothing until OK.
+    pub fn waits(self) -> bool {
+        matches!(self, SketchTool::Offset | SketchTool::Fillet | SketchTool::Chamfer | SketchTool::Convert | SketchTool::Mirror | SketchTool::Xform(_))
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SketchTool::Select => "Select",
@@ -130,11 +142,17 @@ pub struct ToolState {
     /// Line tool switched to a tangent arc (A key, or hovering back over the start).
     pub arc_mode: bool,
     pub left_start: bool,
-    /// Offset Entities: the picked entity.
-    pub offset_pick: Option<EntityId>,
-    /// Where the offset goes, and whether Reverse has fixed that.
+    /// Offset Entities: what was picked, the side that was clicked, if any,
+    /// and whether it is reversed.
+    pub offset_picks: Vec<EntityId>,
     pub offset_side: Option<DVec2>,
-    pub offset_locked: bool,
+    pub offset_flip: bool,
+    /// Model faces and sketch texts (by their points) to offset.
+    pub offset_shapes: Vec<Sel>,
+    /// Sketch Fillet and Chamfer: pairs of lines.
+    pub corners: Vec<(EntityId, EntityId)>,
+    /// Convert Entities: model edges and faces.
+    pub convert: Vec<Sel>,
     /// Mirror Entities: what to mirror, about which line, and which of the two
     /// selection boxes is active.
     pub mirror_list: Vec<EntityId>,
@@ -148,6 +166,21 @@ pub enum AfterSketch {
     None,
     Command(CadCmd),
     Hole(HoleParams),
+}
+
+/// A comment for the assistant that is being written: on what, where in the
+/// model, or where on the sheet (with its name, and the sheet as it looks).
+#[derive(Clone, Debug)]
+pub struct AiComment {
+    pub on: Vec<Sel>,
+    pub point: Option<DVec3>,
+    pub sheet: Option<(DVec2, String, mendy_document::plot::Page)>,
+    pub text: String,
+    /// On what is under the mouse, which is still to be found.
+    pub pick: bool,
+    /// Where the mouse was.
+    pub at: Vec2,
+    pub fresh: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -365,6 +398,10 @@ pub struct Cad {
     pub fillet_radius: f64,
     pub offset_dist: f64,
     pub offset_both: bool,
+    /// Only the outline around everything picked.
+    pub offset_silhouette: bool,
+    /// Offset whole chains, rather than only what is picked.
+    pub offset_chain: bool,
     pub equations_open: bool,
     pub eq_editing: bool,
     pub eq_errors: Vec<String>,
@@ -424,6 +461,17 @@ pub struct Cad {
     /// A part on its way into the assembly, and its file.
     pub insert_next: Option<(Document, Option<assembly::Assembly>, Option<String>)>,
     pub save_bodies: Option<Box<crate::bodies::SaveBodies>>,
+    /// Repair Sketch, while its window is open.
+    pub repair: Option<Box<crate::repair_ui::Repair>>,
+    /// AI access: its window, and to turn it on or off.
+    pub mcp_open: bool,
+    /// The assistant's chat, what is being written in it, and its settings.
+    pub ai_open: bool,
+    pub ai_focus: bool,
+    pub ai_text: String,
+    pub ai_settings: bool,
+    pub ai_comment: Option<AiComment>,
+    pub mcp_switch: Option<bool>,
     /// A recent document to open next.
     pub open_next: Option<PathBuf>,
     /// What is in front was just opened or saved: remember it.
@@ -474,6 +522,8 @@ impl Default for Cad {
             fillet_radius: 2.0,
             offset_dist: 2.0,
             offset_both: false,
+            offset_silhouette: false,
+            offset_chain: true,
             equations_open: false,
             eq_editing: false,
             eq_errors: vec![],
@@ -511,6 +561,14 @@ impl Default for Cad {
             asm: None,
             tint: vec![],
             insert_next: None,
+            repair: None,
+            mcp_open: false,
+            ai_open: false,
+            ai_focus: false,
+            ai_text: String::new(),
+            ai_settings: false,
+            ai_comment: None,
+            mcp_switch: None,
             open_next: None,
             recent_note: false,
             ghost: None,

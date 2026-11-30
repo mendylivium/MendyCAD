@@ -19,6 +19,8 @@ pub enum ViewRequest {
     NormalTo(Frame),
     Std(crate::camera::StdView),
     Fit,
+    /// A place, and how much around it should be seen (mm).
+    Spot(DVec3, f64),
     Previous,
 }
 
@@ -591,12 +593,20 @@ fn unfinished(k: &FeatureKind) -> bool {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+    let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty);
+    if cad.needs_rebuild || preview || cad.insert_next.is_some() {
+        rebuild(&mut cad, &mut kernel.0);
+    }
+}
+
+/// Bring the model up to date with the document.
+pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     if cad.in_assembly() {
         if cad.insert_next.is_some() {
-            crate::assembly::place_inserted(&mut cad, &mut kernel.0);
+            crate::assembly::place_inserted(cad, kernel);
         }
         if cad.needs_rebuild {
-            crate::assembly::rebuild(&mut cad, &mut kernel.0);
+            crate::assembly::rebuild(cad, kernel);
         }
         return;
     }
@@ -626,9 +636,9 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
         };
         let skip = unfinished(&pm.draft);
         let upto = if skip { idx } else { idx + 1 };
-        let full = kernel.0.rebuild(&doc, Some(upto));
+        let full = kernel.rebuild(&doc, Some(upto));
         let err = full.errors.get(&id).cloned();
-        cad.preview_tool = if skip || err.is_some() { None } else { kernel.0.tool_mesh(id).or_else(|| kernel.0.body_mesh()) };
+        cad.preview_tool = if skip || err.is_some() { None } else { kernel.tool_mesh(id).or_else(|| kernel.body_mesh()) };
         cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
         cad.split_edges = match full.curves.get(&id) {
             Some(c) => c.clone(),
@@ -652,7 +662,7 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
             }
         }
         // Picks must refer to the model as it is before this feature.
-        let out = kernel.0.rebuild(&doc, Some(idx));
+        let out = kernel.rebuild(&doc, Some(idx));
         cad.preview_version += 1;
         cad.out = out;
         cad.refresh_hidden();
@@ -667,8 +677,8 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
         return;
     }
     let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
-    let problems = kernel.0.sync_converted(&mut cad.doc);
-    let mut out = kernel.0.rebuild(&cad.doc, upto);
+    let problems = kernel.sync_converted(&mut cad.doc);
+    let mut out = kernel.rebuild(&cad.doc, upto);
     out.errors.extend(problems);
     cad.out = out;
     cad.refresh_hidden();

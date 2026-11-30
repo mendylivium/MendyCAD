@@ -118,6 +118,8 @@ pub fn ui_system(
     if cad.home {
         crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
         status_bar(&mut root, &cad);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::ai::panel(&mut root, &mut cad);
         layout.viewport = to_rect(root.available_rect_before_wrap());
         crate::home::page(&mut root, &mut cad);
         popups(&ctx, &mut cad, &vi);
@@ -167,6 +169,10 @@ pub fn ui_system(
         status_bar(&mut root, &cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if !compact {
+        crate::ai::panel(&mut root, &mut cad);
+    }
     if assembly {
         // The menus may have closed it.
         if cad.in_assembly() {
@@ -194,13 +200,16 @@ pub fn ui_system(
         flyout_tree(&ctx, vp, &mut cad);
     }
     triad(&painter, vp, &vi);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::ai::attach::pins(&painter, &cad, &vi);
     popups(&ctx, &mut cad, &vi);
     crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
     crate::extra_ui::dialogs(&ctx, &mut cad);
     crate::bodies::window(&ctx, &mut cad);
+    crate::repair_ui::window(&ctx, &mut cad);
     modify_box(&ctx, &mut cad, &vi);
     crate::equations_ui::equations_window(&ctx, &mut cad);
-    context_menu(&ctx, &mut cad);
+    context_menu(&ctx, &mut cad, &vi);
 
     titlebar::edges(&ctx, &mut bar);
     quit |= window.finish(bar);
@@ -427,6 +436,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                                 ui.close();
                             }
                         }
+                        if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Repair Sketch...")).clicked() {
+                            crate::repair_ui::toggle(cad);
+                            ui.close();
+                        }
                         if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Mirror Entities")).clicked() {
                             sketch_mode::mirror_selected(cad);
                             ui.close();
@@ -447,6 +460,19 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                     if ui.button("Mass Properties...").clicked() {
                         cad.mass_props = true;
+                        ui.close();
+                    }
+                    if !crate::platform::WEB && ui.button("AI Assistant").clicked() {
+                        cad.ai_open = true;
+                        cad.ai_focus = true;
+                        ui.close();
+                    }
+                    if !crate::platform::WEB && ui.button("AI Assistant Settings...").clicked() {
+                        cad.ai_settings = true;
+                        ui.close();
+                    }
+                    if !crate::platform::WEB && ui.button("AI Access (MCP)...").clicked() {
+                        cad.mcp_open = true;
                         ui.close();
                     }
                     if ui.button("Options...").clicked() {
@@ -482,6 +508,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             if q(ui, Icon::Rebuild, "Rebuild (Ctrl+B)") {
                 cad.needs_rebuild = true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::ai::toggle(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });
@@ -509,13 +537,14 @@ fn delete_selected_features(cad: &mut Cad) {
 }
 
 pub fn set_tool(cad: &mut Cad, t: SketchTool) {
-    cad.eval.open_ends.clear();
+    let picked = cad.selection.clone();
     if let Some(s) = &mut cad.sketch {
         s.tool = if s.tool == t && t != SketchTool::Select { SketchTool::Select } else { t };
         s.ts = ToolState::default();
         s.modify = None;
         cad.selection.clear();
     }
+    sketch_mode::take_selection(cad, &picked);
 }
 
 /// The Sketch button: edit / exit the active sketch, start one on the
@@ -638,7 +667,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         (Icon::Relations, "Display/Delete\nRelations", Act::Relations, "Lists the relations of the sketch."),
                         (Icon::Eye, "Show/Hide\nRelations", Act::ShowRelations, "Shows or hides the relation symbols."),
                         (Icon::SmartDim, "Fully Define\nSketch", Act::FullyDefine, "Adds the relations and dimensions that are missing."),
-                        (Icon::Check2, "Repair\nSketch", Act::Repair, "Closes tiny gaps and marks open ends."),
+                        (Icon::Check2, "Repair\nSketch", Act::Repair, "Finds gaps, small, overlapping and crossing entities, shows them one by one, and closes them."),
                     ]);
                 }
                 CmTab::Surfaces => {
@@ -728,7 +757,8 @@ fn act_active(cad: &Cad, a: Act) -> bool {
         Act::Xf(k) => tool == Some(SketchTool::Xform(k)),
         Act::Curve => cad.eval.curve_open,
         Act::Relations => cad.eval.relations,
-        Act::ShowRelations | Act::FullyDefine | Act::Repair => false,
+        Act::Repair => cad.repair.is_some(),
+        Act::ShowRelations | Act::FullyDefine => false,
     }
 }
 
@@ -742,7 +772,7 @@ fn run_act(cad: &mut Cad, a: Act) {
         Act::Relations => cad.eval.relations = !cad.eval.relations,
         Act::ShowRelations => cad.show_relations = !cad.show_relations,
         Act::FullyDefine => crate::extra_ui::fully_define(cad),
-        Act::Repair => crate::extra_ui::repair(cad),
+        Act::Repair => crate::repair_ui::toggle(cad),
     }
 }
 
@@ -856,6 +886,8 @@ fn status_bar(ui: &mut egui::Ui, cad: &Cad) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new("MMGS").size(12.0).strong());
                 ui.separator();
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::mcp::badge(ui);
                 if let Some(e) = cad.eq_errors.first() {
                     ui.label(egui::RichText::new("(!) Equation error").size(12.0).color(Color32::from_rgb(200, 0, 0))).on_hover_text(e.as_str());
                     ui.separator();
@@ -898,11 +930,11 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Point => "Click to place points.".into(),
             SketchTool::SmartDim => "Select one or two entities, then click to place the dimension.".into(),
             SketchTool::TangentArc => "Click the end point of a line or arc, then the end of the tangent arc.".into(),
-            SketchTool::Fillet => "Click a corner, or two lines, to round it.".into(),
-            SketchTool::Offset if s.ts.offset_pick.is_some() => "Move to the side to offset towards, or use Reverse, then click or press Enter.".into(),
-            SketchTool::Offset => "Click an entity; its whole chain is offset.".into(),
+            SketchTool::Fillet => "Click corners, or two lines each; then OK (Enter or right-click).".into(),
+            SketchTool::Offset if !s.ts.offset_picks.is_empty() && !cad.offset_silhouette => "Click more entities, or beside them for the side; then OK (Enter or right-click).".into(),
+            SketchTool::Offset => "Click the entities, model faces or text to offset, or drag a box; then OK (Enter or right-click).".into(),
             SketchTool::Shape(k) => k.hint().into(),
-            SketchTool::Chamfer => "Click a corner, or two lines, to bevel it.".into(),
+            SketchTool::Chamfer => "Click corners, or two lines each; then OK (Enter or right-click).".into(),
             SketchTool::SplitEnt => "Click a line or arc where it should be divided.".into(),
             SketchTool::Extend => "Click a line or arc near the end to extend.".into(),
             SketchTool::Xform(_) => "Click or box-select entities, set the values, then OK (or right-click).".into(),
@@ -911,7 +943,7 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Slot => "Click the first center, the second center, then set the width.".into(),
             SketchTool::Spline => "Click points. Double-click, right-click or Esc to finish; click the first point to close the curve.".into(),
             SketchTool::Text => "Click to place the text, then type it in the PropertyManager.".into(),
-            SketchTool::Convert => "Click a model edge, or a face for all of its edges.".into(),
+            SketchTool::Convert => "Click model edges, or faces for all of their edges; then OK (Enter or right-click).".into(),
             SketchTool::Trim => "Click a segment to trim it to the nearest intersections.".into(),
             SketchTool::Select => "Select entities to add relations or drag them. Double-click a dimension to modify it.".into(),
         };
@@ -1213,6 +1245,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         let is_sketch = matches!(f.kind, FeatureKind::Sketch { .. });
         r.context_menu(|ui| {
+            comment_item(ui, cad, Sel::Feature(f.id));
             let is_plane = f.kind.is_plane();
             if is_plane && cad.pm.is_none() && cad.sketch.is_none() && ui.button("Sketch").clicked() {
                 action = Some((f.id, "sketch_on"));
@@ -1410,8 +1443,36 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
         if r.clicked() {
             tree_click(cad, sel, additive);
         }
-        r.context_menu(|ui| body_menu(ui, cad, i));
+        r.context_menu(|ui| {
+            comment_item(ui, cad, sel);
+            body_menu(ui, cad, i);
+        });
     }
+}
+
+/// Is there an AI to comment for? Only once its key is set up.
+pub fn can_comment() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::ai::chat().settings().ready();
+    #[cfg(target_arch = "wasm32")]
+    false
+}
+
+/// In the menus of the trees.
+pub fn comment_item(ui: &mut egui::Ui, cad: &mut Cad, s: Sel) {
+    if can_comment() && ui.button("Add Comment for AI...").clicked() {
+        let p = ui.ctx().pointer_latest_pos().unwrap_or_default();
+        begin_comment(cad, s, p);
+        ui.close();
+    }
+}
+
+pub fn begin_comment(cad: &mut Cad, s: Sel, p: egui::Pos2) {
+    // The place is that of the thing itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::ai::attach::start_on(cad, s, Vec2::new(p.x, p.y));
+    #[cfg(target_arch = "wasm32")]
+    let _ = (cad, s, p);
 }
 
 fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
@@ -2533,6 +2594,84 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     }
 }
 
+/// PropertyManager of the tools that collect picks until OK.
+fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mendy_document::sketch::Sketch) {
+    let name = |e: usize| match sk.entities[e].kind {
+        EntityKind::Line { .. } => format!("Line{}", e + 1),
+        EntityKind::Circle { .. } => format!("Circle{}", e + 1),
+        EntityKind::Arc { .. } => format!("Arc{}", e + 1),
+        EntityKind::Spline { .. } => format!("Spline{}", e + 1),
+        EntityKind::Ellipse { .. } => format!("Ellipse{}", e + 1),
+        EntityKind::Point { .. } => format!("Point{}", e + 1),
+    };
+    let ts = &sess.ts;
+    let (title, hint, items): (&str, &str, Vec<String>) = match sess.tool {
+        SketchTool::Offset => ("Entities to Offset", "Click entities, faces or text", ts.offset_picks.iter().map(|e| name(*e)).chain(ts.offset_shapes.iter().map(|s| match s {
+            Sel::Face(f) => format!("Face<{}>", f + 1),
+            Sel::SkPoint(p) => sk.live_texts().find(|(_, t)| sk.text_point(t) == *p).map_or("Text".into(), |(_, t)| format!("Text \"{}\"", t.resolved)),
+            _ => String::new(),
+        })).collect()),
+        SketchTool::Convert => ("Entities to Convert", "Click model edges or faces", ts.convert.iter().map(|s| match s {
+            Sel::Face(f) => format!("Face<{}>", f + 1),
+            Sel::Edge(e) => format!("Edge<{}>", e + 1),
+            _ => String::new(),
+        }).collect()),
+        SketchTool::Fillet => ("Corners to Fillet", "Click corners, or two lines", ts.corners.iter().map(|c| format!("{}, {}", name(c.0), name(c.1))).collect()),
+        _ => ("Corners to Chamfer", "Click corners, or two lines", ts.corners.iter().map(|c| format!("{}, {}", name(c.0), name(c.1))).collect()),
+    };
+    let mut removed = None;
+    group_opt(ui, title, |ui| {
+        removed = sel_list(ui, &items, true, hint).removed;
+        if !items.is_empty() && ui.small_button("Clear Selections").clicked() {
+            removed = Some(Removed::All);
+        }
+    });
+    let mut changed = removed.is_some();
+    if let (Some(r), Some(s)) = (removed, &mut cad.sketch) {
+        match sess.tool {
+            SketchTool::Offset => {
+                let (n, ts) = (s.ts.offset_picks.len(), &mut s.ts);
+                match r {
+                    Removed::One(i) if i >= n => Removed::One(i - n).from(&mut ts.offset_shapes),
+                    Removed::All => {
+                        ts.offset_shapes.clear();
+                        ts.offset_picks.clear();
+                    }
+                    r => r.from(&mut ts.offset_picks),
+                }
+            }
+            SketchTool::Convert => r.from(&mut s.ts.convert),
+            _ => r.from(&mut s.ts.corners),
+        }
+    }
+    match sess.tool {
+        SketchTool::Offset => group_opt(ui, "Parameters", |ui| {
+            mm_field(ui, "Distance", &mut cad.offset_dist, 0.001);
+            let mut flip = ts.offset_flip;
+            if ui.add_enabled(!cad.offset_both && !cad.offset_silhouette, egui::Checkbox::new(&mut flip, "Reverse")).changed() {
+                if let Some(s) = &mut cad.sketch {
+                    s.ts.offset_flip = flip;
+                }
+            }
+            changed |= ui.checkbox(&mut cad.offset_chain, "Select chain").changed();
+            ui.add_enabled(!cad.offset_silhouette, egui::Checkbox::new(&mut cad.offset_both, "Bi-directional"));
+            ui.checkbox(&mut cad.offset_silhouette, "Outer silhouette").on_hover_text("Only one outline around everything picked: no holes, and no lines where the offsets overlap. Good for the base of a keychain.");
+            let hint = if cad.offset_silhouette { "Click all the letters or faces that it should go around." } else { if ts.offset_picks.is_empty() && !ts.offset_shapes.is_empty() { "Click more faces or text. Reverse goes inwards." } else { "Click beside the entities to choose the side." } };
+            ui.label(egui::RichText::new(hint).weak());
+        }),
+        SketchTool::Fillet => group_opt(ui, "Fillet Parameters", |ui| {
+            mm_field(ui, "Radius", &mut cad.fillet_radius, 0.001);
+        }),
+        SketchTool::Chamfer => group_opt(ui, "Chamfer Parameters", |ui| {
+            mm_field(ui, "Distance", &mut cad.chamfer_dist, 0.001);
+        }),
+        _ => {}
+    }
+    if changed {
+        sketch_mode::show_picks(cad);
+    }
+}
+
 fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
     let sess = cad.sketch.clone().unwrap();
     let Some(sk) = cad.doc.sketch(sess.feature).cloned() else { return };
@@ -2591,16 +2730,8 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         },
     };
     let (ok, cancel) = pm_header(ui, title, icon);
-    if let (true, SketchTool::Xform(k)) = (ok, sess.tool) {
-        sketch_mode::apply_xform(cad, k);
-        return;
-    }
-    if ok && sess.tool == SketchTool::Mirror {
-        sketch_mode::apply_mirror(cad);
-        return;
-    }
-    if ok && sess.tool == SketchTool::Offset && sess.ts.offset_pick.is_some() {
-        sketch_mode::apply_offset(cad);
+    if ok && sess.tool.waits() && sess.ts.pending() {
+        sketch_mode::apply_tool(cad);
         return;
     }
     if ok || cancel {
@@ -2690,6 +2821,10 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         return;
     }
+    if matches!(sess.tool, SketchTool::Offset | SketchTool::Fillet | SketchTool::Chamfer | SketchTool::Convert) {
+        picks_panel(ui, cad, &sess, &sk);
+        return;
+    }
     if sel.len() > 1 {
         let mut removed = None;
         group_opt(ui, "Selected Entities", |ui| {
@@ -2722,30 +2857,11 @@ fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         ui.label(egui::RichText::new("Hole Position: place points, dimension them, then exit the sketch.").color(ACCENT));
     }
     match sess.tool {
-        SketchTool::Fillet => group_opt(ui, "Fillet Parameters", |ui| {
-            mm_field(ui, "Radius", &mut cad.fillet_radius, 0.001);
-        }),
-        SketchTool::Chamfer => group_opt(ui, "Chamfer Parameters", |ui| {
-            mm_field(ui, "Distance", &mut cad.chamfer_dist, 0.001);
-        }),
         SketchTool::Shape(mendy_document::shapes::Shape::Polygon) => group_opt(ui, "Parameters", |ui| {
             let mut n = cad.polygon_sides as f64;
             if num_field(ui, "Sides", &mut n, 0.2, 3.0..=100.0, "") {
                 cad.polygon_sides = n.round() as u32;
             }
-        }),
-        SketchTool::Offset => group_opt(ui, "Offset Parameters", |ui| {
-            mm_field(ui, "Distance", &mut cad.offset_dist, 0.001);
-            let pick = sess.ts.offset_pick.zip(sess.ts.offset_side);
-            let mut reverse = sess.ts.offset_locked;
-            let free = pick.is_some() && !cad.offset_both;
-            if ui.add_enabled(free, egui::Checkbox::new(&mut reverse, "Reverse")).changed() {
-                if let (Some((e, side)), Some(s)) = (pick, &mut cad.sketch) {
-                    s.ts.offset_side = Some(mendy_document::sketch_ops::other_side(&sk, e, side));
-                    s.ts.offset_locked = true;
-                }
-            }
-            ui.checkbox(&mut cad.offset_both, "Bi-directional");
         }),
         _ => {}
     }
@@ -3230,6 +3346,20 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 if icon_button(ui, Icon::Cross, 30.0, None, false, true, "Cancel").clicked() {
                     commands::cancel_pm(cad);
                 }
+            } else if cad.sketch.as_ref().is_some_and(|s| s.tool.waits()) {
+                // For the tool that is open, as in the PropertyManager.
+                let pending = cad.sketch.as_ref().is_some_and(|s| s.ts.pending());
+                if icon_button(ui, Icon::Check, 30.0, None, false, true, "OK").clicked() {
+                    if pending {
+                        sketch_mode::apply_tool(cad);
+                    } else {
+                        set_tool(cad, SketchTool::Select);
+                    }
+                }
+                if icon_button(ui, Icon::Cross, 30.0, None, false, true, "Cancel").clicked() {
+                    set_tool(cad, SketchTool::Select);
+                    cad.selection.clear();
+                }
             } else {
                 if icon_button(ui, Icon::ExitSketch, 30.0, None, false, true, "Exit Sketch").clicked() {
                     commands::exit_sketch(cad, true);
@@ -3257,6 +3387,12 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
 }
 
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::mcp::window(ctx, cad);
+        crate::ai::window(ctx, cad);
+        crate::ai::attach::window(ctx, cad, vi);
+    }
     if cad.orientation_popup {
         let mut open = true;
         egui::Window::new("Orientation").open(&mut open).collapsible(false).resizable(false).default_pos(pos2(vi.viewport.center().x - 80.0, vi.viewport.min.y + 50.0)).show(ctx, |ui| {
@@ -3327,6 +3463,18 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             ui.heading("View");
             ui.checkbox(&mut cad.reverse_wheel, "Reverse direction of mouse wheel zoom");
             ui.label(egui::RichText::new("Units: MMGS (millimeter, gram, second)").weak());
+            if !crate::platform::WEB {
+                ui.separator();
+                ui.heading("AI");
+                ui.horizontal(|ui| {
+                    if ui.button("AI Assistant and API keys...").clicked() {
+                        cad.ai_settings = true;
+                    }
+                    if ui.button("AI Access (MCP)...").clicked() {
+                        cad.mcp_open = true;
+                    }
+                });
+            }
         });
         if !open {
             cad.options = false;
@@ -3511,7 +3659,7 @@ pub fn eval_expr(s: &str) -> Option<f64> {
     (i == t.len()).then_some(v)
 }
 
-fn context_menu(ctx: &egui::Context, cad: &mut Cad) {
+fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some((at, hit)) = cad.context_menu else { return };
     let mut close = false;
     let resp = egui::Area::new("ctxmenu".into()).fixed_pos(to_pos(at)).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -3524,6 +3672,13 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad) {
                 }
                 c
             };
+            if can_comment() && item(ui, "Add Comment for AI...") {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::ai::attach::start(cad, vi, at, hit);
+            }
+            if can_comment() {
+                ui.separator();
+            }
             match hit {
                 Some(Sel::Face(f)) => {
                     let planar = cad.out.faces.get(f).is_some_and(|x| x.planar);

@@ -298,7 +298,10 @@ impl Rig {
     r.click(30., 20., 0.); // a corner
     r.click(12., 0., 0.); // two lines
     r.click(30., 8., 0.);
+    assert_eq!(r.sk().live_entities().filter(|e| matches!(e.1.kind, EntityKind::Arc { .. })).count(), 0, "nothing before OK");
+    r.key(KeyCode::Enter);
     assert_eq!(r.sk().live_entities().filter(|e| matches!(e.1.kind, EntityKind::Arc { .. })).count(), 2);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Select);
     r.extrude();
     r.vol(10. * (600. - 2. * (4. - PI) * 4.));
 }
@@ -361,8 +364,54 @@ impl Rig {
     r.click(10., 0., 0.);
     assert_eq!(r.cad().selection.len(), 4);
     r.click(12., 8., 0.);
+    assert_eq!(r.lines(), 4, "a click chooses the side, no more");
+    r.key(KeyCode::Enter);
     r.extrude();
     r.vol(10. * (600. - 24. * 14.));
+}
+
+#[test] fn offset_of_several_chains_and_single_lines() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    for (a, b) in [(-40., -20.), (10., 30.)] {
+        r.tool(SketchTool::CornerRect);
+        r.click(a, 5., 0.);
+        r.click(b, 25., 0.);
+    }
+    r.tool(SketchTool::Offset);
+    r.cad().offset_dist = 2.;
+    r.click(-30., 5., 0.);
+    r.click(20., 5., 0.);
+    assert_eq!((r.cad().selection.len(), r.lines()), (8, 8));
+    // Picked again, one is out; the other goes outwards.
+    r.click(-30., 25., 0.);
+    assert_eq!(r.cad().selection.len(), 4);
+    r.click(-30., 5., 0.);
+    // Nothing happens by moving or by waiting.
+    r.at(DVec3::new(20., 15., 0.));
+    r.step();
+    assert_eq!(r.lines(), 8);
+    r.key(KeyCode::Enter);
+    assert_eq!(r.lines(), 16);
+    let (lo, hi) = r.sk().bounds().unwrap();
+    assert!(lo.distance(DVec2::new(-42., 3.)) < 0.01 && hi.distance(DVec2::new(32., 27.)) < 0.01, "{lo} {hi}");
+    r.cad().undo();
+    assert_eq!(r.lines(), 8, "one step");
+    // Without the chain: only what is picked. Escape drops it.
+    r.tool(SketchTool::Offset);
+    r.cad().offset_chain = false;
+    r.click(20., 5., 0.);
+    assert_eq!(r.cad().selection.len(), 1);
+    r.key(KeyCode::Escape);
+    assert!(r.cad().selection.is_empty() && r.lines() == 8);
+    r.click(20., 5., 0.);
+    r.click(20., 25., 0.);
+    r.key(KeyCode::Enter);
+    assert_eq!(r.lines(), 10);
+    // What was selected before is taken along.
+    r.cad().selection = vec![Sel::SkEntity(0)];
+    set_tool(r.cad(), SketchTool::Offset);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.offset_picks, vec![0]);
 }
 
 #[test] fn mirror_tool() {
@@ -379,6 +428,8 @@ impl Rig {
     assert_eq!(r.lines(), 2, "nothing selected: no change");
     r.cad().selection = vec![Sel::SkEntity(1), Sel::SkEntity(0)];
     crate::sketch_mode::mirror_selected(r.cad());
+    assert_eq!(r.lines(), 2, "nothing before OK");
+    r.key(KeyCode::Enter);
     let rad = r.sk().radius(1).unwrap();
     r.extrude();
     r.vol(20. * PI * rad * rad);
@@ -390,13 +441,18 @@ impl Rig {
     r.sketch_on_top_face();
     r.tool(SketchTool::Convert);
     r.click(5., 3., 10.);
+    assert_eq!(r.lines(), 0, "nothing before OK");
+    r.key(KeyCode::Enter);
     assert_eq!(r.lines(), 4);
     assert_eq!(r.sk().state(), DefinitionState::FullyDefined);
+    r.tool(SketchTool::Convert);
     r.click(5., 3., 10.);
+    r.key(KeyCode::Enter);
     assert_eq!(r.lines(), 4, "converting twice must not duplicate");
     r.tool(SketchTool::Offset);
     r.click(6., 10., 10.);
     r.click(6., 4., 10.);
+    r.key(KeyCode::Enter);
     r.tool(SketchTool::Select);
     r.drag(DVec3::new(20., 10., 10.), DVec3::new(25., 15., 10.));
     assert!(r.sk().points.iter().any(|p| p.pos.distance(DVec2::new(20., 10.)) < 1e-9), "converted points do not drag");
@@ -432,6 +488,7 @@ impl Rig {
     r.step();
     r.tool(SketchTool::Convert);
     r.click(rad * 0.6, rad * 0.8, 10.);
+    r.key(KeyCode::Enter);
     assert_eq!(r.lines(), 1);
     r.extrude();
     // 10 deep hole, plus a 10 tall boss of the same circle
@@ -450,10 +507,13 @@ impl Rig {
     r.sketch_on_top_face();
     r.tool(SketchTool::Convert);
     r.click(5., 3., 10.);
+    r.key(KeyCode::Enter);
     let before = r.cad().doc.to_json();
     r.tool(SketchTool::Offset);
     r.click(6., 10., 10.);
     r.click(6., 4., 10.);
+    r.key(KeyCode::Enter);
+    assert_ne!(r.cad().doc.to_json(), before);
     let json = r.cad().doc.to_json();
     assert!(Document::from_json(&json).unwrap() == r.cad().doc);
     r.cad().undo();
@@ -825,4 +885,114 @@ fn bodies_saved_as_assembly() {
     let vol = r.cad().out.volume;
     let _ = std::fs::remove_dir_all(&dir);
     assert!((vol - 2500.0).abs() < 1e-6, "{vol}");
+}
+
+/// Letters, extruded.
+fn letters_part(words: &[(&str, f64, f64)]) -> Document {
+    let mut d = Document::new("Letters");
+    let mut s = Sketch::new();
+    for (t, x, y) in words {
+        let p = s.add_point(DVec2::new(*x, *y));
+        s.points[p].fixed = true;
+        let e = s.add_entity(mendy_document::sketch::EntityKind::Point { p }, false);
+        let mut t2 = mendy_document::text::SketchText::new(e);
+        (t2.text, t2.resolved, t2.height) = (t.to_string(), t.to_string(), 12.0);
+        s.texts.push(t2);
+    }
+    let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 4.0, ..Default::default() } });
+    d
+}
+
+#[test] fn offset_outer_silhouette_of_letter_faces() {
+    let mut r = Rig::new();
+    r.cad().doc = letters_part(&[("Mendy", -20., 0.)]);
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    let tops: Vec<usize> = r.cad().out.faces.iter().enumerate().filter(|(_, f)| f.planar && f.normal.z > 0.9).map(|f| f.0).collect();
+    assert_eq!(tops.len(), 5);
+    let letters = r.cad().out.volume;
+    r.front_sketch();
+    r.tool(SketchTool::Offset);
+    r.cad().offset_silhouette = true;
+    r.cad().offset_dist = 2.0;
+    // Click each letter, somewhere on it.
+    for f in tops {
+        let o = &r.cad().out;
+        let edges: Vec<DVec3> = o.faces[f].edges.iter().flat_map(|e| o.edges[*e].fine.clone()).collect();
+        let (lo, hi) = edges.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+        let vi = r.0.resource::<ViewInfo>().clone();
+        let mut spot = None;
+        for i in 0..400 {
+            let p = DVec3::new(lo.x + (hi.x - lo.x) * ((i % 20) as f64 + 0.5) / 20.0, lo.y + (hi.y - lo.y) * ((i / 20) as f64 + 0.5) / 20.0, 4.0);
+            if crate::view::pick_face(r.cad(), &vi, vi.to_screen_d(p)).is_some_and(|x| x.0 == f) {
+                spot = Some(p);
+                break;
+            }
+        }
+        let p = spot.unwrap();
+        r.click(p.x, p.y, 4.0);
+    }
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.offset_shapes.len(), 5);
+    assert_eq!(r.lines(), 0, "nothing before OK");
+    let sess = r.cad().sketch.clone().unwrap();
+    let sk = r.cad().active_sketch().unwrap().clone();
+    assert!(!crate::sketch_mode::offset_preview(r.cad(), &sk, &sess).is_empty());
+    r.key(KeyCode::Enter);
+    assert!(r.cad().status.contains("one outline"), "{}", r.cad().status);
+    let n = r.lines();
+    assert!((8..80).contains(&n), "{n}");
+    assert_eq!(r.sk().state(), mendy_document::sketch::DefinitionState::FullyDefined);
+    r.cad().undo();
+    assert_eq!(r.lines(), 0, "one step");
+    r.cad().redo();
+    // The base: 3 mm up, joined with the letters.
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    let o = &r.cad().out;
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    assert!(o.volume > 10. * letters / 4.0 * 1.5, "{} {letters}", o.volume);
+    let solids: std::collections::HashSet<usize> = o.faces.iter().map(|f| f.solid).collect();
+    assert_eq!(solids.len(), 1, "one body");
+}
+
+#[test] fn offset_of_faces_and_text() {
+    // Without the silhouette a face keeps its holes.
+    let mut r = Rig::new();
+    r.cad().doc = letters_part(&[("O", 0., 0.)]);
+    r.cad().needs_rebuild = true;
+    r.step();
+    let f = r.cad().out.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap();
+    r.front_sketch();
+    r.tool(SketchTool::Offset);
+    r.cad().offset_dist = 0.5;
+    r.cad().sketch.as_mut().unwrap().ts.offset_shapes = vec![Sel::Face(f)];
+    crate::sketch_mode::apply_tool(r.cad());
+    let sk = r.sk().clone();
+    let shape = mendy_document::silhouette::join(sk.live_entities().filter(|(_, e)| !matches!(e.kind, mendy_document::sketch::EntityKind::Point { .. })).map(|(i, _)| mendy_document::silhouette::sample(&sk, i)).collect());
+    assert_eq!((shape.loops.len(), shape.open.len()), (2, 0));
+    // Text in the sketch itself: a click on it picks it, a second one drops it.
+    let mut r = Rig::new();
+    r.cad().doc = letters_part(&[("ABC", 0., 0.)]);
+    r.cad().doc.features.truncate(1);
+    let id = r.cad().doc.features[0].id;
+    commands::edit_sketch(r.cad(), id);
+    r.step();
+    r.tool(SketchTool::Offset);
+    r.cad().offset_silhouette = true;
+    r.cad().offset_dist = 1.5;
+    r.click(10., 5., 0.);
+    assert!(matches!(r.cad().sketch.as_ref().unwrap().ts.offset_shapes[..], [Sel::SkPoint(_)]));
+    r.click(10., 5., 0.);
+    assert!(!r.cad().sketch.as_ref().unwrap().ts.pending());
+    r.click(10., 5., 0.);
+    r.key(KeyCode::Escape);
+    assert!(!r.cad().sketch.as_ref().unwrap().ts.pending());
+    r.click(10., 5., 0.);
+    let n = r.lines();
+    r.key(KeyCode::Enter);
+    assert!(r.lines() > n + 5 && r.cad().status.contains("one outline"), "{}", r.cad().status);
 }

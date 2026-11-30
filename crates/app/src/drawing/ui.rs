@@ -80,6 +80,8 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     }
     let Some(mut dwg) = cad.drawing.take() else { return };
     dwg.refresh(cad, &kernel.0);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::ai::panel(root, cad);
     side_panel(root, &mut dwg, cad, &kernel.0);
     canvas(root, &mut dwg, cad, &kernel.0);
     keyboard(root.ctx(), &mut dwg, &mut act);
@@ -298,6 +300,8 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
             if icon_button(ui, Icon::Redo, 18.0, None, false, !dwg.redo.is_empty(), "Redo (Ctrl+Y)").clicked() {
                 *act = Act::Redo;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::ai::toggle(ui, cad);
             let title = format!("{} - {}{}", dwg.d.name, dwg.d.sheet().name, if dwg.dirty { " *" } else { "" });
             titlebar::controls(ui, bar, &title);
         });
@@ -653,7 +657,7 @@ fn add_bodies(dwg: &mut Dwg, cad: &mut Cad) {
     dwg.sel.clear();
 }
 
-fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
+pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     let sheet = dwg.d.sheet().clone();
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
     let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key } = i.kind { Some(key) } else { None }).collect();
@@ -1423,6 +1427,24 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
     if resp.drag_stopped() {
         dwg.drag = None;
     }
+    if !crate::platform::WEB && dwg.tool == Tool::Select {
+        let id = egui::Id::new("dwg_comment_at");
+        if let (true, Some(q), Some(p)) = (resp.secondary_clicked(), at, ui.ctx().pointer_latest_pos()) {
+            ui.ctx().data_mut(|d| d.insert_temp(id, (q, p)));
+        }
+        resp.context_menu(|ui| {
+            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+                if let Some((q, p)) = ui.ctx().data(|d| d.get_temp::<(DVec2, Pos2)>(id)) {
+                    comment(dwg, cad, kernel, q, p);
+                }
+                ui.close();
+            }
+            if ui.button("Zoom to Fit").clicked() {
+                dwg.fit = true;
+                ui.close();
+            }
+        });
+    }
     if resp.secondary_clicked() {
         if dwg.tool == Tool::Line && dwg.clicks.len() > 1 {
             finish_line(dwg);
@@ -1457,6 +1479,33 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
         return;
     }
     tool_click(dwg, cad, q);
+}
+
+/// A comment for the assistant, on what is at this place of the sheet.
+#[cfg_attr(target_arch = "wasm32", allow(unused))]
+fn comment(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, q: DVec2, p: Pos2) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let laid = dwg.laid(cad, kernel);
+        let what = match hit(&laid, q, 6.0 / dwg.zoom) {
+            Some(Owner::View(id)) => dwg.d.sheet().view(id).map(|v| v.name.clone()),
+            Some(Owner::Item(id)) => dwg.d.sheet().items.iter().find(|i| i.id == id).map(|i| {
+                let k = format!("{:?}", i.kind);
+                let k = k.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string();
+                match i.view.and_then(|v| dwg.d.sheet().view(v)) {
+                    Some(v) => format!("{k} of {}", v.name),
+                    None => k,
+                }
+            }),
+            _ => None,
+        };
+        let title = format!("{}{}", what.map(|w| format!("{w}, ")).unwrap_or_default(), dwg.d.sheet().name);
+        let i = dwg.d.active;
+        let mut pages = dwg.pages(cad, kernel);
+        if i < pages.len() {
+            crate::ai::attach::start_sheet(cad, q, title, pages.swap_remove(i), bevy::prelude::Vec2::new(p.x, p.y));
+        }
+    }
 }
 
 /// Where an annotation lies on the sheet.

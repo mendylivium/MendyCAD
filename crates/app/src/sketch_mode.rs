@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EdgeSpot, EntityKind, PointId, Sketch, angle_of};
+use mendy_document::silhouette;
 use mendy_document::sketch_ops::{self, RefHit};
 use mendy_document::*;
 
@@ -284,6 +285,10 @@ pub fn sketch_input(
     let hover = if sess.tool == SketchTool::Convert && over {
         // Convert picks model geometry instead of sketch entities.
         cursor.and_then(|c| crate::view::pick_part(&cad, &vi, c, false)).filter(|h| matches!(h, Sel::Edge(_) | Sel::Face(_)))
+    } else if sess.tool == SketchTool::Offset && over && hover.is_none_or(|h| !matches!(h, Sel::SkEntity(_))) && offset_takes_shapes(&cad, &sess.ts) {
+        let text = q.and_then(|q| sk.text_at(q)).map(Sel::SkPoint);
+        let face = cursor.and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|f| Sel::Face(f.0));
+        text.or(face)
     } else {
         hover
     };
@@ -403,7 +408,7 @@ pub fn sketch_input(
     }
     if keys.just_pressed(KeyCode::Escape) && sess.modify.is_none() {
         let s = cad.sketch.as_mut().unwrap();
-        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.offset_pick.is_some() || !s.ts.mirror_list.is_empty() || s.ts.mirror_axis.is_some() {
+        if !s.ts.clicks.is_empty() || !s.ts.dim_picks.is_empty() || s.ts.pending() {
             s.ts = ToolState::default();
             cad.selection.clear();
         } else if s.tool != SketchTool::Select {
@@ -430,12 +435,10 @@ pub fn sketch_input(
         timer.last_pos = cur;
     }
 
-    if let (SketchTool::Xform(k), true) = (sess.tool, keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
-        apply_xform(&mut cad, k);
-        return;
-    }
-    if sess.tool == SketchTool::Offset && sess.ts.offset_pick.is_some() && (keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
-        apply_offset(&mut cad);
+    // Enter or the right button is OK, for what waits for one. A click is not.
+    let accept = keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over);
+    if sess.tool.waits() && sess.tool != SketchTool::Mirror && sess.ts.pending() && accept {
+        apply_tool(&mut cad);
         return;
     }
     if sess.tool == SketchTool::Mirror && (keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over)) {
@@ -579,71 +582,99 @@ pub fn sketch_input(
                     Some(Sel::SkEntity(f)) if *f != e => Some((*f, e)),
                     _ => {
                         cad.sketch.as_mut().unwrap().ts.dim_picks = vec![Sel::SkEntity(e)];
-                        cad.selection = vec![Sel::SkEntity(e)];
+                        show_picks(&mut cad);
                         return;
                     }
                 },
                 _ => return,
             };
             cad.sketch.as_mut().unwrap().ts.dim_picks.clear();
-            cad.selection.clear();
-            let Some((a, b)) = pair else {
-                cad.set_status("Select a corner where exactly two lines meet, or two lines.");
-                return;
-            };
-            let (r, d) = (cad.fillet_radius, cad.chamfer_dist);
-            let round = sess.tool == SketchTool::Fillet;
-            run_op(&mut cad, |s| if round { sketch_ops::fillet(s, a, b, r).map(|_| true) } else { sketch_ops::chamfer(s, a, b, d).map(|_| true) });
+            match pair {
+                Some(p) => toggle_corner(&mut cad, p),
+                None => cad.set_status("Select a corner where exactly two lines meet, or two lines."),
+            }
+            show_picks(&mut cad);
         }
         SketchTool::Offset => {
-            if over && !sess.ts.offset_locked && sess.ts.offset_pick.is_some() {
-                cad.sketch.as_mut().unwrap().ts.offset_side = Some(qraw);
+            if buttons.just_released(MouseButton::Left) {
+                if let Some(DragState::Box { start }) = sess.drag {
+                    let shape = hover.filter(|h| matches!(h, Sel::Face(_) | Sel::SkPoint(_)) && offset_takes_shapes(&cad, &sess.ts));
+                    if let (true, Some(Sel::Face(f))) = (start.distance(cur) < 5.0, shape) {
+                        let f = &cad.out.faces[f];
+                        if !f.planar || f.normal.dot(sess.frame.normal()).abs() < 0.01 {
+                            cad.sketch.as_mut().unwrap().drag = None;
+                            cad.set_status("Click a flat face that faces the sketch.");
+                            return;
+                        }
+                    }
+                    let ts = &mut cad.sketch.as_mut().unwrap().ts;
+                    if let (true, Some(h)) = (start.distance(cur) < 5.0, shape) {
+                        match ts.offset_shapes.iter().position(|x| *x == h) {
+                            Some(i) => {
+                                ts.offset_shapes.remove(i);
+                            }
+                            None => ts.offset_shapes.push(h),
+                        }
+                    } else if start.distance(cur) < 5.0 {
+                        // Beside what is picked: the side to offset towards.
+                        if !ts.offset_picks.is_empty() {
+                            (ts.offset_side, ts.offset_flip) = (Some(qraw), false);
+                        }
+                    } else {
+                        for e in box_pick(sk, &sess.frame, &vi, start, cur) {
+                            if !ts.offset_picks.contains(&e) {
+                                ts.offset_picks.push(e);
+                            }
+                        }
+                    }
+                    cad.sketch.as_mut().unwrap().drag = None;
+                    show_picks(&mut cad);
+                }
+                return;
             }
             if !pressed {
                 return;
             }
-            match sess.ts.offset_pick {
-                None => {
-                    if let Some(Sel::SkEntity(e)) = hover {
-                        cad.selection = sketch_ops::chain(sk, e).0.into_iter().map(|(i, _)| Sel::SkEntity(i)).collect();
-                        let ts = &mut cad.sketch.as_mut().unwrap().ts;
-                        ts.offset_pick = Some(e);
-                        ts.offset_side = Some(qraw);
+            let near = sk
+                .live_entities()
+                .filter(|(_, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none())
+                .map(|(i, _)| (i, sk.distance_to_entity(i, qraw)))
+                .filter(|(_, d)| *d < px * 7.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|x| x.0);
+            match near {
+                Some(e) => {
+                    // Again: no longer, along with its chain.
+                    let whole: Vec<usize> = if cad.offset_chain { sketch_ops::chain(sk, e).0.into_iter().map(|c| c.0).collect() } else { vec![e] };
+                    let ts = &mut cad.sketch.as_mut().unwrap().ts;
+                    let n = ts.offset_picks.len();
+                    ts.offset_picks.retain(|x| !whole.contains(x));
+                    if ts.offset_picks.len() == n {
+                        ts.offset_picks.push(e);
                     }
                 }
-                Some(_) => apply_offset(&mut cad),
+                None => cad.sketch.as_mut().unwrap().drag = Some(DragState::Box { start: cur }),
             }
+            show_picks(&mut cad);
         }
         SketchTool::Convert => {
-            let edges = match hover {
-                Some(Sel::Edge(e)) => vec![e],
-                Some(Sel::Face(f)) => cad.out.faces[f].edges.clone(),
-                _ => vec![],
-            };
-            if !pressed || edges.is_empty() {
-                return;
+            let Some(h) = hover.filter(|h| pressed && matches!(h, Sel::Edge(_) | Sel::Face(_))) else { return };
+            // Some edges cannot be converted at all: say so at once.
+            if let Sel::Edge(e) = h {
+                if let Err(m) = sketch_ops::project_edge(&cad.out.edges[e].fine, &sess.frame) {
+                    cad.set_status(m);
+                    return;
+                }
             }
-            let frame = sess.frame;
-            let shapes: Vec<_> = edges.iter().map(|e| (sketch_ops::project_edge(&cad.out.edges[*e].fine, &frame), cad.out.edges[*e].edge_ref())).collect();
-            // One edge reports its problem; a face converts whatever it can.
-            if let [(Err(m), _)] = &shapes[..] {
-                let m = m.clone();
-                cad.set_status(m);
-                return;
+            let list = &mut cad.sketch.as_mut().unwrap().ts.convert;
+            match list.iter().position(|x| *x == h) {
+                Some(i) => {
+                    list.remove(i);
+                }
+                None => list.push(h),
             }
-            let skipped = shapes.iter().filter(|s| s.0.is_err()).count();
-            cad.checkpoint();
-            let sk = cad.active_sketch_mut().unwrap();
-            let n = shapes.into_iter().filter_map(|(g, r)| sketch_ops::add_converted(sk, g.ok()?, r)).count();
-            sk.solve();
-            if n == 0 {
-                cad.undo.pop();
-            }
-            cad.set_status(match (n, skipped) {
-                (0, 0) => "Already converted.".to_string(),
-                (n, 0) => format!("Converted {n} edge(s)."),
-                (n, k) => format!("Converted {n} edge(s); {k} could not be converted (not straight or circular)."),
-            });
+            cad.set_status("");
+            show_picks(&mut cad);
         }
         SketchTool::Circle => {
             if pressed {
@@ -990,30 +1021,324 @@ pub fn finish_spline(cad: &mut Cad, closed: bool) {
     }
 }
 
-/// Run an editing operation as one undoable step.
-/// Make the offset as previewed.
-pub fn apply_offset(cad: &mut Cad) {
-    let Some((Some(e), Some(side))) = cad.sketch.as_ref().map(|s| (s.ts.offset_pick, s.ts.offset_side)) else {
-        cad.set_status("Click the entity to offset.");
-        return;
-    };
-    let (d, both) = (cad.offset_dist, cad.offset_both);
-    if run_op(cad, |s| {
-        // On a copy: when the second one fails, neither is made.
-        let mut next = s.clone();
-        let mut linked = sketch_ops::offset(&mut next, e, d, side)?;
-        if both {
-            let other = sketch_ops::other_side(s, e, side);
-            linked &= sketch_ops::offset(&mut next, e, d, other)?;
+/// Show what a tool that waits for OK has collected.
+pub fn show_picks(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    let ts = &s.ts;
+    let new: Vec<Sel> = match s.tool {
+        SketchTool::Offset => {
+            let Some(sk) = cad.active_sketch() else { return };
+            let picks: Vec<usize> = ts.offset_picks.iter().copied().filter(|e| !sk.entities[*e].deleted).collect();
+            let mut all: Vec<usize> = vec![];
+            for e in picks {
+                let whole = if cad.offset_chain { sketch_ops::chain(sk, e).0.into_iter().map(|c| c.0).collect() } else { vec![e] };
+                all.extend(whole.into_iter().filter(|x| !all.contains(x)).collect::<Vec<_>>());
+            }
+            all.into_iter().map(Sel::SkEntity).chain(ts.offset_shapes.iter().copied()).collect()
         }
-        *s = next;
-        Ok(linked)
-    }) {
-        cad.sketch.as_mut().unwrap().ts = ToolState::default();
-        cad.selection.clear();
+        SketchTool::Fillet | SketchTool::Chamfer => {
+            let mut all: Vec<Sel> = ts.dim_picks.clone();
+            for e in ts.corners.iter().flat_map(|c| [c.0, c.1]).map(Sel::SkEntity) {
+                if !all.contains(&e) {
+                    all.push(e);
+                }
+            }
+            all
+        }
+        SketchTool::Convert => ts.convert.clone(),
+        _ => return,
+    };
+    cad.selection = new;
+}
+
+fn toggle_corner(cad: &mut Cad, (a, b): (usize, usize)) {
+    let Some(s) = &mut cad.sketch else { return };
+    let n = s.ts.corners.len();
+    s.ts.corners.retain(|c| *c != (a, b) && *c != (b, a));
+    if s.ts.corners.len() == n {
+        s.ts.corners.push((a, b));
     }
 }
 
+/// Start a tool that waits for OK with what was selected before it.
+pub fn take_selection(cad: &mut Cad, picked: &[Sel]) {
+    let Some(sk) = cad.active_sketch() else { return };
+    let own = |e: &usize| sk.entities[*e].reference.is_none() && !matches!(sk.entities[*e].kind, EntityKind::Point { .. });
+    let ents: Vec<usize> = picked.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).filter(own).collect();
+    let corners: Vec<(usize, usize)> = picked.iter().filter_map(|s| if let Sel::SkPoint(p) = s { sketch_ops::corner_lines(sk, *p) } else { None }).collect();
+    let lines = |e: &usize| sk.line_points(*e).is_some();
+    let pair = match ents[..] {
+        [a, b] if lines(&a) && lines(&b) => Some((a, b)),
+        _ => None,
+    };
+    let normal = cad.sketch.as_ref().map_or(DVec3::Z, |s| s.frame.normal());
+    let flat = |f: &usize| cad.out.faces.get(*f).is_some_and(|f| f.planar && f.normal.dot(normal).abs() > 0.01);
+    let faces: Vec<Sel> = picked.iter().copied().filter(|s| matches!(s, Sel::Face(f) if flat(f))).collect();
+    let Some(s) = &mut cad.sketch else { return };
+    match s.tool {
+        SketchTool::Offset => {
+            s.ts.offset_picks = ents;
+            s.ts.offset_shapes = faces;
+        }
+        SketchTool::Fillet | SketchTool::Chamfer => s.ts.corners = corners.into_iter().chain(pair).collect(),
+        _ => return,
+    }
+    show_picks(cad);
+}
+
+/// OK: do what the tool has collected. Then it is done.
+pub fn apply_tool(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    let tool = s.tool;
+    match tool {
+        SketchTool::Offset => apply_offset(cad),
+        SketchTool::Fillet | SketchTool::Chamfer => apply_corners(cad),
+        SketchTool::Convert => apply_convert(cad),
+        SketchTool::Mirror => apply_mirror(cad),
+        SketchTool::Xform(k) => apply_xform(cad, k),
+        _ => {}
+    }
+}
+
+fn finish_tool(cad: &mut Cad) {
+    cad.selection.clear();
+    if let Some(s) = &mut cad.sketch {
+        s.tool = SketchTool::Select;
+        s.ts = ToolState::default();
+        s.drag = None;
+    }
+}
+
+/// The chains to offset: an entity of each, and a place on the side to go to.
+fn offset_groups(cad: &Cad, sk: &Sketch, ts: &ToolState) -> Vec<(usize, DVec2)> {
+    let mut seen: Vec<usize> = vec![];
+    let mut out = vec![];
+    for &e in ts.offset_picks.iter().filter(|e| !sk.entities[**e].deleted) {
+        if seen.contains(&e) {
+            continue;
+        }
+        let allow = |i: usize| cad.offset_chain || ts.offset_picks.contains(&i);
+        let (ch, closed) = sketch_ops::chain_in(sk, e, &allow);
+        seen.extend(ch.iter().map(|c| c.0));
+        let line = crate::scene::entity_polyline(sk, e);
+        let side = ts.offset_side.unwrap_or_else(|| {
+            let k = (line.len() / 2).max(1);
+            let (Some(a), Some(b)) = (line.get(k - 1), line.get(k)) else { return DVec2::ZERO };
+            let (mid, n) = ((*a + *b) / 2.0, (*b - *a).normalize_or(DVec2::X).perp());
+            // Outwards, if there is an outside.
+            let step = (a.distance(*b) * 0.01).max(1e-4);
+            let poly: Vec<DVec2> = if closed {
+                ch.iter()
+                    .flat_map(|(i, fwd)| {
+                        let mut p = crate::scene::entity_polyline(sk, *i);
+                        if !fwd {
+                            p.reverse();
+                        }
+                        p
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            let inside = poly.len() > 2 && mendy_document::profile::point_in_poly(mid + n * step, &poly);
+            mid + n * step * if inside { -1.0 } else { 1.0 }
+        });
+        out.push((e, if ts.offset_flip { sketch_ops::other_side(sk, e, side) } else { side }));
+    }
+    out
+}
+
+/// May model faces and texts be picked? While sketch entities are offset, a
+/// click beside them chooses the side instead.
+fn offset_takes_shapes(cad: &Cad, ts: &ToolState) -> bool {
+    cad.offset_silhouette || ts.offset_picks.is_empty()
+}
+
+/// A picked face or text as a shape in the sketch.
+fn offset_shape(cad: &Cad, sk: &Sketch, frame: &Frame, pick: Sel) -> Option<silhouette::Shape> {
+    match pick {
+        Sel::Face(f) => {
+            let f = cad.out.faces.get(f)?;
+            let flat = |e: &usize| cad.out.edges.get(*e).map(|e| e.fine.iter().map(|p| frame.to_local(*p)).collect());
+            Some(silhouette::join(f.edges.iter().filter_map(flat).collect()))
+        }
+        Sel::SkPoint(p) => {
+            let loops: Vec<_> = sk.live_texts().filter(|(_, t)| sk.text_point(t) == p).flat_map(|(_, t)| sk.text_outlines(t)).collect();
+            (!loops.is_empty()).then_some(silhouette::Shape { loops, open: vec![] })
+        }
+        _ => None,
+    }
+}
+
+/// Offset what is picked, into `out`. Is it linked to the originals, and how
+/// many outlines does the silhouette have?
+fn offset_into(cad: &Cad, sk: &Sketch, sess: &SketchSession, out: &mut Sketch) -> Result<(bool, usize), String> {
+    let (ts, d) = (&sess.ts, cad.offset_dist);
+    if d <= 0.0 {
+        return Err("Enter a positive offset distance.".into());
+    }
+    let allow = |i: usize| cad.offset_chain || ts.offset_picks.contains(&i);
+    let groups = offset_groups(cad, sk, ts);
+    let mut shapes: Vec<_> = ts.offset_shapes.iter().filter_map(|p| offset_shape(cad, sk, &sess.frame, *p)).collect();
+    if groups.is_empty() && shapes.is_empty() {
+        return Err("Click the entities or faces to offset.".into());
+    }
+    if cad.offset_silhouette {
+        for (e, _) in groups {
+            let line = |i: usize| match sk.entities[i].kind {
+                EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => crate::scene::entity_polyline(sk, i),
+                _ => silhouette::sample(sk, i),
+            };
+            shapes.push(silhouette::join(sketch_ops::chain_in(sk, e, &allow).0.into_iter().map(|c| line(c.0)).collect()));
+        }
+        let tol = silhouette::tolerance(&shapes);
+        let loops = silhouette::silhouette(&shapes, d);
+        if loops.is_empty() {
+            return Err("There is no outline around these.".into());
+        }
+        loops.iter().for_each(|l| silhouette::draw(out, &silhouette::simplify(l, tol)));
+        return Ok((true, loops.len()));
+    }
+    let mut linked = true;
+    for (e, side) in groups {
+        linked &= silhouette::offset(out, e, d, side, &allow)?;
+        if cad.offset_both {
+            linked &= silhouette::offset(out, e, d, sketch_ops::other_side(sk, e, side), &allow)?;
+        }
+    }
+    use silhouette::Side;
+    for s in &shapes {
+        let sides: &[Side] = match (cad.offset_both, ts.offset_flip) {
+            (true, _) => &[Side::Out, Side::In],
+            (false, false) => &[Side::Out],
+            (false, true) => &[Side::In],
+        };
+        for side in sides {
+            let loops = silhouette::plain(s, d, *side);
+            if loops.is_empty() {
+                return Err("The offset distance is too large.".into());
+            }
+            loops.iter().for_each(|l| silhouette::draw(out, l));
+        }
+        linked = false;
+    }
+    Ok((linked, 0))
+}
+
+/// What OK would make, as lines. Worked out only when something changes.
+pub fn offset_preview(cad: &Cad, sk: &Sketch, sess: &SketchSession) -> std::rc::Rc<Vec<Vec<DVec2>>> {
+    type Made = (String, std::rc::Rc<Vec<Vec<DVec2>>>);
+    thread_local!(static LAST: std::cell::RefCell<Option<Made>> = const { std::cell::RefCell::new(None) });
+    let ts = &sess.ts;
+    if !ts.pending() {
+        return Default::default();
+    }
+    let points: Vec<DVec2> = sk.points.iter().map(|p| p.pos).collect();
+    let options = (cad.offset_dist, cad.offset_chain, cad.offset_both, cad.offset_silhouette, cad.out_version, sess.feature);
+    let key = format!("{options:?} {:?} {:?} {:?} {:?} {:?} {:?}", ts.offset_picks, ts.offset_side, ts.offset_flip, ts.offset_shapes, sk.texts, sk.entities.iter().map(|e| e.deleted).collect::<Vec<_>>()) + &format!("{points:?} {:?}", sess.frame);
+    if let Some(v) = LAST.with_borrow(|l| l.as_ref().filter(|l| l.0 == key).map(|l| l.1.clone())) {
+        return v;
+    }
+    let mut copy = sk.clone();
+    let lines = match offset_into(cad, sk, sess, &mut copy) {
+        Ok(_) => (sk.entities.len()..copy.entities.len()).map(|i| crate::scene::entity_polyline(&copy, i)).filter(|p| p.len() > 1).collect(),
+        Err(_) => vec![],
+    };
+    let v = std::rc::Rc::new(lines);
+    LAST.set(Some((key, v.clone())));
+    v
+}
+
+/// Make the offset as previewed.
+pub fn apply_offset(cad: &mut Cad) {
+    let (Some(s), Some(sk)) = (&cad.sketch, cad.active_sketch()) else { return };
+    // On a copy: when one fails, none is made.
+    let mut next = sk.clone();
+    let (linked, outlines) = match offset_into(cad, sk, s, &mut next) {
+        Ok(r) => r,
+        Err(e) => {
+            cad.set_status(e);
+            return;
+        }
+    };
+    if !run_op(cad, |s| {
+        *s = next;
+        s.solve();
+        Ok(true)
+    }) {
+        return;
+    }
+    finish_tool(cad);
+    cad.set_status(match outlines {
+        0 if linked => "".to_string(),
+        0 => "Created, but without a driving relation to the original.".into(),
+        1 => "Outer silhouette made: one outline.".into(),
+        n => format!("Outer silhouette made: {n} separate outlines. A larger distance joins them."),
+    });
+}
+
+/// Round or bevel one corner.
+pub fn corner(cad: &Cad, s: &mut Sketch, tool: SketchTool, a: usize, b: usize) -> Result<(), String> {
+    if tool == SketchTool::Fillet { sketch_ops::fillet(s, a, b, cad.fillet_radius) } else { sketch_ops::chamfer(s, a, b, cad.chamfer_dist) }.map(|_| ())
+}
+
+fn apply_corners(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    let (tool, list) = (s.tool, s.ts.corners.clone());
+    if list.is_empty() {
+        cad.set_status("Click corners, or two lines.");
+        return;
+    }
+    let Some(mut next) = cad.active_sketch().cloned() else { return };
+    for (a, b) in &list {
+        if let Err(e) = corner(cad, &mut next, tool, *a, *b) {
+            cad.set_status(e);
+            return;
+        }
+    }
+    if run_op(cad, |s| {
+        *s = next;
+        Ok(true)
+    }) {
+        finish_tool(cad);
+    }
+}
+
+fn apply_convert(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    let frame = s.frame;
+    let mut edges: Vec<usize> = vec![];
+    for x in &s.ts.convert {
+        let more = match x {
+            Sel::Edge(e) => vec![*e],
+            Sel::Face(f) => cad.out.faces.get(*f).map_or(vec![], |f| f.edges.clone()),
+            _ => vec![],
+        };
+        edges.extend(more.into_iter().filter(|e| !edges.contains(e)).collect::<Vec<_>>());
+    }
+    let shapes: Vec<_> = edges.iter().filter_map(|e| cad.out.edges.get(*e)).map(|e| (sketch_ops::project_edge(&e.fine, &frame), e.edge_ref())).collect();
+    if shapes.is_empty() {
+        cad.set_status("Click model edges, or faces for all of their edges.");
+        return;
+    }
+    // A face converts whatever it can.
+    let skipped = shapes.iter().filter(|s| s.0.is_err()).count();
+    cad.checkpoint();
+    let Some(sk) = cad.active_sketch_mut() else { return };
+    let n = shapes.into_iter().filter_map(|(g, r)| sketch_ops::add_converted(sk, g.ok()?, r)).count();
+    sk.solve();
+    if n == 0 {
+        cad.undo.pop();
+    }
+    finish_tool(cad);
+    cad.set_status(match (n, skipped) {
+        (0, 0) => "Already converted.".to_string(),
+        (n, 0) => format!("Converted {n} edge(s)."),
+        (n, k) => format!("Converted {n} edge(s); {k} could not be converted (not straight or circular)."),
+    });
+}
+
+/// Run an editing operation as one undoable step.
 pub fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String>) -> bool {
     cad.checkpoint();
     match op(cad.active_sketch_mut().unwrap()) {
@@ -1144,15 +1469,13 @@ pub fn mirror_selection(cad: &mut Cad) {
     cad.selection = s.ts.mirror_list.iter().copied().chain(s.ts.mirror_axis).map(Sel::SkEntity).collect();
 }
 
-/// The Mirror Entities button. With entities and one centerline already
-/// selected it mirrors at once; otherwise it opens the PropertyManager.
+/// The Mirror Entities button. What is already selected fills the boxes.
 pub fn mirror_selected(cad: &mut Cad) {
     let Some(sk) = cad.active_sketch() else { return };
     let ents: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).collect();
     let axes: Vec<usize> = ents.iter().copied().filter(|e| sk.entities[*e].construction && sk.line_points(*e).is_some()).collect();
     let axis = if axes.len() == 1 { Some(axes[0]) } else { None };
     let list: Vec<usize> = ents.into_iter().filter(|e| Some(*e) != axis).collect();
-    let ready = axis.is_some() && !list.is_empty();
     finish_spline(cad, false);
     let s = cad.sketch.as_mut().unwrap();
     s.tool = SketchTool::Mirror;
@@ -1162,9 +1485,6 @@ pub fn mirror_selected(cad: &mut Cad) {
     s.ts = ToolState { mirror_pick_axis: !list.is_empty() && axis.is_none(), mirror_list: list, mirror_axis: axis, ..Default::default() };
     cad.set_status("");
     mirror_selection(cad);
-    if ready {
-        apply_mirror(cad);
-    }
 }
 
 pub fn apply_mirror(cad: &mut Cad) {

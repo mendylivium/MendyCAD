@@ -632,30 +632,10 @@ pub fn fully_define(cad: &mut Cad) {
     cad.set_status(format!("{n} relations and dimensions added. {}", if done { "The sketch is fully defined." } else { "Some geometry is still free." }));
 }
 
-/// Join ends that nearly meet and mark the ones that stay open.
-pub fn repair(cad: &mut Cad) {
-    let Some(sk) = cad.active_sketch() else { return };
-    let (_, pairs) = define::open_ends(sk);
-    if !pairs.is_empty() {
-        cad.checkpoint();
-        if let Some(sk) = cad.active_sketch_mut() {
-            for (a, b) in &pairs {
-                crate::sketch_mode::add_checked(sk, Constraint::Coincident(*a, *b));
-            }
-        }
-    }
-    let Some(sk) = cad.active_sketch() else { return };
-    let (ends, _) = define::open_ends(sk);
-    let msg = if ends.is_empty() { "No open ends.".to_string() } else { format!("{} open end(s), marked in red.", ends.len()) };
-    cad.eval.open_ends = ends;
-    cad.set_status(if pairs.is_empty() { msg } else { format!("{} gap(s) closed. {msg}", pairs.len()) });
-}
-
 pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
     if cad.sketch.is_none() {
         cad.eval.curve_open = false;
         cad.eval.relations = false;
-        cad.eval.open_ends.clear();
         return;
     }
     if cad.eval.curve_open {

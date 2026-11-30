@@ -76,6 +76,23 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
                         *quit = true;
                     }
                 });
+                if !crate::platform::WEB {
+                    ui.menu_button("Tools", |ui| {
+                        if ui.button("AI Assistant").clicked() {
+                            cad.ai_open = true;
+                            cad.ai_focus = true;
+                            ui.close();
+                        }
+                        if ui.button("AI Assistant Settings...").clicked() {
+                            cad.ai_settings = true;
+                            ui.close();
+                        }
+                        if ui.button("AI Access (MCP)...").clicked() {
+                            cad.mcp_open = true;
+                            ui.close();
+                        }
+                    });
+                }
                 ui.menu_button("Help", |ui| {
                     if ui.button("Keyboard Shortcuts / About").clicked() {
                         cad.about = true;
@@ -90,6 +107,8 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
             if icon_button(ui, Icon::Open, 18.0, None, false, true, "Open (Ctrl+O)").clicked() {
                 commands::open_doc(cad);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::ai::toggle(ui, cad);
             titlebar::controls(ui, bar, "");
         });
     });

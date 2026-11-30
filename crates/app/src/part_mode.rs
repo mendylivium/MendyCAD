@@ -322,6 +322,10 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
                     cam.animate_to(t, rot, s);
                 }
             }
+            ViewRequest::Spot(p, wide) => {
+                let (rot, size) = (cam.rot, layout.viewport.size().min_element().max(1.0));
+                cam.animate_to(p.as_vec3(), rot, wide as f32 / size);
+            }
             ViewRequest::Previous => {
                 if let Some((t, r, s)) = cam.previous.pop() {
                     cam.anim = Some(crate::camera::ViewAnim { from: (cam.target, cam.rot, cam.scale), to: (t, r, s), t: 0.0 });

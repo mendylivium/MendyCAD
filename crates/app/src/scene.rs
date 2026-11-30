@@ -206,7 +206,7 @@ pub fn sync_meshes(
             }
         }
         if let Some(Sel::Face(f)) = cad.hover {
-            if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Convert) {
+            if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| matches!(s.tool, SketchTool::Convert | SketchTool::Offset)) {
                 faces.push((f, rgba(HOVER, 0.35)));
             }
         }
@@ -527,11 +527,14 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos, mut ov: Gizmo
                 draw_sketch(&cad, sk, &s.frame, true, false, &vi, &mut ov, &mut dash);
             }
         }
-        for p in &cad.eval.open_ends {
-            let m = vi.px() * 6.0;
-            for (x, y) in [(m, m), (m, -m)] {
-                let q = DVec2::new(x, y);
-                ov.line(s.frame.to_world(*p - q).as_vec3(), s.frame.to_world(*p + q).as_vec3(), OVER);
+        if let Some(r) = &cad.repair {
+            // The problems found; a larger ring around the one that is shown.
+            for (i, p) in r.list.iter().enumerate() {
+                let on = i == r.at;
+                let rings: &[f64] = if on { &[13.0, 15.0] } else { &[6.0] };
+                for k in rings {
+                    ov.linestrip(arc_points(p.at, vi.px() * k, 0.0, std::f64::consts::TAU, 40).into_iter().map(|q| s.frame.to_world(q).as_vec3()), OVER);
+                }
             }
         }
         // Sketch origin: red arrows.
@@ -548,7 +551,7 @@ pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
         if cad.is_selected(Sel::SkEntity(e)) {
             return SELECT;
         }
-        if cad.hover == Some(Sel::SkEntity(e)) {
+        if cad.hover == Some(Sel::SkEntity(e)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
             return HOVER;
         }
     } else {
@@ -841,20 +844,25 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
     let w = |p: DVec2| s.frame.to_world(p).as_vec3();
     let col = Color::srgb(0.95, 0.55, 0.05);
     // Offset preview, shown wherever the cursor is.
-    if let (SketchTool::Offset, Some(e), Some(side), Some(sk)) = (s.tool, s.ts.offset_pick, s.ts.offset_side, cad.doc.sketch(s.feature)) {
-        use mendy_document::sketch_ops::{offset, other_side};
+    if let (SketchTool::Offset, Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
+        for line in crate::sketch_mode::offset_preview(cad, sk, s).iter() {
+            ov.linestrip(line.iter().copied().map(w), col);
+        }
+    }
+    // Corners that will be rounded or beveled.
+    if let (SketchTool::Fillet | SketchTool::Chamfer, Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
         let mut copy = sk.clone();
         let n = copy.entities.len();
-        let mut good = offset(&mut copy, e, cad.offset_dist, side).is_ok();
-        if cad.offset_both {
-            good &= offset(&mut copy, e, cad.offset_dist, other_side(sk, e, side)).is_ok();
+        for (a, b) in &s.ts.corners {
+            let before = copy.clone();
+            if crate::sketch_mode::corner(cad, &mut copy, s.tool, *a, *b).is_err() {
+                copy = before;
+            }
         }
-        if good {
-            for i in n..copy.entities.len() {
-                let pts = entity_polyline(&copy, i);
-                if pts.len() >= 2 {
-                    ov.linestrip(pts.into_iter().map(w), col);
-                }
+        for i in (n..copy.entities.len()).filter(|i| !copy.entities[*i].deleted) {
+            let pts = entity_polyline(&copy, i);
+            if pts.len() >= 2 {
+                ov.linestrip(pts.into_iter().map(w), col);
             }
         }
     }

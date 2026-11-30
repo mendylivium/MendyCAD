@@ -70,33 +70,6 @@ pub fn fully_define(s: &mut Sketch) -> usize {
     added
 }
 
-/// Loose ends of the profile, and pairs of them that nearly meet.
-pub fn open_ends(s: &Sketch) -> (Vec<DVec2>, Vec<(PointId, PointId)>) {
-    let mut ends: Vec<PointId> = vec![];
-    for (i, e) in s.live_entities().filter(|(_, e)| !e.construction) {
-        match e.kind {
-            EntityKind::Line { a, b } | EntityKind::Arc { start: a, end: b, .. } => ends.extend([a, b]),
-            EntityKind::Spline { .. } => {
-                if let Some(d) = s.spline(i).filter(|d| !d.closed && d.points.len() >= 2) {
-                    ends.extend([d.points[0], d.points[d.points.len() - 1]]);
-                }
-            }
-            _ => {}
-        }
-    }
-    let meets = |p: PointId| ends.iter().filter(|q| s.p(**q).distance(s.p(p)) < 1e-6).count();
-    let loose: Vec<PointId> = ends.iter().copied().filter(|p| meets(*p) == 1).collect();
-    let mut pairs = vec![];
-    for (i, a) in loose.iter().enumerate() {
-        for b in &loose[i + 1..] {
-            if s.p(*a).distance(s.p(*b)) < 0.5 {
-                pairs.push((*a, *b));
-            }
-        }
-    }
-    (loose.iter().map(|p| s.p(*p)).collect(), pairs)
-}
-
 /// Divide a line or arc in two at `q`.
 pub fn split_entity(s: &mut Sketch, e: EntityId, q: DVec2) -> Result<(), String> {
     if s.entities[e].converted.is_some() || s.entities[e].reference.is_some() {

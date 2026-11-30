@@ -196,6 +196,25 @@ impl Asm {
         Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None }
     }
 
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// As it was before a change that failed.
+    pub fn restore(&mut self, a: Assembly, undo: usize) {
+        self.pm = None;
+        self.a = a;
+        self.undo.truncate(undo);
+    }
+
+    pub fn is_defined(&self, comp: u32) -> bool {
+        self.defined.contains(&comp)
+    }
+
+    pub fn error(&self, id: u32) -> Option<&String> {
+        self.errors.get(&id)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -1119,9 +1138,68 @@ fn install(cad: &mut Cad, a: Assembly, path: Option<PathBuf>) {
 
 pub fn new_assembly(cad: &mut Cad) {
     if commands::confirm_discard(cad) {
-        commands::reset_doc(cad);
-        install(cad, Assembly::new("Assem1"), None);
-        cad.set_status("Insert Components brings in parts.");
+        start_new(cad);
+    }
+}
+
+/// Without asking about what is open.
+pub fn start_new(cad: &mut Cad) {
+    commands::reset_doc(cad);
+    install(cad, Assembly::new("Assem1"), None);
+    cad.set_status("Insert Components brings in parts.");
+}
+
+/// Put a component somewhere, as one step to undo.
+pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>) {
+    change(cad, |asm| {
+        if let Some(c) = asm.a.comp_mut(comp) {
+            c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
+            c.fixed = fixed.unwrap_or(c.fixed);
+            c.hidden = hidden.unwrap_or(c.hidden);
+        }
+    });
+}
+
+/// A mate between two things. Nothing changes if it cannot hold.
+#[allow(clippy::too_many_arguments)]
+pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, value: Option<f64>, align: Option<bool>, flip: Option<bool>) -> Result<String, String> {
+    cad.selection.clear();
+    start_mate(cad, None);
+    with(cad, |asm, cad| {
+        pm_pick(asm, cad, a, None);
+        pm_pick(asm, cad, b, None);
+        let Some(mut pm) = asm.pm.take() else { return };
+        if let Draft::Mate(d) = &mut pm.draft {
+            d.kind = kind;
+            d.chosen = true;
+            let shown = std::mem::replace(&mut asm.a, pm.saved.clone());
+            asm.guess(d);
+            asm.a = shown;
+            d.align = align.unwrap_or(d.align);
+            d.flip = flip.unwrap_or(d.flip);
+            d.value = value.unwrap_or(if kind == MateKind::Angle { 45.0 } else { 10.0 });
+        }
+        asm.pm = Some(pm);
+        cad.needs_rebuild = true;
+    });
+    rebuild(cad, kernel);
+    let made = cad.asm.as_ref().and_then(|x| {
+        let id = x.pm.as_ref()?.made?;
+        Some((x.a.mates.iter().find(|m| m.id == id)?.name.clone(), x.pm_error().cloned()))
+    });
+    match made {
+        Some((name, None)) => {
+            commit(cad);
+            // It goes on with the next mate.
+            cancel(cad);
+            rebuild(cad, kernel);
+            Ok(name)
+        }
+        other => {
+            cancel(cad);
+            rebuild(cad, kernel);
+            Err(other.and_then(|o| o.1).unwrap_or("These two cannot be mated: they must be faces, edges or planes of different components.".into()))
+        }
     }
 }
 

@@ -252,6 +252,32 @@ fn sectioned(cad: &Cad, kernel: &Kernel, p: &View, w: &View, line: &[DVec2], thi
     Ok(hlr::project(&out, w.right, w.up, &cut, &[]))
 }
 
+/// Model Items, in all views. Returns how many dimensions were put in.
+pub fn put_dimensions(cad: &mut Cad, kernel: &Kernel) -> usize {
+    let Some(mut dwg) = cad.drawing.take() else { return 0 };
+    let before = dwg.d.clone();
+    dwg.refresh(cad, kernel);
+    ui::add_model_items(&mut dwg, cad);
+    let n = dwg.d.sheet().items.len().saturating_sub(before.sheet().items.len());
+    if n > 0 {
+        dwg.undo.push(before);
+        dwg.redo.clear();
+        dwg.dirty = true;
+    }
+    cad.drawing = Some(dwg);
+    n
+}
+
+/// All sheets as PDF, or the one in front as DXF.
+pub fn write(cad: &mut Cad, kernel: &Kernel, path: &std::path::Path, pdf: bool) -> Result<(), String> {
+    let mut dwg = cad.drawing.take().ok_or("There is no drawing.")?;
+    let pages = dwg.pages(cad, kernel);
+    let i = dwg.d.active.min(pages.len() - 1);
+    cad.drawing = Some(dwg);
+    let bytes = if pdf { plot::pdf(&pages) } else { plot::dxf(&pages[i]).into_bytes() };
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The sheet in front, laid out.
 pub fn front_page(cad: &mut Cad, kernel: &Kernel) -> Option<plot::Page> {
     let mut dwg = cad.drawing.take()?;

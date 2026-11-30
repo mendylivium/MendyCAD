@@ -423,9 +423,14 @@ pub fn fillet(s: &mut Sketch, l1: EntityId, l2: EntityId, r: f64) -> Result<Enti
 /// Connected lines/arcs through `e`, in order, each with a flag telling
 /// whether it is traversed start→end. The bool is true for closed chains.
 pub fn chain(s: &Sketch, e: EntityId) -> (Vec<(EntityId, bool)>, bool) {
+    chain_in(s, e, &|_| true)
+}
+
+/// The same, through some of the entities only.
+pub fn chain_in(s: &Sketch, e: EntityId, allow: &dyn Fn(EntityId) -> bool) -> (Vec<(EntityId, bool)>, bool) {
     let Some((a, b)) = ends(s, e) else { return (vec![(e, true)], true) };
     let next = |p: PointId, not: EntityId| -> Option<EntityId> {
-        let v: Vec<EntityId> = s.live_entities().filter(|(i, en)| *i != not && !en.construction && ends(s, *i).is_some_and(|(x, y)| x == p || y == p)).map(|(i, _)| i).collect();
+        let v: Vec<EntityId> = s.live_entities().filter(|(i, en)| *i != not && !en.construction && allow(*i) && ends(s, *i).is_some_and(|(x, y)| x == p || y == p)).map(|(i, _)| i).collect();
         (v.len() == 1).then(|| v[0])
     };
     let mut out = vec![(e, true)];
@@ -480,6 +485,11 @@ pub fn other_side(s: &Sketch, e: EntityId, side: DVec2) -> DVec2 {
 /// Offset the chain through `e` by `dist`, towards `side`.
 /// Ok(false) means the copy was made without a driving offset relation.
 pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2) -> Result<bool, String> {
+    offset_in(s, e, dist, side, &|_| true)
+}
+
+/// The same, but of the chain only what `allow` lets through.
+pub fn offset_in(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2, allow: &dyn Fn(EntityId) -> bool) -> Result<bool, String> {
     if dist <= 0.0 {
         return Err("Enter a positive offset distance.".into());
     }
@@ -513,7 +523,7 @@ pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2) -> Result<boo
         }
         _ => {}
     }
-    let (ch, closed) = chain(s, e);
+    let (ch, closed) = chain_in(s, e, allow);
     // Left of travel = positive. Decide from the picked entity (never reversed).
     let left = match curve_of(s, e).unwrap() {
         Curve::Seg(a, b) => (b - a).perp_dot(side - a) > 0.0,
@@ -779,7 +789,7 @@ pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<Enti
     if dup {
         return None;
     }
-    let mut point = |s: &mut Sketch, q: DVec2| {
+    let point = |s: &mut Sketch, q: DVec2| {
         let hit = s.live_entities().filter(|(_, e)| e.converted.is_some()).filter_map(|(i, _)| ends(s, i)).flat_map(|(a, b)| [a, b]).find(|p| same(s.p(*p), q));
         hit.unwrap_or_else(|| {
             let p = s.add_point(q);

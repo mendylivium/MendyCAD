@@ -38,6 +38,7 @@ pub enum Prim {
     Text { at: DVec2, height: f64, text: String, angle: f64, align: f64, color: Rgb },
 }
 
+#[derive(Clone, Debug)]
 pub struct Page {
     pub size: DVec2,
     pub prims: Vec<Prim>,
