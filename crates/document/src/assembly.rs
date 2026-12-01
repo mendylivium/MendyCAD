@@ -276,11 +276,13 @@ pub struct Assembly {
     pub units: crate::units::Units,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<crate::looks::Scene>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studies: Vec<crate::motion::Study>,
 }
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![] }
     }
 
     pub fn new_id(&mut self) -> u32 {
@@ -840,6 +842,24 @@ pub struct Pull {
     /// Where the user looks: how deep the place lies does not matter. Zero
     /// if it does.
     pub view: DVec3,
+    /// It should get there, by turning if need be.
+    pub firm: bool,
+}
+
+/// A motor: how far a body is turned about, or moved along, an axis.
+#[derive(Clone, Copy, Debug)]
+pub struct Drive {
+    pub body: usize,
+    /// The body it moves relative to, if not the assembly. The axis and where
+    /// the body was at first are in the space of that.
+    pub relative: Option<usize>,
+    pub rotary: bool,
+    pub axis: (DVec3, DVec3),
+    pub from: Pose,
+    /// Radians or millimetres, from there.
+    pub at: f64,
+    /// What the motor stood at when it began.
+    pub base: f64,
 }
 
 /// Larger errors mean that a mate does not hold.
@@ -854,6 +874,7 @@ fn nudged(r: &Rigid, x: &[f64], l: f64) -> Pose {
 struct System<'a> {
     ties: &'a [Tie],
     pulls: &'a [Pull],
+    drives: &'a [Drive],
     start: Vec<Rigid>,
     l: f64,
     /// Where the unknowns of each body begin.
@@ -907,10 +928,24 @@ impl System<'_> {
     fn pull(&self, p: &Pull, pose: &Pose, out: &mut Vec<f64>) {
         let off = pose.point(p.at) - p.to;
         out.extend(((off - p.view * off.dot(p.view)) * PULL).to_array());
+        if p.firm {
+            return;
+        }
         // Rather move than turn.
         let off = pose.q * self.start[p.body].pose.q.conjugate();
         let off = if off.w < 0.0 { -off } else { off };
         out.extend((DVec3::new(off.x, off.y, off.z) * 2.0 * self.l * KEEP).to_array());
+    }
+
+    fn drive(&self, d: &Drive, body: &Pose, rel: Option<&Pose>, out: &mut Vec<f64>) {
+        let now = rel.map_or(*body, |r| body.within(r));
+        let (o, a) = d.axis;
+        out.push(if d.rotary {
+            let goal = Pose { t: d.from.t, q: DQuat::from_axis_angle(a, d.at) * d.from.q };
+            turned(&now, &goal, a) * self.l
+        } else {
+            (now.point(d.from.back(o)) - o).dot(a) - d.at
+        });
     }
 
     fn cost(&self, b: &[Rigid]) -> f64 {
@@ -920,6 +955,9 @@ impl System<'_> {
         }
         for p in self.pulls {
             self.pull(p, &b[p.body].pose, &mut v);
+        }
+        for d in self.drives {
+            self.drive(d, &b[d.body].pose, d.relative.map(|r| &b[r].pose), &mut v);
         }
         v.iter().map(|x| x * x).sum()
     }
@@ -934,23 +972,37 @@ impl System<'_> {
                 let at = |i: Option<usize>| i.map(|i| if i == body { *pose } else { b[i].pose });
                 let (pa, pb) = (at(t.a), at(t.b));
                 self.tie(t, pa.as_ref(), pb.as_ref(), out);
+            } else if let Some(p) = self.pulls.get(k - self.ties.len()) {
+                self.pull(p, pose, out);
             } else {
-                self.pull(&self.pulls[k - self.ties.len()], pose, out);
+                let d = &self.drives[k - self.ties.len() - self.pulls.len()];
+                let at = |i: usize| if i == body { *pose } else { b[i].pose };
+                let rel = d.relative.map(at);
+                self.drive(d, &at(d.body), rel.as_ref(), out);
             }
         };
-        (0..self.ties.len() + self.pulls.len())
+        (0..self.ties.len() + self.pulls.len() + self.drives.len())
             .map(|k| {
                 let bodies = match self.ties.get(k) {
                     Some(t) => [t.a, t.b],
-                    None => [Some(self.pulls[k - self.ties.len()].body), None],
+                    None => match self.pulls.get(k - self.ties.len()) {
+                        Some(p) => [Some(p.body), None],
+                        None => {
+                            let d = &self.drives[k - self.ties.len() - self.pulls.len()];
+                            [Some(d.body), d.relative]
+                        }
+                    },
                 };
                 let mut r = vec![];
                 match self.ties.get(k) {
                     Some(t) => self.tie(t, t.a.map(|i| &b[i].pose), t.b.map(|i| &b[i].pose), &mut r),
-                    None => {
-                        let p = &self.pulls[k - self.ties.len()];
-                        self.pull(p, &b[p.body].pose, &mut r);
-                    }
+                    None => match self.pulls.get(k - self.ties.len()) {
+                        Some(p) => self.pull(p, &b[p.body].pose, &mut r),
+                        None => {
+                            let d = &self.drives[k - self.ties.len() - self.pulls.len()];
+                            self.drive(d, &b[d.body].pose, d.relative.map(|r| &b[r].pose), &mut r);
+                        }
+                    },
                 }
                 let mut cols = vec![];
                 let (mut up, mut down) = (vec![], vec![]);
@@ -1066,7 +1118,7 @@ fn cholesky(m: &[f64], g: &[f64], n: usize, damp: f64) -> Option<Vec<f64>> {
 }
 
 /// A length for turns to count as: the reach of the geometry.
-fn reach(bodies: &[Rigid], ties: &[Tie]) -> f64 {
+pub(crate) fn reach(bodies: &[Rigid], ties: &[Tie]) -> f64 {
     let arm = |i: Option<usize>, g: &Geom| {
         let p = match *g {
             Geom::Point(p) | Geom::Line(p, _) | Geom::Plane(p, _) | Geom::Cylinder(p, ..) | Geom::Circle(p, ..) | Geom::Sphere(p, _) => p,
@@ -1078,17 +1130,21 @@ fn reach(bodies: &[Rigid], ties: &[Tie]) -> f64 {
 }
 
 fn system<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull]) -> System<'a> {
+    driven(bodies, ties, pulls, &[])
+}
+
+fn driven<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull], drives: &'a [Drive]) -> System<'a> {
     let mut n = 0;
     let slot = (0..bodies.len())
         .map(|i| {
-            let used = ties.iter().any(|t| t.a == Some(i) || t.b == Some(i)) || pulls.iter().any(|p| p.body == i);
+            let used = ties.iter().any(|t| t.a == Some(i) || t.b == Some(i)) || pulls.iter().any(|p| p.body == i) || drives.iter().any(|d| d.body == i || d.relative == Some(i));
             (used && !bodies[i].fixed).then(|| {
                 n += 6;
                 n - 6
             })
         })
         .collect();
-    System { ties, pulls, start: bodies.to_vec(), l: reach(bodies, ties), slot, n }
+    System { ties, pulls, drives, start: bodies.to_vec(), l: reach(bodies, ties), slot, n }
 }
 
 /// Move the bodies so that the mates hold; returns the error left in each.
@@ -1122,6 +1178,24 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
         system(bodies, ties, &[]).run(bodies);
     }
     errors(bodies, ties)
+}
+
+/// Go on from where the bodies are, as motors and pulls ask. Returns the
+/// first of the ties, or of the drives after them, that does not hold.
+pub fn follow(bodies: &mut [Rigid], ties: &[Tie], drives: &[Drive], pulls: &[Pull]) -> Option<usize> {
+    if !pulls.is_empty() {
+        driven(bodies, ties, pulls, drives).run(bodies);
+    }
+    let s = driven(bodies, ties, &[], drives);
+    s.run(bodies);
+    let mut left = errors(bodies, ties);
+    for d in drives {
+        let mut r = vec![];
+        s.drive(d, &bodies[d.body].pose, d.relative.map(|r| &bodies[r].pose), &mut r);
+        left.push(r.iter().fold(0.0, |m: f64, x| m.max(x.abs())));
+    }
+    // The worst of them.
+    (0..left.len()).filter(|i| left[*i] >= HOLDS).max_by(|a, b| left[*a].total_cmp(&left[*b]))
 }
 
 pub fn errors(bodies: &[Rigid], ties: &[Tie]) -> Vec<f64> {
@@ -1250,7 +1324,7 @@ mod tests {
         for k in 1..=10 {
             let a = std::f64::consts::FRAC_PI_2 * k as f64 / 10.0;
             let to = DVec3::new(5.0 + 20.0 * a.cos(), 5.0 + 20.0 * a.sin(), 0.0);
-            let e = solve(&mut b, &ties, &[Pull { body: 1, at: tip, to, view: DVec3::ZERO }]);
+            let e = solve(&mut b, &ties, &[Pull { body: 1, at: tip, to, view: DVec3::ZERO, firm: false }]);
             assert!(e.iter().all(|x| *x < HOLDS), "{e:?}");
         }
         assert!(b[1].pose.point(tip).distance(DVec3::new(5.0, 25.0, 0.0)) < 1.0, "{:?}", b[1].pose.point(tip));
@@ -1264,7 +1338,7 @@ mod tests {
         let z = Geom::Line(DVec3::ZERO, DVec3::Z);
         let view = DVec3::new(-1.0, 0.0, -1.0).normalize();
         let right = DVec3::new(1.0, 0.0, -1.0).normalize();
-        solve(&mut b, &[tie(MateKind::Concentric, z, z)], &[Pull { body: 1, at: DVec3::ZERO, to: right * 10.0, view }]);
+        solve(&mut b, &[tie(MateKind::Concentric, z, z)], &[Pull { body: 1, at: DVec3::ZERO, to: right * 10.0, view, firm: false }]);
         assert!((b[1].pose.t.dot(right) - 10.0).abs() < 0.2, "{:?}", b[1].pose);
     }
 
@@ -1329,7 +1403,7 @@ mod tests {
             ties[gear].from = (b[0].pose, b[1].pose);
             let a = k as f64 * 0.1;
             let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
-            let e = solve(&mut b, &ties, &[Pull { body: 0, at: DVec3::X * 10.0, to, view: DVec3::ZERO }]);
+            let e = solve(&mut b, &ties, &[Pull { body: 0, at: DVec3::X * 10.0, to, view: DVec3::ZERO, firm: false }]);
             assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
         }
         let at = |i: usize| b[i].pose.dir(DVec3::X);

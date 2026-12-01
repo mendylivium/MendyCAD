@@ -1,7 +1,10 @@
 //! Assemblies: the document that is open, its components, mates and files.
 
 mod input;
+mod motion;
+mod motion_ui;
 mod ui;
+mod video;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +22,12 @@ use crate::platform;
 use crate::state::{Cad, Sel};
 
 pub use input::assembly_input;
+pub use motion::{add_key, add_motor, arrows, calculate_now, motor_ref, set_study, show_time, sync, tick};
+#[cfg(not(target_arch = "wasm32"))]
+pub use motion::places_at;
+pub use motion_ui::{motion_panel, tabs};
+pub use video::record;
+use motion::After;
 pub use ui::{bars, overlays, panel};
 
 /// What the Mate command is making.
@@ -69,6 +78,7 @@ struct PatternDraft {
 enum Draft {
     Mate(MateDraft),
     Pattern(PatternDraft),
+    Motor(motion_ui::MotorDraft),
 }
 
 struct Pm {
@@ -146,7 +156,7 @@ impl Asm {
     pub fn shown_decals(&self) -> Vec<(Arc<Document>, Arc<BuildOutput>, Pose)> {
         self.spans.iter().filter_map(|s| {
             let x = self.shapes.get(&s.part).filter(|x| x.sub.is_none() && !x.doc.decals.is_empty())?;
-            let c = self.a.comp(s.comp).filter(|c| !c.hidden && self.explode == 0.0)?;
+            let c = self.visible().iter().find(|c| c.id == s.comp).filter(|c| !c.hidden && self.visible_explode() == 0.0)?;
             Some((x.doc.clone(), x.out.clone(), c.pose))
         }).collect()
     }
@@ -261,11 +271,12 @@ pub struct Asm {
     parent: Option<Box<Asm>>,
     /// What is around it there.
     ghost: Option<Arc<BuildOutput>>,
+    motion: motion::Motion,
 }
 
 impl Asm {
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default() }
     }
 
     pub fn undo_len(&self) -> usize {
@@ -308,7 +319,11 @@ impl Asm {
     }
 
     pub fn step(&mut self, back: bool) -> bool {
+        if self.motion.record.is_some() || self.dragging() {
+            return false;
+        }
         self.cancel();
+        motion::stop(self);
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some(mut a) = from.pop() else { return false };
         // Parts have a history of their own.
@@ -459,7 +474,7 @@ impl Asm {
 
     /// Frame of a plane of a component.
     pub fn plane_frame(&self, comp: u32, p: StdPlane) -> Option<Frame> {
-        let pose = self.a.comp(comp)?.pose;
+        let pose = self.visible_pose(comp)?;
         let f = p.frame();
         Some(Frame { origin: pose.point(f.origin), x: pose.dir(f.x), y: pose.dir(f.y) })
     }
@@ -641,14 +656,11 @@ impl Asm {
         Some(())
     }
 
-    /// Satisfy the mates. False, and nothing moves, if that is impossible.
-    fn solve(&mut self, pull: Option<((u32, u64), DVec3, DVec3, DVec3)>) -> bool {
-        let (ids, mut bodies) = self.bodies();
-        let index: HashMap<(u32, u64), usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        let mut errors = HashMap::new();
+    /// All that holds, and the mate or flexible subassembly it is from.
+    fn ties(&self, index: &HashMap<(u32, u64), usize>, bodies: &[Rigid], errors: &mut HashMap<u32, String>) -> (Vec<Tie>, Vec<u32>) {
         let (mut ties, mut owners) = (vec![], vec![]);
         for m in self.a.mates.iter().filter(|m| !m.suppressed) {
-            match self.tie(m, &index) {
+            match self.tie(m, index) {
                 Ok(t) => {
                     ties.push(t);
                     owners.push(m.id);
@@ -660,31 +672,27 @@ impl Asm {
         }
         for c in self.a.comps.iter().filter(|c| c.flexible) {
             let from = ties.len();
-            let _ = self.inner_ties(c.id, &index, &bodies, &mut ties);
+            let _ = self.inner_ties(c.id, index, bodies, &mut ties);
             owners.extend(std::iter::repeat_n(c.id, ties.len() - from));
         }
-        let pulls: Vec<Pull> = pull.into_iter().filter_map(|(c, at, to, view)| Some(Pull { body: *index.get(&c)?, at, to, view })).collect();
-        let left = solve(&mut bodies, &ties, &pulls);
-        let fine = left.iter().all(|e| *e < HOLDS);
-        if !fine {
-            // Of those that failed, the newest are the likeliest to be wrong.
-            for (id, e) in owners.iter().zip(&left) {
-                if *e >= HOLDS {
-                    errors.insert(*id, "This mate cannot hold together with the others.".into());
-                }
-            }
-        } else {
-            for ((id, kid), b) in ids.iter().zip(&bodies) {
-                let Some(c) = self.a.comp_mut(*id) else { continue };
-                if *kid == 0 {
-                    c.pose = b.pose;
-                    c.flex.clear();
-                } else {
-                    let p = b.pose.within(&c.pose);
-                    c.flex.push((*kid, p));
-                }
+        (ties, owners)
+    }
+
+    /// Where the solver put them.
+    fn put_back(&mut self, ids: &[(u32, u64)], bodies: &[Rigid]) {
+        for ((id, kid), b) in ids.iter().zip(bodies) {
+            let Some(c) = self.a.comp_mut(*id) else { continue };
+            if *kid == 0 {
+                c.pose = b.pose;
+                c.flex.clear();
+            } else {
+                let p = b.pose.within(&c.pose);
+                c.flex.push((*kid, p));
             }
         }
+    }
+
+    fn place_patterns(&mut self, errors: &mut HashMap<u32, String>) {
         for p in self.a.patterns.clone() {
             if let Some(m) = p.mirror {
                 let Some(Geom::Plane(o, n)) = self.geom(&m.plane).map(|g| g.placed(&self.pose_of(&m.plane))) else {
@@ -712,6 +720,33 @@ impl Asm {
                 }
             }
         }
+    }
+
+    fn settle(&mut self, ids: &[(u32, u64)], bodies: &[Rigid], errors: &mut HashMap<u32, String>) {
+        self.put_back(ids, bodies);
+        self.place_patterns(errors);
+    }
+
+    /// Satisfy the mates. False, and nothing moves, if that is impossible.
+    fn solve(&mut self, pull: Option<((u32, u64), DVec3, DVec3, DVec3)>) -> bool {
+        let (ids, mut bodies) = self.bodies();
+        let index: HashMap<(u32, u64), usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let mut errors = HashMap::new();
+        let (ties, owners) = self.ties(&index, &bodies, &mut errors);
+        let pulls: Vec<Pull> = pull.into_iter().filter_map(|(c, at, to, view)| Some(Pull { body: *index.get(&c)?, at, to, view, firm: false })).collect();
+        let left = solve(&mut bodies, &ties, &pulls);
+        let fine = left.iter().all(|e| *e < HOLDS);
+        if !fine {
+            // Of those that failed, the newest are the likeliest to be wrong.
+            for (id, e) in owners.iter().zip(&left) {
+                if *e >= HOLDS {
+                    errors.insert(*id, "This mate cannot hold together with the others.".into());
+                }
+            }
+        } else {
+            self.put_back(&ids, &bodies);
+        }
+        self.place_patterns(&mut errors);
         if pull.is_none() {
             let fixed = defined(&bodies, &ties);
             let loose: HashSet<u32> = ids.iter().zip(&fixed).filter(|x| !x.1).map(|x| x.0.0).collect();
@@ -765,6 +800,7 @@ impl Asm {
                 pm.made = Some(d.p.id);
             }
             Draft::Pattern(_) => {}
+            Draft::Motor(d) => pm.made = motion_ui::make_motor(self, d),
         }
         self.pm = Some(pm);
     }
@@ -908,8 +944,10 @@ fn with<R>(cad: &mut Cad, f: impl FnOnce(&mut Asm, &mut Cad) -> R) -> Option<R> 
 fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
     with(cad, |asm, cad| {
         asm.cancel();
+        motion::stop(asm);
         asm.checkpoint();
         f(asm);
+        asm.a.clean_studies();
         cad.dirty_file = true;
         cad.needs_rebuild = true;
         cad.selection.clear();
@@ -941,29 +979,38 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             }
         }
         asm.solve(None);
+        motion::refresh(asm);
+        asm.motion.sync = false;
         show(asm, cad);
-        let mut items: Vec<(u32, Pose)> = vec![];
-        for c in asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)) {
-            match asm.flexed(c.id) {
-                Some((c, shape, inner)) => {
-                    for (i, k) in shape.kids.iter().enumerate() {
-                        let key = kid_key(c.part, i);
-                        kernel.assembly_group(key, &k.leaves);
-                        items.push((key, c.pose.then(&asm.kid_pose(c, inner, k.id))));
-                    }
+        for c in asm.a.comps.iter().filter(|c| !c.suppressed) {
+            if let Some((c, shape, _)) = asm.flexed(c.id) {
+                for (i, k) in shape.kids.iter().enumerate() {
+                    kernel.assembly_group(kid_key(c.part, i), &k.leaves);
                 }
-                None => items.push((c.part, c.pose)),
             }
         }
+        let items = solids(asm, asm.visible());
         kernel.set_assembly(&items);
         cad.doc.name = asm.a.name.clone();
         cad.needs_rebuild = false;
     });
 }
 
+/// The solids of components, for the kernel.
+fn solids(asm: &Asm, comps: &[Component]) -> Vec<(u32, Pose)> {
+    let mut items = vec![];
+    for c in comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)) {
+        match asm.flexed(c.id) {
+            Some((_, shape, inner)) => items.extend(shape.kids.iter().enumerate().map(|(i, k)| (kid_key(c.part, i), c.pose.then(&asm.kid_pose(c, inner, k.id))))),
+            None => items.push((c.part, c.pose)),
+        }
+    }
+    items
+}
+
 /// Show the components where they are now.
 fn show(asm: &mut Asm, cad: &mut Cad) {
-    let comps: Vec<Component> = asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).cloned().collect();
+    let comps: Vec<Component> = asm.visible().iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).cloned().collect();
     let centers: Vec<DVec3> = comps.iter().map(|c| c.pose.point(asm.middle(c.id))).collect();
     let middle = centers.iter().copied().sum::<DVec3>() / centers.len().max(1) as f64;
     let mut spans = vec![];
@@ -983,7 +1030,8 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         let colors: Vec<[f32; 4]> = shape
             .looks
             .iter()
-            .map(|(c, _)| {
+            .map(|(own, _)| {
+                let c = asm.motion.looks.get(&c.id).unwrap_or(own);
                 let l = Color::srgb(c[0], c[1], c[2]).to_linear();
                 [l.red, l.green, l.blue, 1.0]
             })
@@ -991,10 +1039,10 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         cad.tint.extend(out.mesh.tri_face.iter().map(|f| out.faces.get(*f).and_then(|f| colors.get(f.solid)).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])));
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
         cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
-        let pose = Pose { t: c.pose.t + (*at - middle) * asm.explode, ..c.pose };
+        let pose = Pose { t: c.pose.t + (*at - middle) * asm.visible_explode(), ..c.pose };
         let label = Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None };
         match asm.flexed(c.id) {
-            Some((c, shape, inner)) => items.extend(shape.kids.iter().map(|k| (&*k.out, pose.then(&asm.kid_pose(c, inner, k.id)), label.clone()))),
+            Some((_, shape, inner)) => items.extend(shape.kids.iter().map(|k| (&*k.out, pose.then(&asm.kid_pose(c, inner, k.id)), label.clone()))),
             None => items.push((&**out, pose, label)),
         }
     }
@@ -1023,6 +1071,7 @@ fn selected(asm: &Asm, cad: &Cad) -> Vec<u32> {
 
 /// Start (or go on with) the Mate command.
 fn start_mate(cad: &mut Cad, editing: Option<u32>) {
+    motion::leave(cad);
     with(cad, |asm, cad| {
         asm.cancel();
         asm.explode = 0.0;
@@ -1044,6 +1093,7 @@ fn start_mate(cad: &mut Cad, editing: Option<u32>) {
 }
 
 fn start_pattern(cad: &mut Cad, what: Repeat, editing: Option<u32>) {
+    motion::leave(cad);
     let circular = what == Repeat::Circular;
     with(cad, |asm, cad| {
         asm.cancel();
@@ -1130,8 +1180,12 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
             }
             cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
         }
+        Draft::Motor(_) => {}
     }
     asm.a = preview;
+    if let Draft::Motor(d) = &mut pm.draft {
+        motion_ui::pick_motor(asm, cad, d, s);
+    }
     asm.pm = Some(pm);
     cad.needs_rebuild = true;
 }
@@ -1558,6 +1612,9 @@ fn write_parts(a: &mut Assembly) -> Result<(), String> {
 }
 
 pub fn save(cad: &mut Cad, save_as: bool) {
+    if cad.asm.as_ref().is_some_and(|a| a.dragging()) {
+        return;
+    }
     let was_open = cad.asm.as_ref().is_some_and(|a| a.busy());
     if was_open {
         cancel(cad);
@@ -1637,6 +1694,7 @@ fn surroundings(asm: &Asm, comp: &Component) -> Arc<BuildOutput> {
 /// Open Part or Open Subassembly: it comes to the front, the assembly waits.
 pub fn open_comp(cad: &mut Cad, comp: u32, around: bool) {
     cancel(cad);
+    motion::leave(cad);
     let Some(mut asm) = cad.asm.take() else { return };
     let found = asm.a.comp(comp).cloned().and_then(|c| asm.a.source(c.part).map(|(s, flip)| (c, s.clone(), flip)));
     let Some((c, s, flip)) = found else {

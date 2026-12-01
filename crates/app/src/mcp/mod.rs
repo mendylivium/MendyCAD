@@ -6,7 +6,7 @@
 //! is allowed to, and only to who can read the key in the user's own folder.
 
 mod bridge;
-mod png;
+pub mod png;
 mod tools;
 mod window;
 

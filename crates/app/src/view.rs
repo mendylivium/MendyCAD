@@ -278,7 +278,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
         (Some(f), None) => Some(Sel::Face(f.0)),
         (None, Some(p)) => Some(p.0),
-        (None, None) => (o.distance(s) < 8.0).then_some(Sel::Origin),
+        (None, None) => (crate::prefs::get().origin && o.distance(s) < 8.0).then_some(Sel::Origin),
     }
 }
 

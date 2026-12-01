@@ -26,7 +26,7 @@ mouse and keyboard habits.
 
 ![A coupling that is moved and then exploded](docs/images/assembly.webp)
 
-> **Early software.** Mendy CAD is at version 0.5.2. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.6.0. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -106,6 +106,7 @@ An example is included as [examples/flange.mendy](examples/flange.mendy).
 | **Equations** | Global variables, text variables, equations that drive dimensions |
 | **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
 | **Assemblies** | Insert parts, drag and rotate them; rigid or flexible subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
+| **Motion studies** | Rotary and linear motors (constant speed, distance, oscillating, data points), also relative to another component; keys over time for positions, distance and angle mates, appearance, exploded view and camera; Autokey; animation wizard; video (MP4, needs ffmpeg), animated GIF or pictures. No forces, gravity or contact yet: the mates decide what moves |
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision and body tables; title block, several sheets |
 | **Start page** | Recent parts, assemblies and drawings, each with a picture |
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access) |

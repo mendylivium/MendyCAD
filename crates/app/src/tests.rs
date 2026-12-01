@@ -1352,3 +1352,38 @@ impl Decal2 {
     r.cad().selection = vec![Sel::Feature(id)];
     assert!(seen(&mut r), "a selected one shows");
 }
+
+/// A component dragged in a motion study gets a key; the model stays.
+#[test]
+fn motion_study_keys() {
+    use mendy_document::motion::*;
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    let id = r.cad().asm.as_ref().unwrap().a.comps[1].id;
+    crate::assembly::add_key(r.cad(), Target::Place(id), 2.0, Value::Pose(mendy_document::assembly::Pose { t: DVec3::new(30.0, 40.0, 0.0), ..Default::default() }));
+    r.frame();
+    crate::assembly::set_study(r.cad(), 4.0, 10.0);
+    crate::assembly::calculate_now(r.cad()).unwrap();
+    let at = |r: &mut Rig, t: f64| crate::assembly::places_at(r.cad(), t)[1].1.t;
+    assert!(at(&mut r, 1.0).distance(DVec3::new(30.0, 20.0, 0.0)) < 1e-6);
+    assert!(at(&mut r, 4.0).distance(DVec3::new(30.0, 40.0, 0.0)) < 1e-6);
+    crate::assembly::show_time(r.cad(), 2.0);
+    assert!(r.cad().out.bbox.unwrap().1.y > 49.9);
+    assert!(r.pose(1).distance(DVec3::new(30.0, 0.0, 0.0)) < 1e-3);
+    // A rebuild keeps showing that time, and it is what the kernel measures.
+    r.cad().needs_rebuild = true;
+    r.frame();
+    assert!(r.cad().out.bbox.unwrap().1.y > 49.9);
+    // Deleting the component deletes its keys.
+    r.cad().selection = vec![crate::state::Sel::Comp(id)];
+    crate::assembly::delete_selected(r.cad());
+    r.frame();
+    assert!(r.cad().asm.as_ref().unwrap().a.studies[0].keys.is_empty());
+    r.cad().undo();
+    r.frame();
+    assert_eq!(r.cad().asm.as_ref().unwrap().a.studies[0].keys.len(), 1);
+}

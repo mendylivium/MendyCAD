@@ -8,6 +8,7 @@ pub mod equation;
 pub mod extra;
 pub mod import;
 pub mod looks;
+pub mod motion;
 pub mod plot;
 pub mod profile;
 pub mod repair;

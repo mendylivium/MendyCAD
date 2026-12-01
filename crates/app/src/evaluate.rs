@@ -125,7 +125,7 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     if cad.mass_props {
         mass(ctx, cad, kernel);
     }
-    let idle = !cad.asm.as_ref().is_some_and(|a| a.dragging()) && cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
+    let idle = !cad.asm.as_ref().is_some_and(|a| a.moving()) && cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
     if cad.eval.clash {
         if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) {
             cad.eval.clashes = Some((cad.out_version, kernel.interference()));
@@ -226,7 +226,7 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         return;
     }
     let key = format!("{:?} {} {} {} {:?}", s.plane, s.offset, s.flip, cad.out_version, cad.hidden);
-    if key != s.key && !cad.asm.as_ref().is_some_and(|a| a.dragging()) {
+    if key != s.key && !cad.asm.as_ref().is_some_and(|a| a.moving()) {
         match kernel.section(&s.frame(), &cad.hidden) {
             Ok((mesh, edges)) => {
                 s.mesh = mesh;

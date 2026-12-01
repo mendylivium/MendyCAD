@@ -420,6 +420,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
             g.linestrip(e.points.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.6, 0.7));
         }
     }
+    for l in crate::assembly::arrows(&cad) {
+        ov.linestrip(l, Color::srgb(0.85, 0.1, 0.1));
+    }
     // Helices not yet used by a sweep.
     for (id, curves) in &cad.out.curves {
         if !cad.doc.visible(*id) && cad.pm.is_none() {
@@ -519,7 +522,8 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
 
     // Part origin (SolidWorks shows a small blue-gray triad).
     let in_sketch = cad.sketch.is_some();
-    if !in_sketch {
+    let shown = crate::prefs::get().origin || cad.hover == Some(Sel::Origin) || cad.is_selected(Sel::Origin);
+    if shown && !in_sketch && !cad.asm.as_ref().is_some_and(|a| a.recording()) {
         let l = vi.scale * 28.0;
         let oc = if cad.hover == Some(Sel::Origin) { crate::prefs::hover() } else { Color::srgb(0.3, 0.35, 0.6) };
         ov.arrow(Vec3::ZERO, Vec3::X * l, oc).with_tip_length(l * 0.25);

@@ -116,6 +116,10 @@ pub fn open(pick: Pick) {
 pub fn save_path(filter: &str, ext: &str, name: &str) -> Option<PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // For tests: without the dialog.
+        if let Ok(dir) = std::env::var("MENDY_SAVE_DIR") {
+            return Some(PathBuf::from(dir).join(format!("{name}.{ext}")));
+        }
         let mut p = rfd::FileDialog::new().add_filter(filter, &[ext]).set_file_name(format!("{name}.{ext}")).save_file()?;
         if p.extension().is_none() {
             p.set_extension(ext);

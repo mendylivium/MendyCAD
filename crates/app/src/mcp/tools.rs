@@ -80,6 +80,9 @@ const TOOLS: &[Tool] = &[
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"}}"#, need: &["component"], reads: false },
     Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": index}, {\"edge\": index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
+    Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": index} or {\"edge\": index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
+    Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
+    Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in.", args: r#"{"dimensions":{"type":"boolean"}}"#, need: &[], reads: false },
     Tool { name: "back_to_model", about: "From the drawing to the part or assembly, or from a part that was opened in an assembly to that.", args: NONE, need: &[], reads: false },
@@ -110,7 +113,7 @@ pub fn list() -> Vec<Value> {
 
 /// Is the user in the middle of something this would disturb?
 pub fn blocked(cad: &Cad, tool: &str) -> Option<String> {
-    let busy = cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy() || a.dragging());
+    let busy = cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy() || a.dragging() || a.in_motion());
     (busy && !only_reads(tool)).then(|| "The user is in the middle of a sketch or a command. Ask them to finish or cancel it first.".into())
 }
 
@@ -129,7 +132,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if part_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
-    if matches!(tool, "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component") && !cad.in_assembly() {
+    if matches!(tool, "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
     let done = match tool {
@@ -300,6 +303,49 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             crate::assembly::delete_selected(cad);
             commands::rebuild(cad, kernel);
             state(cad)
+        }
+        "add_motor" => {
+            use mendy_document::motion::{Motor, Profile};
+            let rotary = word(a, "kind")? == "rotary";
+            let on = crate::assembly::motor_ref(cad, &mate_part(cad, &a["on"])?).filter(|r| r.comp.is_some()).ok_or("The motor needs a face or an edge of a component.")?;
+            let value = or(a, "value", if rotary { 30.0 } else { 10.0 })?;
+            let profile = match a["profile"].as_str().unwrap_or("constant") {
+                "distance" => Profile::Distance { amount: value, start: 0.0, duration: or(a, "duration", 2.0)? },
+                "oscillating" => Profile::Oscillating { amplitude: value, hz: or(a, "hz", 0.5)?, phase: 0.0 },
+                "table" => Profile::Table { points: a["points"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect(), smooth: true },
+                _ => Profile::Constant { speed: value },
+            };
+            let relative = a["relative_to"].as_str().map(|n| component(cad, n)).transpose()?;
+            let name = crate::assembly::add_motor(cad, Motor { id: 0, name: String::new(), rotary, on, relative, reverse: flag(a, "reverse"), profile, start: or(a, "start", 0.0)?, end: a["end"].as_f64(), suppressed: false })?;
+            commands::rebuild(cad, kernel);
+            json!({ "ok": true, "created": name })
+        }
+        "add_motion_key" => {
+            use mendy_document::motion::{Target, Value as V};
+            let t = number(a, "time")?.clamp(0.0, 3600.0);
+            if let Some(n) = a["mate"].as_str() {
+                let id = cad.asm.as_ref().and_then(|x| x.a.mates.iter().find(|m| m.name == n && m.kind.has_value())).map(|m| m.id).ok_or_else(|| format!("There is no distance or angle mate {n}."))?;
+                crate::assembly::add_key(cad, Target::Mate(id), t, V::Number(number(a, "value")?));
+            } else {
+                let id = component(cad, word(a, "component")?)?;
+                let deg = |k: usize| a["rotation_deg"][k].as_f64().unwrap_or(0.0).to_radians();
+                let at = spot(a, "position")?.ok_or("Give a mate and its value, or a component and its position.")?;
+                let q = DQuat::from_rotation_z(deg(2)) * DQuat::from_rotation_y(deg(1)) * DQuat::from_rotation_x(deg(0));
+                crate::assembly::add_key(cad, Target::Place(id), t, V::Pose(mendy_document::assembly::Pose { t: at, q }));
+            }
+            commands::rebuild(cad, kernel);
+            json!({ "ok": true })
+        }
+        "run_motion" => {
+            let now = cad.asm.as_ref().and_then(|x| x.study().map(|s| (s.duration, s.fps))).ok_or("There is no motion study in front. Use add_motor or add_motion_key first.")?;
+            if !a["duration"].is_null() || !a["fps"].is_null() {
+                crate::assembly::set_study(cad, or(a, "duration", now.0)?, or(a, "fps", now.1)?);
+            }
+            commands::rebuild(cad, kernel);
+            let r = crate::assembly::calculate_now(cad);
+            let times: Vec<Value> = a["times"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|t| json!({ "time": t, "components": crate::assembly::places_at(cad, t).into_iter().map(|(n, p)| json!({ "name": n, "position": xyz(p.t), "rotation": [p.q.x, p.q.y, p.q.z, p.q.w] })).collect::<Vec<_>>() })).collect();
+            crate::assembly::show_time(cad, or(a, "show_at", 0.0)?);
+            json!({ "stopped": r.err(), "at": times })
         }
         "make_drawing" => {
             crate::drawing::make(cad);

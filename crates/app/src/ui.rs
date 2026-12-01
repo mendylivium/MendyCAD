@@ -159,11 +159,16 @@ pub fn ui_system(
         return Ok(());
     }
     let assembly = cad.in_assembly();
+    let recording = cad.asm.as_ref().is_some_and(|a| a.recording());
     let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
     if assembly {
         crate::assembly::bars(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
         status_bar(&mut root, &mut cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
+        if cad.in_assembly() {
+            crate::assembly::tabs(&mut root, &mut cad);
+            crate::assembly::motion_panel(&mut root, &mut cad);
+        }
     } else if compact {
         crate::compact::bar(&mut root, &mut cad, &kernel);
     } else {
@@ -195,23 +200,25 @@ pub fn ui_system(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
     labels.0.clear();
     draw_overlays(&ctx, &painter, vp, &mut cad, &vi, &viz, &mut labels);
-    if vp.width() > 250.0 {
+    if vp.width() > 250.0 && !recording {
         heads_up_toolbar(&ctx, vp, &mut cad);
     }
     confirmation_corner(&ctx, vp, &mut cad);
-    if assembly && cad.in_assembly() {
+    if assembly && cad.in_assembly() && !recording {
         crate::assembly::overlays(&ctx, vp, &mut cad);
     }
     if !compact && !assembly {
         flyout_tree(&ctx, vp, &mut cad);
     }
-    if crate::prefs::get().triad {
+    if crate::prefs::get().triad && !recording {
         triad(&painter, vp, &vi);
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::attach::pins(&painter, &cad, &vi);
     popups(&ctx, &mut cad, &vi);
-    crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
+    if !recording {
+        crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
+    }
     crate::extra_ui::dialogs(&ctx, &mut cad);
     crate::bodies::window(&ctx, &mut cad);
     crate::repair_ui::window(&ctx, &mut cad);
@@ -357,6 +364,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.label(egui::RichText::new("Hide/Show").weak());
                     ui.checkbox(&mut cad.show_planes, "Planes");
                     ui.checkbox(&mut cad.show_ref_planes, "Created Planes");
+                    crate::prefs::show_items(ui, "");
                     ui.checkbox(&mut cad.show_relations, "Sketch Relations");
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
@@ -1284,10 +1292,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         });
     }
-    let r = tree_row(ui, Icon::Origin, "Origin", 14.0, cad.is_selected(Sel::Origin), false, false, false);
+    let r = tree_row(ui, Icon::Origin, "Origin", 14.0, cad.is_selected(Sel::Origin), false, !crate::prefs::get().origin, false);
     if r.clicked() {
         tree_click(cad, Sel::Origin, additive);
     }
+    r.context_menu(crate::prefs::origin_menu);
 
     // Features. Sketches consumed by a later feature are shown as children.
     let active = cad.doc.active_len();
@@ -3567,6 +3576,7 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 egui::Popup::menu(&r).show(|ui| {
                     ui.checkbox(&mut cad.show_planes, "View Planes");
                     ui.checkbox(&mut cad.show_ref_planes, "View Created Planes");
+                    crate::prefs::show_items(ui, "View ");
                     ui.checkbox(&mut cad.show_relations, "View Sketch Relations");
                 });
                 crate::looks_ui::toolbar(ui, cad);

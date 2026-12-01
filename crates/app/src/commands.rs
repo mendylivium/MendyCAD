@@ -607,6 +607,9 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     if cad.needs_rebuild || preview || cad.insert_next.is_some() {
         rebuild(&mut cad, &mut kernel.0);
     }
+    if cad.bypass_change_detection().asm.as_ref().is_some_and(|a| a.moving()) {
+        crate::assembly::sync(&mut cad, &mut kernel.0);
+    }
 }
 
 /// Bring the model up to date with the document.

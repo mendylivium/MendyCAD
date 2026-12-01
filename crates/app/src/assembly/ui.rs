@@ -31,6 +31,7 @@ fn show_hidden(cad: &mut Cad) {
 
 fn toggle_explode(cad: &mut Cad) {
     cancel(cad);
+    motion::leave(cad);
     with(cad, |asm, cad| {
         asm.explode_open = !asm.explode_open;
         asm.explode = if asm.explode_open { 0.5 } else { 0.0 };
@@ -47,6 +48,9 @@ pub fn bars(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Ti
 
 fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut TitleBar, quit: &mut bool) {
     egui::Panel::top("asm_menubar").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
+        if cad.asm.as_ref().is_some_and(|a| a.recording()) {
+            ui.disable();
+        }
         ui.horizontal(|ui| {
             crate::home::brand(ui, bar);
             ui.separator();
@@ -121,6 +125,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.separator();
                     ui.checkbox(&mut cad.perspective, "Perspective");
                     ui.checkbox(&mut cad.show_planes, "Planes");
+                    crate::prefs::show_items(ui, "");
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
                         if item(ui, v.label()) {
@@ -160,6 +165,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     });
                     if item(ui, "Mirror Components...") {
                         start_pattern(cad, Repeat::Mirror, None);
+                    }
+                    if item(ui, "New Motion Study") {
+                        motion::create(cad);
                     }
                 });
                 ui.menu_button("Tools", |ui| {
@@ -226,6 +234,9 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), pattern(Repeat::Linear), pattern(Repeat::Circular), pattern(Repeat::Mirror), a.explode_open)
     });
     egui::Panel::top("asm_cmdmgr").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
+        if cad.asm.as_ref().is_some_and(|a| a.recording()) {
+            ui.disable();
+        }
         egui::ScrollArea::horizontal().id_salt("asm_cm_scroll").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(68.0);
@@ -257,6 +268,16 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     if b(ui, Icon::Explode, "Exploded\nView", exploded, "Moves the components apart to look at them.") {
                         toggle_explode(cad);
+                    }
+                    if b(ui, Icon::Film, "Motion\nStudy", cad.asm.as_ref().is_some_and(|a| a.study().is_some()), "Animates the assembly with motors and keys over time.") {
+                        let first = cad.asm.as_ref().and_then(|a| a.a.studies.first().map(|s| s.id));
+                        match (cad.asm.as_ref().and_then(|a| a.motion.study), first) {
+                            (Some(_), _) => motion::leave(cad),
+                            (None, Some(id)) => motion::open(cad, Some(id)),
+                            (None, None) => {
+                                motion::create(cad);
+                            }
+                        }
                     }
                     ui.separator();
                 }
@@ -299,6 +320,9 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 /// FeatureManager tree, or the PropertyManager of the open command.
 pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
     egui::Panel::left("asm_panel").resizable(true).default_size(280.0).min_size(210.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 251)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
+        if cad.asm.as_ref().is_some_and(|a| a.recording()) {
+            ui.disable();
+        }
         let open = cad.asm.as_ref().is_some_and(|a| a.busy());
         egui::ScrollArea::vertical().id_salt("asm_scroll").auto_shrink([false, false]).show(ui, |ui| {
             if open {
@@ -342,9 +366,11 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some(Row::Pick(Sel::Plane(p)));
         }
     }
-    if row(ui, Icon::Origin, "Origin", 14.0, Sel::Origin, false, false, &mut hover).clicked() {
+    let r = row(ui, Icon::Origin, "Origin", 14.0, Sel::Origin, !crate::prefs::get().origin, false, &mut hover);
+    if r.clicked() {
         todo = Some(Row::Pick(Sel::Origin));
     }
+    r.context_menu(crate::prefs::origin_menu);
     for c in &asm.a.comps {
         let mark = if c.suppressed {
             ""
@@ -556,6 +582,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             Repeat::Circular => ("Circular Pattern", Icon::CircularPattern),
             Repeat::Mirror => ("Mirror Components", Icon::Mirror),
         },
+        Draft::Motor(_) => ("Motor", Icon::Motor),
     };
     let (mut ok, mut no) = pm_header(ui, title, icon);
     if let Some(e) = &error {
@@ -564,6 +591,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let changed = match &mut pm.draft {
         Draft::Mate(d) => mate_fields(ui, &asm, d, cad),
         Draft::Pattern(d) => pattern_fields(ui, &asm, d, cad),
+        Draft::Motor(d) => super::motion_ui::motor_fields(ui, &asm, d, cad),
     };
     // Typing a number ends with Enter, too.
     let typing = ui.ctx().memory(|m| m.focused().is_some());

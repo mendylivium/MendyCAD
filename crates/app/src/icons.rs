@@ -120,6 +120,16 @@ pub enum Icon {
     InsertPart,
     Mate,
     Explode,
+    Motor,
+    Play,
+    PlayStart,
+    Stop,
+    Calculate,
+    Film,
+    Wizard,
+    AutoKey,
+    PlaceKey,
+    Options,
     Drawing,
     Body,
 }
@@ -413,6 +423,62 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
                 line(painter, r, w[0], w[1], blue);
             }
             line(painter, r, (0.46, 0.34), (0.46, 0.74), blue);
+        }
+        Icon::Motor => {
+            painter.circle(p(r, 0.46, 0.56), r.width() * 0.3, BODY, ink);
+            painter.circle(p(r, 0.46, 0.56), r.width() * 0.1, YELLOW, ink);
+            let at = |a: f32| p(r, 0.46 + 0.46 * a.cos(), 0.56 - 0.46 * a.sin());
+            painter.add(Shape::line((0..=10).map(|k| at(0.1 + k as f32 * 0.17)).collect(), Stroke::new((r.width() / 12.0).max(1.5), RED)));
+            poly(painter, r, &[(0.83, 0.62), (1.0, 0.44), (0.78, 0.42)], RED, Stroke::NONE);
+        }
+        Icon::Play | Icon::PlayStart => {
+            let x = if icon == Icon::Play { 0.0 } else { 0.1 };
+            poly(painter, r, &[(0.22 + x, 0.12), (0.86 + x * 0.7, 0.5), (0.22 + x, 0.88)], if enabled { GREEN } else { Color32::GRAY }, Stroke::NONE);
+            if icon == Icon::PlayStart {
+                poly(painter, r, &[(0.1, 0.12), (0.22, 0.12), (0.22, 0.88), (0.1, 0.88)], if enabled { GREEN } else { Color32::GRAY }, Stroke::NONE);
+            }
+        }
+        Icon::Stop => {
+            poly(painter, r, &[(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)], if enabled { RED } else { Color32::GRAY }, Stroke::NONE);
+        }
+        Icon::Calculate => {
+            poly(painter, r, &[(0.18, 0.04), (0.82, 0.04), (0.82, 0.96), (0.18, 0.96)], BODY, ink);
+            poly(painter, r, &[(0.28, 0.14), (0.72, 0.14), (0.72, 0.34), (0.28, 0.34)], Color32::WHITE, ink);
+            for k in 0..9 {
+                painter.circle_filled(p(r, 0.32 + 0.18 * (k % 3) as f32, 0.5 + 0.16 * (k / 3) as f32), r.width() * 0.05, if k == 8 { RED } else { INK });
+            }
+        }
+        Icon::Film => {
+            poly(painter, r, &[(0.06, 0.16), (0.94, 0.16), (0.94, 0.84), (0.06, 0.84)], INK, Stroke::NONE);
+            poly(painter, r, &[(0.22, 0.28), (0.78, 0.28), (0.78, 0.72), (0.22, 0.72)], AZURE[0], Stroke::NONE);
+            for k in 0..3 {
+                for x in [0.11, 0.83] {
+                    let y = 0.24 + 0.2 * k as f32;
+                    poly(painter, r, &[(x, y), (x + 0.07, y), (x + 0.07, y + 0.1), (x, y + 0.1)], Color32::WHITE, Stroke::NONE);
+                }
+            }
+            poly(painter, r, &[(0.42, 0.36), (0.62, 0.5), (0.42, 0.64)], BLUE, Stroke::NONE);
+        }
+        Icon::Wizard => {
+            line(painter, r, (0.1, 0.9), (0.6, 0.4), Stroke::new((r.width() / 8.0).max(2.0), INK));
+            for (x, y, s) in [(0.72, 0.28, 0.2), (0.4, 0.16, 0.12), (0.88, 0.62, 0.12)] {
+                poly(painter, r, &[(x, y - s), (x + s * 0.35, y), (x, y + s), (x - s * 0.35, y)], YELLOW, Stroke::new(0.7, INK));
+            }
+        }
+        Icon::AutoKey | Icon::PlaceKey => {
+            poly(painter, r, &[(0.42, 0.22), (0.72, 0.56), (0.42, 0.9), (0.12, 0.56)], if enabled { INK } else { Color32::GRAY }, Stroke::NONE);
+            if icon == Icon::AutoKey {
+                painter.circle_filled(p(r, 0.8, 0.2), r.width() * 0.16, RED);
+            } else {
+                line(painter, r, (0.78, 0.04), (0.78, 0.4), Stroke::new(2.0, GREEN));
+                line(painter, r, (0.6, 0.22), (0.96, 0.22), Stroke::new(2.0, GREEN));
+            }
+        }
+        Icon::Options => {
+            for (y, x) in [(0.24, 0.66), (0.5, 0.34), (0.76, 0.58)] {
+                line(painter, r, (0.08, y), (0.92, y), ink);
+                painter.circle(p(r, x, y), r.width() * 0.1, if enabled { BLUE } else { Color32::GRAY }, ink);
+            }
         }
         Icon::Explode => {
             block(painter, r, 0.04, 0.62, 0.34, 0.26, 0.12, YELLOW, BODY);

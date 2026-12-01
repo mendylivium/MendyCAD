@@ -25,6 +25,7 @@ pub struct Prefs {
     pub planes: bool,
     pub relations: bool,
     pub triad: bool,
+    pub origin: bool,
     pub antialias: bool,
     pub edge_width: f32,
     pub sketch_width: f32,
@@ -67,6 +68,7 @@ pub const DEFAULT: Prefs = Prefs {
     planes: false,
     relations: true,
     triad: true,
+    origin: true,
     antialias: true,
     edge_width: 1.4,
     sketch_width: 2.0,
@@ -194,6 +196,26 @@ pub fn set(p: Prefs) -> Result<(), String> {
 
 fn color(c: Rgb) -> Color {
     Color::srgb(c[0], c[1], c[2])
+}
+
+/// Menu items: what is always in the view, in every document.
+pub fn show_items(ui: &mut bevy_egui::egui::Ui, word: &str) {
+    let mut p = get();
+    let a = ui.checkbox(&mut p.origin, format!("{word}Origin")).changed();
+    let b = ui.checkbox(&mut p.triad, format!("{word}Reference Triad")).changed();
+    if a || b {
+        let _ = set(p);
+    }
+}
+
+/// The origin hides and shows from its row in the tree, too.
+pub fn origin_menu(ui: &mut bevy_egui::egui::Ui) {
+    let mut p = get();
+    if ui.button(if p.origin { "Hide" } else { "Show" }).clicked() {
+        p.origin = !p.origin;
+        let _ = set(p);
+        ui.close();
+    }
 }
 
 pub fn select() -> Color {

@@ -13,6 +13,9 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
     if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home {
         return;
     }
+    if cad.asm.as_ref().is_some_and(|a| a.in_motion()) {
+        return;
+    }
     let Some(cur) = vi.cursor else { return };
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let additive = ctrl || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -21,11 +24,15 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
 
 fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<MouseButton>, cur: Vec2, ctrl: bool, additive: bool) {
     match asm.drag {
-        Some(Drag::Move { right, .. }) => {
+        Some(Drag::Move { right, comp, kid, .. }) => {
             if buttons.pressed(if right { MouseButton::Right } else { MouseButton::Left }) {
                 follow(asm, cad, vi, cur);
             } else {
                 asm.drag = None;
+                if super::motion::drop(asm, cad, comp, kid) {
+                    show(asm, cad);
+                    return;
+                }
                 // Now the kernel may know, too.
                 cad.needs_rebuild = true;
             }
@@ -86,17 +93,18 @@ fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel
 }
 
 fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<Sel>, right: bool, ctrl: bool) {
-    if asm.pm.is_some() || asm.explode != 0.0 || cad.needs_rebuild {
+    if asm.pm.is_some() || asm.visible_explode() != 0.0 || cad.needs_rebuild {
         return;
     }
     let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };
     let Some(c) = asm.a.comp(id).cloned() else { return };
-    let copy = ctrl && !right;
+    let copy = ctrl && !right && asm.motion.study.is_none();
     if !copy && (c.fixed && !c.flexible || c.made_by.is_some()) {
         cad.set_status(if c.fixed { "This component is fixed. Right-click and choose Float to move it." } else { "This component belongs to a pattern; move the original." });
         return;
     }
     asm.checkpoint();
+    super::motion::take(asm, cad.dirty_file);
     cad.dirty_file = true;
     if copy {
         id = asm.a.add_comp(c.part, c.pose);
