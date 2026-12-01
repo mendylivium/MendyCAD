@@ -119,6 +119,12 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             for i in picked {
                 let s = state.body[i].clone();
                 let c = if *about_center { s.center() } else { k(DVec3::ZERO) };
+                // Sheet metal can still be unbent.
+                for j in 0..state.sheets.len() {
+                    if state.sheets[j].body(state) == Some(i) {
+                        state.sheets[j].scale(d(c), *factor);
+                    }
+                }
                 state.body[i] = s.scale(c, *factor);
             }
             Ok(())

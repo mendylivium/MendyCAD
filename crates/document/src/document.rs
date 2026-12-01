@@ -357,7 +357,7 @@ impl FeatureKind {
 
     /// Features that produce or remove body material (patternable).
     pub fn is_tool_feature(&self) -> bool {
-        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Extra(crate::extra::Extra::Rib { .. } | crate::extra::Extra::Thread { .. } | crate::extra::Extra::Wrap { .. } | crate::extra::Extra::SurfaceExtrude { .. }))
+        matches!(self, FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } | FeatureKind::Extra(crate::extra::Extra::Rib { .. } | crate::extra::Extra::Thread { .. } | crate::extra::Extra::Wrap { .. } | crate::extra::Extra::SurfaceExtrude { .. } | crate::extra::Extra::Flex { .. } | crate::extra::Extra::LoftedBend { .. })) || matches!(self, FeatureKind::Extra(crate::extra::Extra::Surf(s)) if s.op.makes())
     }
 }
 

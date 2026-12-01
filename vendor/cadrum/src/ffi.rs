@@ -173,7 +173,7 @@ mod ffi_bridge {
 		fn surf_loft(wires: &CxxVector<TopoDS_Wire>, ruled: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_network(one: &CxxVector<TopoDS_Wire>, two: &CxxVector<TopoDS_Wire>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_planar(edges: &CxxVector<TopoDS_Edge>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
-		fn surf_fill(edges: &CxxVector<TopoDS_Edge>, around: &CxxVector<TopoDS_Solid>, tangent: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_fill(edges: &CxxVector<TopoDS_Edge>, around: &CxxVector<TopoDS_Solid>, tangent: bool, height: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_offset(faces: &CxxVector<TopoDS_Face>, by: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_ruled(shape: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, length: f64, mode: u32, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_extend(shape: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, length: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
@@ -181,6 +181,8 @@ mod ffi_bridge {
 		fn surf_trim(shape: &TopoDS_Solid, tool: &TopoDS_Solid, other: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_cut(solid: &TopoDS_Solid, tool: &TopoDS_Solid, other: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_untrim(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, holes_only: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_pieces(shape: &TopoDS_Solid, tools: &CxxVector<TopoDS_Solid>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn freeform(shape: &TopoDS_Solid, face: &CxxVector<TopoDS_Face>, bumps: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_prism(shape: &TopoDS_Solid, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn points_on(shape: &TopoDS_Solid) -> Result<Vec<f64>>;
 		fn surf_plane(ox: f64, oy: f64, oz: f64, nx: f64, ny: f64, nz: f64, size: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;

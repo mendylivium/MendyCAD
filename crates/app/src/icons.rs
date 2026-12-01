@@ -111,6 +111,7 @@ pub enum Icon {
     SurfRuled,
     SurfUntrim,
     SurfCut,
+    Freeform,
     ReplaceFace,
     Knit,
     Flex,
@@ -362,6 +363,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::SurfUntrim => {
             poly(painter, r, &[(0.06, 0.3), (0.6, 0.1), (0.94, 0.66), (0.4, 0.92)], YELLOW, ink);
             painter.circle(p(r, 0.5, 0.5), r.width() * 0.16, BODY, Stroke::new(1.4, BLUE));
+        }
+        Icon::Freeform => {
+            poly(painter, r, &[(0.04, 0.66), (0.3, 0.44), (0.42, 0.2), (0.58, 0.2), (0.7, 0.44), (0.96, 0.66), (0.5, 0.9)], YELLOW, ink);
+            arrow(painter, r, (0.5, 0.5), (0.5, 0.04), GREEN, 2.0);
         }
         Icon::SurfCut => {
             block(painter, r, 0.1, 0.3, 0.6, 0.6, 0.2, BODY, BODY);

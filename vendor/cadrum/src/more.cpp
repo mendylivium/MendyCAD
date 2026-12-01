@@ -265,7 +265,9 @@ static bool face_along(const TopoDS_Shape& shape, const TopoDS_Edge& edge, TopoD
     return false;
 }
 
-Bodies surf_fill(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Solid>& around, bool tangent) {
+static Bodies dome(const std::vector<TopoDS_Edge>& rim, const std::vector<TopoDS_Solid>& around, double height);
+
+Bodies surf_fill(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Solid>& around, bool tangent, double height) {
     // In order round the rim.
     const std::vector<std::vector<TopoDS_Edge>> rim = rounds(edges);
     if (rim.size() != 1) throw std::runtime_error("the edges must form one closed loop");
@@ -281,8 +283,10 @@ Bodies surf_fill(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS
         else maker.Add(e, GeomAbs_C0, true);
     }
     maker.Build();
-    if (!maker.IsDone()) throw std::runtime_error("the opening could not be filled");
-    if (tangent && maker.G1Error() > 0.2) throw std::runtime_error("it cannot run on smoothly from faces that stand square to the opening, so turn off Tangent");
+    if (!maker.IsDone() && !tangent) throw std::runtime_error("the opening could not be filled");
+    if (!maker.IsDone()) return dome(rim.front(), around, height);
+    // From faces that stand square to the opening, it rises like a dome.
+    if (tangent && maker.G1Error() > 0.2) return dome(rim.front(), around, height);
     return collect(maker.Shape(), "the opening could not be filled");
 }
 
@@ -1077,6 +1081,218 @@ private:
     std::map<std::pair<const void*, size_t>, New> made_;
 };
 
+// Up from a rim, as its faces stand there, and over to the middle: the quarter
+// of an ellipse from every point.
+static Bodies dome(const std::vector<TopoDS_Edge>& rim, const std::vector<TopoDS_Solid>& around, double height) {
+    struct Part {
+        TopoDS_Face face;
+        TopoDS_Edge in;
+        H<Geom2d_Curve> pc;
+        double f, l;
+        std::vector<double> breaks;
+    };
+    std::vector<Part> parts;
+    gp_XYZ middle(0, 0, 0), up(0, 0, 0);
+    int count = 0;
+    for (const TopoDS_Edge& e : rim) {
+        Part p;
+        bool has = false;
+        for (const TopoDS_Solid& s : around) {
+            if ((has = face_along(s, e, p.face, p.in))) break;
+        }
+        if (!has) throw std::runtime_error("a smooth patch needs edges of faces");
+        p.pc = BRep_Tool::CurveOnSurface(p.in, p.face, p.f, p.l);
+        p.breaks = {p.f, p.l};
+        double f = 0, l = 0;
+        const H<Geom_Curve> c = BRep_Tool::Curve(p.in, f, l);
+        if (H<Geom_BSplineCurve> sp = H<Geom_BSplineCurve>::DownCast(c); !sp.IsNull()) {
+            p.breaks = {p.f};
+            for (int i = 1; i <= sp->NbKnots(); ++i) {
+                const double k = sp->Knot(i);
+                if (k > p.breaks.back() + (p.l - p.f) * 1e-6 && k < p.l - (p.l - p.f) * 1e-6) p.breaks.push_back(k);
+            }
+            p.breaks.push_back(p.l);
+        }
+        for (int i = 0; i < 32; ++i, ++count) {
+            const Rim r = rim_at(p.face, p.in, p.pc, p.f + (p.l - p.f) * (i + 0.5) / 32);
+            middle += r.p.XYZ();
+            up += r.out.XYZ();
+        }
+        parts.push_back(p);
+    }
+    middle /= count;
+    if (up.Modulus() < count * 0.1) throw std::runtime_error("the faces around do not stand up together");
+    up.Normalize();
+    double reach = 0;
+    for (const Part& p : parts) {
+        for (int i = 0; i < 32; ++i) reach += gp_Pnt(middle).Distance(rim_at(p.face, p.in, p.pc, p.f + (p.l - p.f) * (i + 0.5) / 32).p) / count;
+    }
+    const double h = height > 1e-6 ? height : reach;
+    std::vector<TopoDS_Shape> made;
+    for (const Part& p : parts) {
+        const auto at = [&](double t, double q) {
+            const Rim r = rim_at(p.face, p.in, p.pc, t);
+            const double s = std::sin(q * M_PI / 2), c = std::cos(q * M_PI / 2);
+            const gp_XYZ dir = r.out.XYZ() * (1 - s * s) + up * (s * s);
+            return gp_Pnt(middle + (r.p.XYZ() - middle) * c + dir * (h * s));
+        };
+        const std::vector<double> us = stations(p.breaks, std::max(2, 24 / int(p.breaks.size() - 1))), vs = stations({0.0, 1.0}, 16);
+        const H<Geom_BSplineSurface> s = surface_through(at, us, vs, degree_for(p.breaks), 5);
+        BRepBuilderAPI_MakeFace face(s, 1e-5);
+        if (!face.IsDone()) throw std::runtime_error("the opening could not be filled");
+        TopoDS_Face done = face.Face();
+        // Its front is outside.
+        gp_Pnt o;
+        gp_Vec a, b;
+        s->D1((p.f + p.l) / 2, 0.5, o, a, b);
+        if (a.Crossed(b).Dot(gp_Vec(gp_Pnt(middle), o)) < 0) done.Reverse();
+        made.push_back(done);
+    }
+    return collect(made.size() == 1 ? made.front() : sewn(made, 1e-4), "the opening could not be filled");
+}
+
+Bodies surf_pieces(const TopoDS_Solid& shape, const std::vector<TopoDS_Solid>& tools) {
+    BRepAlgoAPI_Splitter maker;
+    ShapeList what, with;
+    what.Append(shape);
+    for (const TopoDS_Solid& t : tools) {
+        for (TopExp_Explorer x(t, TopAbs_FACE); x.More(); x.Next()) with.Append(x.Current());
+    }
+    maker.SetArguments(what);
+    maker.SetTools(with);
+    maker.SetNonDestructive(true);
+    maker.Build();
+    if (!maker.IsDone()) throw std::runtime_error("the outline does not cut it cleanly");
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) out->push_back(TopoDS::Solid(x.Current()));
+    return out;
+}
+
+// Only the surface of one face changes, and not at its rim.
+class FreeChange : public BRepTools_Modification {
+public:
+    FreeChange(const TopoDS_Face& f, H<Geom_Surface> s, double off) : face_(f), surface_(s), off_(off) {}
+    bool NewSurface(const TopoDS_Face& f, H<Geom_Surface>& s, TopLoc_Location& l, double& tol, bool& rw, bool& rf) override {
+        rw = rf = false;
+        if (!f.IsSame(face_)) return false;
+        s = surface_;
+        l = TopLoc_Location();
+        tol = std::max(BRep_Tool::Tolerance(f), off_);
+        return true;
+    }
+    bool NewCurve(const TopoDS_Edge& e, H<Geom_Curve>& c, TopLoc_Location& l, double& tol) override {
+        double a = 0, b = 0;
+        const H<Geom_Curve> old = BRep_Tool::Curve(e, l, a, b);
+        if (old.IsNull()) return false;
+        c = H<Geom_Curve>::DownCast(old->Copy());
+        tol = std::max(BRep_Tool::Tolerance(e), off_);
+        return true;
+    }
+    bool NewPoint(const TopoDS_Vertex& v, gp_Pnt& p, double& tol) override {
+        p = BRep_Tool::Pnt(v);
+        tol = std::max(BRep_Tool::Tolerance(v), off_);
+        return true;
+    }
+    bool NewCurve2d(const TopoDS_Edge& e, const TopoDS_Face& f, const TopoDS_Edge&, const TopoDS_Face&, H<Geom2d_Curve>& c, double& tol) override {
+        double a = 0, b = 0;
+        const H<Geom2d_Curve> old = BRep_Tool::CurveOnSurface(e, f, a, b);
+        if (old.IsNull()) return false;
+        c = H<Geom2d_Curve>::DownCast(old->Copy());
+        tol = std::max(BRep_Tool::Tolerance(e), off_);
+        return true;
+    }
+    bool NewParameter(const TopoDS_Vertex&, const TopoDS_Edge&, double&, double&) override { return false; }
+    GeomAbs_Shape Continuity(const TopoDS_Edge& e, const TopoDS_Face& a, const TopoDS_Face& b, const TopoDS_Edge&, const TopoDS_Face&, const TopoDS_Face&) override { return std::min(BRep_Tool::Continuity(e, a, b), GeomAbs_C1); }
+
+private:
+    TopoDS_Face face_;
+    H<Geom_Surface> surface_;
+    double off_;
+};
+
+Bodies freeform(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& picked, rust::Slice<const double> bumps) {
+    if (picked.size() != 1) throw std::runtime_error("select one face");
+    const TopoDS_Face face = picked.front();
+    const H<Geom_Surface> was = BRep_Tool::Surface(face);
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    struct Bump {
+        gp_Pnt c;
+        gp_Vec by;
+        double r;
+    };
+    std::vector<Bump> all;
+    BRep_Builder builder;
+    TopoDS_Compound rim;
+    builder.MakeCompound(rim);
+    for (TopExp_Explorer x(face, TopAbs_EDGE); x.More(); x.Next()) {
+        const TopoDS_Edge e = TopoDS::Edge(x.Current());
+        if (!BRep_Tool::Degenerated(e) && !BRep_Tool::IsClosed(e, face)) builder.Add(rim, e);
+    }
+    for (size_t i = 0; i + 3 < bumps.size(); i += 4) {
+        Bump b;
+        gp_Vec du, dv;
+        was->D1(u0 + (u1 - u0) * bumps[i], v0 + (v1 - v0) * bumps[i + 1], b.c, du, dv);
+        b.by = du.Crossed(dv);
+        if (b.by.Magnitude() < 1e-12) throw std::runtime_error("a point lies where the face is singular");
+        b.by.Normalize();
+        if (face.Orientation() == TopAbs_REVERSED) b.by.Reverse();
+        b.by *= bumps[i + 2];
+        BRepExtrema_DistShapeShape dist(BRepBuilderAPI_MakeVertex(b.c).Vertex(), rim);
+        const double far = dist.IsDone() && dist.NbSolution() > 0 ? dist.Value() : 1e9;
+        b.r = bumps[i + 3] > 1e-9 ? std::min(bumps[i + 3], far) : far;
+        if (b.r < 1e-4) throw std::runtime_error("a point lies on the rim of the face");
+        if (b.r > 1e8) throw std::runtime_error("enter how widely the face is pushed");
+        BRepBuilderAPI_MakeVertex v(b.c);
+        BRepExtrema_DistShapeShape on(v.Vertex(), face);
+        if (on.IsDone() && on.Value() > 1e-5) throw std::runtime_error("a point lies in a hole of the face, or beside it");
+        all.push_back(b);
+    }
+    const auto at = [&](double u, double v) {
+        const gp_Pnt p = was->Value(u, v);
+        gp_Pnt q = p;
+        for (const Bump& b : all) {
+            const double s = p.SquareDistance(b.c) / (b.r * b.r);
+            if (s < 1) q.Translate(b.by * ((1 - s) * (1 - s) * (1 - s)));
+        }
+        return q;
+    };
+    double least = 1e300;
+    for (const Bump& b : all) least = std::min(least, b.r);
+    BRepAdaptor_Surface a(face, false);
+    const double ru = a.UResolution(1.0), rv = a.VResolution(1.0);
+    int nu = std::min(160, std::max(24, int((u1 - u0) / ru / least * 8))), nv = std::min(160, std::max(24, int((v1 - v0) / rv / least * 8)));
+    H<Geom_BSplineSurface> s;
+    double off = 0;
+    for (int tries = 0; tries < 2; ++tries) {
+        const std::vector<double> us = stations({u0, u1}, nu), vs = stations({v0, v1}, nv);
+        s = surface_through(at, us, vs, 3, 3);
+        off = 0;
+        for (size_t i = 0; i + 1 < us.size(); ++i) {
+            for (size_t j = 0; j + 1 < vs.size(); ++j) {
+                const double u = (us[i] + us[i + 1]) / 2, v = (vs[j] + vs[j + 1]) / 2;
+                off = std::max(off, s->Value(u, v).Distance(at(u, v)));
+            }
+        }
+        if (off < 1e-4) break;
+        nu = std::min(160, nu * 2);
+        nv = std::min(160, nv * 2);
+    }
+    const H<BRepTools_Modification> change = new FreeChange(face, s.get(), off);
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(shape, TopAbs_SHELL); x.More(); x.Next()) {
+        BRepTools_Modifier mod(x.Current(), change);
+        if (!mod.IsDone()) throw std::runtime_error("the face could not be deformed");
+        TopoDS_Shape made = mod.ModifiedShape(x.Current());
+        BRepLib::SameParameter(made, 1e-6, true);
+        BRepLib::UpdateTolerances(made);
+        TopoDS_Shell shell = TopoDS::Shell(made);
+        shell.Closed(BRep_Tool::IsClosed(shell));
+        out->push_back(carried(shell));
+    }
+    return out;
+}
+
 Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> n) {
     Flexing m;
     m.kind = kind;
@@ -1103,8 +1319,9 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     std::vector<TopoDS_Shape> faces = faces_in(shape);
     ShapeList what, tools;
     for (const TopoDS_Shape& f : faces) what.Append(f);
-    for (double h : {m.z1, m.z2}) {
-        if (h <= lo + 1e-6 || h >= hi - 1e-6) continue;
+    for (int side = 0; side < 2; ++side) {
+        const double h = side == 0 ? m.z1 : m.z2;
+        if (n[size_t(13 + side)] == 0.0 || h <= lo + 1e-6 || h >= hi - 1e-6) continue;
         tools.Append(BRepBuilderAPI_MakeFace(gp_Pln(m.o.Translated(m.z * h), gp_Dir(m.z)), -size * 4, size * 4, -size * 4, size * 4).Face());
     }
     if (!tools.IsEmpty()) {

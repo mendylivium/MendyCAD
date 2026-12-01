@@ -35,6 +35,8 @@ pub enum FormShape {
     Dimple,
     Bead,
     Louver,
+    /// The body of another part.
+    Own,
 }
 
 /// Where a flange stands at its edge.
@@ -67,10 +69,11 @@ pub enum SurfOp {
     ReplaceFace,
     CutWith,
     ThickenCut,
+    Freeform,
 }
 
 impl SurfOp {
-    pub const ALL: [SurfOp; 16] = [SurfOp::Revolve, SurfOp::Sweep, SurfOp::Loft, SurfOp::Boundary, SurfOp::Fill, SurfOp::Planar, SurfOp::Offset, SurfOp::Ruled, SurfOp::Knit, SurfOp::Extend, SurfOp::Trim, SurfOp::Untrim, SurfOp::MidSurface, SurfOp::ReplaceFace, SurfOp::CutWith, SurfOp::ThickenCut];
+    pub const ALL: [SurfOp; 17] = [SurfOp::Revolve, SurfOp::Sweep, SurfOp::Loft, SurfOp::Boundary, SurfOp::Fill, SurfOp::Planar, SurfOp::Offset, SurfOp::Ruled, SurfOp::Knit, SurfOp::Extend, SurfOp::Trim, SurfOp::Untrim, SurfOp::MidSurface, SurfOp::ReplaceFace, SurfOp::CutWith, SurfOp::ThickenCut, SurfOp::Freeform];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -90,7 +93,13 @@ impl SurfOp {
             SurfOp::ReplaceFace => "Replace Face",
             SurfOp::CutWith => "SurfaceCut",
             SurfOp::ThickenCut => "Thicken Cut",
+            SurfOp::Freeform => "Freeform",
         }
+    }
+
+    /// Does it make a surface of its own, that can be repeated?
+    pub fn makes(self) -> bool {
+        matches!(self, SurfOp::Revolve | SurfOp::Sweep | SurfOp::Loft | SurfOp::Boundary | SurfOp::Fill | SurfOp::Planar | SurfOp::Offset | SurfOp::Ruled | SurfOp::MidSurface)
     }
 
     /// Its selection boxes: what they take, a title, and a hint.
@@ -109,8 +118,9 @@ impl SurfOp {
             SurfOp::Trim => &[(Pick::Surfaces, "Surfaces to Trim", "Click the surfaces"), (Pick::Tools, "Trim Tool", "A surface or a body"), (Pick::Plane, "Plane", "Or a plane"), (Pick::Sketch, "Sketch", "Or a sketch, as seen along its normal")],
             SurfOp::Untrim => &[(Pick::Faces, "Faces", "Click faces of a surface")],
             SurfOp::MidSurface => &[(Pick::Faces, "Face Pair", "Click two faces that lie opposite each other")],
-            SurfOp::ReplaceFace => &[(Pick::Faces, "Face to Replace", "Click a flat face of a solid body"), (Pick::Tools, "Replacement Surface", "Click a surface")],
+            SurfOp::ReplaceFace => &[(Pick::Faces, "Face to Replace", "Click a face of a solid body"), (Pick::Tools, "Replacement Surface", "Click a surface")],
             SurfOp::CutWith => &[(Pick::Tools, "Cutting Surface", "Click a surface"), (Pick::Plane, "Plane", "Or a plane")],
+            SurfOp::Freeform => &[(Pick::Faces, "Face to Deform", "Click a face")],
             SurfOp::ThickenCut => &[(Pick::Surfaces, "Surface to Thicken", "Click the surfaces")],
         }
     }
@@ -167,6 +177,10 @@ pub struct Surf {
     /// Fill: join it to the surfaces around.
     #[serde(default)]
     pub merge: bool,
+    /// Freeform: where it is pushed, in percent of the face both ways, how
+    /// far, and how widely (0: as far as the edges allow).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bumps: Vec<[f64; 4]>,
 }
 
 impl Surf {
@@ -175,10 +189,11 @@ impl Surf {
             SurfOp::Revolve => 360.0,
             SurfOp::Knit => 0.01,
             SurfOp::MidSurface => 50.0,
+            SurfOp::Fill => 0.0,
             SurfOp::ThickenCut => 2.0,
             _ => 10.0,
         };
-        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false }
+        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false, bumps: if op == SurfOp::Freeform { vec![[50.0, 50.0, 5.0, 0.0]] } else { vec![] } }
     }
 
     /// The name of `value`, if it matters.
@@ -187,6 +202,7 @@ impl Surf {
             SurfOp::Revolve => Some("Angle"),
             SurfOp::Offset | SurfOp::Ruled | SurfOp::Extend => Some("Distance"),
             SurfOp::Knit => Some("Tolerance"),
+            SurfOp::Fill => Some("Height"),
             SurfOp::MidSurface => Some("Position"),
             SurfOp::ThickenCut => Some("Thickness"),
             _ => None,
@@ -202,7 +218,7 @@ impl Surf {
             SurfOp::Fill | SurfOp::Planar => self.edges.is_empty() && self.sketches.is_empty(),
             SurfOp::Ruled => self.edges.is_empty() || (self.mode == 2 && self.plane.is_none()),
             SurfOp::Extend => self.edges.is_empty(),
-            SurfOp::Offset | SurfOp::Untrim => self.faces.is_empty(),
+            SurfOp::Offset | SurfOp::Untrim | SurfOp::Freeform => self.faces.is_empty(),
             SurfOp::MidSurface => self.faces.len() != 2,
             SurfOp::Knit | SurfOp::ThickenCut => self.bodies.is_empty(),
             SurfOp::Trim => self.bodies.is_empty() || (self.tools.is_empty() && self.plane.is_none() && self.sketches.is_empty()),
@@ -324,7 +340,21 @@ pub enum Extra {
     /// Two bends that set a part of the sheet off by a distance.
     Jog { sketch: FeatureId, offset: f64, angle_deg: f64, radius: Option<f64>, reverse: bool, other_side: bool },
     /// Shapes pressed into the sheet, at the points of a sketch on it.
-    Form { sketch: FeatureId, shape: FormShape, length: f64, width: f64, height: f64, angle_deg: f64, reverse: bool },
+    Form {
+        sketch: FeatureId,
+        shape: FormShape,
+        length: f64,
+        width: f64,
+        height: f64,
+        angle_deg: f64,
+        reverse: bool,
+        /// What presses, for a shape of one's own: its Z axis goes into the
+        /// sheet, its origin to the point. Red faces break through.
+        #[serde(default, with = "crate::assembly::shared", skip_serializing_if = "no_part")]
+        part: std::sync::Arc<crate::document::Document>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        path: String,
+    },
     /// A sheet from one closed outline to another, bent along straight lines.
     LoftedBend { from: FeatureId, to: FeatureId, thickness: f64, radius: f64, k: f64, gap: f64, facets: f64, reverse: bool },
     /// The sheet as it is before it is bent.
@@ -376,6 +406,10 @@ pub enum Extra {
     },
     /// Bodies from a file of another program.
     Imported { file: String, data: crate::import::Blob },
+}
+
+fn no_part(p: &std::sync::Arc<crate::document::Document>) -> bool {
+    p.features.is_empty()
 }
 
 const NONE: FeatureId = FeatureId(0);
@@ -440,7 +474,7 @@ impl ExtraKind {
             ExtraKind::EdgeFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: None, relief: true, corner: 0.0 },
             ExtraKind::MiterFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: Some(0.25), relief: true, corner: 0.0 },
             ExtraKind::Jog => Extra::Jog { sketch: NONE, offset: 10.0, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
-            ExtraKind::Form => Extra::Form { sketch: NONE, shape: FormShape::Louver, length: 40.0, width: 10.0, height: 5.0, angle_deg: 0.0, reverse: false },
+            ExtraKind::Form => Extra::Form { sketch: NONE, shape: FormShape::Louver, length: 40.0, width: 10.0, height: 5.0, angle_deg: 0.0, reverse: false, part: Default::default(), path: String::new() },
             ExtraKind::LoftedBend => Extra::LoftedBend { from: NONE, to: NONE, thickness: 1.0, radius: 1.0, k: 0.5, gap: 1.0, facets: 4.0, reverse: false },
             ExtraKind::SketchedBend => Extra::SketchedBend { sketch: NONE, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
             ExtraKind::FlatPattern => Extra::FlatPattern {},
@@ -502,6 +536,7 @@ impl Extra {
             Extra::EdgeFlange { .. } => "Edge-Flange",
             Extra::Form { shape: FormShape::Dimple, .. } => "Dimple",
             Extra::Form { shape: FormShape::Bead, .. } => "Bead",
+            Extra::Form { shape: FormShape::Own, .. } => "Form",
             Extra::Form { .. } => "Louver",
             Extra::CurvePattern { .. } => "CrvPattern",
             Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } => "Plane",

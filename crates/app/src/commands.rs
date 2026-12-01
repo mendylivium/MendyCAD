@@ -645,9 +645,15 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             }
         };
         let skip = unfinished(&pm.draft);
+        let flexing = matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. }));
         let upto = if skip { idx } else { idx + 1 };
         let full = kernel.rebuild(&doc, Some(upto));
         let err = full.errors.get(&id).cloned();
+        if flexing {
+            cad.flex_reach = full.flexed.get(&id).copied().or(cad.flex_reach);
+        } else {
+            cad.flex_reach = None;
+        }
         cad.preview_tool = if skip || err.is_some() { None } else { kernel.tool_mesh(id).or_else(|| kernel.body_mesh()) };
         cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
         cad.split_edges = match full.curves.get(&id) {

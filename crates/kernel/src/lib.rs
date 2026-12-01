@@ -7,7 +7,7 @@ pub mod extra;
 pub mod import;
 pub mod hlr;
 pub mod sheet;
-mod flex;
+pub mod flex;
 mod surface;
 mod surfaces;
 
@@ -60,6 +60,7 @@ struct State {
     info: Vec<BodyInfo>,
     /// Curves sweeps can follow.
     paths: HashMap<FeatureId, Vec<Edge>>,
+    flexed: HashMap<FeatureId, flex::Reach>,
     /// Reference axes: a point and a direction.
     axes: HashMap<FeatureId, (DVec3, DVec3)>,
     /// How the sheet metal bodies are made up.
@@ -95,7 +96,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), sheets: self.sheets.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone() }
     }
 }
 
@@ -214,6 +215,8 @@ pub struct BuildOutput {
     pub bodies: Vec<BodyInfo>,
     /// Assemblies: the component each body belongs to.
     pub labels: Vec<assembly::Label>,
+    /// Between which places bodies are flexed.
+    pub flexed: HashMap<FeatureId, flex::Reach>,
     /// Helices and other curves, for display.
     pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
     pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
@@ -548,7 +551,7 @@ fn output(state: &State) -> BuildOutput {
 
 /// Without the mesh it is quick. `known` holds bodies shown before.
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
-    let mut out = BuildOutput { frames: state.frames.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), ..Default::default() };
+    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), ..Default::default() };
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
         let part = match known.iter().position(|p| p.open == open && p.solid.is_same(s)) {
@@ -1354,17 +1357,34 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             Ok(())
         }
         FeatureKind::Shell { thickness, faces, outward } => {
-            if state.body.is_empty() {
+            if state.body.is_empty() && state.surf.is_empty() {
                 return Err("there is no body to shell".into());
             }
             let finfo = faces_of(state.all());
             let mut per: HashMap<usize, Vec<u64>> = HashMap::new();
             for r in faces {
                 let fi = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
-                if fi.solid >= state.body.len() {
-                    return Err("Shell is for solid bodies. Use Thicken for a surface.".into());
-                }
                 per.entry(fi.solid).or_default().push(fi.id);
+            }
+            // A surface becomes a solid, without the faces that were picked.
+            let n = state.body.len();
+            let (mut made, mut old) = (vec![], vec![]);
+            for (i, ids) in per.iter().filter(|x| *x.0 >= n) {
+                for left in state.surf[i - n].without_faces(ids).map_err(|_| "Nothing is left of the surface.")? {
+                    made.extend(left.thicken(if *outward { thickness.abs() } else { -thickness.abs() }).map_err(|_| "The surface cannot be shelled by this thickness.")?.into_iter().filter(|s| s.is_closed()));
+                }
+                old.push(i - n);
+            }
+            if !old.is_empty() {
+                let mut i = 0;
+                state.surf.retain(|_| {
+                    i += 1;
+                    !old.contains(&(i - 1))
+                });
+                if per.len() == old.len() {
+                    state.body.extend(made);
+                    return Ok(());
+                }
             }
             for si in 0..state.body.len() {
                 let ids = per.get(&si).cloned().unwrap_or_default();
@@ -1374,6 +1394,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     state.body[si] = solid.shell(if *outward { thickness.abs() } else { -thickness.abs() }, open).map_err(|e| format!("{e:?}"))?;
                 }
             }
+            state.body.extend(made);
             Ok(())
         }
         FeatureKind::Extra(e) => extra::apply(doc, f, e, state),
@@ -1560,7 +1581,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 let mirrored: Vec<Solid> = state.body[state.apart..].iter().cloned().map(|s| s.mirror(o, nrm)).collect();
                 let sheets: Vec<Solid> = state.surf.iter().cloned().map(|s| s.mirror(o, nrm)).collect();
                 state.surf.extend(sheets);
+                let metal: Vec<sheet::Sheet> = state.sheets.iter().map(|s| s.mirrored(fr.origin, fr.normal())).collect();
                 apply_to(state, &mirrored, Op::Add)?;
+                sheet::meet(state, metal);
                 return Ok(());
             }
             for id in features {

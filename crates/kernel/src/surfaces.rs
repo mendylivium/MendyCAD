@@ -164,7 +164,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
                 edges.extend(chains(doc, state, *id)?.into_iter().flatten());
             }
             let around: Vec<Solid> = state.all().into_iter().map(Solid::share).collect();
-            let patch = Solid::surf_fill(&edges, &around, s.option).map_err(say("The opening could not be filled"))?;
+            let patch = Solid::surf_fill(&edges, &around, s.option, s.value).map_err(say("The opening could not be filled"))?;
             let near: Vec<usize> = edges_of(state, s)?.into_iter().map(|x| x.0).filter(|i| *i >= state.body.len()).map(|i| i - state.body.len()).collect();
             if s.merge && !near.is_empty() {
                 let mut all: Vec<Solid> = near.iter().map(|i| state.surf[*i].clone()).collect();
@@ -349,6 +349,20 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
             return Ok(());
         }
         SurfOp::ReplaceFace => return replace_face(f, s, state),
+        SurfOp::Freeform => {
+            if s.bumps.is_empty() {
+                return Err("Add a point to push the face at.".into());
+            }
+            let info = faces_of(state.all());
+            let hit = resolve_face(&info, &s.faces[0]).ok_or(GONE)?;
+            let n = state.body.len();
+            let bumps: Vec<f64> = s.bumps.iter().flat_map(|b| [b[0] / 100.0, b[1] / 100.0, b[2] * sign, b[3]]).collect();
+            let made = state.all()[hit.solid].freeform(hit.id, &bumps).map_err(say("The face could not be deformed"))?;
+            let [one] = &made[..] else { return Err("The face could not be deformed.".into()) };
+            if hit.solid < n { state.body[hit.solid] = one.share() } else { state.surf[hit.solid - n] = one.share() }
+            state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
+            return Ok(());
+        }
     };
     if made.is_empty() {
         return Err("No surface was made.".into());
@@ -398,8 +412,8 @@ fn trim_tools(doc: &Document, state: &State, s: &Surf) -> Result<Vec<Solid>, Str
 fn replace_face(f: &Feature, s: &Surf, state: &mut State) -> Result<(), String> {
     let info = faces_of(state.all());
     let face = resolve_face(&info, s.faces.first().ok_or("Select the face.")?).ok_or(GONE)?;
-    if face.solid >= state.body.len() || !face.planar {
-        return Err("Select a flat face of a solid body.".into());
+    if face.solid >= state.body.len() {
+        return Err("Select a face of a solid body.".into());
     }
     let m = s.tools.first().filter(|m| m.surface).ok_or("Select the replacement surface.")?;
     let sheet = any(state, m)?;
@@ -407,7 +421,8 @@ fn replace_face(f: &Feature, s: &Surf, state: &mut State) -> Result<(), String> 
     let body = state.body[face.solid].share();
     let [lo, hi] = sheet.bounding_box();
     let reach = extent_of(d(lo), d(hi), face.center, face.normal);
-    let n = face.normal;
+    // A curved face goes the way it looks in its middle.
+    let n = face.normal.normalize_or_zero();
     let mut grown = body.clone();
     if reach > 1e-6 {
         let up = (reach + 1.0) * 1.05;

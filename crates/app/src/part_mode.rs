@@ -17,7 +17,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     let Some(cur) = vi.cursor else { return };
-    if drag_handle(&mut cad, &vi, cur, &buttons) {
+    if drag_handle(&mut cad, &vi, cur, &buttons) || drag_trim(&mut cad, &vi, cur, &buttons) {
         cad.hover = None;
         return;
     }
@@ -91,6 +91,45 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     if buttons.just_pressed(MouseButton::Right) && !assembly {
         cad.context_menu = Some((cur, hit));
     }
+}
+
+/// Drag a trim plane of the Flex command. Returns true while it has the mouse.
+fn drag_trim(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<MouseButton>) -> bool {
+    cad.flex_hot = None;
+    let handles = cad.flex_handles();
+    if handles.is_empty() || !buttons.pressed(MouseButton::Left) {
+        // The model follows once it is let go.
+        if cad.flex_drag.take().is_some() {
+            if let Some(pm) = &mut cad.pm {
+                pm.preview_dirty = true;
+            }
+        }
+    }
+    let along = |(base, dir, _): &(DVec3, DVec3, f64)| {
+        let o = vi.to_screen_d(*base);
+        let per = vi.to_screen_d(*base + *dir) - o;
+        (per.length_squared() > 1e-6).then(|| ((cur - o).dot(per) / per.length_squared()) as f64)
+    };
+    if cad.flex_drag.is_none() {
+        for (i, h) in handles.iter().enumerate() {
+            let at = vi.to_screen_d(h.0 + h.1 * h.2);
+            let tip = at + (vi.to_screen_d(h.0 + h.1 * (h.2 + 1.0)) - at).normalize_or_zero() * 14.0;
+            if vi.over_viewport && (at.distance(cur) < 10.0 || tip.distance(cur) < 12.0) {
+                cad.flex_hot = Some(i);
+                if let (true, Some(t)) = (buttons.just_pressed(MouseButton::Left), along(h)) {
+                    cad.flex_drag = Some((i, t - h.2));
+                }
+            }
+        }
+    }
+    let Some((i, grab)) = cad.flex_drag else { return cad.flex_hot.is_some() };
+    let (Some(h), Some(r)) = (handles.get(i), cad.flexing().copied()) else { return true };
+    let Some(t) = along(h) else { return true };
+    if let Some(FeatureKind::Extra(mendy_document::extra::Extra::Flex { trim1, trim2, .. })) = cad.pm.as_mut().map(|p| &mut p.draft) {
+        let (mine, other) = if i == 0 { (trim1, *trim2) } else { (trim2, *trim1) };
+        *mine = ((t - grab) * 2.0).round().max(0.0).min(((r.to - r.from - other) * 2.0 - 1.0).floor().max(0.0)) / 2.0;
+    }
+    true
 }
 
 /// Drag the arrow of the Extrude command. Returns true while it has the mouse.

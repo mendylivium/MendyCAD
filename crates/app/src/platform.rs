@@ -21,6 +21,8 @@ pub enum Pick {
     Equations,
     Points,
     Format,
+    /// What a forming tool presses.
+    Press,
 }
 
 impl Pick {
@@ -28,6 +30,7 @@ impl Pick {
         match self {
             Pick::Part => ("All that can be opened", &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"]),
             Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
+            Pick::Press => ("Mendy CAD Part", &["mendy"]),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
@@ -204,6 +207,7 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Part => crate::commands::part_opened(&mut cad, f),
             Pick::Component => crate::assembly::inserted(&mut cad, f),
             Pick::Equations => crate::equations_ui::file_opened(&mut cad, f),
+            Pick::Press => crate::extra_ui::press_opened(&mut cad, f),
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
             Pick::Format => crate::drawing::format_opened(&mut cad, f),
         }

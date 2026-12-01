@@ -292,21 +292,91 @@ fn project_onto(f: &Feature, state: &mut State, s: &Sketch, frame: &Frame, at: u
         } else {
             bodies_of(b(&extra::grown(body, thickness)?) - b(body))?
         };
-        let reach = through_len(state, s.bounds().map_or(0.0, |(lo, hi)| (hi - lo).length()));
+        // Lengths and angles as they are from the middle of the sketch: every
+        // point goes as far over the face as it lies from there.
+        let (lo, hi) = s.bounds().ok_or("The sketch is empty.")?;
+        let q0 = (lo + hi) * 0.5;
+        let (p0, n0) = {
+            let w = frame.to_world(q0);
+            let (a, c) = fc.project(k(w));
+            (d(a), d(c).normalize_or_zero())
+        };
+        let turn = glam::DQuat::from_rotation_arc(if n.dot(n0) < 0.0 { -n } else { n }, n0);
+        let go = |q: DVec2| -> (DVec3, DVec3) {
+            let v = turn * (frame.x * (q.x - q0.x) + frame.y * (q.y - q0.y));
+            let len = v.length();
+            let (mut p, mut m, mut dir) = (p0, n0, v.normalize_or_zero());
+            let steps = ((len / (through_len(state, 1.0) * 0.01)).ceil() as usize).clamp(4, 24);
+            for _ in 0..steps {
+                // Halfway first, so that the curve of the face is followed.
+                let h = len / steps as f64;
+                let (c, cn) = fc.project(k(p + dir * (h / 2.0)));
+                let cn = d(cn).normalize_or_zero();
+                let half = (dir - cn * dir.dot(cn)).normalize_or_zero();
+                let _ = c;
+                let (e, en) = fc.project(k(p + half * h));
+                let (e, en) = (d(e), d(en).normalize_or_zero());
+                // As far as it should be, along the face.
+                p = e;
+                m = en;
+                dir = (half - en * half.dot(en)).normalize_or_zero();
+            }
+            (p, m)
+        };
+        let lap = thickness * 0.5 + 0.05;
+        let (r1, r2) = if deboss { (-thickness - lap, lap) } else { (-lap, thickness + lap) };
+        let wall = |l: &profile::Loop| -> Result<Vec<Solid>, String> {
+            let mut rings: [Vec<Edge>; 2] = [vec![], vec![]];
+            for piece in pieces(l) {
+                let fine: Vec<DVec2> = if piece.len() == 2 { (0..=8).map(|i| piece[0].lerp(piece[1], i as f64 / 8.0)).collect() } else { piece };
+                let on: Vec<(DVec3, DVec3)> = fine.iter().map(|q| go(*q)).collect();
+                for (ring, r) in rings.iter_mut().zip([r1, r2]) {
+                    let pts: Vec<cadrum::DVec3> = on.iter().map(|(p, m)| k(*p + *m * r)).collect();
+                    ring.push(Edge::bspline(&pts, BSplineEnd::NotAKnot).map_err(|e| format!("{e:?}"))?);
+                }
+            }
+            Solid::surf_loft(&rings, true).map_err(|e| format!("The sketch could not be wrapped: {e}"))
+        };
         for g in &regions {
-            let edges = region_edges(g, frame, -n * reach)?;
-            let prism = Solid::extrude(&edges, k(n * (2.0 * reach))).map_err(|e| format!("{e:?}"))?;
+            let mut walls = wall(&g.outer)?;
+            for h in &g.holes {
+                walls.extend(wall(h)?);
+            }
+            // Places inside of the outline tell which pieces are meant.
+            let mut area: Vec<(DVec2, DVec2)> = vec![];
+            for l in std::iter::once(&g.outer).chain(&g.holes) {
+                let p = profile::loop_polygon(l);
+                area.extend((0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])));
+            }
+            let area = Area(area);
+            let mid = if deboss { -thickness / 2.0 } else { thickness / 2.0 };
+            let (lo, hi) = area.bounds();
+            let size = hi - lo;
+            let mut seeds = vec![];
+            // Finer, until there are some.
+            for n in [7, 21, 63] {
+                for i in 0..n {
+                    for j in 0..n {
+                        let q = lo + size * DVec2::new((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
+                        if seeds.len() < 60 && area.contains(q) && area.distance(q) > size.min_element() * 0.07 / n as f64 {
+                            let (p, m) = go(q);
+                            seeds.push(p + m * mid);
+                        }
+                    }
+                }
+                if seeds.len() >= 3 {
+                    break;
+                }
+            }
             for skin in &shell {
-                tool.extend(bodies_of(b(skin) * b(&prism))?);
+                let pieces = skin.surf_pieces(&walls).map_err(|e| format!("The sketch could not be wrapped: {e}"))?;
+                if pieces.len() > 1 {
+                    tool.extend(pieces.into_iter().filter(|t| seeds.iter().any(|p| t.contains(k(*p)))));
+                }
             }
         }
-        // Only what is on that face, not the far side of the body.
-        tool.retain(|t| {
-            let c = t.center();
-            t.volume() > 1e-9 && t.iter_edge().any(|e| fc.project(e.start_point()).0.distance(e.start_point()) < thickness * 0.02 + 1e-4) && fc.project(c).0.distance(c) < thickness * 3.0 + t.bounding_box()[0].distance(t.bounding_box()[1])
-        });
         if tool.is_empty() {
-            return Err("The sketch does not fall onto this face.".into());
+            return Err("The sketch does not fit onto this face.".into());
         }
     }
     put_on(f, state, at, tool, deboss)

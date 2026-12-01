@@ -767,6 +767,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 SurfOp::Fill => {
                     ui.checkbox(&mut x.option, "Tangent to the faces around");
+                    if x.option {
+                        mm_field(ui, "Dome height", &mut x.value, 0.0);
+                        ui.label("Where the faces stand square to the opening; 0 for round.");
+                    }
                     ui.checkbox(&mut x.merge, "Merge result").on_hover_text("Joins the patch to the surface, and makes a solid of it if that closes it.");
                 }
                 SurfOp::Offset => {
@@ -820,6 +824,30 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 SurfOp::ReplaceFace => {
                     ui.label("The body is carried on, or cut off, at the surface.");
+                }
+                SurfOp::Freeform => {
+                    let mut gone = None;
+                    for (i, b) in x.bumps.iter_mut().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Point {}", i + 1));
+                                if ui.small_button("x").clicked() {
+                                    gone = Some(i);
+                                }
+                            });
+                            num_field(ui, "Along", &mut b[0], 1.0, 0.0..=100.0, "%");
+                            num_field(ui, "Across", &mut b[1], 1.0, 0.0..=100.0, "%");
+                            num_field(ui, "Height", &mut b[2], 0.5, -1e5..=1e5, "mm");
+                            mm_field(ui, "Radius", &mut b[3], 0.0);
+                        });
+                    }
+                    if let Some(i) = gone {
+                        x.bumps.remove(i);
+                    }
+                    if ui.button("Add point").clicked() {
+                        x.bumps.push([50.0, 50.0, 5.0, 0.0]);
+                    }
+                    ui.label("A radius of 0 reaches as far as the edges allow.");
                 }
                 SurfOp::Boundary | SurfOp::Planar => {}
             }) }
@@ -953,11 +981,27 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.checkbox(other_side, "Other side stays");
             });
         }
-        Extra::Form { sketch, shape, length, width, height, angle_deg, reverse } => {
+        Extra::Form { sketch, shape, length, width, height, angle_deg, reverse, part, path } => {
             group_opt(ui, "Positions", |ui| boxed(ui, 0, &one(*sketch), "A sketch with points, on a flat face of the sheet"));
             group_opt(ui, "Shape", |ui| {
-                for (s, name) in [(mendy_document::extra::FormShape::Louver, "Louver"), (mendy_document::extra::FormShape::Bead, "Bead"), (mendy_document::extra::FormShape::Dimple, "Dimple")] {
+                for (s, name) in [(mendy_document::extra::FormShape::Louver, "Louver"), (mendy_document::extra::FormShape::Bead, "Bead"), (mendy_document::extra::FormShape::Dimple, "Dimple"), (mendy_document::extra::FormShape::Own, "A part of my own")] {
                     ui.radio_value(shape, s, name);
+                }
+                let own = *shape == mendy_document::extra::FormShape::Own;
+                if own {
+                    ui.horizontal(|ui| {
+                        if ui.button("Browse...").clicked() {
+                            crate::platform::open(crate::platform::Pick::Press);
+                        }
+                        let name = std::path::Path::new(path.as_str()).file_name().map(|n| n.to_string_lossy().into_owned());
+                        ui.label(if part.features.is_empty() { "No part yet".to_string() } else { name.unwrap_or_else(|| part.name.clone()) });
+                    });
+                    ui.label("Its origin goes to the point, its Z axis into the sheet. Faces painted red break through.");
+                    num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
+                    ui.checkbox(reverse, "Reverse direction");
+                }
+                if own {
+                    return;
                 }
                 mm_field(ui, if *shape == mendy_document::extra::FormShape::Dimple { "Diameter" } else { "Length" }, length, 0.01);
                 if *shape != mendy_document::extra::FormShape::Dimple {
@@ -1160,6 +1204,23 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
 }
 
 /// The curve points that were asked for are here.
+/// The part a forming tool presses.
+pub fn press_opened(cad: &mut Cad, file: crate::platform::Opened) {
+    let read = file.text.and_then(|t| Document::from_json(&t).map_err(|e| format!("This is not a part: {e}")));
+    let mut doc = match read {
+        Ok(d) => d,
+        Err(e) => return cad.set_status(format!("Open failed: {e}")),
+    };
+    doc.counters.clear();
+    if let Some(pm) = &mut cad.pm {
+        if let FeatureKind::Extra(Extra::Form { part, path, .. }) = &mut pm.draft {
+            *path = file.path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            *part = std::sync::Arc::new(doc);
+            pm.preview_dirty = true;
+        }
+    }
+}
+
 pub fn points_opened(cad: &mut Cad, file: crate::platform::Opened) {
     let text = match file.text {
         Ok(t) => t,

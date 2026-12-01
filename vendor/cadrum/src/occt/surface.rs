@@ -171,8 +171,8 @@ impl Solid {
 	pub fn surf_planar<'a>(edges: impl IntoIterator<Item = &'a Edge>) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_planar(&edge_vec(edges)))
 	}
-	pub fn surf_fill<'a>(edges: impl IntoIterator<Item = &'a Edge>, around: &[Solid], tangent: bool) -> Result<Vec<Solid>, Error> {
-		solids(ffi::surf_fill(&edge_vec(edges), &body_vec(around), tangent))
+	pub fn surf_fill<'a>(edges: impl IntoIterator<Item = &'a Edge>, around: &[Solid], tangent: bool, height: f64) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_fill(&edge_vec(edges), &body_vec(around), tangent, height))
 	}
 	pub fn surf_offset(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_offset(&self.pick_faces(faces), by))
@@ -197,6 +197,15 @@ impl Solid {
 	pub fn surf_untrim(&self, faces: &[u64], holes_only: bool) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_untrim(self.inner(), &self.pick_faces(faces), holes_only))
 	}
+	/// All it is divided into.
+	pub fn surf_pieces(&self, tools: &[Solid]) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_pieces(self.inner(), &body_vec(tools)))
+	}
+	/// A face pushed out here and there, its rim staying as it is. Four numbers each: the
+	/// place in its parameters, from 0 to 1, how far, and how widely.
+	pub fn freeform(&self, face: u64, bumps: &[f64]) -> Result<Vec<Solid>, Error> {
+		solids(ffi::freeform(self.inner(), &self.pick_faces(&[face]), bumps))
+	}
 	pub fn surf_prism(&self, by: DVec3) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_prism(self.inner(), by.x, by.y, by.z))
 	}
@@ -209,7 +218,7 @@ impl Solid {
 	}
 	/// 0 bend, 1 twist, 2 taper, 3 stretch. `n`: origin, x, z (nine numbers), then the
 	/// planes it happens between, the one that stays, and the amount.
-	pub fn flex(&self, kind: u32, n: &[f64; 13]) -> Result<Vec<Solid>, Error> {
+	pub fn flex(&self, kind: u32, n: &[f64; 15]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::flex(self.inner(), kind, n))
 	}
 }

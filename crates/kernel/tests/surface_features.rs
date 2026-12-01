@@ -94,15 +94,19 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
         let rim: Vec<EdgeRef> = [(20., 0.), (40., 15.), (20., 30.), (0., 15.)].iter().map(|p| edge(&o, DVec3::new(p.0, p.1, 20.))).collect();
         let mut e = d.clone();
         surf(&mut e, SurfOp::Fill, |s| { s.edges = rim.clone(); s.option = tangent });
-        if tangent { fails(&e); continue }
         let o2 = out(&e);
         assert_eq!(o2.bodies.len(), 2);
         let all = sheets(&o2);
-        if !tangent {
+        if tangent {
+            // Up like the walls, over the middle, down again.
+            let top = o2.mesh.positions.iter().map(|p| p[2]).fold(0., f32::max);
+            assert!(top > 30. && top < 50., "{top}");
+        }
+        {
             surf(&mut e, SurfOp::Knit, |s| s.bodies = all);
             let o = out(&e);
             assert_eq!(o.solid_count, 1);
-            near(o.volume, 24000., 0.5);
+            if tangent { assert!(o.volume > 27000., "{}", o.volume) } else { near(o.volume, 24000., 0.5) }
         }
         surf(&mut d, SurfOp::Fill, |s| { s.edges = rim; s.option = tangent; s.merge = true });
         let o = out(&d);
@@ -121,7 +125,7 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
         surf(&mut d, SurfOp::Fill, |s| { s.edges = vec![rim]; s.option = tangent });
         let o = Kernel::new().rebuild(&d, None);
         let top = o.mesh.positions.iter().map(|p| p[1]).fold(0., f32::max);
-        if slope == 90. && tangent { assert_eq!(o.errors.len(), 1); continue }
+        if slope == 90. && tangent { near(top as f64, 50., 0.05); assert!(o.errors.is_empty()); continue }
         assert!(o.errors.is_empty());
         if tangent { assert!(top > 33.) } else { near(top as f64, 30., 0.01) }
     } }

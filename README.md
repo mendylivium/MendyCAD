@@ -26,7 +26,7 @@ mouse and keyboard habits.
 
 ![A coupling that is moved and then exploded](docs/images/assembly.webp)
 
-> **Early software.** Mendy CAD is at version 0.5.1. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.5.2. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -100,8 +100,8 @@ An example is included as [examples/flange.mendy](examples/flange.mendy).
 | **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, indent, Hole Wizard, scale, flex (bend, twist, taper, stretch) |
 | **Patterns** | Linear, circular, curve driven, sketch driven, fill, mirror |
 | **Bodies** | Multibody parts, split, combine, move/copy, delete/keep, hide/show, Feature Scope |
-| **Surfaces** | Extruded, revolved, swept, lofted, boundary, filled, planar, offset, mid and ruled surfaces; knit, extend, trim, untrim; thicken and thickened cut, cut with surface, replace face; fillet, chamfer, patterns and mirror, delete face, STEP and STL export |
-| **Sheet metal** | Base flange (plate, bent or rolled strip), lofted bends (hoods, transitions), edge and miter flanges, hems, sketched bends, jogs, reliefs and corner holes, louvers, beads and dimples, K-factor, Flatten, flat pattern as DXF with its bend lines |
+| **Surfaces** | Extruded, revolved, swept, lofted, boundary, filled, planar, offset, mid and ruled surfaces, Freeform; knit, extend, trim, untrim; thicken and thickened cut, cut with surface, replace face; fillet, chamfer, patterns and mirror, delete face, STEP and STL export |
+| **Sheet metal** | Base flange (plate, bent or rolled strip), lofted bends (hoods, transitions), edge and miter flanges, hems, sketched bends, jogs, reliefs and corner holes, louvers, beads, dimples and forming tools of your own, K-factor, Flatten, flat pattern as DXF with its bend lines |
 | **Reference geometry** | Planes, axes, helices, curves through points |
 | **Equations** | Global variables, text variables, equations that drive dimensions |
 | **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
@@ -119,13 +119,12 @@ A new document starts in millimeters. Equations are always in millimeters.
 
 ### Not available yet
 
-Lofted Bend joins outlines of lines and circles, not splines. The forming tools
-are louvers, beads and dimples; own shapes cannot be loaded. A sheet metal body
-that is mirrored or scaled cannot be unbent any more. Surfaces are shelled with
-Thicken. On balls and other faces that cannot be unrolled, Wrap projects the
-sketch. Surfaces have no Freeform. A filled surface cannot be tangent to faces that
-stand square to its opening, Replace Face takes flat faces, and features cannot be
-repeated after a Flex: copy the body instead.
+Nothing that is curved two ways can be unrolled exactly: Lofted Bend is made of
+flat facets, and Wrap on a ball keeps the lengths from the middle of its sketch.
+Freeform pushes a face at points and leaves its edges where they are. A sheet metal
+body that is mirrored joins its mirror image in the flat pattern only where their
+first panels meet. A part for the forming tool must have one body that can be made
+thicker by the sheet, so round its edges. Scale is the same in all directions.
 
 ## Install
 

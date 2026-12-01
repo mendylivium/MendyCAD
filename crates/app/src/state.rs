@@ -472,6 +472,10 @@ pub struct Cad {
     /// Extrude arrow being dragged: distance from the mouse to its tip.
     pub handle_drag: Option<f64>,
     pub handle_hot: bool,
+    /// The flex of the open command, and which of its trim planes is dragged.
+    pub flex_reach: Option<mendy_kernel::flex::Reach>,
+    pub flex_drag: Option<(usize, f64)>,
+    pub flex_hot: Option<usize>,
     /// End of the edge nearest the last click.
     pub pick_spot: mendy_document::sketch::EdgeSpot,
     pub drag_mark: Option<DVec3>,
@@ -603,6 +607,9 @@ impl Default for Cad {
             fly: Default::default(),
             handle_drag: None,
             handle_hot: false,
+            flex_reach: None,
+            flex_drag: None,
+            flex_hot: None,
             pick_spot: mendy_document::sketch::EdgeSpot::Start,
             drag_mark: None,
             split_pieces: vec![],
@@ -869,6 +876,18 @@ impl Cad {
         let (lo, hi) = self.doc.sketch(*sketch)?.bounds()?;
         let n = if *cut != params.reverse { -f.normal() } else { f.normal() };
         Some((f.to_world((lo + hi) * 0.5), n * span, params.depth))
+    }
+
+    pub fn flexing(&self) -> Option<&mendy_kernel::flex::Reach> {
+        let pm = self.pm.as_ref()?;
+        self.flex_reach.as_ref().filter(|_| matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })))
+    }
+
+    /// Arrows that drag the trim planes of a flex: base, direction, distance.
+    pub fn flex_handles(&self) -> Vec<(DVec3, DVec3, f64)> {
+        let Some(r) = self.flexing() else { return vec![] };
+        let Some(FeatureKind::Extra(mendy_document::extra::Extra::Flex { trim1, trim2, .. })) = self.pm.as_ref().map(|p| &p.draft) else { return vec![] };
+        vec![(r.o + r.z * r.from, r.z, *trim1), (r.o + r.z * r.to, -r.z, *trim2)]
     }
 
     /// Overall size of the model for plane display / zoom.

@@ -134,7 +134,6 @@ fn slab(poly: &[DVec2], f: &Frame, from: f64, to: f64) -> Result<Solid, String> 
 }
 
 impl Sheet {
-    /// The body that has most of its panels.
     pub(crate) fn same(&self, o: &Sheet) -> bool {
         self.panels.len() == o.panels.len() && self.panels.iter().zip(&o.panels).all(|(a, b)| a.frame.origin == b.frame.origin && a.frame.x == b.frame.x && a.outline == b.outline)
     }
@@ -146,6 +145,49 @@ impl Sheet {
         }
     }
 
+    pub(crate) fn scale(&mut self, c: DVec3, f: f64) {
+        self.t *= f;
+        self.r *= f;
+        for p in &mut self.panels {
+            p.frame.origin = c + (p.frame.origin - c) * f;
+            p.outline.iter_mut().chain(p.forms.iter_mut().flatten()).for_each(|q| *q *= f);
+            p.bent.iter_mut().for_each(|b| *b = (b.0 * f, b.1 * f));
+            if let Some(b) = &mut p.from {
+                b.a *= f;
+                b.width *= f;
+                b.radius *= f;
+            }
+        }
+    }
+
+    /// On the other side of a plane. Every panel is seen turned over, so that
+    /// its normal still points to where it has its thickness.
+    pub(crate) fn mirrored(&self, o: DVec3, n: DVec3) -> Sheet {
+        let dir = |v: DVec3| v - n * (2.0 * v.dot(n));
+        let shift: Vec<f64> = self.panels.iter().map(|p| p.from.as_ref().map_or(0.0, |b| b.width)).collect();
+        let mut out = self.clone();
+        for (i, p) in out.panels.iter_mut().enumerate() {
+            let w = shift[i];
+            let flip = |q: DVec2| DVec2::new(w - q.x, q.y);
+            let at = p.frame.origin + p.frame.x * w;
+            p.frame = Frame { origin: o + dir(at - o), x: -dir(p.frame.x), y: dir(p.frame.y) };
+            p.outline = p.outline.iter().rev().map(|q| flip(*q)).collect();
+            p.bent = p.bent.iter().map(|b| (flip(b.0), flip(b.1))).collect();
+            for f in &mut p.forms {
+                *f = f.iter().rev().map(|q| flip(*q)).collect();
+            }
+            if let Some(b) = &mut p.from {
+                let pw = shift[b.parent];
+                let end = b.a + b.e * b.width;
+                b.a = DVec2::new(pw - end.x, end.y);
+                b.e = DVec2::new(b.e.x, -b.e.y);
+                b.w = DVec2::new(-b.w.x, b.w.y);
+            }
+        }
+        out
+    }
+
+    /// The body that has most of its panels.
     pub(crate) fn body(&self, state: &State) -> Option<usize> {
         let mut spots = vec![];
         for p in &self.panels {
@@ -220,6 +262,54 @@ impl Sheet {
             }
         }
         None
+    }
+}
+
+/// Mirrored sheets beside those that are there. Where a first panel runs on
+/// into its mirror image, both become one.
+pub(super) fn meet(state: &mut State, mirrored: Vec<Sheet>) {
+    for (i, m) in mirrored.into_iter().enumerate() {
+        let own = &state.sheets[i];
+        let (a, c) = (&own.panels[0], &m.panels[0]);
+        let flat = a.frame.normal().dot(c.frame.normal()) > 1.0 - 1e-9 && (c.frame.origin - a.frame.origin).dot(a.frame.normal()).abs() < 1e-6;
+        let over = |q: DVec2| a.frame.to_local(c.frame.to_world(q));
+        let dir = |v: DVec2| over(v) - over(DVec2::ZERO);
+        let theirs: Vec<DVec2> = c.outline.iter().map(|q| over(*q)).collect();
+        // A side of the one, the other way round in the other.
+        let (n, k) = (a.outline.len(), theirs.len());
+        let met = (0..n).flat_map(|p| (0..k).map(move |q| (p, q))).find(|(p, q)| flat && a.outline[*p].distance(theirs[(*q + 1) % k]) < 1e-6 && a.outline[(*p + 1) % n].distance(theirs[*q]) < 1e-6);
+        let Some((p, q)) = met else {
+            state.sheets.push(m);
+            continue;
+        };
+        let mut outline: Vec<DVec2> = (1..=n).map(|j| a.outline[(p + j) % n]).collect();
+        outline.extend((2..k).map(|j| theirs[(q + j) % k]));
+        // Corners that are none any more.
+        let mut clean: Vec<DVec2> = vec![];
+        for j in 0..outline.len() {
+            let (u, v, w) = (outline[(j + outline.len() - 1) % outline.len()], outline[j], outline[(j + 1) % outline.len()]);
+            if cross((v - u).normalize_or_zero(), (w - v).normalize_or_zero()).abs() > 1e-9 {
+                clean.push(v);
+            }
+        }
+        let forms: Vec<Vec<DVec2>> = c.forms.iter().map(|f| f.iter().map(|q| over(*q)).collect()).collect();
+        let bent: Vec<(DVec2, DVec2)> = c.bent.iter().map(|b| (over(b.0), over(b.1))).collect();
+        let base = own.panels.len();
+        let mut more: Vec<Panel> = m.panels[1..].to_vec();
+        for x in &mut more {
+            if let Some(b) = &mut x.from {
+                if b.parent == 0 {
+                    (b.a, b.e, b.w) = (over(b.a), dir(b.e), dir(b.w));
+                } else {
+                    b.parent += base - 1;
+                }
+            }
+        }
+        let own = &mut state.sheets[i];
+        own.panels[0].outline = clean;
+        own.panels[0].forms.extend(forms);
+        own.panels[0].bent.extend(bent);
+        own.panels.extend(more);
     }
 }
 
@@ -305,7 +395,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             let y = flat.max(1e-6) + a * (r + kf * t) / 2.0;
             bend(state, si, n, (DVec2::new(hi, y), DVec2::new(lo, y)), *angle_deg, *radius, !up).map(|_| ())
         }
-        Extra::Form { sketch, shape, length, width, height, angle_deg, reverse } => form(doc, f, state, *sketch, *shape, (*length, *width, *height), *angle_deg, *reverse),
+        Extra::Form { sketch, shape, length, width, height, angle_deg, reverse, part, .. } => form(doc, f, state, *sketch, *shape, (*length, *width, *height), *angle_deg, *reverse, part),
         Extra::LoftedBend { from, to, thickness, radius, k, gap, facets, reverse } => lofted(doc, f, state, *from, *to, (*thickness, *radius, *k), *gap, *facets, *reverse),
         Extra::FlatPattern {} => flatten(f, state),
         _ => Ok(()),
@@ -966,10 +1056,86 @@ fn unrolled(state: &State, s: &Sheet, at: usize) -> Result<(Solid, Vec<(DVec3, D
     Ok((one.clone(), lines))
 }
 
+/// A body that is pressed into sheets: its Z axis goes into them.
+struct Press {
+    body: Solid,
+    /// What breaks through, as faces and the way they look.
+    open: Vec<(u64, DVec3)>,
+}
+
+impl Press {
+    fn of(part: &Document) -> Result<Press, String> {
+        if part.features.is_empty() {
+            return Err("Choose the part that is pressed into the sheet.".into());
+        }
+        let state = Kernel::new().build(part, &hashes(part, part.active_len()));
+        let [body] = &state.body[..] else { return Err("The part that presses must have one body.".into()) };
+        let info = faces_of([body]);
+        let mut open = vec![];
+        for p in &part.paints {
+            let mendy_document::looks::Target::Face(r) = &p.on else { continue };
+            let [red, green, blue] = p.look.color;
+            if red > 0.8 && green < 0.2 && blue < 0.2 {
+                let f = resolve_face(&info, r).ok_or("A red face of the part that presses no longer exists.")?;
+                open.push((f.id, f.normal.normalize_or_zero()));
+            }
+        }
+        let [lo, hi] = body.bounding_box();
+        if lo.z > 1e-3 || hi.z < 1e-3 {
+            return Err("The part that presses must stand on its Front Plane, or reach through it.".into());
+        }
+        Ok(Press { body: body.share(), open })
+    }
+
+    /// What it adds to a sheet there, what it takes, its outline on the sheet
+    /// (in the frame), and what breaks through.
+    #[allow(clippy::type_complexity)]
+    fn at(&self, f: &Frame, t: f64) -> Result<(Solid, Solid, Vec<DVec2>, Vec<Solid>), String> {
+        let own = Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+        let [lo, hi] = self.body.bounding_box();
+        let big = (d(hi) - d(lo)).length() * 2.0 + t * 8.0;
+        let above = |z: f64| -> Result<Solid, String> { slab(&[DVec2::new(-big, -big), DVec2::new(big, -big), DVec2::new(big, big), DVec2::new(-big, big)], &own, z, big) };
+        let one = |mut v: Vec<Solid>, what: &str| if v.len() == 1 { Ok(v.remove(0)) } else { Err(what.to_string()) };
+        let fat = extra::grown(&self.body, t).map_err(|_| "The part that presses cannot be thickened by the sheet. Round its edges.")?;
+        let add = one(bodies_of(b(&fat) * b(&above(t - 1e-3)?))?, "The part that presses does not rise above the sheet in one piece.")?;
+        let cut = one(bodies_of(b(&self.body) * b(&above(-t * 0.2 - 0.01)?))?, "The part that presses falls into pieces at the sheet.")?;
+        // The rim of what it adds, on the sheet.
+        let info = faces_of([&add]);
+        let base = info.iter().filter(|x| x.planar && x.normal.z < -0.999 && (x.center.z - t + 1e-3).abs() < 1e-5).max_by(|a, c| a.area.total_cmp(&c.area)).ok_or("The part that presses does not stand on the sheet.")?;
+        let face = add.iter_face().find(|x| x.id() == base.id).ok_or("The part that presses does not stand on the sheet.")?;
+        let mut left: Vec<Vec<DVec2>> = face.iter_edge().map(|e| polyline(e).into_iter().map(|p| DVec2::new(p.x, p.y)).collect()).collect();
+        let mut rims: Vec<Vec<DVec2>> = vec![];
+        while let Some(mut line) = left.pop() {
+            while let Some(i) = left.iter().position(|g| [g[0], g[g.len() - 1]].iter().any(|x| x.distance(line[line.len() - 1]) < 1e-5)) {
+                let mut g = left.remove(i);
+                if g[0].distance(line[line.len() - 1]) > 1e-5 {
+                    g.reverse();
+                }
+                line.extend(g.into_iter().skip(1));
+            }
+            if line.len() > 3 {
+                line.pop();
+                rims.push(line);
+            }
+        }
+        let foot = rims.into_iter().max_by(|a, c| profile::signed_area(a).abs().total_cmp(&profile::signed_area(c).abs())).ok_or("The part that presses does not stand on the sheet.")?;
+        let mut open = vec![];
+        for (id, n) in &self.open {
+            for piece in self.body.surf_offset(&[*id], 0.0).map_err(|e| format!("{e}"))? {
+                for s in piece.surf_prism(k(*n * (t * 1.5 + 0.01))).map_err(|e| format!("{e}"))? {
+                    open.push(place(&s, &own, f));
+                }
+            }
+        }
+        Ok((place(&add, &own, f), place(&cut, &own, f), foot, open))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn form(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, shape: FormShape, (length, width, height): (f64, f64, f64), angle_deg: f64, reverse: bool) -> Result<(), String> {
+fn form(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, shape: FormShape, (length, width, height): (f64, f64, f64), angle_deg: f64, reverse: bool, part: &Document) -> Result<(), String> {
     latest(state)?;
     let (s, fr) = get_sketch(doc, state, sketch)?;
+    let press = if shape == FormShape::Own { Some(Press::of(part)?) } else { None };
     let pts: Vec<DVec3> = s.live_entities().filter_map(|(_, e)| match e.kind {
         EntityKind::Point { p } if !e.construction => Some(fr.to_world(s.p(p))),
         _ => None,
@@ -997,7 +1163,7 @@ fn form(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, shape
         let local = Frame { origin: o, x, y };
         let y2 = DVec2::new(y.dot(panel.frame.x), y.dot(panel.frame.y));
         let (a, c) = (length / 2.0, width / 2.0);
-        if height <= 1e-6 || length <= 2.2 * t || (shape != FormShape::Dimple && width <= 2.2 * t) {
+        if press.is_none() && (height <= 1e-6 || length <= 2.2 * t || (shape != FormShape::Dimple && width <= 2.2 * t)) {
             return Err("The shape is too small for this thickness.".into());
         }
         let pill = |by: f64| -> Vec<Seg> {
@@ -1014,7 +1180,12 @@ fn form(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, shape
             let edges = region_edges(&Region { outer, holes: vec![] }, &local, n * from)?;
             Solid::extrude(&edges, k(n * (to - from))).map_err(|e| format!("{e:?}"))
         };
-        let (add, cut, foot) = if shape == FormShape::Louver {
+        let mut holes = vec![];
+        let (add, cut, foot) = if let Some(p) = &press {
+            let (add, cut, foot, open) = p.at(&local, t)?;
+            holes = open;
+            (add, cut, foot)
+        } else if shape == FormShape::Louver {
             // A sloped roof, closed at its ends and open in front.
             let side = |x0: f64| Frame { origin: o + x * x0, x: y, y: n };
             let roof = |x0: f64, x1: f64, p: [DVec2; 3]| -> Result<Solid, String> {
@@ -1034,7 +1205,11 @@ fn form(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, shape
             let foot = profile::loop_polygon(&pill(0.0));
             (prism(pill(0.0), t - 1e-3, t + height)?, prism(pill(t), -t * 0.2 - 0.01, height)?, foot)
         };
-        let body = bodies_of(b(&state.body[at]) + b(&add) - b(&cut))?;
+        let mut body = b(&state.body[at]) + b(&add) - b(&cut);
+        for h in &holes {
+            body = body - b(h);
+        }
+        let body = bodies_of(body)?;
         let [one] = &body[..] else { return Err("The shape does not fit there.".into()) };
         state.body[at] = cleaned(vec![one.clone()]).remove(0);
         let mut foot: Vec<DVec2> = foot.into_iter().map(|q| o2 + turn * q.x + y2 * q.y).collect();
@@ -1055,6 +1230,7 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
     if t <= 1e-6 || r < 1e-3 || gap < 0.0 || !(0.0..=1.0).contains(&kf) {
         return Err("The thickness and the bend radius must be greater than zero, and the K-factor from 0 to 1.".into());
     }
+    let n = facets.round().clamp(1.0, 32.0) as usize;
     enum Outline {
         Corners(Vec<DVec3>),
         Round(DVec3, f64, DVec3),
@@ -1066,11 +1242,43 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
         match &g.outer[..] {
             [Seg::Circle { center, radius }] => Ok(Outline::Round(fr.to_world(*center), *radius, fr.normal())),
             l if l.iter().all(|x| matches!(x, Seg::Line(..))) => Ok(Outline::Corners(l.iter().map(|x| fr.to_world(x.start())).collect())),
-            _ => Err("The contours must consist of lines, or be a circle.".into()),
+            // Arcs and splines in pieces, as many as a quarter turn has.
+            l => {
+                let mut pts: Vec<DVec3> = vec![];
+                for x in l {
+                    let fine = match x {
+                        Seg::Line(p, _) => vec![*p],
+                        Seg::Circle { .. } => profile::loop_polygon(&vec![x.clone()]),
+                        _ => {
+                            let line = profile::loop_polygon(&vec![x.clone()]);
+                            let mut all = line.clone();
+                            all.push(profile::seg_end(x));
+                            all.dedup_by(|a, c| a.distance(*c) < 1e-9);
+                            // How much it turns.
+                            let turn: f64 = all.windows(3).map(|w| cross((w[1] - w[0]).normalize_or_zero(), (w[2] - w[1]).normalize_or_zero()).abs().min(1.0).asin()).sum();
+                            let many = ((turn / (std::f64::consts::PI / 2.0) * n as f64).round() as usize).max(1);
+                            let len: f64 = all.windows(2).map(|w| w[0].distance(w[1])).sum();
+                            let at = |want: f64| {
+                                let mut left = want;
+                                for w in all.windows(2) {
+                                    let step = w[0].distance(w[1]);
+                                    if left <= step {
+                                        return w[0].lerp(w[1], left / step.max(1e-12));
+                                    }
+                                    left -= step;
+                                }
+                                all[all.len() - 1]
+                            };
+                            (0..many).map(|j| at(len * j as f64 / many as f64)).collect()
+                        }
+                    };
+                    pts.extend(fine.into_iter().map(|q| fr.to_world(q)));
+                }
+                Ok(Outline::Corners(pts))
+            }
         }
     };
     let (one, two) = (read(from)?, read(to)?);
-    let n = facets.round().clamp(1.0, 32.0) as usize;
     let normal = |p: &[DVec3]| (0..p.len()).map(|i| p[i].cross(p[(i + 1) % p.len()])).sum::<DVec3>().normalize_or_zero();
     // Counted the same way round, and from the corner that is nearest.
     let alike = |a: &[DVec3], b: &mut Vec<DVec3>| {
@@ -1111,12 +1319,31 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
     match (&one, &two) {
         (Outline::Corners(a), Outline::Corners(c)) => {
             let mut c = c.clone();
-            if a.len() != c.len() {
-                return Err("Both outlines need as many corners, or one of them must be a circle.".into());
+            if a.len() == c.len() {
+                alike(a, &mut c);
+            } else if normal(a).dot(normal(&c)) < 0.0 {
+                c.reverse();
             }
-            alike(a, &mut c);
             let m = a.len();
-            for i in 0..m {
+            if m != c.len() {
+                // Round both, always the shorter way across.
+                let h = c.len();
+                let first = (0..h).min_by(|x, y| a[0].distance(c[*x]).total_cmp(&a[0].distance(c[*y]))).unwrap_or(0);
+                c.rotate_left(first);
+                let (mut i, mut j) = (0, 0);
+                while i < m || j < h {
+                    let (p, q) = (a[i % m], c[j % h]);
+                    let (p2, q2) = (a[(i + 1) % m], c[(j + 1) % h]);
+                    if j == h || (i < m && p2.distance(q) <= p.distance(q2)) {
+                        faces.push(vec![p, q, p2]);
+                        i += 1;
+                    } else {
+                        faces.push(vec![p, q, q2]);
+                        j += 1;
+                    }
+                }
+            }
+            for i in 0..if m == c.len() { m } else { 0 } {
                 let j = (i + 1) % m;
                 let quad = vec![a[i], c[i], c[j], a[j]];
                 let nn = normal(&quad.iter().map(|p| *p - a[i]).collect::<Vec<_>>());
@@ -1141,6 +1368,25 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
             for i in 0..m {
                 faces.push(vec![at(c1, *r1, i), at(c2, *r2, i), at(c2, *r2, i + 1), at(c1, *r1, i + 1)]);
             }
+        }
+    }
+    // Facets in one plane are one.
+    let mut i = 0;
+    while faces.len() > 3 && i + 1 < faces.len() {
+        let (p, q) = (&faces[i], &faces[i + 1]);
+        let nn = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if q.iter().all(|x| (*x - p[0]).dot(nn).abs() < 1e-7 * (1.0 + x.distance(p[0]))) {
+            let mut all = p.clone();
+            all.extend(q.iter().filter(|x| !p.iter().any(|y| y.distance(**x) < 1e-7)));
+            // In order round the middle.
+            let mid = all.iter().copied().sum::<DVec3>() / all.len() as f64;
+            let x = (all[0] - mid).normalize_or_zero();
+            let y = nn.cross(x);
+            all.sort_by(|a, c| (*a - mid).dot(y).atan2((*a - mid).dot(x)).total_cmp(&(*c - mid).dot(y).atan2((*c - mid).dot(x))));
+            faces[i] = all;
+            faces.remove(i + 1);
+        } else {
+            i += 1;
         }
     }
     // Which way is out, as seen from the middle.

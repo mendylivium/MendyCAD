@@ -716,7 +716,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     flyout(ui, cad, "surf_rev", on, big, &[(Icon::Revolve, "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
                     flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Sweep, "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
                     flyout(ui, cad, "surf_loft", on, big, &[(Icon::Loft, "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
-                    flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
+                    flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::Freeform, "Freeform", a(S::Freeform), "Pushes a face out, or in, at points of it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
                     flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
                     flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
                     ui.separator();
@@ -1191,6 +1191,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
                 S::ReplaceFace => Icon::ReplaceFace,
                 S::CutWith => Icon::SurfCut,
                 S::ThickenCut => Icon::Thicken,
+                S::Freeform => Icon::Freeform,
             }
         }
         X::SurfaceExtrude => Icon::SurfExtrude,
@@ -3309,6 +3310,26 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             _ => continue,
         };
         painter.text(to_pos(corner) + vec2(4.0, 4.0), Align2::LEFT_TOP, name, FontId::proportional(12.0), Color32::from_rgb(40, 60, 110));
+    }
+
+    // Flex: the trim planes, and arrows that drag them.
+    if let Some(r) = cad.flexing().copied() {
+        let y = r.z.cross(r.x);
+        let half = r.size * 0.2;
+        for (i, (base, dir, depth)) in cad.flex_handles().into_iter().enumerate() {
+            let at = base + dir * depth;
+            let corner = |u: f64, v: f64| to_pos(vi.to_screen_d(at + r.x * (u * half) + y * (v * half)));
+            painter.add(egui::Shape::convex_polygon(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], Color32::from_rgba_unmultiplied(200, 80, 160, 24), Stroke::new(1.0, Color32::from_rgb(180, 60, 140))));
+            let hot = cad.flex_drag.is_some_and(|d| d.0 == i) || cad.flex_hot == Some(i);
+            let col = if hot { Color32::from_rgb(255, 140, 0) } else { Color32::from_rgb(160, 50, 130) };
+            let b = vi.to_screen_d(at);
+            let u = (vi.to_screen_d(at + dir) - b).normalize_or_zero();
+            let n = Vec2::new(-u.y, u.x);
+            painter.circle_filled(to_pos(b), 5.0, col);
+            painter.add(egui::Shape::convex_polygon(vec![to_pos(b + u * 22.0), to_pos(b + u * 9.0 + n * 6.0), to_pos(b + u * 9.0 - n * 6.0)], col, Stroke::NONE));
+            painter.text(to_pos(b + n * 18.0), Align2::CENTER_CENTER, crate::units::len(depth), FontId::proportional(12.5), Color32::from_rgb(90, 20, 70));
+        }
+        painter.line_segment([to_pos(vi.to_screen_d(r.o + r.z * r.from)), to_pos(vi.to_screen_d(r.o + r.z * r.to))], Stroke::new(1.0, Color32::from_rgb(180, 60, 140)));
     }
 
     // Extrude: arrow that drags the depth.

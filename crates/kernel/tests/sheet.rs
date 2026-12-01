@@ -268,7 +268,7 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
             let mut s = Sketch::new();
             for q in [(30., 30.), (70., 30.)] { let p = s.add_point(fr.to_local(DVec3::new(q.0, q.1, 2.))); s.add_entity(EntityKind::Point { p }, false); }
             let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top.face_ref()), sketch: s });
-            x(&mut d, Extra::Form { sketch, shape, length: 30., width: 12., height: 5., angle_deg, reverse });
+            x(&mut d, Extra::Form { sketch, shape, length: 30., width: 12., height: 5., angle_deg, reverse, part: Default::default(), path: String::new() });
             let o = out(&d);
             assert_eq!(o.solid_count, 1, "{shape:?}");
             near(size(&o).z, 7., 1e-2);

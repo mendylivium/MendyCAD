@@ -66,7 +66,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": index} or {\"face\": index of a cylinder}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"}}"#, need: &["features", "axis", "count"], reads: false },
     Tool { name: "mirror", about: "Mirror features on a plane; without features, the whole body.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"plane":{"description":"As in create_sketch"}}"#, need: &["plane"], reads: false },
     Tool { name: "reference_plane", about: "A plane at a distance from another plane or face.", args: r#"{"base":{"description":"As the plane in create_sketch"},"offset":{"type":"number"},"flip":{"type":"boolean"}}"#, need: &["base", "offset"], reads: false },
-    Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, FlatPattern), Thicken, Flex, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith or ThickenCut, and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[3,5],\"cut\":false,\"ruled\":false}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
+    Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, FlatPattern), Thicken, Flex, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[3,5],\"cut\":false,\"ruled\":false}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
     Tool { name: "edit_feature", about: "Change parameters of a feature: what is given replaces what get_feature shows, the rest stays.", args: r#"{"name":{"type":"string"},"changes":{"type":"object","description":"For example {\"Extrude\":{\"params\":{\"depth\":25}}}"}}"#, need: &["name", "changes"], reads: false },
     Tool { name: "set_dimension", about: "Change a dimension.", args: r#"{"name":{"type":"string","description":"Like D1@Sketch1"},"value":{"type":"number"}}"#, need: &["name", "value"], reads: false },
     Tool { name: "rename_feature", about: "Give a feature another name.", args: r#"{"name":{"type":"string"},"new_name":{"type":"string"}}"#, need: &["name", "new_name"], reads: false },
@@ -1069,7 +1069,19 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
         }
         "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])? },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },
-        "add_feature" => serde_json::from_value(a["kind"].clone()).map_err(|e| format!("These parameters do not fit: {e}"))?,
+        "add_feature" => {
+            let mut kind: FeatureKind = serde_json::from_value(a["kind"].clone()).map_err(|e| format!("These parameters do not fit: {e}"))?;
+            // What a forming tool presses comes from its file.
+            if let FeatureKind::Extra(mendy_document::extra::Extra::Form { part, path, .. }) = &mut kind {
+                if !path.is_empty() && part.features.is_empty() {
+                    let text = std::fs::read_to_string(path.as_str()).map_err(|e| format!("{path}: {e}"))?;
+                    let mut doc = Document::from_json(&text).map_err(|e| format!("{path}: {e}"))?;
+                    doc.counters.clear();
+                    *part = std::sync::Arc::new(doc);
+                }
+            }
+            kind
+        }
         _ => return Err(format!("There is no tool {tool}.")),
     };
     if matches!(&kind, FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } if features.is_empty()) {

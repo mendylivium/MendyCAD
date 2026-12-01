@@ -18,7 +18,7 @@ Bodies surf_loft(const std::vector<TopoDS_Wire>& wires, bool ruled);
 Bodies surf_network(const std::vector<TopoDS_Wire>& one, const std::vector<TopoDS_Wire>& two);
 Bodies surf_planar(const std::vector<TopoDS_Edge>& edges);
 // `edges` are the rim. With `tangent`, it runs on smoothly from the faces of `around` there.
-Bodies surf_fill(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Solid>& around, bool tangent);
+Bodies surf_fill(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Solid>& around, bool tangent, double height);
 Bodies surf_offset(const std::vector<TopoDS_Face>& faces, double by);
 // 0: square to the faces, 1: going on from them, 2: along a direction.
 Bodies surf_ruled(const TopoDS_Solid& shape, const std::vector<TopoDS_Edge>& edges, double length, uint32_t mode, double dx, double dy, double dz);
@@ -28,6 +28,8 @@ Bodies surf_knit(const std::vector<TopoDS_Solid>& shapes, double tolerance);
 Bodies surf_trim(const TopoDS_Solid& shape, const TopoDS_Solid& tool, bool other);
 Bodies surf_cut(const TopoDS_Solid& solid, const TopoDS_Solid& tool, bool other);
 Bodies surf_untrim(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, bool holes_only);
+Bodies surf_pieces(const TopoDS_Solid& shape, const std::vector<TopoDS_Solid>& tools);
+Bodies freeform(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& face, rust::Slice<const double> bumps);
 // The solid a surface sweeps over.
 Bodies surf_prism(const TopoDS_Solid& shape, double dx, double dy, double dz);
 // Coordinates of points all over it.
