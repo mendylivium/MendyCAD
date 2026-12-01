@@ -316,6 +316,23 @@ fn thicken(f: &Feature, state: &mut State, marks: &[BodyMark], thickness: f64, r
     if thickness <= 1e-6 {
         return Err("The thickness must be greater than zero.".into());
     }
+    let picked = sheets(state, marks)?;
+    if picked.is_empty() {
+        return Err("Select the surface to thicken.".into());
+    }
+    let made = thickened(state, &picked, thickness, reverse, both)?;
+    let mut i = 0;
+    state.surf.retain(|_| {
+        i += 1;
+        !picked.contains(&(i - 1))
+    });
+    state.body.extend(made.iter().cloned());
+    state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
+    Ok(())
+}
+
+/// Surface bodies that are referred to.
+pub(super) fn sheets(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
     let mut picked: Vec<usize> = vec![];
     for m in marks {
         let hit = (0..state.surf_info.len())
@@ -324,11 +341,12 @@ fn thicken(f: &Feature, state: &mut State, marks: &[BodyMark], thickness: f64, r
             .ok_or("Select surface bodies. One that was selected may no longer exist.")?;
         picked.push(hit);
     }
-    if picked.is_empty() {
-        return Err("Select the surface to thicken.".into());
-    }
+    Ok(picked)
+}
+
+pub(super) fn thickened(state: &State, picked: &[usize], thickness: f64, reverse: bool, both: bool) -> Result<Vec<Solid>, String> {
     let mut made = vec![];
-    for i in &picked {
+    for i in picked {
         let side = |t: f64| state.surf[*i].thicken(t).map_err(|e| format!("The surface cannot be thickened so much: {e}"));
         let t = if reverse { -thickness } else { thickness };
         let mut v = side(t)?;
@@ -341,14 +359,7 @@ fn thicken(f: &Feature, state: &mut State, marks: &[BodyMark], thickness: f64, r
     if made.is_empty() {
         return Err("The surface cannot be thickened so much.".into());
     }
-    let mut i = 0;
-    state.surf.retain(|_| {
-        i += 1;
-        !picked.contains(&(i - 1))
-    });
-    state.body.extend(made.iter().cloned());
-    state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
-    Ok(())
+    Ok(made)
 }
 
 // ---------------------------------------------------------------------

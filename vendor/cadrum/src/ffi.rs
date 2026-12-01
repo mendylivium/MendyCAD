@@ -24,6 +24,7 @@ mod ffi_bridge {
 	unsafe extern "C++" {
 		include!("cadrum/src/ffi.h");
 		include!("cadrum/src/surface.h");
+		include!("cadrum/src/more.h");
 
 		// Opaque C++ types (accessed as cadrum::TopoDS_Solid etc. via using aliases)
 		type TopoDS_Solid;
@@ -167,11 +168,31 @@ mod ffi_bridge {
 		fn make_mesh_body(points: &[f64], triangles: &[u32]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn make_wrapped_cone(ox: f64, oy: f64, oz: f64, zx: f64, zy: f64, zz: f64, xx: f64, xy: f64, xz: f64, radius: f64, semi: f64, t1: f64, t2: f64, data: &[f64]) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn surface_fillet(shape: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, radius: f64, chamfer: bool) -> Result<UniquePtr<TopoDS_Solid>>;
+		fn surf_revolve(wires: &CxxVector<TopoDS_Wire>, axis: &[f64], angle: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_sweep(profile: &CxxVector<TopoDS_Wire>, spine: &CxxVector<TopoDS_Wire>, ux: f64, uy: f64, uz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_loft(wires: &CxxVector<TopoDS_Wire>, ruled: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_network(one: &CxxVector<TopoDS_Wire>, two: &CxxVector<TopoDS_Wire>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_planar(edges: &CxxVector<TopoDS_Edge>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_fill(edges: &CxxVector<TopoDS_Edge>, around: &CxxVector<TopoDS_Solid>, tangent: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_offset(faces: &CxxVector<TopoDS_Face>, by: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_ruled(shape: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, length: f64, mode: u32, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_extend(shape: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, length: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_knit(shapes: &CxxVector<TopoDS_Solid>, tolerance: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_trim(shape: &TopoDS_Solid, tool: &TopoDS_Solid, other: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_cut(solid: &TopoDS_Solid, tool: &TopoDS_Solid, other: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_untrim(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, holes_only: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn surf_prism(shape: &TopoDS_Solid, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn points_on(shape: &TopoDS_Solid) -> Result<Vec<f64>>;
+		fn surf_plane(ox: f64, oy: f64, oz: f64, nx: f64, ny: f64, nz: f64, size: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn flex(shape: &TopoDS_Solid, kind: u32, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn thicken(shape: &TopoDS_Solid, thickness: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn make_wrapped(ox: f64, oy: f64, oz: f64, zx: f64, zy: f64, zz: f64, xx: f64, xy: f64, xz: f64, r1: f64, r2: f64, data: &[f64]) -> Result<UniquePtr<TopoDS_Solid>>;
 
 		fn edge_vec_new() -> UniquePtr<CxxVector<TopoDS_Edge>>;
 		fn edge_vec_push(v: Pin<&mut CxxVector<TopoDS_Edge>>, e: &TopoDS_Edge);
+
+		fn wire_vec_new() -> UniquePtr<CxxVector<TopoDS_Wire>>;
+		fn wire_vec_push(v: Pin<&mut CxxVector<TopoDS_Wire>>, w: &TopoDS_Wire);
 
 		fn face_vec_new() -> UniquePtr<CxxVector<TopoDS_Face>>;
 		fn face_vec_push(v: Pin<&mut CxxVector<TopoDS_Face>>, f: &TopoDS_Face);

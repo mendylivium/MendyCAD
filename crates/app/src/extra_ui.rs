@@ -2,7 +2,7 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{CombineOp, FlangePlace, Extra, FillLayout, SeedShape};
+use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape};
 use mendy_document::sketch::{Constraint, DefinitionState};
 use mendy_document::*;
 
@@ -79,6 +79,12 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
         FeatureKind::Extra(Extra::PlaneAngle { .. }) => slot == 0,
         FeatureKind::Extra(Extra::PlaneMid { .. }) => true,
         FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. }) => *sketch == NO_SKETCH,
+        FeatureKind::Extra(Extra::Surf(s)) => match s.op.slots().get(slot as usize).map(|x| x.0) {
+            Some(Pick::Plane) => true,
+            // A plane to draw the first sketch on.
+            Some(Pick::Sketch) => slot == 0 && s.op == SurfOp::Revolve && s.sketches.is_empty(),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -104,6 +110,13 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     let solid = feature.filter(|f| f.kind.is_tool_feature()).map(|f| f.id);
     let face = if let Sel::Face(i) = s { cad.out.faces.get(i).cloned() } else { None };
     // Without a sketch, a plane starts one.
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::Surf(x)), cmd, .. }) = &cad.pm {
+        if let (SurfOp::Revolve, true, Some(p), cmd) = (x.op, x.sketches.is_empty(), plane, *cmd) {
+            cad.pm = None;
+            crate::commands::start_sketch(cad, p, AfterSketch::Command(cmd));
+            return true;
+        }
+    }
     if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
         if let (Some(p), cmd) = (plane, *cmd) {
             cad.pm = None;
@@ -218,6 +231,81 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             _ => false,
         },
         Extra::Curve { .. } | Extra::FlatPattern {} => false,
+        Extra::Surf(x) => {
+            let slots = x.op.slots();
+            let kind = slots.get(slot as usize).map(|s| s.0);
+            let same_edge = |a: &EdgeRef, b: &EdgeRef| a.mid.distance(b.mid) < 1e-6 && (a.a.distance(a.b) - b.a.distance(b.b)).abs() < 1e-6;
+            let same_face = |a: &FaceRef, b: &FaceRef| a.point.distance(b.point) < 1e-6 && (a.radius - b.radius).abs() < 1e-6 && a.normal.distance(b.normal) < 1e-6;
+            // A sketch, where edges are picked, belongs in the box after it.
+            let kind = match (kind, sketch) {
+                (Some(Pick::Edges), Some(_)) if slots.iter().any(|s| s.0 == Pick::Sketches) => Some(Pick::Sketches),
+                (Some(Pick::Sketches), None) if edge.is_some() && slots.iter().any(|s| s.0 == Pick::Edges) => Some(Pick::Edges),
+                (k, _) => k,
+            };
+            match kind {
+                Some(Pick::Sketch) => sketch.is_some_and(|id| {
+                    x.sketches = vec![id];
+                    if x.op == SurfOp::Sweep {
+                        next = 1;
+                    }
+                    true
+                }),
+                Some(Pick::Path) => curve.is_some_and(|id| {
+                    x.sketches2 = vec![id];
+                    true
+                }),
+                Some(Pick::Sketches) => sketch.is_some_and(|id| {
+                    flip(&mut x.sketches, id, |y| *y == id);
+                    true
+                }),
+                Some(Pick::Sketches2) => curve.is_some_and(|id| {
+                    flip(&mut x.sketches2, id, |y| *y == id);
+                    true
+                }),
+                Some(Pick::Edges) => edge.is_some_and(|r| {
+                    flip(&mut x.edges, r, |y| same_edge(y, &r));
+                    true
+                }),
+                Some(Pick::Faces) => face.as_ref().is_some_and(|i| {
+                    let r = i.face_ref();
+                    if x.op == SurfOp::ReplaceFace {
+                        x.faces = vec![r];
+                        next = 1;
+                    } else {
+                        flip(&mut x.faces, r, |y| same_face(y, &r));
+                    }
+                    true
+                }),
+                Some(Pick::Surfaces) => body.filter(|m| m.surface).is_some_and(|m| {
+                    flip(&mut x.bodies, m, |t| near(t, &m));
+                    true
+                }),
+                Some(Pick::Tools) => body.filter(|m| m.surface || x.op == SurfOp::Trim).is_some_and(|m| {
+                    if x.op == SurfOp::Trim {
+                        flip(&mut x.tools, m, |t| near(t, &m));
+                    } else {
+                        x.tools = vec![m];
+                    }
+                    true
+                }),
+                Some(Pick::Plane) => plane.is_some_and(|p| {
+                    x.plane = Some(p);
+                    true
+                }),
+                None => false,
+            }
+        }
+        Extra::Flex { bodies, axis: along, .. } => match (body, axis) {
+            (Some(m), _) if slot == 0 => {
+                flip(bodies, m, |t| near(t, &m));
+                true
+            }
+            (_, Some(a)) if slot == 1 => {
+                *along = Some(a);
+                true
+            }
+            _ => false,
+        },
         Extra::Thicken { bodies, .. } => match body.filter(|m| m.surface) {
             Some(m) => {
                 flip(bodies, m, |t| near(t, &m));
@@ -365,6 +453,23 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             *line = None;
         }
         Extra::Curve { .. } | Extra::FlatPattern {} => {}
+        Extra::Surf(x) => match x.op.slots().get(slot as usize).map(|s| s.0) {
+            Some(Pick::Sketch | Pick::Sketches) => r.from(&mut x.sketches),
+            Some(Pick::Path | Pick::Sketches2) => r.from(&mut x.sketches2),
+            Some(Pick::Edges) => r.from(&mut x.edges),
+            Some(Pick::Faces) => r.from(&mut x.faces),
+            Some(Pick::Surfaces) => r.from(&mut x.bodies),
+            Some(Pick::Tools) => r.from(&mut x.tools),
+            Some(Pick::Plane) => x.plane = None,
+            None => {}
+        },
+        Extra::Flex { bodies, axis, .. } => {
+            if slot == 0 {
+                r.from(bodies);
+            } else {
+                *axis = None;
+            }
+        }
         Extra::Thicken { bodies, .. } => r.from(bodies),
         Extra::EdgeFlange { edges, .. } => r.from(edges),
         Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch = NO_SKETCH,
@@ -402,6 +507,14 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
     match e {
         Extra::Combine { target, tools, .. } => body(if slot == 0 { target.as_ref() } else { tools.get(i) }),
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } => body(bodies.get(i)),
+        Extra::Surf(x) => match x.op.slots().get(slot as usize)?.0 {
+            Pick::Edges => x.edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+            Pick::Faces => face(x.faces.get(i)),
+            Pick::Surfaces => body(x.bodies.get(i)),
+            Pick::Tools => body(x.tools.get(i)),
+            _ => None,
+        },
+        Extra::Flex { bodies, .. } if slot == 0 => body(bodies.get(i)),
         Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
@@ -622,6 +735,123 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         Extra::FlatPattern {} => {
             group_opt(ui, "Flat Pattern", |ui| {
                 ui.label("The sheet as it is cut, before it is bent. Suppress this feature to fold it again.");
+            });
+        }
+        Extra::Surf(x) => {
+            let op = x.op;
+            for (slot, (kind, title, hint)) in op.slots().iter().enumerate() {
+                let n = |count: usize, what: &str| (1..=count).map(|i| format!("{what}<{i}>")).collect::<Vec<_>>();
+                let items = match kind {
+                    Pick::Sketch | Pick::Sketches => x.sketches.iter().map(|i| cad.feature_name(*i)).collect(),
+                    Pick::Path | Pick::Sketches2 => x.sketches2.iter().map(|i| cad.feature_name(*i)).collect(),
+                    Pick::Edges => n(x.edges.len(), "Edge"),
+                    Pick::Faces => n(x.faces.len(), "Face"),
+                    Pick::Surfaces => x.bodies.iter().map(body).collect(),
+                    Pick::Tools => x.tools.iter().map(body).collect(),
+                    Pick::Plane => plane(&x.plane),
+                };
+                group_opt(ui, title, |ui| boxed(ui, slot as u8, &items, hint));
+            }
+            let plain = matches!(op, SurfOp::Boundary | SurfOp::Planar);
+            if !plain { group_opt(ui, "Options", |ui| match op {
+                SurfOp::Revolve => {
+                    num_field(ui, "Angle", &mut x.value, 1.0, 0.1..=360.0, "°");
+                    ui.checkbox(&mut x.option, "Mid Plane");
+                    ui.checkbox(&mut x.flip, "Reverse direction");
+                }
+                SurfOp::Sweep => {
+                    ui.label("The profile keeps its angle to the path.");
+                }
+                SurfOp::Loft => {
+                    ui.checkbox(&mut x.option, "Straight between the profiles");
+                }
+                SurfOp::Fill => {
+                    ui.checkbox(&mut x.option, "Tangent to the faces around");
+                    ui.checkbox(&mut x.merge, "Merge result").on_hover_text("Joins the patch to the surface, and makes a solid of it if that closes it.");
+                }
+                SurfOp::Offset => {
+                    mm_field(ui, "Distance", &mut x.value, 0.0);
+                    ui.checkbox(&mut x.flip, "Reverse direction");
+                    ui.label("A distance of 0 copies the faces.");
+                }
+                SurfOp::Ruled => {
+                    ui.radio_value(&mut x.mode, 1, "Tangent to Surface");
+                    ui.radio_value(&mut x.mode, 0, "Normal to Surface");
+                    ui.radio_value(&mut x.mode, 2, "Perpendicular to Plane");
+                    mm_field(ui, "Distance", &mut x.value, 0.001);
+                    ui.checkbox(&mut x.flip, "Reverse direction");
+                }
+                SurfOp::Knit => {
+                    ui.checkbox(&mut x.option, "Create solid").on_hover_text("If the surfaces enclose a space.");
+                    num_field(ui, "Gap Tolerance", &mut x.value, 0.001, 0.0001..=5.0, "mm");
+                }
+                SurfOp::Extend => {
+                    mm_field(ui, "Distance", &mut x.value, 0.001);
+                    ui.radio_value(&mut x.option, false, "Same surface");
+                    ui.radio_value(&mut x.option, true, "Linear");
+                }
+                SurfOp::Trim => {
+                    ui.checkbox(&mut x.flip, "Keep the other side");
+                    ui.checkbox(&mut x.option, "Mutual: trim the tool as well");
+                    if x.option {
+                        let mut other = x.mode == 0;
+                        ui.checkbox(&mut other, "Keep the other side of the tool");
+                        x.mode = if other { 0 } else { 1 };
+                        ui.checkbox(&mut x.merge, "Knit them together");
+                    }
+                }
+                SurfOp::Untrim => {
+                    ui.radio_value(&mut x.option, true, "Only holes");
+                    ui.radio_value(&mut x.option, false, "All edges");
+                }
+                SurfOp::MidSurface => {
+                    num_field(ui, "Position", &mut x.value, 1.0, 0.0..=100.0, "%");
+                }
+                SurfOp::CutWith => {
+                    ui.checkbox(&mut x.flip, "Cut the other side");
+                }
+                SurfOp::ThickenCut => {
+                    mm_field(ui, "Thickness", &mut x.value, 0.001);
+                    ui.radio_value(&mut x.option, false, "One side");
+                    ui.radio_value(&mut x.option, true, "Both sides");
+                    if !x.option {
+                        ui.checkbox(&mut x.flip, "Reverse direction");
+                    }
+                }
+                SurfOp::ReplaceFace => {
+                    ui.label("The body is carried on, or cut off, at the surface.");
+                }
+                SurfOp::Boundary | SurfOp::Planar => {}
+            }) }
+        }
+        Extra::Flex { bodies, kind, angle_deg, factor, distance, axis: a, turn_deg, trim1, trim2, shift, hold, reverse } => {
+            group_opt(ui, "Flex Input", |ui| {
+                boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies (none = all of them)");
+                for (k, name) in [(FlexKind::Bending, "Bending"), (FlexKind::Twisting, "Twisting"), (FlexKind::Tapering, "Tapering"), (FlexKind::Stretching, "Stretching")] {
+                    ui.radio_value(kind, k, name);
+                }
+                match kind {
+                    FlexKind::Bending => num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°"),
+                    FlexKind::Twisting => num_field(ui, "Angle", angle_deg, 1.0, -3600.0..=3600.0, "°"),
+                    FlexKind::Tapering => num_field(ui, "Taper factor", factor, 0.01, -1.98..=1.98, ""),
+                    FlexKind::Stretching => num_field(ui, "Distance", distance, 0.5, -1e5..=1e5, "mm"),
+                };
+            });
+            group_opt(ui, "Trim Planes", |ui| {
+                ui.label("From the two ends of the bodies");
+                mm_field(ui, "Plane 1", trim1, 0.0);
+                mm_field(ui, "Plane 2", trim2, 0.0);
+            });
+            group_opt(ui, "Triad", |ui| {
+                boxed(ui, 1, &axis(a), "Axis: an edge, a round face or an axis (none = the longest way)");
+                ui.checkbox(reverse, "Reverse axis");
+                num_field(ui, "Rotation", turn_deg, 1.0, -360.0..=360.0, "°");
+                num_field(ui, "Offset X", &mut shift[0], 0.5, -1e5..=1e5, "mm");
+                num_field(ui, "Offset Y", &mut shift[1], 0.5, -1e5..=1e5, "mm");
+                ui.label("Stays in place:");
+                ui.radio_value(hold, FlexHold::Middle, "The middle");
+                ui.radio_value(hold, FlexHold::First, "Trim plane 1");
+                ui.radio_value(hold, FlexHold::Second, "Trim plane 2");
             });
         }
         Extra::Thicken { bodies, thickness, reverse, both } => {

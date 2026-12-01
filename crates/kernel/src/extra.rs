@@ -263,6 +263,8 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
         Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} => sheet::apply(doc, f, e, state),
+        Extra::Surf(s) => surfaces::apply(doc, f, s, state),
+        Extra::Flex { .. } => flex::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
     }
 }

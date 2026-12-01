@@ -186,7 +186,7 @@ fn link_occt_libraries(occt_include: &Path, occt_lib_dir: &Path) {
 	}
 
 	let mut build = cxx_build::bridge("src/ffi.rs");
-	build.file("src/ffi.cpp").file("src/surface.cpp").include(occt_include).std("c++17").define("_USE_MATH_DEFINES", None);
+	build.file("src/ffi.cpp").file("src/surface.cpp").file("src/more.cpp").include(occt_include).std("c++17").define("_USE_MATH_DEFINES", None);
 
 	apply_compiler_flags(|s| {
 		build.flag(s);
@@ -196,6 +196,8 @@ fn link_occt_libraries(occt_include: &Path, occt_lib_dir: &Path) {
 	println!("cargo:rerun-if-changed=src/ffi.rs");
 	println!("cargo:rerun-if-changed=src/ffi.h");
 	println!("cargo:rerun-if-changed=src/ffi.cpp");
+	println!("cargo:rerun-if-changed=src/more.h");
+	println!("cargo:rerun-if-changed=src/more.cpp");
 	println!("cargo:rerun-if-changed=src/surface.h");
 	println!("cargo:rerun-if-changed=src/surface.cpp");
 }

@@ -127,6 +127,114 @@ impl Solid {
 	}
 }
 
+type Made = Result<cxx::UniquePtr<cxx::CxxVector<ffi::TopoDS_Solid>>, cxx::Exception>;
+
+fn solids(made: Made) -> Result<Vec<Solid>, Error> {
+	let made = made.map_err(|e| Error::Sew(e.what().into()))?;
+	Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+}
+
+fn edge_vec<'a>(edges: impl IntoIterator<Item = &'a Edge>) -> cxx::UniquePtr<cxx::CxxVector<ffi::TopoDS_Edge>> {
+	let mut v = ffi::edge_vec_new();
+	for e in edges {
+		ffi::edge_vec_push(v.pin_mut(), &e.inner);
+	}
+	v
+}
+
+fn body_vec<'a>(bodies: impl IntoIterator<Item = &'a Solid>) -> cxx::UniquePtr<cxx::CxxVector<ffi::TopoDS_Solid>> {
+	let mut v = ffi::shape_vec_new();
+	for s in bodies {
+		ffi::shape_vec_push(v.pin_mut(), s.inner());
+	}
+	v
+}
+
+/// Surfaces; see more.cpp. Each of them is carried as an open `Solid`.
+impl Solid {
+	pub fn surf_revolve<'a>(profile: impl IntoIterator<Item = &'a Edge>, o: DVec3, d: DVec3, angle: f64) -> Result<Vec<Solid>, Error> {
+		solids(wires_from_edges(profile).and_then(|w| ffi::surf_revolve(&w, &[o.x, o.y, o.z, d.x, d.y, d.z], angle)))
+	}
+	pub fn surf_sweep<'a>(profile: impl IntoIterator<Item = &'a Edge>, spine: impl IntoIterator<Item = &'a Edge>, up: DVec3) -> Result<Vec<Solid>, Error> {
+		solids(wires_from_edges(profile).and_then(|p| wires_from_edges(spine).and_then(|s| ffi::surf_sweep(&p, &s, up.x, up.y, up.z))))
+	}
+	/// Through one chain after the other.
+	pub fn surf_loft(sections: &[Vec<Edge>], ruled: bool) -> Result<Vec<Solid>, Error> {
+		let all = wires_of(sections)?;
+		solids(ffi::surf_loft(&all, ruled))
+	}
+	/// Through curves of two directions that cross each other.
+	pub fn surf_network(one: &[Vec<Edge>], two: &[Vec<Edge>]) -> Result<Vec<Solid>, Error> {
+		let (a, b) = (wires_of(one)?, wires_of(two)?);
+		solids(ffi::surf_network(&a, &b))
+	}
+	pub fn surf_planar<'a>(edges: impl IntoIterator<Item = &'a Edge>) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_planar(&edge_vec(edges)))
+	}
+	pub fn surf_fill<'a>(edges: impl IntoIterator<Item = &'a Edge>, around: &[Solid], tangent: bool) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_fill(&edge_vec(edges), &body_vec(around), tangent))
+	}
+	pub fn surf_offset(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_offset(&self.pick_faces(faces), by))
+	}
+	/// 0: square to the faces, 1: going on from them, 2: along `dir`.
+	pub fn surf_ruled<'a>(&self, edges: impl IntoIterator<Item = &'a Edge>, length: f64, mode: u32, dir: DVec3) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_ruled(self.inner(), &edge_vec(edges), length, mode, dir.x, dir.y, dir.z))
+	}
+	pub fn surf_extend<'a>(&self, edges: impl IntoIterator<Item = &'a Edge>, length: f64) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_extend(self.inner(), &edge_vec(edges), length))
+	}
+	pub fn surf_knit(bodies: &[Solid], tolerance: f64) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_knit(&body_vec(bodies), tolerance))
+	}
+	/// What lies in front of the tool (outside of it, if it is closed), or the other part.
+	pub fn surf_trim(&self, tool: &Solid, other: bool) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_trim(self.inner(), tool.inner(), other))
+	}
+	pub fn surf_cut(&self, tool: &Solid, other: bool) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_cut(self.inner(), tool.inner(), other))
+	}
+	pub fn surf_untrim(&self, faces: &[u64], holes_only: bool) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_untrim(self.inner(), &self.pick_faces(faces), holes_only))
+	}
+	pub fn surf_prism(&self, by: DVec3) -> Result<Vec<Solid>, Error> {
+		solids(ffi::surf_prism(self.inner(), by.x, by.y, by.z))
+	}
+	/// Points all over it.
+	pub fn points_on(&self) -> Vec<DVec3> {
+		ffi::points_on(self.inner()).map(|v| v.chunks_exact(3).map(|p| DVec3::new(p[0], p[1], p[2])).collect()).unwrap_or_default()
+	}
+	pub fn surf_plane(o: DVec3, n: DVec3, size: f64) -> Result<Solid, Error> {
+		solids(ffi::surf_plane(o.x, o.y, o.z, n.x, n.y, n.z, size)).map(|mut v| v.remove(0))
+	}
+	/// 0 bend, 1 twist, 2 taper, 3 stretch. `n`: origin, x, z (nine numbers), then the
+	/// planes it happens between, the one that stays, and the amount.
+	pub fn flex(&self, kind: u32, n: &[f64; 13]) -> Result<Vec<Solid>, Error> {
+		solids(ffi::flex(self.inner(), kind, n))
+	}
+}
+
+fn wires_of(sections: &[Vec<Edge>]) -> Result<cxx::UniquePtr<cxx::CxxVector<ffi::TopoDS_Wire>>, Error> {
+	let mut all = ffi::wire_vec_new();
+	for s in sections {
+		let w = wires_from_edges(s).map_err(|e| Error::Sew(e.what().into()))?;
+		if w.len() != 1 {
+			return Err(Error::Sew("a curve is not one chain".into()));
+		}
+		for w in w.iter() {
+			ffi::wire_vec_push(all.pin_mut(), w);
+		}
+	}
+	Ok(all)
+}
+
+impl Edge {
+	/// The same edge once more, so that it can still be found on its body.
+	pub fn share(&self) -> Edge {
+		Edge { inner: ffi::clone_edge_handle(&self.inner) }
+	}
+}
+
 impl Face {
 	/// Does this face close on itself along `edge`?
 	pub fn is_seam(&self, edge: &Edge) -> bool {

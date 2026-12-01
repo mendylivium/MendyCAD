@@ -7,7 +7,9 @@ pub mod extra;
 pub mod import;
 pub mod hlr;
 pub mod sheet;
+mod flex;
 mod surface;
+mod surfaces;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};

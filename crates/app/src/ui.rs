@@ -394,6 +394,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Thread...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thread));
                         cmd_item(ui, cad, "Wrap...", CadCmd::Extra(mendy_document::extra::ExtraKind::Wrap));
                         cmd_item(ui, cad, "Indent...", CadCmd::Extra(mendy_document::extra::ExtraKind::Indent));
+                        cmd_item(ui, cad, "Flex...", CadCmd::Extra(mendy_document::extra::ExtraKind::Flex));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
                         if ui.button("Save Bodies...").clicked() {
@@ -421,10 +422,19 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         }
                     });
                     ui.menu_button("Surface", |ui| {
+                        for op in mendy_document::extra::SurfOp::ALL.into_iter().filter(|o| !matches!(o, mendy_document::extra::SurfOp::ReplaceFace | mendy_document::extra::SurfOp::CutWith | mendy_document::extra::SurfOp::ThickenCut)) {
+                            cmd_item(ui, cad, &format!("{}...", op.label().trim_start_matches("Surface-")), CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(op)));
+                        }
+                        ui.separator();
                         cmd_item(ui, cad, "Thicken...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thicken));
                         cmd_item(ui, cad, "Extrude...", CadCmd::Extra(mendy_document::extra::ExtraKind::SurfaceExtrude));
                     });
+                    ui.menu_button("Cut", |ui| {
+                        cmd_item(ui, cad, "With Surface...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::CutWith)));
+                        cmd_item(ui, cad, "Thicken...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::ThickenCut)));
+                    });
                     ui.menu_button("Face", |ui| {
+                        cmd_item(ui, cad, "Replace...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::ReplaceFace)));
                         cmd_item(ui, cad, "Delete...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteFace));
                     });
                     ui.menu_button("Curve", |ui| {
@@ -634,6 +644,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
                     flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
                     flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
+                    flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
                     flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
                     ui.separator();
                     flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
@@ -699,10 +710,23 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 CmTab::Surfaces => {
                     use mendy_document::extra::ExtraKind as X;
                     let on = cad.pm.is_none();
+                    use mendy_document::extra::SurfOp as S;
+                    let a = |o: S| Act::Cmd(CadCmd::Extra(X::Surf(o)));
                     flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
-                    flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface.")]);
+                    flyout(ui, cad, "surf_rev", on, big, &[(Icon::Revolve, "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
+                    flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Sweep, "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
+                    flyout(ui, cad, "surf_loft", on, big, &[(Icon::Loft, "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
+                    flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
+                    flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
+                    flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
                     ui.separator();
-                    flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards.")]);
+                    flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
+                    flyout(ui, cad, "surf_ext", on, big, &[(Icon::Extend, "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
+                    flyout(ui, cad, "surf_trim", on, big, &[(Icon::Trim, "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
+                    flyout(ui, cad, "surf_knit", on, big, &[(Icon::Knit, "Knit\nSurface", a(S::Knit), "Joins surfaces into one, or into a solid.")]);
+                    flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface."), (Icon::Thicken, "Thickened\nCut", a(S::ThickenCut), "Cuts solids with a thickened surface.")]);
+                    flyout(ui, cad, "surf_cut", on, big, &[(Icon::SurfCut, "Cut With\nSurface", a(S::CutWith), "Cuts solids off at a surface or a plane.")]);
+                    ui.separator();
                     flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
                 }
                 CmTab::Sheet => {
@@ -1148,6 +1172,27 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Form => Icon::Form,
         X::LoftedBend => Icon::LoftedBend,
         X::FlatPattern => Icon::Flatten,
+        X::Flex => Icon::Flex,
+        X::Surf(op) => {
+            use mendy_document::extra::SurfOp as S;
+            match op {
+                S::Revolve => Icon::Revolve,
+                S::Sweep => Icon::Sweep,
+                S::Loft => Icon::Loft,
+                S::Boundary => Icon::SurfBoundary,
+                S::Fill => Icon::SurfFill,
+                S::Planar => Icon::SurfPlanar,
+                S::Offset | S::MidSurface => Icon::SurfOffset,
+                S::Ruled => Icon::SurfRuled,
+                S::Knit => Icon::Knit,
+                S::Extend => Icon::Extend,
+                S::Trim => Icon::Trim,
+                S::Untrim => Icon::SurfUntrim,
+                S::ReplaceFace => Icon::ReplaceFace,
+                S::CutWith => Icon::SurfCut,
+                S::ThickenCut => Icon::Thicken,
+            }
+        }
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
         X::Stock | X::Imported => Icon::Part,

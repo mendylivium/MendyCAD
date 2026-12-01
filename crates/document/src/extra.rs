@@ -48,6 +48,187 @@ pub enum FlangePlace {
     MaterialOutside,
 }
 
+/// What a surface feature does.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum SurfOp {
+    Revolve,
+    Sweep,
+    Loft,
+    Boundary,
+    Fill,
+    Planar,
+    Offset,
+    Ruled,
+    Knit,
+    Extend,
+    Trim,
+    Untrim,
+    MidSurface,
+    ReplaceFace,
+    CutWith,
+    ThickenCut,
+}
+
+impl SurfOp {
+    pub const ALL: [SurfOp; 16] = [SurfOp::Revolve, SurfOp::Sweep, SurfOp::Loft, SurfOp::Boundary, SurfOp::Fill, SurfOp::Planar, SurfOp::Offset, SurfOp::Ruled, SurfOp::Knit, SurfOp::Extend, SurfOp::Trim, SurfOp::Untrim, SurfOp::MidSurface, SurfOp::ReplaceFace, SurfOp::CutWith, SurfOp::ThickenCut];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SurfOp::Revolve => "Surface-Revolve",
+            SurfOp::Sweep => "Surface-Sweep",
+            SurfOp::Loft => "Surface-Loft",
+            SurfOp::Boundary => "Boundary-Surface",
+            SurfOp::Fill => "Surface-Fill",
+            SurfOp::Planar => "Surface-Plane",
+            SurfOp::Offset => "Surface-Offset",
+            SurfOp::Ruled => "Ruled Surface",
+            SurfOp::Knit => "Surface-Knit",
+            SurfOp::Extend => "Surface-Extend",
+            SurfOp::Trim => "Surface-Trim",
+            SurfOp::Untrim => "Surface-Untrim",
+            SurfOp::MidSurface => "Surface-MidSurface",
+            SurfOp::ReplaceFace => "Replace Face",
+            SurfOp::CutWith => "SurfaceCut",
+            SurfOp::ThickenCut => "Thicken Cut",
+        }
+    }
+
+    /// Its selection boxes: what they take, a title, and a hint.
+    pub fn slots(self) -> &'static [(Pick, &'static str, &'static str)] {
+        match self {
+            SurfOp::Revolve => &[(Pick::Sketch, "Sketch", "A sketch with a centerline")],
+            SurfOp::Sweep => &[(Pick::Sketch, "Profile", "The sketch to sweep"), (Pick::Path, "Path", "A sketch or a curve")],
+            SurfOp::Loft => &[(Pick::Sketches, "Profiles", "Sketches, in order")],
+            SurfOp::Boundary => &[(Pick::Sketches, "Direction 1", "Curves in one direction"), (Pick::Sketches2, "Direction 2", "Curves that cross them")],
+            SurfOp::Fill => &[(Pick::Edges, "Patch Boundary", "Click the edges around the opening"), (Pick::Sketches, "Boundary Sketches", "Or a closed sketch")],
+            SurfOp::Planar => &[(Pick::Sketches, "Bounding Entities", "Closed sketches"), (Pick::Edges, "Edges", "Or edges that form a loop in one plane")],
+            SurfOp::Offset => &[(Pick::Faces, "Faces", "Click the faces to offset")],
+            SurfOp::Ruled => &[(Pick::Edges, "Edges", "Click edges of a body"), (Pick::Plane, "Reference Plane", "Only for Perpendicular to Plane")],
+            SurfOp::Knit => &[(Pick::Surfaces, "Surfaces", "Click the surfaces to join")],
+            SurfOp::Extend => &[(Pick::Edges, "Edges", "Click open edges of a surface")],
+            SurfOp::Trim => &[(Pick::Surfaces, "Surfaces to Trim", "Click the surfaces"), (Pick::Tools, "Trim Tool", "A surface or a body"), (Pick::Plane, "Plane", "Or a plane"), (Pick::Sketch, "Sketch", "Or a sketch, as seen along its normal")],
+            SurfOp::Untrim => &[(Pick::Faces, "Faces", "Click faces of a surface")],
+            SurfOp::MidSurface => &[(Pick::Faces, "Face Pair", "Click two faces that lie opposite each other")],
+            SurfOp::ReplaceFace => &[(Pick::Faces, "Face to Replace", "Click a flat face of a solid body"), (Pick::Tools, "Replacement Surface", "Click a surface")],
+            SurfOp::CutWith => &[(Pick::Tools, "Cutting Surface", "Click a surface"), (Pick::Plane, "Plane", "Or a plane")],
+            SurfOp::ThickenCut => &[(Pick::Surfaces, "Surface to Thicken", "Click the surfaces")],
+        }
+    }
+}
+
+/// What a selection box of a surface feature takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Sketch,
+    Path,
+    Sketches,
+    Sketches2,
+    Edges,
+    Faces,
+    Surfaces,
+    Tools,
+    Plane,
+}
+
+/// A surface feature. What it refers to depends on `op`; what does not matter
+/// for that is empty.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Surf {
+    pub op: SurfOp,
+    #[serde(default)]
+    pub sketches: Vec<FeatureId>,
+    /// The path, or the curves of the second direction.
+    #[serde(default)]
+    pub sketches2: Vec<FeatureId>,
+    #[serde(default)]
+    pub edges: Vec<EdgeRef>,
+    #[serde(default)]
+    pub faces: Vec<FaceRef>,
+    #[serde(default)]
+    pub bodies: Vec<BodyMark>,
+    #[serde(default)]
+    pub tools: Vec<BodyMark>,
+    #[serde(default)]
+    pub plane: Option<PlaneRef>,
+    /// Angle, distance, thickness or tolerance.
+    #[serde(default)]
+    pub value: f64,
+    /// The other direction, or the other side.
+    #[serde(default)]
+    pub flip: bool,
+    /// Revolve: both ways. Loft: straight. Fill: tangent. Ruled: see `mode`.
+    /// Knit: a solid, if closed. Extend: straight on. Untrim: only holes.
+    /// Trim: both. Thicken: both sides.
+    #[serde(default)]
+    pub option: bool,
+    /// Ruled: 0 normal, 1 tangent, 2 square to the plane.
+    #[serde(default)]
+    pub mode: u32,
+    /// Fill: join it to the surfaces around.
+    #[serde(default)]
+    pub merge: bool,
+}
+
+impl Surf {
+    pub fn new(op: SurfOp) -> Surf {
+        let value = match op {
+            SurfOp::Revolve => 360.0,
+            SurfOp::Knit => 0.01,
+            SurfOp::MidSurface => 50.0,
+            SurfOp::ThickenCut => 2.0,
+            _ => 10.0,
+        };
+        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false }
+    }
+
+    /// The name of `value`, if it matters.
+    pub fn value_name(&self) -> Option<&'static str> {
+        match self.op {
+            SurfOp::Revolve => Some("Angle"),
+            SurfOp::Offset | SurfOp::Ruled | SurfOp::Extend => Some("Distance"),
+            SurfOp::Knit => Some("Tolerance"),
+            SurfOp::MidSurface => Some("Position"),
+            SurfOp::ThickenCut => Some("Thickness"),
+            _ => None,
+        }
+    }
+
+    fn unfinished(&self) -> bool {
+        match self.op {
+            SurfOp::Revolve => self.sketches.is_empty(),
+            SurfOp::Sweep => self.sketches.is_empty() || self.sketches2.is_empty(),
+            SurfOp::Loft => self.sketches.len() < 2,
+            SurfOp::Boundary => self.sketches.len() < 2,
+            SurfOp::Fill | SurfOp::Planar => self.edges.is_empty() && self.sketches.is_empty(),
+            SurfOp::Ruled => self.edges.is_empty() || (self.mode == 2 && self.plane.is_none()),
+            SurfOp::Extend => self.edges.is_empty(),
+            SurfOp::Offset | SurfOp::Untrim => self.faces.is_empty(),
+            SurfOp::MidSurface => self.faces.len() != 2,
+            SurfOp::Knit | SurfOp::ThickenCut => self.bodies.is_empty(),
+            SurfOp::Trim => self.bodies.is_empty() || (self.tools.is_empty() && self.plane.is_none() && self.sketches.is_empty()),
+            SurfOp::ReplaceFace => self.faces.is_empty() || self.tools.is_empty(),
+            SurfOp::CutWith => self.tools.is_empty() && self.plane.is_none(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FlexKind {
+    Bending,
+    Twisting,
+    Tapering,
+    Stretching,
+}
+
+/// Which end stays where it is.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FlexHold {
+    #[default]
+    Middle,
+    First,
+    Second,
+}
+
 /// Kinds of extra features, for commands and menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExtraKind {
@@ -76,6 +257,8 @@ pub enum ExtraKind {
     Form,
     LoftedBend,
     FlatPattern,
+    Surf(SurfOp),
+    Flex,
     SurfaceExtrude,
     DeleteFace,
     Stock,
@@ -147,6 +330,38 @@ pub enum Extra {
     /// The sheet as it is before it is bent.
     FlatPattern {},
     SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
+    Surf(Surf),
+    /// Bodies bent, twisted, tapered or stretched between two planes.
+    Flex {
+        #[serde(default)]
+        bodies: Vec<BodyMark>,
+        kind: FlexKind,
+        /// Bending and twisting, in degrees.
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default)]
+        factor: f64,
+        #[serde(default)]
+        distance: f64,
+        /// Along which it happens: the longest way through the bodies, if there is none.
+        #[serde(default)]
+        axis: Option<AxisRef>,
+        /// Turns the way it is bent about the axis.
+        #[serde(default)]
+        turn_deg: f64,
+        /// Of the trim planes, from the ends of the bodies.
+        #[serde(default)]
+        trim1: f64,
+        #[serde(default)]
+        trim2: f64,
+        /// Of the axis, from the middle of the bodies: the way it is bent, and across.
+        #[serde(default)]
+        shift: [f64; 2],
+        #[serde(default)]
+        hold: FlexHold,
+        #[serde(default)]
+        reverse: bool,
+    },
     /// Delete faces (the body becomes a surface), or close the gap they leave.
     DeleteFace { faces: Vec<FaceRef>, patch: bool },
     /// A body of another part (Save Bodies). A copy of that part comes along,
@@ -193,6 +408,8 @@ impl ExtraKind {
             ExtraKind::Form => "Forming Tool",
             ExtraKind::LoftedBend => "Lofted-Bend",
             ExtraKind::FlatPattern => "Flat-Pattern",
+            ExtraKind::Surf(op) => op.label(),
+            ExtraKind::Flex => "Flex",
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
@@ -227,6 +444,8 @@ impl ExtraKind {
             ExtraKind::LoftedBend => Extra::LoftedBend { from: NONE, to: NONE, thickness: 1.0, radius: 1.0, k: 0.5, gap: 1.0, facets: 4.0, reverse: false },
             ExtraKind::SketchedBend => Extra::SketchedBend { sketch: NONE, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
             ExtraKind::FlatPattern => Extra::FlatPattern {},
+            ExtraKind::Surf(op) => Extra::Surf(Surf::new(op)),
+            ExtraKind::Flex => Extra::Flex { bodies: vec![], kind: FlexKind::Bending, angle_deg: 45.0, factor: 0.2, distance: 10.0, axis: None, turn_deg: 0.0, trim1: 0.0, trim2: 0.0, shift: [0.0; 2], hold: FlexHold::Middle, reverse: false },
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
             ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
@@ -264,6 +483,8 @@ impl Extra {
             Extra::LoftedBend { .. } => ExtraKind::LoftedBend,
             Extra::SketchedBend { .. } => ExtraKind::SketchedBend,
             Extra::FlatPattern {} => ExtraKind::FlatPattern,
+            Extra::Surf(s) => ExtraKind::Surf(s.op),
+            Extra::Flex { .. } => ExtraKind::Flex,
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
@@ -295,6 +516,7 @@ impl Extra {
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
             Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
             _ => vec![],
         }
@@ -310,6 +532,7 @@ impl Extra {
         };
         match self {
             Extra::Axis { planes, .. } => planes.iter().for_each(&mut plane),
+            Extra::Surf(s) => plane(&s.plane),
             Extra::PlaneAngle { base, .. } => plane(base),
             Extra::PlaneMid { a, b } => {
                 plane(a);
@@ -318,7 +541,7 @@ impl Extra {
             Extra::PlaneNormal { curve, .. } => out.push(*curve),
             _ => {}
         }
-        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
+        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
             out.push(*id);
         }
         out
@@ -343,6 +566,8 @@ impl Extra {
     pub fn numbers(&mut self) -> Vec<(&'static str, &mut f64)> {
         match self {
             Extra::Scale { factor, .. } => vec![("Factor", factor)],
+            Extra::Surf(s) => s.value_name().map(|n| (n, &mut s.value)).into_iter().collect(),
+            Extra::Flex { angle_deg, factor, distance, turn_deg, trim1, trim2, .. } => vec![("Angle", angle_deg), ("Factor", factor), ("Distance", distance), ("Rotation", turn_deg), ("Trim 1", trim1), ("Trim 2", trim2)],
             Extra::Rib { thickness, .. } => vec![("Thickness", thickness)],
             Extra::Thread { pitch, length, .. } => vec![("Pitch", pitch), ("Length", length)],
             Extra::CurvePattern { count, .. } => vec![("Instances", count)],
@@ -367,7 +592,8 @@ impl Extra {
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
-            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } => bodies.clone(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } => bodies.clone(),
+            Extra::Surf(s) => s.bodies.iter().chain(&s.tools).copied().collect(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
             _ => vec![],
         }
@@ -377,7 +603,8 @@ impl Extra {
         match self {
             Extra::Thread { edge, .. } => edge.iter().copied().collect(),
             Extra::EdgeFlange { edges, .. } => edges.clone(),
-            Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
+            Extra::Surf(s) => s.edges.clone(),
+            Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } | Extra::Flex { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
             _ => vec![],
         }
     }
@@ -385,6 +612,13 @@ impl Extra {
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
             Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } => return faces.clone(),
+            Extra::Surf(s) => {
+                let mut v = s.faces.clone();
+                if let Some(PlaneRef::Face(f)) = s.plane {
+                    v.push(f);
+                }
+                return v;
+            }
             Extra::Wrap { face, .. } | Extra::FillPattern { face, .. } => return face.iter().copied().collect(),
             _ => {}
         }
@@ -392,6 +626,7 @@ impl Extra {
             Extra::Axis { along, planes } => (planes.to_vec(), *along),
             Extra::PlaneAngle { base, axis, .. } => (vec![*base], *axis),
             Extra::PlaneMid { a, b } => (vec![*a, *b], None),
+            Extra::Flex { axis, .. } => (vec![], *axis),
             _ => (vec![], None),
         };
         let mut out: Vec<_> = planes.into_iter().flatten().filter_map(|p| if let PlaneRef::Face(f) = p { Some(f) } else { None }).collect();
@@ -406,7 +641,8 @@ impl Extra {
         match self {
             Extra::Combine { target, tools, .. } => target.is_none() || tools.is_empty(),
             Extra::DeleteBody { bodies, .. } => bodies.is_empty(),
-            Extra::Scale { .. } | Extra::Curve { .. } => false,
+            Extra::Scale { .. } | Extra::Curve { .. } | Extra::Flex { .. } => false,
+            Extra::Surf(s) => s.unfinished(),
             Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } => *sketch == NONE,
             Extra::Thread { edge, .. } => edge.is_none(),
             Extra::SketchPattern { features, sketch } | Extra::CurvePattern { features, sketch, .. } => features.is_empty() || *sketch == NONE,

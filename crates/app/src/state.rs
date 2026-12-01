@@ -288,7 +288,7 @@ impl CadCmd {
         }
     }
     pub fn needs_sketch(self) -> bool {
-        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix | mendy_document::extra::ExtraKind::Wrap | mendy_document::extra::ExtraKind::SurfaceExtrude | mendy_document::extra::ExtraKind::SheetBase | mendy_document::extra::ExtraKind::SketchedBend | mendy_document::extra::ExtraKind::Jog | mendy_document::extra::ExtraKind::Form | mendy_document::extra::ExtraKind::LoftedBend))
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix | mendy_document::extra::ExtraKind::Wrap | mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::Revolve) | mendy_document::extra::ExtraKind::SurfaceExtrude | mendy_document::extra::ExtraKind::SheetBase | mendy_document::extra::ExtraKind::SketchedBend | mendy_document::extra::ExtraKind::Jog | mendy_document::extra::ExtraKind::Form | mendy_document::extra::ExtraKind::LoftedBend))
     }
 }
 

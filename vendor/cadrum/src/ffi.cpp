@@ -90,6 +90,9 @@
 
 // --- Mesh, classification, mass / surface properties ---
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <IMeshTools_Parameters.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <BRepTools.hxx>
 #include <Poly_Triangulation.hxx>
 #include <BRepBndLib.hxx>
@@ -763,6 +766,37 @@ void shape_bounding_box(const TopoDS_Solid& shape,
 
 // ==================== Meshing ====================
 
+// Extruded faces are straight one way, so that their edges give the triangles.
+// Looking for places inside that are off takes seconds where splines are
+// extruded: that is done for the other faces, which are meshed first.
+bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool relative, bool parallel) {
+    TopoDS_Compound others, straight;
+    BRep_Builder builder;
+    builder.MakeCompound(others);
+    builder.MakeCompound(straight);
+    bool any = false, rest = false;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        if (BRepAdaptor_Surface(TopoDS::Face(x.Current()), false).GetType() == GeomAbs_SurfaceOfExtrusion) {
+            builder.Add(straight, x.Current());
+            any = true;
+        } else {
+            builder.Add(others, x.Current());
+            rest = true;
+        }
+    }
+    IMeshTools_Parameters p;
+    p.Deflection = linear;
+    p.Angle = angular;
+    p.Relative = relative;
+    p.InParallel = parallel;
+    if (!any) return BRepMesh_IncrementalMesh(shape, p).IsDone();
+    if (rest && !BRepMesh_IncrementalMesh(others, p).IsDone()) return false;
+    p.ControlSurfaceDeflection = false;
+    p.DeflectionInterior = linear * 1000.0;
+    p.AngleInterior = 1.5;
+    return BRepMesh_IncrementalMesh(straight, p).IsDone();
+}
+
 MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative) {
     MeshData result;
     result.success = false;
@@ -774,8 +808,7 @@ MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, doub
 #else
     const bool parallel = true;
 #endif
-    BRepMesh_IncrementalMesh mesher(shape, linear, relative, angular, parallel);
-    if (!mesher.IsDone()) {
+    if (!mesh_all(shape, linear, angular, relative, parallel)) {
         return result;
     }
 

@@ -387,15 +387,17 @@ public:
             Bnd_Box box;
             BRepBndLib::Add(own, box);
             if (box.IsVoid()) return;
-            BRepMesh_IncrementalMesh mesher(own, std::max(std::sqrt(box.SquareExtent()) * 2e-3, 1e-6), false, 0.2, false);
+            mesh_all(own, std::max(std::sqrt(box.SquareExtent()) * 2e-3, 1e-6), 0.2, false, false);
             mesh = BRep_Tool::Triangulation(own, loc);
         }
         surface_ = BRep_Tool::Surface(own);
         if (mesh.IsNull() || surface_.IsNull() || !mesh->HasUVNodes()) return;
+        // Extruded faces have few triangles, none of them inside.
+        const int fine = BRepAdaptor_Surface(face, false).GetType() == GeomAbs_SurfaceOfExtrusion ? 2 : 0;
         for (int i = 1; i <= mesh->NbTriangles(); ++i) {
             int a = 0, b = 0, c = 0;
             mesh->Triangle(i).Get(a, b, c);
-            triangle(mesh->UVNode(a).XY(), mesh->UVNode(b).XY(), mesh->UVNode(c).XY());
+            divided(mesh->UVNode(a).XY(), mesh->UVNode(b).XY(), mesh->UVNode(c).XY(), fine);
         }
         for (TopExp_Explorer x(own, TopAbs_EDGE); x.More(); x.Next()) boundary(TopoDS::Edge(x.Current()), own, mesh, loc);
         if (face.Orientation() == TopAbs_REVERSED) {
@@ -434,6 +436,15 @@ private:
         second_[5] += r.Y() * r.Z() * f;
     }
 
+    void divided(const gp_XY& a, const gp_XY& b, const gp_XY& c, int times) {
+        if (times == 0) return triangle(a, b, c);
+        const gp_XY ab = (a + b) / 2.0, bc = (b + c) / 2.0, ca = (c + a) / 2.0;
+        divided(a, ab, ca, times - 1);
+        divided(ab, b, bc, times - 1);
+        divided(ca, bc, c, times - 1);
+        divided(ab, bc, ca, times - 1);
+    }
+
     // Seven points, exact up to degree five.
     void triangle(const gp_XY& a, const gp_XY& b, const gp_XY& c) {
         const double area = std::abs((b - a).Crossed(c - a)) / 2.0;
@@ -463,7 +474,7 @@ private:
             const double t0 = line->Parameter(i), t1 = line->Parameter(i + 1);
             const gp_XY a = mesh->UVNode(line->Node(i)).XY(), b = mesh->UVNode(line->Node(i + 1)).XY();
             // Another copy of a closed surface's seam: not the same place.
-            const double side = (b - a).Modulus();
+            const double side = (curve->Value(t1).XY() - curve->Value(t0).XY()).Modulus();
             if ((curve->Value(t0).XY() - a).Modulus() > side * 0.5 || (curve->Value(t1).XY() - b).Modulus() > side * 0.5) continue;
             for (int j = 0; j < 3; ++j) {
                 gp_Pnt2d point;
@@ -539,7 +550,11 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
         if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
         if (!is_elementary(face)) {
             const FaceVolume part(face, apex);
-            if (part.ok()) {
+            // A triangulation that crosses the seam of a closed surface would
+            // count parts of it more than once.
+            GProp_GProps rough;
+            BRepGProp::SurfaceProperties(face, rough);
+            if (part.ok() && std::abs(part.area() - rough.Mass()) < 0.05 * rough.Mass()) {
                 total.Add(part);
                 area += part.area();
                 continue;

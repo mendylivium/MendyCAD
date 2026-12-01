@@ -222,7 +222,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 title => {
                     use mendy_document::extra::ExtraKind as X;
                     use state::CadCmd as C;
-                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend].map(C::Extra);
+                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
                     [C::RevolveBoss, C::RevolveCut, C::Chamfer, C::Shell, C::Split, C::CopyBody, C::Helix, C::SweepBoss, C::SweepCut, C::LoftBoss, C::LoftCut, C::HoleWizard, C::Mirror, C::LinearPattern, C::CircularPattern, C::RefPlane].into_iter().chain(extras).find(|c| c.title() == title)
                 }
             };

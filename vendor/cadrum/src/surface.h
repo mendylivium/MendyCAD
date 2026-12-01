@@ -7,6 +7,8 @@
 
 namespace cadrum {
 
+// See ffi.cpp.
+bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool relative, bool parallel);
 // One open surface per wire.
 std::unique_ptr<std::vector<TopoDS_Solid>> make_surface_prism(const std::vector<TopoDS_Wire>& wires, double dx, double dy, double dz);
 // What is left of `shape` without `faces`, one body per connected piece.

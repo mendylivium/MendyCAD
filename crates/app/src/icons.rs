@@ -104,6 +104,16 @@ pub enum Icon {
     Flatten,
     Indent,
     SurfExtrude,
+    SurfBoundary,
+    SurfFill,
+    SurfPlanar,
+    SurfOffset,
+    SurfRuled,
+    SurfUntrim,
+    SurfCut,
+    ReplaceFace,
+    Knit,
+    Flex,
     DeleteFace,
     Assembly,
     InsertPart,
@@ -327,6 +337,50 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Wrap => {
             painter.rect(Rect::from_min_max(p(r, 0.2, 0.08), p(r, 0.8, 0.92)), r.width() * 0.2, BODY, ink, StrokeKind::Middle);
             poly(painter, r, &[(0.2, 0.36), (0.5, 0.42), (0.8, 0.36), (0.8, 0.62), (0.5, 0.68), (0.2, 0.62)], YELLOW, ink);
+        }
+        Icon::SurfBoundary => {
+            poly(painter, r, &[(0.06, 0.6), (0.3, 0.2), (0.94, 0.34), (0.72, 0.86)], YELLOW, ink);
+            line(painter, r, (0.18, 0.4), (0.83, 0.6), Stroke::new(1.4, BLUE));
+            line(painter, r, (0.6, 0.27), (0.4, 0.73), Stroke::new(1.4, RED));
+        }
+        Icon::SurfFill => {
+            poly(painter, r, &[(0.04, 0.3), (0.5, 0.06), (0.96, 0.3), (0.96, 0.7), (0.5, 0.94), (0.04, 0.7)], BODY, ink);
+            poly(painter, r, &[(0.22, 0.36), (0.5, 0.22), (0.78, 0.36), (0.78, 0.62), (0.5, 0.76), (0.22, 0.62)], YELLOW, Stroke::new(1.6, BLUE));
+        }
+        Icon::SurfPlanar => {
+            poly(painter, r, &[(0.04, 0.56), (0.5, 0.3), (0.96, 0.56), (0.5, 0.82)], YELLOW, Stroke::new(1.6, BLUE));
+        }
+        Icon::SurfOffset => {
+            poly(painter, r, &[(0.04, 0.7), (0.5, 0.5), (0.96, 0.7), (0.5, 0.94)], BODY, ink);
+            poly(painter, r, &[(0.04, 0.32), (0.5, 0.1), (0.96, 0.32), (0.5, 0.54)], YELLOW, ink);
+        }
+        Icon::SurfRuled => {
+            poly(painter, r, &[(0.04, 0.66), (0.5, 0.46), (0.96, 0.66), (0.5, 0.94)], BODY, ink);
+            poly(painter, r, &[(0.04, 0.66), (0.04, 0.24), (0.5, 0.5), (0.5, 0.94)], YELLOW, ink);
+            poly(painter, r, &[(0.96, 0.66), (0.96, 0.24), (0.5, 0.5), (0.5, 0.94)], YELLOW, ink);
+        }
+        Icon::SurfUntrim => {
+            poly(painter, r, &[(0.06, 0.3), (0.6, 0.1), (0.94, 0.66), (0.4, 0.92)], YELLOW, ink);
+            painter.circle(p(r, 0.5, 0.5), r.width() * 0.16, BODY, Stroke::new(1.4, BLUE));
+        }
+        Icon::SurfCut => {
+            block(painter, r, 0.1, 0.3, 0.6, 0.6, 0.2, BODY, BODY);
+            poly(painter, r, &[(0.02, 0.62), (0.4, 0.4), (0.98, 0.36), (0.62, 0.62)], YELLOW, ink);
+        }
+        Icon::ReplaceFace => {
+            block(painter, r, 0.1, 0.42, 0.6, 0.5, 0.2, BODY, BODY);
+            poly(painter, r, &[(0.1, 0.36), (0.36, 0.1), (0.94, 0.16), (0.7, 0.4)], YELLOW, ink);
+        }
+        Icon::Knit => {
+            poly(painter, r, &[(0.04, 0.4), (0.48, 0.2), (0.48, 0.74), (0.04, 0.9)], YELLOW, ink);
+            poly(painter, r, &[(0.52, 0.2), (0.96, 0.4), (0.96, 0.9), (0.52, 0.74)], AZURE[1], ink);
+            for y in [0.32, 0.46, 0.6] {
+                line(painter, r, (0.4, y), (0.6, y + 0.04), Stroke::new(1.5, RED));
+            }
+        }
+        Icon::Flex => {
+            poly(painter, r, &[(0.06, 0.76), (0.22, 0.4), (0.5, 0.24), (0.78, 0.4), (0.94, 0.76), (0.72, 0.86), (0.6, 0.6), (0.5, 0.54), (0.4, 0.6), (0.28, 0.86)], YELLOW, ink);
+            line(painter, r, (0.5, 0.04), (0.5, 0.2), Stroke::new(1.5, RED));
         }
         Icon::SurfExtrude => {
             poly(painter, r, &[(0.08, 0.5), (0.5, 0.65), (0.5, 0.95), (0.08, 0.8)], YELLOW, ink);
