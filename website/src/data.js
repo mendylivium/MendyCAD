@@ -30,10 +30,12 @@ export const shots = [
 export const areas = [
   ['Sketch', 'Lines, arcs, rectangles, slots, polygons, ellipses, splines, text; five ways to trim, offset, mirror, patterns, repair; relations and driving dimensions'],
   ['Features', 'Extrude, revolve, sweep, loft; fillet, chamfer, shell, rib, thread, wrap, indent, Hole Wizard; draft and thin walls'],
+  ['Sheet metal', 'Base flange, rolled sheets, lofted bends, edge and miter flanges, hems, jogs, louvers, beads and dimples, K-factor; flatten, and the flat pattern as DXF with its bend lines'],
+  ['Surfaces', 'Extruded surfaces, thicken, fillet, chamfer, patterns, delete face; exported with the solids'],
   ['Patterns', 'Linear, circular, curve driven, sketch driven, fill, mirror'],
   ['Bodies', 'Multibody parts: split, combine, move or copy, delete or keep, Feature Scope, Save Bodies'],
   ['Equations', 'Global variables, text variables, equations that drive dimensions'],
-  ['Assemblies', 'Standard mates, distance and angle with limits, width, gear, cam; component patterns, subassemblies, exploded view, interference detection'],
+  ['Assemblies', 'Standard mates, distance and angle with limits, width, gear, cam; component patterns, rigid and flexible subassemblies, exploded view, interference detection'],
   ['Drawings', 'Projected, section, detail, broken-out and cropped views; notes, balloons, tolerances, weld symbols; bill of materials and hole tables'],
   ['Evaluate', 'Measure, mass properties, section view, geometry check, draft and thickness analysis'],
   ['Appearance', 'Appearances, decals and scenes; shaded, hidden lines removed or visible, wireframe'],

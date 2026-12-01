@@ -14,7 +14,7 @@ import { areas, REPO } from '../data'
     <div class="mt-8 max-w-[75ch] border-l-4 border-primary pl-4 leading-relaxed">
       <h3 class="text-xl">Before you rely on it</h3>
       <p class="mt-2">
-        This is early software. Save often, and keep a STEP export of anything important. Sheet metal is not there yet, Wrap works on cylinders only, and closed formats such as SLDPRT or IPT have to be saved as STEP first. The
+        This is early software. Save often, and keep a STEP export of anything important. Closed formats such as SLDPRT or IPT have to be saved as STEP first. The
         <a class="link link-secondary" :href="`${REPO}#not-available-yet`">README</a> lists the rest.
       </p>
     </div>

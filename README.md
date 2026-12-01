@@ -26,7 +26,7 @@ mouse and keyboard habits.
 
 ![A coupling that is moved and then exploded](docs/images/assembly.webp)
 
-> **Early software.** Mendy CAD is at version 0.4.8. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.5.0. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
@@ -100,11 +100,12 @@ An example is included as [examples/flange.mendy](examples/flange.mendy).
 | **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, indent, Hole Wizard, scale |
 | **Patterns** | Linear, circular, curve driven, sketch driven, fill, mirror |
 | **Bodies** | Multibody parts, split, combine, move/copy, delete/keep, hide/show, Feature Scope |
-| **Surfaces** | Extruded surface, delete face |
+| **Surfaces** | Extruded surface, thicken, fillet, chamfer, patterns and mirror, delete face, STEP and STL export |
+| **Sheet metal** | Base flange (plate, bent or rolled strip), lofted bends (hoods, transitions), edge and miter flanges, hems, sketched bends, jogs, reliefs and corner holes, louvers, beads and dimples, K-factor, Flatten, flat pattern as DXF with its bend lines |
 | **Reference geometry** | Planes, axes, helices, curves through points |
 | **Equations** | Global variables, text variables, equations that drive dimensions |
 | **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
-| **Assemblies** | Insert parts, drag and rotate them; subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
+| **Assemblies** | Insert parts, drag and rotate them; rigid or flexible subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision and body tables; title block, several sheets |
 | **Start page** | Recent parts, assemblies and drawings, each with a picture |
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access) |
@@ -118,9 +119,11 @@ A new document starts in millimeters. Equations are always in millimeters.
 
 ### Not available yet
 
-Sheet metal is not implemented. A subassembly is rigid in the assembly it is in.
-Surface bodies cannot yet be filleted, shelled, patterned or exported, and Wrap
-works on cylinders only.
+Lofted Bend joins outlines of lines and circles, not splines. The forming tools
+are louvers, beads and dimples; own shapes cannot be loaded. A sheet metal body
+that is mirrored or scaled cannot be unbent any more. Surfaces are shelled with
+Thicken. On balls and other faces that cannot be unrolled, Wrap projects the
+sketch.
 
 ## Install
 

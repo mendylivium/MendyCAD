@@ -30,6 +30,24 @@ pub enum SeedShape {
     Polygon,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FormShape {
+    Dimple,
+    Bead,
+    Louver,
+}
+
+/// Where a flange stands at its edge.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FlangePlace {
+    /// Its bend begins at the edge.
+    BendOutside,
+    /// Its outside lies where the edge was.
+    MaterialInside,
+    /// Its inside lies where the edge was.
+    MaterialOutside,
+}
+
 /// Kinds of extra features, for commands and menus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExtraKind {
@@ -49,6 +67,15 @@ pub enum ExtraKind {
     FillPattern,
     Wrap,
     Indent,
+    Thicken,
+    SheetBase,
+    EdgeFlange,
+    SketchedBend,
+    MiterFlange,
+    Jog,
+    Form,
+    LoftedBend,
+    FlatPattern,
     SurfaceExtrude,
     DeleteFace,
     Stock,
@@ -92,6 +119,33 @@ pub enum Extra {
     /// A pocket in the target, shaped by the bodies that `faces` belong to. The
     /// material goes round the part of them that is picked (keep), or the rest.
     Indent { target: Option<BodyMark>, faces: Vec<FaceRef>, keep: bool, cut: bool, thickness: f64, clearance: f64 },
+    /// Solids from surface bodies. `both`: the thickness to either side.
+    Thicken { bodies: Vec<BodyMark>, thickness: f64, reverse: bool, both: bool },
+    /// Sheet metal: a plate from closed contours, or a bent strip along an open
+    /// chain. `k` is the K-factor all its bends have.
+    SheetBase { sketch: FeatureId, thickness: f64, radius: f64, k: f64, depth: f64, mid_plane: bool, reverse: bool },
+    /// Flanges along edges of a sheet. An angle of 180 degrees makes a hem.
+    EdgeFlange { edges: Vec<EdgeRef>, length: f64, angle_deg: f64, radius: Option<f64>, place: FlangePlace, start: f64, end: f64, reverse: bool,
+        /// Neighbouring flanges meet along a miter, this far apart.
+        #[serde(default)]
+        miter: Option<f64>,
+        /// Cuts beside a bend that is shorter than its edge.
+        #[serde(default)]
+        relief: bool,
+        /// Diameter of a round hole where the bends of two flanges meet; 0 for none.
+        #[serde(default)]
+        corner: f64,
+    },
+    /// A sheet bent along a line drawn on it.
+    SketchedBend { sketch: FeatureId, angle_deg: f64, radius: Option<f64>, reverse: bool, other_side: bool },
+    /// Two bends that set a part of the sheet off by a distance.
+    Jog { sketch: FeatureId, offset: f64, angle_deg: f64, radius: Option<f64>, reverse: bool, other_side: bool },
+    /// Shapes pressed into the sheet, at the points of a sketch on it.
+    Form { sketch: FeatureId, shape: FormShape, length: f64, width: f64, height: f64, angle_deg: f64, reverse: bool },
+    /// A sheet from one closed outline to another, bent along straight lines.
+    LoftedBend { from: FeatureId, to: FeatureId, thickness: f64, radius: f64, k: f64, gap: f64, facets: f64, reverse: bool },
+    /// The sheet as it is before it is bent.
+    FlatPattern {},
     SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
     /// Delete faces (the body becomes a surface), or close the gap they leave.
     DeleteFace { faces: Vec<FaceRef>, patch: bool },
@@ -130,6 +184,15 @@ impl ExtraKind {
             ExtraKind::FillPattern => "Fill Pattern",
             ExtraKind::Wrap => "Wrap",
             ExtraKind::Indent => "Indent",
+            ExtraKind::Thicken => "Thicken",
+            ExtraKind::SheetBase => "Base Flange/Tab",
+            ExtraKind::EdgeFlange => "Edge Flange",
+            ExtraKind::SketchedBend => "Sketched Bend",
+            ExtraKind::MiterFlange => "Miter Flange",
+            ExtraKind::Jog => "Jog",
+            ExtraKind::Form => "Forming Tool",
+            ExtraKind::LoftedBend => "Lofted-Bend",
+            ExtraKind::FlatPattern => "Flat-Pattern",
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
@@ -155,6 +218,15 @@ impl ExtraKind {
             ExtraKind::FillPattern => Extra::FillPattern { face: None, sketch: NONE, features: vec![], create: true, shape: SeedShape::Circle, size: 5.0, sides: 6.0, through: true, depth: 5.0, reverse: false, layout: FillLayout::Perforation, spacing: 10.0, loop_spacing: 10.0, stagger_deg: 60.0, angle_deg: 0.0, margin: 0.0 },
             ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
             ExtraKind::Indent => Extra::Indent { target: None, faces: vec![], keep: true, cut: false, thickness: 2.0, clearance: 0.0 },
+            ExtraKind::Thicken => Extra::Thicken { bodies: vec![], thickness: 2.0, reverse: false, both: false },
+            ExtraKind::SheetBase => Extra::SheetBase { sketch: NONE, thickness: 2.0, radius: 2.0, k: 0.5, depth: 50.0, mid_plane: false, reverse: false },
+            ExtraKind::EdgeFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: None, relief: true, corner: 0.0 },
+            ExtraKind::MiterFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: Some(0.25), relief: true, corner: 0.0 },
+            ExtraKind::Jog => Extra::Jog { sketch: NONE, offset: 10.0, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
+            ExtraKind::Form => Extra::Form { sketch: NONE, shape: FormShape::Louver, length: 40.0, width: 10.0, height: 5.0, angle_deg: 0.0, reverse: false },
+            ExtraKind::LoftedBend => Extra::LoftedBend { from: NONE, to: NONE, thickness: 1.0, radius: 1.0, k: 0.5, gap: 1.0, facets: 4.0, reverse: false },
+            ExtraKind::SketchedBend => Extra::SketchedBend { sketch: NONE, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
+            ExtraKind::FlatPattern => Extra::FlatPattern {},
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
             ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
@@ -183,6 +255,15 @@ impl Extra {
             Extra::FillPattern { .. } => ExtraKind::FillPattern,
             Extra::Wrap { .. } => ExtraKind::Wrap,
             Extra::Indent { .. } => ExtraKind::Indent,
+            Extra::Thicken { .. } => ExtraKind::Thicken,
+            Extra::SheetBase { .. } => ExtraKind::SheetBase,
+            Extra::EdgeFlange { miter: Some(_), .. } => ExtraKind::MiterFlange,
+            Extra::EdgeFlange { .. } => ExtraKind::EdgeFlange,
+            Extra::Jog { .. } => ExtraKind::Jog,
+            Extra::Form { .. } => ExtraKind::Form,
+            Extra::LoftedBend { .. } => ExtraKind::LoftedBend,
+            Extra::SketchedBend { .. } => ExtraKind::SketchedBend,
+            Extra::FlatPattern {} => ExtraKind::FlatPattern,
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
@@ -194,6 +275,13 @@ impl Extra {
         match self {
             Extra::DeleteBody { .. } => "Body-Delete/Keep",
             Extra::SketchPattern { .. } => "Sketch-Pattern",
+            Extra::SheetBase { .. } => "Base-Flange",
+            Extra::EdgeFlange { angle_deg, .. } if *angle_deg >= 179.0 => "Hem",
+            Extra::EdgeFlange { miter: Some(_), .. } => "Miter-Flange",
+            Extra::EdgeFlange { .. } => "Edge-Flange",
+            Extra::Form { shape: FormShape::Dimple, .. } => "Dimple",
+            Extra::Form { shape: FormShape::Bead, .. } => "Bead",
+            Extra::Form { .. } => "Louver",
             Extra::CurvePattern { .. } => "CrvPattern",
             Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } => "Plane",
             Extra::Curve { .. } => "Curve",
@@ -206,7 +294,8 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
             _ => vec![],
         }
     }
@@ -261,6 +350,13 @@ impl Extra {
             Extra::TaperHelix { pitch, revolutions, taper_deg, .. } => vec![("Pitch", pitch), ("Revolutions", revolutions), ("Taper", taper_deg)],
             Extra::FillPattern { size, sides, depth, spacing, loop_spacing, stagger_deg, angle_deg, margin, .. } => vec![("Size", size), ("Sides", sides), ("Depth", depth), ("Spacing", spacing), ("Loop Spacing", loop_spacing), ("Stagger Angle", stagger_deg), ("Angle", angle_deg), ("Margins", margin)],
             Extra::Wrap { thickness, .. } => vec![("Thickness", thickness)],
+            Extra::Thicken { thickness, .. } => vec![("Thickness", thickness)],
+            Extra::SheetBase { thickness, radius, k, depth, .. } => vec![("Thickness", thickness), ("Bend Radius", radius), ("K-Factor", k), ("Depth", depth)],
+            Extra::EdgeFlange { length, angle_deg, start, end, .. } => vec![("Length", length), ("Angle", angle_deg), ("Start Offset", start), ("End Offset", end)],
+            Extra::SketchedBend { angle_deg, .. } => vec![("Angle", angle_deg)],
+            Extra::Jog { offset, angle_deg, .. } => vec![("Offset", offset), ("Angle", angle_deg)],
+            Extra::Form { length, width, height, .. } => vec![("Length", length), ("Width", width), ("Height", height)],
+            Extra::LoftedBend { thickness, radius, gap, .. } => vec![("Thickness", thickness), ("Bend Radius", radius), ("Gap", gap)],
             Extra::Indent { thickness, clearance, .. } => vec![("Thickness", thickness), ("Clearance", clearance)],
             Extra::SurfaceExtrude { depth, depth2, .. } => vec![("Depth", depth), ("Depth 2", depth2)],
             _ => vec![],
@@ -271,7 +367,7 @@ impl Extra {
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
-            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => bodies.clone(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } => bodies.clone(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
             _ => vec![],
         }
@@ -280,6 +376,7 @@ impl Extra {
     pub fn edges(&self) -> Vec<EdgeRef> {
         match self {
             Extra::Thread { edge, .. } => edge.iter().copied().collect(),
+            Extra::EdgeFlange { edges, .. } => edges.clone(),
             Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
             _ => vec![],
         }
@@ -320,9 +417,12 @@ impl Extra {
             Extra::FillPattern { face, sketch, features, create, .. } => (face.is_none() && *sketch == NONE) || (!*create && features.is_empty()),
             Extra::Wrap { sketch, face, .. } => *sketch == NONE || face.is_none(),
             Extra::Indent { target, faces, .. } => target.is_none() || faces.is_empty(),
-            Extra::SurfaceExtrude { sketch, .. } => *sketch == NONE,
+            Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch == NONE,
+            Extra::LoftedBend { from, to, .. } => *from == NONE || *to == NONE,
+            Extra::Thicken { bodies, .. } => bodies.is_empty(),
+            Extra::EdgeFlange { edges, .. } => edges.is_empty(),
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
-            Extra::Stock { .. } | Extra::Imported { .. } => false,
+            Extra::Stock { .. } | Extra::Imported { .. } | Extra::FlatPattern {} => false,
         }
     }
 }

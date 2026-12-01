@@ -869,6 +869,75 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
     }
 }
 
+/// The last flat pattern of the part, and whether it is shown.
+pub fn flat_pattern(cad: &Cad) -> Option<(FeatureId, bool)> {
+    use mendy_document::extra::Extra;
+    cad.doc.features[..cad.doc.active_len()].iter().rev().find(|f| matches!(f.kind, FeatureKind::Extra(Extra::FlatPattern {}))).map(|f| (f.id, !f.suppressed))
+}
+
+/// Unbend the sheet, or bend it again. The flat pattern always comes last.
+pub fn toggle_flat(cad: &mut Cad) {
+    use mendy_document::extra::Extra;
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.in_assembly() {
+        return;
+    }
+    let sheet = |k: &FeatureKind| matches!(k, FeatureKind::Extra(Extra::SheetBase { .. } | Extra::LoftedBend { .. }));
+    if !cad.doc.features[..cad.doc.active_len()].iter().any(|f| sheet(&f.kind) && !f.suppressed) {
+        return cad.set_status("There is no sheet metal in this part yet. Begin with Base Flange/Tab or Lofted Bend.");
+    }
+    cad.checkpoint();
+    cad.selection.clear();
+    match flat_pattern(cad) {
+        Some((id, true)) => {
+            // It is made anew, after what may be added in between.
+            cad.doc.delete(id);
+        }
+        Some((id, false)) => {
+            cad.doc.delete(id);
+            cad.doc.add_feature(FeatureKind::Extra(Extra::FlatPattern {}));
+        }
+        None => {
+            cad.doc.add_feature(FeatureKind::Extra(Extra::FlatPattern {}));
+        }
+    }
+    cad.dirty_file = true;
+    cad.needs_rebuild = true;
+    cad.view_requests.push(ViewRequest::Fit);
+}
+
+/// The flat pattern as a drawing in full size: what is cut, and where to bend.
+pub fn flat_dxf(flat: &mendy_kernel::sheet::Flat) -> String {
+    use mendy_document::plot::{Dash, Page, Prim, dxf};
+    let all = || flat.outlines.iter().flatten().copied().chain(flat.bends.iter().flat_map(|b| [b.0, b.1]));
+    let (lo, hi) = all().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(a, b), p| (a.min(p), b.max(p)));
+    let line = |pts: Vec<DVec2>, dash| Prim::Line { pts: pts.into_iter().map(|p| p - lo).collect(), width: 0.25, dash, color: [0, 0, 0] };
+    let mut prims: Vec<Prim> = flat.outlines.iter().map(|l| line(l.clone(), Dash::Solid)).collect();
+    prims.extend(flat.bends.iter().map(|b| line(vec![b.0, b.1], Dash::Center)));
+    dxf(&Page { size: hi - lo, prims })
+}
+
+pub fn export_flat(cad: &mut Cad, kernel: &KernelRes) {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.in_assembly() {
+        cad.set_status("Finish the current sketch or command before exporting.");
+        return;
+    }
+    let flat = match kernel.0.flat_pattern() {
+        Ok(f) => f,
+        Err(e) => return cad.set_status(e),
+    };
+    let text = flat_dxf(&flat);
+    if platform::WEB {
+        let file = format!("{}_flat.dxf", cad.doc.name);
+        platform::download(&file, text.as_bytes());
+        return cad.set_status(format!("Downloaded {file}"));
+    }
+    let Some(p) = platform::save_path("DXF", "dxf", &format!("{}_flat", cad.doc.name)) else { return };
+    match std::fs::write(&p, text) {
+        Ok(()) => cad.set_status(format!("Exported {}", p.display())),
+        Err(e) => cad.set_status(format!("Export failed: {e}")),
+    }
+}
+
 /// One STL file for every body, numbered.
 pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
     if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| a.busy()) {

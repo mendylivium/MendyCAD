@@ -490,6 +490,120 @@ mod tests {
     }
 
     #[test]
+    fn flexible_subassemblies() {
+        let dir = std::env::temp_dir().join(format!("mendy-flex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        // Two arms on one pin: a hinge.
+        for n in ["A", "B"] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-5, -5], "width": 60, "height": 10 }, { "type": "circle", "center": [0, 0], "diameter": 4 }] }));
+            ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5 }));
+            ai.ok("save_document", json!({ "path": file(&format!("{n}.mendy")) }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [3, 2, 20] }));
+        let face = |ai: &mut Ai, want: &dyn Fn(&Value) -> bool| ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().iter().find(|f| want(f)).unwrap()["index"].clone();
+        let hole = |c: &'static str| move |f: &Value| f["component"] == c && f["kind"] == "cylinder";
+        let side = |c: &'static str, z: f64| move |f: &Value| f["component"] == c && f["normal"][2].as_f64().is_some_and(|n| (n - z).abs() < 1e-6);
+        let (a, b) = (face(&mut ai, &hole("A<1>")), face(&mut ai, &hole("B<1>")));
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": a }, "b": { "face": b } }));
+        let (a, b) = (face(&mut ai, &side("A<1>", 1.0)), face(&mut ai, &side("B<1>", -1.0)));
+        ai.ok("add_mate", json!({ "kind": "coincident", "a": { "face": a }, "b": { "face": b } }));
+        ai.ok("save_document", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        // The long side of the upper arm, in the order it has in the picture.
+        let long = |ai: &mut Ai| {
+            let f = ai.ok("list_faces", json!({}));
+            f["faces"].as_array().unwrap().iter().filter(|f| f["area"].as_f64().unwrap() > 290.0 && f["area"].as_f64().unwrap() < 310.0).map(|f| (f["index"].clone(), f["center"][2].as_f64().unwrap(), f["normal"].clone())).filter(|f| f.1 > 5.0).next().unwrap()
+        };
+        let angle = |n: &Value| n[0].as_f64().unwrap().atan2(n[1].as_f64().unwrap()).to_degrees();
+        let f = long(&mut ai);
+        let mate = |ai: &mut Ai, f: &Value, v: f64| ai.0.in_assembly().then(|| json!({ "kind": "angle", "a": { "plane": "top" }, "b": { "face": f }, "value": v })).unwrap();
+        let m = mate(&mut ai, &f.0, 40.0);
+        ai.fails("add_mate", m.clone());
+        let s = ai.ok("get_state", json!({}));
+        let name = s["components"][0]["name"].clone();
+        ai.ok("move_component", json!({ "component": name, "flexible": true }));
+        ai.ok("add_mate", m);
+        let g = long(&mut ai);
+        let turned = angle(&g.2).abs() % 180.0;
+        assert!((turned - 40.0).abs() < 0.1 || (turned - 140.0).abs() < 0.1, "{turned}");
+        // Both arms still hang together, and the lower one stays.
+        let h = ai.ok("list_faces", json!({}));
+        let holes: Vec<&Value> = h["faces"].as_array().unwrap().iter().filter(|f| f["kind"] == "cylinder").collect();
+        assert_eq!(holes.len(), 2);
+        assert!((holes[0]["center"][0].as_f64().unwrap() - holes[1]["center"][0].as_f64().unwrap()).abs() < 1e-3);
+        assert!(ai.ok("check_interference", json!({}))["overlaps"].as_array().unwrap().is_empty());
+        // It is kept in the file, and the subassembly itself is as it was.
+        ai.ok("save_document", json!({ "path": file("Outer.mendyasm") }));
+        ai.ok("open_document", json!({ "path": file("Outer.mendyasm"), "discard_changes": true }));
+        assert!((angle(&long(&mut ai).2).abs() % 180.0 - turned).abs() < 0.1);
+        let inner = mendy_document::assembly::Assembly::from_json(&std::fs::read_to_string(dir.join("Hinge.mendyasm")).unwrap()).unwrap();
+        assert!(inner.comps.iter().all(|c| !c.flexible && c.flex.is_empty()));
+        // And one level deeper: a flexible one in a flexible one.
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        let s = ai.ok("get_state", json!({}));
+        ai.ok("move_component", json!({ "component": s["components"][0]["name"], "flexible": true }));
+        ai.ok("save_document", json!({ "path": file("Middle.mendyasm") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Middle.mendyasm") }));
+        let s = ai.ok("get_state", json!({}));
+        let f = long(&mut ai);
+        let m = mate(&mut ai, &f.0, 25.0);
+        ai.fails("add_mate", m.clone());
+        ai.ok("move_component", json!({ "component": s["components"][0]["name"], "flexible": true }));
+        ai.ok("add_mate", m);
+        let turned = angle(&long(&mut ai).2).abs() % 180.0;
+        assert!((turned - 25.0).abs() < 0.1 || (turned - 155.0).abs() < 0.1, "{turned}");
+        let h = ai.ok("list_faces", json!({}));
+        let holes: Vec<&Value> = h["faces"].as_array().unwrap().iter().filter(|f| f["kind"] == "cylinder").collect();
+        assert!((holes[0]["center"][0].as_f64().unwrap() - holes[1]["center"][0].as_f64().unwrap()).abs() < 1e-3);
+        assert!(ai.ok("check_interference", json!({}))["overlaps"].as_array().unwrap().is_empty());
+        ai.ok("save_document", json!({ "path": file("Deep.mendyasm") }));
+        ai.ok("open_document", json!({ "path": file("Deep.mendyasm"), "discard_changes": true }));
+        assert!((angle(&long(&mut ai).2).abs() % 180.0 - turned).abs() < 0.1);
+        ai.ok("open_document", json!({ "path": file("Outer.mendyasm"), "discard_changes": true }));
+        // Rigid again: the mate cannot hold.
+        ai.ok("move_component", json!({ "component": name, "flexible": false }));
+        let z = ai.ok("get_state", json!({}));
+        assert!(z["mates"].to_string().contains("cannot hold"), "{}", z["mates"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sheet_metal() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        let s = ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "rectangle", "center": [0, 0], "width": 100, "height": 60 }] }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "SheetBase": { "sketch": s["id"], "thickness": 2, "radius": 2, "k": 0.5, "depth": 10, "mid_plane": false, "reverse": false } } } }));
+        let e: Vec<_> = ai.0.out.edges.iter().map(|e| e.edge_ref()).filter(|e| e.mid.y > 1.9 && (e.mid.x.abs() - 50.0).abs() < 1e-6).collect();
+        assert_eq!(e.len(), 2);
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "EdgeFlange": { "edges": e, "length": 25, "angle_deg": 90, "radius": null, "place": "MaterialInside", "start": 0, "end": 0, "reverse": false } } } }));
+        let height = |ai: &Ai| ai.0.out.bbox.map(|(a, b)| b.y - a.y).unwrap();
+        assert!((height(&ai) - 25.0).abs() < 0.01);
+        for flat in [true, false, true] {
+            crate::commands::toggle_flat(&mut ai.0);
+            ai.ok("get_state", json!({}));
+            assert!(ai.0.out.errors.is_empty(), "{:?}", ai.0.out.errors);
+            assert_eq!(crate::commands::flat_pattern(&ai.0).is_some_and(|f| f.1), flat);
+            assert!((height(&ai) - if flat { 2.0 } else { 25.0 }).abs() < 0.01, "{}", height(&ai));
+        }
+        crate::commands::toggle_flat(&mut ai.0);
+        ai.ok("get_state", json!({}));
+        let p = ai.1.flat_pattern().unwrap();
+        let dxf = crate::commands::flat_dxf(&p);
+        assert!(dxf.contains("CENTER") && dxf.contains("VISIBLE") && p.bends.len() == 2);
+        // As wide as the sheet is when it is cut.
+        let read = mendy_document::import::dxf::read(dxf.as_bytes());
+        assert!(read.is_ok());
+    }
+
+    #[test]
     fn colors_go_along_with_moved_bodies() {
         let mut ai = Ai::new();
         ai.ok("new_document", json!({ "kind": "part" }));

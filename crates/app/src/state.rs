@@ -288,7 +288,7 @@ impl CadCmd {
         }
     }
     pub fn needs_sketch(self) -> bool {
-        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix | mendy_document::extra::ExtraKind::Wrap | mendy_document::extra::ExtraKind::SurfaceExtrude))
+        matches!(self, CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut | CadCmd::Split | CadCmd::Helix | CadCmd::SweepBoss | CadCmd::SweepCut | CadCmd::LoftBoss | CadCmd::LoftCut | CadCmd::Extra(mendy_document::extra::ExtraKind::Rib | mendy_document::extra::ExtraKind::TaperHelix | mendy_document::extra::ExtraKind::Wrap | mendy_document::extra::ExtraKind::SurfaceExtrude | mendy_document::extra::ExtraKind::SheetBase | mendy_document::extra::ExtraKind::SketchedBend | mendy_document::extra::ExtraKind::Jog | mendy_document::extra::ExtraKind::Form | mendy_document::extra::ExtraKind::LoftedBend))
     }
 }
 
@@ -359,6 +359,7 @@ pub enum CmTab {
     Features,
     Sketch,
     Surfaces,
+    Sheet,
     Evaluate,
 }
 
@@ -418,6 +419,8 @@ pub struct Cad {
     pub context_menu: Option<(Vec2, Option<Sel>)>,
     pub mass_props: bool,
     pub about: bool,
+    /// Flat Pattern DXF was clicked.
+    pub export_flat: bool,
     pub donate: bool,
     /// Show the code to scan with GCash.
     pub donate_qr: bool,
@@ -561,6 +564,7 @@ impl Default for Cad {
             context_menu: None,
             mass_props: false,
             about: false,
+            export_flat: false,
             donate: false,
             donate_qr: false,
             options: None,

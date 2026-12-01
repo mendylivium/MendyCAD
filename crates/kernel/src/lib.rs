@@ -6,6 +6,7 @@ pub mod assembly;
 pub mod extra;
 pub mod import;
 pub mod hlr;
+pub mod sheet;
 mod surface;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
@@ -59,6 +60,8 @@ struct State {
     paths: HashMap<FeatureId, Vec<Edge>>,
     /// Reference axes: a point and a direction.
     axes: HashMap<FeatureId, (DVec3, DVec3)>,
+    /// How the sheet metal bodies are made up.
+    sheets: Vec<sheet::Sheet>,
 }
 
 /// A solid body of the part.
@@ -90,7 +93,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), sheets: self.sheets.clone() }
     }
 }
 
@@ -438,7 +441,7 @@ impl Kernel {
     }
 
     pub fn write_step<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
-        Solid::write_step(&self.last.body, w).map_err(|e| format!("{e:?}"))
+        Solid::write_step(self.last.all(), w).map_err(|e| format!("{e:?}"))
     }
 
     pub fn export_step(&self, path: &std::path::Path) -> Result<(), String> {
@@ -446,7 +449,7 @@ impl Kernel {
     }
 
     pub fn write_stl<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
-        let mesh = Solid::mesh(&self.last.body, Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let mesh = Solid::mesh(self.last.all(), Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
         mesh.write_stl(w).map_err(|e| format!("{e:?}"))
     }
 
@@ -839,6 +842,12 @@ fn creates_body(f: &Feature) -> bool {
 
 /// [`apply_op`] on the bodies in the feature's scope.
 fn apply_to(state: &mut State, tool: &[Solid], op: Op) -> Result<(), String> {
+    // Surfaces stay by themselves.
+    if tool.iter().any(|t| !t.is_closed()) {
+        state.surf.extend(tool.iter().filter(|t| !t.is_closed()).cloned());
+        let solid: Vec<Solid> = tool.iter().filter(|t| t.is_closed()).cloned().collect();
+        return apply_to(state, &solid, op);
+    }
     if state.separate && op == Op::Add {
         state.body.extend(tool.iter().cloned());
         return Ok(());
@@ -1328,10 +1337,13 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let groups = resolve_edges(state, edges, faces)?;
             let is_fillet = matches!(f.kind, FeatureKind::Fillet { .. });
-            if groups.keys().any(|si| *si >= state.body.len()) {
-                return Err("Surface bodies cannot be filleted or chamfered.".into());
-            }
             for (si, eis) in groups {
+                if let Some(i) = si.checked_sub(state.body.len()) {
+                    let sheet = &state.surf[i];
+                    let chosen: Vec<&Edge> = sheet.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
+                    state.surf[i] = sheet.surface_fillet(*radius, !is_fillet, chosen).map_err(|e| format!("{e:?}"))?;
+                    continue;
+                }
                 let solid = &state.body[si];
                 let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
                 let res = if is_fillet { solid.fillet_edges(*radius, chosen) } else { solid.chamfer_edges(*radius, chosen) };
@@ -1348,7 +1360,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             for r in faces {
                 let fi = resolve_face(&finfo, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
                 if fi.solid >= state.body.len() {
-                    return Err("Surface bodies cannot be shelled.".into());
+                    return Err("Shell is for solid bodies. Use Thicken for a surface.".into());
                 }
                 per.entry(fi.solid).or_default().push(fi.id);
             }
@@ -1461,6 +1473,28 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 t.translate(k(*delta * step))
             };
             let mut made = vec![];
+            // Sheet metal goes along, so that it can still be unbent.
+            let carried: Vec<sheet::Sheet> = state.sheets.iter().filter(|s| s.body(state).is_some_and(|b| chosen.contains(&b))).cloned().collect();
+            let along = |p: DVec3, step: f64, dir: bool| {
+                let mut q = if dir { p } else { p - *origin };
+                for (axis, angle) in [(DVec3::X, angles_deg.x), (DVec3::Y, angles_deg.y), (DVec3::Z, angles_deg.z)] {
+                    q = glam::DQuat::from_axis_angle(axis, (angle * step).to_radians()) * q;
+                }
+                if dir { q } else { q + *origin + *delta * step }
+            };
+            if !*copy {
+                for s in state.sheets.iter_mut().filter(|s| carried.iter().any(|c| c.same(s))) {
+                    s.carry(&|p, dir| along(p, 1.0, dir));
+                }
+            } else {
+                for n in 1..=(*count).max(1) {
+                    for c in &carried {
+                        let mut s = c.clone();
+                        s.carry(&|p, dir| along(p, n as f64, dir));
+                        state.sheets.push(s);
+                    }
+                }
+            }
             if *copy {
                 for n in 1..=(*count).max(1) {
                     for i in &chosen {
@@ -1522,6 +1556,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             let (o, nrm) = (k(fr.origin), k(fr.normal()));
             if features.is_empty() {
                 let mirrored: Vec<Solid> = state.body[state.apart..].iter().cloned().map(|s| s.mirror(o, nrm)).collect();
+                let sheets: Vec<Solid> = state.surf.iter().cloned().map(|s| s.mirror(o, nrm)).collect();
+                state.surf.extend(sheets);
                 apply_to(state, &mirrored, Op::Add)?;
                 return Ok(());
             }

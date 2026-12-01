@@ -48,6 +48,10 @@ impl Pose {
     pub fn flipped(&self) -> Pose {
         Pose { t: DVec3::new(-self.t.x, self.t.y, self.t.z), q: DQuat::from_xyzw(self.q.x, -self.q.y, -self.q.z, self.q.w) }
     }
+    /// From the space around into that of this pose.
+    pub fn inverse(&self) -> Pose {
+        Pose::default().within(self)
+    }
     /// Turned by `turn` about a place, then moved.
     pub fn moved(&self, about: DVec3, turn: DQuat, shift: DVec3) -> Pose {
         Pose { t: about + turn * (self.t - about) + shift, q: (turn * self.q).normalize() }
@@ -210,6 +214,13 @@ pub struct Component {
     /// Made by a pattern from the component `seed`, as its n-th instance.
     #[serde(default)]
     pub made_by: Option<Instance>,
+    /// A subassembly whose own components can move here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flexible: bool,
+    /// Where those are, in its space. One inside of another flexible one has
+    /// the id of that in the lower 16 bits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flex: Vec<(u64, Pose)>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -376,7 +387,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![] });
         id
     }
 

@@ -26,6 +26,11 @@ void solid_quick(const TopoDS_Solid& shape, rust::Slice<double> out);
 // Area and center of each face.
 void faces_quick(const std::vector<TopoDS_Face>& faces, rust::Slice<double> out);
 // Solid between two coaxial cylinders, bounded by a loop of (angle, height) points.
+std::unique_ptr<TopoDS_Solid> make_wrapped_cone(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double radius, double semi, double t1, double t2, rust::Slice<const double> data);
+// A fillet of an open surface.
+std::unique_ptr<TopoDS_Solid> surface_fillet(const TopoDS_Solid& shape, const std::vector<TopoDS_Edge>& edges, double radius, bool chamfer);
+// A solid between an open surface and the one at a distance from it.
+std::unique_ptr<std::vector<TopoDS_Solid>> thicken(const TopoDS_Solid& shape, double thickness);
 std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double r1, double r2, rust::Slice<const double> data);
 
 // A body of triangles that share their points; flat parts become one face.

@@ -28,6 +28,12 @@
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Curve.hxx>
 #include <Geom2d_Line.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepOffset_MakeOffset.hxx>
+#include <BRepOffset_Mode.hxx>
+#include <GeomAbs_JoinType.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_Surface.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -274,13 +280,11 @@ static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>&
     return out;
 }
 
-std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double r1, double r2, rust::Slice<const double> data) {
-    const gp_Ax3 ax(gp_Pnt(ox, oy, oz), gp_Dir(zx, zy, zz), gp_Dir(xx, xy, xz));
+static std::unique_ptr<TopoDS_Solid> wrapped(const opencascade::handle<Geom_Surface> surfaces[2], rust::Slice<const double> data) {
     BRepBuilderAPI_Sewing sewing(1e-4);
     std::vector<TopoDS_Edge> loops[2];
-    const double radius[2] = {r1, r2};
     for (int i = 0; i < 2; ++i) {
-        opencascade::handle<Geom_Surface> surface = new Geom_CylindricalSurface(ax, radius[i]);
+        const opencascade::handle<Geom_Surface>& surface = surfaces[i];
         loops[i] = loop_on(surface, data);
         BRepBuilderAPI_MakeWire wire;
         for (const TopoDS_Edge& e : loops[i]) wire.Add(e);
@@ -297,6 +301,69 @@ std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, doub
     x.Next();
     if (x.More() || !BRep_Tool::IsClosed(shell)) throw std::runtime_error("the wrapped shape is not closed");
     return std::make_unique<TopoDS_Solid>(carry(shell));
+}
+
+std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double r1, double r2, rust::Slice<const double> data) {
+    const gp_Ax3 ax(gp_Pnt(ox, oy, oz), gp_Dir(zx, zy, zz), gp_Dir(xx, xy, xz));
+    const opencascade::handle<Geom_Surface> surfaces[2] = {new Geom_CylindricalSurface(ax, r1), new Geom_CylindricalSurface(ax, r2)};
+    return wrapped(surfaces, data);
+}
+
+std::unique_ptr<TopoDS_Solid> make_wrapped_cone(double ox, double oy, double oz, double zx, double zy, double zz, double xx, double xy, double xz, double radius, double semi, double t1, double t2, rust::Slice<const double> data) {
+    opencascade::handle<Geom_Surface> surfaces[2];
+    const double t[2] = {t1, t2};
+    for (int i = 0; i < 2; ++i) {
+        // Parallel cones: the same parameters lie on the same normal.
+        const gp_Dir z(zx, zy, zz);
+        const gp_Pnt o = gp_Pnt(ox, oy, oz).Translated(gp_Vec(z) * (-t[i] * std::sin(semi)));
+        surfaces[i] = new Geom_ConicalSurface(gp_Ax3(o, z, gp_Dir(xx, xy, xz)), semi, radius + t[i] * std::cos(semi));
+    }
+    return wrapped(surfaces, data);
+}
+
+static TopoDS_Shell shell_of(const TopoDS_Solid& shape) {
+    TopExp_Explorer x(shape, TopAbs_SHELL);
+    if (!x.More()) throw std::runtime_error("there is no surface");
+    return TopoDS::Shell(x.Current());
+}
+
+std::unique_ptr<TopoDS_Solid> surface_fillet(const TopoDS_Solid& shape, const std::vector<TopoDS_Edge>& edges, double radius, bool chamfer) {
+    const TopoDS_Shell shell = shell_of(shape);
+    TopoDS_Shape made;
+    if (chamfer) {
+        BRepFilletAPI_MakeChamfer maker(shell);
+        for (const TopoDS_Edge& e : edges) maker.Add(radius, e);
+        maker.Build();
+        if (!maker.IsDone()) throw std::runtime_error("the chamfer does not fit");
+        made = maker.Shape();
+    } else {
+        BRepFilletAPI_MakeFillet maker(shell);
+        for (const TopoDS_Edge& e : edges) maker.Add(radius, e);
+        maker.Build();
+        if (!maker.IsDone()) throw std::runtime_error("the fillet does not fit");
+        made = maker.Shape();
+    }
+    TopExp_Explorer x(made, TopAbs_SHELL);
+    if (!x.More()) throw std::runtime_error("nothing is left of the surface");
+    return std::make_unique<TopoDS_Solid>(carry(TopoDS::Shell(x.Current())));
+}
+
+std::unique_ptr<std::vector<TopoDS_Solid>> thicken(const TopoDS_Solid& shape, double thickness) {
+    BRepOffset_MakeOffset maker;
+    maker.Initialize(shell_of(shape), thickness, 1e-6, BRepOffset_Skin, false, false, GeomAbs_Intersection, true);
+    maker.MakeOffsetShape();
+    if (!maker.IsDone()) throw std::runtime_error("the surface cannot be thickened so much");
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) {
+        TopoDS_Solid solid = TopoDS::Solid(x.Current());
+        BRepLib::OrientClosedSolid(solid);
+        out->push_back(solid);
+    }
+    if (out->empty()) {
+        for (TopExp_Explorer x(maker.Shape(), TopAbs_SHELL); x.More(); x.Next()) out->push_back(carry(TopoDS::Shell(x.Current())));
+    }
+    if (out->empty()) throw std::runtime_error("the surface cannot be thickened so much");
+    return out;
 }
 
 // OCCT's own volume integration takes too few points along

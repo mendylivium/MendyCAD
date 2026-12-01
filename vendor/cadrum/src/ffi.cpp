@@ -587,6 +587,42 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
     return solids_of(copier.Shape());
 }
 
+// Where faces round a cylinder were merged, a hole may be left a whole turn
+// beside its face. Such a hole is neither meshed nor measured.
+static void bring_holes_in(const TopoDS_Shape& shape) {
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face face = TopoDS::Face(x.Current().Oriented(TopAbs_FORWARD));
+        TopLoc_Location loc;
+        const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
+        if (surface.IsNull() || !surface->IsUPeriodic()) continue;
+        const double turn = surface->UPeriod();
+        const TopoDS_Wire outer = BRepTools::OuterWire(face);
+        if (outer.IsNull()) continue;
+        double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+        BRepTools::UVBounds(face, outer, u0, u1, v0, v1);
+        for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+            const TopoDS_Wire wire = TopoDS::Wire(w.Current());
+            if (wire.IsSame(outer)) continue;
+            double a0 = 0.0, a1 = 0.0, b0 = 0.0, b1 = 0.0;
+            BRepTools::UVBounds(face, wire, a0, a1, b0, b1);
+            if (a0 > u0 - 1e-4 && a1 < u1 + 1e-4) continue;
+            const double by = turn * std::ceil((u0 - 1e-4 - a0) / turn);
+            if (std::abs(by) < turn * 0.5 || a1 + by > u1 + 1e-4) continue;
+            BRep_Builder builder;
+            for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) {
+                const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+                if (BRep_Tool::IsClosed(edge, face)) continue;
+                double from = 0.0, to = 0.0;
+                const Handle(Geom2d_Curve) curve = BRep_Tool::CurveOnSurface(edge, face, from, to);
+                if (curve.IsNull()) continue;
+                Handle(Geom2d_Curve) there = Handle(Geom2d_Curve)::DownCast(curve->Copy());
+                there->Translate(gp_Vec2d(by, 0.0));
+                builder.UpdateEdge(edge, there, face, BRep_Tool::Tolerance(edge));
+            }
+        }
+    }
+}
+
 // Unify shared faces / collinear edges. `out_history` is populated with
 // flat [new_id, old_id, ...] pairs covering every old face that survived
 // (either unchanged, or merged into a result face); identical layout to
@@ -599,6 +635,7 @@ std::unique_ptr<TopoDS_Solid> builder_clean(
     unifier.AllowInternalEdges(false);
     unifier.Build();
 
+    bring_holes_in(unifier.Shape());
     auto result = to_solid(unifier.Shape());
 
     Handle(BRepTools_History) history = unifier.History();
@@ -2248,7 +2285,15 @@ void write_step_color_stream(
     rust::Slice<const float>         rgb,
     RustWriter&                      writer)
 {
-    TopoDS_Compound shape = compound_of(solids);
+    // Open surfaces are only carried as solids.
+    TopoDS_Compound shape;
+    BRep_Builder builder;
+    builder.MakeCompound(shape);
+    for (const auto& s : solids) {
+        TopExp_Explorer x(s, TopAbs_SHELL);
+        if (x.More() && !BRep_Tool::IsClosed(x.Current())) builder.Add(shape, x.Current());
+        else builder.Add(shape, s);
+    }
     std::unordered_map<uint64_t, Quantity_Color> colors;
     for (size_t i = 0; i < ids.size(); i++) {
         colors[ids[i]] = Quantity_Color(rgb[3*i], rgb[3*i+1], rgb[3*i+2], Quantity_TOC_RGB);

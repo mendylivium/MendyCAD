@@ -86,6 +86,31 @@ impl Solid {
 		Ok(Solid::new(made, Default::default(), Default::default()))
 	}
 
+	/// Like [`wrapped`](Self::wrapped) on a cone, from `t1` to `t2` away from it along its
+	/// normals. The pairs are the cone's own parameters.
+	#[allow(clippy::too_many_arguments)]
+	pub fn wrapped_cone(origin: DVec3, axis_z: DVec3, axis_x: DVec3, radius: f64, semi: f64, t1: f64, t2: f64, data: &[f64]) -> Result<Solid, Error> {
+		let (o, z, x) = (origin, axis_z, axis_x);
+		let made = ffi::make_wrapped_cone(o.x, o.y, o.z, z.x, z.y, z.z, x.x, x.y, x.z, radius, semi, t1, t2, data).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::new(made, Default::default(), Default::default()))
+	}
+
+	/// Round or bevel edges of an open surface.
+	pub fn surface_fillet<'a>(&self, radius: f64, chamfer: bool, edges: impl IntoIterator<Item = &'a Edge>) -> Result<Solid, Error> {
+		let mut v = ffi::edge_vec_new();
+		for e in edges {
+			ffi::edge_vec_push(v.pin_mut(), &e.inner);
+		}
+		let made = ffi::surface_fillet(self.inner(), &v, radius, chamfer).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::new(made, Default::default(), Default::default()))
+	}
+
+	/// What lies between an open surface and the one at this distance from it.
+	pub fn thicken(&self, thickness: f64) -> Result<Vec<Solid>, Error> {
+		let made = ffi::thicken(self.inner(), thickness).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
 	/// A body made of triangles, whose flat parts become one face each. Open if the
 	/// triangles do not enclose a space. `points` are coordinates, three for each.
 	pub fn from_triangles(points: &[f64], triangles: &[u32]) -> Result<Vec<Solid>, Error> {

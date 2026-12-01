@@ -84,7 +84,7 @@ enum Drag {
     /// Pressed, not moved yet.
     Press { at: Vec2, hit: Option<Sel>, right: bool },
     /// A component: the place taken hold of, in its space and at first.
-    Move { comp: u32, grab: DVec3, from: DVec3, start: Vec2, last: Vec2, right: bool },
+    Move { comp: u32, kid: u64, grab: DVec3, from: DVec3, start: Vec2, last: Vec2, right: bool },
 }
 
 /// Which faces, edges and bodies of the picture belong to a component.
@@ -106,6 +106,30 @@ struct Shape {
     looks: Vec<([f32; 3], Option<String>)>,
     leaves: Vec<(Arc<Document>, Pose, bool)>,
     broken: bool,
+    /// Of a subassembly: its components, and the assembly itself.
+    kids: Vec<Kid>,
+    inner: Option<Box<Asm>>,
+}
+
+/// A component of a subassembly, and where what it shows begins there.
+struct Kid {
+    /// Inside of another flexible one, shifted, above the id of that.
+    id: u64,
+    pose: Pose,
+    out: Arc<BuildOutput>,
+    leaves: Vec<(Arc<Document>, Pose, bool)>,
+    face: usize,
+    edge: usize,
+}
+
+/// The id of what is `inside` of component `id` of a flexible one.
+fn kid_id(id: u32, inside: u64) -> u64 {
+    id as u64 & 0xffff | inside << 16
+}
+
+/// Under which the kernel knows one component of a subassembly.
+fn kid_key(part: u32, kid: usize) -> u32 {
+    0x8000_0000 | (part << 12) | (kid as u32 & 0xfff)
 }
 
 impl Asm {
@@ -140,7 +164,7 @@ impl Shape {
 
 /// Build a part or a subassembly, down to its last part.
 fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
-    let mut shape = Shape { doc: s.doc.clone(), sub: s.sub.clone(), out: Arc::new(BuildOutput::default()), looks: vec![], leaves: vec![], broken: false };
+    let mut shape = Shape { doc: s.doc.clone(), sub: s.sub.clone(), out: Arc::new(BuildOutput::default()), looks: vec![], leaves: vec![], broken: false, kids: vec![], inner: None };
     let Some(sub) = &s.sub else {
         let out = kernel.assembly_shape(&s.doc, flip);
         shape.looks = vec![(s.doc.color, s.doc.material.clone()); out.bodies.len()];
@@ -155,9 +179,20 @@ fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
     }
     // Its own mates place its components; from outside it is rigid.
     let mut asm = Asm::new((**sub).clone());
+    // As deep as ids reach.
+    if depth >= 3 {
+        asm.a.comps.iter_mut().for_each(|c| c.flexible = false);
+    }
     asm.build(kernel, depth + 1);
     shape.broken = !asm.solve(None) || asm.shapes.values().any(|s| s.broken);
     let comps: Vec<Component> = asm.a.comps.iter().filter(|c| !c.suppressed && !c.hidden).cloned().collect();
+    // What the flexible ones among them show, piece by piece.
+    let mut bent: HashMap<u32, Vec<Pose>> = HashMap::new();
+    for c in &comps {
+        if let Some((_, x, _)) = asm.flexed(c.id) {
+            bent.insert(c.id, x.kids.iter().map(|k| asm.pose_in(c.id, k.id)).collect());
+        }
+    }
     if flip {
         let parts: Vec<u32> = comps.iter().map(|c| c.part).collect();
         for p in asm.a.parts.iter().filter(|p| parts.contains(&p.id)) {
@@ -167,14 +202,31 @@ fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
         }
     }
     let mut items = vec![];
+    let (mut face, mut edge) = (0, 0);
     for c in &comps {
         let Some(x) = asm.shapes.get(&c.part) else { continue };
         let pose = if flip { c.pose.flipped() } else { c.pose };
-        items.push((&*x.out, pose, Label { part: 0, comp: 0, name: String::new(), material: None }));
+        let label = || Label { part: 0, comp: 0, name: String::new(), material: None };
+        if let Some(poses) = bent.get(&c.id).filter(|b| b.len() == x.kids.len()) {
+            for (k, pose) in x.kids.iter().zip(poses) {
+                let pose = if flip { pose.flipped() } else { *pose };
+                items.push((&*k.out, pose, label()));
+                shape.kids.push(Kid { id: kid_id(c.id, k.id), pose, out: k.out.clone(), leaves: k.leaves.clone(), face: face + k.face, edge: edge + k.edge });
+                shape.leaves.extend(k.leaves.iter().map(|(d, p, f)| (d.clone(), pose.then(p), *f)));
+            }
+        } else {
+            items.push((&*x.out, pose, label()));
+            shape.kids.push(Kid { id: kid_id(c.id, 0), pose, out: x.out.clone(), leaves: x.leaves.clone(), face, edge });
+            shape.leaves.extend(x.leaves.iter().map(|(d, p, f)| (d.clone(), pose.then(p), *f)));
+        }
+        face += x.out.faces.len();
+        edge += x.out.edges.len();
         shape.looks.extend(x.looks.iter().cloned());
-        shape.leaves.extend(x.leaves.iter().map(|(d, p, f)| (d.clone(), pose.then(p), *f)));
     }
     shape.out = Arc::new(compose(items));
+    if !flip {
+        shape.inner = Some(Box::new(asm));
+    }
     shape
 }
 
@@ -185,7 +237,7 @@ pub struct Asm {
     /// Parts as they were built last.
     shapes: HashMap<u32, Shape>,
     /// Gears count turns from here, if not from where they are.
-    turn_from: HashMap<u32, Pose>,
+    turn_from: HashMap<(u32, u64), Pose>,
     spans: Vec<Span>,
     /// What is wrong with a mate or pattern.
     errors: HashMap<u32, String>,
@@ -311,6 +363,69 @@ impl Asm {
         self.shapes.get(&part).map(|s| &s.out)
     }
 
+    /// The shape of a component, if it is flexible.
+    fn flexed(&self, comp: u32) -> Option<(&Component, &Shape, &Asm)> {
+        let c = self.a.comp(comp).filter(|c| c.flexible && !c.suppressed)?;
+        let s = self.shapes.get(&c.part)?;
+        Some((c, s, s.inner.as_deref()?))
+    }
+
+    /// Where a component of a flexible one is, in the space of that.
+    fn kid_pose(&self, c: &Component, inner: &Asm, kid: u64) -> Pose {
+        c.flex.iter().find(|k| k.0 == kid).map(|k| k.1).unwrap_or_else(|| inner.pose_in((kid & 0xffff) as u32, kid >> 16))
+    }
+
+    /// Which component of a flexible one a reference holds on to: 0 for
+    /// itself. References are as in the rigid one, so that they stay when it
+    /// is made flexible or rigid.
+    fn kid_of(&self, r: &MateRef) -> u64 {
+        let Some((_, s, _)) = r.comp.and_then(|c| self.flexed(c)) else { return 0 };
+        let i = match &r.geo {
+            Geo::Face(f) => find_face(&s.out, f).and_then(|i| s.kids.iter().rev().find(|k| k.face <= i)),
+            Geo::Edge(e) | Geo::Vertex(e, _) => find_edge(&s.out, e).and_then(|e| s.out.edges.iter().position(|x| std::ptr::eq(x, e))).and_then(|i| s.kids.iter().rev().find(|k| k.edge <= i)),
+            _ => None,
+        };
+        i.map_or(0, |k| k.id)
+    }
+
+    /// The same for what was picked.
+    fn kid_at(&self, s: &Sel) -> u64 {
+        let Some(x) = self.span_of(s) else { return 0 };
+        let Some((_, shape, _)) = self.flexed(x.comp) else { return 0 };
+        let k = match s {
+            Sel::Face(f) => shape.kids.iter().rev().find(|k| k.face <= f - x.face),
+            Sel::Edge(e) => shape.kids.iter().rev().find(|k| k.edge <= e - x.edge),
+            _ => None,
+        };
+        k.map_or(0, |k| k.id)
+    }
+
+    /// Out of the space of a whole subassembly into that of its component.
+    fn into_kid(&self, r: &MateRef) -> Option<Pose> {
+        let kid = self.kid_of(r);
+        let (_, s, _) = r.comp.and_then(|c| self.flexed(c))?;
+        s.kids.iter().find(|k| k.id == kid).map(|k| k.pose.inverse())
+    }
+
+    /// Where a component, or one inside of a flexible one, is.
+    fn pose_in(&self, comp: u32, kid: u64) -> Pose {
+        let Some(c) = self.a.comp(comp) else { return Pose::default() };
+        match self.flexed(comp) {
+            Some((c, _, inner)) if kid != 0 => c.pose.then(&self.kid_pose(c, inner, kid)),
+            _ => c.pose,
+        }
+    }
+
+    /// Make a subassembly flexible, or rigid again.
+    pub fn make_flexible(&mut self, comp: u32, on: bool) -> bool {
+        let can = self.a.comp(comp).and_then(|c| self.shapes.get(&c.part)).is_some_and(|s| s.inner.is_some());
+        if let Some(c) = self.a.comp_mut(comp).filter(|_| can || !on) {
+            c.flexible = on;
+            c.flex.clear();
+        }
+        can || !on
+    }
+
     fn span_of(&self, s: &Sel) -> Option<Span> {
         let find = |i: usize, start: fn(&Span) -> usize| self.spans.iter().rev().find(|x| start(x) <= i).copied();
         match s {
@@ -373,8 +488,13 @@ impl Asm {
         }
     }
 
-    /// The geometry of a reference, in the space of its component.
+    /// The geometry of a reference, in the space of what it belongs to.
     fn geom(&self, r: &MateRef) -> Option<Geom> {
+        let g = self.geom_there(r)?;
+        Some(self.into_kid(r).map_or(g, |p| g.placed(&p)))
+    }
+
+    fn geom_there(&self, r: &MateRef) -> Option<Geom> {
         let out = match r.comp {
             Some(c) => Some(self.shape(self.a.comp(c)?.part)?),
             None => None,
@@ -419,14 +539,16 @@ impl Asm {
             let Some(pts) = end.edges.iter().find(|e| side.edges.contains(e)).and_then(|e| around(out, &end.edges, *e)) else { continue };
             let len: f64 = (0..pts.len()).map(|k| pts[k].distance(pts[(k + 1) % pts.len()])).sum();
             if best.as_ref().is_none_or(|b| len > b.0) {
-                best = Some((len, Outline::new(&pts, end.normal)));
+                let to = self.into_kid(r).unwrap_or_default();
+                let pts: Vec<DVec3> = pts.iter().map(|p| to.point(*p)).collect();
+                best = Some((len, Outline::new(&pts, to.dir(end.normal))));
             }
         }
         best.map(|b| b.1)
     }
 
     fn pose_of(&self, r: &MateRef) -> Pose {
-        r.comp.and_then(|c| self.a.comp(c)).map_or(Pose::default(), |c| c.pose)
+        r.comp.map_or(Pose::default(), |c| self.pose_in(c, self.kid_of(r)))
     }
 
     fn ref_name(&self, r: &MateRef) -> String {
@@ -453,10 +575,10 @@ impl Asm {
 
     // ---- solving ----
 
-    fn tie(&self, m: &Mate, index: &HashMap<u32, usize>) -> Result<Tie, String> {
+    fn tie(&self, m: &Mate, index: &HashMap<(u32, u64), usize>) -> Result<Tie, String> {
         let at = |r: &MateRef| match r.comp {
             None => Ok(None),
-            Some(c) => index.get(&c).copied().map(Some).ok_or("A component of this mate is suppressed.".to_string()),
+            Some(c) => index.get(&(c, self.kid_of(r))).copied().map(Some).ok_or("A component of this mate is suppressed.".to_string()),
         };
         let gone = "The face, edge or point this mate used no longer exists. Edit the mate and select it again.";
         let (a, b) = (at(&m.a)?, at(&m.b)?);
@@ -467,21 +589,62 @@ impl Asm {
             Some((c, d)) => Some((self.geom(c).ok_or(gone)?, self.geom(d).ok_or(gone)?)),
             None => None,
         };
-        let from = |r: &MateRef| r.comp.and_then(|c| self.turn_from.get(&c).copied()).unwrap_or(self.pose_of(r));
+        let from = |r: &MateRef| r.comp.and_then(|c| self.turn_from.get(&(c, self.kid_of(r))).copied()).unwrap_or(self.pose_of(r));
         let t = Tie { a, b, ga, gb: self.geom(&m.b).ok_or(gone)?, kind: m.kind, align: m.align, flip: m.flip, value: m.value, limit: m.limit, held: m.held, more, teeth: m.teeth, from: (from(&m.a), from(&m.b)), outline: if cam { self.outline(&m.a).map(Arc::new) } else { None } };
         if t.suits() { Ok(t) } else { Err(format!("{} does not suit these selections.", m.kind.label())) }
     }
 
-    fn bodies(&self) -> (Vec<u32>, Vec<Rigid>) {
-        let ids: Vec<u32> = self.a.comps.iter().filter(|c| !c.suppressed).map(|c| c.id).collect();
-        let bodies = self.a.comps.iter().filter(|c| !c.suppressed).map(|c| Rigid { pose: c.pose, pivot: self.middle(c.id), fixed: c.fixed || c.made_by.is_some() }).collect();
+    /// What can move: components, and those inside of flexible ones.
+    fn bodies(&self) -> (Vec<(u32, u64)>, Vec<Rigid>) {
+        let (mut ids, mut bodies) = (vec![], vec![]);
+        for c in self.a.comps.iter().filter(|c| !c.suppressed) {
+            ids.push((c.id, 0));
+            bodies.push(Rigid { pose: c.pose, pivot: self.middle(c.id), fixed: c.fixed || c.made_by.is_some() });
+            let Some((_, _, inner)) = self.flexed(c.id) else { continue };
+            for ((k, inside), b) in inner.bodies().0.into_iter().zip(inner.bodies().1) {
+                let id = kid_id(k, inside);
+                ids.push((c.id, id));
+                bodies.push(Rigid { pose: self.pose_in(c.id, id), pivot: b.pivot, fixed: false });
+            }
+        }
         (ids, bodies)
     }
 
+    /// The mates inside of a flexible subassembly, and what is fixed there.
+    fn inner_ties(&self, comp: u32, index: &HashMap<(u32, u64), usize>, bodies: &[Rigid], ties: &mut Vec<Tie>) -> Option<()> {
+        let (_, _, inner) = self.flexed(comp)?;
+        let own = *index.get(&(comp, 0))?;
+        let map: HashMap<(u32, u64), usize> = inner.bodies().0.into_iter().filter_map(|(k, inside)| Some(((k, inside), *index.get(&(comp, kid_id(k, inside)))?))).collect();
+        for m in inner.a.mates.iter().filter(|m| !m.suppressed) {
+            let Ok(mut t) = inner.tie(m, &map) else { continue };
+            t.a = t.a.or(Some(own));
+            t.b = t.b.or(Some(own));
+            t.from = (bodies[t.a?].pose, bodies[t.b?].pose);
+            ties.push(t);
+        }
+        for k in inner.a.comps.iter().filter(|k| !k.suppressed) {
+            let Some(b) = map.get(&(k.id, 0)).copied() else { continue };
+            // What was fixed, or made by a pattern, goes with the whole or the original.
+            let (to, pose) = match k.made_by {
+                Some(i) => match (map.get(&(i.seed, 0)), inner.a.comp(i.seed)) {
+                    (Some(s), Some(seed)) => (*s, k.pose.within(&seed.pose)),
+                    _ => (own, k.pose),
+                },
+                None if k.fixed => (own, k.pose),
+                None => continue,
+            };
+            ties.push(Tie { a: Some(to), b: Some(b), held: Some(pose), ..probe(Geom::Frame(Pose::default()), Geom::Frame(Pose::default()), MateKind::Lock) });
+        }
+        for k in inner.a.comps.iter().filter(|k| k.flexible) {
+            let _ = inner.inner_ties(k.id, &map, bodies, ties);
+        }
+        Some(())
+    }
+
     /// Satisfy the mates. False, and nothing moves, if that is impossible.
-    fn solve(&mut self, pull: Option<(u32, DVec3, DVec3, DVec3)>) -> bool {
+    fn solve(&mut self, pull: Option<((u32, u64), DVec3, DVec3, DVec3)>) -> bool {
         let (ids, mut bodies) = self.bodies();
-        let index: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let index: HashMap<(u32, u64), usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         let mut errors = HashMap::new();
         let (mut ties, mut owners) = (vec![], vec![]);
         for m in self.a.mates.iter().filter(|m| !m.suppressed) {
@@ -495,6 +658,11 @@ impl Asm {
                 }
             }
         }
+        for c in self.a.comps.iter().filter(|c| c.flexible) {
+            let from = ties.len();
+            let _ = self.inner_ties(c.id, &index, &bodies, &mut ties);
+            owners.extend(std::iter::repeat_n(c.id, ties.len() - from));
+        }
         let pulls: Vec<Pull> = pull.into_iter().filter_map(|(c, at, to, view)| Some(Pull { body: *index.get(&c)?, at, to, view })).collect();
         let left = solve(&mut bodies, &ties, &pulls);
         let fine = left.iter().all(|e| *e < HOLDS);
@@ -506,9 +674,14 @@ impl Asm {
                 }
             }
         } else {
-            for (id, b) in ids.iter().zip(&bodies) {
-                if let Some(c) = self.a.comp_mut(*id) {
+            for ((id, kid), b) in ids.iter().zip(&bodies) {
+                let Some(c) = self.a.comp_mut(*id) else { continue };
+                if *kid == 0 {
                     c.pose = b.pose;
+                    c.flex.clear();
+                } else {
+                    let p = b.pose.within(&c.pose);
+                    c.flex.push((*kid, p));
                 }
             }
         }
@@ -541,7 +714,8 @@ impl Asm {
         }
         if pull.is_none() {
             let fixed = defined(&bodies, &ties);
-            self.defined = ids.into_iter().zip(fixed).filter(|x| x.1).map(|x| x.0).collect();
+            let loose: HashSet<u32> = ids.iter().zip(&fixed).filter(|x| !x.1).map(|x| x.0.0).collect();
+            self.defined = ids.iter().map(|i| i.0).filter(|i| !loose.contains(i)).collect();
         }
         self.errors = errors;
         fine
@@ -768,7 +942,19 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         }
         asm.solve(None);
         show(asm, cad);
-        let items: Vec<(u32, Pose)> = asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).map(|c| (c.part, c.pose)).collect();
+        let mut items: Vec<(u32, Pose)> = vec![];
+        for c in asm.a.comps.iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)) {
+            match asm.flexed(c.id) {
+                Some((c, shape, inner)) => {
+                    for (i, k) in shape.kids.iter().enumerate() {
+                        let key = kid_key(c.part, i);
+                        kernel.assembly_group(key, &k.leaves);
+                        items.push((key, c.pose.then(&asm.kid_pose(c, inner, k.id))));
+                    }
+                }
+                None => items.push((c.part, c.pose)),
+            }
+        }
         kernel.set_assembly(&items);
         cad.doc.name = asm.a.name.clone();
         cad.needs_rebuild = false;
@@ -806,7 +992,11 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
         cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
         let pose = Pose { t: c.pose.t + (*at - middle) * asm.explode, ..c.pose };
-        items.push((&**out, pose, Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None }));
+        let label = Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None };
+        match asm.flexed(c.id) {
+            Some((c, shape, inner)) => items.extend(shape.kids.iter().map(|k| (&*k.out, pose.then(&asm.kid_pose(c, inner, k.id)), label.clone()))),
+            None => items.push((&**out, pose, label)),
+        }
     }
     cad.out = compose(items);
     for (l, m) in cad.out.labels.iter_mut().zip(materials) {
@@ -1019,6 +1209,7 @@ enum Do {
     Fix,
     Hide,
     Suppress,
+    Flexible,
     Copy,
     Delete,
     ShowAll,
@@ -1036,6 +1227,10 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }),
         Do::ShowAll => change(cad, |asm| asm.a.comps.iter_mut().for_each(|c| c.hidden = false)),
+        Do::Flexible => change(cad, |asm| {
+            let on = !asm.a.comp(comp).is_some_and(|c| c.flexible);
+            asm.make_flexible(comp, on);
+        }),
         _ => change(cad, |asm| {
             if let Some(c) = asm.a.comp_mut(comp) {
                 match what {
@@ -1170,8 +1365,11 @@ pub fn start_new(cad: &mut Cad) {
 }
 
 /// Put a component somewhere, as one step to undo.
-pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>) {
+pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>, flexible: Option<bool>) {
     change(cad, |asm| {
+        if let Some(on) = flexible {
+            asm.make_flexible(comp, on);
+        }
         if let Some(c) = asm.a.comp_mut(comp) {
             c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
             c.fixed = fixed.unwrap_or(c.fixed);

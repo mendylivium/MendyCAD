@@ -1,7 +1,6 @@
 //! Mouse in assemblies: selecting, and dragging components.
 
 use bevy::prelude::*;
-use mendy_document::assembly::Pose;
 use mendy_document::sketch::EdgeSpot;
 use mendy_document::{DQuat, DVec3};
 
@@ -93,7 +92,7 @@ fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<
     let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };
     let Some(c) = asm.a.comp(id).cloned() else { return };
     let copy = ctrl && !right;
-    if !copy && (c.fixed || c.made_by.is_some()) {
+    if !copy && (c.fixed && !c.flexible || c.made_by.is_some()) {
         cad.set_status(if c.fixed { "This component is fixed. Right-click and choose Float to move it." } else { "This component belongs to a pattern; move the original." });
         return;
     }
@@ -102,20 +101,25 @@ fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<
     if copy {
         id = asm.a.add_comp(c.part, c.pose);
     }
+    let kid = hit.map_or(0, |h| asm.kid_at(&h));
+    let kid = if copy { 0 } else { kid };
+    let pose = asm.pose_in(id, kid);
     // The place under the mouse, or at least as far away as it.
     let (o, d) = vi.ray(at);
     let depth = crate::view::pick_face(cad, vi, at).map_or_else(|| vi.depth(c.pose.point(asm.middle(id)).as_vec3()), |f| f.1);
     let from = (o + d * depth).as_dvec3();
-    asm.drag = Some(Drag::Move { comp: id, grab: c.pose.back(from), from, start: at, last: at, right });
+    asm.drag = Some(Drag::Move { comp: id, kid, grab: pose.back(from), from, start: at, last: at, right });
 }
 
 fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
-    let Some(Drag::Move { comp, grab, from, start, last, right }) = asm.drag else { return };
+    let Some(Drag::Move { comp, kid, grab, from, start, last, right }) = asm.drag else { return };
     if cur == last {
         return;
     }
-    let before: Vec<Pose> = asm.a.comps.iter().map(|c| c.pose).collect();
-    let mated = asm.a.is_mated(comp);
+    let before = asm.a.comps.clone();
+    // A flexible one moves by its own mates.
+    let mated = asm.a.is_mated(comp) || kid != 0;
+    let was = asm.bodies();
     let middle = asm.middle(comp);
     let Some(c) = asm.a.comp_mut(comp) else { return };
     let mut pull = None;
@@ -127,21 +131,21 @@ fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
         let size = (vi.scale * vi.magnify(vi.depth(from.as_vec3()))) as f64;
         let shift = |a: Vec2, b: Vec2| vi.right().as_dvec3() * ((b.x - a.x) as f64 * size) - vi.up().as_dvec3() * ((b.y - a.y) as f64 * size);
         if mated {
-            pull = Some((comp, grab, from + shift(start, cur), vi.forward().as_dvec3()));
+            pull = Some(((comp, kid), grab, from + shift(start, cur), vi.forward().as_dvec3()));
         } else {
             c.pose.t += shift(last, cur);
         }
     }
     // Gears follow from where they were before this step.
-    asm.turn_from = asm.a.comps.iter().zip(&before).map(|(c, p)| (c.id, *p)).collect();
+    asm.turn_from = was.0.into_iter().zip(was.1.iter().map(|b| b.pose)).collect();
     let held = asm.solve(pull);
     asm.turn_from.clear();
     if !held {
         // Against a stop.
-        for (c, p) in asm.a.comps.iter_mut().zip(before) {
-            c.pose = p;
+        for (c, b) in asm.a.comps.iter_mut().zip(before) {
+            (c.pose, c.flex) = (b.pose, b.flex);
         }
     }
-    asm.drag = Some(Drag::Move { comp, grab, from, start, last: cur, right });
+    asm.drag = Some(Drag::Move { comp, kid, grab, from, start, last: cur, right });
     show(asm, cad);
 }

@@ -169,6 +169,9 @@ pub fn ui_system(
     } else {
         menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
         command_manager(&mut root, &mut cad);
+        if std::mem::take(&mut cad.export_flat) {
+            commands::export_flat(&mut cad, &kernel);
+        }
         status_bar(&mut root, &mut cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
     }
@@ -300,6 +303,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         commands::export_bodies(cad, kernel);
                         ui.close();
                     }
+                    if ui.button("Export Flat Pattern DXF...").clicked() {
+                        commands::export_flat(cad, kernel);
+                        ui.close();
+                    }
                     if ui.button("Export STL...").clicked() {
                         commands::export(cad, kernel, false);
                         ui.close();
@@ -403,7 +410,18 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Sketch Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::SketchPattern));
                         cmd_item(ui, cad, "Fill Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::FillPattern));
                     });
+                    ui.menu_button("Sheet Metal", |ui| {
+                        use mendy_document::extra::ExtraKind as X;
+                        for k in [X::SheetBase, X::LoftedBend, X::EdgeFlange, X::MiterFlange, X::SketchedBend, X::Jog, X::Form] {
+                            cmd_item(ui, cad, &format!("{}...", k.label()), CadCmd::Extra(k));
+                        }
+                        if ui.button("Flatten").clicked() {
+                            commands::toggle_flat(cad);
+                            ui.close();
+                        }
+                    });
                     ui.menu_button("Surface", |ui| {
+                        cmd_item(ui, cad, "Thicken...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thicken));
                         cmd_item(ui, cad, "Extrude...", CadCmd::Extra(mendy_document::extra::ExtraKind::SurfaceExtrude));
                     });
                     ui.menu_button("Face", |ui| {
@@ -682,9 +700,29 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     use mendy_document::extra::ExtraKind as X;
                     let on = cad.pm.is_none();
                     flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
+                    flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface.")]);
                     ui.separator();
                     flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards.")]);
                     flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
+                }
+                CmTab::Sheet => {
+                    use mendy_document::extra::ExtraKind as X;
+                    let on = cad.pm.is_none();
+                    flyout(ui, cad, "sheetbase", on, big, &[(Icon::SheetBase, "Base Flange\n/Tab", Act::Cmd(CadCmd::Extra(X::SheetBase)), "Begins a sheet metal part: a plate, or a bent strip along an open sketch. Arcs of it are rolled.")]);
+                    flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
+                    flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem.")]);
+                    flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
+                    flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
+                    flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
+                    flyout(ui, cad, "form", on, big, &[(Icon::Form, "Forming\nTool", Act::Cmd(CadCmd::Extra(X::Form)), "Presses louvers, beads or dimples into the sheet.")]);
+                    ui.separator();
+                    let flat = commands::flat_pattern(cad);
+                    if icon_button(ui, Icon::Flatten, big, Some("Flatten"), flat.is_some_and(|f| f.1), on && cad.sketch.is_none(), "Shows the sheet unbent, or bent again.").clicked() {
+                        commands::toggle_flat(cad);
+                    }
+                    if icon_button(ui, Icon::Drawing, big, Some("Flat Pattern\nDXF"), false, on, "Writes the outline and the bend lines of the flat sheet to a DXF file.").clicked() {
+                        cad.export_flat = true;
+                    }
                 }
                 CmTab::Evaluate => {
                     use crate::evaluate::Colors;
@@ -726,7 +764,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Evaluate, "Evaluate")] {
+            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Sheet, "Sheet Metal"), (CmTab::Evaluate, "Evaluate")] {
                 let sel = cad.cm_tab == t;
                 let txt = egui::RichText::new(name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
@@ -1051,7 +1089,7 @@ fn flyout_tree(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
         }
         if open {
             egui::Frame::new().fill(Color32::from_rgba_unmultiplied(252, 252, 253, 235)).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214))).show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("flyout_scroll").max_height((vp.height() - 120.0).max(80.0)).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("flyout_scroll").max_height((vp.height() - 120.0).max(80.0)).min_scrolled_height((vp.height() - 120.0).max(80.0)).show(ui, |ui| {
                     ui.set_width(236.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     feature_tree(ui, cad);
@@ -1101,6 +1139,15 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::FillPattern => Icon::FillPattern,
         X::Wrap => Icon::Wrap,
         X::Indent => Icon::Indent,
+        X::Thicken => Icon::Thicken,
+        X::SheetBase => Icon::SheetBase,
+        X::EdgeFlange => Icon::EdgeFlange,
+        X::SketchedBend => Icon::SketchedBend,
+        X::MiterFlange => Icon::MiterFlange,
+        X::Jog => Icon::Jog,
+        X::Form => Icon::Form,
+        X::LoftedBend => Icon::LoftedBend,
+        X::FlatPattern => Icon::Flatten,
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
         X::Stock | X::Imported => Icon::Part,

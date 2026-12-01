@@ -383,7 +383,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c);
+            chosen = comp_menu(ui, c, sub);
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -520,7 +520,7 @@ fn short(asm: &Asm, r: &MateRef) -> String {
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
-fn comp_menu(ui: &mut egui::Ui, c: &Component) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool) -> Option<Do> {
     let own = c.made_by.is_none();
     let list = [
         (true, "Edit in Place", Do::Edit),
@@ -528,6 +528,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component) -> Option<Do> {
         (own, if c.fixed { "Float" } else { "Fix" }, Do::Fix),
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
+        (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
     ];
@@ -810,7 +811,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             }
             if let Some(c) = &c {
                 ui.label(egui::RichText::new(cad.asm.as_ref().map_or(String::new(), |a| a.a.comp_name(c.id))).weak());
-                todo = comp_menu(ui, c);
+                let sub = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.sub.is_some()));
+                todo = comp_menu(ui, c, sub);
                 ui.separator();
             }
             if ui.button("Mate").clicked() {

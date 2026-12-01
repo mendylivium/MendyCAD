@@ -2,7 +2,7 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{CombineOp, Extra, FillLayout, SeedShape};
+use mendy_document::extra::{CombineOp, FlangePlace, Extra, FillLayout, SeedShape};
 use mendy_document::sketch::{Constraint, DefinitionState};
 use mendy_document::*;
 
@@ -78,7 +78,7 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
     match k {
         FeatureKind::Extra(Extra::PlaneAngle { .. }) => slot == 0,
         FeatureKind::Extra(Extra::PlaneMid { .. }) => true,
-        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. }) => *sketch == NO_SKETCH,
+        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. }) => *sketch == NO_SKETCH,
         _ => false,
     }
 }
@@ -104,7 +104,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     let solid = feature.filter(|f| f.kind.is_tool_feature()).map(|f| f.id);
     let face = if let Sel::Face(i) = s { cad.out.faces.get(i).cloned() } else { None };
     // Without a sketch, a plane starts one.
-    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
         if let (Some(p), cmd) = (plane, *cmd) {
             cad.pm = None;
             crate::commands::start_sketch(cad, p, AfterSketch::Command(cmd));
@@ -217,7 +217,40 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::Curve { .. } => false,
+        Extra::Curve { .. } | Extra::FlatPattern {} => false,
+        Extra::Thicken { bodies, .. } => match body.filter(|m| m.surface) {
+            Some(m) => {
+                flip(bodies, m, |t| near(t, &m));
+                true
+            }
+            None => false,
+        },
+        Extra::EdgeFlange { edges, .. } => match edge {
+            Some(r) => {
+                flip(edges, r, |x| x.mid.distance(r.mid) < 1e-6 && x.a.distance(x.b) - r.a.distance(r.b) < 1e-6);
+                true
+            }
+            None => false,
+        },
+        Extra::SheetBase { sketch: to, .. } | Extra::SketchedBend { sketch: to, .. } | Extra::Jog { sketch: to, .. } | Extra::Form { sketch: to, .. } => match sketch {
+            Some(id) => {
+                *to = id;
+                true
+            }
+            None => false,
+        },
+        Extra::LoftedBend { from, to, .. } => match sketch {
+            Some(id) => {
+                if slot == 0 {
+                    *from = id;
+                    next = 1;
+                } else {
+                    *to = id;
+                }
+                true
+            }
+            None => false,
+        },
         Extra::Indent { target, faces, .. } => match (body.filter(|m| !m.surface), face) {
             (Some(m), _) if slot == 0 => {
                 *target = Some(m);
@@ -252,7 +285,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                 next = 1;
                 true
             }
-            (None, Some(i)) if !i.planar && i.axis.is_some() => {
+            (None, Some(i)) => {
                 *on = Some(i.face_ref());
                 next = 0;
                 true
@@ -331,7 +364,11 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             *curve = NO_SKETCH;
             *line = None;
         }
-        Extra::Curve { .. } => {}
+        Extra::Curve { .. } | Extra::FlatPattern {} => {}
+        Extra::Thicken { bodies, .. } => r.from(bodies),
+        Extra::EdgeFlange { edges, .. } => r.from(edges),
+        Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch = NO_SKETCH,
+        Extra::LoftedBend { from, to, .. } => *(if slot == 0 { from } else { to }) = NO_SKETCH,
         Extra::DeleteFace { faces, .. } => r.from(faces),
         Extra::Indent { target, faces, .. } => {
             if slot == 0 {
@@ -364,7 +401,8 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
     let face = |f: Option<&FaceRef>| f.and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face);
     match e {
         Extra::Combine { target, tools, .. } => body(if slot == 0 { target.as_ref() } else { tools.get(i) }),
-        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => body(bodies.get(i)),
+        Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } => body(bodies.get(i)),
+        Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
         Extra::Indent { target, .. } if slot == 0 => body(target.as_ref()),
@@ -581,14 +619,156 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 mm_field(ui, "Clearance", clearance, 0.0);
             });
         }
+        Extra::FlatPattern {} => {
+            group_opt(ui, "Flat Pattern", |ui| {
+                ui.label("The sheet as it is cut, before it is bent. Suppress this feature to fold it again.");
+            });
+        }
+        Extra::Thicken { bodies, thickness, reverse, both } => {
+            group_opt(ui, "Thicken Parameters", |ui| {
+                boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click the surface bodies");
+                ui.radio_value(both, false, "One side");
+                ui.radio_value(both, true, "Both sides");
+                mm_field(ui, "Thickness", thickness, 0.001);
+                if !*both {
+                    ui.checkbox(reverse, "Reverse direction");
+                }
+            });
+        }
+        Extra::SheetBase { sketch, thickness, radius, k, depth, mid_plane, reverse } => {
+            let open = cad.doc.sketch(*sketch).is_some_and(|s| profile::regions(s).is_empty());
+            group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "Closed contours, one open chain of lines and arcs, or a plane to draw on"));
+            if open {
+                group_opt(ui, "Direction 1", |ui| {
+                    mm_field(ui, "Depth", depth, 0.001);
+                    ui.checkbox(mid_plane, "Mid Plane");
+                });
+            }
+            group_opt(ui, "Sheet Metal Parameters", |ui| {
+                mm_field(ui, "Thickness", thickness, 0.01);
+                mm_field(ui, "Bend Radius", radius, 0.01);
+                ui.checkbox(reverse, "Reverse thickness");
+            });
+            group_opt(ui, "Bend Allowance", |ui| {
+                num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+            });
+        }
+        Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner } => {
+            group_opt(ui, "Flange Parameters", |ui| {
+                let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
+                boxed(ui, 0, &items, "Click straight edges of the sheet");
+                let mut own = radius.is_some();
+                ui.checkbox(&mut own, "Own bend radius");
+                *radius = own.then(|| radius.unwrap_or(1.0));
+                if let Some(r) = radius {
+                    mm_field(ui, "Radius", r, 0.01);
+                }
+                ui.checkbox(reverse, "Reverse direction");
+            });
+            group_opt(ui, "Angle", |ui| {
+                num_field(ui, "Angle", angle_deg, 1.0, 1.0..=180.0, "°");
+                if ui.small_button("Hem (180°)").clicked() {
+                    *angle_deg = 180.0;
+                    *radius = Some(0.2);
+                    *place = FlangePlace::BendOutside;
+                }
+            });
+            group_opt(ui, "Flange Length", |ui| {
+                mm_field(ui, "Length", length, 0.01);
+                mm_field(ui, "Start Offset", start, 0.0);
+                mm_field(ui, "End Offset", end, 0.0);
+            });
+            group_opt(ui, "Flange Position", |ui| {
+                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
+                ui.radio_value(place, FlangePlace::MaterialOutside, "Material Outside");
+                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+            });
+            group_opt(ui, "Corners", |ui| {
+                let mut on = miter.is_some();
+                ui.checkbox(&mut on, "Miter where flanges meet").on_hover_text("Cuts, or grows, the flanges of neighbouring edges until they meet.");
+                *miter = on.then(|| miter.unwrap_or(0.25));
+                if let Some(g) = miter {
+                    mm_field(ui, "Gap", g, 0.0);
+                }
+                mm_field(ui, "Corner Hole", corner, 0.0);
+                ui.checkbox(relief, "Relief beside short bends");
+            });
+        }
+        Extra::SketchedBend { sketch, angle_deg, radius, reverse, other_side } => {
+            group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch with one line, on a flat face of the sheet"));
+            group_opt(ui, "Bend Parameters", |ui| {
+                num_field(ui, "Angle", angle_deg, 1.0, 1.0..=179.0, "°");
+                let mut own = radius.is_some();
+                ui.checkbox(&mut own, "Own bend radius");
+                *radius = own.then(|| radius.unwrap_or(1.0));
+                if let Some(r) = radius {
+                    mm_field(ui, "Radius", r, 0.01);
+                }
+                ui.checkbox(reverse, "Reverse direction");
+                ui.checkbox(other_side, "Other side stays");
+            });
+        }
+        Extra::Jog { sketch, offset, angle_deg, radius, reverse, other_side } => {
+            group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch with one line, on a flat face of the sheet"));
+            group_opt(ui, "Jog Offset", |ui| {
+                mm_field(ui, "Offset", offset, 0.01);
+                num_field(ui, "Angle", angle_deg, 1.0, 1.0..=179.0, "°");
+                let mut own = radius.is_some();
+                ui.checkbox(&mut own, "Own bend radius");
+                *radius = own.then(|| radius.unwrap_or(1.0));
+                if let Some(r) = radius {
+                    mm_field(ui, "Radius", r, 0.01);
+                }
+                ui.checkbox(reverse, "Reverse direction");
+                ui.checkbox(other_side, "Other side stays");
+            });
+        }
+        Extra::Form { sketch, shape, length, width, height, angle_deg, reverse } => {
+            group_opt(ui, "Positions", |ui| boxed(ui, 0, &one(*sketch), "A sketch with points, on a flat face of the sheet"));
+            group_opt(ui, "Shape", |ui| {
+                for (s, name) in [(mendy_document::extra::FormShape::Louver, "Louver"), (mendy_document::extra::FormShape::Bead, "Bead"), (mendy_document::extra::FormShape::Dimple, "Dimple")] {
+                    ui.radio_value(shape, s, name);
+                }
+                mm_field(ui, if *shape == mendy_document::extra::FormShape::Dimple { "Diameter" } else { "Length" }, length, 0.01);
+                if *shape != mendy_document::extra::FormShape::Dimple {
+                    mm_field(ui, "Width", width, 0.01);
+                }
+                mm_field(ui, "Height", height, 0.01);
+                if *shape != mendy_document::extra::FormShape::Dimple {
+                    num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
+                }
+                ui.checkbox(reverse, "Reverse direction");
+            });
+        }
+        Extra::LoftedBend { from, to, thickness, radius, k, gap, facets, reverse } => {
+            group_opt(ui, "Profiles", |ui| {
+                boxed(ui, 0, &one(*from), "A closed sketch: lines, or a circle");
+                boxed(ui, 1, &one(*to), "The other end, on another plane");
+            });
+            let round = [*from, *to].iter().any(|s| cad.doc.sketch(*s).is_some_and(|s| profile::regions(s).first().is_some_and(|r| matches!(r.outer[..], [profile::Seg::Circle { .. }]))));
+            if round {
+                group_opt(ui, "Facets", |ui| {
+                    num_field(ui, "Per quarter", facets, 1.0, 1.0..=32.0, "");
+                });
+            }
+            group_opt(ui, "Sheet Metal Parameters", |ui| {
+                mm_field(ui, "Thickness", thickness, 0.01);
+                mm_field(ui, "Bend Radius", radius, 0.01);
+                mm_field(ui, "Gap at the seam", gap, 0.0);
+                ui.checkbox(reverse, "Reverse thickness");
+            });
+            group_opt(ui, "Bend Allowance", |ui| {
+                num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+            });
+        }
         Extra::Wrap { sketch, face, thickness, deboss } => {
             group_opt(ui, "Wrap Type", |ui| {
                 ui.radio_value(deboss, false, "Emboss");
                 ui.radio_value(deboss, true, "Deboss");
             });
             group_opt(ui, "Wrap Parameters", |ui| {
-                boxed(ui, 0, &one(*sketch), "Closed sketch on a plane parallel to the axis");
-                boxed(ui, 1, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Cylindrical face to wrap on");
+                boxed(ui, 0, &one(*sketch), "Closed sketch; round faces: on a plane parallel to the axis");
+                boxed(ui, 1, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Face to wrap on");
                 mm_field(ui, "Thickness", thickness, 0.001);
             });
         }

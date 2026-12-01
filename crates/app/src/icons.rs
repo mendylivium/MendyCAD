@@ -93,6 +93,15 @@ pub enum Icon {
     Perf,
     FillPattern,
     Wrap,
+    Thicken,
+    SheetBase,
+    EdgeFlange,
+    SketchedBend,
+    MiterFlange,
+    Jog,
+    Form,
+    LoftedBend,
+    Flatten,
     Indent,
     SurfExtrude,
     DeleteFace,
@@ -272,6 +281,48 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Indent => {
             poly(painter, r, &[(0.04, 0.4), (0.26, 0.4), (0.26, 0.78), (0.74, 0.78), (0.74, 0.4), (0.96, 0.4), (0.96, 0.54), (0.88, 0.54), (0.88, 0.94), (0.12, 0.94), (0.12, 0.54), (0.04, 0.54)], BODY, ink);
             poly(painter, r, &[(0.34, 0.06), (0.66, 0.06), (0.66, 0.7), (0.34, 0.7)], YELLOW, ink);
+        }
+        Icon::Thicken => {
+            poly(painter, r, &[(0.06, 0.66), (0.5, 0.82), (0.94, 0.58), (0.94, 0.4), (0.5, 0.62), (0.06, 0.46)], YELLOW, ink);
+            arrow(painter, r, (0.5, 0.5), (0.5, 0.08), GREEN, 2.0);
+        }
+        Icon::SheetBase => {
+            poly(painter, r, &[(0.04, 0.62), (0.5, 0.36), (0.96, 0.62), (0.5, 0.88)], BODY, ink);
+            poly(painter, r, &[(0.04, 0.62), (0.5, 0.88), (0.96, 0.62), (0.96, 0.7), (0.5, 0.96), (0.04, 0.7)], YELLOW, ink);
+        }
+        Icon::EdgeFlange => {
+            poly(painter, r, &[(0.04, 0.7), (0.46, 0.5), (0.8, 0.68), (0.4, 0.92)], BODY, ink);
+            poly(painter, r, &[(0.4, 0.92), (0.8, 0.68), (0.96, 0.6), (0.96, 0.14), (0.56, 0.38), (0.56, 0.8)], YELLOW, ink);
+        }
+        Icon::SketchedBend => {
+            poly(painter, r, &[(0.04, 0.7), (0.3, 0.5), (0.72, 0.72), (0.44, 0.94)], BODY, ink);
+            poly(painter, r, &[(0.3, 0.5), (0.4, 0.08), (0.84, 0.3), (0.72, 0.72)], YELLOW, ink);
+            line(painter, r, (0.3, 0.5), (0.72, 0.72), Stroke::new(1.6, RED));
+        }
+        Icon::MiterFlange => {
+            poly(painter, r, &[(0.2, 0.66), (0.5, 0.5), (0.8, 0.66), (0.5, 0.84)], BODY, ink);
+            poly(painter, r, &[(0.2, 0.66), (0.5, 0.84), (0.5, 0.5), (0.04, 0.26)], YELLOW, ink);
+            poly(painter, r, &[(0.8, 0.66), (0.5, 0.84), (0.5, 0.5), (0.96, 0.26)], YELLOW, ink);
+        }
+        Icon::Jog => {
+            poly(painter, r, &[(0.04, 0.72), (0.48, 0.72), (0.48, 0.28), (0.96, 0.28), (0.96, 0.4), (0.6, 0.4), (0.6, 0.84), (0.04, 0.84)], YELLOW, ink);
+            arrow(painter, r, (0.2, 0.62), (0.2, 0.2), GREEN, 2.0);
+        }
+        Icon::Form => {
+            poly(painter, r, &[(0.04, 0.6), (0.5, 0.34), (0.96, 0.6), (0.5, 0.88)], BODY, ink);
+            for d in [0.0, 0.18] {
+                poly(painter, r, &[(0.24 + d, 0.58 + d * 0.5), (0.5 + d, 0.42 + d * 0.5), (0.52 + d, 0.3 + d * 0.5), (0.26 + d, 0.46 + d * 0.5)], YELLOW, ink);
+            }
+        }
+        Icon::LoftedBend => {
+            poly(painter, r, &[(0.34, 0.1), (0.66, 0.1), (0.96, 0.78), (0.6, 0.94), (0.04, 0.78)], YELLOW, ink);
+            line(painter, r, (0.52, 0.1), (0.6, 0.94), Stroke::new(1.2, RED));
+        }
+        Icon::Flatten => {
+            poly(painter, r, &[(0.3, 0.06), (0.7, 0.06), (0.7, 0.3), (0.94, 0.3), (0.94, 0.7), (0.7, 0.7), (0.7, 0.94), (0.3, 0.94), (0.3, 0.7), (0.06, 0.7), (0.06, 0.3), (0.3, 0.3)], YELLOW, ink);
+            for (a, b) in [((0.3, 0.3), (0.7, 0.3)), ((0.7, 0.3), (0.7, 0.7)), ((0.7, 0.7), (0.3, 0.7)), ((0.3, 0.7), (0.3, 0.3))] {
+                line(painter, r, a, b, Stroke::new(1.0, RED));
+            }
         }
         Icon::Wrap => {
             painter.rect(Rect::from_min_max(p(r, 0.2, 0.08), p(r, 0.8, 0.92)), r.width() * 0.2, BODY, ink, StrokeKind::Middle);

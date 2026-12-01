@@ -35,7 +35,6 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 made.extend(Solid::extrude_surface(&edges, k(dir * (to - from))).map_err(|e| format!("{e:?}"))?);
             }
             state.surf.extend(made.iter().cloned());
-            // Only for the preview: surfaces cannot be patterned.
             state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
             Ok(())
         }
@@ -44,6 +43,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             let face = face.as_ref().ok_or("Select the cylindrical face to wrap on.")?;
             wrap(doc, f, state, *sketch, face, *thickness, *deboss)
         }
+        Extra::Thicken { bodies: marks, thickness, reverse, both } => thicken(f, state, marks, *thickness, *reverse, *both),
         Extra::FillPattern { .. } => fill(doc, f, e, state),
         _ => Ok(()),
     }
@@ -125,12 +125,21 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
         return Err("Wrap works on solid bodies.".into());
     }
     let fc = state.body[at].iter_face().find(|x| x.id() == hit.id).ok_or("The face no longer exists.")?;
-    let surface = fc.surface().ok_or("Select a cylindrical face.")?;
-    let SurfaceKind::Cylinder { radius: r } = surface.kind else { return Err("Select a cylindrical face.".into()) };
+    let surface = fc.surface();
+    if thickness <= 1e-6 {
+        return Err("The thickness must be greater than zero.".into());
+    }
+    let (r, semi) = match surface.map(|s| s.kind) {
+        Some(SurfaceKind::Cylinder { radius }) => (radius, 0.0),
+        Some(SurfaceKind::Cone { radius, semi_angle }) => (radius, semi_angle),
+        // Anything else cannot be unrolled: the sketch goes straight onto it.
+        _ => return project_onto(f, state, s, &frame, at, hit.id, thickness, deboss),
+    };
+    let surface = surface.ok_or("The face no longer exists.")?;
     let (o, z) = (d(surface.origin), d(surface.axis_z).normalize());
     let n = frame.normal();
     if n.dot(z).abs() > 1e-4 {
-        return Err("The sketch plane must be parallel to the axis of the cylinder.".into());
+        return Err("The sketch plane must be parallel to the axis of the face.".into());
     }
     // Angle zero of the wrapping faces the sketch plane.
     let x0 = (n - z * n.dot(z)).normalize() * if (frame.origin - o).dot(n) >= 0.0 { 1.0 } else { -1.0 };
@@ -140,14 +149,14 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
     let (p, out) = fc.project(rim);
     let radial = d(p) - o;
     let convex = d(out).dot(radial - z * radial.dot(z)) > 0.0;
-    if thickness <= 1e-6 {
-        return Err("The thickness must be greater than zero.".into());
-    }
     // Reach slightly past the face, so that the two shapes overlap.
     let lap = (thickness * 0.5).min(0.1);
     let (r1, r2) = if convex != deboss { (r - lap, r + thickness) } else { (r - thickness, r + lap) };
     if r1 - lap <= 1e-3 {
         return Err("The thickness is too large for this cylinder.".into());
+    }
+    if semi.abs() > 1e-9 {
+        return wrap_cone(f, state, s, &frame, (o, z, x0, y0), (r, semi), (r1 - r, r2 - r), lap, at, deboss);
     }
     let solid = |l: &profile::Loop, a: f64, c: f64| -> Result<Solid, String> {
         let mut data = vec![];
@@ -183,6 +192,162 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
         state.body.insert(at + i, x);
     }
     state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
+    Ok(())
+}
+
+/// Unrolled, a cone is a sector about its apex. The middle of the sketch lies
+/// where it is, and straight up it runs along the cone.
+#[allow(clippy::too_many_arguments)]
+fn wrap_cone(f: &Feature, state: &mut State, s: &Sketch, frame: &Frame, (o, z, x0, y0): (DVec3, DVec3, DVec3, DVec3), (r, semi): (f64, f64), (t1, t2): (f64, f64), lap: f64, at: usize, deboss: bool) -> Result<(), String> {
+    let (sin, cos) = (semi.sin(), semi.cos());
+    let (lo, hi) = s.bounds().ok_or("The sketch is empty.")?;
+    let h0 = (frame.to_world((lo + hi) * 0.5) - o).dot(z);
+    let (k1, g) = (sin.abs(), sin.signum());
+    let rho0 = (r + h0 / cos * sin) / k1;
+    if rho0 <= 1e-6 {
+        return Err("The sketch lies beyond the tip of the cone.".into());
+    }
+    let solid = |l: &profile::Loop, a: f64, c: f64| -> Result<Solid, String> {
+        let mut data = vec![];
+        for piece in pieces(l) {
+            // What is straight in the sketch is curved in the parameters.
+            let piece: Vec<DVec2> = if piece.len() == 2 { (0..=16).map(|i| piece[0].lerp(piece[1], i as f64 / 16.0)).collect() } else { piece };
+            data.push(piece.len() as f64);
+            for q in piece {
+                let v = frame.to_world(q) - o;
+                let flat = DVec2::new(v.dot(y0), rho0 + g * (v.dot(z) - h0));
+                let (rho, phi) = (flat.length(), flat.x.atan2(flat.y));
+                let u = PI + phi / k1;
+                if flat.y <= 0.0 || u <= 1e-3 || u >= TAU - 1e-3 {
+                    return Err("The sketch goes more than all the way round the cone, or beyond its tip.".into());
+                }
+                data.extend([u, (rho * k1 - r) / sin]);
+            }
+        }
+        Solid::wrapped_cone(k(o), k(z), k(-x0), r, semi, a, c, &data).map_err(|e| format!("The sketch could not be wrapped: {e}"))
+    };
+    let regions = profile::regions(s);
+    if regions.is_empty() {
+        return Err("The sketch has no closed contours.".into());
+    }
+    let mut tool = vec![];
+    for g in &regions {
+        let mut t = b(&solid(&g.outer, t1, t2)?);
+        for h in &g.holes {
+            t = t - b(&solid(h, t1 - lap * 0.5, t2 + lap * 0.5)?);
+        }
+        tool.extend(bodies_of(t)?);
+    }
+    put_on(f, state, at, tool, deboss)
+}
+
+/// Add or cut what was wrapped onto one body.
+fn put_on(f: &Feature, state: &mut State, at: usize, tool: Vec<Solid>, deboss: bool) -> Result<(), String> {
+    let op = if deboss { Op::Cut } else { Op::Add };
+    let mut one = vec![state.body.remove(at)];
+    apply_op(&mut one, &tool, op)?;
+    for (i, x) in one.into_iter().enumerate() {
+        state.body.insert(at + i, x);
+    }
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
+    Ok(())
+}
+
+/// The sketch, seen along its normal, raised from or sunk into a face.
+#[allow(clippy::too_many_arguments)]
+fn project_onto(f: &Feature, state: &mut State, s: &Sketch, frame: &Frame, at: usize, face: u64, thickness: f64, deboss: bool) -> Result<(), String> {
+    let body = &state.body[at];
+    let regions = profile::regions(s);
+    if regions.is_empty() {
+        return Err("The sketch has no closed contours.".into());
+    }
+    let fc = body.iter_face().find(|x| x.id() == face).ok_or("The face no longer exists.")?;
+    let (on, normal) = fc.project(fc.center());
+    let n = frame.normal();
+    let mut tool = vec![];
+    if matches!(fc.surface().map(|s| s.kind), Some(SurfaceKind::Plane)) {
+        let (on, normal) = (d(on), d(normal).normalize());
+        if normal.dot(n).abs() < 1e-3 {
+            return Err("The sketch plane must not be square to the face.".into());
+        }
+        // Along the normal of the face, from the place the sketch falls on.
+        let drop = |q: DVec2| {
+            let p = frame.to_world(q);
+            p + n * ((on - p).dot(normal) / n.dot(normal))
+        };
+        let lap = (thickness * 0.5).min(0.1);
+        let (a, c) = if deboss { (-thickness, lap) } else { (-lap, thickness) };
+        if normal.dot(n).abs() < 1.0 - 1e-9 {
+            return Err("The sketch plane must be parallel to the face.".into());
+        }
+        let base = Frame { origin: drop(DVec2::ZERO), x: frame.x, y: frame.y };
+        for g in &regions {
+            let edges = region_edges(g, &base, normal * a)?;
+            tool.push(Solid::extrude(&edges, k(normal * (c - a))).map_err(|e| format!("{e:?}"))?);
+        }
+    } else {
+        let shell = if deboss {
+            let small = body.offset(-thickness, body.iter_face()).map_err(|_| "The body cannot be offset by this thickness.")?;
+            bodies_of(b(body) - b(&small))?
+        } else {
+            bodies_of(b(&extra::grown(body, thickness)?) - b(body))?
+        };
+        let reach = through_len(state, s.bounds().map_or(0.0, |(lo, hi)| (hi - lo).length()));
+        for g in &regions {
+            let edges = region_edges(g, frame, -n * reach)?;
+            let prism = Solid::extrude(&edges, k(n * (2.0 * reach))).map_err(|e| format!("{e:?}"))?;
+            for skin in &shell {
+                tool.extend(bodies_of(b(skin) * b(&prism))?);
+            }
+        }
+        // Only what is on that face, not the far side of the body.
+        tool.retain(|t| {
+            let c = t.center();
+            t.volume() > 1e-9 && t.iter_edge().any(|e| fc.project(e.start_point()).0.distance(e.start_point()) < thickness * 0.02 + 1e-4) && fc.project(c).0.distance(c) < thickness * 3.0 + t.bounding_box()[0].distance(t.bounding_box()[1])
+        });
+        if tool.is_empty() {
+            return Err("The sketch does not fall onto this face.".into());
+        }
+    }
+    put_on(f, state, at, tool, deboss)
+}
+
+fn thicken(f: &Feature, state: &mut State, marks: &[BodyMark], thickness: f64, reverse: bool, both: bool) -> Result<(), String> {
+    if thickness <= 1e-6 {
+        return Err("The thickness must be greater than zero.".into());
+    }
+    let mut picked: Vec<usize> = vec![];
+    for m in marks {
+        let hit = (0..state.surf_info.len())
+            .filter(|i| !picked.contains(i) && m.surface && (0.5..2.0).contains(&(state.surf_info[*i].volume / m.volume)))
+            .min_by(|a, b| state.surf_info[*a].center.distance(m.center).total_cmp(&state.surf_info[*b].center.distance(m.center)))
+            .ok_or("Select surface bodies. One that was selected may no longer exist.")?;
+        picked.push(hit);
+    }
+    if picked.is_empty() {
+        return Err("Select the surface to thicken.".into());
+    }
+    let mut made = vec![];
+    for i in &picked {
+        let side = |t: f64| state.surf[*i].thicken(t).map_err(|e| format!("The surface cannot be thickened so much: {e}"));
+        let t = if reverse { -thickness } else { thickness };
+        let mut v = side(t)?;
+        if both {
+            v.extend(side(-t)?);
+            v = union_all(v)?;
+        }
+        made.extend(v.into_iter().filter(|s| s.is_closed()).map(|s| if s.volume() < 0.0 { s.clone() } else { s }));
+    }
+    if made.is_empty() {
+        return Err("The surface cannot be thickened so much.".into());
+    }
+    let mut i = 0;
+    state.surf.retain(|_| {
+        i += 1;
+        !picked.contains(&(i - 1))
+    });
+    state.body.extend(made.iter().cloned());
+    state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
     Ok(())
 }
 

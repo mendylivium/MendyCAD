@@ -262,7 +262,8 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
-        Extra::FillPattern { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
+        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} => sheet::apply(doc, f, e, state),
+        Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
     }
 }
 
@@ -273,7 +274,7 @@ fn turn(axis: DVec3, angle: f64) -> impl Fn(DVec3) -> DVec3 {
 }
 
 /// The body with every face moved outwards.
-fn grown(s: &Solid, by: f64) -> Result<Solid, String> {
+pub(super) fn grown(s: &Solid, by: f64) -> Result<Solid, String> {
     if by <= 1e-9 {
         return Ok(s.clone());
     }
