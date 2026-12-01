@@ -43,6 +43,8 @@ pub struct Source<'a> {
     pub out: &'a BuildOutput,
     /// Grams.
     pub mass: f64,
+    /// The sheet format is being edited: nothing else shows.
+    pub format: bool,
 }
 
 #[derive(Default)]
@@ -208,7 +210,10 @@ fn target(view: &View, p: &Projection, a: &Anchor, from: DVec2) -> Option<DVec2>
 pub fn lay_out(s: &Source) -> Laid {
     let mut out = Laid::default();
     let sheet = s.d.sheet();
-    border(s, sheet, &mut out);
+    format(s, sheet, &mut out);
+    if s.format {
+        return out;
+    }
     for w in &sheet.views {
         if let Some(shown) = s.views.get(&w.id) {
             view(s, sheet, w, shown, &mut out);
@@ -224,17 +229,17 @@ pub fn page(s: &Source) -> plot::Page {
     plot::Page { size: s.d.sheet().paper.size(), prims: lay_out(s).prims.into_iter().map(|p| p.1).collect() }
 }
 
-fn border(s: &Source, sheet: &Sheet, out: &mut Laid) {
+fn border(sheet: &Sheet, out: &mut Laid) {
     let mut p = Pen { out, owner: Owner::Sheet, color: BLACK };
     let size = sheet.paper.size();
     let t = &sheet.title;
-    if !t.shown {
+    if !t.border {
         return;
     }
-    let m = if size.x > 500.0 { 15.0 } else { 10.0 };
+    let m = sheet.margin();
     let (lo, hi) = (DVec2::splat(m), size - DVec2::splat(m));
     p.rect(lo, hi, 0.5);
-    if t.zones {
+    if t.zones && m > 5.0 {
         let e = m - 5.0;
         p.rect(DVec2::splat(e), size - DVec2::splat(e), THIN);
         let nx = ((size.x / 100.0).round() as usize * 2).max(2);
@@ -259,68 +264,57 @@ fn border(s: &Source, sheet: &Sheet, out: &mut Laid) {
             }
         }
     }
-    // Title block
-    let (w, h) = (180.0f64.min(hi.x - lo.x), 48.0);
-    let o = v(hi.x - w, lo.y);
-    let k = w / 180.0;
-    let at = |x: f64, y: f64| o + v(x * k, y);
-    p.clear(o, v(hi.x, lo.y + h));
-    p.rect(o, v(hi.x, lo.y + h), 0.5);
-    for x in [52.0, 104.0] {
-        p.path(vec![at(x, 0.0), at(x, h)], THICK, Dash::Solid);
-    }
-    for (i, l) in unit_note(&t.notes).lines().chain(t.tolerances.lines()).take(10).enumerate() {
-        p.text(at(1.5, h - 4.0 - 4.2 * i as f64), 1.7, l, 0.0);
-    }
-    let rows = [("DRAWN", &t.drawn), ("CHECKED", &t.checked), ("APPROVED", &t.approved), ("DATE", &t.date)];
-    for (i, (name, value)) in rows.into_iter().enumerate() {
-        let y = h - 8.0 * (i + 1) as f64;
-        p.line(at(52.0, y), at(104.0, y));
-        p.text(at(53.0, y + 5.2), 1.5, name, 0.0);
-        p.text(at(54.0, y + 1.5), 2.2, value, 0.0);
-    }
-    let or = |a: &str, b: String| if a.is_empty() { b } else { a.to_string() };
-    let material = or(&t.material, s.doc.material.clone().unwrap_or_default());
-    p.text(at(53.0, 13.2), 1.5, "MATERIAL", 0.0);
-    p.text(at(54.0, 9.5), 2.2, &material, 0.0);
-    p.line(at(52.0, 8.0), at(104.0, 8.0));
-    p.text(at(53.0, 5.2), 1.5, "FINISH", 0.0);
-    p.text(at(54.0, 1.5), 2.2, &t.finish, 0.0);
-    for y in [8.0, 18.0, 34.0] {
-        p.line(at(104.0, y), at(180.0, y));
-    }
-    fit(&mut p, at(142.0, 38.5), 5.0, &t.company, 70.0 * k, 0.5);
-    p.text(at(105.0, 31.0), 1.5, "TITLE", 0.0);
-    fit(&mut p, at(142.0, 23.0), 4.5, &or(&t.title, s.doc.name.to_uppercase()), 70.0 * k, 0.5);
-    p.text(at(105.0, 15.2), 1.5, "DWG NO.", 0.0);
-    fit(&mut p, at(106.0, 10.0), 3.5, &or(&t.number, s.d.name.clone()), 46.0 * k, 0.0);
-    p.line(at(155.0, 8.0), at(155.0, 18.0));
-    p.line(at(166.0, 8.0), at(166.0, 18.0));
-    p.text(at(156.0, 15.2), 1.5, "SIZE", 0.0);
-    fit(&mut p, at(160.5, 10.0), 3.5, sheet.paper.label().split(' ').next().unwrap_or(""), 10.0 * k, 0.5);
-    p.text(at(167.0, 15.2), 1.5, "REV", 0.0);
-    let rev = or(&t.revision, sheet.revisions.last().map(|r| r.rev.clone()).unwrap_or_default());
-    p.text(at(173.0, 10.0), 3.5, &rev, 0.5);
-    p.text(at(105.0, 2.5), 2.0, &format!("SCALE {}", scale_text(sheet.ratio())), 0.0);
-    if s.mass > 0.0 {
-        p.text(at(128.0, 2.5), 2.0, &format!("MASS {}", crate::units::now().mass(s.mass)), 0.0);
-    }
-    p.text(at(158.0, 2.5), 2.0, &format!("SHEET {} OF {}", s.d.active + 1, s.d.sheets.len()), 0.0);
-    // Projection symbol: a cone from its side and from its end.
-    let c = at(109.0, h + 6.0);
-    let (cone, end) = if sheet.third_angle { (c + v(11.0, 0.0), c) } else { (c, c + v(11.0, 0.0)) };
-    p.circle(end, 3.0);
-    p.circle(end, 1.5);
-    let (a, b) = if sheet.third_angle { (1.5, 3.0) } else { (3.0, 1.5) };
-    p.path(vec![cone + v(-3.5, -a), cone + v(3.5, -b), cone + v(3.5, b), cone + v(-3.5, a), cone + v(-3.5, -a)], THIN, Dash::Solid);
-    p.path(vec![c + v(-4.5, 0.0), c + v(16.0, 0.0)], 0.1, Dash::Center);
 }
 
-/// Text made smaller where it would not fit.
-fn fit(p: &mut Pen, at: DVec2, height: f64, text: &str, width: f64, align: f64) {
-    let w = text_width(text, height);
-    let h = if w > width { height * width / w } else { height };
-    p.text(at, h, text, align);
+/// Border and title block.
+fn format(s: &Source, sheet: &Sheet, out: &mut Laid) {
+    if !sheet.title.shown {
+        return;
+    }
+    border(sheet, out);
+    let boxes = out.boxes.len();
+    match &sheet.format {
+        Some(f) => f.iter().for_each(|i| item(s, sheet, i, out)),
+        None => sheet.standard_format().into_iter().for_each(|(pos, kind)| item(s, sheet, &Item { id: u32::MAX, view: None, pos, kind }, out)),
+    }
+    // Lines of the block may run close by its texts.
+    out.prims.retain(|p| !matches!(p.1, Prim::Fill { color: WHITE, .. }));
+    if !s.format {
+        // Part of the sheet: it cannot be picked up.
+        out.boxes.truncate(boxes);
+        out.prims.iter_mut().for_each(|p| p.0 = Owner::Sheet);
+    }
+}
+
+/// What a property of the sheet is now.
+pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
+    let t = &sheet.title;
+    let or = |a: &str, b: String| if a.is_empty() { b } else { a.to_string() };
+    Some(match name {
+        "Company" => t.company.clone(),
+        "Title" | "Description" => or(&t.title, s.doc.name.to_uppercase()),
+        "Number" => or(&t.number, s.d.name.clone()),
+        "Revision" => or(&t.revision, sheet.revisions.last().map(|r| r.rev.clone()).unwrap_or_default()),
+        "DrawnBy" => t.drawn.clone(),
+        "CheckedBy" => t.checked.clone(),
+        "ApprovedBy" => t.approved.clone(),
+        "Date" => t.date.clone(),
+        "Material" | "SW-Material" => or(&t.material, s.doc.material.clone().unwrap_or_default()),
+        "Finish" => t.finish.clone(),
+        "Notes" => unit_note(&t.notes),
+        "Tolerances" => t.tolerances.clone(),
+        "SW-Mass" => if s.mass > 0.0 { crate::units::now().mass(s.mass) } else { String::new() },
+        "SW-Sheet Scale" => scale_text(sheet.ratio()),
+        "SW-Sheet Format Size" => sheet.paper.label().split(' ').next().unwrap_or("").into(),
+        "SW-Sheet Name" => sheet.name.clone(),
+        "SW-Current Sheet" => (s.d.active + 1).to_string(),
+        "SW-Total Sheets" => s.d.sheets.len().to_string(),
+        "SW-File Name" => s.d.name.clone(),
+        "SW-Model Name" => s.doc.name.clone(),
+        "SW-Projection" => if sheet.third_angle { "THIRD ANGLE" } else { "FIRST ANGLE" }.into(),
+        "SW-Units" => crate::units::now().length.name().to_uppercase(),
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -583,9 +577,14 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
                 }
             }
         }
-        Kind::Note { text, size, to } => {
+        Kind::Note { text, size, to, look } => {
             let h = if *size > 0.0 { *size } else { th };
-            let (lo, hi) = paragraph(&mut p, place, h, text);
+            let get = |n: &str| {
+                let t = property(s, sheet, n)?;
+                // What is empty must still be there to be taken hold of.
+                Some(if t.is_empty() && s.format { format!("{{{n}}}") } else { t })
+            };
+            let (lo, hi) = paragraph(&mut p, place, h, &expand(text, &get), *look);
             p.grab(lo, hi);
             if let Some(q) = to.as_ref().and_then(aim) {
                 leader(&mut p, lo, hi, h, q);
@@ -605,7 +604,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
         Kind::Callout { to, text } => {
             let Some(a) = &at else { return };
             let words = if text.is_empty() { hole_text(s, a, to) } else { text.clone() };
-            let (lo, hi) = paragraph(&mut p, place, th, &words);
+            let (lo, hi) = paragraph(&mut p, place, th, &words, Look::default());
             p.grab(lo, hi);
             if let Some(q) = aim(to) {
                 leader(&mut p, lo, hi, th, q);
@@ -756,6 +755,17 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             });
             p.path(line.collect(), width, dash);
         }
+        Kind::Projection => {
+            // A cone from its side and from its end.
+            let c = place;
+            let (cone, end) = if sheet.third_angle { (c + v(11.0, 0.0), c) } else { (c, c + v(11.0, 0.0)) };
+            p.circle(end, 3.0);
+            p.circle(end, 1.5);
+            let (a, b) = if sheet.third_angle { (1.5, 3.0) } else { (3.0, 1.5) };
+            p.path(vec![cone + v(-3.5, -a), cone + v(3.5, -b), cone + v(3.5, b), cone + v(-3.5, a), cone + v(-3.5, -a)], THIN, Dash::Solid);
+            p.path(vec![c + v(-4.5, 0.0), c + v(16.0, 0.0)], 0.1, Dash::Center);
+            p.grab(c - v(4.5, 3.5), c + v(16.0, 3.5));
+        }
         Kind::RevisionTable => {
             let mut rows = vec![["REV".to_string(), "DESCRIPTION".into(), "DATE".into(), "BY".into()]];
             rows.extend(sheet.revisions.iter().map(|r| [r.rev.clone(), r.text.clone(), r.date.clone(), r.by.clone()]));
@@ -793,16 +803,21 @@ pub fn bodies(s: &Source) -> Vec<(usize, usize)> {
 }
 
 /// Lines of text; the first one's middle at `at`.
-fn paragraph(p: &mut Pen, at: DVec2, h: f64, text: &str) -> (DVec2, DVec2) {
+fn paragraph(p: &mut Pen, at: DVec2, h: f64, text: &str, look: Look) -> (DVec2, DVec2) {
     let (mut wide, mut n) = (0.0f64, 0);
     for l in text.lines() {
         wide = wide.max(text_width(l, h));
         n += 1;
     }
-    let (lo, hi) = (at + v(0.0, -h * 0.5 - h * 1.6 * (n.max(1) - 1) as f64), at + v(wide.max(2.0), h * 0.5));
+    let base = at.y - h * 0.5;
+    let k = if look.width > 0.0 && wide > look.width { look.width / wide } else { 1.0 };
+    let step = h * k * if look.spacing > 0.0 { look.spacing } else { 1.6 };
+    let (wide, h) = (wide * k, h * k);
+    let left = at.x - wide.max(2.0) * look.align;
+    let (lo, hi) = (v(left, base - step * (n.max(1) - 1) as f64), v(left + wide.max(2.0), base + h));
     p.clear(lo - DVec2::splat(0.5), hi + DVec2::splat(0.5));
     for (i, l) in text.lines().enumerate() {
-        p.text(at + v(0.0, -h * 0.5 - h * 1.6 * i as f64), h, l, 0.0);
+        p.text(v(at.x, base - step * i as f64), h, l, look.align);
     }
     (lo, hi)
 }

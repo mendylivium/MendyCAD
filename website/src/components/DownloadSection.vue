@@ -1,5 +1,5 @@
 <script setup>
-import { KOFI, LATEST, LINUX, REPO, VERSION, WINDOWS } from '../data'
+import { KOFI, LATEST, LINUX, REPO, VERSION, WINDOWS, WINDOWS_ZIP } from '../data'
 import CupIcon from './CupIcon.vue'
 </script>
 
@@ -9,8 +9,8 @@ import CupIcon from './CupIcon.vue'
     <div class="mt-8 grid gap-6 md:grid-cols-2">
       <div class="flex min-w-0 flex-col rounded border border-base-300 p-6">
         <h3 class="text-2xl">Windows</h3>
-        <p class="mt-2 mb-5 leading-relaxed">Extract the archive and run <code class="whitespace-nowrap">mendy-cad.exe</code>. There is no installer. Windows may warn you about a program it does not know.</p>
-        <a :href="WINDOWS" class="btn btn-primary mt-auto self-start">Download the .zip</a>
+        <p class="mt-2 mb-5 leading-relaxed">Run the installer. It needs no administrator. Windows may warn you about a program it does not know. To run it without installing, get the <a class="link link-secondary" :href="WINDOWS_ZIP">.zip</a>.</p>
+        <a :href="WINDOWS" class="btn btn-primary mt-auto self-start">Download the installer</a>
       </div>
       <div class="flex min-w-0 flex-col rounded border border-base-300 p-6">
         <h3 class="text-2xl">Linux</h3>

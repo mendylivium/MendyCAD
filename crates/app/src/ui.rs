@@ -1969,6 +1969,12 @@ fn field_icon(p: &egui::Painter, r: ERect, label: &str) -> bool {
 /// Number box with up/down arrows, behind an icon or a label. Accepts
 /// arithmetic such as 50/2+5.
 pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
+    let place = v as *const f64 as usize;
+    num_field_of(ui, label, v, place, speed, range, unit)
+}
+
+/// `place`: the address of the value that is edited, if `v` is a copy of it.
+fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed: f64, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
     ui.horizontal(|ui| {
         let id = ui.id().with((label.to_string(), "num"));
         let probe = ERect::from_min_size(ui.cursor().min, vec2(ICON_COL, 22.0));
@@ -2010,6 +2016,15 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
             }
         };
         let (old, old_text) = (*v, shown(*v));
+        let full = format!("{}{}", shown(old), if length { u.length.symbol() } else { unit });
+        match crate::field_eq::show(ui, id, place, rect, unit, old, &full) {
+            crate::field_eq::Field::Plain => {}
+            crate::field_eq::Field::Done => return false,
+            crate::field_eq::Field::Value(x) => {
+                *v = x.clamp(*range.start(), *range.end());
+                return true;
+            }
+        }
         let drag = egui::DragValue::new(&mut *v)
             .speed(speed)
             .range(range.clone())
@@ -2023,7 +2038,13 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
                 }
                 if length { crate::units::parse(s) } else { eval_expr(s.trim().trim_end_matches(['°', '%'])) }
             });
-        let mut changed = child.add(drag).changed();
+        let resp = child.add(drag);
+        let mut changed = resp.changed();
+        if resp.has_focus() {
+            if let Some(t) = crate::field_eq::typed(ui) {
+                crate::field_eq::begin(id, place, &t, rect, unit, old);
+            }
+        }
         // Up / down arrows
         let mid = rect.center().y;
         let boxes = [(ERect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), mid)), 1.0f64), (ERect::from_min_max(pos2(split, mid), rect.max), -1.0)];
@@ -2052,7 +2073,8 @@ pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range:
 
 fn count_field(ui: &mut egui::Ui, label: &str, n: &mut u32) {
     let mut v = *n as f64;
-    if num_field(ui, label, &mut v, 0.1, 1.0..=500.0, "") {
+    let place = n as *const u32 as usize;
+    if num_field_of(ui, label, &mut v, place, 0.1, 1.0..=500.0, "") {
         *n = v.round().max(1.0) as u32;
     }
 }
@@ -2250,6 +2272,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         AxisRef::Feature(_) => "Axis<1>".to_string(),
         AxisRef::Sketch(_, e) => format!("Line{} of a sketch", e + 1),
     };
+    crate::field_eq::enter(&mut pm.draft, &pm.links);
     match &mut pm.draft {
         FeatureKind::Extrude { sketch, cut, params } => {
             group_opt(ui, "From", |ui| {
@@ -2268,6 +2291,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
                 ui.ctx().data_mut(|d| d.insert_temp(id, offset));
                 if offset {
+                    crate::field_eq::stands_for(&params.start_offset, 5);
                     num_field(ui, "Distance", &mut params.start_offset, 0.5, -1e6..=1e6, "mm");
                 }
             });
@@ -2337,6 +2361,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         });
                     });
                     if end2 == EndCondition::Blind {
+                        crate::field_eq::stands_for(&depth2, 2);
                         mm_field(ui, "D2", &mut depth2, 0.001);
                     }
                 });
@@ -2354,6 +2379,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         ui.selectable_value(&mut thin.mid_plane, true, "Mid-Plane");
                     });
                 });
+                crate::field_eq::stands_for(&thin.thickness, 4);
                 mm_field(ui, "Thickness", &mut thin.thickness, 0.01);
             });
             params.thin = thin_on.then_some(thin);
@@ -2506,7 +2532,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 ui.checkbox(copy, "Copy");
                 if *copy {
                     let mut n = *count as f64;
-                    if num_field(ui, "Copies", &mut n, 0.1, 1.0..=500.0, "") {
+                    if num_field_of(ui, "Copies", &mut n, count as *const u32 as usize, 0.1, 1.0..=500.0, "") {
                         *count = n.round() as u32;
                     }
                 }
@@ -2720,6 +2746,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         FeatureKind::Sketch { .. } => {}
     }
+    crate::field_eq::leave();
     if cad.pm.is_none() {
         return;
     }
@@ -3642,6 +3669,7 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
 }
 
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
+    crate::field_eq::popup(ctx, cad);
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::mcp::window(ctx, cad);

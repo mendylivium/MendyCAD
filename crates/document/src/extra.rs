@@ -623,6 +623,49 @@ impl Extra {
         }
     }
 
+    /// All of them, with numbers that never change: those above, then what is
+    /// only there when it is switched on.
+    pub fn all_numbers(&mut self) -> Vec<(usize, &'static str, &mut f64)> {
+        let more = match self {
+            Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::Flex { .. } => true,
+            Extra::Surf(s) => s.op == SurfOp::Freeform,
+            _ => false,
+        };
+        if !more {
+            return self.numbers().into_iter().enumerate().map(|(i, (n, v))| (i + 1, n, v)).collect();
+        }
+        let mut out: Vec<(usize, &'static str, &mut f64)> = vec![];
+        match self {
+            Extra::EdgeFlange { length, angle_deg, start, end, radius, miter, corner, .. } => {
+                out.extend([(1, "Length", length), (2, "Angle", angle_deg), (3, "Start Offset", start), (4, "End Offset", end), (23, "Corner Hole", corner)]);
+                out.extend(radius.as_mut().map(|r| (21, "Bend Radius", r)));
+                out.extend(miter.as_mut().map(|m| (22, "Miter Gap", m)));
+            }
+            Extra::SketchedBend { angle_deg, radius, .. } => {
+                out.push((1, "Angle", angle_deg));
+                out.extend(radius.as_mut().map(|r| (21, "Bend Radius", r)));
+            }
+            Extra::Jog { offset, angle_deg, radius, .. } => {
+                out.extend([(1, "Offset", offset), (2, "Angle", angle_deg)]);
+                out.extend(radius.as_mut().map(|r| (21, "Bend Radius", r)));
+            }
+            Extra::Form { length, width, height, angle_deg, .. } => out.extend([(1, "Length", length), (2, "Width", width), (3, "Height", height), (21, "Angle", angle_deg)]),
+            Extra::LoftedBend { thickness, radius, gap, k, facets, .. } => out.extend([(1, "Thickness", thickness), (2, "Bend Radius", radius), (3, "Gap", gap), (21, "K-Factor", k), (22, "Per quarter", facets)]),
+            Extra::Flex { angle_deg, factor, distance, turn_deg, trim1, trim2, shift, .. } => {
+                let [x, y] = shift;
+                out.extend([(1, "Angle", angle_deg), (2, "Factor", factor), (3, "Distance", distance), (4, "Rotation", turn_deg), (5, "Trim 1", trim1), (6, "Trim 2", trim2), (21, "Offset X", x), (22, "Offset Y", y)]);
+            }
+            Extra::Surf(s) if s.op == SurfOp::Freeform => {
+                for (i, [a, b, c, d]) in s.bumps.iter_mut().enumerate() {
+                    let n = 21 + 4 * i;
+                    out.extend([(n, "Along", a), (n + 1, "Across", b), (n + 2, "Height at point", c), (n + 3, "Radius at point", d)]);
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// What the feature refers to, for highlighting.
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {

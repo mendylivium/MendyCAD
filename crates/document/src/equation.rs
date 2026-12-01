@@ -442,40 +442,142 @@ enum Slot<'a> {
     Count(&'a mut u32),
 }
 
-fn slots(k: &mut FeatureKind) -> Vec<Slot<'_>> {
-    use Slot::*;
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    /// Above zero.
+    More,
+    /// Zero or above.
+    Zero,
+    Any,
+}
+
+/// A value of a feature that an equation can drive.
+struct Number<'a> {
+    /// The n of "Dn@Feature"; it never changes, whatever else is switched on.
+    index: usize,
+    name: &'static str,
+    length: bool,
+    rule: Rule,
+    slot: Slot<'a>,
+}
+
+fn numbers(k: &mut FeatureKind) -> Vec<Number<'_>> {
+    use Rule::*;
+    let mut out: Vec<Number<'_>> = vec![];
+    fn real<'a>(out: &mut Vec<Number<'a>>, index: usize, name: &'static str, length: bool, rule: Rule, v: &'a mut f64) {
+        out.push(Number { index, name, length, rule, slot: Slot::Real(v) });
+    }
+    fn whole<'a>(out: &mut Vec<Number<'a>>, index: usize, name: &'static str, c: &'a mut u32) {
+        out.push(Number { index, name, length: false, rule: More, slot: Slot::Count(c) });
+    }
     match k {
-        FeatureKind::Sketch { .. } | FeatureKind::Mirror { .. } | FeatureKind::Split { .. } => vec![],
-        FeatureKind::RefPlane { offset, .. } => vec![Real(offset)],
+        FeatureKind::Sketch { .. } | FeatureKind::Mirror { .. } | FeatureKind::Split { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => {}
+        FeatureKind::RefPlane { offset, .. } => real(&mut out, 1, "Offset", true, Zero, offset),
         FeatureKind::Extrude { params, .. } => {
-            let mut v = vec![Real(&mut params.depth)];
+            real(&mut out, 1, "Depth", true, More, &mut params.depth);
             if let Some((_, d)) = &mut params.dir2 {
-                v.push(Real(d));
+                real(&mut out, 2, "Direction 2 depth", true, More, d);
             }
-            v
+            if params.draft_deg != 0.0 {
+                real(&mut out, 3, "Draft angle", false, More, &mut params.draft_deg);
+            }
+            if let Some(t) = &mut params.thin {
+                real(&mut out, 4, "Wall thickness", true, More, &mut t.thickness);
+            }
+            if params.start_offset != 0.0 {
+                real(&mut out, 5, "From offset", true, Any, &mut params.start_offset);
+            }
         }
-        FeatureKind::Extra(e) => e.numbers().into_iter().map(|n| Real(n.1)).collect(),
-        FeatureKind::Helix { pitch, revolutions, .. } => vec![Real(pitch), Real(revolutions)],
-        FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => vec![],
-        FeatureKind::Revolve { angle_deg, .. } => vec![Real(angle_deg)],
-        FeatureKind::Fillet { radius, .. } => vec![Real(radius)],
-        FeatureKind::Chamfer { distance, .. } => vec![Real(distance)],
-        FeatureKind::Shell { thickness, .. } => vec![Real(thickness)],
-        FeatureKind::CopyBody { count, delta, angles_deg, .. } => {
+        FeatureKind::Extra(e) => {
+            for (i, name, v) in e.all_numbers() {
+                let length = !matches!(name, "Factor" | "Instances" | "Angle" | "Revolutions" | "Taper" | "Sides" | "Stagger Angle" | "Rotation" | "K-Factor" | "Position" | "Per quarter" | "Along" | "Across");
+                let rule = match name {
+                    "Angle" | "Rotation" | "Taper" | "Offset X" | "Offset Y" | "Height at point" => Any,
+                    "Factor" | "Distance" if i < 7 => Any,
+                    "Trim 1" | "Trim 2" | "Start Offset" | "End Offset" | "Margins" | "Clearance" | "K-Factor" | "Corner Hole" | "Miter Gap" | "Height" | "Position" | "Along" | "Across" | "Radius at point" => Zero,
+                    _ => More,
+                };
+                real(&mut out, i, name, length, rule, v);
+            }
+        }
+        FeatureKind::Helix { pitch, revolutions, start_deg, .. } => {
+            real(&mut out, 1, "Pitch", true, More, pitch);
+            real(&mut out, 2, "Revolutions", false, More, revolutions);
+            real(&mut out, 3, "Start angle", false, Any, start_deg);
+        }
+        FeatureKind::Revolve { angle_deg, .. } => real(&mut out, 1, "Angle", false, More, angle_deg),
+        FeatureKind::Fillet { radius, .. } => real(&mut out, 1, "Radius", true, More, radius),
+        FeatureKind::Chamfer { distance, .. } => real(&mut out, 1, "Distance", true, More, distance),
+        FeatureKind::Shell { thickness, .. } => real(&mut out, 1, "Thickness", true, More, thickness),
+        FeatureKind::CopyBody { count, delta, angles_deg, origin, .. } => {
             let glam::DVec3 { x, y, z } = delta;
-            let glam::DVec3 { x: rx, y: ry, z: rz } = angles_deg;
-            vec![Real(x), Real(y), Real(z), Count(count), Real(rx), Real(ry), Real(rz)]
+            real(&mut out, 1, "Delta X", true, Any, x);
+            real(&mut out, 2, "Delta Y", true, Any, y);
+            real(&mut out, 3, "Delta Z", true, Any, z);
+            whole(&mut out, 4, "Copies", count);
+            let glam::DVec3 { x, y, z } = angles_deg;
+            real(&mut out, 5, "Angle X", false, Any, x);
+            real(&mut out, 6, "Angle Y", false, Any, y);
+            real(&mut out, 7, "Angle Z", false, Any, z);
+            let glam::DVec3 { x, y, z } = origin;
+            real(&mut out, 8, "Origin X", true, Any, x);
+            real(&mut out, 9, "Origin Y", true, Any, y);
+            real(&mut out, 10, "Origin Z", true, Any, z);
         }
-        FeatureKind::Hole { params: p, .. } => vec![Real(&mut p.diameter), Real(&mut p.depth), Real(&mut p.cbore_diameter), Real(&mut p.cbore_depth), Real(&mut p.csk_diameter), Real(&mut p.csk_angle_deg)],
+        FeatureKind::Hole { params: p, .. } => {
+            real(&mut out, 1, "Diameter", true, More, &mut p.diameter);
+            real(&mut out, 2, "Depth", true, More, &mut p.depth);
+            real(&mut out, 3, "C'bore diameter", true, More, &mut p.cbore_diameter);
+            real(&mut out, 4, "C'bore depth", true, More, &mut p.cbore_depth);
+            real(&mut out, 5, "C'sink diameter", true, More, &mut p.csk_diameter);
+            real(&mut out, 6, "C'sink angle", false, More, &mut p.csk_angle_deg);
+        }
         FeatureKind::LinearPattern { spacing, count, dir2, .. } => {
-            let mut v = vec![Real(spacing), Count(count)];
+            real(&mut out, 1, "Spacing", true, More, spacing);
+            whole(&mut out, 2, "Instances", count);
             if let Some((_, _, s, c)) = dir2 {
-                v.push(Real(s));
-                v.push(Count(c));
+                real(&mut out, 3, "Direction 2 spacing", true, More, s);
+                whole(&mut out, 4, "Direction 2 instances", c);
             }
-            v
         }
-        FeatureKind::CircularPattern { angle_deg, count, .. } => vec![Real(angle_deg), Count(count)],
+        FeatureKind::CircularPattern { angle_deg, count, .. } => {
+            real(&mut out, 1, "Angle", false, More, angle_deg);
+            whole(&mut out, 2, "Instances", count);
+        }
+    }
+    out
+}
+
+impl Number<'_> {
+    fn set(&mut self, v: f64) -> bool {
+        match &mut self.slot {
+            Slot::Count(c) if v.round() >= 1.0 && v <= 1000.0 => **c = v.round() as u32,
+            Slot::Real(r) if v > 0.0 || self.rule == Rule::Any || (v == 0.0 && self.rule == Rule::Zero) => **r = v,
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl FeatureKind {
+    /// Where the values lie in memory that equations can drive, and their
+    /// numbers: so that a field of the program knows what it edits.
+    pub fn number_places(&mut self) -> Vec<(usize, usize)> {
+        numbers(self).into_iter().map(|n| (match n.slot { Slot::Real(v) => v as *const f64 as usize, Slot::Count(c) => c as *const u32 as usize }, n.index)).collect()
+    }
+
+    pub fn number_name(&self, index: usize) -> Option<&'static str> {
+        numbers(&mut self.clone()).into_iter().find(|n| n.index == index).map(|n| n.name)
+    }
+
+    /// False if it cannot have this value.
+    pub fn set_number(&mut self, index: usize, v: f64) -> bool {
+        // These are not there until they are something.
+        if let (FeatureKind::Extrude { params, .. }, 5) = (&mut *self, index) {
+            params.start_offset = v;
+            return true;
+        }
+        numbers(self).into_iter().find(|n| n.index == index).is_some_and(|mut n| n.set(v))
     }
 }
 
@@ -549,21 +651,12 @@ impl Document {
                 }
             } else {
                 let mut k = f.kind.clone();
-                for (i, s) in slots(&mut k).into_iter().enumerate() {
-                    let v = match s {
+                for n in numbers(&mut k) {
+                    let v = match n.slot {
                         Slot::Real(v) => *v,
                         Slot::Count(c) => *c as f64,
                     };
-                    let length = match &f.kind {
-                        FeatureKind::Extra(e) => e.clone().numbers().get(i).is_some_and(|n| !matches!(n.0, "Factor" | "Instances" | "Angle" | "Revolutions" | "Taper" | "Sides" | "Stagger Angle")),
-                        FeatureKind::Helix { .. } => i == 0,
-                        FeatureKind::Revolve { .. } | FeatureKind::CircularPattern { .. } => false,
-                        FeatureKind::CopyBody { .. } => i < 3,
-                        FeatureKind::Hole { .. } => i != 5,
-                        FeatureKind::LinearPattern { .. } => i % 2 == 0,
-                        _ => true,
-                    };
-                    push(i + 1, v, length);
+                    push(n.index, v, n.length);
                 }
             }
         }
@@ -826,16 +919,12 @@ impl Document {
                     }
                 }
                 kind => {
-                    let may_be_zero = matches!(kind, FeatureKind::RefPlane { .. });
-                    let any_sign = matches!(kind, FeatureKind::CopyBody { .. });
-                    let mut all = slots(kind);
+                    let mut all = numbers(kind);
                     for (d, v) in mine {
-                        let bad = !any_sign && (*v < 0.0 || (*v == 0.0 && !may_be_zero));
-                        match all.get_mut(d.key.index - 1) {
-                            Some(Slot::Count(c)) if v.round() >= 1.0 && *v <= 1000.0 => **c = v.round() as u32,
-                            Some(Slot::Real(r)) if !bad => **r = *v,
-                            Some(_) => errors.push(format!("\"{}\" cannot be {}.", d.name, Value::Num(*v).show(None))),
-                            None => {}
+                        if let Some(n) = all.iter_mut().find(|n| n.index == d.key.index) {
+                            if !n.set(*v) {
+                                errors.push(format!("\"{}\" cannot be {}.", d.name, Value::Num(*v).show(None)));
+                            }
                         }
                     }
                 }

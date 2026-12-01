@@ -601,25 +601,7 @@ fn popup(ctx: &egui::Context, cad: &mut Cad) {
 
 /// What a dimension measures.
 fn describe(cad: &Cad, key: DimKey) -> String {
-    if let Some(FeatureKind::Extra(e)) = cad.doc.get(key.feature).map(|f| &f.kind) {
-        let mut e = e.clone();
-        return e.numbers().get(key.index.saturating_sub(1)).map(|n| n.0.to_string()).unwrap_or_default();
-    }
-    let names: &[&str] = match cad.doc.get(key.feature).map(|f| &f.kind) {
-        Some(FeatureKind::Extrude { .. }) => &["Depth", "Direction 2 depth"],
-        Some(FeatureKind::Revolve { .. }) => &["Angle"],
-        Some(FeatureKind::Helix { .. }) => &["Pitch", "Revolutions"],
-        Some(FeatureKind::Fillet { .. }) => &["Radius"],
-        Some(FeatureKind::Chamfer { .. }) => &["Distance"],
-        Some(FeatureKind::Shell { .. }) => &["Thickness"],
-        Some(FeatureKind::CopyBody { .. }) => &["Delta X", "Delta Y", "Delta Z", "Copies", "Angle X", "Angle Y", "Angle Z"],
-        Some(FeatureKind::RefPlane { .. }) => &["Offset"],
-        Some(FeatureKind::Hole { .. }) => &["Diameter", "Depth", "C'bore diameter", "C'bore depth", "C'sink diameter", "C'sink angle"],
-        Some(FeatureKind::LinearPattern { .. }) => &["Spacing", "Instances", "Direction 2 spacing", "Direction 2 instances"],
-        Some(FeatureKind::CircularPattern { .. }) => &["Angle", "Instances"],
-        _ => &[],
-    };
-    names.get(key.index.saturating_sub(1)).map_or_else(|| "Sketch dimension".to_string(), |s| s.to_string())
+    cad.doc.get(key.feature).and_then(|f| f.kind.number_name(key.index)).unwrap_or("Sketch dimension").to_string()
 }
 
 #[derive(Default)]
@@ -683,7 +665,7 @@ pub fn equation_menu(ui: &mut egui::Ui, cad: &Cad, expr: &str, own: &str, unit: 
                 }
             });
         }
-        ui.label(egui::RichText::new("Dimensions (or click one in the sketch)").strong());
+        ui.label(egui::RichText::new(if cad.sketch.is_some() { "Dimensions (or click one in the sketch)" } else { "Dimensions" }).strong());
         for d in cad.doc.dims().into_iter().filter(|d| d.name != own && hit(&d.name)) {
             if ui.selectable_label(false, format!("{} = {}", d.name, crate::scene::fmt_num(d.value))).clicked() {
                 out.expr = Some(format!("{head}\"{}\"", d.name));

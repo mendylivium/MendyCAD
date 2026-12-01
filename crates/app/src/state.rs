@@ -326,6 +326,8 @@ pub struct PmState {
     /// Labels for selection boxes (display only).
     pub error: Option<String>,
     pub preview_dirty: bool,
+    /// The equations of its values, by their numbers.
+    pub links: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

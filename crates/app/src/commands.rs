@@ -172,7 +172,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     };
     let focus = if matches!(cmd, CadCmd::Mirror | CadCmd::LinearPattern | CadCmd::CircularPattern) && selected_tool_features(cad).is_empty() { PmFocus::Features } else { focus };
     let picked = std::mem::take(&mut cad.selection);
-    cad.pm = Some(PmState { cmd, editing: None, draft, scope: Scope::default(), focus, error: None, preview_dirty: true });
+    cad.pm = Some(PmState { cmd, editing: None, draft, scope: Scope::default(), focus, error: None, preview_dirty: true, links: vec![] });
     if let CadCmd::Extra(_) = cmd {
         // What was selected beforehand fills the boxes.
         for s in picked {
@@ -246,7 +246,8 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         _ => PmFocus::Sketch,
     };
     cad.selection.clear();
-    cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, scope: f.scope, focus, error: None, preview_dirty: true });
+    let links = cad.doc.links.iter().filter(|l| l.key.feature == id).map(|l| (l.key.index, l.expr.clone())).collect();
+    cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, scope: f.scope, focus, error: None, preview_dirty: true, links });
 }
 
 pub fn cancel_pm(cad: &mut Cad) {
@@ -276,21 +277,46 @@ pub fn commit_pm(cad: &mut Cad) {
         cad.set_status("The selections are not complete yet.");
         return;
     }
+    let known = cad.doc.clone().apply_equations();
     cad.checkpoint();
-    match pm.editing {
+    let id = match pm.editing {
         Some(id) => {
             if let Some(f) = cad.doc.get_mut(id) {
                 f.kind = pm.draft.clone();
                 f.scope = pm.scope.clone();
             }
+            id
         }
         None => {
             let id = cad.doc.add_feature(pm.draft.clone());
             if let Some(f) = cad.doc.get_mut(id) {
                 f.scope = pm.scope.clone();
             }
+            id
+        }
+    };
+    let had = cad.doc.links.iter().any(|l| l.key.feature == id);
+    if had || !pm.links.is_empty() {
+        let key = |index: usize| mendy_document::equation::DimKey { feature: id, index };
+        let gone: Vec<usize> = cad.doc.links.iter().filter(|l| l.key.feature == id && !pm.links.iter().any(|x| x.0 == l.key.index)).map(|l| l.key.index).collect();
+        for n in gone {
+            cad.doc.set_link(key(n), "");
+        }
+        for (n, expr) in &pm.links {
+            cad.doc.set_link(key(*n), expr);
         }
     }
+    // Other dimensions may depend on these.
+    let errors = cad.doc.apply_equations();
+    if let Some(e) = errors.iter().find(|e| !known.contains(*e)).filter(|_| !pm.links.is_empty()) {
+        let msg = e.clone();
+        if let Some(before) = cad.undo.pop() {
+            cad.doc = before;
+        }
+        cad.set_status(msg);
+        return;
+    }
+    cad.eq_errors = errors;
     cad.pm = None;
     cad.preview_tool = None;
     cad.selection.clear();

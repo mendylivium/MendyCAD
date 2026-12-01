@@ -57,6 +57,8 @@ def main():
     for size in (16, 24, 32, 48, 64, 128, 256, 512):
         draw(size).save(ICONS / f"{size}.png", optimize=True)
     draw(256).save(ASSETS / "icon.png", optimize=True)
+    # For the Windows installer.
+    draw(256).save(ROOT / "packaging/windows/mendy-cad.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
     # A compiled Windows resource: the linker takes it as it is.
     res = struct.pack("<IIHHHHIHHII", 0, 32, 0xFFFF, 0, 0xFFFF, 0, 0, 0, 0, 0, 0)
     sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)

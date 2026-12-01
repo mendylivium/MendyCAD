@@ -465,12 +465,35 @@ pub enum Finish {
     NotMachined,
 }
 
+/// How the lines of a note are set.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Look {
+    /// 0 left, 0.5 center, 1 right of its place.
+    pub align: f64,
+    /// Made smaller where it would become wider than this; 0: never.
+    pub width: f64,
+    /// From line to line, in heights of the letters; 0: as usual.
+    pub spacing: f64,
+}
+
+impl Look {
+    fn is_plain(&self) -> bool {
+        *self == Look::default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Kind {
     Dim(Dim),
     /// A dimension of the part itself: changing it changes the part.
     ModelDim { key: DimKey },
-    Note { text: String, size: f64, to: Option<Anchor> },
+    Note {
+        text: String,
+        size: f64,
+        to: Option<Anchor>,
+        #[serde(default, skip_serializing_if = "Look::is_plain")]
+        look: Look,
+    },
     Balloon { text: String, to: Anchor },
     /// Text worked out from the hole; `text` replaces it.
     Callout { to: Anchor, text: String },
@@ -487,6 +510,8 @@ pub enum Kind {
     BodyTable,
     /// A line sketched on the sheet, measured from the item's place.
     Line { pts: Vec<DVec2>, style: LineStyle },
+    /// The symbol of first or third angle projection.
+    Projection,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -527,6 +552,16 @@ pub struct Title {
     /// Border, zones and title block.
     pub shown: bool,
     pub zones: bool,
+    /// Without it there is only the title block.
+    #[serde(default = "yes")]
+    pub border: bool,
+    /// From the edge of the paper to the border; None: what suits the paper.
+    #[serde(default)]
+    pub margin: Option<f64>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Title {
@@ -546,6 +581,8 @@ impl Default for Title {
             notes: "UNLESS OTHERWISE SPECIFIED:\nDIMENSIONS ARE IN MILLIMETERS\nDO NOT SCALE DRAWING".into(),
             shown: true,
             zones: true,
+            border: true,
+            margin: None,
         }
     }
 }
@@ -562,11 +599,15 @@ pub struct Sheet {
     pub title: Title,
     #[serde(default)]
     pub revisions: Vec<Revision>,
+    /// The lines and texts of the title block, once they were edited; None:
+    /// the standard ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Vec<Item>>,
 }
 
 impl Sheet {
     pub fn new(name: &str) -> Sheet {
-        Sheet { name: name.into(), paper: Paper::A4, scale: (1.0, 1.0), third_angle: true, views: vec![], items: vec![], title: Title::default(), revisions: vec![] }
+        Sheet { name: name.into(), paper: Paper::A4, scale: (1.0, 1.0), third_angle: true, views: vec![], items: vec![], title: Title::default(), revisions: vec![], format: None }
     }
 
     pub fn view(&self, id: u32) -> Option<&View> {
@@ -577,8 +618,91 @@ impl Sheet {
         self.views.iter_mut().find(|v| v.id == id)
     }
 
+    /// An annotation, or a part of the sheet format.
+    pub fn item(&self, id: u32) -> Option<&Item> {
+        self.items.iter().chain(self.format.iter().flatten()).find(|i| i.id == id)
+    }
+
     pub fn item_mut(&mut self, id: u32) -> Option<&mut Item> {
-        self.items.iter_mut().find(|i| i.id == id)
+        self.items.iter_mut().chain(self.format.iter_mut().flatten()).find(|i| i.id == id)
+    }
+
+    /// From the edge of the paper to the border.
+    pub fn margin(&self) -> f64 {
+        self.title.margin.unwrap_or(if self.paper.size().x > 500.0 { 15.0 } else { 10.0 })
+    }
+
+    /// Another paper or border: the title block keeps to its corner.
+    pub fn refit(&mut self, change: impl FnOnce(&mut Sheet)) {
+        let corners = |s: &Sheet| {
+            let (m, size) = (s.margin(), s.paper.size());
+            [DVec2::new(size.x - m, m), DVec2::new(m, size.y - m), DVec2::new(size.x - m, size.y - m)]
+        };
+        let (size, old) = (self.paper.size(), corners(self));
+        change(self);
+        let new = corners(self);
+        for i in self.format.iter_mut().flatten() {
+            let n = if i.pos.y < size.y / 2.0 { 0 } else if i.pos.x < size.x / 2.0 { 1 } else { 2 };
+            i.pos += new[n] - old[n];
+        }
+    }
+
+    /// What the standard title block is made of.
+    pub fn standard_format(&self) -> Vec<(DVec2, Kind)> {
+        let (m, size) = (self.margin(), self.paper.size());
+        let (w, h) = (180.0f64.min(size.x - 2.0 * m), 48.0);
+        let k = w / 180.0;
+        let at = |x: f64, y: f64| DVec2::new(size.x - m - w + x * k, m + y);
+        let mut out = vec![];
+        for (a, b, style) in [
+            ((0.0, 0.0), (0.0, h), LineStyle::Thick),
+            ((0.0, h), (180.0, h), LineStyle::Thick),
+            ((180.0, 0.0), (180.0, h), LineStyle::Thick),
+            ((0.0, 0.0), (180.0, 0.0), LineStyle::Thick),
+            ((52.0, 0.0), (52.0, h), LineStyle::Thick),
+            ((104.0, 0.0), (104.0, h), LineStyle::Thick),
+            ((52.0, 40.0), (104.0, 40.0), LineStyle::Thin),
+            ((52.0, 32.0), (104.0, 32.0), LineStyle::Thin),
+            ((52.0, 24.0), (104.0, 24.0), LineStyle::Thin),
+            ((52.0, 16.0), (104.0, 16.0), LineStyle::Thin),
+            ((52.0, 8.0), (104.0, 8.0), LineStyle::Thin),
+            ((104.0, 8.0), (180.0, 8.0), LineStyle::Thin),
+            ((104.0, 18.0), (180.0, 18.0), LineStyle::Thin),
+            ((104.0, 34.0), (180.0, 34.0), LineStyle::Thin),
+            ((155.0, 8.0), (155.0, 18.0), LineStyle::Thin),
+            ((166.0, 8.0), (166.0, 18.0), LineStyle::Thin),
+        ] {
+            let (a, b) = (at(a.0, a.1), at(b.0, b.1));
+            out.push((a, Kind::Line { pts: vec![DVec2::ZERO, b - a], style }));
+        }
+        // The places are those of the baselines.
+        let mut text = |x: f64, y: f64, size: f64, text: String, align: f64, width: f64, spacing: f64| {
+            out.push((at(x, y + size / 2.0), Kind::Note { text, size, to: None, look: Look { align, width: width * k, spacing } }));
+        };
+        for (x, y, t) in [(53.0, 45.2, "DRAWN"), (53.0, 37.2, "CHECKED"), (53.0, 29.2, "APPROVED"), (53.0, 21.2, "DATE"), (53.0, 13.2, "MATERIAL"), (53.0, 5.2, "FINISH"), (105.0, 31.0, "TITLE"), (105.0, 15.2, "DWG NO."), (156.0, 15.2, "SIZE"), (167.0, 15.2, "REV")] {
+            text(x, y, 1.5, t.into(), 0.0, 0.0, 0.0);
+        }
+        for (x, y, size, align, width, name) in [
+            (54.0, 41.5, 2.2, 0.0, 49.0, "DrawnBy"),
+            (54.0, 33.5, 2.2, 0.0, 49.0, "CheckedBy"),
+            (54.0, 25.5, 2.2, 0.0, 49.0, "ApprovedBy"),
+            (54.0, 17.5, 2.2, 0.0, 49.0, "Date"),
+            (54.0, 9.5, 2.2, 0.0, 49.0, "Material"),
+            (54.0, 1.5, 2.2, 0.0, 49.0, "Finish"),
+            (142.0, 38.5, 5.0, 0.5, 70.0, "Company"),
+            (142.0, 23.0, 4.5, 0.5, 70.0, "Title"),
+            (106.0, 10.0, 3.5, 0.0, 46.0, "Number"),
+            (160.5, 10.0, 3.5, 0.5, 10.0, "SW-Sheet Format Size"),
+            (173.0, 10.0, 3.5, 0.5, 12.0, "Revision"),
+        ] {
+            text(x, y, size, prop(name), align, width, 0.0);
+        }
+        text(1.5, 44.0, 1.7, format!("{}\n{}", prop("Notes"), prop("Tolerances")), 0.0, 49.5, 4.2 / 1.7);
+        text(105.0, 2.5, 2.0, format!("SCALE {}", prop("SW-Sheet Scale")), 0.0, 22.0, 0.0);
+        text(128.0, 2.5, 2.0, format!("MASS {}", prop("SW-Mass")), 0.0, 29.0, 0.0);
+        text(158.0, 2.5, 2.0, format!("SHEET {} OF {}", prop("SW-Current Sheet"), prop("SW-Total Sheets")), 0.0, 21.0, 0.0);
+        out.push((at(109.0, h + 6.0), Kind::Projection));
+        out
     }
 
     pub fn ratio(&self) -> f64 {
@@ -654,6 +778,79 @@ impl Sheet {
         let used: Vec<&str> = self.items.iter().filter_map(|i| if let Kind::Datum { letter, .. } = &i.kind { Some(letter.as_str()) } else { None }).collect();
         ('A'..='Z').filter(|c| !"IOQ".contains(*c)).map(|c| c.to_string()).find(|c| !used.contains(&c.as_str())).unwrap_or_else(|| "Z".into())
     }
+}
+
+/// What a note can be linked to: as it is written, and as it is called.
+pub const PROPS: [(&str, &str); 22] = [
+    ("Company", "Company"),
+    ("Title", "Title"),
+    ("Number", "Dwg No."),
+    ("Revision", "Revision"),
+    ("DrawnBy", "Drawn"),
+    ("CheckedBy", "Checked"),
+    ("ApprovedBy", "Approved"),
+    ("Date", "Date"),
+    ("Material", "Material"),
+    ("Finish", "Finish"),
+    ("Notes", "Notes"),
+    ("Tolerances", "Tolerances"),
+    ("SW-Mass", "Mass"),
+    ("SW-Sheet Scale", "Sheet Scale"),
+    ("SW-Sheet Format Size", "Sheet Size"),
+    ("SW-Sheet Name", "Sheet Name"),
+    ("SW-Current Sheet", "Sheet Number"),
+    ("SW-Total Sheets", "Number of Sheets"),
+    ("SW-File Name", "File Name"),
+    ("SW-Model Name", "Part or Assembly Name"),
+    ("SW-Projection", "Type of Projection"),
+    ("SW-Units", "Units"),
+];
+
+/// How a note is linked to a property.
+pub fn prop(name: &str) -> String {
+    format!("$PRPSHEET:\"{name}\"")
+}
+
+/// The text of a note with its properties (`$PRP:"..."`, `$PRPSHEET:"..."`)
+/// replaced. Those that are not known stay as they were typed.
+pub fn expand(text: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(n) = rest.find("$PRP") {
+        out += &rest[..n];
+        rest = &rest[n..];
+        let found = ["$PRPSHEET:\"", "$PRP:\""].iter().find_map(|p| rest.strip_prefix(p)).and_then(|t| {
+            let end = t.find('"')?;
+            Some((get(&t[..end])?, &t[end + 1..]))
+        });
+        match found {
+            Some((value, after)) => {
+                out += &value;
+                rest = after;
+            }
+            None => {
+                out += "$PRP";
+                rest = &rest[4..];
+            }
+        }
+    }
+    out + rest
+}
+
+/// A sheet format as a file. Without changes to the title block it is what
+/// older versions wrote.
+pub fn format_to_json(s: &Sheet) -> String {
+    match &s.format {
+        Some(f) => serde_json::to_string_pretty(&(s.paper, &s.title, f)),
+        None => serde_json::to_string_pretty(&(s.paper, &s.title)),
+    }
+    .unwrap_or_default()
+}
+
+pub fn format_from_json(s: &str) -> Result<(Paper, Title, Option<Vec<Item>>), String> {
+    if let Ok((paper, title, f)) = serde_json::from_str::<(Paper, Title, Vec<Item>)>(s) {
+        return Ok((paper, title, Some(f)));
+    }
+    serde_json::from_str::<(Paper, Title)>(s).map(|(p, t)| (p, t, None)).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -780,6 +977,36 @@ mod tests {
             let back = v.from_sheet(v.to_sheet(q, 0.5), 0.5);
             assert!(back.distance(q) < 1e-9, "{q} {back}");
         }
+    }
+
+    #[test]
+    fn properties_in_notes() {
+        let get = |n: &str| (n == "Title").then(|| "Lid $PRP".to_string());
+        assert_eq!(expand("A $PRPSHEET:\"Title\" B $PRP:\"Title\"!", &get), "A Lid $PRP B Lid $PRP!");
+        assert_eq!(expand("$PRP:\"Nothing\" $PRP:\"Title", &get), "$PRP:\"Nothing\" $PRP:\"Title");
+    }
+
+    #[test]
+    fn formats() {
+        let mut d = Drawing::new("t");
+        let s = d.sheet_mut();
+        let old = format_to_json(s);
+        assert_eq!(format_from_json(&old).unwrap(), (s.paper, s.title.clone(), None));
+        s.format = Some(s.standard_format().into_iter().enumerate().map(|(i, (pos, kind))| Item { id: i as u32 + 9, view: None, pos, kind }).collect());
+        assert!(format_from_json(&format_to_json(s)).unwrap().2 == s.format);
+        // All of it is on the paper, also on other papers.
+        for p in Paper::ALL {
+            s.refit(|s| s.paper = p);
+            assert!(s.format.iter().flatten().all(|i| i.pos.x > 0.0 && i.pos.y > 0.0 && i.pos.x < p.size().x && i.pos.y < p.size().y), "{p:?}");
+        }
+        s.refit(|s| s.paper = Paper::A4);
+        for (i, (pos, _)) in s.format.clone().unwrap().iter().zip(s.standard_format()) {
+            assert!(i.pos.distance(pos) < 1e-9);
+        }
+        s.refit(|s| s.title.margin = Some(5.0));
+        assert!(s.format.as_ref().unwrap()[0].pos.distance(DVec2::new(117.0 - 5.0, 5.0)) < 1e-9, "{:?}", s.format.as_ref().unwrap()[0].pos);
+        let (back, _) = Drawing::from_json(&d.to_json(&Document::new("p"))).unwrap();
+        assert!(back == d);
     }
 
     #[test]

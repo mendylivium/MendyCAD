@@ -1,0 +1,149 @@
+; The Windows installer. For the current user only, so it needs no
+; administrator. Made by:
+;   makensis -DVERSION=1.2.3 -DSOURCE=<folder with mendy-cad.exe> -DOUT=<setup.exe> mendy-cad.nsi
+Unicode true
+!ifndef VERSION
+  !error "VERSION is not defined"
+!endif
+!ifndef SOURCE
+  !error "SOURCE is not defined"
+!endif
+!ifndef OUT
+  !define OUT "mendy-cad-setup.exe"
+!endif
+
+!include MUI2.nsh
+!include FileFunc.nsh
+!include x64.nsh
+!include WinVer.nsh
+
+!define APP "Mendy CAD"
+!define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\MendyCAD"
+
+Name "${APP}"
+OutFile "${OUT}"
+InstallDir "$LOCALAPPDATA\Programs\Mendy CAD"
+InstallDirRegKey HKCU "${UNINST}" "InstallLocation"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+BrandingText "${APP} ${VERSION}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey ProductName "${APP}"
+VIAddVersionKey FileDescription "${APP} Setup"
+VIAddVersionKey FileVersion "${VERSION}"
+VIAddVersionKey ProductVersion "${VERSION}"
+VIAddVersionKey LegalCopyright "GPL-3.0"
+
+!define MUI_ICON "mendy-cad.ico"
+!define MUI_UNICON "mendy-cad.ico"
+!define MUI_COMPONENTSPAGE_NODESC
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\mendy-cad.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Run ${APP}"
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+; The program cannot be replaced while it runs.
+!macro WaitClosed un
+Function ${un}WaitClosed
+  again:
+  IfFileExists "$INSTDIR\mendy-cad.exe" 0 done
+  ClearErrors
+  FileOpen $0 "$INSTDIR\mendy-cad.exe" a
+  IfErrors 0 free
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APP} is running. Save your work, close it, and press Retry." /SD IDCANCEL IDRETRY again
+  SetErrorLevel 2
+  Quit
+  free:
+  FileClose $0
+  done:
+FunctionEnd
+!macroend
+!insertmacro WaitClosed ""
+!insertmacro WaitClosed "un."
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "${APP} needs 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
+!macro Type ext name
+  WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}" "" "${name}"
+  WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}\DefaultIcon" "" '"$INSTDIR\mendy-cad.exe",0'
+  WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}\shell\open\command" "" '"$INSTDIR\mendy-cad.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\.${ext}" "" "MendyCAD.${ext}"
+!macroend
+
+!macro UnType ext
+  DeleteRegKey HKCU "Software\Classes\MendyCAD.${ext}"
+  ; Only if it is still ours.
+  ReadRegStr $0 HKCU "Software\Classes\.${ext}" ""
+  StrCmp $0 "MendyCAD.${ext}" 0 +2
+  DeleteRegKey HKCU "Software\Classes\.${ext}"
+!macroend
+
+Section "${APP}" Main
+  SectionIn RO
+  Call WaitClosed
+  SetOutPath "$INSTDIR"
+  File "${SOURCE}/mendy-cad.exe"
+  ; The Visual C++ runtime, so that nothing else must be installed.
+  File /nonfatal "${SOURCE}/*.dll"
+  File "/oname=LICENSE.txt" "../../LICENSE.txt"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\mendy-cad.exe"
+
+  WriteRegStr HKCU "${UNINST}" "DisplayName" "${APP}"
+  WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINST}" "DisplayIcon" "$INSTDIR\mendy-cad.exe"
+  WriteRegStr HKCU "${UNINST}" "Publisher" "mendylivium"
+  WriteRegStr HKCU "${UNINST}" "URLInfoAbout" "https://github.com/mendylivium/MendyCAD"
+  WriteRegStr HKCU "${UNINST}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINST}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINST}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" "$0"
+SectionEnd
+
+Section "Desktop shortcut" Desktop
+  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\mendy-cad.exe"
+SectionEnd
+
+Section "Open Mendy CAD files by double-click" Types
+  !insertmacro Type mendy "Mendy CAD Part"
+  !insertmacro Type mendyasm "Mendy CAD Assembly"
+  !insertmacro Type mendydrw "Mendy CAD Drawing"
+  ${RefreshShellIcons}
+SectionEnd
+
+Section "Uninstall"
+  Call un.WaitClosed
+  ; Only what was installed: the folder may hold files of the user.
+  Delete "$INSTDIR\mendy-cad.exe"
+  Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\concrt140.dll"
+  Delete "$INSTDIR\msvcp140*.dll"
+  Delete "$INSTDIR\vccorlib140.dll"
+  Delete "$INSTDIR\vcruntime140*.dll"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$DESKTOP\${APP}.lnk"
+  !insertmacro UnType mendy
+  !insertmacro UnType mendyasm
+  !insertmacro UnType mendydrw
+  DeleteRegKey HKCU "${UNINST}"
+  ${RefreshShellIcons}
+SectionEnd

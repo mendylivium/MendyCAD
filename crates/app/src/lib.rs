@@ -10,6 +10,7 @@ mod drawing;
 mod equations_ui;
 mod evaluate;
 mod extra_ui;
+mod field_eq;
 mod home;
 mod icons;
 #[cfg(not(target_arch = "wasm32"))]
@@ -175,6 +176,11 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
     use bevy::render::view::screenshot::{Screenshot, save_to_disk};
     *frame += 1;
     if *frame == 2 {
+        // Double-clicked in the file manager.
+        if let Some(path) = std::env::args_os().nth(1).filter(|a| !a.to_string_lossy().starts_with('-')) {
+            let path = std::path::PathBuf::from(path);
+            cad.open_next = Some(std::path::absolute(&path).unwrap_or(path));
+        }
         if let Ok(path) = std::env::var("MENDY_OPEN") {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
             let name = path.rsplit('/').next().unwrap_or_default().to_string();

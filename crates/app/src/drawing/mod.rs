@@ -1,5 +1,6 @@
 //! Drawings: the document that is open, its views, files and printing.
 
+mod format;
 pub mod layout;
 mod ui;
 
@@ -77,6 +78,10 @@ enum Drag {
     Pan,
     /// Something of the sheet, and where in it the mouse took hold.
     Move(Owner, DVec2),
+    /// A point of a line.
+    Point(u32, usize),
+    /// A frame around what is to be chosen, from here.
+    Frame(DVec2),
 }
 
 pub struct Dwg {
@@ -109,11 +114,32 @@ pub struct Dwg {
     mass: Option<(u64, f64)>,
     /// Value of a dimension of the part that is being typed.
     typing: Option<(u32, String)>,
+    /// Edit Sheet Format is on.
+    format: bool,
+    /// The text of the chosen note wants the keyboard.
+    focus: bool,
 }
 
 impl Dwg {
+    /// Begin or end Edit Sheet Format.
+    fn edit_format(&mut self, on: bool) {
+        self.set_tool(Tool::Select);
+        self.sel.clear();
+        self.drag = None;
+        if on && self.d.sheet().format.is_none() {
+            let list = self.d.sheet().standard_format();
+            let list = list.into_iter().map(|(pos, kind)| Item { id: self.d.new_id(), view: None, pos, kind }).collect();
+            self.d.sheet_mut().format = Some(list);
+        }
+        if on {
+            self.d.sheet_mut().title.shown = true;
+        }
+        self.format = on;
+        self.laid = None;
+    }
+
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false }
     }
 
     fn set_tool(&mut self, t: Tool) {
@@ -210,7 +236,7 @@ impl Dwg {
         match &self.laid {
             Some((d, v, l)) if *d == self.d && *v == cad.out_version => l.clone(),
             _ => {
-                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass }));
+                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass, format: self.format }));
                 self.laid = Some((self.d.clone(), cad.out_version, l.clone()));
                 l
             }
@@ -225,7 +251,7 @@ impl Dwg {
             .map(|i| {
                 self.d.active = i;
                 self.refresh(cad, kernel);
-                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass })
+                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass, format: false })
             })
             .collect();
         self.d.active = active;
@@ -522,7 +548,7 @@ fn export(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, what: Output) {
 /// The title block of the sheet, as a file for other drawings.
 fn save_format(dwg: &Dwg, cad: &mut Cad) {
     let sheet = dwg.d.sheet();
-    let Ok(json) = serde_json::to_string_pretty(&(sheet.paper, &sheet.title)) else { return };
+    let json = format_to_json(sheet);
     if platform::WEB {
         platform::download(&format!("{}.{FORMAT_EXT}", dwg.d.name), json.as_bytes());
         return;
@@ -535,14 +561,18 @@ fn save_format(dwg: &Dwg, cad: &mut Cad) {
 }
 
 pub fn format_opened(cad: &mut Cad, file: platform::Opened) {
-    let read = file.text.and_then(|s| serde_json::from_str::<(Paper, Title)>(&s).map_err(|e| e.to_string()));
+    let read = file.text.and_then(|s| format_from_json(&s));
     match read {
-        Ok((paper, title)) => {
+        Ok((paper, title, format)) => {
             if let Some(dwg) = &mut cad.drawing {
                 let before = dwg.d.clone();
+                let format = format.map(|f| f.into_iter().map(|i| Item { id: dwg.d.new_id(), view: None, ..i }).collect());
                 let sheet = dwg.d.sheet_mut();
                 sheet.paper = paper;
                 sheet.title = title;
+                sheet.format = format;
+                dwg.edit_format(false);
+                dwg.fit = true;
                 dwg.undo.push(before);
                 dwg.redo.clear();
                 dwg.dirty = true;

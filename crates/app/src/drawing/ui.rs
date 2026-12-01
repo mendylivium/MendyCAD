@@ -66,6 +66,10 @@ fn doc_tab(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Respons
 /// Everything, while a drawing is in front.
 pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut TitleBar, quit: &mut bool) {
     let Some(mut dwg) = cad.drawing.take() else { return };
+    // Undone, or another sheet came to the front.
+    if dwg.format && dwg.d.sheet().format.is_none() {
+        dwg.edit_format(false);
+    }
     let before = dwg.d.clone();
     let mut act = Act::None;
     menu_bar(root, &mut dwg, cad, bar, quit, &mut act);
@@ -85,6 +89,9 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     side_panel(root, &mut dwg, cad, &kernel.0);
     canvas(root, &mut dwg, cad, &kernel.0);
     keyboard(root.ctx(), &mut dwg, &mut act);
+    if dwg.format && !super::format::allowed(dwg.tool) {
+        dwg.set_tool(Tool::Select);
+    }
     match act {
         Act::Pdf => export(&mut dwg, cad, &kernel.0, Output::Pdf),
         Act::Print => export(&mut dwg, cad, &kernel.0, Output::Print),
@@ -177,6 +184,8 @@ const TOOLS: &[(Tab, &str, Tool, &str)] = &[
 
 fn hint(dwg: &Dwg) -> &'static str {
     match dwg.tool {
+        Tool::Select if dwg.format => "Drag lines, their ends, and texts. Double-click a text to edit it. A drag over an empty place chooses what lies in it.",
+        Tool::Note if dwg.format => "Click the place of the text.",
         Tool::Select => "Drag views and annotations. Middle-drag pans, the wheel zooms, F fits.",
         Tool::View(..) => "Click where to place the view.",
         Tool::Holes => "Click the corner or edge to measure from, then the place of the table.",
@@ -231,6 +240,12 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                         delete(dwg);
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button(if dwg.format { "Sheet" } else { "Sheet Format" }).clicked() {
+                        let on = !dwg.format;
+                        dwg.edit_format(on);
+                        ui.close();
+                    }
                 });
                 ui.menu_button("View", |ui| {
                     if ui.button("Zoom to Fit    F").clicked() {
@@ -242,7 +257,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                         ui.close();
                     }
                 });
-                ui.menu_button("Insert", |ui| {
+                ui.add_enabled_ui(!dwg.format, |ui| ui.menu_button("Insert", |ui| {
                     if ui.button("Standard 3 View").clicked() {
                         standard_views(dwg, cad, false);
                         ui.close();
@@ -280,7 +295,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                         add_sheet(dwg);
                         ui.close();
                     }
-                });
+                }));
                 ui.menu_button("Help", |ui| {
                     if ui.button("Keyboard Shortcuts / About").clicked() {
                         cad.about = true;
@@ -330,6 +345,10 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
         egui::ScrollArea::horizontal().id_salt("dwg_cm").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(68.0);
+                if dwg.format {
+                    super::format::buttons(ui, dwg);
+                    return;
+                }
                 match dwg.tab {
                     Tab::Drawing => {
                         if picture_button(ui, "Standard\n3 View", None, false, "Front, top and right views of the part.") {
@@ -375,6 +394,10 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            if dwg.format {
+                let _ = tab(ui, "Sheet Format", true);
+                return;
+            }
             for (t, name) in [(Tab::Drawing, "Drawing"), (Tab::Annotation, "Annotation"), (Tab::Sketch, "Sketch")] {
                 if tab(ui, name, dwg.tab == t).clicked() {
                     dwg.tab = t;
@@ -389,7 +412,7 @@ fn tab(ui: &mut egui::Ui, name: &str, on: bool) -> egui::Response {
     ui.add(egui::Button::new(text).fill(if on { Color32::WHITE } else { Color32::from_rgb(240, 241, 243) }).stroke(if on { Stroke::new(1.0, LINE) } else { Stroke::NONE }).corner_radius(0).min_size(vec2(78.0, 22.0)))
 }
 
-fn picture_button(ui: &mut egui::Ui, label: &str, t: Option<Tool>, on: bool, tip: &str) -> bool {
+pub(super) fn picture_button(ui: &mut egui::Ui, label: &str, t: Option<Tool>, on: bool, tip: &str) -> bool {
     picture_response(ui, label, t, on, tip).clicked()
 }
 
@@ -572,7 +595,7 @@ fn status_bar(ui: &mut egui::Ui, dwg: &Dwg, cad: &Cad) {
             ui.label(egui::RichText::new(msg).size(12.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let s = dwg.d.sheet();
-                ui.label(egui::RichText::new(format!("{}   {}   Editing {}", scale_text(s.ratio()), s.paper.label(), s.name)).size(12.0));
+                ui.label(egui::RichText::new(format!("{}   {}   Editing {}", scale_text(s.ratio()), s.paper.label(), if dwg.format { "Sheet Format" } else { &s.name })).size(12.0));
             });
         });
     });
@@ -584,19 +607,22 @@ fn sheet_tabs(ui: &mut egui::Ui, dwg: &mut Dwg) {
             for i in 0..dwg.d.sheets.len() {
                 let r = ui.selectable_label(dwg.d.active == i, dwg.d.sheets[i].name.clone());
                 if r.clicked() {
+                    dwg.edit_format(false);
                     dwg.d.active = i;
-                    dwg.sel.clear();
-                    dwg.set_tool(Tool::Select);
                     dwg.fit = true;
                 }
                 let mut gone = false;
                 r.context_menu(|ui| {
+                    if dwg.d.active == i {
+                        super::format::menu_item(ui, dwg);
+                    }
                     if dwg.d.sheets.len() > 1 && ui.button("Delete Sheet").clicked() {
                         gone = true;
                         ui.close();
                     }
                 });
                 if gone {
+                    dwg.edit_format(false);
                     dwg.d.sheets.remove(i);
                     dwg.d.active = dwg.d.active.min(dwg.d.sheets.len() - 1);
                     dwg.sel.clear();
@@ -611,9 +637,10 @@ fn sheet_tabs(ui: &mut egui::Ui, dwg: &mut Dwg) {
 }
 
 fn add_sheet(dwg: &mut Dwg) {
+    dwg.edit_format(false);
     let mut s = Sheet::new(&format!("Sheet{}", dwg.d.sheets.len() + 1));
     let old = dwg.d.sheet();
-    (s.paper, s.scale, s.third_angle, s.title) = (old.paper, old.scale, old.third_angle, old.title.clone());
+    (s.paper, s.scale, s.third_angle, s.title, s.format) = (old.paper, old.scale, old.third_angle, old.title.clone(), old.format.clone());
     dwg.d.sheets.push(s);
     dwg.d.active = dwg.d.sheets.len() - 1;
     dwg.sel.clear();
@@ -638,7 +665,7 @@ fn add_revisions(dwg: &mut Dwg) {
 /// last one, which usually is the isometric one).
 fn add_bodies(dwg: &mut Dwg, cad: &mut Cad) {
     let sheet = dwg.d.sheet().clone();
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0 };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
     let list = layout::bodies(&src);
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
     let size = sheet.paper.size();
@@ -663,7 +690,7 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
     let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key } = i.kind { Some(key) } else { None }).collect();
     let mut new = vec![];
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0 };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
     for w in sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }) {
         for (key, pos) in layout::model_items(&src, &sheet, w) {
             if !used.contains(&key) {
@@ -679,17 +706,28 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     dwg.sel.clear();
 }
 
-fn add(dwg: &mut Dwg, view: Option<u32>, pos: DVec2, kind: Kind) {
+pub(super) fn add(dwg: &mut Dwg, view: Option<u32>, pos: DVec2, kind: Kind) {
     let id = dwg.d.new_id();
-    dwg.d.sheet_mut().items.push(Item { id, view, pos, kind });
+    let format = dwg.format;
+    let s = dwg.d.sheet_mut();
+    match &mut s.format {
+        Some(f) if format => f.push(Item { id, view: None, pos, kind }),
+        _ => s.items.push(Item { id, view, pos, kind }),
+    }
     dwg.sel = vec![Owner::Item(id)];
 }
 
-fn delete(dwg: &mut Dwg) {
+pub(super) fn delete(dwg: &mut Dwg) {
     for s in std::mem::take(&mut dwg.sel) {
         match s {
             Owner::View(id) => dwg.d.sheet_mut().remove_view(id),
-            Owner::Item(id) => dwg.d.sheet_mut().items.retain(|i| i.id != id),
+            Owner::Item(id) => {
+                let s = dwg.d.sheet_mut();
+                s.items.retain(|i| i.id != id);
+                if let Some(f) = &mut s.format {
+                    f.retain(|i| i.id != id);
+                }
+            }
             Owner::Sheet => {}
         }
     }
@@ -735,6 +773,7 @@ fn side_panel(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) 
             match dwg.sel.last().copied() {
                 Some(Owner::View(id)) => view_properties(ui, dwg, id),
                 Some(Owner::Item(id)) => item_properties(ui, dwg, cad, id),
+                _ if dwg.format => super::format::properties(ui, dwg),
                 _ => sheet_properties(ui, dwg),
             }
         });
@@ -768,6 +807,14 @@ fn tree(ui: &mut egui::Ui, dwg: &mut Dwg) {
         if resp.clicked() {
             dwg.set_tool(Tool::Select);
             dwg.sel = if o == Owner::Sheet { vec![] } else { vec![o] };
+            if dwg.format && o != Owner::Sheet {
+                dwg.edit_format(false);
+                dwg.sel = vec![o];
+            }
+        }
+        if o == Owner::Sheet {
+            resp.context_menu(|ui| super::format::menu_item(ui, dwg));
+            super::format::tree_row(ui, dwg);
         }
     }
     ui.spacing_mut().item_spacing.y = 4.0;
@@ -781,7 +828,7 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     });
 }
 
-fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, list: &[(T, String)]) {
+pub(super) fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, list: &[(T, String)]) {
     let shown = list.iter().find(|x| x.0 == *value).map_or(String::new(), |x| x.1.clone());
     egui::ComboBox::from_id_salt(id.to_string()).width(ui.available_width() - 8.0).selected_text(shown).show_ui(ui, |ui| {
         for (v, name) in list {
@@ -800,7 +847,11 @@ fn sheet_properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
         let s = d.sheet_mut();
         text_row(ui, "Name", &mut s.name);
         ui.label("Sheet Size");
-        pick(ui, "paper", &mut s.paper, &Paper::ALL.map(|p| (p, p.label().to_string())));
+        let mut paper = s.paper;
+        pick(ui, "paper", &mut paper, &Paper::ALL.map(|p| (p, p.label().to_string())));
+        if paper != s.paper {
+            s.refit(|s| s.paper = paper);
+        }
         ui.label("Scale");
         pick(ui, "sheet_scale", &mut s.scale, &scales());
         ui.horizontal(|ui| {
@@ -819,11 +870,24 @@ fn sheet_properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
             d.decimals = n.round() as u32;
         }
     });
-    let s = d.sheet_mut();
+    let mut edit = false;
+    group_opt(ui, "Sheet Format", |ui| {
+        ui.checkbox(&mut d.sheet_mut().title.shown, "Display sheet format");
+        edit = ui.button("Edit Sheet Format").clicked();
+    });
+    if edit {
+        dwg.edit_format(true);
+        return;
+    }
+    let s = dwg.d.sheet_mut();
+    title_fields(ui, s);
+    revisions(ui, s);
+}
+
+/// What the title block says.
+pub(super) fn title_fields(ui: &mut egui::Ui, s: &mut Sheet) {
     group_opt(ui, "Title Block", |ui| {
         let t = &mut s.title;
-        ui.checkbox(&mut t.shown, "Border and title block");
-        ui.checkbox(&mut t.zones, "Zones");
         for (name, value) in [("Company", &mut t.company), ("Title", &mut t.title), ("Dwg No.", &mut t.number), ("Revision", &mut t.revision), ("Drawn", &mut t.drawn), ("Checked", &mut t.checked), ("Approved", &mut t.approved), ("Date", &mut t.date), ("Material", &mut t.material), ("Finish", &mut t.finish)] {
             text_row(ui, name, value);
         }
@@ -833,7 +897,6 @@ fn sheet_properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
         ui.add(egui::TextEdit::multiline(&mut t.tolerances).desired_rows(2).desired_width(f32::INFINITY));
         ui.label(egui::RichText::new("Empty fields show what the part says.").weak());
     });
-    revisions(ui, s);
 }
 
 fn revisions(ui: &mut egui::Ui, s: &mut Sheet) {
@@ -946,7 +1009,11 @@ fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32) {
 
 fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
     let decimals = dwg.d.decimals;
-    let Some(i) = dwg.d.sheet().items.iter().find(|i| i.id == id).cloned() else { return };
+    let Some(i) = dwg.d.sheet().item(id).cloned() else { return };
+    if dwg.format {
+        super::format::item_properties(ui, dwg, cad, i);
+        return;
+    }
     let measured = layout::measure(dwg.d.sheet(), &dwg.views, &i);
     if let Kind::ModelDim { key } = i.kind {
         model_dim_properties(ui, dwg, cad, id, key);
@@ -1020,7 +1087,10 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
             });
         }
         Kind::Note { text, size, .. } => group_opt(ui, "Note", |ui| {
-            ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY));
+            let r = ui.add(egui::TextEdit::multiline(text).desired_rows(4).desired_width(f32::INFINITY));
+            if std::mem::take(&mut dwg.focus) {
+                r.request_focus();
+            }
             num_field(ui, "Height", size, 0.5, 0.0..=100.0, "mm");
             ui.label(egui::RichText::new("0: the height of the document.").weak());
         }),
@@ -1061,7 +1131,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -1238,6 +1308,10 @@ fn canvas(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) {
     if hover.is_none() || dwg.tool == Tool::Select {
         preview(&p, dwg, cad, at, &px);
     }
+    if dwg.format {
+        super::format::marks(&p, dwg, at, &px);
+        super::format::corner(ui, dwg, area);
+    }
 }
 
 /// Has the tool not begun anything yet?
@@ -1315,6 +1389,9 @@ fn draw(p: &egui::Painter, prim: &Prim, px: &dyn Fn(DVec2) -> Pos2, zoom: f64, l
 fn anchor_at(dwg: &Dwg, q: DVec2, corners: bool) -> Option<(u32, Anchor)> {
     let reach = 7.0 / dwg.zoom;
     let sheet = dwg.d.sheet();
+    if dwg.format {
+        return None;
+    }
     let mut best: Option<(f64, u32, Anchor)> = None;
     for w in &sheet.views {
         let Some(shown) = dwg.views.get(&w.id) else { continue };
@@ -1356,6 +1433,9 @@ fn anchor_at(dwg: &Dwg, q: DVec2, corners: bool) -> Option<(u32, Anchor)> {
 
 /// The view under the mouse.
 fn view_at(dwg: &Dwg, q: DVec2) -> Option<u32> {
+    if dwg.format {
+        return None;
+    }
     let s = dwg.d.sheet();
     let boxes: Vec<(Owner, DVec2, DVec2)> = s.views.iter().filter_map(|w| { let (a, b) = layout::bounds(s, w, dwg.views.get(&w.id)?); Some((Owner::View(w.id), a, b)) }).collect();
     match hit_box(&boxes, q) {
@@ -1401,9 +1481,14 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
             let o = if dwg.tool == Tool::Select { hit(&laid, q, reach) } else if idle(dwg) { hit_text(&laid, q, reach) } else { None };
             Some((o?, q))
         });
+        // Before another line that ends there is taken.
+        let grip = start.filter(|_| dwg.format && dwg.tool == Tool::Select && !middle_down).and_then(|q| super::format::point_at(dwg, q));
+        let found = found.filter(|_| grip.is_none());
         dwg.drag = match found {
             Some((o, q)) => {
-                dwg.sel = vec![o];
+                if !dwg.sel.contains(&o) {
+                    dwg.sel = vec![o];
+                }
                 let place = match o {
                     Owner::View(id) => dwg.d.sheet().view(id).map(|w| w.pos),
                     Owner::Item(id) => item_place(dwg, id),
@@ -1411,8 +1496,12 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
                 };
                 place.map(|p| Drag::Move(o, q - p))
             }
+            None if dwg.format && dwg.tool == Tool::Select && !middle_down => start.map(Drag::Frame),
             None => Some(Drag::Pan),
         };
+        if let Some((id, n)) = grip {
+            dwg.drag = Some(Drag::Point(id, n));
+        }
     }
     if resp.dragged() {
         match (dwg.drag, at) {
@@ -1421,11 +1510,16 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
                 let zoom = dwg.zoom;
                 dwg.middle -= DVec2::new(d.x as f64, -d.y as f64) / zoom;
             }
-            (Some(Drag::Move(o, hold)), Some(q)) => move_to(dwg, o, q - hold),
+            (Some(Drag::Move(o, hold)), Some(q)) => move_chosen(dwg, o, q - hold),
+            (Some(Drag::Point(id, n)), Some(q)) => super::format::move_point(dwg, id, n, q),
             _ => {}
         }
     }
     if resp.drag_stopped() {
+        if let (Some(Drag::Frame(a)), Some(b)) = (dwg.drag, at) {
+            let laid = dwg.laid(cad, kernel);
+            dwg.sel = super::format::inside(&laid, a, b);
+        }
         dwg.drag = None;
     }
     if !crate::platform::WEB && dwg.tool == Tool::Select {
@@ -1434,6 +1528,7 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
             ui.ctx().data_mut(|d| d.insert_temp(id, (q, p)));
         }
         resp.context_menu(|ui| {
+            super::format::menu_item(ui, dwg);
             if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
                 if let Some((q, p)) = ui.ctx().data(|d| d.get_temp::<(DVec2, Pos2)>(id)) {
                     comment(dwg, cad, kernel, q, p);
@@ -1477,6 +1572,9 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
             Some(o) => dwg.sel = vec![o],
             None => dwg.sel.clear(),
         }
+        if resp.double_clicked() && matches!(dwg.sel[..], [Owner::Item(id)] if matches!(dwg.d.sheet().item(id), Some(Item { kind: Kind::Note { .. }, .. }))) {
+            dwg.focus = true;
+        }
         return;
     }
     tool_click(dwg, cad, q);
@@ -1490,7 +1588,7 @@ fn comment(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, q: DVec2, p: Pos2) {
         let laid = dwg.laid(cad, kernel);
         let what = match hit(&laid, q, 6.0 / dwg.zoom) {
             Some(Owner::View(id)) => dwg.d.sheet().view(id).map(|v| v.name.clone()),
-            Some(Owner::Item(id)) => dwg.d.sheet().items.iter().find(|i| i.id == id).map(|i| {
+            Some(Owner::Item(id)) => dwg.d.sheet().item(id).map(|i| {
                 let k = format!("{:?}", i.kind);
                 let k = k.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string();
                 match i.view.and_then(|v| dwg.d.sheet().view(v)) {
@@ -1512,7 +1610,7 @@ fn comment(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, q: DVec2, p: Pos2) {
 /// Where an annotation lies on the sheet.
 fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
     let s = dwg.d.sheet();
-    let i = s.items.iter().find(|i| i.id == id)?;
+    let i = s.item(id)?;
     Some(match i.view.and_then(|v| s.view(v)).filter(|_| !is_table(&i.kind)) {
         Some(w) => w.to_sheet(i.pos, s.scale_of(w)),
         None => i.pos,
@@ -1521,6 +1619,21 @@ fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
 
 fn is_table(k: &Kind) -> bool {
     matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable)
+}
+
+/// Moves something, and the annotations that were chosen with it.
+fn move_chosen(dwg: &mut Dwg, o: Owner, p: DVec2) {
+    if let Owner::Item(id) = o {
+        let Some(was) = item_place(dwg, id) else { return };
+        for s in dwg.sel.clone() {
+            if let (Owner::Item(x), true) = (s, s != o) {
+                if let Some(q) = item_place(dwg, x) {
+                    move_to(dwg, s, q + p - was);
+                }
+            }
+        }
+    }
+    move_to(dwg, o, p);
 }
 
 fn move_to(dwg: &mut Dwg, o: Owner, p: DVec2) {
@@ -1543,7 +1656,7 @@ fn move_to(dwg: &mut Dwg, o: Owner, p: DVec2) {
             }
         }
         Owner::Item(id) => {
-            let Some(i) = s.items.iter().find(|i| i.id == id).cloned() else { return };
+            let Some(i) = s.item(id).cloned() else { return };
             let pos = match i.view.and_then(|v| s.view(v)).filter(|_| !is_table(&i.kind)) {
                 Some(w) => w.from_sheet(p, s.scale_of(w)),
                 None => p,
@@ -1784,7 +1897,8 @@ fn attached_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
                 let pos = view.map_or(q, |w| w.from_sheet(q, sheet.scale_of(w)));
                 let id = view.map(|w| w.id);
                 dwg.set_tool(Tool::Select);
-                add(dwg, id, pos, Kind::Note { text: "NOTE".into(), size: 0.0, to: None });
+                add(dwg, id, pos, Kind::Note { text: "NOTE".into(), size: 0.0, to: None, look: Look::default() });
+                dwg.focus = true;
                 return;
             }
             None => {
@@ -1807,7 +1921,7 @@ fn attached(dwg: &Dwg, q: DVec2) -> Option<(Kind, DVec2)> {
     let pos = w.from_sheet(q, sheet.scale_of(w));
     let count = sheet.items.iter().filter(|i| matches!(i.kind, Kind::Balloon { .. })).count();
     Some(match dwg.tool {
-        Tool::Note => (Kind::Note { text: "NOTE".into(), size: 0.0, to: Some(to) }, pos),
+        Tool::Note => (Kind::Note { text: "NOTE".into(), size: 0.0, to: Some(to), look: Look::default() }, pos),
         Tool::Balloon => (Kind::Balloon { text: (count + 1).to_string(), to }, pos),
         Tool::Callout => (Kind::Callout { to, text: String::new() }, pos),
         Tool::Datum => (Kind::Datum { letter: sheet.next_datum(), to }, pos),
@@ -1832,6 +1946,9 @@ fn finish_view(dwg: &mut Dwg, kind: ViewKind, parent: u32, r: DVec3, u: DVec3, p
 /// A corner, center or middle of an edge near the mouse, or the place itself.
 fn snap(dwg: &Dwg, q: DVec2) -> DVec2 {
     let sheet = dwg.d.sheet();
+    if dwg.format {
+        return super::format::snap(dwg, q, None);
+    }
     let Some((id, a)) = anchor_at(dwg, q, true) else { return q };
     let (Some(w), Some(s)) = (sheet.view(id), dwg.views.get(&id)) else { return q };
     let p = point_of(w, &s.p, &a).unwrap_or_default();
@@ -1839,7 +1956,7 @@ fn snap(dwg: &Dwg, q: DVec2) -> DVec2 {
 }
 
 /// Nearly level or upright lines become so.
-fn straight(a: DVec2, b: DVec2) -> DVec2 {
+pub(super) fn straight(a: DVec2, b: DVec2) -> DVec2 {
     let d = b - a;
     if d.x.abs() < d.y.abs() * 0.12 {
         DVec2::new(a.x, b.y)
@@ -1987,12 +2104,19 @@ fn sketch_click(dwg: &mut Dwg, q: DVec2) {
             (0..=64).map(|i| a + DVec2::from_angle(std::f64::consts::TAU * i as f64 / 64.0) * r).collect()
         }
     };
-    add_line(dwg, pts);
+    if dwg.format && dwg.tool == Tool::Rectangle {
+        super::format::add_lines(dwg, pts);
+        dwg.clicks.clear();
+    } else {
+        add_line(dwg, pts);
+    }
 }
 
 fn finish_line(dwg: &mut Dwg) {
     let pts = std::mem::take(&mut dwg.clicks);
-    if pts.len() > 1 {
+    if pts.len() > 1 && dwg.format {
+        super::format::add_lines(dwg, pts);
+    } else if pts.len() > 1 {
         add_line(dwg, pts);
     }
     dwg.clicks.clear();
@@ -2093,7 +2217,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     };
     if let Some((view, pos, kind)) = coming {
         let mut laid = layout::Laid::default();
-        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0 };
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
         layout::item(&src, sheet, &Item { id: u32::MAX, view: Some(view), pos, kind }, &mut laid);
         for (_, prim) in &laid.prims {
             draw(p, prim, px, dwg.zoom, Some(blue.color));

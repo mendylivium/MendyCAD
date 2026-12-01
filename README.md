@@ -130,9 +130,11 @@ thicker by the sheet, so round its edges. Scale is the same in all directions.
 ## Install
 
 1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
-   - **Windows:** `mendy-cad-windows-x64.zip`
+   - **Windows:** `mendy-cad-windows-x64-setup.exe` (or the `.zip`, to run it without installing)
    - **Linux:** `mendy-cad-linux-x64.tar.gz`
-2. Extract it. On Windows, run `mendy-cad.exe`; there is no installer.
+2. On Windows, run the installer. It needs no administrator, and opens `.mendy`,
+   `.mendyasm` and `.mendydrw` files by double-click. Windows may warn about a program
+   it does not know. On Linux, extract the archive.
 
 On Linux, starting with version 0.1.5, the included script adds Mendy CAD and
 its icon to the applications menu:
