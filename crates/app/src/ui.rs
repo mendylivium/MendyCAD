@@ -559,7 +559,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             crate::ai::toggle(ui, cad);
             crate::donate::button(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
-            titlebar::controls(ui, bar, &title);
+            titlebar::controls(ui, bar, cad, &title);
         });
     });
 }
@@ -631,171 +631,18 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll").auto_shrink([false, true]);
         scroll.show(ui, |ui| ui.horizontal(|ui| {
             ui.set_min_height(68.0);
-            let in_sketch = cad.sketch.is_some();
-            let big = 30.0;
-            let tool = cad.sketch.as_ref().map(|s| s.tool);
-            match cad.cm_tab {
-                CmTab::Features => {
-                    let pm_free = cad.pm.is_none();
-                    let b = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, c: CadCmd, tip: &str| {
-                        if icon_button(ui, i, big, Some(l), cad.pm.as_ref().is_some_and(|p| p.cmd == c), pm_free || cad.pm.as_ref().is_some_and(|p| p.cmd == c), tip).clicked() {
-                            commands::start_command(cad, c);
-                        }
-                    };
-                    let _ = &b;
-                    let on = pm_free;
-                    type C = CadCmd;
-                    use mendy_document::extra::ExtraKind as X;
-                    flyout(ui, cad, "boss", on, big, &[(Icon::Extrude, "Extruded\nBoss/Base", Act::Cmd(C::ExtrudeBoss), "Extrudes a sketch in one or two directions to create a solid feature.")]);
-                    flyout(ui, cad, "boss2", on, big, &[(Icon::Revolve, "Revolved\nBoss/Base", Act::Cmd(C::RevolveBoss), "Revolves a sketch around an axis (a centerline)."), (Icon::Sweep, "Swept\nBoss/Base", Act::Cmd(C::SweepBoss), "Sweeps a closed profile along a path or a helix."), (Icon::Loft, "Lofted\nBoss/Base", Act::Cmd(C::LoftBoss), "Adds material between two or more profiles.")]);
-                    ui.separator();
-                    flyout(ui, cad, "cut", on, big, &[(Icon::Cut, "Extruded\nCut", Act::Cmd(C::ExtrudeCut), "Cuts a solid model by extruding a sketched profile.")]);
-                    flyout(ui, cad, "hole", on, big, &[(Icon::Hole, "Hole\nWizard", Act::Cmd(C::HoleWizard), "Inserts holes (simple, counterbore, countersink) on a planar face."), (Icon::Thread, "Thread", Act::Cmd(C::Extra(X::Thread)), "Cuts a helical thread on a shaft or in a hole.")]);
-                    flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles.")]);
-                    ui.separator();
-                    flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
-                    flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
-                    flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
-                    flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
-                    flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
-                    ui.separator();
-                    flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
-                    flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points.")]);
-                    let _ = in_sketch;
-                }
-                CmTab::Sketch => {
-                    let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
-                    if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
-                        sketch_button(cad);
-                    }
-                    if icon_button(ui, Icon::SmartDim, big, Some("Smart\nDimension"), tool == Some(SketchTool::SmartDim), in_sketch, "Creates a dimension for one or more selected entities.").clicked() {
-                        set_tool(cad, SketchTool::SmartDim);
-                    }
-                    ui.separator();
-                    let t = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, st: SketchTool, tip: &str| {
-                        if icon_button(ui, i, big * 0.8, Some(l), tool == Some(st), in_sketch, tip).clicked() {
-                            set_tool(cad, st);
-                        }
-                    };
-                    let _ = &t;
-                    use mendy_document::shapes::Shape as S;
-                    type T = SketchTool;
-                    let (on, sz) = (in_sketch, big * 0.8);
-                    flyout(ui, cad, "line", on, sz, &[(Icon::Line, "Line", Act::Tool(T::Line), "Sketches a line. Press A for a tangent arc."), (Icon::Centerline, "Centerline", Act::Tool(T::Centerline), "Sketches a construction line."), (Icon::MidLine, "Midpoint\nLine", Act::Tool(T::Shape(S::MidpointLine)), S::MidpointLine.hint())]);
-                    flyout(ui, cad, "rect", on, sz, &[
-                        (Icon::Rect, "Corner\nRectangle", Act::Tool(T::CornerRect), "Click two opposite corners."),
-                        (Icon::CenterRect, "Center\nRectangle", Act::Tool(T::CenterRect), "Click the center, then a corner."),
-                        (Icon::Rect3, "3 Point Corner\nRectangle", Act::Tool(T::Shape(S::Rect3Corner)), S::Rect3Corner.hint()),
-                        (Icon::Rect3Center, "3 Point Center\nRectangle", Act::Tool(T::Shape(S::Rect3Center)), S::Rect3Center.hint()),
-                        (Icon::Parallelogram, "Parallelogram", Act::Tool(T::Shape(S::Parallelogram)), S::Parallelogram.hint()),
-                    ]);
-                    flyout(ui, cad, "slot", on, sz, &[
-                        (Icon::Slot, "Straight\nSlot", Act::Tool(T::Slot), "Click both centers, then the width."),
-                        (Icon::Slot, "Centerpoint\nSlot", Act::Tool(T::Shape(S::SlotCenter)), S::SlotCenter.hint()),
-                        (Icon::SlotArc, "3 Point\nArc Slot", Act::Tool(T::Shape(S::SlotArc3)), S::SlotArc3.hint()),
-                        (Icon::SlotArc, "Centerpoint\nArc Slot", Act::Tool(T::Shape(S::SlotArc)), S::SlotArc.hint()),
-                    ]);
-                    flyout(ui, cad, "circle", on, sz, &[(Icon::Circle, "Circle", Act::Tool(T::Circle), "Click the center, then the radius."), (Icon::PerimeterCircle, "Perimeter\nCircle", Act::Tool(T::Shape(S::PerimeterCircle)), S::PerimeterCircle.hint())]);
-                    flyout(ui, cad, "arc", on, sz, &[(Icon::Arc, "Centerpoint\nArc", Act::Tool(T::Arc), "Click the center, the start, then the end."), (Icon::TangentArc, "Tangent\nArc", Act::Tool(T::TangentArc), "Click the end of a line or arc, then the end of the new arc."), (Icon::Arc3, "3 Point\nArc", Act::Tool(T::Shape(S::Arc3)), S::Arc3.hint())]);
-                    flyout(ui, cad, "ellipse", on, sz, &[(Icon::Ellipse, "Ellipse", Act::Tool(T::Shape(S::Ellipse)), S::Ellipse.hint())]);
-                    flyout(ui, cad, "polygon", on, sz, &[(Icon::Polygon, "Polygon", Act::Tool(T::Shape(S::Polygon)), S::Polygon.hint())]);
-                    flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Curve, "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x).")]);
-                    flyout(ui, cad, "point", on, sz, &[(Icon::Point, "Point", Act::Tool(T::Point), "Sketches a point."), (Icon::Text, "Text", Act::Tool(T::Text), "Sketches text that can be extruded or cut. Supports variables.")]);
-                    ui.separator();
-                    flyout(ui, cad, "skfillet", on, sz, &[(Icon::SkFillet, "Sketch\nFillet", Act::Tool(T::Fillet), "Rounds the corner of two lines."), (Icon::Chamfer, "Sketch\nChamfer", Act::Tool(T::Chamfer), "Bevels the corner of two lines.")]);
-                    flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Split, "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there.")]);
-                    flyout(ui, cad, "convert", on, sz, &[(Icon::Convert, "Convert\nEntities", Act::Tool(T::Convert), "Projects model edges onto the sketch plane.")]);
-                    flyout(ui, cad, "offset", on, sz, &[(Icon::Offset, "Offset\nEntities", Act::Tool(T::Offset), "Offsets a chain of entities.")]);
-                    flyout(ui, cad, "mirror", on, sz, &[(Icon::Mirror, "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::LinearPattern, "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::CircularPattern, "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
-                    flyout(ui, cad, "move", on, sz, &[(Icon::Move, "Move\nEntities", Act::Xf(Xform::Move), "Moves entities."), (Icon::CopyBody, "Copy\nEntities", Act::Xf(Xform::Copy), "Copies entities."), (Icon::Rotate, "Rotate\nEntities", Act::Xf(Xform::Rotate), "Rotates entities."), (Icon::Scale, "Scale\nEntities", Act::Xf(Xform::Scale), "Scales entities.")]);
-                    ui.separator();
-                    if icon_button(ui, Icon::Construction, big * 0.8, Some("Construction\nGeometry"), false, in_sketch && !cad.selection.is_empty(), "Toggles selected entities between sketch and construction geometry.").clicked() {
-                        toggle_construction(cad);
-                    }
-                    flyout(ui, cad, "relations", on, sz, &[
-                        (Icon::Relations, "Display/Delete\nRelations", Act::Relations, "Lists the relations of the sketch."),
-                        (Icon::Eye, "Show/Hide\nRelations", Act::ShowRelations, "Shows or hides the relation symbols."),
-                        (Icon::SmartDim, "Fully Define\nSketch", Act::FullyDefine, "Adds the relations and dimensions that are missing."),
-                        (Icon::Check2, "Repair\nSketch", Act::Repair, "Finds gaps, small, overlapping and crossing entities, shows them one by one, and closes them."),
-                    ]);
-                }
-                CmTab::Surfaces => {
-                    use mendy_document::extra::ExtraKind as X;
-                    let on = cad.pm.is_none();
-                    use mendy_document::extra::SurfOp as S;
-                    let a = |o: S| Act::Cmd(CadCmd::Extra(X::Surf(o)));
-                    flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
-                    flyout(ui, cad, "surf_rev", on, big, &[(Icon::Revolve, "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
-                    flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Sweep, "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
-                    flyout(ui, cad, "surf_loft", on, big, &[(Icon::Loft, "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
-                    flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::Freeform, "Freeform", a(S::Freeform), "Pushes a face out, or in, at points of it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
-                    flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
-                    flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
-                    ui.separator();
-                    flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
-                    flyout(ui, cad, "surf_ext", on, big, &[(Icon::Extend, "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
-                    flyout(ui, cad, "surf_trim", on, big, &[(Icon::Trim, "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
-                    flyout(ui, cad, "surf_knit", on, big, &[(Icon::Knit, "Knit\nSurface", a(S::Knit), "Joins surfaces into one, or into a solid.")]);
-                    flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface."), (Icon::Thicken, "Thickened\nCut", a(S::ThickenCut), "Cuts solids with a thickened surface.")]);
-                    flyout(ui, cad, "surf_cut", on, big, &[(Icon::SurfCut, "Cut With\nSurface", a(S::CutWith), "Cuts solids off at a surface or a plane.")]);
-                    ui.separator();
-                    flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
-                }
-                CmTab::Sheet => {
-                    use mendy_document::extra::ExtraKind as X;
-                    let on = cad.pm.is_none();
-                    flyout(ui, cad, "sheetbase", on, big, &[(Icon::SheetBase, "Base Flange\n/Tab", Act::Cmd(CadCmd::Extra(X::SheetBase)), "Begins a sheet metal part: a plate, or a bent strip along an open sketch. Arcs of it are rolled.")]);
-                    flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
-                    flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem.")]);
-                    flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
-                    flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
-                    flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
-                    flyout(ui, cad, "form", on, big, &[(Icon::Form, "Forming\nTool", Act::Cmd(CadCmd::Extra(X::Form)), "Presses louvers, beads or dimples into the sheet.")]);
-                    ui.separator();
-                    let flat = commands::flat_pattern(cad);
-                    if icon_button(ui, Icon::Flatten, big, Some("Flatten"), flat.is_some_and(|f| f.1), on && cad.sketch.is_none(), "Shows the sheet unbent, or bent again.").clicked() {
-                        commands::toggle_flat(cad);
-                    }
-                    if icon_button(ui, Icon::Drawing, big, Some("Flat Pattern\nDXF"), false, on, "Writes the outline and the bend lines of the flat sheet to a DXF file.").clicked() {
-                        cad.export_flat = true;
-                    }
-                }
-                CmTab::Evaluate => {
-                    use crate::evaluate::Colors;
-                    let b = |ui: &mut egui::Ui, i: Icon, l: &str, on: bool, tip: &str| icon_button(ui, i, big, Some(l), on, true, tip).clicked();
-                    if b(ui, Icon::Measure, "Measure", cad.eval.measure, "Measures edges, faces and vertices, and the distances between them.") {
-                        cad.eval.measure = !cad.eval.measure;
-                        cad.eval.points.clear();
-                        cad.selection.clear();
-                    }
-                    if b(ui, Icon::MassProps, "Mass\nProperties", cad.mass_props, "Mass, volume, center of mass and moments of inertia.") {
-                        cad.mass_props = !cad.mass_props;
-                    }
-                    if b(ui, Icon::Section, "Section\nView", cad.eval.section.is_some(), "Cuts the display of the model with a plane.") {
-                        cad.eval.toggle_section();
-                    }
-                    ui.separator();
-                    if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds bodies that overlap.") {
-                        cad.eval.clash = !cad.eval.clash;
-                    }
-                    if b(ui, Icon::Check2, "Check", cad.eval.check, "Looks for problems in the geometry.") {
-                        cad.eval.check = !cad.eval.check;
-                    }
-                    if b(ui, Icon::Draft, "Draft\nAnalysis", cad.eval.colors == Some(Colors::Draft), "Colors the faces by their draft.") {
-                        cad.eval.toggle_colors(Colors::Draft);
-                    }
-                    if b(ui, Icon::Shell, "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
-                        cad.eval.toggle_colors(Colors::Thickness);
-                    }
-                    ui.separator();
-                    if b(ui, Icon::Perf, "Performance\nEvaluation", cad.eval.perf, "How long each feature takes to rebuild.") {
-                        cad.eval.perf = !cad.eval.perf;
-                    }
-                    if b(ui, Icon::Equation, "Equations", cad.equations_open, "Global variables, text variables and equations.") {
-                        cad.equations_open = !cad.equations_open;
-                    }
+            let shown = cad.cm_tab;
+            crate::search::set_tab(Some(shown as u8));
+            ribbon_tab(ui, cad, shown);
+            // The other tabs, unseen: their commands can be searched for.
+            for t in CmTab::ALL {
+                if t != shown {
+                    crate::search::set_tab(Some(t as u8));
+                    let mut hidden = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible());
+                    ribbon_tab(&mut hidden, cad, t);
                 }
             }
+            crate::search::set_tab(None);
         }));
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
@@ -814,6 +661,175 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         });
     });
+}
+
+/// The buttons of one ribbon tab.
+fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
+    let in_sketch = cad.sketch.is_some();
+    let big = 30.0;
+    let tool = cad.sketch.as_ref().map(|s| s.tool);
+    match tab {
+        CmTab::Features => {
+            let pm_free = cad.pm.is_none();
+            let b = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, c: CadCmd, tip: &str| {
+                if icon_button(ui, i, big, Some(l), cad.pm.as_ref().is_some_and(|p| p.cmd == c), pm_free || cad.pm.as_ref().is_some_and(|p| p.cmd == c), tip).clicked() {
+                    commands::start_command(cad, c);
+                }
+            };
+            let _ = &b;
+            let on = pm_free;
+            type C = CadCmd;
+            use mendy_document::extra::ExtraKind as X;
+            flyout(ui, cad, "boss", on, big, &[(Icon::Extrude, "Extruded\nBoss/Base", Act::Cmd(C::ExtrudeBoss), "Extrudes a sketch in one or two directions to create a solid feature.")]);
+            flyout(ui, cad, "boss2", on, big, &[(Icon::Revolve, "Revolved\nBoss/Base", Act::Cmd(C::RevolveBoss), "Revolves a sketch around an axis (a centerline)."), (Icon::Sweep, "Swept\nBoss/Base", Act::Cmd(C::SweepBoss), "Sweeps a closed profile along a path or a helix."), (Icon::Loft, "Lofted\nBoss/Base", Act::Cmd(C::LoftBoss), "Adds material between two or more profiles.")]);
+            ui.separator();
+            flyout(ui, cad, "cut", on, big, &[(Icon::Cut, "Extruded\nCut", Act::Cmd(C::ExtrudeCut), "Cuts a solid model by extruding a sketched profile.")]);
+            flyout(ui, cad, "hole", on, big, &[(Icon::Hole, "Hole\nWizard", Act::Cmd(C::HoleWizard), "Inserts holes (simple, counterbore, countersink) on a planar face."), (Icon::Thread, "Thread", Act::Cmd(C::Extra(X::Thread)), "Cuts a helical thread on a shaft or in a hole.")]);
+            flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles.")]);
+            ui.separator();
+            flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
+            flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
+            flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
+            flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
+            flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
+            ui.separator();
+            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
+            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points.")]);
+            let _ = in_sketch;
+        }
+        CmTab::Sketch => {
+            let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
+            if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
+                sketch_button(cad);
+            }
+            if icon_button(ui, Icon::SmartDim, big, Some("Smart\nDimension"), tool == Some(SketchTool::SmartDim), in_sketch, "Creates a dimension for one or more selected entities.").clicked() {
+                set_tool(cad, SketchTool::SmartDim);
+            }
+            ui.separator();
+            let t = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, st: SketchTool, tip: &str| {
+                if icon_button(ui, i, big * 0.8, Some(l), tool == Some(st), in_sketch, tip).clicked() {
+                    set_tool(cad, st);
+                }
+            };
+            let _ = &t;
+            use mendy_document::shapes::Shape as S;
+            type T = SketchTool;
+            let (on, sz) = (in_sketch, big * 0.8);
+            flyout(ui, cad, "line", on, sz, &[(Icon::Line, "Line", Act::Tool(T::Line), "Sketches a line. Press A for a tangent arc."), (Icon::Centerline, "Centerline", Act::Tool(T::Centerline), "Sketches a construction line."), (Icon::MidLine, "Midpoint\nLine", Act::Tool(T::Shape(S::MidpointLine)), S::MidpointLine.hint())]);
+            flyout(ui, cad, "rect", on, sz, &[
+                (Icon::Rect, "Corner\nRectangle", Act::Tool(T::CornerRect), "Click two opposite corners."),
+                (Icon::CenterRect, "Center\nRectangle", Act::Tool(T::CenterRect), "Click the center, then a corner."),
+                (Icon::Rect3, "3 Point Corner\nRectangle", Act::Tool(T::Shape(S::Rect3Corner)), S::Rect3Corner.hint()),
+                (Icon::Rect3Center, "3 Point Center\nRectangle", Act::Tool(T::Shape(S::Rect3Center)), S::Rect3Center.hint()),
+                (Icon::Parallelogram, "Parallelogram", Act::Tool(T::Shape(S::Parallelogram)), S::Parallelogram.hint()),
+            ]);
+            flyout(ui, cad, "slot", on, sz, &[
+                (Icon::Slot, "Straight\nSlot", Act::Tool(T::Slot), "Click both centers, then the width."),
+                (Icon::Slot, "Centerpoint\nSlot", Act::Tool(T::Shape(S::SlotCenter)), S::SlotCenter.hint()),
+                (Icon::SlotArc, "3 Point\nArc Slot", Act::Tool(T::Shape(S::SlotArc3)), S::SlotArc3.hint()),
+                (Icon::SlotArc, "Centerpoint\nArc Slot", Act::Tool(T::Shape(S::SlotArc)), S::SlotArc.hint()),
+            ]);
+            flyout(ui, cad, "circle", on, sz, &[(Icon::Circle, "Circle", Act::Tool(T::Circle), "Click the center, then the radius."), (Icon::PerimeterCircle, "Perimeter\nCircle", Act::Tool(T::Shape(S::PerimeterCircle)), S::PerimeterCircle.hint())]);
+            flyout(ui, cad, "arc", on, sz, &[(Icon::Arc, "Centerpoint\nArc", Act::Tool(T::Arc), "Click the center, the start, then the end."), (Icon::TangentArc, "Tangent\nArc", Act::Tool(T::TangentArc), "Click the end of a line or arc, then the end of the new arc."), (Icon::Arc3, "3 Point\nArc", Act::Tool(T::Shape(S::Arc3)), S::Arc3.hint())]);
+            flyout(ui, cad, "ellipse", on, sz, &[(Icon::Ellipse, "Ellipse", Act::Tool(T::Shape(S::Ellipse)), S::Ellipse.hint())]);
+            flyout(ui, cad, "polygon", on, sz, &[(Icon::Polygon, "Polygon", Act::Tool(T::Shape(S::Polygon)), S::Polygon.hint())]);
+            flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Curve, "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x).")]);
+            flyout(ui, cad, "point", on, sz, &[(Icon::Point, "Point", Act::Tool(T::Point), "Sketches a point."), (Icon::Text, "Text", Act::Tool(T::Text), "Sketches text that can be extruded or cut. Supports variables.")]);
+            ui.separator();
+            flyout(ui, cad, "skfillet", on, sz, &[(Icon::SkFillet, "Sketch\nFillet", Act::Tool(T::Fillet), "Rounds the corner of two lines."), (Icon::Chamfer, "Sketch\nChamfer", Act::Tool(T::Chamfer), "Bevels the corner of two lines.")]);
+            flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Split, "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there.")]);
+            flyout(ui, cad, "convert", on, sz, &[(Icon::Convert, "Convert\nEntities", Act::Tool(T::Convert), "Projects model edges onto the sketch plane.")]);
+            flyout(ui, cad, "offset", on, sz, &[(Icon::Offset, "Offset\nEntities", Act::Tool(T::Offset), "Offsets a chain of entities.")]);
+            flyout(ui, cad, "mirror", on, sz, &[(Icon::Mirror, "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::LinearPattern, "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::CircularPattern, "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
+            flyout(ui, cad, "move", on, sz, &[(Icon::Move, "Move\nEntities", Act::Xf(Xform::Move), "Moves entities."), (Icon::CopyBody, "Copy\nEntities", Act::Xf(Xform::Copy), "Copies entities."), (Icon::Rotate, "Rotate\nEntities", Act::Xf(Xform::Rotate), "Rotates entities."), (Icon::Scale, "Scale\nEntities", Act::Xf(Xform::Scale), "Scales entities.")]);
+            ui.separator();
+            if icon_button(ui, Icon::Construction, big * 0.8, Some("Construction\nGeometry"), false, in_sketch && !cad.selection.is_empty(), "Toggles selected entities between sketch and construction geometry.").clicked() {
+                toggle_construction(cad);
+            }
+            flyout(ui, cad, "relations", on, sz, &[
+                (Icon::Relations, "Display/Delete\nRelations", Act::Relations, "Lists the relations of the sketch."),
+                (Icon::Eye, "Show/Hide\nRelations", Act::ShowRelations, "Shows or hides the relation symbols."),
+                (Icon::SmartDim, "Fully Define\nSketch", Act::FullyDefine, "Adds the relations and dimensions that are missing."),
+                (Icon::Check2, "Repair\nSketch", Act::Repair, "Finds gaps, small, overlapping and crossing entities, shows them one by one, and closes them."),
+            ]);
+        }
+        CmTab::Surfaces => {
+            use mendy_document::extra::ExtraKind as X;
+            let on = cad.pm.is_none();
+            use mendy_document::extra::SurfOp as S;
+            let a = |o: S| Act::Cmd(CadCmd::Extra(X::Surf(o)));
+            flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
+            flyout(ui, cad, "surf_rev", on, big, &[(Icon::Revolve, "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
+            flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Sweep, "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
+            flyout(ui, cad, "surf_loft", on, big, &[(Icon::Loft, "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
+            flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::Freeform, "Freeform", a(S::Freeform), "Pushes a face out, or in, at points of it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
+            flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
+            flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
+            ui.separator();
+            flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
+            flyout(ui, cad, "surf_ext", on, big, &[(Icon::Extend, "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
+            flyout(ui, cad, "surf_trim", on, big, &[(Icon::Trim, "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
+            flyout(ui, cad, "surf_knit", on, big, &[(Icon::Knit, "Knit\nSurface", a(S::Knit), "Joins surfaces into one, or into a solid.")]);
+            flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface."), (Icon::Thicken, "Thickened\nCut", a(S::ThickenCut), "Cuts solids with a thickened surface.")]);
+            flyout(ui, cad, "surf_cut", on, big, &[(Icon::SurfCut, "Cut With\nSurface", a(S::CutWith), "Cuts solids off at a surface or a plane.")]);
+            ui.separator();
+            flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
+        }
+        CmTab::Sheet => {
+            use mendy_document::extra::ExtraKind as X;
+            let on = cad.pm.is_none();
+            flyout(ui, cad, "sheetbase", on, big, &[(Icon::SheetBase, "Base Flange\n/Tab", Act::Cmd(CadCmd::Extra(X::SheetBase)), "Begins a sheet metal part: a plate, or a bent strip along an open sketch. Arcs of it are rolled.")]);
+            flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
+            flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem.")]);
+            flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
+            flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
+            flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
+            flyout(ui, cad, "form", on, big, &[(Icon::Form, "Forming\nTool", Act::Cmd(CadCmd::Extra(X::Form)), "Presses louvers, beads or dimples into the sheet.")]);
+            ui.separator();
+            let flat = commands::flat_pattern(cad);
+            if icon_button(ui, Icon::Flatten, big, Some("Flatten"), flat.is_some_and(|f| f.1), on && cad.sketch.is_none(), "Shows the sheet unbent, or bent again.").clicked() {
+                commands::toggle_flat(cad);
+            }
+            if icon_button(ui, Icon::Drawing, big, Some("Flat Pattern\nDXF"), false, on, "Writes the outline and the bend lines of the flat sheet to a DXF file.").clicked() {
+                cad.export_flat = true;
+            }
+        }
+        CmTab::Evaluate => {
+            use crate::evaluate::Colors;
+            let b = |ui: &mut egui::Ui, i: Icon, l: &str, on: bool, tip: &str| icon_button(ui, i, big, Some(l), on, true, tip).clicked();
+            if b(ui, Icon::Measure, "Measure", cad.eval.measure, "Measures edges, faces and vertices, and the distances between them.") {
+                cad.eval.measure = !cad.eval.measure;
+                cad.eval.points.clear();
+                cad.selection.clear();
+            }
+            if b(ui, Icon::MassProps, "Mass\nProperties", cad.mass_props, "Mass, volume, center of mass and moments of inertia.") {
+                cad.mass_props = !cad.mass_props;
+            }
+            if b(ui, Icon::Section, "Section\nView", cad.eval.section.is_some(), "Cuts the display of the model with a plane.") {
+                cad.eval.toggle_section();
+            }
+            ui.separator();
+            if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds bodies that overlap.") {
+                cad.eval.clash = !cad.eval.clash;
+            }
+            if b(ui, Icon::Check2, "Check", cad.eval.check, "Looks for problems in the geometry.") {
+                cad.eval.check = !cad.eval.check;
+            }
+            if b(ui, Icon::Draft, "Draft\nAnalysis", cad.eval.colors == Some(Colors::Draft), "Colors the faces by their draft.") {
+                cad.eval.toggle_colors(Colors::Draft);
+            }
+            if b(ui, Icon::Shell, "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
+                cad.eval.toggle_colors(Colors::Thickness);
+            }
+            ui.separator();
+            if b(ui, Icon::Perf, "Performance\nEvaluation", cad.eval.perf, "How long each feature takes to rebuild.") {
+                cad.eval.perf = !cad.eval.perf;
+            }
+            if b(ui, Icon::Equation, "Equations", cad.equations_open, "Global variables, text variables and equations.") {
+                cad.equations_open = !cad.equations_open;
+            }
+        }
+    }
 }
 
 /// What a toolbar button does.
@@ -870,6 +886,12 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
     // One frame behind the button and its arrow.
     let frame = ui.painter().add(egui::Shape::Noop);
     let main = crate::icons::bare_button(ui, icon, size, Some(label), enabled || active, tip);
+    // The others of the dropdown can be found by Search Commands as well.
+    for (i, (icon, label, _, tip)) in items.iter().enumerate() {
+        if i != idx && crate::search::note(Some(label), tip, Some(*icon), enabled) {
+            chosen = Some(i);
+        }
+    }
     let mut whole = main.rect;
     let mut hot = main.hovered() && (enabled || active);
     if items.len() > 1 {

@@ -871,7 +871,10 @@ pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>
     });
     let label_h = if label.is_some() { 32.0 } else { 0.0 };
     let w = galley.as_ref().map_or(size + 6.0, |g| (g.size().x + 10.0).max(size + 16.0).max(60.0));
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, size + 6.0 + label_h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, size + 6.0 + label_h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    // Search Commands knows it, and may have chosen it.
+    let chosen = crate::search::note(label, tip, Some(icon), enabled);
+    crate::search::click_if(&mut resp, chosen);
     let painter = ui.painter_at(rect);
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
     paint(&painter, icon_rect, icon, enabled);

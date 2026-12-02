@@ -365,6 +365,10 @@ pub enum CmTab {
     Evaluate,
 }
 
+impl CmTab {
+    pub const ALL: [CmTab; 5] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Evaluate];
+}
+
 /// What the Equations dialog can change, as it was on opening.
 #[derive(Clone)]
 pub struct EqBefore {

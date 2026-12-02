@@ -114,7 +114,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
             crate::donate::button(ui, cad);
-            titlebar::controls(ui, bar, "");
+            titlebar::controls(ui, bar, cad, "");
         });
     });
 }

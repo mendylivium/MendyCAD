@@ -325,7 +325,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
             crate::ai::toggle(ui, cad);
             crate::donate::button(ui, cad);
             let title = format!("{} - {}{}", dwg.d.name, dwg.d.sheet().name, if dwg.dirty { " *" } else { "" });
-            titlebar::controls(ui, bar, &title);
+            titlebar::controls(ui, bar, cad, &title);
         });
     });
 }

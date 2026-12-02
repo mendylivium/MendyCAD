@@ -11,6 +11,8 @@ mod equations_ui;
 mod evaluate;
 mod extra_ui;
 mod field_eq;
+mod search;
+mod topbar;
 mod font_pick;
 mod home;
 mod icons;

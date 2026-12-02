@@ -89,26 +89,39 @@ pub fn window_icon(_main_thread: bevy::ecs::system::NonSendMarker, mut done: Loc
     });
 }
 
-/// Fill the rest of the menu bar: title, free space to drag, window buttons.
-pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, title: &str) {
+/// Fill the rest of the menu bar: the title in the middle, free space to
+/// drag, Search Commands and the like, and the window buttons.
+pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::Cad, title: &str) {
     const W: f32 = 44.0;
+    // Gap between the tools and the window buttons.
+    const GAP: f32 = 16.0;
     let web = crate::platform::WEB;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(if web { 0.0 } else { 3.0 * W }), 22.0), egui::Sense::hover());
-    if web {
-        // The browser has its own window buttons.
-        // The browser version is still being tried out.
-        let at = rect.right_center() - vec2(4.0, 0.0);
-        let beta = ui.painter_at(rect).text(at, egui::Align2::RIGHT_CENTER, "BETA", FontId::proportional(10.5), Color32::from_rgb(178, 92, 0));
-        ui.painter_at(rect).text(at - vec2(beta.width() + 8.0, 0.0), egui::Align2::RIGHT_CENTER, title, FontId::proportional(12.5), Color32::from_rgb(60, 60, 60));
-        return;
-    }
+    crate::search::frame();
+    crate::search::set_mode(if cad.home { 0 } else if cad.in_drawing { 3 } else if cad.in_assembly() { 2 } else { 1 });
+    menu_commands(cad);
+    let buttons = if web { 46.0 } else { 3.0 * W };
+    let tools = crate::topbar::width();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(buttons + tools + GAP), 22.0), egui::Sense::hover());
     // Out to the edges of the panel, past its margins.
     let full = egui::Rect::from_min_max(rect.min - vec2(0.0, 2.0), pos2(rect.right() + 6.0, rect.bottom() + 2.0));
-    let free = egui::Rect::from_min_max(full.min, pos2(full.right() - 3.0 * W, full.bottom()));
+    let tools_at = egui::Rect::from_min_max(pos2(full.right() - buttons - GAP - tools, full.top()), pos2(full.right() - buttons - GAP, full.bottom()));
+    let free = egui::Rect::from_min_max(full.min, pos2(tools_at.left() - 8.0, full.bottom()));
     let ink = Color32::from_rgb(60, 60, 60);
     if free.is_positive() {
-        drag_area(ui, bar, free, "titlebar_drag");
-        ui.painter_at(free).text(free.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, title, FontId::proportional(12.5), ink);
+        if !web {
+            drag_area(ui, bar, free, "titlebar_drag");
+        }
+        // In the middle of the window, unless that is under the menus.
+        let g = ui.painter().layout_no_wrap(title.to_string(), FontId::proportional(12.5), ink);
+        let mid = ui.ctx().content_rect().center().x;
+        let x = (mid - g.size().x / 2.0).clamp(free.left() + 8.0, (free.right() - g.size().x - 8.0).max(free.left() + 8.0));
+        ui.painter_at(free).galley(pos2(x, free.center().y - g.size().y / 2.0), g, ink);
+    }
+    crate::topbar::tools(ui, cad, tools_at);
+    if web {
+        // The browser has its own window buttons. The browser version is still being tried out.
+        ui.painter_at(full).text(full.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "BETA", FontId::proportional(10.5), Color32::from_rgb(178, 92, 0));
+        return;
     }
     for i in 0..3 {
         let r = egui::Rect::from_min_size(pos2(full.right() - (3 - i) as f32 * W, full.top()), vec2(W, full.height()));
@@ -201,5 +214,28 @@ pub fn edges(ctx: &egui::Context, bar: &mut TitleBar) {
                 bar.action = Some(Action::Resize(dir));
             }
         }
+    }
+}
+
+/// Commands of the menus that Search Commands finds as well.
+fn menu_commands(cad: &mut crate::state::Cad) {
+    use crate::search::note;
+    if cad.home {
+        return;
+    }
+    if note(Some("Save As"), "Saves the document under another name.", None, true) {
+        crate::commands::save_doc(cad, true);
+    }
+    if note(Some("Close"), "Closes the document (Ctrl+W).", None, true) {
+        crate::commands::close_doc(cad);
+    }
+    if !cad.in_drawing && note(Some("Make Drawing"), "A drawing of this part or assembly, with its standard views.", None, true) {
+        crate::drawing::make(cad);
+    }
+    if note(Some("Options"), "Units, graphics, colors and the like (Tools > Options).", None, true) {
+        crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
+    }
+    if note(Some("Keyboard Shortcuts"), "The keys and mouse buttons, and the version (Help).", None, true) {
+        cad.about = true;
     }
 }
