@@ -7,9 +7,10 @@ import tailwindcss from '@tailwindcss/vite'
 const cargo = readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8')
 const version = cargo.match(/^version = "([^"]+)"/m)?.[1] ?? ''
 
-// Pages that link here want a full address for the picture. Set SITE_URL to
-// your own domain; Cloudflare Pages fills in CF_PAGES_URL by itself.
-const site = (process.env.SITE_URL ?? process.env.CF_PAGES_URL ?? '').replace(/\/$/, '')
+// Pages that link here (Facebook and the like) want a full address for the
+// picture. SITE_URL can name another domain; CF_PAGES_URL would be that of
+// one deployment only, so it is not used.
+const site = (process.env.SITE_URL ?? 'https://cad.mendyfi.site').replace(/\/$/, '')
 
 export default defineConfig({
   plugins: [vue(), tailwindcss(), { name: 'site-url', transformIndexHtml: (html) => html.replaceAll('%SITE%', site) }],

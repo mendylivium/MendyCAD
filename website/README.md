@@ -18,7 +18,7 @@ Create a project from this repository, with these settings:
 | Root directory | `website` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
-| Environment variable (optional) | `SITE_URL` = your domain, like `https://example.com` |
+| Environment variable (optional) | `SITE_URL` = the domain, if not `https://cad.mendyfi.site` |
 
 The version on the page comes from `Cargo.toml` at the top of the repository.
 
