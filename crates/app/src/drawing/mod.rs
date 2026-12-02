@@ -468,11 +468,16 @@ pub fn save(cad: &mut Cad, save_as: bool) {
     dwg.d.part_path = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
     let assembly = cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| a.a.clone());
     let json = |d: &Drawing, cad: &Cad| d.pack(&cad.doc, assembly.as_ref());
+    // The browser keeps it (see stored); Save As asks the name first.
     if platform::WEB {
-        let name = format!("{}.{EXT}", dwg.d.name);
-        platform::download(&name, json(&dwg.d, cad).as_bytes());
-        cad.set_status(format!("Downloaded {name}"));
-        dwg.dirty = false;
+        if save_as {
+            crate::stored::ask_name(&dwg.d.name);
+        } else {
+            let name = format!("{}.{EXT}", dwg.d.name);
+            crate::stored::put(&name, &json(&dwg.d, cad));
+            cad.set_status(format!("Saving {name}…"));
+            dwg.dirty = false;
+        }
         cad.drawing = Some(dwg);
         return;
     }

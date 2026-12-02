@@ -152,9 +152,11 @@ To undo it, run `./mendy-cad/install.sh --remove`. You can also run
 
 [cad.mendyfi.site/app](https://cad.mendyfi.site/app/) runs Mendy CAD in
 Chrome, Edge, Firefox or Safari, with nothing to install. It runs on your
-computer: files are opened from it and saved to your downloads, and nothing is
-uploaded. Unsaved work is kept in the browser, and offered back when the page
-is opened again. The first start loads about 18 MB. The desktop program is
+computer, and nothing is uploaded. Save keeps parts, assemblies and drawings in
+the browser, where Open finds them again; File > Download a Copy saves one as a
+file, and Open > From this computer opens one. Files kept in the browser are
+lost if its data is cleared. Unsaved work is kept as well, and offered back
+when the page is opened again. The first start loads about 18 MB. The desktop program is
 faster and has the AI assistant. The source is in [`web`](web).
 
 ## Controls

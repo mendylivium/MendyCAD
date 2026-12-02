@@ -19,6 +19,7 @@ pub mod mcp;
 pub mod ai;
 mod part_mode;
 pub mod platform;
+mod stored;
 pub mod import_ui;
 pub mod looks;
 pub mod looks_ui;

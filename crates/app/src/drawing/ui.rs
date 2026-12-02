@@ -130,6 +130,7 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
         Act::Close => commands::close_doc(cad),
         Act::Save => save(cad, false),
         Act::SaveAs => save(cad, true),
+        Act::Download => platform::download_copy(cad),
         Act::LoadFormat => platform::open(platform::Pick::Format),
         _ => {}
     }
@@ -144,6 +145,8 @@ enum Act {
     Close,
     Save,
     SaveAs,
+    /// In the browser: the drawing as a file.
+    Download,
     Pdf,
     Print,
     Dxf,
@@ -218,6 +221,9 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                     item(ui, "Close                  Ctrl+W", Act::Close);
                     item(ui, "Save                    Ctrl+S", Act::Save);
                     item(ui, "Save As...", Act::SaveAs);
+                    if platform::WEB {
+                        item(ui, "Download a Copy", Act::Download);
+                    }
                     ui.separator();
                     item(ui, "Save as PDF...", Act::Pdf);
                     item(ui, "Save as DXF (this sheet)...", Act::Dxf);

@@ -1625,10 +1625,15 @@ pub fn save(cad: &mut Cad, save_as: bool) {
         cancel(cad);
     }
     with(cad, |asm, cad| {
+        // The browser keeps it (see stored); Save As asks the name first.
         if platform::WEB {
+            if save_as {
+                crate::stored::ask_name(&asm.a.name);
+                return;
+            }
             let name = format!("{}.{EXT}", asm.a.name);
-            platform::download(&name, asm.a.to_json().as_bytes());
-            cad.set_status(format!("Downloaded {name}"));
+            crate::stored::put(&name, &asm.a.to_json());
+            cad.set_status(format!("Saving {name}…"));
             cad.dirty_file = false;
             return;
         }

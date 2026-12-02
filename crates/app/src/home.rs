@@ -121,6 +121,10 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
 
 /// File > Open Recent
 pub fn recent_menu(ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
+    if crate::platform::WEB {
+        crate::stored::recent_menu(ui);
+        return;
+    }
     let list = recent::entries();
     if list.is_empty() {
         return;
@@ -173,7 +177,9 @@ pub fn page(ui: &mut egui::Ui, cad: &mut Cad) {
     mesh.add_triangle(0, 2, 3);
     painter.add(egui::Shape::mesh(mesh));
     let list = recent::entries();
-    if list.is_empty() {
+    // In the browser, the documents kept there.
+    let kept = if crate::platform::WEB { crate::stored::list() } else { vec![] };
+    if list.is_empty() && kept.is_empty() {
         let w = (area.width() * 0.6).clamp(200.0, 820.0);
         hero(ui, pos2(area.center().x, area.center().y - 0.04 * w), w);
         begin(ui, cad, pos2(area.center().x, area.center().y + 0.19 * w));
@@ -189,8 +195,12 @@ pub fn page(ui: &mut egui::Ui, cad: &mut Cad) {
         begin(ui, cad, pos2(head.center().x, head.bottom() - 48.0));
         let wide = (full - 48.0).min(1240.0);
         let left = ui.max_rect().left() + (full - wide) / 2.0;
-        let shown = filters(ui, &list, left, wide);
-        cards(ui, cad, &shown, left, wide);
+        if !kept.is_empty() {
+            crate::stored::home_list(ui, &kept, left, wide);
+        } else {
+            let shown = filters(ui, &list, left, wide);
+            cards(ui, cad, &shown, left, wide);
+        }
         ui.add_space(28.0);
     });
 }

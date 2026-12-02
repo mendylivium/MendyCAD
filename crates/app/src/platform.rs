@@ -72,6 +72,14 @@ pub struct Host {
     pub keep: fn(&str, &str),
     /// What was kept: file name, contents, and when, as the page says it.
     pub kept: fn() -> Option<(String, String, String)>,
+    /// Files kept in the browser (see `stored`): keep one under a name,
+    pub files_put: fn(&str, &str, Box<dyn FnOnce(Result<(), String>)>),
+    /// list them (JSON: name, size, time, when),
+    pub files_list: fn(Box<dyn FnOnce(String)>),
+    /// read one,
+    pub files_get: fn(&str, Box<dyn FnOnce(Result<String, String>)>),
+    /// and forget one.
+    pub files_remove: fn(&str, Box<dyn FnOnce()>),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -89,15 +97,22 @@ pub fn has_unsaved() -> bool {
     UNSAVED.load(Ordering::Relaxed)
 }
 
-fn deliver(o: Opened) {
+/// Do something with what the page offers; nothing on the desktop.
+pub fn with_host(f: impl FnOnce(&Host)) {
+    if let Some(h) = HOST.get() {
+        f(h);
+    }
+}
+
+pub fn deliver(o: Opened) {
     INBOX.lock().unwrap_or_else(|e| e.into_inner()).push(o);
 }
 
 /// Ask for a file to open; it comes to `receive`.
 pub fn open(pick: Pick) {
-    let (_filter, exts) = pick.filter();
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let (_filter, exts) = pick.filter();
         let mut dialog = rfd::FileDialog::new();
         if pick == Pick::Part {
             let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
@@ -116,8 +131,22 @@ pub fn open(pick: Pick) {
             deliver(Opened { pick, name, path: Some(path), text, bytes: None });
         }
     }
+    // The browser keeps documents itself; the computer's files are a click further.
+    #[cfg(target_arch = "wasm32")]
+    if crate::stored::from_browser(pick) {
+        crate::stored::ask_open(pick);
+    } else {
+        pick_from_computer(pick);
+    }
+}
+
+/// In the browser: let the user pick a file of the computer.
+pub fn pick_from_computer(pick: Pick) {
+    #[cfg(not(target_arch = "wasm32"))]
+    open(pick);
     #[cfg(target_arch = "wasm32")]
     if let Some(host) = HOST.get() {
+        let (_filter, exts) = pick.filter();
         // Phones do not know ".mendy" and would refuse to pick such files.
         let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| {
@@ -220,6 +249,7 @@ pub fn today() -> String {
 /// Hand opened files to whoever asked for them.
 pub fn receive(mut cad: ResMut<Cad>) {
     UNSAVED.store(cad.dirty_file || cad.asm.as_ref().is_some_and(|a| a.unsaved()) || cad.drawing.as_ref().is_some_and(|d| d.dirty), Ordering::Relaxed);
+    crate::stored::receive(&mut cad);
     let files = std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for f in files {
         match f.pick {
@@ -237,6 +267,13 @@ pub fn receive(mut cad: ResMut<Cad>) {
             None => cad.dirty_file = true,
         }
     }
+}
+
+/// In the browser: download the document as Save would keep it.
+pub fn download_copy(cad: &mut Cad) {
+    let (name, text) = snapshot(cad);
+    download(&name, text.as_bytes());
+    cad.set_status(format!("Downloaded {name}"));
 }
 
 /// The file that Save would give now, as name and contents.
@@ -259,6 +296,7 @@ pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool
     if !last.2 {
         // First the question whether to open what was kept.
         last.2 = true;
+        crate::stored::refresh();
         last.0 = now;
         if let Some((name, text, when)) = (host.kept)() {
             if (host.confirm)(&format!("Mendy CAD kept work that was not saved: {name} ({when}).\n\nOpen it?")) {

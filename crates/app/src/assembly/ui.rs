@@ -84,6 +84,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if item(ui, "Save As...") {
                         commands::save_doc(cad, true);
                     }
+                    if crate::platform::WEB && item(ui, "Download a Copy") {
+                        crate::platform::download_copy(cad);
+                    }
                     ui.separator();
                     if item(ui, "Make Drawing from Assembly") {
                         cancel(cad);

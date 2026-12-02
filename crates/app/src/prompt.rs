@@ -22,6 +22,8 @@ pub enum Next {
     Made(String, Option<std::path::PathBuf>, String),
     Back,
     MakeAssembly,
+    /// A document kept in the browser.
+    OpenStored(String),
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +62,7 @@ pub fn answer(cad: &mut Cad, a: Answer) {
             crate::assembly::back(cad);
         }
         Next::MakeAssembly => crate::assembly::make_from_part(cad),
+        Next::OpenStored(name) => crate::stored::open_doc(cad, name),
     }
     if cad.prompt.is_none() {
         cad.answers.clear();

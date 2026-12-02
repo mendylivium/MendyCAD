@@ -23,7 +23,7 @@ import CupIcon from './CupIcon.vue'
     <div class="mt-6 flex min-w-0 flex-col gap-3 rounded border border-base-300 p-6 md:flex-row md:items-center">
       <div class="min-w-0">
         <h3 class="text-2xl">In the browser <span class="badge badge-warning align-middle">Beta</span></h3>
-        <p class="mt-2 leading-relaxed">Nothing to install: it runs on your computer, in Chrome, Edge, Firefox or Safari. Files are opened from your computer and saved to your downloads; nothing is uploaded. The first start loads about 18 MB. The desktop program is faster and has the AI assistant.</p>
+        <p class="mt-2 leading-relaxed">Nothing to install: it runs on your computer, in Chrome, Edge, Firefox or Safari, and nothing is uploaded. Save keeps your parts, assemblies and drawings in the browser, and Download a Copy saves them as files. The first start loads about 18 MB. The desktop program is faster and has the AI assistant.</p>
       </div>
       <a :href="WEB_APP" target="_blank" rel="noopener" class="btn btn-outline md:ml-auto self-start md:self-center">Open in the browser</a>
     </div>

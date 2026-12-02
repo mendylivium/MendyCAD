@@ -853,10 +853,15 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     if !save_as && crate::assembly::save_virtual(cad) {
         return;
     }
+    // The browser keeps it (see stored); Save As asks the name first.
     if platform::WEB {
+        if save_as {
+            crate::stored::ask_name(&cad.doc.name);
+            return;
+        }
         let name = format!("{}.mendy", cad.doc.name);
-        platform::download(&name, cad.doc.to_json().as_bytes());
-        cad.set_status(format!("Downloaded {name}"));
+        crate::stored::put(&name, &cad.doc.to_json());
+        cad.set_status(format!("Saving {name}…"));
         cad.dirty_file = false;
         return;
     }

@@ -292,6 +292,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         commands::save_doc(cad, true);
                         ui.close();
                     }
+                    if crate::platform::WEB && ui.button("Download a Copy").clicked() {
+                        crate::platform::download_copy(cad);
+                        ui.close();
+                    }
                     ui.separator();
                     if ui.button("Make Drawing from Part").clicked() {
                         crate::drawing::make(cad);
@@ -3743,6 +3747,8 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::prefs_ui::window(ctx, cad);
     crate::import_ui::window(ctx, cad);
     crate::prompt::window(ctx, cad);
+    crate::stored::window(ctx, cad);
+    crate::stored::name_window(ctx, cad);
     crate::donate::window(ctx, cad);
     if cad.about {
         let mut open = true;
