@@ -110,7 +110,7 @@ pub fn run() {
             )
                 .chain(),
         )
-        .add_systems(Update, (debug_automation, close_window))
+        .add_systems(Update, (debug_automation, close_window, platform::keep_work))
         .add_plugins((desktop_only, splash::plugin))
         .run();
 }
@@ -184,7 +184,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Ok(path) = std::env::var("MENDY_OPEN") {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
             let name = path.rsplit('/').next().unwrap_or_default().to_string();
-            commands::part_opened(&mut cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path.into()), text });
+            commands::part_opened(&mut cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path.into()), text, bytes: None });
         }
     }
     if *frame == 12 && std::env::var("MENDY_DRAWING").is_ok() {

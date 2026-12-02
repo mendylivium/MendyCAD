@@ -3,7 +3,7 @@
 
 use bevy_egui::egui;
 use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape};
-use mendy_document::sketch::{Constraint, DefinitionState};
+use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
 use crate::commands::{NO_SKETCH, sel_to_plane};

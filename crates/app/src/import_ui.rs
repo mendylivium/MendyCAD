@@ -250,7 +250,7 @@ pub fn drop_file(cad: &mut Cad, path: PathBuf) {
         cad.set_status(format!("{name} is not a file that Mendy CAD can open."));
     } else if commands::confirm_discard(cad, crate::prompt::Next::Drop(path.clone())) {
         let text = if own { std::fs::read_to_string(&path).map_err(|e| e.to_string()) } else { Ok(String::new()) };
-        commands::part_opened(cad, crate::platform::Opened { pick: crate::platform::Pick::Part, name, path: Some(path), text });
+        commands::part_opened(cad, crate::platform::Opened { pick: crate::platform::Pick::Part, name, path: Some(path), text, bytes: None });
     }
 }
 

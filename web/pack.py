@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Make web/dist smaller: drop the function names from the program and store it
-compressed as well, for servers that can send it that way (serve.py does)."""
+"""Make web/dist ready to be put online: drop the function names from the
+program and store it compressed, under a name of its own."""
 import gzip
+import hashlib
 from pathlib import Path
 
 dist = Path(__file__).resolve().parent / "dist"
@@ -30,10 +31,28 @@ while o < len(b):
     if kind != 0:
         out += b[start:o]
 assert o == len(b), "the file is damaged"
-wasm.write_bytes(out)
-for f in sorted(dist.iterdir()):
-    if f.suffix in (".wasm", ".js", ".html"):
-        data = f.read_bytes()
-        packed = gzip.compress(data, 9, mtime=0)
-        f.with_name(f.name + ".gz").write_bytes(packed)
-        print(f"{f.name:20} {len(data) / 1e6:7.2f} MB, download {len(packed) / 1e6:6.2f} MB")
+# Stored compressed under a name made from its contents: a host such as
+# Cloudflare Pages takes no file over 25 MB, and the browser may keep it for
+# good, since a new build gets a new name. The page unpacks it.
+packed = gzip.compress(bytes(out), 9, mtime=0)
+name = f"mendy-web-{hashlib.sha256(packed).hexdigest()[:12]}.wasm.gz"
+for old in [*dist.glob("mendy-web*.wasm*"), *dist.glob("*.html.gz"), *dist.glob("*.js.gz")]:
+    old.unlink()
+(dist / name).write_bytes(packed)
+page = dist / "index.html"
+html = page.read_text()
+assert "@WASM@" in html, "index.html has no place for the program"
+page.write_text(html.replace("@WASM@", name))
+(dist / "_headers").write_text(f"""/*
+  X-Content-Type-Options: nosniff
+/{name}
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+/index.html
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/mendy-web.js
+  Cache-Control: no-cache
+""")
+print(f"{len(out) / 1e6:.2f} MB, download {len(packed) / 1e6:.2f} MB as {name}")

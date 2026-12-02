@@ -96,7 +96,10 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, title: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(if web { 0.0 } else { 3.0 * W }), 22.0), egui::Sense::hover());
     if web {
         // The browser has its own window buttons.
-        ui.painter_at(rect).text(rect.right_center() - vec2(4.0, 0.0), egui::Align2::RIGHT_CENTER, title, FontId::proportional(12.5), Color32::from_rgb(60, 60, 60));
+        // The browser version is still being tried out.
+        let at = rect.right_center() - vec2(4.0, 0.0);
+        let beta = ui.painter_at(rect).text(at, egui::Align2::RIGHT_CENTER, "BETA", FontId::proportional(10.5), Color32::from_rgb(178, 92, 0));
+        ui.painter_at(rect).text(at - vec2(beta.width() + 8.0, 0.0), egui::Align2::RIGHT_CENTER, title, FontId::proportional(12.5), Color32::from_rgb(60, 60, 60));
         return;
     }
     // Out to the edges of the panel, past its margins.

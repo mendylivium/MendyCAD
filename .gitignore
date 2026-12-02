@@ -6,3 +6,5 @@ web/node-test/
 web/node_modules/
 web/Cargo.lock
 web/wasm-bindgen-*/
+web/screenshot.png
+web/browser.log

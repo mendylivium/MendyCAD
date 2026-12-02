@@ -279,6 +279,7 @@ fn sectioned(cad: &Cad, kernel: &Kernel, p: &View, w: &View, line: &[DVec2], thi
 }
 
 /// Model Items, in all views. Returns how many dimensions were put in.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn put_dimensions(cad: &mut Cad, kernel: &Kernel) -> usize {
     let Some(mut dwg) = cad.drawing.take() else { return 0 };
     let before = dwg.d.clone();
@@ -295,6 +296,7 @@ pub fn put_dimensions(cad: &mut Cad, kernel: &Kernel) -> usize {
 }
 
 /// All sheets as PDF, or the one in front as DXF.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn write(cad: &mut Cad, kernel: &Kernel, path: &std::path::Path, pdf: bool) -> Result<(), String> {
     let mut dwg = cad.drawing.take().ok_or("There is no drawing.")?;
     let pages = dwg.pages(cad, kernel);

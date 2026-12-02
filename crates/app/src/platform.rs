@@ -44,6 +44,9 @@ pub struct Opened {
     pub name: String,
     pub path: Option<PathBuf>,
     pub text: Result<String, String>,
+    /// The contents as they are, in the browser, for files that are not
+    /// text (a binary STL, a 3MF); `text` is empty then.
+    pub bytes: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,11 +67,18 @@ pub struct Host {
     pub show_pdf: fn(&str, &[u8]),
     /// Seconds since 1970, local time.
     pub now: fn() -> f64,
+    /// Keep work in the page's storage (a file name and its contents), or
+    /// forget it (two empty strings).
+    pub keep: fn(&str, &str),
+    /// What was kept: file name, contents, and when, as the page says it.
+    pub kept: fn() -> Option<(String, String, String)>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
 static INBOX: Mutex<Vec<Opened>> = Mutex::new(vec![]);
 static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// Work brought back from the page's storage is still unsaved.
+static RECOVERED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_host(host: Host) {
     let _ = HOST.set(host);
@@ -87,28 +97,33 @@ fn deliver(o: Opened) {
 pub fn open(pick: Pick) {
     let (_filter, exts) = pick.filter();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut dialog = rfd::FileDialog::new();
-    if pick == Pick::Part {
-        let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
-        let both: Vec<&str> = exts.iter().copied().chain(upper.iter().map(String::as_str)).collect();
-        dialog = dialog.add_filter(_filter, &both);
-        for (n, e) in [("Mendy CAD", &["mendy", "mendyasm", "mendydrw"][..]), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
-            dialog = dialog.add_filter(n, e);
+    {
+        let mut dialog = rfd::FileDialog::new();
+        if pick == Pick::Part {
+            let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
+            let both: Vec<&str> = exts.iter().copied().chain(upper.iter().map(String::as_str)).collect();
+            dialog = dialog.add_filter(_filter, &both);
+            for (n, e) in [("Mendy CAD", &["mendy", "mendyasm", "mendydrw"][..]), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
+                dialog = dialog.add_filter(n, e);
+            }
+        } else {
+            dialog = dialog.add_filter(_filter, exts);
         }
-    } else {
-        dialog = dialog.add_filter(_filter, exts);
-    }
-    if let Some(path) = dialog.pick_file() {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // Others are read where they are needed.
-        let text = if mendy_document::import::foreign(&name) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
-        deliver(Opened { pick, name, path: Some(path), text });
+        if let Some(path) = dialog.pick_file() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // Others are read where they are needed.
+            let text = if mendy_document::import::foreign(&name) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+            deliver(Opened { pick, name, path: Some(path), text, bytes: None });
+        }
     }
     #[cfg(target_arch = "wasm32")]
     if let Some(host) = HOST.get() {
         // Phones do not know ".mendy" and would refuse to pick such files.
         let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
-        (host.pick)(accept, Box::new(move |name, bytes| deliver(Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()) })));
+        (host.pick)(accept, Box::new(move |name, bytes| {
+            let o = if mendy_document::import::foreign(&name) { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
+            deliver(o)
+        }));
     }
 }
 
@@ -215,5 +230,66 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
             Pick::Format => crate::drawing::format_opened(&mut cad, f),
         }
+    }
+    if RECOVERED.swap(false, Ordering::Relaxed) {
+        match cad.drawing.as_mut() {
+            Some(d) => d.dirty = true,
+            None => cad.dirty_file = true,
+        }
+    }
+}
+
+/// The file that Save would give now, as name and contents.
+fn snapshot(cad: &Cad) -> (String, String) {
+    if let Some(dwg) = &cad.drawing {
+        let assembly = cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| &a.a);
+        return (format!("{}.{}", dwg.d.name, mendy_document::drawing::EXT), dwg.d.pack(&cad.doc, assembly));
+    }
+    if let Some(asm) = &cad.asm {
+        return (format!("{}.{}", asm.a.name, mendy_document::assembly::EXT), asm.a.to_json());
+    }
+    (format!("{}.mendy", cad.doc.name), cad.doc.to_json())
+}
+
+/// In the browser: keep unsaved work in the page's storage now and then, so
+/// that a tab closed by mistake loses little. The next start offers it back.
+pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool)>) {
+    let Some(host) = HOST.get() else { return };
+    let now = time.elapsed_secs_f64();
+    if !last.2 {
+        // First the question whether to open what was kept.
+        last.2 = true;
+        last.0 = now;
+        if let Some((name, text, when)) = (host.kept)() {
+            if (host.confirm)(&format!("Mendy CAD kept work that was not saved: {name} ({when}).\n\nOpen it?")) {
+                deliver(Opened { pick: Pick::Part, name, path: None, text: Ok(text), bytes: None });
+                RECOVERED.store(true, Ordering::Relaxed);
+            } else {
+                (host.keep)("", "");
+            }
+        }
+        return;
+    }
+    if now - last.0 < 5.0 {
+        return;
+    }
+    last.0 = now;
+    if !has_unsaved() {
+        if last.1 != 0 {
+            (host.keep)("", "");
+            last.1 = 0;
+        }
+        return;
+    }
+    let (name, text) = snapshot(&cad);
+    let sum = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&name, &text).hash(&mut h);
+        h.finish() | 1
+    };
+    if sum != last.1 {
+        (host.keep)(&name, &text);
+        last.1 = sum;
     }
 }

@@ -1,0 +1,99 @@
+name: Web
+
+# The browser version (Beta), https://cad-app.mendyfi.site/. Each release puts
+# web/dist on the branch web-app, as its only commit; Cloudflare Pages is
+# connected to that branch (no build command, root folder /).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Put it online (branch web-app)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time, so that the branch gets the newest.
+concurrency: web
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: web/target
+          key: web-${{ hashFiles('Cargo.lock', 'web/Cargo.toml', 'vendor/cadrum/**') }}-${{ github.run_id }}
+          restore-keys: web-${{ hashFiles('Cargo.lock', 'web/Cargo.toml', 'vendor/cadrum/**') }}-
+
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD":/work -w /work \
+            ghcr.io/lzpel/cross-wasm32-unknown-unknown@sha256:4dc88df287da141e67588ba80ebf1d14d5cb24f5b05302c57b11b2a1e9bed1df \
+            web/build.sh
+          sudo chown -R "$USER" web
+
+      # The tool must be of exactly the version that the program was built with.
+      - name: Package
+        working-directory: web
+        run: |
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          curl -sSfL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$v/wasm-bindgen-$v-x86_64-unknown-linux-musl.tar.gz" | tar xz
+          bindgen=$PWD/wasm-bindgen-$v-x86_64-unknown-linux-musl/wasm-bindgen
+          out=target/wasm32-unknown-unknown/release
+          "$bindgen" --target nodejs --out-dir node-test --out-name kernel-test $out/kernel-test.wasm
+          mkdir -p dist
+          "$bindgen" --target web --no-typescript --out-dir dist --out-name mendy-web $out/mendy-web.wasm
+          cp index.html dist/
+          cp ../packaging/linux/icons/256.png dist/icon.png
+          python3 pack.py
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mendy-cad-web
+          path: web/dist
+
+      # 22 or newer: the browser test uses its WebSocket.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Kernel test (Node)
+        working-directory: web
+        run: |
+          node -e 'const r = require("./node-test/kernel-test.js").report(); console.log(r); process.exit(r.includes("PASSED") ? 0 : 1)'
+
+      - name: Browser test (Chrome)
+        working-directory: web
+        run: CHROME=$(command -v google-chrome) node browser-test.mjs
+
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-results
+          if-no-files-found: ignore
+          path: |
+            web/screenshot.png
+            web/browser.log
+
+      - name: Put online
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.deploy
+        working-directory: web/dist
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b web-app
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Mendy CAD in the browser, $GITHUB_REF_NAME"
+          git push -f "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" web-app

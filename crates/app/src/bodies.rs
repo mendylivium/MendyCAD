@@ -228,7 +228,7 @@ pub fn save(cad: &mut Cad, d: &SaveBodies) -> Result<(), String> {
 /// The assembly that was made.
 pub fn open_made(cad: &mut Cad, name: String, path: Option<PathBuf>, text: String) {
     if commands::confirm_discard(cad, crate::prompt::Next::Made(name.clone(), path.clone(), text.clone())) {
-        crate::assembly::opened(cad, platform::Opened { pick: platform::Pick::Part, name, path, text: Ok(text) });
+        crate::assembly::opened(cad, platform::Opened { pick: platform::Pick::Part, name, path, text: Ok(text), bytes: None });
     }
 }
 
@@ -274,5 +274,5 @@ pub fn open_source(cad: &mut Cad, path: PathBuf) {
     }
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text });
+    commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text, bytes: None });
 }

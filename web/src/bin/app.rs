@@ -27,9 +27,15 @@ export function download(name, bytes) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
-export function show_pdf(bytes) {
+export function show_pdf(name, bytes) {
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-  if (!window.open(url)) location.href = url;
+  // A blocked new tab: download it instead of leaving the page and the work.
+  if (!window.open(url)) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+  }
   setTimeout(() => URL.revokeObjectURL(url), 600000);
 }
 export function local_seconds() {
@@ -38,13 +44,35 @@ export function local_seconds() {
 export function ask(text) {
   return confirm(text);
 }
+// Unsaved work, in case the tab is closed. Storage may be full or turned off.
+const KEY = "mendy-cad-work";
+export function keep(name, text) {
+  try {
+    if (name) localStorage.setItem(KEY, JSON.stringify({ name, text, when: new Date().toLocaleString() }));
+    else localStorage.removeItem(KEY);
+  } catch (e) {
+    console.warn("The work could not be kept in the browser:", e?.message ?? e);
+  }
+}
+// As JSON, ["name", "text", "when"], or "" when nothing was kept.
+export function kept() {
+  try {
+    const w = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    if (w && typeof w.name === "string" && typeof w.text === "string") return JSON.stringify([w.name, w.text, String(w.when ?? "")]);
+  } catch {}
+  return "";
+}
 "#)]
 extern "C" {
     fn pick(accept: &str, done: JsValue);
     fn download(name: &str, bytes: Vec<u8>);
     fn ask(text: &str) -> bool;
-    fn show_pdf(bytes: Vec<u8>);
+    fn show_pdf(name: &str, bytes: Vec<u8>);
     fn local_seconds() -> f64;
+    #[wasm_bindgen(js_name = keep)]
+    fn keep_js(name: &str, text: &str);
+    #[wasm_bindgen(js_name = kept)]
+    fn kept_js() -> String;
 }
 
 fn main() {
@@ -53,8 +81,10 @@ fn main() {
         pick: |accept, done| pick(&accept, Closure::once_into_js(move |name: String, bytes: Vec<u8>| done(name, bytes))),
         download: |name, bytes| download(name, bytes.to_vec()),
         confirm: |text| ask(text),
-        show_pdf: |_, bytes| show_pdf(bytes.to_vec()),
+        show_pdf: |name, bytes| show_pdf(name, bytes.to_vec()),
         now: || local_seconds(),
+        keep: |name, text| keep_js(name, text),
+        kept: || serde_json::from_str::<(String, String, String)>(&kept_js()).ok(),
     });
     // The constructors of OpenCASCADE must run exactly once. Bevy runs all
     // there are when it collects its reflected types in App::new(), so they
@@ -67,3 +97,4 @@ fn main() {
 pub fn has_unsaved() -> bool {
     platform::has_unsaved()
 }
+

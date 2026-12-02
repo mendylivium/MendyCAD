@@ -496,6 +496,7 @@ fn finished(cad: &mut Cad, after: After) {
 }
 
 /// All of it at once, for programs.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn calculate_now(cad: &mut Cad) -> Result<(), String> {
     cad.set_status("");
     start(cad, After::Stay);
@@ -509,6 +510,7 @@ pub fn calculate_now(cad: &mut Cad) -> Result<(), String> {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn show_time(cad: &mut Cad, t: f64) {
     with(cad, |asm, cad| {
         let t = t.min(asm.reach());
@@ -597,7 +599,7 @@ pub fn sync(cad: &mut Cad, kernel: &mut Kernel) {
     if asm.is_none_or(|a| !a.motion.sync || a.in_motion() || a.dragging()) || cad.needs_rebuild {
         return;
     }
-    with(cad, |asm, cad| {
+    with(cad, |asm, _cad| {
         asm.motion.sync = false;
         let items = solids(asm, asm.visible());
         kernel.set_assembly(&items);
@@ -733,6 +735,7 @@ pub(super) fn explode_keys(cad: &mut Cad, apart: bool, distance: f64, start: f64
 
 // ---- for programs ----
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn add_motor(cad: &mut Cad, mut m: Motor) -> Result<String, String> {
     if cad.asm.as_ref().is_some_and(|a| a.study().is_none()) {
         let first = cad.asm.as_ref().and_then(|a| a.a.studies.first().map(|s| s.id));
@@ -768,11 +771,13 @@ pub fn set_study(cad: &mut Cad, duration: f64, fps: f64) {
 }
 
 /// What a picked item is to a motor.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn motor_ref(cad: &Cad, s: &Sel) -> Option<MateRef> {
     cad.asm.as_ref()?.reference(s, None)
 }
 
 /// A key for programs: of a component's place, or of a mate's value.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn add_key(cad: &mut Cad, on: Target, t: f64, value: Value) {
     if cad.asm.as_ref().is_some_and(|a| a.study().is_none()) {
         create(cad);

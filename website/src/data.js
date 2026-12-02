@@ -3,6 +3,8 @@ export const LATEST = `${REPO}/releases/latest`
 export const WINDOWS = `${LATEST}/download/mendy-cad-windows-x64-setup.exe`
 export const WINDOWS_ZIP = `${LATEST}/download/mendy-cad-windows-x64.zip`
 export const LINUX = `${LATEST}/download/mendy-cad-linux-x64.tar.gz`
+// The browser version (Beta), on Cloudflare Pages (branch web-app).
+export const WEB_APP = 'https://cad-app.mendyfi.site/'
 export const KOFI = 'https://ko-fi.com/mendyliv'
 export const VERSION = __VERSION__
 

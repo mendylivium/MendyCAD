@@ -1,5 +1,5 @@
 <script setup>
-import { LINUX, VERSION, WINDOWS } from '../data'
+import { LINUX, VERSION, WEB_APP, WINDOWS } from '../data'
 import ClipVideo from './ClipVideo.vue'
 
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
@@ -18,6 +18,7 @@ const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.use
           <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
         </div>
         <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>
+        <p class="mt-2">Or <a class="link link-secondary" :href="WEB_APP" target="_blank" rel="noopener">try it in your browser</a> <span class="badge badge-sm badge-warning align-middle">Beta</span></p>
       </div>
       <ClipVideo id="assembly" eager label="A shaft sliding in a flanged coupling, which is then exploded into its parts" />
     </div>

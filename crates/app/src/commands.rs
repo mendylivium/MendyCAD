@@ -806,7 +806,10 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
         // Read again, as bytes.
         let bytes = match &file.path {
             Some(p) => std::fs::read(p).map_err(|e| e.to_string()),
-            None => file.text.map(String::into_bytes),
+            None => match file.bytes {
+                Some(b) => Ok(b),
+                None => file.text.map(String::into_bytes),
+            },
         };
         let r = crate::import_ui::open(cad, &file.name, file.path.as_deref(), bytes);
         crate::import_ui::tell(cad, r);

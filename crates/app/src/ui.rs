@@ -12,7 +12,7 @@ use crate::camera::StdView;
 use crate::commands::{self, KernelRes, NO_SKETCH, ViewRequest};
 use crate::icons::{Icon, icon_button, paint};
 use crate::scene::{dim_geometry, fmt_mm};
-use crate::sketch_mode::{self, DimLabels, Snap, SnapViz, AutoRel};
+use crate::sketch_mode::{self, DimLabels, SnapViz, AutoRel};
 use crate::state::*;
 use crate::titlebar::{self, TitleBar, WindowControl};
 use crate::view::{ViewInfo, visible_planes};
@@ -3748,6 +3748,9 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         let mut open = true;
         egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(egui::RichText::new(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"))).strong());
+            if crate::platform::WEB {
+                ui.label("Browser version (Beta). The desktop program is faster and saves to your folders.");
+            }
             ui.label("Parametric part modeling with a SolidWorks-style workflow.");
             ui.separator();
             egui::Grid::new("keys").striped(true).show(ui, |ui| {

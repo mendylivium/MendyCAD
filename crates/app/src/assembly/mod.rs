@@ -22,7 +22,10 @@ use crate::platform;
 use crate::state::{Cad, Sel};
 
 pub use input::assembly_input;
-pub use motion::{add_key, add_motor, arrows, calculate_now, motor_ref, set_study, show_time, sync, tick};
+pub use motion::{arrows, set_study, sync, tick};
+// For the AI tools and the tests, which the browser does not have.
+#[cfg(not(target_arch = "wasm32"))]
+pub use motion::{add_key, add_motor, calculate_now, motor_ref, show_time};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::places_at;
 pub use motion_ui::{motion_panel, tabs};
@@ -1419,6 +1422,7 @@ pub fn start_new(cad: &mut Cad) {
 }
 
 /// Put a component somewhere, as one step to undo.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>, flexible: Option<bool>) {
     change(cad, |asm| {
         if let Some(on) = flexible {
@@ -1433,6 +1437,7 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
 }
 
 /// A mate between two things. Nothing changes if it cannot hold.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]
 pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, value: Option<f64>, align: Option<bool>, flip: Option<bool>) -> Result<String, String> {
     cad.selection.clear();

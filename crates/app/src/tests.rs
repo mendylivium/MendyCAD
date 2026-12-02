@@ -736,7 +736,7 @@ impl Rig {
     }
     fn insert_block(&mut self) {
         let text = Ok(block_part().to_json());
-        crate::assembly::inserted(self.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Block.mendy".into(), path: Some("/nowhere/Block.mendy".into()), text });
+        crate::assembly::inserted(self.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Block.mendy".into(), path: Some("/nowhere/Block.mendy".into()), text, bytes: None });
         self.frame();
     }
     fn pose(&mut self, i: usize) -> DVec3 {
@@ -816,7 +816,7 @@ fn subassembly_opened_and_changed() {
     inner.add_comp(part, Pose { t: DVec3::Y * 40.0, ..Default::default() });
     let mut r = Rig::new();
     crate::assembly::new_assembly(r.cad());
-    let file = || crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Inner.mendyasm".into(), path: None, text: Ok(inner.to_json()) };
+    let file = || crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Inner.mendyasm".into(), path: None, text: Ok(inner.to_json()), bytes: None };
     crate::assembly::inserted(r.cad(), file());
     r.frame();
     assert_eq!((r.cad().out.bodies.len(), r.cad().asm.as_ref().unwrap().a.comps.len()), (2, 1));
@@ -858,7 +858,7 @@ fn bodies_saved_as_assembly() {
     let load = |r: &mut Rig, name: &str| {
         let path = dir.join(name);
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
-        commands::part_opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: name.into(), path: Some(path), text });
+        commands::part_opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: name.into(), path: Some(path), text, bytes: None });
         r.frame();
     };
     let mut r = Rig::new();

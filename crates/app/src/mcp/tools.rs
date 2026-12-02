@@ -172,7 +172,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             let content = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text: Ok(content) });
+            commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text: Ok(content), bytes: None });
             if cad.status.starts_with("Open failed") {
                 return Err(cad.status.clone());
             }
@@ -1207,7 +1207,7 @@ fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let position = spot(a, "position")?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     cad.set_status("");
-    crate::assembly::inserted(cad, platform::Opened { pick: platform::Pick::Component, name, path: Some(p), text: Ok(content) });
+    crate::assembly::inserted(cad, platform::Opened { pick: platform::Pick::Component, name, path: Some(p), text: Ok(content), bytes: None });
     if cad.insert_next.is_none() {
         return Err(cad.status.clone());
     }

@@ -1,5 +1,5 @@
 <script setup>
-import { KOFI, LATEST, LINUX, REPO, VERSION, WINDOWS, WINDOWS_ZIP } from '../data'
+import { KOFI, LATEST, LINUX, REPO, VERSION, WEB_APP, WINDOWS, WINDOWS_ZIP } from '../data'
 import CupIcon from './CupIcon.vue'
 </script>
 
@@ -19,6 +19,13 @@ import CupIcon from './CupIcon.vue'
 ./mendy-cad/install.sh</code></pre>
         <a :href="LINUX" class="btn btn-primary mt-auto self-start">Download the .tar.gz</a>
       </div>
+    </div>
+    <div class="mt-6 flex min-w-0 flex-col gap-3 rounded border border-base-300 p-6 md:flex-row md:items-center">
+      <div class="min-w-0">
+        <h3 class="text-2xl">In the browser <span class="badge badge-warning align-middle">Beta</span></h3>
+        <p class="mt-2 leading-relaxed">Nothing to install: it runs on your computer, in Chrome, Edge, Firefox or Safari. Files are opened from your computer and saved to your downloads; nothing is uploaded. The first start loads about 18 MB. The desktop program is faster and has the AI assistant.</p>
+      </div>
+      <a :href="WEB_APP" target="_blank" rel="noopener" class="btn btn-outline md:ml-auto self-start md:self-center">Open in the browser</a>
     </div>
     <p class="mt-5">
       Older versions are on the <a class="link link-secondary" :href="LATEST.replace('/latest', '')">releases page</a>. To build it yourself, see the <a class="link link-secondary" :href="`${REPO}#build-from-source`">README</a>.

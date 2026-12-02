@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Mendy CAD</title>
+<title>Mendy CAD (Beta)</title>
+<meta name="description" content="Mendy CAD in the browser: parametric parts, assemblies and drawings. Beta.">
 <link rel="icon" href="icon.png">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #ededee; font: 15px system-ui, sans-serif; }
@@ -11,11 +12,13 @@
   #view { touch-action: none; outline: none; }
   #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #555; background: #ededee; text-align: center; padding: 16px; }
   #loading img { width: 96px; }
+  #loading .beta { font-size: 11px; color: #b25c00; border: 1px solid #b25c00; padding: 0 4px; border-radius: 2px; }
+  #loading .small { font-size: 12px; color: #777; max-width: 420px; }
 </style>
 </head>
 <body>
 <div id="holder"><canvas id="view"></canvas></div>
-<div id="loading"><img src="icon.png" alt=""><div id="note">Loading…</div></div>
+<div id="loading"><img src="icon.png" alt=""><div><b>Mendy CAD</b> <span class="beta">BETA</span></div><div id="note">Loading…</div><div class="small">The browser version is still being tried out. Files are opened from and saved to your downloads; nothing is uploaded.</div></div>
 <script type="module">
   const loading = document.getElementById("loading"), note = document.getElementById("note");
   // Keep what was logged: the first error tells the cause, later ones ("Module
@@ -54,8 +57,11 @@
   addEventListener("unhandledrejection", (e) => { if (!normal(e.reason)) fail(e.reason); });
   try {
     const { default: init, has_unsaved } = await import("./mendy-web.js");
-    const res = await fetch("./mendy-web_bg.wasm");
+    // Compressed, so that no file is over the 25 MB a host may take (see pack.py).
+    if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old for Mendy CAD. Please update it (Chrome 80, Firefox 113, Safari 16.4 or newer).");
+    const res = await fetch("./@WASM@");
     if (!res.ok) throw new Error("HTTP " + res.status);
+    const total = Number(res.headers.get("content-length")) || 0;
     let got = 0;
     const reader = res.body.getReader(), parts = [];
     for (;;) {
@@ -63,11 +69,14 @@
       if (done) break;
       parts.push(value);
       got += value.length;
-      note.textContent = `Loading… ${(got / 1048576).toFixed(1)} MB`;
+      note.textContent = total ? `Loading… ${Math.min(100, Math.round(got * 100 / total))}% of ${(total / 1048576).toFixed(0)} MB` : `Loading… ${(got / 1048576).toFixed(1)} MB`;
     }
+    const got_all = new Blob(parts);
     note.textContent = "Starting…";
     await new Promise((r) => setTimeout(r, 30));
-    const bytes = await new Blob(parts).arrayBuffer();
+    // A server may have unpacked it already.
+    const head = new Uint8Array(await got_all.slice(0, 2).arrayBuffer());
+    const bytes = head[0] === 0x1f && head[1] === 0x8b ? await new Response(got_all.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer() : await got_all.arrayBuffer();
     try { await init({ module_or_path: bytes }); } catch (e) { if (!normal(e)) throw e; }
     loading.style.display = "none";
     addEventListener("beforeunload", (e) => { if (has_unsaved()) e.preventDefault(); });
