@@ -3627,7 +3627,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
 }
 
 fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
-    egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 146.0, vp.top() + 6.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 146.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
         egui::Frame::new().fill(Color32::from_rgba_unmultiplied(250, 250, 252, 225)).corner_radius(4).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -3672,7 +3672,7 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     if !in_sketch && !in_pm {
         return;
     }
-    egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if in_pm {

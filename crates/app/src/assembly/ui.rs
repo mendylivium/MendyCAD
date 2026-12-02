@@ -820,7 +820,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     let empty = asm.a.comps.is_empty();
     if busy {
         let mut choice = None;
-        egui::Area::new("asm_confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new("asm_confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if icon_button(ui, Icon::Check, 30.0, None, false, true, "OK").clicked() {
                     choice = Some(true);
