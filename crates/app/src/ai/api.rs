@@ -22,6 +22,8 @@ pub struct Way {
     pub effort: String,
     pub ask_first: bool,
     pub pictures: bool,
+    /// Only the main tools, and a way to ask for more.
+    pub light: bool,
 }
 
 pub struct Call {
@@ -81,7 +83,20 @@ fn modern(model: &str) -> bool {
 }
 
 fn tools(way: &Way) -> Vec<Value> {
-    crate::mcp::tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").collect()
+    let mut list: Vec<Value> = crate::mcp::tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").filter(|t| super::useful(t["name"].as_str().unwrap_or_default())).collect();
+    if way.light {
+        let more = super::chat().more_tools.clone();
+        let (main, rest): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|t| {
+            let n = t["name"].as_str().unwrap_or_default();
+            super::MAIN_TOOLS.contains(&n) || more.iter().any(|m| m == n)
+        });
+        list = main;
+        if !rest.is_empty() {
+            let names: Vec<&str> = rest.iter().filter_map(|t| t["name"].as_str()).collect();
+            list.push(json!({ "name": "more_tools", "description": format!("Only the main tools are here, to save tokens. These others can be added: {}. Ask for the ones you need; they are there from your next reply on.", names.join(", ")), "inputSchema": { "type": "object", "properties": { "names": { "type": "array", "items": { "type": "string" } } }, "required": ["names"] } }));
+        }
+    }
+    list
 }
 
 /// The request: the rest of the address, headers, and what is sent.
@@ -113,6 +128,11 @@ fn request(way: &Way, history: &[Value]) -> (&'static str, Vec<(&'static str, St
             }
             let list: Vec<Value> = tools(way).into_iter().map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })).collect();
             let mut messages = vec![json!({ "role": "system", "content": super::instructions() })];
+            // Claude through OpenRouter keeps the tools and the instructions,
+            // which come first each time, if asked to.
+            if way.model.contains("claude") || way.model.starts_with("anthropic/") {
+                messages[0]["content"] = json!([{ "type": "text", "text": super::instructions(), "cache_control": { "type": "ephemeral" } }]);
+            }
             messages.extend_from_slice(history);
             if blind(way) {
                 messages.iter_mut().for_each(without_pictures);
@@ -131,6 +151,11 @@ fn plainer(head: &mut Vec<(&'static str, String)>, body: &mut Value) {
     if let Some(b) = body.as_object_mut() {
         for k in ["thinking", "output_config", "fallbacks", "cache_control", "stream_options"] {
             b.remove(k);
+        }
+        // The instructions as plain text again.
+        if let Some(first) = b.get_mut("messages").and_then(|m| m.get_mut(0)).filter(|m| m["role"] == "system" && m["content"].is_array()) {
+            let text = first["content"][0]["text"].as_str().unwrap_or_default().to_string();
+            first["content"] = text.into();
         }
     }
     for t in body["tools"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
@@ -566,10 +591,112 @@ pub fn calls(kind: Kind, m: &Value) -> Vec<Wanted> {
     list.into_iter().map(|b| Wanted { id: b["id"].as_str().unwrap_or_default().into() }).collect()
 }
 
+/// Longest list in an answer of a tool; the rest can be asked for, narrowed.
+const MOST_ITEMS: usize = 120;
+
+/// An answer of a tool, as short as it can be without losing anything that
+/// counts: numbers to a thousandth of a millimeter, nothing empty, and long
+/// lists cut, saying so.
+pub fn slim(text: &str) -> String {
+    fn go(v: Value) -> Value {
+        match v {
+            Value::Number(n) if !n.is_i64() && !n.is_u64() => {
+                let x = n.as_f64().unwrap_or(0.0);
+                let r = (x * 1000.0).round() / 1000.0;
+                if r == r.trunc() && r.abs() < 1e15 { json!(r as i64) } else { json!(r) }
+            }
+            Value::Array(a) => Value::Array(a.into_iter().map(go).collect()),
+            Value::Object(o) => {
+                let mut out = serde_json::Map::new();
+                for (k, v) in o {
+                    let empty = v.is_null() || v.as_array().is_some_and(|a| a.is_empty()) || v.as_str() == Some("") || v.as_object().is_some_and(|o| o.is_empty());
+                    if empty {
+                        continue;
+                    }
+                    match go(v) {
+                        Value::Array(mut a) if a.len() > MOST_ITEMS => {
+                            let more = a.len() - MOST_ITEMS;
+                            a.truncate(MOST_ITEMS);
+                            out.insert(format!("{k}_not_shown"), json!(format!("{more} more; ask with a body or face to narrow it")));
+                            out.insert(k, Value::Array(a));
+                        }
+                        v => {
+                            out.insert(k, v);
+                        }
+                    }
+                }
+                Value::Object(out)
+            }
+            v => v,
+        }
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(v @ (Value::Object(_) | Value::Array(_))) => go(v).to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// Before a new question: what the tools answered for the ones before is
+/// shortened, and their pictures go. It is still there to be asked for again,
+/// and the same messages stay the same, so that what providers keep of a
+/// conversation still fits.
+pub fn shorten_old(kind: Kind, history: &mut [Value]) {
+    const KEEP: usize = 600;
+    let cut = |t: &str| -> Option<String> { (t.chars().count() > KEEP).then(|| format!("{}… (shortened: call the tool again for all of it)", t.chars().take(400).collect::<String>())) };
+    for m in history.iter_mut() {
+        match kind {
+            Kind::Claude => {
+                for block in m["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    for c in block["content"].as_array_mut().into_iter().flatten() {
+                        if c["type"] == "image" {
+                            *c = json!({ "type": "text", "text": "(A picture was here.)" });
+                        } else if let Some(t) = c["text"].as_str().and_then(cut) {
+                            c["text"] = t.into();
+                        }
+                    }
+                }
+            }
+            Kind::OpenAi => {
+                if m["role"] == "tool" {
+                    if let Some(t) = m["content"].as_str().and_then(cut) {
+                        m["content"] = t.into();
+                    }
+                } else if is_picture_message(m) {
+                    m["content"] = "(A picture from render_view was here.)".into();
+                }
+            }
+        }
+    }
+}
+
+fn is_picture_message(m: &Value) -> bool {
+    m["role"] == "user" && m["content"].as_array().is_some_and(|c| c.iter().any(|p| p["type"] == "image_url"))
+}
+
+/// Only the newest picture is worth sending again.
+fn drop_pictures(kind: Kind, history: &mut [Value]) {
+    for m in history.iter_mut() {
+        match kind {
+            Kind::Claude => {
+                for block in m["content"].as_array_mut().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    for c in block["content"].as_array_mut().into_iter().flatten().filter(|c| c["type"] == "image") {
+                        *c = json!({ "type": "text", "text": "(An earlier picture was here.)" });
+                    }
+                }
+            }
+            Kind::OpenAi if is_picture_message(m) => m["content"] = "(An earlier picture from render_view was here.)".into(),
+            Kind::OpenAi => {}
+        }
+    }
+}
+
 /// Tell the results of tools, as `mcp` gives them.
 pub fn give_results(kind: Kind, history: &mut Vec<Value>, results: Vec<(String, Value)>, pictures: bool) {
-    let text = |v: &Value| v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    let text = |v: &Value| slim(&v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"));
     let images = |v: &Value| v["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "image").cloned().collect::<Vec<_>>();
+    if results.iter().any(|(_, v)| !images(v).is_empty()) {
+        drop_pictures(kind, history);
+    }
     match kind {
         Kind::Claude => {
             let blocks: Vec<Value> = results

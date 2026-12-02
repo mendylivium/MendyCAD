@@ -1304,10 +1304,18 @@ fn offset_into(cad: &Cad, sk: &Sketch, sess: &SketchSession, out: &mut Sketch) -
     }
     let mut linked = true;
     for (e, side) in groups {
-        linked &= silhouette::offset(out, e, d, side, &allow)?;
         if cad.offset_both {
+            let first = out.points.len();
+            let mine = out.entities.len();
+            linked &= silhouette::offset(out, e, d, side, &allow)?;
             linked &= silhouette::offset(out, e, d, sketch_ops::other_side(sk, e, side), &allow)?;
+            if cad.offset_cap {
+                // Only the chain itself, not what was just made beside it.
+                silhouette::cap_ends(out, e, &|i| i < mine && allow(i), first, d, cad.offset_cap_arcs);
+            }
+            continue;
         }
+        linked &= silhouette::offset(out, e, d, side, &allow)?;
     }
     use silhouette::Side;
     for s in &shapes {
@@ -1337,7 +1345,7 @@ pub fn offset_preview(cad: &Cad, sk: &Sketch, sess: &SketchSession) -> std::rc::
         return Default::default();
     }
     let points: Vec<DVec2> = sk.points.iter().map(|p| p.pos).collect();
-    let options = (cad.offset_dist, cad.offset_chain, cad.offset_both, cad.offset_silhouette, cad.out_version, sess.feature);
+    let options = (cad.offset_dist, cad.offset_chain, cad.offset_both, cad.offset_silhouette, cad.offset_cap, cad.offset_cap_arcs, cad.out_version, sess.feature);
     let key = format!("{options:?} {:?} {:?} {:?} {:?} {:?} {:?}", ts.offset_picks, ts.offset_side, ts.offset_flip, ts.offset_shapes, sk.texts, sk.entities.iter().map(|e| e.deleted).collect::<Vec<_>>()) + &format!("{points:?} {:?}", sess.frame);
     if let Some(v) = LAST.with_borrow(|l| l.as_ref().filter(|l| l.0 == key).map(|l| l.1.clone())) {
         return v;

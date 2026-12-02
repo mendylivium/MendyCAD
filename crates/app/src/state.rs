@@ -449,6 +449,9 @@ pub struct Cad {
     pub fillet_radius: f64,
     pub offset_dist: f64,
     pub offset_both: bool,
+    /// Bi-directional: close the ends of an open chain, with arcs or lines.
+    pub offset_cap: bool,
+    pub offset_cap_arcs: bool,
     /// Only the outline around everything picked.
     pub offset_silhouette: bool,
     /// Offset whole chains, rather than only what is picked.
@@ -596,6 +599,8 @@ impl Default for Cad {
             fillet_radius: 2.0,
             offset_dist: 2.0,
             offset_both: false,
+            offset_cap: false,
+            offset_cap_arcs: true,
             offset_silhouette: false,
             offset_chain: true,
             trim_mode: TrimMode::Closest,

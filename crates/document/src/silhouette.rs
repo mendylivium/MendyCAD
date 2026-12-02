@@ -1,7 +1,7 @@
 //! Offset of any outline, however it overlaps itself or others, and the outer
 //! silhouette of several of them: what lies at a distance from the shapes.
 
-use crate::sketch::{Constraint, EntityId, EntityKind, Sketch};
+use crate::sketch::{Constraint, EntityId, EntityKind, PointId, Sketch};
 use crate::{profile::point_in_poly, DVec2};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
@@ -691,10 +691,105 @@ pub fn offset(s: &mut Sketch, e: EntityId, dist: f64, side: DVec2, allow: &dyn F
     Ok(false)
 }
 
+/// After an open chain was offset to both sides: close the two ends, with an
+/// arc around each end of the chain, or a straight line ("Cap ends"). The
+/// offsets begin at point `first`; their ends are used, so all is joined.
+pub fn cap_ends(s: &mut Sketch, e: EntityId, allow: &dyn Fn(EntityId) -> bool, first: usize, dist: f64, arcs: bool) {
+    use crate::sketch_ops::chain_in;
+    let (ch, closed) = chain_in(s, e, allow);
+    if closed {
+        return;
+    }
+    let ends = |i: EntityId| match s.entities[i].kind {
+        EntityKind::Line { a, b } => Some((a, b)),
+        EntityKind::Arc { start, end, .. } => Some((start, end)),
+        _ => None,
+    };
+    // The ends of the chain: points that only one of its entities has.
+    let mut count: Vec<(PointId, usize, EntityId)> = vec![];
+    for (i, _) in &ch {
+        let Some((a, b)) = ends(*i) else { return };
+        for p in [a, b] {
+            match count.iter_mut().find(|c| c.0 == p) {
+                Some(c) => c.1 += 1,
+                None => count.push((p, 1, *i)),
+            }
+        }
+    }
+    let tol = dist.max(1.0) * 1e-6;
+    for (p, _, at) in count.into_iter().filter(|c| c.1 == 1) {
+        let c = s.p(p);
+        let near: Vec<PointId> = (first..s.points.len()).filter(|q| !s.points[*q].deleted && (s.p(*q).distance(c) - dist).abs() < tol).collect();
+        let [a, b] = near[..] else { continue };
+        if !arcs {
+            s.add_line(a, b, false);
+            continue;
+        }
+        // Outwards: away from the rest of the chain.
+        let line = sample(s, at);
+        let next = if line[0].distance(c) < line[line.len() - 1].distance(c) { line[1] } else { line[line.len() - 2] };
+        let across = (s.p(b) - s.p(a)).normalize_or_zero();
+        let away = c - next;
+        let away = (away - across * away.dot(across)).normalize_or_zero();
+        // An arc runs counterclockwise from its start; its middle must be outside.
+        let (va, vb) = (s.p(a) - c, s.p(b) - c);
+        let mut turn = vb.y.atan2(vb.x) - va.y.atan2(va.x);
+        if turn <= 0.0 {
+            turn += std::f64::consts::TAU;
+        }
+        let middle = DVec2::from_angle(turn / 2.0).rotate(va);
+        let (start, end) = if middle.dot(away) > 0.0 { (a, b) } else { (b, a) };
+        s.add_entity(EntityKind::Arc { center: p, start, end }, false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::text::SketchText;
+
+    /// An L, offset to both sides and closed at its two ends.
+    #[test]
+    fn caps_close_an_open_chain() {
+        for arcs in [true, false] {
+            let mut s = Sketch::new();
+            let (a, b, c) = (s.add_point(DVec2::new(0.0, 0.0)), s.add_point(DVec2::new(10.0, 0.0)), s.add_point(DVec2::new(10.0, 10.0)));
+            let l1 = s.add_line(a, b, false);
+            s.add_line(b, c, false);
+            let first = s.points.len();
+            let before = s.entities.len();
+            offset(&mut s, l1, 2.0, DVec2::new(5.0, 1.0), &|_| true).unwrap();
+            offset(&mut s, l1, 2.0, DVec2::new(5.0, -1.0), &|_| true).unwrap();
+            let made = s.entities.len();
+            cap_ends(&mut s, l1, &|i| i < before, first, 2.0, arcs);
+            let caps: Vec<&EntityKind> = s.entities[made..].iter().map(|e| &e.kind).collect();
+            assert_eq!(caps.len(), 2, "{caps:?}");
+            for k in caps {
+                match (arcs, k) {
+                    (true, EntityKind::Arc { center, start, end }) => {
+                        let c0 = s.p(*center);
+                        // Around an end of the L, bulging away from it.
+                        assert!(c0 == DVec2::ZERO || c0 == DVec2::new(10.0, 10.0), "{c0}");
+                        let mid = {
+                            let (va, vb) = (s.p(*start) - c0, s.p(*end) - c0);
+                            let mut t = vb.y.atan2(vb.x) - va.y.atan2(va.x);
+                            if t <= 0.0 {
+                                t += std::f64::consts::TAU;
+                            }
+                            c0 + DVec2::from_angle(t / 2.0).rotate(va)
+                        };
+                        if c0 == DVec2::ZERO {
+                            assert!(mid.x < -1.9, "{mid}");
+                        } else {
+                            assert!(mid.y > 11.9, "{mid}");
+                        }
+                    }
+                    (false, EntityKind::Line { a, b }) => assert!((s.p(*a).distance(s.p(*b)) - 4.0).abs() < 1e-9),
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+    }
 
     fn text(t: &str, at: DVec2) -> Shape {
         let s = SketchText { text: t.into(), resolved: t.into(), height: 10.0, ..SketchText::new(0) };

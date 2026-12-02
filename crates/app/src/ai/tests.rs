@@ -77,7 +77,7 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 }
 
 fn way(kind: api::Kind, url: &str) -> api::Way {
-    api::Way { kind, url: url.into(), key: "sk-test".into(), model: "claude-opus-5-5".into(), effort: "medium".into(), ask_first: true, pictures: true }
+    api::Way { kind, url: url.into(), key: "sk-test".into(), model: "claude-opus-5-5".into(), effort: "medium".into(), ask_first: true, pictures: true, light: false }
 }
 
 /// Ask, and run the tools, until it is done. Questions get this answer.
@@ -124,12 +124,16 @@ fn claude_builds_a_part() {
         claude(&[tool("t3", "extrude", json!("{\"sketch\": \"Sk")), tool("t4", "render_view", json!({ "width": 64, "height": 64 })), tool("t5", "bash", json!({}))], "tool_use"),
         claude(&[json!({ "type": "text", "text": "**Tapos na.**" })], "end_turn"),
     ]);
+    cad.home = false;
+    set_mode(&cad);
     talk(&way(api::Kind::Claude, &url), "Gawa ka ng plate", &mut cad, &mut kernel, true).unwrap();
     assert!((cad.out.volume - 3000.0).abs() < 1e-6, "{}", cad.out.volume);
     let (head, first) = asked.recv().unwrap();
     assert!(head.starts_with("POST /messages") && head.contains("x-api-key: sk-test"), "{head}");
     assert_eq!((&first["model"], &first["thinking"]["type"]), (&json!("claude-opus-5-5"), &json!("adaptive")));
-    assert!(first["tools"].as_array().unwrap().len() > 40 && first["system"].as_str().unwrap().contains("get_state"));
+    // A part is open: its tools, and not those of assemblies.
+    let names: Vec<&str> = first["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"extrude") && !names.contains(&"add_mate") && first["system"].as_str().unwrap().contains("get_state"), "{names:?}");
     let (_, second) = asked.recv().unwrap();
     // What it said comes back as it was, then both results in one message.
     let m = second["messages"].as_array().unwrap();
@@ -424,4 +428,77 @@ fn a_model_without_eyes_is_asked_again_without_pictures() {
     let (url, _a) = provider(vec![(404, r#"{"error":{"message":"No endpoints found that support tool use. Try disabling x.","code":404}}"#.into())]);
     let e = talk(&way(api::Kind::OpenAi, &url), "x", &mut cad, &mut kernel, true).unwrap_err();
     assert!(e.contains("cannot use tools"), "{e}");
+}
+
+#[test]
+fn answers_of_tools_are_slimmed() {
+    let long: Vec<Value> = (0..200).map(|i| json!({ "index": i, "center": [0.123456789, 2.0000001, -1e-9] })).collect();
+    let text = json!({ "name": "Part1", "nothing": null, "none": [], "faces": long, "volume": 1234.56789 }).to_string();
+    let s: Value = serde_json::from_str(&api::slim(&text)).unwrap();
+    assert_eq!(s["volume"], json!(1234.568));
+    assert_eq!(s["faces"][0]["center"], json!([0.123, 2, 0]));
+    assert!(s.get("nothing").is_none() && s.get("none").is_none());
+    assert_eq!(s["faces"].as_array().unwrap().len(), 120);
+    assert!(s["faces_not_shown"].as_str().unwrap().starts_with("80 more"));
+    // Not JSON: as it was.
+    assert_eq!(api::slim("Error: no such face"), "Error: no such face");
+}
+
+#[test]
+fn old_answers_and_pictures_are_shortened() {
+    let big = "x".repeat(2000);
+    let mut h = vec![
+        json!({ "role": "tool", "tool_call_id": "a", "content": big }),
+        json!({ "role": "user", "content": [{ "type": "text", "text": "The picture from render_view:" }, { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }] }),
+        json!({ "role": "tool", "tool_call_id": "b", "content": "short" }),
+    ];
+    api::shorten_old(api::Kind::OpenAi, &mut h);
+    assert!(h[0]["content"].as_str().unwrap().len() < 500);
+    assert!(h[1]["content"].as_str().unwrap().contains("picture"));
+    assert_eq!(h[2]["content"], "short");
+    let mut c = vec![json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "image", "source": {} }, { "type": "text", "text": big }] }] })];
+    api::shorten_old(api::Kind::Claude, &mut c);
+    let parts = &c[0]["content"][0]["content"];
+    assert_eq!(parts[0]["type"], "text");
+    assert!(parts[1]["text"].as_str().unwrap().len() < 500);
+}
+
+#[test]
+fn only_tools_that_fit_are_sent() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cad = crate::state::Cad::default();
+    cad.home = false;
+    set_mode(&cad);
+    assert!(useful("extrude") && !useful("add_mate") && useful("get_state"));
+    cad.asm = Some(Box::new(crate::assembly::Asm::empty_for_tests()));
+    set_mode(&cad);
+    assert!(!useful("extrude") && useful("add_mate"));
+    cad.home = true;
+    cad.asm = None;
+    set_mode(&cad);
+    assert!(useful("new_document") && !useful("extrude") && !useful("add_mate"));
+    MODE.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn light_mode_sends_the_main_tools_and_adds_others_when_asked() {
+    let (_g, mut cad, mut kernel) = fresh();
+    cad.home = false;
+    set_mode(&cad);
+    let (url, asked) = provider(vec![
+        claude(&[tool("m1", "more_tools", json!({ "names": ["shell", "no_such_tool"] }))], "tool_use"),
+        claude(&[json!({ "type": "text", "text": "Ready." })], "end_turn"),
+    ]);
+    let mut w = way(api::Kind::Claude, &url);
+    w.light = true;
+    talk(&w, "Shell it", &mut cad, &mut kernel, true).unwrap();
+    let names = |v: &Value| v["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>();
+    let (_, first) = asked.recv().unwrap();
+    let (_, second) = asked.recv().unwrap();
+    let (a, b) = (names(&first), names(&second));
+    assert!(a.contains(&"more_tools".to_string()) && a.contains(&"extrude".to_string()) && !a.contains(&"shell".to_string()), "{a:?}");
+    assert!(b.contains(&"shell".to_string()), "{b:?}");
+    assert!(a.len() < 30, "{}", a.len());
+    chat().clear();
+    MODE.store(0, std::sync::atomic::Ordering::Relaxed);
 }

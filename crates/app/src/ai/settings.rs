@@ -37,6 +37,8 @@ pub struct Settings {
     pub effort: String,
     pub ask_first: bool,
     pub pictures: bool,
+    /// Only the main tools, for free plans that count every token.
+    pub light: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +51,7 @@ impl Default for Settings {
             effort: "medium".into(),
             ask_first: true,
             pictures: true,
+            light: false,
         }
     }
 }
@@ -84,12 +87,13 @@ impl Settings {
         }
         s.ask_first = v["ask_first"].as_bool().unwrap_or(true);
         s.pictures = v["pictures"].as_bool().unwrap_or(true);
+        s.light = v["light"].as_bool().unwrap_or(false);
         s
     }
 
     pub(super) fn write(&self) -> Value {
         let map = |l: &[String]| -> Value { PROVIDERS.iter().zip(l).filter(|x| !x.1.is_empty()).map(|(p, t)| (p.id.to_string(), json!(t))).collect::<serde_json::Map<_, _>>().into() };
-        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures })
+        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures, "light": self.light })
     }
 
     fn save(&self) -> Result<(), String> {
@@ -137,7 +141,7 @@ impl Settings {
         if url.split("//").nth(1).is_some_and(|r| r.split('/').next().unwrap_or_default().contains('@')) {
             return Err("The address must not contain a user name.".into());
         }
-        Ok(Way { kind: p.kind, url, key, model: self.model().trim().into(), effort: self.effort.clone(), ask_first: self.ask_first, pictures: self.sees() })
+        Ok(Way { kind: p.kind, url, key, model: self.model().trim().into(), effort: self.effort.clone(), ask_first: self.ask_first, pictures: self.sees(), light: self.light })
     }
 }
 
@@ -379,6 +383,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         }
         ui.separator();
         ui.checkbox(&mut d.s.ask_first, "Ask me before it saves, exports or opens files");
+        ui.checkbox(&mut d.s.light, "Light mode: send only the main tools").on_hover_text("For free plans and small limits: each request is about a third smaller. The AI asks for the other tools when it needs them.");
         if custom {
             ui.checkbox(&mut d.s.pictures, "This model understands pictures");
         }

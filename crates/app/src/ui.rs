@@ -2189,6 +2189,15 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
             pm.scope.separate = !merge;
             !merge
         }
+        // What is mirrored joins what it touches, unless asked not to.
+        FeatureKind::Mirror { .. } => {
+            let mut merge = !pm.scope.separate;
+            group_opt(ui, "Options", |ui| {
+                ui.checkbox(&mut merge, "Merge solids").on_hover_text("Off: the mirrored copy stays a body of its own, even where it touches.");
+            });
+            pm.scope.separate = !merge;
+            false
+        }
         _ => false,
     };
     // A boss always has the choice; a cut only when there are several bodies.
@@ -2943,6 +2952,18 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
             }
             changed |= ui.checkbox(&mut cad.offset_chain, "Select chain").changed();
             ui.add_enabled(!cad.offset_silhouette, egui::Checkbox::new(&mut cad.offset_both, "Bi-directional"));
+            // Both sides of an open chain, closed at its ends.
+            if cad.offset_both && !cad.offset_silhouette {
+                ui.indent("offset_cap", |ui| {
+                    ui.checkbox(&mut cad.offset_cap, "Cap ends");
+                    ui.add_enabled_ui(cad.offset_cap, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut cad.offset_cap_arcs, true, "Arcs");
+                            ui.radio_value(&mut cad.offset_cap_arcs, false, "Lines");
+                        });
+                    });
+                });
+            }
             ui.checkbox(&mut cad.offset_silhouette, "Outer silhouette").on_hover_text("Only one outline around everything picked: no holes, and no lines where the offsets overlap. Good for the base of a keychain.");
             let hint = if cad.offset_silhouette { "Click all the letters or faces that it should go around." } else { if ts.offset_picks.is_empty() && !ts.offset_shapes.is_empty() { "Click more faces or text. Reverse goes inwards." } else { "Click beside the entities to choose the side." } };
             ui.label(egui::RichText::new(hint).weak());

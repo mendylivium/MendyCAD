@@ -86,6 +86,7 @@ pub(super) fn markdown(text: &str, size: f32, width: f32) -> LayoutJob {
 }
 
 pub fn panel(root: &mut egui::Ui, cad: &mut Cad) {
+    super::set_mode(cad);
     if !cad.ai_open {
         return;
     }
@@ -123,12 +124,16 @@ pub fn panel(root: &mut egui::Ui, cad: &mut Cad) {
         // The box to write in, at the bottom.
         egui::Panel::bottom("ai_input").show_separator_line(false).frame(egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 6, bottom: 8 })).show(ui, |ui| {
             if ready {
+                // Each request carries the whole chat: a long one costs more each time.
+                if used.2 > 40_000 && !busy {
+                    ui.label(RichText::new(format!("This chat is long: each request sends about {} tokens. New chat starts lighter.", count(used.2))).size(11.0).color(Color32::from_rgb(178, 92, 0)));
+                }
                 input(ui, cad, busy, focus);
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(RichText::new(if model.is_empty() { name } else { &model }).size(11.0).color(WEAK)).truncate());
                     if used.0 > 0 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} in, {} out", count(used.0), count(used.1))).size(11.0).color(WEAK)).on_hover_text("Tokens of this chat. Parts that repeat cost less.");
+                            ui.label(RichText::new(format!("{} in, {} out", count(used.0), count(used.1))).size(11.0).color(WEAK)).on_hover_text(format!("Tokens of this chat; the last request sent {}. Parts that repeat cost less.", count(used.2)));
                         });
                     }
                 });

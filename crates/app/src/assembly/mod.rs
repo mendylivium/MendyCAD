@@ -280,6 +280,11 @@ pub struct Asm {
 }
 
 impl Asm {
+    #[cfg(test)]
+    pub fn empty_for_tests() -> Asm {
+        Asm::new(Assembly::new("A"))
+    }
+
     fn new(a: Assembly) -> Asm {
         Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None }
     }

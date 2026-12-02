@@ -176,3 +176,16 @@ fn hole(kind: HoleType, want: f64) {
     // An inside corner gains material.
     assert!(filleted.iter().all(|v| *v > plain + 100. && (v - filleted[0]).abs() < 1e-3), "{plain} {filleted:?}");
 }
+
+/// Mirrored bodies join what they touch, or stay apart with Merge solids off.
+#[test] fn mirror_body_merges_or_not() {
+    for separate in [false, true] {
+        let (mut d, _) = block();
+        let m = d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front) });
+        d.get_mut(m).unwrap().scope.separate = separate;
+        let o = Kernel::new().rebuild(&d, None);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert!((o.volume - 16000.).abs() < 1e-6, "{}", o.volume);
+        assert_eq!(o.solid_count, if separate { 2 } else { 1 });
+    }
+}
