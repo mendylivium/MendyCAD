@@ -1,8 +1,8 @@
 name: Web
 
-# The browser version (Beta), https://cad-app.mendyfi.site/. Each release puts
-# web/dist on the branch web-app, as its only commit; Cloudflare Pages is
-# connected to that branch (no build command, root folder /).
+# The browser version (Beta), https://cad.mendyfi.site/app/. Each release puts
+# web/dist on the branch web-app, as its only commit; the website serves it
+# from there (website/functions/app).
 on:
   push:
     tags: ["v*"]
@@ -91,6 +91,12 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
+          # Keep the build before: a page opened a moment ago still asks for it.
+          repo="https://github.com/$GITHUB_REPOSITORY.git"
+          if git clone -q --depth 1 --branch web-app "$repo" ../previous 2>/dev/null; then
+            old=$(grep -o 'build-[0-9a-f]\{12\}' ../previous/index.html | head -n 1)
+            if [ -n "$old" ] && [ ! -d "$old" ] && [ -d "../previous/$old" ]; then cp -r "../previous/$old" .; fi
+          fi
           git init -q -b web-app
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

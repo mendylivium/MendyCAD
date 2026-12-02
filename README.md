@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/mendylivium/MendyCAD/releases/latest"><b>Download</b></a> ·
-  <a href="https://cad-app.mendyfi.site/">Try in the browser (Beta)</a> ·
+  <a href="https://cad.mendyfi.site/app/">Try in the browser (Beta)</a> ·
   <a href="#showcase">Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#build-from-source">Build</a> ·
@@ -150,7 +150,7 @@ To undo it, run `./mendy-cad/install.sh --remove`. You can also run
 
 ### In the browser (Beta)
 
-[cad-app.mendyfi.site](https://cad-app.mendyfi.site/) runs Mendy CAD in
+[cad.mendyfi.site/app](https://cad.mendyfi.site/app/) runs Mendy CAD in
 Chrome, Edge, Firefox or Safari, with nothing to install. It runs on your
 computer: files are opened from it and saved to your downloads, and nothing is
 uploaded. Unsaved work is kept in the browser, and offered back when the page

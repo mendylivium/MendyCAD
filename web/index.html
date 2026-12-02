@@ -56,10 +56,10 @@
   document.getElementById("view").addEventListener("webglcontextlost", () => fail(new Error("The graphics context was lost (the phone may be out of memory).")));
   addEventListener("unhandledrejection", (e) => { if (!normal(e.reason)) fail(e.reason); });
   try {
-    const { default: init, has_unsaved } = await import("./mendy-web.js");
+    const { default: init, has_unsaved } = await import("./@BUILD@/mendy-web.js");
     // Compressed, so that no file is over the 25 MB a host may take (see pack.py).
     if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old for Mendy CAD. Please update it (Chrome 80, Firefox 113, Safari 16.4 or newer).");
-    const res = await fetch("./@WASM@");
+    const res = await fetch("./@BUILD@/mendy-web.wasm.gz");
     if (!res.ok) throw new Error("HTTP " + res.status);
     const total = Number(res.headers.get("content-length")) || 0;
     let got = 0;

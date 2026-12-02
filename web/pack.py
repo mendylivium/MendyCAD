@@ -3,6 +3,7 @@
 program and store it compressed, under a name of its own."""
 import gzip
 import hashlib
+import shutil
 from pathlib import Path
 
 dist = Path(__file__).resolve().parent / "dist"
@@ -31,28 +32,35 @@ while o < len(b):
     if kind != 0:
         out += b[start:o]
 assert o == len(b), "the file is damaged"
-# Stored compressed under a name made from its contents: a host such as
-# Cloudflare Pages takes no file over 25 MB, and the browser may keep it for
-# good, since a new build gets a new name. The page unpacks it.
+# Stored compressed: a host such as Cloudflare Pages takes no file over 25 MB.
+# The page unpacks it. The program and its JavaScript go into a folder named
+# after their contents, so that they never change once online and the browser
+# may keep them; only index.html points to the newest.
 packed = gzip.compress(bytes(out), 9, mtime=0)
-name = f"mendy-web-{hashlib.sha256(packed).hexdigest()[:12]}.wasm.gz"
-for old in [*dist.glob("mendy-web*.wasm*"), *dist.glob("*.html.gz"), *dist.glob("*.js.gz")]:
-    old.unlink()
-(dist / name).write_bytes(packed)
+glue = dist / "mendy-web.js"
+snippets = sorted(p for p in (dist / "snippets").rglob("*") if p.is_file())
+h = hashlib.sha256(packed)
+for p in [glue, *snippets]:
+    h.update(str(p.relative_to(dist)).encode())
+    h.update(p.read_bytes())
+build = f"build-{h.hexdigest()[:12]}"
+for old in [*dist.glob("build-*"), *dist.glob("mendy-web*.wasm*"), *dist.glob("*.gz")]:
+    shutil.rmtree(old) if old.is_dir() else old.unlink()
+(dist / build).mkdir()
+(dist / build / "mendy-web.wasm.gz").write_bytes(packed)
+glue.rename(dist / build / "mendy-web.js")
+(dist / "snippets").rename(dist / build / "snippets")
 page = dist / "index.html"
 html = page.read_text()
-assert "@WASM@" in html, "index.html has no place for the program"
-page.write_text(html.replace("@WASM@", name))
-(dist / "_headers").write_text(f"""/*
+assert "@BUILD@" in html, "index.html has no place for the program"
+page.write_text(html.replace("@BUILD@", build))
+(dist / "_headers").write_text("""/*
   X-Content-Type-Options: nosniff
-/{name}
+/build-*
   Cache-Control: public, max-age=31536000, immutable
-  Content-Type: application/octet-stream
-/index.html
-  Cache-Control: no-cache
 /
   Cache-Control: no-cache
-/mendy-web.js
+/index.html
   Cache-Control: no-cache
 """)
-print(f"{len(out) / 1e6:.2f} MB, download {len(packed) / 1e6:.2f} MB as {name}")
+print(f"{len(out) / 1e6:.2f} MB, download {len(packed) / 1e6:.2f} MB, in {build}")
