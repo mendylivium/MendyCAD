@@ -57,18 +57,21 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          mkdir pkg | Out-Null
-          copy target/release/mendy-cad.exe pkg/
+          $pkg = Join-Path $PWD 'pkg'
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item -Path (Join-Path $PWD 'target\release\mendy-cad.exe') -Destination (Join-Path $pkg 'mendy-cad.exe')
           # The Visual C++ runtime goes beside the program.
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
           if (-not $crt) { throw 'The Visual C++ runtime was not found.' }
-          foreach ($n in 'msvcp140', 'msvcp140_1', 'msvcp140_2', 'vcruntime140', 'vcruntime140_1') { copy "$($crt.FullName)\$n.dll" pkg/ }
+          foreach ($n in 'msvcp140', 'msvcp140_1', 'msvcp140_2', 'vcruntime140', 'vcruntime140_1') { Copy-Item -Path "$($crt.FullName)\$n.dll" -Destination $pkg }
+          Get-ChildItem $pkg | Format-Table Name, Length
+          if (-not (Test-Path (Join-Path $pkg 'mendy-cad.exe'))) { throw "mendy-cad.exe is not in $pkg." }
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress }
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           # Made where the script is, so that its paths are found.
-          & $nsis -V2 "-DVERSION=$version" "-DSOURCE=$PWD\pkg" "-DOUT=$PWD\dist\mendy-cad-${{ matrix.name }}-setup.exe" packaging\windows\mendy-cad.nsi
+          & $nsis -V2 "-DVERSION=$version" "-DSOURCE=$pkg" "-DOUT=$PWD\dist\mendy-cad-${{ matrix.name }}-setup.exe" packaging\windows\mendy-cad.nsi
           if ($LASTEXITCODE) { throw 'makensis failed.' }
 
       - uses: actions/upload-artifact@v4

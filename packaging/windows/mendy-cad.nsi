@@ -95,10 +95,10 @@ Section "${APP}" Main
   SectionIn RO
   Call WaitClosed
   SetOutPath "$INSTDIR"
-  File "${SOURCE}/mendy-cad.exe"
+  File "${SOURCE}\mendy-cad.exe"
   ; The Visual C++ runtime, so that nothing else must be installed.
-  File /nonfatal "${SOURCE}/*.dll"
-  File "/oname=LICENSE.txt" "../../LICENSE.txt"
+  File /nonfatal "${SOURCE}\*.dll"
+  File "/oname=LICENSE.txt" "..\..\LICENSE.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\mendy-cad.exe"
 
