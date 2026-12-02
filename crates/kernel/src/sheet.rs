@@ -263,6 +263,74 @@ impl Sheet {
         }
         None
     }
+
+    /// Does the edge lie on a side of a panel, bent or not?
+    fn lies_on(&self, r: &EdgeRef) -> bool {
+        let tol = self.t * 1e-3 + 1e-4;
+        self.panels.iter().any(|p| {
+            let n = p.frame.normal();
+            let high = |q: DVec3| (q - p.frame.origin).dot(n);
+            let (za, zb) = (high(r.a), high(r.b));
+            let flat = ((za - self.t).abs() < tol && (zb - self.t).abs() < tol) || (za.abs() < tol && zb.abs() < tol);
+            let (a, c) = (p.frame.to_local(r.a), p.frame.to_local(r.b));
+            let dir = (c - a).normalize_or_zero();
+            flat && (0..p.outline.len()).any(|j| {
+                let (u, v) = (p.outline[j], p.outline[(j + 1) % p.outline.len()]);
+                let s = (v - u).normalize_or_zero();
+                cross(s, dir).abs() < 1e-6 && cross(s, a - u).abs() < tol
+            })
+        })
+    }
+
+    /// When the model changed and no side is where the edge was: the free
+    /// side that runs the same way and is nearest to where it was, if one
+    /// is near enough, and how far it is.
+    fn side_near(&self, r: &EdgeRef) -> Option<(f64, (usize, DVec2, DVec2, bool, usize))> {
+        let want = (r.b - r.a).normalize_or_zero();
+        let was = r.a.distance(r.b);
+        let tol = self.t * 1e-3 + 1e-4;
+        let mut best: Option<(f64, (usize, DVec2, DVec2, bool, usize))> = None;
+        for (i, p) in self.panels.iter().enumerate() {
+            if profile::signed_area(&p.outline).abs() < 1e-12 {
+                continue;
+            }
+            let n = p.frame.normal();
+            for j in 0..p.outline.len() {
+                let (u, v) = (p.outline[j], p.outline[(j + 1) % p.outline.len()]);
+                let (wu, wv) = (p.frame.to_world(u), p.frame.to_world(v));
+                if want == DVec3::ZERO || ((wv - wu).normalize_or_zero().dot(want)).abs() < 1.0 - 1e-6 {
+                    continue;
+                }
+                let s = (v - u).normalize_or_zero();
+                let taken = p.bent.iter().any(|(m, q)| cross(s, *m - u).abs() < tol && cross(s, *q - u).abs() < tol);
+                if taken {
+                    continue;
+                }
+                for far in [false, true] {
+                    let lift = if far { n * self.t } else { DVec3::ZERO };
+                    let gap = ((wu + wv) / 2.0 + lift).distance(r.mid);
+                    // Moved by less than the edge is long: still the same side.
+                    if gap < was.max(wu.distance(wv)) && best.as_ref().is_none_or(|b| gap < b.0) {
+                        best = Some((gap, (i, u, v, far, j)));
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// The sheet and side of a picked edge: where it is, or else where it went
+/// when the model changed.
+fn find_side(state: &State, r: &EdgeRef) -> Option<(usize, (usize, DVec2, DVec2, bool, usize))> {
+    if let Some(hit) = (0..state.sheets.len()).rev().find_map(|i| Some((i, state.sheets[i].side(r)?))) {
+        return Some(hit);
+    }
+    // Still there, but bent already: that is a mistake, not a change.
+    if state.sheets.iter().any(|s| s.lies_on(r)) {
+        return None;
+    }
+    (0..state.sheets.len()).filter_map(|i| state.sheets[i].side_near(r).map(|(gap, hit)| (gap, (i, hit)))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
 }
 
 /// Mirrored sheets beside those that are there. Where a first panel runs on
@@ -342,8 +410,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             // Which of them meet, before anything is cut.
             let mut sides = vec![];
             for r in edges {
-                let found = (0..state.sheets.len()).rev().find_map(|i| Some((i, state.sheets[i].side(r)?)));
-                let (si, (pi, p, q, _, _)) = found.ok_or("Select a straight edge of a flat side of the sheet that has no bend yet.")?;
+                let (si, (pi, p, q, _, _)) = find_side(state, r).ok_or("Select a straight edge of a flat side of the sheet that has no bend yet.")?;
                 sides.push((si, pi, p, q));
             }
             let mut holes = vec![];
@@ -648,8 +715,7 @@ fn corner_hole(state: &mut State, si: usize, pi: usize, c: DVec2, w1: DVec2, w2:
 fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joined: [Option<(DVec2, DVec2)>; 2], gap_at_miter: f64) -> Result<(), String> {
     let FlangeOptions { length, angle_deg, radius, ends: (start, end), reverse, .. } = *o;
     latest(state)?;
-    let found = (0..state.sheets.len()).rev().find_map(|i| Some((i, state.sheets[i].side(edge)?)));
-    let Some((si, (pi, p, q, far, j))) = found else { return Err("Select a straight edge of a flat side of the sheet that has no bend yet.".into()) };
+    let Some((si, (pi, p, q, far, j))) = find_side(state, edge) else { return Err("Select a straight edge of a flat side of the sheet that has no bend yet.".into()) };
     let sheet = state.sheets[si].clone();
     let at = sheet.body(state).ok_or("The sheet this edge belongs to no longer exists.")?;
     let (t, r) = (sheet.t, radius.unwrap_or(sheet.r));

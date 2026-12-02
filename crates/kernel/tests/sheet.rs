@@ -415,3 +415,31 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         near(whole - m, gone, gone * 0.01);
     } } }
 }
+
+/// A flange stays on its side when the sheet is made larger or smaller,
+/// as if it had been put there on the new sheet.
+#[test] fn flanges_follow_when_sizes_change() {
+    let build = |w: f64, pick_after: bool| {
+        let mut d = Document::new("t");
+        let s = sk(&mut d, rect(0., 0., 100., 60.));
+        x(&mut d, base(s));
+        let picked = edge(&out(&d), DVec3::new(100., 30., 0.));
+        // The sketch made wider afterwards.
+        if let Some(FeatureKind::Sketch { sketch, .. }) = d.get_mut(s).map(|f| &mut f.kind) {
+            for p in sketch.points.iter_mut() {
+                if p.pos.x > 50. {
+                    p.pos.x = w;
+                }
+            }
+        }
+        let e = if pick_after { edge(&out(&d), DVec3::new(w, 30., 0.)) } else { picked };
+        x(&mut d, flange(vec![e], FlangePlace::BendOutside, 90., false));
+        out(&d)
+    };
+    for w in [80., 130.] {
+        let moved = build(w, false);
+        let fresh = build(w, true);
+        near(moved.volume, fresh.volume, 1e-6);
+        near(size(&moved).x, size(&fresh).x, 1e-6);
+    }
+}
