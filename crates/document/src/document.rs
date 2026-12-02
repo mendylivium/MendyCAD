@@ -444,6 +444,9 @@ pub struct Document {
     /// Hidden solid bodies.
     #[serde(default)]
     pub hidden: Vec<BodyMark>,
+    /// Bodies given a name of their own, in place of that of their feature.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_names: Vec<(BodyMark, String)>,
     /// Sketches, curves, planes and axes shown or hidden by hand.
     #[serde(default)]
     pub shown: Vec<(FeatureId, bool)>,
@@ -474,7 +477,7 @@ impl Default for Document {
 
 impl Document {
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None }
     }
 
     fn make_name(&mut self, base: &str) -> String {

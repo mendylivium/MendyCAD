@@ -2,7 +2,7 @@
 
 use bevy_egui::egui::{self, Color32, vec2};
 use mendy_document::equation::{DimKey, GlobalVar, VarKind};
-use mendy_document::text::{DEFAULT_FONT, FONTS, TextAlign, font_exists};
+use mendy_document::text::{TextAlign, font_exists};
 use mendy_document::*;
 
 use crate::state::*;
@@ -719,17 +719,17 @@ pub fn text_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }
         ui.label("Font");
-        egui::ComboBox::from_id_salt("text_font").width(200.0).selected_text(t.font.clone()).show_ui(ui, |ui| {
-            ui.selectable_value(&mut t.font, DEFAULT_FONT.to_string(), DEFAULT_FONT);
-            for f in FONTS.keys() {
-                ui.selectable_value(&mut t.font, f.clone(), f.as_str());
-            }
-        });
+        crate::font_pick::font_picker(ui, &mut t.font);
         if !font_exists(&t.font) {
             ui.label(egui::RichText::new("This font is not installed; the default is used.").color(BAD));
         }
         crate::ui::num_field(ui, "Height", &mut t.height, 0.1, 0.1..=10000.0, "mm");
-        crate::ui::num_field(ui, "Angle", &mut t.angle_deg, 1.0, -360.0..=360.0, "°");
+        // On a line or an arc, the text follows it; the angle is added.
+        let follows = cad.active_sketch().is_some_and(|sk| sk.text_direction(&t).is_some());
+        crate::ui::num_field(ui, if follows { "Angle from the line" } else { "Angle" }, &mut t.angle_deg, 1.0, -360.0..=360.0, "°");
+        if follows {
+            ui.label(egui::RichText::new("The text follows the line or arc its point is on.").weak());
+        }
         crate::ui::num_field(ui, "Width", &mut t.width_pct, 1.0, 10.0..=1000.0, "%");
         crate::ui::num_field(ui, "Spacing", &mut t.spacing_pct, 1.0, 10.0..=1000.0, "%");
         ui.horizontal(|ui| {

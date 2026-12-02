@@ -1387,3 +1387,41 @@ fn motion_study_keys() {
     r.frame();
     assert_eq!(r.cad().asm.as_ref().unwrap().a.studies[0].keys.len(), 1);
 }
+
+#[test]
+fn bodies_keep_the_names_they_are_given() {
+    let mut r = Rig::new();
+    r.cad().doc = block_part();
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert_eq!(r.cad().body_name(0), "Boss-Extrude1");
+    r.cad().rename_body(0, "  Base Plate ");
+    assert_eq!(r.cad().body_name(0), "Base Plate");
+    assert!(r.cad().dirty_file);
+    // A deeper extrude is still the same body.
+    let id = r.cad().doc.features[1].id;
+    if let Some(FeatureKind::Extrude { params, .. }) = r.cad().doc.get_mut(id).map(|f| &mut f.kind) {
+        params.depth = 8.0;
+    }
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!((r.cad().out.volume - 1600.0).abs() < 0.01, "{}", r.cad().out.volume);
+    assert_eq!(r.cad().body_name(0), "Base Plate");
+    // Saved and opened again.
+    let doc = Document::from_json(&r.cad().doc.to_json()).unwrap();
+    let mut again = Rig::new();
+    again.cad().doc = doc;
+    again.cad().needs_rebuild = true;
+    again.step();
+    assert_eq!(again.cad().body_name(0), "Base Plate");
+    // Undo gives the old name back; an empty name, that of the feature.
+    r.cad().undo();
+    r.step();
+    assert_eq!(r.cad().body_name(0), "Boss-Extrude1");
+    r.cad().redo();
+    r.step();
+    assert_eq!(r.cad().body_name(0), "Base Plate");
+    r.cad().rename_body(0, "");
+    assert_eq!(r.cad().body_name(0), "Boss-Extrude1");
+    assert!(r.cad().doc.body_names.is_empty());
+}

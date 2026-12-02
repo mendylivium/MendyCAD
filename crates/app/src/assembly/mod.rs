@@ -275,11 +275,13 @@ pub struct Asm {
     /// What is around it there.
     ghost: Option<Arc<BuildOutput>>,
     motion: motion::Motion,
+    /// The component whose part is being renamed in the tree, and the text so far.
+    pub renaming: Option<(u32, String)>,
 }
 
 impl Asm {
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default() }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None }
     }
 
     pub fn undo_len(&self) -> usize {
@@ -1270,6 +1272,10 @@ enum Do {
     Copy,
     Delete,
     ShowAll,
+    /// A part that lives in the assembly only: its name.
+    Rename,
+    /// Such a part, into a file of its own.
+    SaveExternal,
 }
 
 fn act(cad: &mut Cad, comp: u32, what: Do) {
@@ -1284,6 +1290,14 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }),
         Do::ShowAll => change(cad, |asm| asm.a.comps.iter_mut().for_each(|c| c.hidden = false)),
+        Do::Rename => {
+            if let Some(asm) = cad.asm.as_mut()
+                && let Some(name) = asm.a.comp(comp).and_then(|c| asm.a.slot(c.part)).map(|s| s.doc.name.clone())
+            {
+                asm.renaming = Some((comp, name));
+            }
+        }
+        Do::SaveExternal => save_external(cad, comp),
         Do::Flexible => change(cad, |asm| {
             let on = !asm.a.comp(comp).is_some_and(|c| c.flexible);
             asm.make_flexible(comp, on);
@@ -1298,6 +1312,62 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }),
     }
+}
+
+/// Does the component's part live in the assembly only?
+pub fn is_virtual(asm: &Asm, comp: u32) -> bool {
+    asm.a.comp(comp).and_then(|c| asm.a.slot(c.part)).is_some_and(|s| s.path.is_none() && s.mirror_of.is_none() && s.sub.is_none())
+}
+
+/// Give the part of a virtual component another name.
+pub fn rename_part(cad: &mut Cad, comp: u32, name: &str) {
+    let name = name.trim().to_string();
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
+    if name.is_empty() || asm.a.slot(part).is_some_and(|s| s.doc.name == name) {
+        return;
+    }
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        cad.set_status("A part name cannot have / \\ : * ? \" < > | in it.");
+        return;
+    }
+    if asm.a.parts.iter().any(|s| s.id != part && s.doc.name == name) {
+        cad.set_status(format!("There is a part named {name} in this assembly already."));
+        return;
+    }
+    change(cad, |asm| {
+        if let Some(s) = asm.a.slot_mut(part) {
+            let mut d = (*s.doc).clone();
+            d.name = name.clone();
+            s.doc = Arc::new(d);
+        }
+    });
+}
+
+/// Save Part (in External File): a virtual part gets a file of its own,
+/// which the assembly uses from then on.
+fn save_external(cad: &mut Cad, comp: u32) {
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
+    let Some(slot) = asm.a.slot(part) else { return };
+    let Some(path) = platform::save_path("Mendy CAD Part", "mendy", &slot.doc.name) else { return };
+    let mut doc = (*slot.doc).clone();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        doc.name = stem.to_string();
+    }
+    if let Err(e) = std::fs::write(&path, doc.to_json()) {
+        cad.set_status(format!("{} was not saved: {e}", path.display()));
+        return;
+    }
+    let shown = path_text(&path);
+    change(cad, |asm| {
+        if let Some(s) = asm.a.slot_mut(part) {
+            s.doc = Arc::new(doc);
+            s.path = Some(shown.clone());
+            s.dirty = false;
+        }
+    });
+    cad.set_status(format!("Saved as {shown}; the assembly uses this file now."));
 }
 
 /// A free place to the right of everything, for a component turned like `like`.

@@ -350,10 +350,18 @@ enum Row {
     EditPattern(u32),
     SuppressMate(u32),
     Delete(Sel),
+    /// The new name of a component's part.
+    Rename(u32, String),
 }
 
 fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
-    let Some(asm) = cad.asm.take() else { return };
+    let Some(mut asm) = cad.asm.take() else { return };
+    // F2 on a virtual component names its part.
+    if asm.renaming.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)) && let [Sel::Comp(c)] = cad.selection[..] && super::is_virtual(&asm, c) {
+        asm.renaming = asm.a.comp(c).and_then(|x| asm.a.slot(x.part)).map(|s| (c, s.doc.name.clone()));
+    }
+    let renaming = asm.renaming.clone();
+    let mut renamed: Option<Option<(u32, String)>> = None;
     let mut todo: Option<Row> = None;
     let mut hover: Option<Sel> = None;
     let row = |ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, sel: Sel, dim: bool, bad: bool, hover: &mut Option<Sel>| {
@@ -390,6 +398,22 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         let name = format!("{mark}{}{}", asm.a.comp_name(c.id), if virt { " ^" } else { "" });
         let broken = asm.shapes.get(&c.part).is_some_and(|x| x.broken);
         let sel = Sel::Comp(c.id);
+        if let Some((_, text)) = renaming.as_ref().filter(|r| r.0 == c.id) {
+            let mut text = text.clone();
+            let resp = ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 8.0))
+            });
+            renamed = Some(match crate::ui::rename_field(ui, &resp.inner, &text, u64::from(c.id) | 2 << 40) {
+                Some(true) => {
+                    todo = Some(Row::Rename(c.id, text));
+                    None
+                }
+                Some(false) => None,
+                None => Some((c.id, text)),
+            });
+            continue;
+        }
         let held = cad.selection.iter().chain(cad.hover.iter()).any(|s| !matches!(s, Sel::Comp(_)) && asm.comp_of(s) == Some(c.id));
         let r = tree_row(ui, if sub { Icon::Assembly } else { Icon::Part }, &name, 22.0, cad.is_selected(sel), cad.hover == Some(sel) || held, c.hidden || c.suppressed, broken);
         let open = asm.open_rows.contains(&c.id);
@@ -412,7 +436,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub);
+            chosen = comp_menu(ui, c, sub, virt);
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -499,6 +523,9 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         });
     }
     ui.allocate_space(vec2(1.0, 40.0));
+    if let Some(r) = renamed {
+        asm.renaming = r;
+    }
     let busy = asm.busy();
     cad.asm = Some(asm);
     // The tree points at things in the view; leaving it, it stops.
@@ -533,6 +560,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }),
         Some(Row::Delete(s)) => delete(cad, vec![s]),
+        Some(Row::Rename(c, text)) => super::rename_part(cad, c, &text),
         None => {}
     }
 }
@@ -549,7 +577,7 @@ fn short(asm: &Asm, r: &MateRef) -> String {
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool) -> Option<Do> {
     let own = c.made_by.is_none();
     let list = [
         (true, "Edit in Place", Do::Edit),
@@ -558,6 +586,8 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool) -> Option<Do> {
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
+        (virt, "Rename Part (F2)", Do::Rename),
+        (virt && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
     ];
@@ -843,7 +873,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             if let Some(c) = &c {
                 ui.label(egui::RichText::new(cad.asm.as_ref().map_or(String::new(), |a| a.a.comp_name(c.id))).weak());
                 let sub = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.sub.is_some()));
-                todo = comp_menu(ui, c, sub);
+                let virt = cad.asm.as_ref().is_some_and(|a| super::is_virtual(a, c.id));
+                todo = comp_menu(ui, c, sub, virt);
                 ui.separator();
             }
             if ui.button("Mate").clicked() {

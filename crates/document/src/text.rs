@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::profile::{Loop, Seg, signed_area};
-use crate::sketch::{EntityId, EntityKind, PointId, Sketch};
+use crate::sketch::{Constraint, EntityId, EntityKind, PointId, Sketch};
 
 pub const DEFAULT_FONT: &str = "Default";
 pub const DEFAULT_DATA: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
@@ -173,8 +173,30 @@ pub fn advance(text: &str, height: f64) -> f64 {
 
 /// Closed polygons of a text placed at `at`.
 pub fn outlines(t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
-    let data = font_data(&t.font);
-    let Ok(face) = ttf_parser::Face::parse(&data, 0) else { return vec![] };
+    outlines_in(&font_data(&t.font), t, at)
+}
+
+/// `text` in a font, capitals 1 high, for showing what the font looks like.
+/// The file is read each time and not kept: there may be hundreds.
+pub fn sample(font: &str, text: &str) -> Vec<Vec<DVec2>> {
+    let data = if font == DEFAULT_FONT {
+        DEFAULT_DATA.to_vec()
+    } else {
+        match FONTS.get(font).and_then(|p| std::fs::read(p).ok()) {
+            Some(d) => d,
+            None => return vec![],
+        }
+    };
+    let mut t = SketchText::new(0);
+    t.font = font.to_string();
+    t.text = text.to_string();
+    t.resolved = text.to_string();
+    t.height = 1.0;
+    outlines_in(&data, &t, DVec2::ZERO)
+}
+
+fn outlines_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
+    let Ok(face) = ttf_parser::Face::parse(data, 0) else { return vec![] };
     let em = face.units_per_em() as f64;
     let cap = face.capital_height().map(|c| c as f64).filter(|c| *c > 0.0).unwrap_or(em * 0.7);
     let k = t.height / cap;
@@ -239,7 +261,36 @@ impl Sketch {
     }
 
     pub fn text_outlines(&self, t: &SketchText) -> Vec<Vec<DVec2>> {
-        outlines(t, self.p(self.text_point(t)))
+        let mut turned = t.clone();
+        turned.angle_deg = self.text_angle(t);
+        outlines(&turned, self.p(self.text_point(t)))
+    }
+
+    /// The angle a text is written at: its own, from the line or arc its
+    /// point is on, if it is on one.
+    pub fn text_angle(&self, t: &SketchText) -> f64 {
+        t.angle_deg + self.text_direction(t).map_or(0.0, |d| d.y.atan2(d.x).to_degrees())
+    }
+
+    /// The way the line or arc that a text's point is on runs there, so
+    /// that it reads left to right, or upwards when the line stands.
+    pub fn text_direction(&self, t: &SketchText) -> Option<DVec2> {
+        let p = self.text_point(t);
+        let line_with_end = |q: PointId| self.live_entities().find(|(_, e)| matches!(e.kind, EntityKind::Line { a, b } if a == q || b == q)).map(|(i, _)| i);
+        let on = self.live_constraints().find_map(|(_, c)| match c.kind {
+            Constraint::PointOnLine(q, e) | Constraint::Midpoint(q, e) | Constraint::PointOnCircle(q, e) if q == p => Some(e),
+            Constraint::Coincident(a, b) if a == p => line_with_end(b),
+            Constraint::Coincident(a, b) if b == p => line_with_end(a),
+            _ => None,
+        })?;
+        let d = match self.entities.get(on)?.kind {
+            EntityKind::Line { a, b } => self.p(b) - self.p(a),
+            // Along the arc where the text is.
+            EntityKind::Arc { center, .. } | EntityKind::Circle { center, .. } => (self.p(p) - self.p(center)).perp(),
+            _ => return None,
+        };
+        let d = d.try_normalize()?;
+        Some(if d.x < -1e-9 || (d.x.abs() <= 1e-9 && d.y < 0.0) { -d } else { d })
     }
 
     /// Anchor point of the text under `q`.

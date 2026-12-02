@@ -488,6 +488,10 @@ pub struct Cad {
     pub hidden: Vec<bool>,
     /// Hidden bodies that do not exist in the present view (rolled back).
     pub hidden_elsewhere: Vec<BodyMark>,
+    /// Per body of `out`: which of `doc.body_names` it has.
+    pub body_named: Vec<Option<usize>>,
+    /// The body whose name is being typed in the tree, and the text so far.
+    pub body_rename: Option<(usize, String)>,
     pub bodies_open: bool,
     /// Show the tree instead of the PropertyManager.
     pub left_tree: bool,
@@ -618,6 +622,8 @@ impl Default for Cad {
             split_edges: vec![],
             hidden: vec![],
             hidden_elsewhere: vec![],
+            body_named: vec![],
+            body_rename: None,
             bodies_open: true,
             left_tree: false,
             flyout_open: false,
@@ -721,6 +727,7 @@ impl Cad {
             s.modify = None;
         }
         self.selection.clear();
+        self.refresh_names();
         self.needs_rebuild = true;
     }
 
@@ -758,11 +765,15 @@ impl Cad {
         }
     }
 
-    /// Name shown for a body: its last feature, numbered when shared.
+    /// Name shown for a body: the one it was given, or its last feature,
+    /// numbered when shared.
     pub fn body_name(&self, body: usize) -> String {
         let Some(b) = self.out.bodies.get(body) else { return String::new() };
         if let Some(l) = self.out.labels.get(body) {
             return l.name.clone();
+        }
+        if let Some((_, name)) = self.body_named.get(body).copied().flatten().and_then(|n| self.doc.body_names.get(n)) {
+            return name.clone();
         }
         let name = self.feature_name(b.feature);
         let same = |i: &usize| self.out.bodies[*i].feature == b.feature;
@@ -800,6 +811,63 @@ impl Cad {
         if self.sketch.is_none() && self.pm.is_none() && self.doc.rollback.is_none() {
             self.doc.hidden = self.marks();
         }
+        self.refresh_names();
+    }
+
+    /// Find the named bodies again after a rebuild: each name goes to the
+    /// body nearest to where it was, the nearest pairs first.
+    pub fn refresh_names(&mut self) {
+        let bodies = &self.out.bodies;
+        let mut pairs: Vec<(f64, usize, usize)> = vec![];
+        for (n, (m, _)) in self.doc.body_names.iter().enumerate() {
+            for (i, b) in bodies.iter().enumerate() {
+                if b.surface == m.surface && let Some(gap) = mendy_document::mark_gap(m, b.center, b.volume) {
+                    pairs.push((gap, n, i));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut named = vec![None; bodies.len()];
+        let mut used = vec![false; self.doc.body_names.len()];
+        for (_, n, i) in pairs {
+            if named[i].is_none() && !used[n] {
+                named[i] = Some(n);
+                used[n] = true;
+            }
+        }
+        // Follow the bodies as they change, but only when the whole model is
+        // built; names of bodies that are not there now are kept.
+        if self.sketch.is_none() && self.pm.is_none() && self.doc.rollback.is_none() {
+            for (i, n) in named.iter().enumerate() {
+                if let Some(n) = n {
+                    let b = &bodies[i];
+                    self.doc.body_names[*n].0 = BodyMark { center: b.center, volume: b.volume, surface: b.surface };
+                }
+            }
+        }
+        self.body_named = named;
+    }
+
+    /// Give a body a name of its own (one undo step); an empty name, or that
+    /// of its feature, gives it back the name of its feature.
+    pub fn rename_body(&mut self, body: usize, name: &str) {
+        let Some(b) = self.out.bodies.get(body) else { return };
+        let mark = BodyMark { center: b.center, volume: b.volume, surface: b.surface };
+        let name = name.trim();
+        if name == self.body_name(body) {
+            return;
+        }
+        self.checkpoint();
+        if let Some(n) = self.body_named.get(body).copied().flatten() {
+            self.doc.body_names.remove(n);
+        }
+        self.body_named = vec![];
+        let own = name.is_empty() || name == self.body_name(body);
+        if !own {
+            self.doc.body_names.push((mark, name.to_string()));
+        }
+        self.refresh_names();
+        self.dirty_file = true;
     }
 
     /// Hide exactly the bodies `hide` says (one undo step).

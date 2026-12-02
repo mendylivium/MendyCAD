@@ -1342,15 +1342,16 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         if cad.rename.as_ref().is_some_and(|r| r.0 == f.id) {
             let (_, mut text) = cad.rename.clone().unwrap();
             let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 30.0));
-            resp.request_focus();
-            if resp.lost_focus() {
-                if !text.trim().is_empty() {
-                    cad.checkpoint();
-                    cad.doc.rename_feature(f.id, text.trim());
+            match rename_field(ui, &resp, &text, u64::from(f.id.0) | 1 << 40) {
+                Some(true) => {
+                    if !text.trim().is_empty() && text.trim() != f.name {
+                        cad.checkpoint();
+                        cad.doc.rename_feature(f.id, text.trim());
+                    }
+                    cad.rename = None;
                 }
-                cad.rename = None;
-            } else {
-                cad.rename = Some((f.id, text));
+                Some(false) => cad.rename = None,
+                None => cad.rename = Some((f.id, text)),
             }
             continue;
         }
@@ -1439,8 +1440,13 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let _ = n;
     ui.allocate_space(vec2(1.0, 40.0));
     if ui.input(|i| i.key_pressed(egui::Key::F2)) {
-        if let Some(Sel::Feature(id)) = cad.selection.first().copied() {
-            action = Some((id, "rename"));
+        match cad.selection.first().copied() {
+            Some(Sel::Feature(id)) => action = Some((id, "rename")),
+            Some(Sel::Body(b)) if cad.out.labels.is_empty() => {
+                cad.body_rename = Some((b, cad.body_name(b)));
+                cad.bodies_open = true;
+            }
+            _ => {}
         }
     }
 
@@ -1562,10 +1568,28 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
             Some(Sel::Edge(e)) => cad.out.edges.get(e).is_some_and(|e| e.solid == i),
             _ => false,
         };
+        if cad.body_rename.as_ref().is_some_and(|r| r.0 == i) {
+            let (_, mut text) = cad.body_rename.clone().unwrap();
+            let resp = ui.horizontal(|ui| {
+                ui.add_space(30.0);
+                ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 8.0))
+            });
+            let resp = resp.inner;
+            match rename_field(ui, &resp, &text, i as u64) {
+                Some(true) => {
+                    cad.rename_body(i, &text);
+                    cad.body_rename = None;
+                }
+                Some(false) => cad.body_rename = None,
+                None => cad.body_rename = Some((i, text)),
+            }
+            continue;
+        }
         let r = tree_row(ui, Icon::Body, &label, 30.0, cad.is_selected(sel), lit, hidden, false);
         if r.hovered() {
             *hover = Some(sel);
         }
+
         if r.clicked() {
             tree_click(cad, sel, additive);
         }
@@ -1616,6 +1640,11 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
         }
     } else if ui.button("Hide").clicked() {
         cad.set_hidden(|i| was(i) || group.contains(&i));
+        ui.close();
+    }
+    if cad.out.labels.is_empty() && ui.button("Rename (F2)").clicked() {
+        cad.body_rename = Some((body, cad.body_name(body)));
+        cad.bodies_open = true;
         ui.close();
     }
     if ui.button("Isolate").clicked() {
@@ -4095,4 +4124,32 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     if close || clicked_outside {
         cad.context_menu = None;
     }
+}
+
+/// A name being typed in a tree: focused and all selected at first, so that
+/// typing replaces it. Some(true): take it (Enter, or a click elsewhere);
+/// Some(false): keep the old one (Escape); None: still typing.
+pub fn rename_field(ui: &egui::Ui, resp: &egui::Response, text: &str, what: u64) -> Option<bool> {
+    let id = egui::Id::new("rename_field_started");
+    let started = ui.data(|d| d.get_temp::<egui::Id>(id)) == Some(resp.id.with(what));
+    if !started {
+        ui.data_mut(|d| d.insert_temp(id, resp.id.with(what)));
+        resp.request_focus();
+        let mut st = egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()))));
+        egui::TextEdit::store_state(ui.ctx(), resp.id, st);
+        return None;
+    }
+    let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+    let done = if escape {
+        Some(false)
+    } else if enter || resp.lost_focus() || !resp.has_focus() {
+        Some(true)
+    } else {
+        None
+    };
+    if done.is_some() {
+        ui.data_mut(|d| d.remove::<egui::Id>(id));
+    }
+    done
 }

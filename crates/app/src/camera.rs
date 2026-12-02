@@ -241,27 +241,63 @@ pub fn navigate(
         cam.scale = new_scale;
     }
 
-    // Arrow keys: rotate 15° (Shift: 90°), like SolidWorks.
+    // Arrow keys, like SolidWorks: rotate 15° (Shift: 90°); with Ctrl, pan;
+    // Alt+Left / Alt+Right turn the model clockwise / counterclockwise.
     if layout.keyboard_free && cad.sketch.as_ref().is_none_or(|s| s.modify.is_none()) {
         let step = if shift { std::f32::consts::FRAC_PI_2 } else { 15f32.to_radians() };
-        let mut r = None;
         let up = cam.rot * Vec3::Y;
         let right = cam.rot * Vec3::X;
-        if keys.just_pressed(KeyCode::ArrowLeft) {
-            r = Some(Quat::from_axis_angle(up, -step));
-        }
-        if keys.just_pressed(KeyCode::ArrowRight) {
-            r = Some(Quat::from_axis_angle(up, step));
-        }
-        if keys.just_pressed(KeyCode::ArrowUp) {
-            r = Some(Quat::from_axis_angle(right, -step));
-        }
-        if keys.just_pressed(KeyCode::ArrowDown) {
-            r = Some(Quat::from_axis_angle(right, step));
-        }
-        if let Some(r) = r {
-            let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
-            cam.animate_to(t, q, s);
+        let toward_eye = -cam.forward();
+        let pressed = |k| keys.just_pressed(k);
+        let (l, rt, u, d) = (pressed(KeyCode::ArrowLeft), pressed(KeyCode::ArrowRight), pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
+        if ctrl {
+            // A tenth of the view each time; the model goes the way of the arrow.
+            let size = layout.viewport.size().max(Vec2::ONE) * cam.scale * 0.1;
+            let mut shift_by = Vec3::ZERO;
+            if l {
+                shift_by += right * size.x;
+            }
+            if rt {
+                shift_by -= right * size.x;
+            }
+            if u {
+                shift_by -= up * size.y;
+            }
+            if d {
+                shift_by += up * size.y;
+            }
+            if shift_by != Vec3::ZERO {
+                let (t, q, s) = (cam.target + shift_by, cam.rot, cam.scale);
+                cam.animate_to(t, q, s);
+            }
+        } else {
+            let mut r = None;
+            if alt {
+                // Turning the eye one way turns the model the other.
+                if l {
+                    r = Some(Quat::from_axis_angle(toward_eye, step));
+                }
+                if rt {
+                    r = Some(Quat::from_axis_angle(toward_eye, -step));
+                }
+            } else {
+                if l {
+                    r = Some(Quat::from_axis_angle(up, -step));
+                }
+                if rt {
+                    r = Some(Quat::from_axis_angle(up, step));
+                }
+                if u {
+                    r = Some(Quat::from_axis_angle(right, -step));
+                }
+                if d {
+                    r = Some(Quat::from_axis_angle(right, step));
+                }
+            }
+            if let Some(r) = r {
+                let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
+                cam.animate_to(t, q, s);
+            }
         }
     }
 
