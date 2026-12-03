@@ -165,11 +165,21 @@ impl Dwg {
 
     /// Work out the geometry of the views that changed.
     fn refresh(&mut self, cad: &Cad, kernel: &Kernel) {
+        self.refresh_for(cad, kernel, None);
+    }
+
+    /// The same, but only for as long as a frame may take; the rest in the
+    /// next frames. How many views are done of how many.
+    pub(super) fn refresh_for(&mut self, cad: &Cad, kernel: &Kernel, began: Option<bevy::platform::time::Instant>) -> (usize, usize) {
         if cad.needs_rebuild {
-            return;
+            return (0, 0);
         }
         let sheet = self.d.sheet().clone();
-        for w in &sheet.views {
+        let total = sheet.views.len();
+        for (done, w) in sheet.views.iter().enumerate() {
+            if began.is_some_and(|b| b.elapsed().as_millis() >= 120) {
+                return (done, total);
+            }
             if let (ViewKind::Detail { .. }, Some(p)) = (&w.kind, w.parent) {
                 if let Some(s) = self.views.get(&p).cloned() {
                     let old = self.views.insert(w.id, s.clone());
@@ -219,6 +229,7 @@ impl Dwg {
             self.views.insert(w.id, Arc::new(shown));
             self.laid = None;
         }
+        (total, total)
     }
 
     fn mass(&mut self, cad: &Cad, kernel: &Kernel) -> f64 {
@@ -433,6 +444,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
                 cad.drawing = Some(Box::new(dwg));
                 cad.in_drawing = true;
                 cad.recent_note = true;
+                cad.opening = true;
                 return;
             }
             // The part itself, if it is still there: it may have changed since.
@@ -458,6 +470,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             cad.in_drawing = true;
             cad.recent_note = true;
             cad.needs_rebuild = true;
+            cad.opening = true;
         }
         Err(e) => cad.set_status(format!("Open failed: {e}")),
     }

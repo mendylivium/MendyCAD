@@ -282,6 +282,21 @@ impl Kernel {
         out
     }
 
+    /// Build the first `upto` features into the cache only, without the
+    /// display data: a long rebuild can so be done a few features at a time,
+    /// and [`Kernel::rebuild`] then finds them done.
+    pub fn warm(&mut self, doc: &Document, upto: usize) {
+        let n = upto.min(doc.features.len());
+        self.build(doc, &hashes(doc, n));
+    }
+
+    /// How many features of the document are in the cache already, from the
+    /// first on.
+    pub fn warmed(&self, doc: &Document) -> usize {
+        let h = hashes(doc, doc.active_len());
+        h.iter().take_while(|x| self.cache.contains_key(*x)).count()
+    }
+
     /// The model after as many features as there are hashes.
     fn build(&mut self, doc: &Document, hashes: &[u64]) -> State {
         let n = hashes.len();

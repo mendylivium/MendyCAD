@@ -368,7 +368,13 @@ impl Asm {
         for p in &self.a.parts {
             let Some((s, flip)) = self.a.source(p.id) else { continue };
             if self.shapes.get(&p.id).is_none_or(|x| !x.current(s)) {
-                self.shapes.insert(p.id, build_shape(kernel, s, flip, depth));
+                let shape = build_shape(kernel, s, flip, depth);
+                // At the top, its solids for the kernel now, while it still
+                // holds the features: the cache keeps only so many.
+                if depth == 0 {
+                    kernel.assembly_group(p.id, &shape.leaves);
+                }
+                self.shapes.insert(p.id, shape);
                 done.push(p.id);
             }
         }
@@ -965,13 +971,33 @@ fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
     });
 }
 
+/// Build the parts the next rebuild needs, one at a time, until `over`. True
+/// when all are built; else what is being done is in `cad.loading`.
+pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool) -> bool {
+    let Some(asm) = cad.asm.as_mut() else { return true };
+    let total = asm.a.parts.len();
+    loop {
+        let next = asm.a.parts.iter().find(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_none_or(|x| !x.current(s)))).map(|p| p.id);
+        let Some(id) = next else { return true };
+        if over() {
+            let done = asm.a.parts.iter().filter(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_some_and(|x| x.current(s)))).count();
+            let name = asm.a.slot(id).map_or(String::new(), |s| s.doc.name.clone());
+            let (title, opening) = (format!("Building {}", asm.a.name), cad.opening);
+            cad.loading = Some(crate::state::Loading { title, done, total, step: format!("Part {} of {total}: {name}", done + 1), opening });
+            return false;
+        }
+        let Some((s, flip)) = asm.a.source(id) else { return true };
+        let shape = build_shape(kernel, s, flip, 0);
+        // Now, while the kernel still holds its features: the cache keeps
+        // only so many, and the next parts would push these out.
+        kernel.assembly_group(id, &shape.leaves);
+        asm.shapes.insert(id, shape);
+    }
+}
+
 pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     with(cad, |asm, cad| {
-        for p in asm.build(kernel, 0) {
-            if let Some(x) = asm.shapes.get(&p) {
-                kernel.assembly_group(p, &x.leaves);
-            }
-        }
+        asm.build(kernel, 0);
         for s in &asm.a.parts {
             if let Some(x) = asm.shapes.get(&s.id).filter(|_| !kernel.has_assembly_part(s.id)) {
                 kernel.assembly_group(s.id, &x.leaves);
@@ -983,11 +1009,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         }
         asm.preview();
         // Opposite-hand parts that the preview has just made.
-        for p in asm.build(kernel, 0) {
-            if let Some(x) = asm.shapes.get(&p) {
-                kernel.assembly_group(p, &x.leaves);
-            }
-        }
+        asm.build(kernel, 0);
         asm.solve(None);
         motion::refresh(asm);
         asm.motion.sync = false;
@@ -1641,6 +1663,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             }
             let missing = refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
             install(cad, a, file.path);
+            cad.opening = true;
             cad.recent_note = true;
             if !missing.is_empty() {
                 cad.set_status(format!("Not found, so the copies in the assembly are used: {}", missing.join(", ")));

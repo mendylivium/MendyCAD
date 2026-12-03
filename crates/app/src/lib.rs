@@ -145,7 +145,7 @@ fn desktop_only(_app: &mut App) {
 #[allow(clippy::too_many_arguments)]
 fn stay_awake(cad: Res<state::Cad>, cams: Query<&camera::CadCamera>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, mut moved: MessageReader<bevy::input::mouse::MouseMotion>, mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, mut left: Local<u32>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
     let input = moved.read().count() + wheel.read().count() > 0 || mouse.get_pressed().next().is_some() || keys.get_pressed().next().is_some();
-    let busy = ai::chat().busy() && cad.ai_open || cad.asm.as_ref().is_some_and(|a| a.moving()) || cad.needs_rebuild || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
+    let busy = ai::chat().busy() && cad.ai_open || cad.asm.as_ref().is_some_and(|a| a.moving()) || cad.needs_rebuild || cad.loading.is_some() || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
     if input || busy {
         *left = 20;
     }

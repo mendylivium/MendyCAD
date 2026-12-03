@@ -369,6 +369,19 @@ impl CmTab {
     pub const ALL: [CmTab; 5] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Evaluate];
 }
 
+/// A long build, done a little at a time so that the window stays alive.
+#[derive(Clone, Debug)]
+pub struct Loading {
+    /// "Building Flange"
+    pub title: String,
+    pub done: usize,
+    pub total: usize,
+    /// What is being built now.
+    pub step: String,
+    /// The document was just opened: Cancel gives up opening it.
+    pub opening: bool,
+}
+
 /// What the Equations dialog can change, as it was on opening.
 #[derive(Clone)]
 pub struct EqBefore {
@@ -454,6 +467,10 @@ pub struct Cad {
     pub offset_dist: f64,
     pub offset_both: bool,
     /// Bi-directional: close the ends of an open chain, with arcs or lines.
+    /// A long build in progress, shown in a window.
+    pub loading: Option<Loading>,
+    /// The document was opened and is not built yet.
+    pub opening: bool,
     pub offset_cap: bool,
     pub offset_cap_arcs: bool,
     /// Only the outline around everything picked.
@@ -603,6 +620,8 @@ impl Default for Cad {
             fillet_radius: 2.0,
             offset_dist: 2.0,
             offset_both: false,
+            loading: None,
+            opening: false,
             offset_cap: false,
             offset_cap_arcs: true,
             offset_silhouette: false,

@@ -630,12 +630,59 @@ fn unfinished(k: &FeatureKind) -> bool {
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty);
+    // A long build goes on over several frames, with a window that shows how far.
+    if cad.needs_rebuild && !preview && cad.insert_next.is_none() && !stage(&mut cad, &mut kernel.0) {
+        return;
+    }
     if cad.needs_rebuild || preview || cad.insert_next.is_some() {
         rebuild(&mut cad, &mut kernel.0);
+        if !cad.needs_rebuild {
+            cad.opening = false;
+        }
     }
     if cad.bypass_change_detection().asm.as_ref().is_some_and(|a| a.moving()) {
         crate::assembly::sync(&mut cad, &mut kernel.0);
     }
+}
+
+/// Time a frame may take for a long build, in milliseconds.
+const BUDGET_MS: u128 = 120;
+
+/// Build what the next rebuild needs, a part or a feature at a time, until
+/// this frame's time is used up. True when all is built, so that the rebuild
+/// itself is quick.
+fn stage(cad: &mut Cad, kernel: &mut Kernel) -> bool {
+    let began = bevy::platform::time::Instant::now();
+    let over = || began.elapsed().as_millis() >= BUDGET_MS;
+    // While editing, the model is rebuilt as it always was.
+    if cad.pm.is_some() || cad.sketch.is_some() || cad.home {
+        cad.loading = None;
+        return true;
+    }
+    if cad.in_assembly() {
+        let done = crate::assembly::stage(cad, kernel, &over);
+        if done {
+            cad.loading = None;
+        }
+        return done;
+    }
+    if cad.loading.is_none() {
+        cad.eq_errors = cad.doc.apply_equations();
+    }
+    let total = cad.doc.active_len();
+    let mut done = kernel.warmed(&cad.doc);
+    while done < total && !over() {
+        kernel.warm(&cad.doc, done + 1);
+        done += 1;
+    }
+    if done >= total {
+        cad.loading = None;
+        return true;
+    }
+    let step = cad.doc.features.get(done).map_or(String::new(), |f| f.name.clone());
+    let opening = cad.opening;
+    cad.loading = Some(crate::state::Loading { title: format!("Building {}", cad.doc.name), done, total, step: format!("Feature {} of {total}: {step}", done + 1), opening });
+    false
 }
 
 /// Bring the model up to date with the document.
@@ -835,6 +882,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
             cad.path = file.path;
             cad.recent_note = true;
             cad.needs_rebuild = true;
+            cad.opening = true;
             cad.view_requests.push(ViewRequest::Fit);
         }
         Err(e) => cad.set_status(format!("Open failed: {e}")),

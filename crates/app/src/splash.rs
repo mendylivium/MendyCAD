@@ -130,7 +130,7 @@ fn veil(alpha: f32) -> Color32 {
 }
 
 /// Over everything while it fades, instead of everything before.
-pub fn draw(ctx: &egui::Context, splash: &Splash) {
+pub fn draw(ctx: &egui::Context, splash: &Splash, loading: Option<&crate::state::Loading>) {
     if splash.stage == Stage::Done {
         return;
     }
@@ -147,12 +147,16 @@ pub fn draw(ctx: &egui::Context, splash: &Splash) {
     let track = ERect::from_center_size(pos2(mid.x, mid.y + 0.34 * w), vec2(w * 0.62, 4.0));
     ui.painter().rect_filled(track, 2.0, Color32::from_rgb(218, 222, 230));
     let mut done = track;
-    done.set_width(track.width() * splash.bar.clamp(0.03, 1.0));
+    // A file opened at the start: how far its build is.
+    let part = loading.filter(|l| l.total > 0).map_or(splash.bar, |l| (l.done as f32 / l.total as f32).max(splash.bar.min(0.15)));
+    done.set_width(track.width() * part.clamp(0.03, 1.0));
     ui.painter().rect_filled(done, 2.0, Color32::from_rgb(0, 102, 204));
-    let text = match splash.stage {
-        Stage::Interface => "Starting...",
-        Stage::View => "Preparing the graphics...",
-        Stage::Wait => "Loading...",
+    let building = loading.map(|l| format!("{}…  {}", l.title, l.step));
+    let text = match (&building, splash.stage) {
+        (Some(b), _) => b.as_str(),
+        (None, Stage::Interface) => "Starting...",
+        (None, Stage::View) => "Preparing the graphics...",
+        (None, Stage::Wait) => "Loading...",
         _ => "Ready",
     };
     ui.painter().text(pos2(mid.x, track.bottom() + 20.0), egui::Align2::CENTER_CENTER, text, FontId::proportional(13.0), Color32::from_rgb(112, 118, 130));

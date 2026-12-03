@@ -83,7 +83,14 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
         return;
     }
     let Some(mut dwg) = cad.drawing.take() else { return };
-    dwg.refresh(cad, &kernel.0);
+    // Views a few at a time when they take long, with the loading window.
+    let (done, total) = dwg.refresh_for(cad, &kernel.0, Some(bevy::platform::time::Instant::now()));
+    if done < total {
+        let opening = cad.opening;
+        cad.loading = Some(crate::state::Loading { title: format!("Drawing {}", dwg.d.name), done, total, step: format!("View {} of {total}", done + 1), opening });
+    } else if cad.loading.as_ref().is_some_and(|l| l.title.starts_with("Drawing ")) {
+        cad.loading = None;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::panel(root, cad);
     side_panel(root, &mut dwg, cad, &kernel.0);

@@ -104,3 +104,19 @@ fn plate(n: usize) -> Document {
     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     println!("{}", rss.lines().find(|l| l.starts_with("VmRSS")).unwrap_or(""));
 }
+#[test] fn built_a_feature_at_a_time() {
+    // As a big file is opened: a few features each frame, then the rebuild.
+    let d = plate(6);
+    let mut k = Kernel::new();
+    let n = d.active_len();
+    for i in 1..=n {
+        k.warm(&d, i);
+        assert_eq!(k.warmed(&d), i);
+    }
+    let staged = k.rebuild(&d, None);
+    let fresh = Kernel::new().rebuild(&d, None);
+    assert!(staged.errors.is_empty(), "{:?}", staged.errors);
+    assert_eq!(staged.mesh.positions, fresh.mesh.positions);
+    assert_eq!(staged.faces.len(), fresh.faces.len());
+    assert!((staged.volume - fresh.volume).abs() < 1e-9);
+}

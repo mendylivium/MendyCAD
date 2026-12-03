@@ -101,7 +101,7 @@ pub fn ui_system(
 
     let mut quit = false;
     let mut bar = window.begin();
-    crate::splash::draw(&ctx, &splash);
+    crate::splash::draw(&ctx, &splash, cad.loading.as_ref());
     if splash.covers() {
         layout.viewport = to_rect(root.available_rect_before_wrap());
         layout.pointer_over_ui = true;
@@ -3819,6 +3819,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::prefs_ui::window(ctx, cad);
     crate::import_ui::window(ctx, cad);
     crate::prompt::window(ctx, cad);
+    loading_window(ctx, cad);
     crate::stored::window(ctx, cad);
     crate::stored::name_window(ctx, cad);
     crate::donate::window(ctx, cad);
@@ -4195,4 +4196,28 @@ pub fn rename_field(ui: &egui::Ui, resp: &egui::Response, text: &str, what: u64)
         ui.data_mut(|d| d.remove::<egui::Id>(id));
     }
     done
+}
+
+/// While a long build goes on: how far it is, and a way to give up opening.
+fn loading_window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(l) = cad.loading.clone() else { return };
+    let mut cancel = false;
+    crate::prompt::modal(ctx, "loading", &format!("{}…", l.title), 380.0, |ui| {
+        let part = if l.total == 0 { 0.0 } else { l.done as f32 / l.total as f32 };
+        ui.add(egui::ProgressBar::new(part).desired_width(348.0).desired_height(10.0).fill(ACCENT));
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(egui::RichText::new(&l.step).size(12.0)).truncate());
+        if l.opening {
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                cancel = crate::prompt::button(ui, "Cancel", false);
+            });
+        }
+    });
+    if cancel {
+        // Opening is given up: back to the start page.
+        commands::reset_doc(cad);
+        cad.home = true;
+        cad.set_status("Opening was cancelled.");
+    }
 }
