@@ -79,13 +79,47 @@ pub enum Xform {
     Circular,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct XformParams {
     pub shift: DVec2,
     pub center: DVec2,
     pub angle_deg: f64,
     pub scale: f64,
     pub count: u32,
+    /// Linear Sketch Pattern: Direction 1 and Direction 2.
+    pub dirs: [PatternDir; 2],
+    pub dir2_on: bool,
+    /// Circular Sketch Pattern: the point it turns about (else `center`),
+    /// whether the angle is shared out, and which way.
+    pub center_point: Option<PointId>,
+    pub equal: bool,
+    pub reverse: bool,
+    /// Instances left out: (column, row), the seed being (0, 0).
+    pub skip: Vec<(u32, u32)>,
+    /// Which box clicks in the graphics area go to.
+    pub pick: PatPick,
+}
+
+/// One direction of a Linear Sketch Pattern.
+#[derive(Clone, Copy, Debug)]
+pub struct PatternDir {
+    pub spacing: f64,
+    pub count: u32,
+    /// Used when no line gives the direction.
+    pub angle_deg: f64,
+    pub reverse: bool,
+    /// A line of the sketch (or a model edge brought in as one).
+    pub line: Option<EntityId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PatPick {
+    #[default]
+    Entities,
+    Dir1,
+    Dir2,
+    Center,
+    Skip,
 }
 
 impl ToolState {
@@ -313,6 +347,8 @@ pub enum PmFocus {
     Scope,
     /// Selection box of an extra feature.
     Extra(u8),
+    /// Nothing is being picked (the Hole Wizard's Type tab).
+    Idle,
 }
 
 #[derive(Clone, Debug)]
@@ -408,7 +444,12 @@ pub struct Cad {
     pub out_version: u64,
     pub needs_rebuild: bool,
     pub preview_tool: Option<RenderMesh>,
+    /// Edges of the yellow preview, so its shape can be seen.
+    pub preview_lines: Vec<Vec<DVec3>>,
     pub preview_version: u64,
+    /// The sketch a feature command was started from: cancelling the
+    /// command goes back into it, as in SolidWorks.
+    pub pm_from_sketch: Option<FeatureId>,
     pub sketch: Option<SketchSession>,
     pub pm: Option<PmState>,
     pub selection: Vec<Sel>,
@@ -483,6 +524,8 @@ pub struct Cad {
     pub eq_errors: Vec<String>,
     /// Sketch text (anchor) whose edits are already in the undo history.
     pub text_editing: Option<EntityId>,
+    /// The text (its anchor) waiting for a line, arc or circle to follow.
+    pub text_curve: Option<EntityId>,
     /// Put the keyboard focus into the text box next frame.
     pub text_focus: bool,
     /// Modify box just opened: select its whole value, so typing replaces it.
@@ -491,7 +534,13 @@ pub struct Cad {
     pub modify_caret_end: bool,
     pub drag_snap: Option<DragSnap>,
     pub polygon_sides: u32,
+    /// Polygon: corners on the circle (else the sides touch it).
+    pub polygon_inscribed: bool,
     pub chamfer_dist: f64,
+    /// Sketch chamfer: 0 equal distance, 1 angle-distance, 2 distance-distance.
+    pub chamfer_kind: u8,
+    pub chamfer_dist2: f64,
+    pub chamfer_angle: f64,
     pub xform: XformParams,
     /// Last tool used from each toolbar dropdown.
     pub fly: std::collections::HashMap<&'static str, usize>,
@@ -572,7 +621,9 @@ impl Default for Cad {
             out_version: 0,
             needs_rebuild: true,
             preview_tool: None,
+            preview_lines: vec![],
             preview_version: 0,
+            pm_from_sketch: None,
             sketch: None,
             pm: None,
             selection: vec![],
@@ -631,13 +682,31 @@ impl Default for Cad {
             eq_editing: false,
             eq_errors: vec![],
             text_editing: None,
+            text_curve: None,
             text_focus: false,
             modify_select_all: false,
             modify_caret_end: false,
             drag_snap: None,
             polygon_sides: 6,
+            polygon_inscribed: true,
             chamfer_dist: 2.0,
-            xform: XformParams { shift: DVec2::new(20.0, 0.0), center: DVec2::ZERO, angle_deg: 360.0, scale: 2.0, count: 4 },
+            chamfer_kind: 0,
+            chamfer_dist2: 3.0,
+            chamfer_angle: 45.0,
+            xform: XformParams {
+                shift: DVec2::ZERO,
+                center: DVec2::ZERO,
+                angle_deg: 360.0,
+                scale: 2.0,
+                count: 4,
+                dirs: [PatternDir { spacing: 20.0, count: 3, angle_deg: 0.0, reverse: false, line: None }, PatternDir { spacing: 20.0, count: 2, angle_deg: 90.0, reverse: false, line: None }],
+                dir2_on: false,
+                center_point: None,
+                equal: true,
+                reverse: false,
+                skip: vec![],
+                pick: PatPick::Entities,
+            },
             fly: Default::default(),
             handle_drag: None,
             handle_hot: false,
@@ -788,7 +857,7 @@ impl Cad {
         match s {
             Sel::Body(b) => Some(*b),
             Sel::Face(f) => self.out.faces.get(*f).map(|f| f.solid),
-            Sel::Edge(e) => self.out.edges.get(*e).map(|e| e.solid),
+            Sel::Edge(e) => self.out.edges.get(*e).map(|e| e.solid).filter(|s| *s != usize::MAX),
             _ => None,
         }
     }

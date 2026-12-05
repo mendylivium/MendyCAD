@@ -87,7 +87,9 @@ fn add_text(s: &mut Sketch, text: &str, height: f64) {
         let o = Kernel::new().rebuild(&d, None);
         assert!(o.errors.is_empty(), "{:?}", o.errors);
         let want = if cut { 8000. - area } else { 8000. + area };
-        assert!((o.volume - want).abs() < 0.05, "{} vs {want}", o.volume);
+        // The letters are built of curves now; `area` is that of the sampled
+        // polygon, a little inside them.
+        assert!((o.volume - want).abs() < 0.05 + 0.003 * area, "{} vs {want}", o.volume);
     }
 }
 #[test] fn old_files_still_open() {

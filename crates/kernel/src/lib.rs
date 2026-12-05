@@ -282,6 +282,86 @@ impl Kernel {
         out
     }
 
+    /// Like [`Kernel::rebuild`], for the yellow preview of a feature: the
+    /// model is built, but not its faces, edges and mesh, which take long on
+    /// a big model and are not shown while a feature is previewed. Use
+    /// [`Kernel::tool_mesh`], [`Kernel::changed`] and [`Kernel::edge_lines`]
+    /// for what is shown.
+    pub fn preview(&mut self, doc: &Document, upto: usize) -> BuildOutput {
+        let n = upto.min(doc.features.len());
+        let state = self.build(doc, &hashes(doc, n));
+        let out = BuildOutput {
+            frames: state.frames.clone(),
+            flexed: state.flexed.clone(),
+            errors: state.errors.clone(),
+            solid_count: state.body.len(),
+            split: state.split.clone(),
+            bodies: state.info.iter().chain(&state.surf_info).copied().collect(),
+            curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(),
+            axes: state.axes.clone(),
+            times: self.times.clone(),
+            ..Default::default()
+        };
+        self.last = state;
+        self.props.take();
+        out
+    }
+
+    /// Every edge of the last rebuilt model, as lines.
+    pub fn edge_lines(&self) -> Vec<Vec<DVec3>> {
+        self.last.all().into_iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+    }
+
+    /// The edges of a feature's tool body from the last rebuild, drawn over
+    /// the yellow preview so that its shape can be seen.
+    pub fn tool_lines(&self, id: FeatureId) -> Vec<Vec<DVec3>> {
+        let Some(t) = self.last.tools.get(&id) else { return vec![] };
+        t.solids.iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+    }
+
+    /// For a feature that has no tool body (fillet, chamfer, shell...): the
+    /// faces of the last rebuilt model that it made or changed, and the faces
+    /// of the model before it (`before` features) that it took away, with
+    /// their edges. Faces that only grew or shrank, staying on the same
+    /// surface, do not count. None when nothing differs.
+    pub fn changed(&self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
+        let old: Vec<&Solid> = match before.min(doc.features.len()) {
+            0 => vec![],
+            n => self.cache.get(hashes(doc, n).last()?)?.1.all(),
+        };
+        let new = self.last.all();
+        let (old_faces, new_faces) = (faces_of(old.iter().copied()), faces_of(new.iter().copied()));
+        let made: Vec<bool> = new_faces.iter().map(|f| !old_faces.iter().any(|o| same_surface(o, f))).collect();
+        let gone: Vec<bool> = old_faces.iter().map(|o| !new_faces.iter().any(|f| same_surface(o, f))).collect();
+        if !made.contains(&true) && !gone.contains(&true) {
+            return None;
+        }
+        let mut mesh = RenderMesh::default();
+        let mut lines = vec![];
+        for (solids, faces, keep) in [(&new, &new_faces, &made), (&old, &old_faces, &gone)] {
+            if !keep.contains(&true) {
+                continue;
+            }
+            let m = RenderMesh::from_solids(solids, faces).ok()?;
+            let base = mesh.positions.len() as u32;
+            mesh.positions.extend_from_slice(&m.positions);
+            mesh.normals.extend_from_slice(&m.normals);
+            for (t, f) in m.tri_face.iter().enumerate() {
+                if keep.get(*f).copied().unwrap_or(false) {
+                    mesh.indices.extend(m.indices[t * 3..t * 3 + 3].iter().map(|i| i + base));
+                    mesh.tri_face.push(usize::MAX);
+                }
+            }
+            let ids: std::collections::HashSet<u64> = faces.iter().zip(keep.iter()).filter(|(_, k)| **k).map(|(f, _)| f.id).collect();
+            for s in solids.iter() {
+                for f in s.iter_face().filter(|f| ids.contains(&f.id())) {
+                    lines.extend(f.iter_edge().map(polyline).filter(|p| p.len() >= 2));
+                }
+            }
+        }
+        Some((mesh, lines))
+    }
+
     /// Build the first `upto` features into the cache only, without the
     /// display data: a long rebuild can so be done a few features at a time,
     /// and [`Kernel::rebuild`] then finds them done.
@@ -389,6 +469,9 @@ impl Kernel {
             let out = output_with(&state, &mut self.parts, false);
             let Some(frame) = out.frames.get(&id).copied() else { continue };
             let reach = out.bbox.map_or(0.0, |(lo, hi)| (hi - lo).length());
+            // Entities converted from other sketches follow those.
+            let others: Vec<EdgeInfo> = mendy_document::sketch_ops::sketch_edges(doc, &out.frames, i, id, true).into_iter().map(|p| EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }).collect();
+            let reach = if reach > 0.0 { reach } else { others.iter().flat_map(|e| &e.points).fold(0.0f64, |m, p| m.max(p.length() * 2.0)) };
             let sk = doc.sketch_mut(id).unwrap();
             let mut changed = false;
             for e in 0..sk.entities.len() {
@@ -410,9 +493,10 @@ impl Kernel {
                 }
                 let Some(r) = sk.entities[e].converted.filter(|_| !sk.entities[e].deleted) else { continue };
                 let want = edge_dir(r.a, r.b);
-                let hit = out
-                    .edges
-                    .iter()
+                // Converted from another sketch: it follows that, else the model.
+                let pool: Vec<&EdgeInfo> = if sk.entities[e].from_sketch { others.iter().collect() } else { out.edges.iter().collect() };
+                let hit = pool
+                    .into_iter()
                     .map(|x| (x, x.edge_ref()))
                     .filter(|(_, x)| {
                         let have = edge_dir(x.a, x.b);
@@ -482,6 +566,26 @@ impl Kernel {
 
     pub fn export_stl(&self, path: &std::path::Path) -> Result<(), String> {
         self.write_stl(&mut std::fs::File::create(path).map_err(|e| e.to_string())?)
+    }
+}
+
+/// Do two faces lie on the same surface? Then one is the other, made
+/// larger or smaller by a feature.
+fn same_surface(a: &FaceInfo, b: &FaceInfo) -> bool {
+    const TOL: f64 = 1e-6;
+    let parallel = |u: DVec3, v: DVec3| u.normalize_or_zero().cross(v.normalize_or_zero()).length() < 1e-7;
+    match (a.planar, b.planar) {
+        (true, true) => a.normal.dot(b.normal) > 1.0 - 1e-9 && (b.center - a.center).dot(a.normal).abs() < TOL,
+        (false, false) => match (a.axis, b.axis, a.ball, b.ball) {
+            (Some((o1, d1)), Some((o2, d2)), _, _) => {
+                let r = |x: Option<f64>| x.unwrap_or(0.0);
+                parallel(d1, d2) && (o2 - o1).cross(d1.normalize_or_zero()).length() < TOL && (r(a.radius) - r(b.radius)).abs() < TOL
+            }
+            (None, None, Some(c1), Some(c2)) => c1.distance(c2) < TOL && (a.radius.unwrap_or(0.0) - b.radius.unwrap_or(0.0)).abs() < TOL,
+            (None, None, None, None) => a.center.distance(b.center) < TOL && (a.area - b.area).abs() <= 1e-6 * a.area.max(1.0),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -791,6 +895,101 @@ fn seg_edges(seg: &Seg, frame: &Frame, offset: DVec3) -> Result<Edge, String> {
     }
 }
 
+/// A profile that is open, with its open ends on the axis of revolution, is
+/// closed along the axis, as SolidWorks does. `None` when nothing is to be
+/// added. `skip` is the axis line itself, when it is in the sketch.
+fn closed_on_axis(s: &Sketch, a: DVec2, b: DVec2, skip: Option<usize>) -> Option<Sketch> {
+    let dir = (b - a).try_normalize()?;
+    let mut degree: HashMap<usize, usize> = HashMap::new();
+    for (i, e) in s.live_entities() {
+        if e.construction || Some(i) == skip {
+            continue;
+        }
+        let ends = match e.kind {
+            EntityKind::Line { a, b } => vec![a, b],
+            EntityKind::Arc { start, end, .. } => vec![start, end],
+            EntityKind::Spline { id } => match s.splines.get(id) {
+                Some(sp) if !sp.closed && sp.points.len() >= 2 => vec![sp.points[0], sp.points[sp.points.len() - 1]],
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        for p in ends {
+            *degree.entry(p).or_default() += 1;
+        }
+    }
+    // Ends that touch one entity only, and lie on the axis.
+    let mut open: Vec<(f64, usize)> = degree.into_iter().filter(|(_, n)| *n == 1).map(|(p, _)| (s.p(p), p)).filter(|(q, _)| (*q - a).perp_dot(dir).abs() < 1e-6).map(|(q, p)| ((q - a).dot(dir), p)).collect();
+    if open.len() < 2 {
+        return None;
+    }
+    open.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut t = s.clone();
+    // The axis line itself is replaced by the lines that close the profile.
+    if let Some(e) = skip {
+        t.entities[e].construction = true;
+    }
+    // A line between each pair of them along the axis.
+    for pair in open.chunks_exact(2) {
+        t.add_line(pair[0].1, pair[1].1, false);
+    }
+    Some(t)
+}
+
+/// Why a sketch gives no closed contour: where its loose ends are.
+fn open_ends_message(s: &Sketch) -> String {
+    let mut degree: HashMap<usize, usize> = HashMap::new();
+    for (_, e) in s.live_entities().filter(|(_, e)| !e.construction) {
+        if let EntityKind::Line { a, b } | EntityKind::Arc { start: a, end: b, .. } = e.kind {
+            *degree.entry(a).or_default() += 1;
+            *degree.entry(b).or_default() += 1;
+        }
+    }
+    let loose: Vec<String> = degree.into_iter().filter(|(_, n)| *n == 1).take(4).map(|(p, _)| format!("({:.2}, {:.2})", s.p(p).x, s.p(p).y)).collect();
+    if loose.is_empty() {
+        "The sketch has no closed contours.".into()
+    } else {
+        format!("The sketch has no closed contours: open ends at {}. Close them, or end them on the axis.", loose.join(", "))
+    }
+}
+
+/// A fillet whose edges have radii of their own, or change size along
+/// themselves (SolidWorks' Multiple Radius and Variable Size).
+fn fillet_sizes(state: &mut State, radius: f64, edges: &[EdgeRef], faces: &[FaceRef], more: &FilletMore) -> Result<(), String> {
+    // Each edge, with the radius at its start and at its end.
+    let mut per: HashMap<usize, Vec<(usize, f64, f64)>> = HashMap::new();
+    let mut add = |si: usize, ei: usize, a: f64, b: f64| {
+        let l = per.entry(si).or_default();
+        if !l.iter().any(|x| x.0 == ei) {
+            l.push((ei, a, b));
+        }
+    };
+    for (i, r) in edges.iter().enumerate() {
+        let (a, b) = more.of(i, radius);
+        for (si, eis) in resolve_edges(state, std::slice::from_ref(r), &[])? {
+            for ei in eis {
+                add(si, ei, a, b);
+            }
+        }
+    }
+    if !faces.is_empty() {
+        let (a, b) = (radius, more.end_radius.filter(|r| *r > 0.0).unwrap_or(radius));
+        for (si, eis) in resolve_edges(state, &[], faces)? {
+            for ei in eis {
+                add(si, ei, a, b);
+            }
+        }
+    }
+    for (si, list) in per {
+        let solid = state.body.get(si).ok_or("A selected edge is not on a solid body.")?;
+        let all: Vec<&Edge> = solid.iter_edge().collect();
+        let chosen = list.iter().filter_map(|(ei, a, b)| all.get(*ei).map(|e| (*e, *a, *b)));
+        let made = solid.fillet_edges_radii(chosen).map_err(|e| format!("{e:?}"))?;
+        state.body[si] = sound(made, "fillet")?;
+    }
+    Ok(())
+}
+
 fn region_edges(r: &Region, frame: &Frame, offset: DVec3) -> Result<Vec<Edge>, String> {
     let mut v = vec![];
     for s in &r.outer {
@@ -821,13 +1020,37 @@ fn bodies_of(b: Boolean<Solid>) -> Result<Vec<Solid>, String> {
     }
 }
 
+/// A body a fillet or chamfer made, if it is sound, or mended. OCCT can make
+/// one that looks whole but is not (where the rounded edge ends at a feature
+/// that only touches it): every feature after it then breaks, the surface
+/// shows torn. That fails here instead, as in SolidWorks.
+fn sound(s: Solid, what: &str) -> Result<Solid, String> {
+    if s.is_valid() {
+        return Ok(s);
+    }
+    match s.fixed() {
+        Ok(mut v) if v.len() == 1 && v[0].volume() > 0.0 => Ok(v.remove(0)),
+        _ => Err(format!("The {what} cannot be made soundly: where it ends, it meets another feature that only touches these edges. Change its size, or pick other edges.")),
+    }
+}
+
+/// Faces that lie on one surface made one. Kept only if that leaves the body
+/// as it was: OCCT's unifying can, on rare shapes (text on a filleted and
+/// chamfered face was one), give a solid with a second shell turned inside
+/// out, of no volume, which shows as a broken surface.
 fn cleaned(v: Vec<Solid>) -> Vec<Solid> {
     v.into_iter()
         .map(|s| match s.clean() {
-            Ok(c) => c,
-            Err(_) => s,
+            Ok(c) if same_body(&s, &c) => c,
+            _ => s,
         })
         .collect()
+}
+
+/// Do two solids hold the same volume, the right way out?
+fn same_body(a: &Solid, b: &Solid) -> bool {
+    let (va, vb) = (a.volume(), b.volume());
+    vb > 0.0 && (va - vb).abs() <= 1e-6 * va.abs().max(1.0)
 }
 
 /// Put the bodies outside the feature's scope in front, where they are safe.
@@ -1197,7 +1420,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 EndCondition::UpToVertex => {
                     let Some(UpTo::Vertex(edge, spot)) = params.up_to else { return Err("Select the vertex to extrude up to.".into()) };
                     let v = resolve_vertex(state, &edge, spot)?;
-                    let t = (v - frame.origin).dot(dir);
+                    let t = (v - frame.origin).dot(dir) - params.up_to_offset;
                     if t < 1e-6 {
                         return Err(behind());
                     }
@@ -1206,6 +1429,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 EndCondition::UpToSurface => {
                     let Some(UpTo::Surface(p)) = params.up_to else { return Err("Select the face or plane to extrude up to.".into()) };
                     let pf = plane_frame(doc, state, &p)?;
+                    // Offset From Surface: the stop moved back toward the sketch.
+                    let pf = if params.up_to_offset != 0.0 { pf.offset(-params.up_to_offset * pf.normal().dot(dir).signum()) } else { pf };
                     if pf.normal().cross(dir).length() < 1e-9 {
                         let t = (pf.origin - frame.origin).dot(dir);
                         if t < 1e-6 {
@@ -1276,25 +1501,43 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
             Ok(())
         }
-        FeatureKind::Revolve { sketch, cut, angle_deg, axis, reverse, mid_plane } => {
+        FeatureKind::Revolve { sketch, cut, angle_deg, axis, reverse, mid_plane, edge_axis, more } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
-            let axis_e = axis.or_else(|| s.first_centerline()).ok_or("Select an axis of revolution (a centerline)")?;
-            let (a, b) = s.line_points(axis_e).ok_or("axis must be a line")?;
-            let (pa, pb) = (frame.to_world(s.p(a)), frame.to_world(s.p(b)));
-            let ax = (pb - pa).normalize();
-            let regions = profile::regions(s);
+            // The axis: a model edge or reference axis, else a line of the sketch.
+            let (pa, ax, closed) = match edge_axis {
+                Some(r) => {
+                    let (o, dir) = resolve_axis(doc, state, r)?;
+                    // Where the axis crosses the sketch plane, to close the profile on.
+                    let (a2, b2) = (frame.to_local(o), frame.to_local(o + dir));
+                    (o, dir, closed_on_axis(s, a2, b2, None))
+                }
+                None => {
+                    let axis_e = axis.filter(|e| s.entities.get(*e).is_some_and(|x| !x.deleted)).or_else(|| s.first_centerline()).ok_or("Select an axis of revolution: a centerline, a line or a model edge.")?;
+                    let (a, b) = s.line_points(axis_e).ok_or("The axis of revolution must be a line.")?;
+                    let (pa, pb) = (frame.to_world(s.p(a)), frame.to_world(s.p(b)));
+                    (pa, (pb - pa).try_normalize().ok_or("The axis line has no length.")?, closed_on_axis(s, s.p(a), s.p(b), Some(axis_e)))
+                }
+            };
+            // A thin feature is a wall along the sketch, open or closed.
+            let regions = match more.thin {
+                Some(t) => thin_regions(s, profile::regions(s), &t)?,
+                None => profile::regions(closed.as_ref().unwrap_or(s)),
+            };
             if regions.is_empty() {
-                return Err("The sketch has no closed contours".into());
+                return Err(open_ends_message(s));
             }
-            let mut ang = angle_deg.to_radians().clamp(1e-4, std::f64::consts::TAU);
+            // Direction 2 adds an angle the other way, so it starts back by it.
+            let back = if *mid_plane { 0.0 } else { more.angle2_deg.unwrap_or(0.0).max(0.0).to_radians() };
+            let mut ang = (angle_deg.to_radians() + back).clamp(1e-4, std::f64::consts::TAU);
             if *reverse {
                 ang = -ang;
             }
+            let start = if *mid_plane && ang.abs() < std::f64::consts::TAU - 1e-9 { -ang / 2.0 } else if *reverse { back } else { -back };
             let mut tool = vec![];
             for r in &regions {
                 let mut edges = region_edges(r, &frame, DVec3::ZERO)?;
-                if *mid_plane && ang.abs() < std::f64::consts::TAU - 1e-9 {
-                    edges = edges.into_iter().map(|e| e.rotate(k(pa), k(ax), -ang / 2.0)).collect();
+                if start.abs() > 1e-12 && ang.abs() < std::f64::consts::TAU - 1e-9 {
+                    edges = edges.into_iter().map(|e| e.rotate(k(pa), k(ax), start)).collect();
                 }
                 tool.push(Solid::revolve(&edges, k(pa), k(ax), ang).map_err(|e| format!("{e:?}"))?);
             }
@@ -1351,12 +1594,22 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
             Ok(())
         }
-        FeatureKind::Fillet { radius, edges, faces } | FeatureKind::Chamfer { distance: radius, edges, faces } => {
+        FeatureKind::Fillet { radius, edges, faces, .. } | FeatureKind::Chamfer { distance: radius, edges, faces, .. } => {
             if edges.is_empty() && faces.is_empty() {
                 return Err("Select edges or faces".into());
             }
+            // Radii of their own, or a variable size, on solids.
+            if let FeatureKind::Fillet { more, .. } = &f.kind {
+                if !more.is_plain() && state.surf.is_empty() {
+                    return fillet_sizes(state, *radius, edges, faces, more);
+                }
+            }
             let groups = resolve_edges(state, edges, faces)?;
             let is_fillet = matches!(f.kind, FeatureKind::Fillet { .. });
+            let chamfer = match &f.kind {
+                FeatureKind::Chamfer { more, .. } if more.kind != ChamferKind::Distance => Some(*more),
+                _ => None,
+            };
             for (si, eis) in groups {
                 if let Some(i) = si.checked_sub(state.body.len()) {
                     let sheet = &state.surf[i];
@@ -1366,8 +1619,19 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 }
                 let solid = &state.body[si];
                 let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
-                let res = if is_fillet { solid.fillet_edges(*radius, chosen) } else { solid.chamfer_edges(*radius, chosen) };
-                state.body[si] = res.map_err(|e| format!("{e:?}"))?;
+                let res = match chamfer {
+                    _ if is_fillet => solid.fillet_edges(*radius, chosen),
+                    None => solid.chamfer_edges(*radius, chosen),
+                    Some(m) if m.kind == ChamferKind::AngleDistance => {
+                        let angle = if m.second > 0.0 { m.second } else { 45.0 };
+                        if !(0.5..89.5).contains(&angle) {
+                            return Err("The chamfer angle must be between 0.5° and 89.5°.".into());
+                        }
+                        solid.chamfer_edges_two(*radius, angle.to_radians(), true, m.flip, chosen)
+                    }
+                    Some(m) => solid.chamfer_edges_two(*radius, if m.second > 0.0 { m.second } else { *radius }, false, m.flip, chosen),
+                };
+                state.body[si] = sound(res.map_err(|e| format!("{e:?}"))?, if is_fillet { "fillet" } else { "chamfer" })?;
             }
             Ok(())
         }
@@ -1608,7 +1872,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2 } => {
+        FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2, more } => {
             let (_, mut v) = resolve_axis(doc, state, dir)?;
             if *reverse {
                 v = -v;
@@ -1626,7 +1890,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             };
             for i in 0..(*count).max(1) {
                 for j in 0..c2 {
-                    if i == 0 && j == 0 {
+                    if i == 0 && j == 0 || more.skip.contains(&(i, j)) {
                         continue;
                     }
                     offsets.push(v * spacing * i as f64 + v2 * s2 * j as f64);
@@ -1634,7 +1898,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             pattern(state, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
-        FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing } => {
+        FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
             let (o, mut ax) = resolve_axis(doc, state, axis)?;
             if *reverse {
                 ax = -ax;
@@ -1646,7 +1910,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             } else {
                 total
             };
-            let angles: Vec<f64> = (1..c).map(|i| step * i as f64).collect();
+            let angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
             pattern(state, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
         }
     }
@@ -1703,7 +1967,7 @@ mod tests {
         assert!((out.volume - expect).abs() < 0.5, "{} vs {expect}", out.volume);
         // fillet the 4 vertical edges? just fillet one top edge
         let e = out.edges.iter().find(|e| e.points.iter().all(|p| (p.z - 10.0).abs() < 1e-6 && (p.y - 10.0).abs() < 1e-6)).unwrap().edge_ref();
-        doc.add_feature(FeatureKind::Fillet { radius: 2.0, edges: vec![e], faces: vec![] });
+        doc.add_feature(FeatureKind::Fillet { radius: 2.0, edges: vec![e], faces: vec![], more: Default::default() });
         let out = kern.rebuild(&doc, None);
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         assert!(out.volume < expect);
@@ -1722,11 +1986,35 @@ mod tests {
         let b = s.add_point(DVec2::new(0.0, 10.0));
         s.add_line(a, b, true);
         let s1 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
-        doc.add_feature(FeatureKind::Revolve { sketch: s1, cut: false, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false });
+        doc.add_feature(FeatureKind::Revolve { sketch: s1, cut: false, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false, edge_axis: None, more: Default::default() });
         let mut kern = Kernel::new();
         let out = kern.rebuild(&doc, None);
         assert!(out.errors.is_empty(), "{:?}", out.errors);
         let expect = std::f64::consts::PI * (100.0 - 25.0) * 20.0;
         assert!((out.volume - expect).abs() < 1.0, "{}", out.volume);
+    }
+
+    /// Three sides drawn, the fourth is the centerline (or a plain line
+    /// picked as the axis): SolidWorks closes the profile along the axis.
+    #[test]
+    fn revolve_closes_the_profile_on_its_axis() {
+        for plain in [false, true] {
+            let mut doc = Document::new("t");
+            let mut s = Sketch::new();
+            let p: Vec<_> = [(0., 0.), (10., 0.), (10., 20.), (0., 20.)].iter().map(|&(x, y)| s.add_point(DVec2::new(x, y))).collect();
+            for i in 0..3 {
+                s.add_line(p[i], p[i + 1], false);
+            }
+            // A longer axis, its ends beyond the profile.
+            let a = s.add_point(DVec2::new(0.0, -5.0));
+            let b = s.add_point(DVec2::new(0.0, 30.0));
+            let axis = s.add_line(a, b, !plain);
+            let s1 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+            doc.add_feature(FeatureKind::Revolve { sketch: s1, cut: false, angle_deg: 360.0, axis: plain.then_some(axis), reverse: false, mid_plane: false, edge_axis: None, more: Default::default() });
+            let out = Kernel::new().rebuild(&doc, None);
+            assert!(out.errors.is_empty(), "{:?}", out.errors);
+            let expect = std::f64::consts::PI * 100.0 * 20.0;
+            assert!((out.volume - expect).abs() < 1.0, "{}", out.volume);
+        }
     }
 }

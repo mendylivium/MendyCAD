@@ -1084,6 +1084,36 @@ pub fn update_converted(s: &mut Sketch, e: EntityId, g: Projected, edge: EdgeRef
 
 /// Cut the corner of two lines back by `d` on both.
 pub fn chamfer(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64) -> Result<EntityId, String> {
+    chamfer_with(s, l1, l2, d, d)
+}
+
+/// Sketch chamfer of a distance along the first line and an angle (degrees)
+/// to it, as SolidWorks' Angle-Distance.
+pub fn chamfer_angle(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64, angle_deg: f64) -> Result<EntityId, String> {
+    let (Some((a1, b1)), Some((a2, b2))) = (s.line_points(l1), s.line_points(l2)) else { return Err("Select two lines or their corner.".into()) };
+    let (u, v) = (s.p(b1) - s.p(a1), s.p(b2) - s.p(a2));
+    let den = u.perp_dot(v);
+    if den.abs() < 1e-9 * u.length() * v.length() {
+        return Err("Parallel lines cannot be chamfered.".into());
+    }
+    let x = s.p(a1) + u * ((s.p(a2) - s.p(a1)).perp_dot(v) / den);
+    let far = |a: PointId, b: PointId| if s.p(a).distance(x) < s.p(b).distance(x) { s.p(b) } else { s.p(a) };
+    let (d1, d2) = ((far(a1, b1) - x).normalize_or_zero(), (far(a2, b2) - x).normalize_or_zero());
+    // In the triangle of the corner: its angle, the chamfer's angle at the
+    // first line, and so the distance along the second.
+    let phi = d1.dot(d2).clamp(-1.0, 1.0).acos();
+    let alpha = angle_deg.to_radians();
+    let rest = std::f64::consts::PI - phi - alpha;
+    if alpha <= 0.0 || rest <= 1e-6 {
+        return Err("This angle does not fit the corner.".into());
+    }
+    chamfer_with(s, l1, l2, d, d * alpha.sin() / rest.sin())
+}
+
+/// Sketch chamfer of distance `d1` along the first line and `d2` along the
+/// second (SolidWorks' Distance-Distance).
+pub fn chamfer_with(s: &mut Sketch, l1: EntityId, l2: EntityId, d1: f64, d2: f64) -> Result<EntityId, String> {
+    let d = d1.min(d2);
     let (Some((a1, b1)), Some((a2, b2))) = (s.line_points(l1), s.line_points(l2)) else { return Err("Select two lines or their corner.".into()) };
     if l1 == l2 || s.entities[l1].converted.is_some() || s.entities[l2].converted.is_some() {
         return Err("Converted entities cannot be chamfered.".into());
@@ -1097,7 +1127,7 @@ pub fn chamfer(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64) -> Result<Ent
     let split = |s: &Sketch, a: PointId, b: PointId| if s.p(a).distance(x) < s.p(b).distance(x) { (a, b) } else { (b, a) };
     let (near1, far1) = split(s, a1, b1);
     let (near2, far2) = split(s, a2, b2);
-    if d >= s.p(far1).distance(x) - 1e-9 || d >= s.p(far2).distance(x) - 1e-9 {
+    if d1 >= s.p(far1).distance(x) - 1e-9 || d2 >= s.p(far2).distance(x) - 1e-9 {
         return Err("The chamfer is too large for these lines.".into());
     }
     let n = s.constraints.len();
@@ -1107,7 +1137,7 @@ pub fn chamfer(s: &mut Sketch, l1: EntityId, l2: EntityId, d: f64) -> Result<Ent
         s.add_entity(EntityKind::Point { p: corner }, true);
     }
     let mut ends = vec![];
-    for (l, near, far) in [(l1, near1, far1), (l2, near2, far2)] {
+    for (l, near, far, d) in [(l1, near1, far1, d1), (l2, near2, far2, d2)] {
         let dir = (s.p(far) - x).normalize_or_zero();
         let t = s.add_point(x + dir * d);
         if let EntityKind::Line { a, b } = &mut s.entities[l].kind {
@@ -1366,5 +1396,84 @@ mod tests {
         // remaining arc is the lower half
         assert!(s.distance_to_entity(circ, DVec2::new(0.0, -5.0)) < 1e-6);
         assert!(s.distance_to_entity(circ, DVec2::new(0.0, 5.0)) > 1.0);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Other sketches as references
+// ---------------------------------------------------------------------
+
+/// Points along a sketch entity, in the sketch.
+pub fn entity_samples(s: &Sketch, e: EntityId) -> Vec<DVec2> {
+    let arc = |c: DVec2, r: f64, a0: f64, sweep: f64, n: usize| (0..=n).map(|i| c + DVec2::from_angle(a0 + sweep * i as f64 / n as f64) * r).collect::<Vec<_>>();
+    match s.entities[e].kind {
+        EntityKind::Point { .. } => vec![],
+        EntityKind::Line { a, b } => vec![s.p(a), s.p(b)],
+        EntityKind::Circle { center, radius } => arc(s.p(center), radius, 0.0, std::f64::consts::TAU, 96),
+        EntityKind::Arc { center, start, end } => {
+            let c = s.p(center);
+            let a0 = crate::sketch::angle_of(s.p(start) - c);
+            let mut sweep = (crate::sketch::angle_of(s.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU);
+            if sweep < 1e-9 {
+                sweep = std::f64::consts::TAU;
+            }
+            arc(c, s.p(start).distance(c), a0, sweep, 64)
+        }
+        EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => s.spline_samples(e),
+    }
+}
+
+/// The entities of the visible sketches among the first `upto` features
+/// (not sketch `except`), as lines in space: what a sketch being edited can
+/// convert, snap to and relate to, as it can to model edges (SolidWorks lets
+/// it use other sketches).
+/// `hidden`: also sketches that are not shown (a converted entity follows its
+/// sketch after a feature has used it).
+pub fn sketch_edges(doc: &crate::Document, frames: &std::collections::HashMap<crate::FeatureId, Frame>, upto: usize, except: crate::FeatureId, hidden: bool) -> Vec<Vec<DVec3>> {
+    let mut out = vec![];
+    for f in doc.features.iter().take(upto) {
+        let crate::FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
+        if f.id == except || f.suppressed || !(hidden || doc.visible(f.id)) {
+            continue;
+        }
+        let Some(frame) = frames.get(&f.id) else { continue };
+        for (e, x) in sketch.live_entities() {
+            if x.reference.is_some() || x.converted.is_some() {
+                continue;
+            }
+            let pts: Vec<DVec3> = entity_samples(sketch, e).into_iter().map(|p| frame.to_world(p)).collect();
+            if pts.len() >= 2 {
+                out.push(pts);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod chamfer_kinds {
+    use super::*;
+
+    fn corner() -> (Sketch, EntityId, EntityId) {
+        let mut s = Sketch::new();
+        let (a, b, c) = (s.add_point(DVec2::new(10., 0.)), s.add_point(DVec2::new(0., 0.)), s.add_point(DVec2::new(0., 10.)));
+        let (l1, l2) = (s.add_line(a, b, false), s.add_line(b, c, false));
+        (s, l1, l2)
+    }
+
+    #[test]
+    fn two_distances_and_an_angle() {
+        let (mut s, l1, l2) = corner();
+        let e = chamfer_with(&mut s, l1, l2, 2., 3.).unwrap();
+        let (a, b) = s.line_points(e).unwrap();
+        let mut ends = [s.p(a), s.p(b)];
+        ends.sort_by(|p, q| p.x.total_cmp(&q.x));
+        assert!(ends[0].abs_diff_eq(DVec2::new(0., 3.), 1e-6) && ends[1].abs_diff_eq(DVec2::new(2., 0.), 1e-6), "{ends:?}");
+        // 30° from the first line, 2 along it: tan 30° × 2 along the other.
+        let (mut s, l1, l2) = corner();
+        let e = chamfer_angle(&mut s, l1, l2, 2., 30.).unwrap();
+        let (a, b) = s.line_points(e).unwrap();
+        let up = s.p(a).y.max(s.p(b).y);
+        assert!((up - 2. * 30f64.to_radians().tan()).abs() < 1e-6, "{up}");
     }
 }

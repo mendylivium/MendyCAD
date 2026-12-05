@@ -688,9 +688,11 @@ pub fn text_pm(ui: &mut egui::Ui, cad: &mut Cad) {
     });
     let Some((i, old)) = found else {
         cad.text_editing = None;
+        cad.text_curve = None;
         return;
     };
     let mut t = old.clone();
+    let mut detach = false;
     crate::ui::group_opt(ui, "Sketch Text", |ui| {
         let r = ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(f32::INFINITY));
         // Fresh text: start typing right away, like SolidWorks.
@@ -723,12 +725,28 @@ pub fn text_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         if !font_exists(&t.font) {
             ui.label(egui::RichText::new("This font is not installed; the default is used.").color(BAD));
         }
+        // What the text runs along, as SolidWorks' Curves box.
+        ui.label("Curves");
+        let curve = cad.active_sketch().and_then(|sk| sk.text_curve(&t).map(|e| match sk.entities[e].kind {
+            mendy_document::sketch::EntityKind::Line { .. } if sk.entities[e].construction => format!("Centerline{}", e + 1),
+            mendy_document::sketch::EntityKind::Line { .. } => format!("Line{}", e + 1),
+            mendy_document::sketch::EntityKind::Arc { .. } => format!("Arc{}", e + 1),
+            mendy_document::sketch::EntityKind::Circle { .. } => format!("Circle{}", e + 1),
+            _ => format!("Entity{}", e + 1),
+        }));
+        let waiting = cad.text_curve == Some(t.anchor);
+        let l = crate::ui::sel_list(ui, &curve.into_iter().collect::<Vec<_>>(), waiting, "Click here, then a line, centerline, arc or circle");
+        if l.clicked {
+            cad.text_curve = Some(t.anchor);
+            cad.set_status("Click a line, a centerline, an arc or a circle for the text to follow.");
+        }
+        detach = l.removed.is_some();
         crate::ui::num_field(ui, "Height", &mut t.height, 0.1, 0.1..=10000.0, "mm");
         // On a line or an arc, the text follows it; the angle is added.
         let follows = cad.active_sketch().is_some_and(|sk| sk.text_direction(&t).is_some());
         crate::ui::num_field(ui, if follows { "Angle from the line" } else { "Angle" }, &mut t.angle_deg, 1.0, -360.0..=360.0, "°");
         if follows {
-            ui.label(egui::RichText::new("The text follows the line or arc its point is on.").weak());
+            ui.label(egui::RichText::new("The text follows the line or arc in Curves; drag its point along it.").weak());
         }
         crate::ui::num_field(ui, "Width", &mut t.width_pct, 1.0, 10.0..=1000.0, "%");
         crate::ui::num_field(ui, "Spacing", &mut t.spacing_pct, 1.0, 10.0..=1000.0, "%");
@@ -739,6 +757,12 @@ pub fn text_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         });
         ui.checkbox(&mut t.mirrored, "Mirrored (for stamps and molds)");
     });
+    if detach {
+        cad.checkpoint();
+        if let Some(sk) = cad.active_sketch_mut() {
+            sk.detach_text(i);
+        }
+    }
     if t == old {
         return;
     }

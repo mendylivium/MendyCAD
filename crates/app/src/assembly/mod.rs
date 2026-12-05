@@ -30,6 +30,23 @@ pub use motion::{add_key, add_motor, calculate_now, motor_ref, show_time};
 pub use motion::places_at;
 pub use motion_ui::{motion_panel, tabs};
 pub use video::record;
+
+/// Bring the first motion study to the front (automation).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_first_study(cad: &mut Cad) {
+    let first = cad.asm.as_ref().and_then(|a| a.a.studies.first()).map(|s| s.id);
+    if first.is_some() {
+        motion::open(cad, first);
+    }
+}
+
+/// Save the motion study of the open assembly as a video (test hook and
+/// automation): all of it, 30 frames a second, the size on the screen.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn record_video(cad: &mut Cad, path: std::path::PathBuf) {
+    let format = if video::encoder().is_some() && path.extension().is_some_and(|e| e == "mp4") { video::Format::Mp4 } else { video::Format::Gif };
+    video::ask(cad, video::Wish { format, fps: 30.0, from: 0.0, to: 3600.0, scale: 1.0, path });
+}
 use motion::After;
 pub use ui::{bars, overlays, panel};
 
@@ -1586,6 +1603,7 @@ pub fn make_from_part(cad: &mut Cad) {
         commands::exit_sketch(cad, true);
     }
     if cad.pm.is_some() {
+        cad.pm_from_sketch = None;
         commands::cancel_pm(cad);
     }
     if !crate::drawing::confirm(cad, crate::prompt::Next::MakeAssembly) {
@@ -1853,6 +1871,7 @@ pub fn back(cad: &mut Cad) -> bool {
         commands::exit_sketch(cad, true);
     }
     if cad.pm.is_some() {
+        cad.pm_from_sketch = None;
         commands::cancel_pm(cad);
     }
     if !crate::drawing::confirm(cad, crate::prompt::Next::Back) {

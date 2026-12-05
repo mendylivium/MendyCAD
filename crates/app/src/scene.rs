@@ -15,6 +15,8 @@ use crate::view::{ViewInfo, visible_planes};
 pub const BODY: Color = Color::srgb(0.79, 0.81, 0.85);
 /// Sketches that are shown but not being edited.
 pub const IDLE: Color = Color::srgb(0.45, 0.45, 0.47);
+/// Other sketches, while one is edited.
+pub const OTHER: Color = Color::srgb(0.62, 0.62, 0.64);
 pub const PREVIEW: Color = Color::srgba(1.0, 0.85, 0.2, 0.45);
 
 /// Lines always drawn on top (sketch, highlights).
@@ -65,7 +67,8 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     ));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
-        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() })),
+        // Over a face it lies on: a sketch's fill must show on its face.
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, depth_bias: 20.0, ..default() })),
         Transform::IDENTITY,
         PlanesMesh,
     ));
@@ -274,7 +277,22 @@ pub fn sync_meshes(
     if let Ok(h) = planes.single() {
         let waiting = waiting_for_plane(&cad);
         let vp = visible_planes(&cad, waiting);
-        let key = format!("{:?}{:?}{:?}{}", vp.iter().map(|p| (p.0, p.2 as i32)).collect::<Vec<_>>(), cad.hover, cad.selection, cad.out_version);
+        // The sketch being edited: its closed contours are filled, as in
+        // SolidWorks, so that it shows when a contour is closed.
+        let fill_of = cad.sketch.as_ref().and_then(|s| cad.doc.sketch(s.feature).map(|sk| (sk, s.frame)));
+        let fill_key = fill_of.map(|(sk, f)| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for p in &sk.points {
+                (p.pos.x.to_bits(), p.pos.y.to_bits(), p.deleted).hash(&mut h);
+            }
+            for e in &sk.entities {
+                (e.deleted, e.construction).hash(&mut h);
+            }
+            (sk.texts.len(), f.origin.x.to_bits(), f.origin.z.to_bits()).hash(&mut h);
+            h.finish()
+        });
+        let key = format!("{:?}{:?}{:?}{}{:?}", vp.iter().map(|p| (p.0, p.2 as i32)).collect::<Vec<_>>(), cad.hover, cad.selection, cad.out_version, fill_key);
         if key != cache.planes_key {
             cache.planes_key = key;
             let mut pos: Vec<[f32; 3]> = vec![];
@@ -292,6 +310,17 @@ pub fn sync_meshes(
                 for i in [0, 1, 2, 0, 2, 3] {
                     pos.push(q[i]);
                     col.push(c);
+                }
+            }
+            if let Some((sk, f)) = fill_of {
+                let c = rgba(Color::srgb(0.55, 0.62, 0.78), 0.28);
+                for r in mendy_document::profile::regions(sk) {
+                    for t in mendy_document::profile::fill_triangles(&r) {
+                        for p in t {
+                            pos.push(f.to_world(p).as_vec3().to_array());
+                            col.push(c);
+                        }
+                    }
                 }
             }
             let n = pos.len();
@@ -383,7 +412,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     // Model edges
     if cad.display != DisplayStyle::Shaded {
         let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
-        for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid)) {
+        for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
             let pts = e.points.iter().map(|p| p.as_vec3());
             match cad.display {
                 DisplayStyle::Wireframe => ov.linestrip(pts, edge_col),
@@ -431,6 +460,12 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         let c = if cad.is_selected(Sel::Feature(*id)) { crate::prefs::select() } else if cad.hover == Some(Sel::Feature(*id)) { crate::prefs::hover() } else { Color::srgb(0.1, 0.3, 0.85) };
         for pts in curves {
             ov.linestrip(pts.iter().map(|p| p.as_vec3()), c);
+        }
+    }
+    // Edges of the yellow preview, so that its shape can be made out.
+    if cad.pm.is_some() && cad.preview_tool.is_some() {
+        for pts in &cad.preview_lines {
+            ov.linestrip(pts.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.4, 0.0));
         }
     }
     // The helix being created.
@@ -536,9 +571,8 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     for f in &cad.doc.features[..cad.doc.active_len()] {
         let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
         let is_active = Some(f.id) == active;
-        // Shown while another sketch is edited only when asked for.
-        let by_hand = cad.doc.shown.contains(&(f.id, true));
-        if !is_active && (!cad.doc.visible(f.id) || (in_sketch && !by_hand)) {
+        // Visible sketches stay in sight, in gray, while another is edited.
+        if !is_active && !crate::extra_ui::sketch_shown(&cad, f.id) {
             continue;
         }
         let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
@@ -598,7 +632,7 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
         } else if active && cad.hover == Some(Sel::SkPoint(p)) {
             crate::prefs::hover()
         } else if !active {
-            IDLE
+            if cad.sketch.is_some() { OTHER } else { IDLE }
         } else if sk.entity_defined(t.anchor) {
             crate::prefs::fully()
         } else {
@@ -614,6 +648,8 @@ fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_sele
         let mut c = entity_color(cad, sk, i, active);
         if feature_selected {
             c = crate::prefs::select();
+        } else if !active && cad.sketch.is_some() {
+            c = OTHER;
         }
         let pts: Vec<Vec3> = match e.kind {
             // Model references stay invisible unless pointed at.
@@ -952,9 +988,41 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
     }
     // Move / copy / pattern preview.
     if let (SketchTool::Xform(kind), Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
-        for t in crate::sketch_mode::xform_placements(kind, &cad.xform) {
+        for t in crate::sketch_mode::xform_placements(kind, &cad.xform, sk) {
             for e in &s.ts.mirror_list {
                 ov.linestrip(entity_polyline(sk, *e).into_iter().map(|p| w(t.apply(p))), col);
+            }
+        }
+        if matches!(kind, crate::state::Xform::Linear | crate::state::Xform::Circular) {
+            use crate::state::PatPick;
+            let x = &cad.xform;
+            // A dot on each instance; skipped ones are crossed out.
+            if let Some(seed) = crate::sketch_mode::seed_point(sk, &s.ts.mirror_list) {
+                let r = vi.px() * 5.0;
+                for (cell, t) in crate::sketch_mode::pattern_cells(kind, x, sk) {
+                    let c = t.apply(seed);
+                    if x.skip.contains(&cell) {
+                        let gray = Color::srgb(0.55, 0.55, 0.58);
+                        ov.line(w(c + DVec2::new(-r, -r)), w(c + DVec2::new(r, r)), gray);
+                        ov.line(w(c + DVec2::new(-r, r)), w(c + DVec2::new(r, -r)), gray);
+                    } else if x.pick == PatPick::Skip {
+                        ov.linestrip(arc_points(c, r, 0.0, std::f64::consts::TAU, 16).into_iter().map(w), crate::prefs::select());
+                    }
+                }
+            }
+            // The directions and the center, as arrows.
+            let l = vi.px() * 60.0;
+            if kind == crate::state::Xform::Linear {
+                let o = crate::sketch_mode::seed_point(sk, &s.ts.mirror_list).unwrap_or(DVec2::ZERO);
+                let dirs = if x.dir2_on { &x.dirs[..] } else { &x.dirs[..1] };
+                for d in dirs {
+                    let u = crate::sketch_mode::pattern_dir(sk, d);
+                    ov.arrow(w(o), w(o + u * l), Color::srgb(0.85, 0.1, 0.1)).with_tip_length((l * 0.2) as f32);
+                }
+            } else {
+                let c = crate::sketch_mode::pattern_center(sk, x);
+                let r = vi.px() * 6.0;
+                ov.linestrip(arc_points(c, r, 0.0, std::f64::consts::TAU, 16).into_iter().map(w), Color::srgb(0.85, 0.1, 0.1));
             }
         }
     }
@@ -968,7 +1036,7 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
         if clicks.len() >= k.clicks() {
             let mut copy = sk.clone();
             let n = copy.entities.len();
-            if mendy_document::shapes::build(&mut copy, k, &clicks, cad.polygon_sides).is_ok() {
+            if mendy_document::shapes::build_with(&mut copy, k, &clicks, cad.polygon_sides, cad.polygon_inscribed).is_ok() {
                 for e in n..copy.entities.len() {
                     let pts: Vec<Vec3> = entity_polyline(&copy, e).into_iter().map(w).collect();
                     if pts.len() >= 2 {

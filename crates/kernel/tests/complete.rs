@@ -259,7 +259,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     near(o.volume, 20. / 3. * (a + b + (a * b).sqrt()), 1.);
     let edges: Vec<_> = o.edges.iter().filter(|e| (e.points[0].z - e.points[e.points.len() - 1].z).abs() > 10.).map(|e| e.edge_ref()).collect();
     assert_eq!(edges.len(), 4);
-    d.add_feature(FeatureKind::Fillet { radius: 10., edges, faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius: 10., edges, faces: vec![], more: Default::default() });
     let o = out(&d);
     // What is shown; the bounding box allows for control points.
     let (lo, hi) = o.mesh.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| {
@@ -268,7 +268,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     });
     assert!(lo.min_element() > -60.001 && lo.z > -0.001 && hi.x < 60.001 && hi.y < 45.001 && hi.z < 20.001, "no spikes: {lo} {hi}");
     let top = o.faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
-    d.add_feature(FeatureKind::Fillet { radius: 3., edges: vec![], faces: vec![top] });
+    d.add_feature(FeatureKind::Fillet { radius: 3., edges: vec![], faces: vec![top], more: Default::default() });
     let o = out(&d);
     let open = o.faces.iter().find(|f| f.planar && f.normal.z < -0.9).unwrap().face_ref();
     d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![open], outward: false });

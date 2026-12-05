@@ -194,6 +194,10 @@ pub struct ExtrudeParams {
     pub draft_outward: bool,
     #[serde(default)]
     pub thin: Option<Thin>,
+    /// Up To Surface or Vertex: stop this far short of it (Offset From
+    /// Surface); less than 0 goes beyond it.
+    #[serde(default)]
+    pub up_to_offset: f64,
 }
 
 fn yes() -> bool {
@@ -202,7 +206,93 @@ fn yes() -> bool {
 
 impl Default for ExtrudeParams {
     fn default() -> Self {
-        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None }
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0 }
+    }
+}
+
+/// Fillet parameters beyond one radius (SolidWorks' Multiple Radius and
+/// Variable Size Fillet).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct FilletMore {
+    /// A radius of its own for each edge, in the order of `edges`; 0 or
+    /// missing: the feature's radius.
+    #[serde(default)]
+    pub radii: Vec<f64>,
+    /// Variable size: the radius at the end of each edge; at its start it
+    /// is the edge's own radius.
+    #[serde(default)]
+    pub end_radius: Option<f64>,
+}
+
+impl FilletMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The radii at both ends of edge `i`.
+    pub fn of(&self, i: usize, radius: f64) -> (f64, f64) {
+        let r = self.radii.get(i).copied().filter(|r| *r > 0.0).unwrap_or(radius);
+        (r, self.end_radius.filter(|r| *r > 0.0).unwrap_or(r))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChamferKind {
+    /// The same distance on both faces.
+    #[default]
+    Distance,
+    /// A distance, and the angle the bevel makes with that face.
+    AngleDistance,
+    /// A distance on each face.
+    DistanceDistance,
+}
+
+/// Chamfer types of SolidWorks.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChamferMore {
+    pub kind: ChamferKind,
+    /// Angle-Distance: the angle (degrees, 45 if 0); Distance-Distance: the
+    /// second distance.
+    pub second: f64,
+    /// The distance is measured on the other face.
+    pub flip: bool,
+}
+
+impl ChamferMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Pattern parameters beyond the counts: instances to skip.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct PatternMore {
+    /// Instances left out, as (step in direction 1, step in direction 2),
+    /// the seed being (0, 0). For circular patterns the second is 0.
+    #[serde(default)]
+    pub skip: Vec<(u32, u32)>,
+}
+
+impl PatternMore {
+    pub fn is_plain(&self) -> bool {
+        self.skip.is_empty()
+    }
+}
+
+/// Revolve parameters of SolidWorks beyond one direction.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RevolveMore {
+    /// Direction 2: an angle the other way.
+    #[serde(default)]
+    pub angle2_deg: Option<f64>,
+    /// Thin Feature: a wall along the sketch.
+    #[serde(default)]
+    pub thin: Option<Thin>,
+}
+
+impl RevolveMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -226,11 +316,39 @@ pub struct HoleParams {
     /// Cone left by the drill (blind holes).
     #[serde(default)]
     pub drill_tip: bool,
+    /// Screw size from the table ("M6"); empty when sized by hand.
+    #[serde(default)]
+    pub size: String,
+    /// How loosely a screw fits (ISO 273): 0 close, 1 normal, 2 loose.
+    #[serde(default = "normal_fit")]
+    pub fit: u8,
+    /// A plain hole drilled for a tap, not to let a screw through.
+    #[serde(default)]
+    pub tapped: bool,
+}
+
+fn normal_fit() -> u8 {
+    1
 }
 
 impl Default for HoleParams {
     fn default() -> Self {
-        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false }
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false }
+    }
+}
+
+impl HoleParams {
+    /// Set the sizes from the screw size, fit and type, as the Hole Wizard
+    /// does. Nothing changes for a hole sized by hand.
+    pub fn apply_size(&mut self) {
+        let Some(i) = crate::extra::HOLE_SIZES.iter().position(|r| r.0 == self.size) else { return };
+        let (_, _, drill, cb, cb_depth, cs) = crate::extra::HOLE_SIZES[i];
+        let clear = crate::extra::HOLE_FITS[i][self.fit.min(2) as usize];
+        self.diameter = if self.tapped && self.kind == HoleType::Simple { drill } else { clear };
+        self.cbore_diameter = cb;
+        self.cbore_depth = cb_depth;
+        self.csk_diameter = cs;
+        self.csk_angle_deg = 90.0;
     }
 }
 
@@ -247,9 +365,36 @@ pub enum FeatureKind {
     Sketch { plane: PlaneRef, sketch: Sketch },
     RefPlane { base: PlaneRef, offset: f64, flip: bool },
     Extrude { sketch: FeatureId, cut: bool, params: ExtrudeParams },
-    Revolve { sketch: FeatureId, cut: bool, angle_deg: f64, axis: Option<EntityId>, reverse: bool, mid_plane: bool },
-    Fillet { radius: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
-    Chamfer { distance: f64, edges: Vec<EdgeRef>, faces: Vec<FaceRef> },
+    Revolve {
+        sketch: FeatureId,
+        cut: bool,
+        angle_deg: f64,
+        /// A line of the profile sketch (a centerline or any line).
+        axis: Option<EntityId>,
+        reverse: bool,
+        mid_plane: bool,
+        /// Instead of a line of the sketch: a model edge, a reference axis, a
+        /// line of another sketch or a round face.
+        #[serde(default)]
+        edge_axis: Option<AxisRef>,
+        /// Direction 2 and Thin Feature, as in SolidWorks.
+        #[serde(default, skip_serializing_if = "RevolveMore::is_plain")]
+        more: RevolveMore,
+    },
+    Fillet {
+        radius: f64,
+        edges: Vec<EdgeRef>,
+        faces: Vec<FaceRef>,
+        #[serde(default, skip_serializing_if = "FilletMore::is_plain")]
+        more: FilletMore,
+    },
+    Chamfer {
+        distance: f64,
+        edges: Vec<EdgeRef>,
+        faces: Vec<FaceRef>,
+        #[serde(default, skip_serializing_if = "ChamferMore::is_plain")]
+        more: ChamferMore,
+    },
     Shell {
         thickness: f64,
         faces: Vec<FaceRef>,
@@ -269,8 +414,26 @@ pub enum FeatureKind {
     Split { tool: SplitTool, remove: Vec<usize> },
     Hole { sketch: FeatureId, params: HoleParams },
     Mirror { features: Vec<FeatureId>, plane: PlaneRef },
-    LinearPattern { features: Vec<FeatureId>, dir: AxisRef, reverse: bool, spacing: f64, count: u32, dir2: Option<(AxisRef, bool, f64, u32)> },
-    CircularPattern { features: Vec<FeatureId>, axis: AxisRef, reverse: bool, angle_deg: f64, count: u32, equal_spacing: bool },
+    LinearPattern {
+        features: Vec<FeatureId>,
+        dir: AxisRef,
+        reverse: bool,
+        spacing: f64,
+        count: u32,
+        dir2: Option<(AxisRef, bool, f64, u32)>,
+        #[serde(default, skip_serializing_if = "PatternMore::is_plain")]
+        more: PatternMore,
+    },
+    CircularPattern {
+        features: Vec<FeatureId>,
+        axis: AxisRef,
+        reverse: bool,
+        angle_deg: f64,
+        count: u32,
+        equal_spacing: bool,
+        #[serde(default, skip_serializing_if = "PatternMore::is_plain")]
+        more: PatternMore,
+    },
 }
 
 impl PartialEq for Sketch {
@@ -547,10 +710,13 @@ impl Document {
     pub fn delete(&mut self, id: FeatureId) -> Vec<String> {
         let mut doomed = vec![id];
         // Consumed sketch goes with its feature, like SolidWorks offers.
+        // Only when nothing else uses it: deleting a sketch that another
+        // feature still needs would take that feature, and the model, along.
         let mut i = 0;
         while i < doomed.len() {
             for s in self.get(doomed[i]).map(|f| f.kind.inputs()).unwrap_or_default() {
-                if !doomed.contains(&s) {
+                let shared = self.features.iter().any(|f| !doomed.contains(&f.id) && f.id != s && f.kind.inputs().contains(&s));
+                if !doomed.contains(&s) && !shared {
                     doomed.push(s);
                 }
             }
@@ -593,20 +759,14 @@ impl Document {
                 _ => {}
             }
         }
-        let rb = self.rollback;
-        let mut removed_before_rb = 0;
-        for (i, f) in self.features.iter().enumerate() {
-            if doomed.contains(&f.id) && rb.is_some_and(|r| i < r) {
-                removed_before_rb += 1;
-            }
-        }
+        // The bar stays above the same feature: the first one below it that
+        // is left.
+        let below = self.rollback.and_then(|r| self.features.iter().skip(r).find(|f| !doomed.contains(&f.id)).map(|f| f.id));
+        let was_rolled = self.rollback.is_some();
         self.features.retain(|f| !doomed.contains(&f.id));
-        if let Some(r) = &mut self.rollback {
-            *r -= removed_before_rb;
-            if *r >= self.features.len() {
-                self.rollback = None;
-            }
-        }
+        self.rollback = if was_rolled { below.and_then(|id| self.index_of(id)) } else { None };
+        self.shown.retain(|s| !doomed.contains(&s.0));
+        self.links.retain(|l| !doomed.contains(&l.key.feature));
         names
     }
 
@@ -631,5 +791,39 @@ impl Document {
                 sketch.solve();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    fn extrude(sketch: FeatureId) -> FeatureKind {
+        FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams::default() }
+    }
+
+    #[test]
+    fn deleting_below_the_rollback_keeps_what_is_above() {
+        let mut doc = Document::new("Part1");
+        let plane = PlaneRef::Std(StdPlane::Front);
+        let s1 = doc.add_feature(FeatureKind::Sketch { plane, sketch: crate::sketch::Sketch::new() });
+        let e1 = doc.add_feature(extrude(s1));
+        let s2 = doc.add_feature(FeatureKind::Sketch { plane, sketch: crate::sketch::Sketch::new() });
+        let e2 = doc.add_feature(extrude(s2));
+        // A second feature on the first sketch, below the bar.
+        let e3 = doc.add_feature(extrude(s1));
+        doc.rollback = doc.index_of(e2);
+        doc.delete(e3);
+        // The shared sketch and what uses it above the bar stay.
+        assert!(doc.get(s1).is_some() && doc.get(e1).is_some());
+        assert_eq!(doc.rollback, doc.index_of(e2));
+        doc.delete(e1);
+        // Now nothing else uses the first sketch, so it goes along.
+        assert!(doc.get(s1).is_none());
+        assert_eq!(doc.rollback, doc.index_of(e2));
+        assert_eq!(doc.active_len(), 1);
+        doc.delete(e2);
+        assert_eq!(doc.rollback, None);
+        assert!(doc.get(s2).is_none());
     }
 }

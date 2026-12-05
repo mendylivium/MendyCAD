@@ -78,7 +78,7 @@ fn plate(n: usize) -> Document {
     let before = k.rebuild(&d, None);
     let edges: Vec<EdgeRef> = before.edges.iter().take(1).map(|e| e.edge_ref()).collect();
     // Far too large.
-    d.add_feature(FeatureKind::Fillet { radius: 500., edges, faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius: 500., edges, faces: vec![], more: Default::default() });
     let after = k.rebuild(&d, None);
     assert_eq!(after.errors.len(), 1);
     assert_eq!(after.mesh.positions, before.mesh.positions);

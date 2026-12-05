@@ -80,7 +80,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         boss(&mut tool, s, 6.);
         let o = out(&tool);
         let e = o.edges.iter().filter(|e| e.points.iter().all(|p| p.z > 5.9)).map(|e| e.edge_ref()).collect();
-        tool.add_feature(FeatureKind::Fillet { radius: 3., edges: e, faces: vec![] });
+        tool.add_feature(FeatureKind::Fillet { radius: 3., edges: e, faces: vec![], more: Default::default() });
         if holes {
             let top = out(&tool).faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
             tool.paints.push(mendy_document::looks::Paint { on: mendy_document::looks::Target::Face(top), look: mendy_document::looks::Appearance { name: "red".into(), color: [1., 0., 0.], metallic: 0., roughness: 0.5, transparency: 0., glow: 0., texture: None } });
@@ -153,7 +153,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         let (p, q) = (s.add_point(v(0., -30.)), s.add_point(v(0., 30.)));
         s.add_line(p, q, true);
         let s = on(&mut d, StdPlane::Front, 0., s);
-        d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None });
+        d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None, edge_axis: None, more: Default::default() });
         let o = out(&d);
         let face = o.faces.iter().find(|f| !f.planar).unwrap().face_ref();
         let was = mass(&d);
@@ -260,7 +260,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     let f = x(&mut d, Extra::Flex { bodies, kind: FlexKind::Twisting, angle_deg: 40., factor, distance, axis, turn_deg, trim1, trim2, shift, hold, reverse });
     assert!(d.get(f).unwrap().kind.is_tool_feature());
     let one = mass(&d);
-    d.add_feature(FeatureKind::CircularPattern { features: vec![f], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 3, equal_spacing: true });
+    d.add_feature(FeatureKind::CircularPattern { features: vec![f], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 3, equal_spacing: true, more: Default::default() });
     let o = out(&d);
     assert_eq!(o.solid_count, 3);
     near(mass(&d), 3. * one, 1.);

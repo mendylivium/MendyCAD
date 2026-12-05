@@ -103,16 +103,17 @@ pub fn font_exists(name: &str) -> bool {
 // Outlines
 // ---------------------------------------------------------------------
 
-/// Collects glyph contours, flattening curves (font units).
+/// Collects glyph contours, flattening curves (font units). With each point,
+/// whether the piece that ends there is part of a curve.
 struct Pen {
-    done: Vec<Vec<DVec2>>,
-    cur: Vec<DVec2>,
+    done: Vec<Vec<(DVec2, bool)>>,
+    cur: Vec<(DVec2, bool)>,
     tol: f64,
 }
 
 impl Pen {
     fn last(&self) -> DVec2 {
-        self.cur.last().copied().unwrap_or(DVec2::ZERO)
+        self.cur.last().map_or(DVec2::ZERO, |p| p.0)
     }
     fn finish(&mut self) {
         let c = std::mem::take(&mut self.cur);
@@ -133,10 +134,10 @@ fn pt(x: f32, y: f32) -> DVec2 {
 impl ttf_parser::OutlineBuilder for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         self.finish();
-        self.cur.push(pt(x, y));
+        self.cur.push((pt(x, y), false));
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.cur.push(pt(x, y));
+        self.cur.push((pt(x, y), false));
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let (a, b, c) = (self.last(), pt(x1, y1), pt(x, y));
@@ -144,7 +145,7 @@ impl ttf_parser::OutlineBuilder for Pen {
         for i in 1..=n {
             let t = i as f64 / n as f64;
             let u = 1.0 - t;
-            self.cur.push(a * (u * u) + b * (2.0 * u * t) + c * (t * t));
+            self.cur.push((a * (u * u) + b * (2.0 * u * t) + c * (t * t), true));
         }
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
@@ -154,7 +155,7 @@ impl ttf_parser::OutlineBuilder for Pen {
         for i in 1..=n {
             let t = i as f64 / n as f64;
             let u = 1.0 - t;
-            self.cur.push(a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t));
+            self.cur.push((a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t), true));
         }
     }
     fn close(&mut self) {
@@ -173,7 +174,13 @@ pub fn advance(text: &str, height: f64) -> f64 {
 
 /// Closed polygons of a text placed at `at`.
 pub fn outlines(t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
-    outlines_in(&font_data(&t.font), t, at)
+    contours_in(&font_data(&t.font), t, at).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
+}
+
+/// Closed contours of a text placed at `at`, counterclockwise. With each
+/// point, whether the piece from the point before to it is part of a curve.
+pub fn contours(t: &SketchText, at: DVec2) -> Vec<Vec<(DVec2, bool)>> {
+    contours_in(&font_data(&t.font), t, at)
 }
 
 /// `text` in a font, capitals 1 high, for showing what the font looks like.
@@ -192,10 +199,10 @@ pub fn sample(font: &str, text: &str) -> Vec<Vec<DVec2>> {
     t.text = text.to_string();
     t.resolved = text.to_string();
     t.height = 1.0;
-    outlines_in(&data, &t, DVec2::ZERO)
+    contours_in(&data, &t, DVec2::ZERO).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
 }
 
-fn outlines_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
+fn contours_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<(DVec2, bool)>> {
     let Ok(face) = ttf_parser::Face::parse(data, 0) else { return vec![] };
     let em = face.units_per_em() as f64;
     let cap = face.capital_height().map(|c| c as f64).filter(|c| *c > 0.0).unwrap_or(em * 0.7);
@@ -204,7 +211,7 @@ fn outlines_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
     let mut out = vec![];
     for (row, line) in t.resolved.lines().enumerate() {
         let mut x = 0.0;
-        let mut glyphs: Vec<Vec<DVec2>> = vec![];
+        let mut glyphs: Vec<Vec<(DVec2, bool)>> = vec![];
         for ch in line.chars() {
             // Unknown characters show the font's "missing glyph" box.
             let id = face.glyph_index(ch).unwrap_or(ttf_parser::GlyphId(0));
@@ -212,7 +219,7 @@ fn outlines_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
             face.outline_glyph(id, &mut pen);
             pen.finish();
             for c in pen.done {
-                glyphs.push(c.into_iter().map(|p| DVec2::new(x + p.x, p.y)).collect());
+                glyphs.push(c.into_iter().map(|(p, curved)| (DVec2::new(x + p.x, p.y), curved)).collect());
             }
             x += face.glyph_hor_advance(id).unwrap_or(0) as f64 * t.spacing_pct / 100.0;
         }
@@ -223,23 +230,34 @@ fn outlines_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
         };
         let drop = row as f64 * em * 1.2;
         for g in glyphs {
-            let mut poly: Vec<DVec2> = vec![];
-            for p in g {
+            let mut poly: Vec<(DVec2, bool)> = vec![];
+            for (p, curved) in g {
                 let mut q = DVec2::new((p.x + shift) * k * t.width_pct / 100.0, (p.y - drop) * k);
                 if t.mirrored {
                     q.x = -q.x;
                 }
                 let q = at + rot.rotate(q);
-                if poly.last().is_none_or(|l| l.distance(q) > 1e-4) {
-                    poly.push(q);
+                match poly.last_mut() {
+                    // Too close: the piece ending there now ends here.
+                    Some(l) if l.0.distance(q) <= 1e-4 => l.1 |= curved,
+                    _ => poly.push((q, curved)),
                 }
             }
-            while poly.len() > 1 && poly[0].distance(poly[poly.len() - 1]) <= 1e-4 {
-                poly.pop();
+            // The last point back on the first: the closing piece ends at the first.
+            while poly.len() > 1 && poly[0].0.distance(poly[poly.len() - 1].0) <= 1e-4 {
+                let (_, curved) = poly.pop().unwrap();
+                poly[0].1 = curved;
             }
-            if poly.len() >= 3 && signed_area(&poly).abs() > 1e-8 {
-                if signed_area(&poly) < 0.0 {
+            let pts: Vec<DVec2> = poly.iter().map(|p| p.0).collect();
+            if poly.len() >= 3 && signed_area(&pts).abs() > 1e-8 {
+                if signed_area(&pts) < 0.0 {
+                    // Each point keeps the piece that now ends at it.
+                    let n = poly.len();
+                    let flags: Vec<bool> = poly.iter().map(|p| p.1).collect();
                     poly.reverse();
+                    for (j, p) in poly.iter_mut().enumerate() {
+                        p.1 = flags[(n - j) % n];
+                    }
                 }
                 out.push(poly);
             }
@@ -272,17 +290,59 @@ impl Sketch {
         t.angle_deg + self.text_direction(t).map_or(0.0, |d| d.y.atan2(d.x).to_degrees())
     }
 
-    /// The way the line or arc that a text's point is on runs there, so
-    /// that it reads left to right, or upwards when the line stands.
-    pub fn text_direction(&self, t: &SketchText) -> Option<DVec2> {
+    /// The line, arc or circle a text follows: the one its point is on.
+    pub fn text_curve(&self, t: &SketchText) -> Option<EntityId> {
         let p = self.text_point(t);
         let line_with_end = |q: PointId| self.live_entities().find(|(_, e)| matches!(e.kind, EntityKind::Line { a, b } if a == q || b == q)).map(|(i, _)| i);
-        let on = self.live_constraints().find_map(|(_, c)| match c.kind {
+        self.live_constraints().find_map(|(_, c)| match c.kind {
             Constraint::PointOnLine(q, e) | Constraint::Midpoint(q, e) | Constraint::PointOnCircle(q, e) if q == p => Some(e),
             Constraint::Coincident(a, b) if a == p => line_with_end(b),
             Constraint::Coincident(a, b) if b == p => line_with_end(a),
             _ => None,
-        })?;
+        })
+    }
+
+    /// Make text `i` follow a line, an arc or a circle, from its start (the
+    /// top of a circle), as SolidWorks' Curves box does. False if it cannot.
+    pub fn attach_text(&mut self, i: usize, e: EntityId) -> bool {
+        let Some(t) = self.texts.get(i) else { return false };
+        let p = self.text_point(t);
+        if p == crate::sketch::ORIGIN {
+            return false;
+        }
+        let (start, c) = match self.entities.get(e).filter(|x| !x.deleted).map(|x| x.kind) {
+            Some(EntityKind::Line { a, .. }) => (self.p(a), Constraint::PointOnLine(p, e)),
+            Some(EntityKind::Arc { start, .. }) => (self.p(start), Constraint::PointOnCircle(p, e)),
+            Some(EntityKind::Circle { center, radius }) => (self.p(center) + DVec2::new(0.0, radius), Constraint::PointOnCircle(p, e)),
+            _ => return false,
+        };
+        self.detach_text(i);
+        self.points[p].pos = start;
+        self.add_constraint(c, DVec2::ZERO);
+        self.solve();
+        true
+    }
+
+    /// Let text `i` go of what it follows, and of what its point is tied to.
+    pub fn detach_text(&mut self, i: usize) {
+        let Some(t) = self.texts.get(i) else { return };
+        let p = self.text_point(t);
+        for c in self.constraints.iter_mut().filter(|c| !c.deleted) {
+            let off = match c.kind {
+                Constraint::PointOnLine(q, _) | Constraint::Midpoint(q, _) | Constraint::PointOnCircle(q, _) => q == p,
+                Constraint::Coincident(a, b) => a == p || b == p,
+                _ => false,
+            };
+            c.deleted |= off;
+        }
+        self.solve();
+    }
+
+    /// The way the line or arc that a text's point is on runs there, so
+    /// that it reads left to right, or upwards when the line stands.
+    pub fn text_direction(&self, t: &SketchText) -> Option<DVec2> {
+        let p = self.text_point(t);
+        let on = self.text_curve(t)?;
         let d = match self.entities.get(on)?.kind {
             EntityKind::Line { a, b } => self.p(b) - self.p(a),
             // Along the arc where the text is.
@@ -308,15 +368,63 @@ impl Sketch {
         None
     }
 
-    /// Text outlines as profile loops.
+    /// Text outlines as profile loops. The curves of the letters are curves
+    /// here too, not the many short lines they are drawn with: a solid with a
+    /// face for each of those is slow to build and to show.
     pub fn text_loops(&self) -> Vec<Loop> {
         let mut out = vec![];
         for (_, t) in self.live_texts() {
-            for poly in self.text_outlines(t) {
-                let n = poly.len();
-                out.push((0..n).map(|i| Seg::Line(poly[i], poly[(i + 1) % n])).collect());
+            let mut turned = t.clone();
+            turned.angle_deg = self.text_angle(t);
+            for c in contours(&turned, self.p(self.text_point(t))) {
+                out.push(contour_loop(&c));
             }
         }
         out
     }
+}
+
+/// A closed contour as lines and curves. `c[i].1` tells whether the piece
+/// from point i-1 to point i is part of a curve. A run of curved pieces is
+/// one curve, up to a sharp corner.
+fn contour_loop(c: &[(DVec2, bool)]) -> Loop {
+    let n = c.len();
+    let line_loop = || (0..n).map(|i| Seg::Line(c[i].0, c[(i + 1) % n].0)).collect();
+    if n < 3 {
+        return line_loop();
+    }
+    let p = |i: usize| c[i % n].0;
+    let curved = |i: usize| c[i % n].1;
+    // Is there a corner at point i: a change from line to curve, or a turn?
+    let corner = |i: usize| {
+        let (a, b) = ((p(i) - p(i + n - 1)).normalize_or_zero(), (p(i + 1) - p(i)).normalize_or_zero());
+        curved(i) != curved(i + 1) || !curved(i) || a.dot(b) < 0.94
+    };
+    let Some(start) = (0..n).find(|&i| corner(i)) else {
+        // One smooth curve all round.
+        return vec![Seg::Spline { pts: c.iter().map(|x| x.0).collect(), closed: true }];
+    };
+    let mut out = vec![];
+    let mut i = start;
+    while i < start + n {
+        if !curved(i + 1) {
+            out.push(Seg::Line(p(i), p(i + 1)));
+            i += 1;
+            continue;
+        }
+        let mut pts = vec![p(i)];
+        loop {
+            i += 1;
+            pts.push(p(i));
+            if i >= start + n || corner(i) {
+                break;
+            }
+        }
+        if pts.len() == 2 {
+            out.push(Seg::Line(pts[0], pts[1]));
+        } else {
+            out.push(Seg::Spline { pts, closed: false });
+        }
+    }
+    out
 }

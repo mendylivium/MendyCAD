@@ -100,7 +100,7 @@ fn bounds(o: &BuildOutput) -> (DVec3, DVec3) { o.mesh.positions.iter().fold((DVe
         let s = sk(&mut d, StdPlane::Right, circle(0., 0., 8.));
         pull(&mut d, s, 200., false);
         if shape == 1 { let s = sk(&mut d, StdPlane::Right, circle(0., 0., 5.)); pull(&mut d, s, 300., true); }
-        if shape == 2 { d = bar(); let o = out(&d); let e = o.edges.iter().filter(|e| (e.points[0].x - e.points[e.points.len() - 1].x).abs() > 100.).map(|e| e.edge_ref()).collect(); d.add_feature(FeatureKind::Fillet { radius: 3., edges: e, faces: vec![] }); }
+        if shape == 2 { d = bar(); let o = out(&d); let e = o.edges.iter().filter(|e| (e.points[0].x - e.points[e.points.len() - 1].x).abs() > 100.).map(|e| e.edge_ref()).collect(); d.add_feature(FeatureKind::Fillet { radius: 3., edges: e, faces: vec![], more: Default::default() }); }
         let v0 = mass(&d);
         let mut e = flex(kind, 120.);
         if let Extra::Flex { trim1, trim2, .. } = &mut e { (*trim1, *trim2) = (20., 20.); }

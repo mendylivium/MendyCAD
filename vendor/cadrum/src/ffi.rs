@@ -81,6 +81,8 @@ mod ffi_bridge {
 		fn builder_thick_solid(solid: &TopoDS_Solid, open_faces: &CxxVector<TopoDS_Face>, thickness: f64, out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn builder_fillet(solid: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, radius: f64, out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn builder_chamfer(solid: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, distance: f64, out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
+		fn builder_fillet_radii(solid: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, r1: &[f64], r2: &[f64], out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
+		fn builder_chamfer_two(solid: &TopoDS_Solid, edges: &CxxVector<TopoDS_Edge>, d1: f64, d2: f64, angle: bool, flip: bool, out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
 
 		// ==================== Transforms (solid → solid, no history) ====================
 
@@ -185,6 +187,8 @@ mod ffi_bridge {
 		fn freeform(shape: &TopoDS_Solid, face: &CxxVector<TopoDS_Face>, bumps: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_prism(shape: &TopoDS_Solid, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn points_on(shape: &TopoDS_Solid) -> Result<Vec<f64>>;
+		fn solid_valid(shape: &TopoDS_Solid) -> bool;
+		fn solid_fixed(shape: &TopoDS_Solid) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_plane(ox: f64, oy: f64, oz: f64, nx: f64, ny: f64, nz: f64, size: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn flex(shape: &TopoDS_Solid, kind: u32, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn thicken(shape: &TopoDS_Solid, thickness: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;

@@ -762,6 +762,21 @@ pub const MATERIALS: [(&str, f64, [f32; 3]); 14] = [
 /// Density without a material, like SolidWorks.
 pub const DEFAULT_DENSITY: f64 = 1000.0;
 
+/// Clearance holes of [`HOLE_SIZES`] by fit (ISO 273): close, normal, loose.
+pub const HOLE_FITS: [[f64; 3]; 11] = [
+    [2.2, 2.4, 2.6],
+    [2.7, 2.9, 3.1],
+    [3.2, 3.4, 3.6],
+    [4.3, 4.5, 4.8],
+    [5.3, 5.5, 5.8],
+    [6.4, 6.6, 7.0],
+    [8.4, 9.0, 10.0],
+    [10.5, 11.0, 12.0],
+    [13.0, 13.5, 14.5],
+    [17.0, 17.5, 18.5],
+    [21.0, 22.0, 24.0],
+];
+
 /// Metric hole sizes: name, clearance (normal), tap drill, counterbore
 /// diameter and depth (socket head cap screw), countersink diameter.
 pub const HOLE_SIZES: [(&str, f64, f64, f64, f64, f64); 11] = [

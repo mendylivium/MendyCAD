@@ -176,7 +176,26 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 /// `MENDY_VIEW=iso|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
-fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
+fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<u8>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = &mut recorded;
+    // MENDY_RECORD=<file.mp4>: the motion study of the assembly opened, as a
+    // video, once it is built (after MENDY_DELAY seconds, 8 if not given).
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(path) = std::env::var("MENDY_RECORD") {
+        let delay: f64 = std::env::var("MENDY_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0);
+        let t = time.elapsed_secs_f64();
+        if *recorded == 0 && t > delay && cad.asm.is_some() && cad.loading.is_none() {
+            *recorded = 1;
+            assembly::open_first_study(&mut cad);
+        } else if *recorded == 1 && t > delay + 2.0 {
+            *recorded = 2;
+            cad.view_requests.push(commands::ViewRequest::Std(camera::StdView::Isometric));
+        } else if *recorded == 2 && t > delay + 4.0 && !cad.needs_rebuild {
+            *recorded = 3;
+            assembly::record_video(&mut cad, path.into());
+        }
+    }
     use bevy::render::view::screenshot::{Screenshot, save_to_disk};
     *frame += 1;
     if *frame == 2 {
@@ -224,6 +243,16 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             if let Some(s) = &mut cad.sketch {
                 s.ts.offset_picks = vec![e];
             }
+        }
+        // The AI panel, and its settings: MENDY_AI=1 or MENDY_AI=settings.
+        if let Ok(a) = std::env::var("MENDY_AI") {
+            cad.ai_open = true;
+            cad.ai_settings = a == "settings";
+        }
+        // Text in the chat box, to be sent with a click: MENDY_AI_TEXT.
+        if let Ok(t) = std::env::var("MENDY_AI_TEXT") {
+            cad.ai_open = true;
+            cad.ai_text = t;
         }
         if let Ok(c) = std::env::var("MENDY_CMD") {
             let cmd = match c.as_str() {

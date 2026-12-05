@@ -77,7 +77,7 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 }
 
 fn way(kind: api::Kind, url: &str) -> api::Way {
-    api::Way { kind, url: url.into(), key: "sk-test".into(), model: "claude-opus-5-5".into(), effort: "medium".into(), ask_first: true, pictures: true, light: false }
+    api::Way { kind, url: url.into(), key: "sk-test".into(), model: "claude-opus-5-5".into(), effort: "medium".into(), approval: EDITS, who: "claude".into(), pictures: true, light: false }
 }
 
 /// Ask, and run the tools, until it is done. Questions get this answer.
@@ -256,7 +256,7 @@ fn stopped_in_the_middle() {
     c.kind = Some(api::Kind::Claude);
     c.history = vec![json!({ "role": "user", "content": "x" }), json!({ "role": "assistant", "content": [tool("a", "undo", json!({})), tool("b", "redo", json!({}))] })];
     c.done = vec![("a".into(), json!({ "content": [{ "type": "text", "text": "done" }] }))];
-    c.items = vec![Item::Tool { name: "redo".into(), about: "".into(), done: None }];
+    c.items = vec![Item::Tool { id: String::new(), name: "redo".into(), about: "".into(), detail: String::new(), done: None }];
     c.busy = true;
     let old = c.round;
     c.stop();
@@ -270,8 +270,11 @@ fn stopped_in_the_middle() {
 #[test]
 fn settings() {
     let mut s = Settings::default();
+    // Claude Code needs no key.
+    assert!(s.agent() && s.ready());
+    s.provider = settings::PROVIDERS.iter().position(|p| p.name.starts_with("Claude (")).unwrap();
     assert!(!s.ready() && s.way().is_err());
-    s.keys[0] = " sk-ant-1 ".into();
+    s.keys[s.provider] = " sk-ant-1 ".into();
     assert_eq!(s.way().map_err(|_| ()).unwrap().key, "sk-ant-1");
     assert!(Settings::read(&s.write()) == s && s.ready());
     assert!(Settings::read(&Value::Null) == Settings::default());
@@ -481,24 +484,118 @@ fn only_tools_that_fit_are_sent() {
 }
 
 #[test]
-fn light_mode_sends_the_main_tools_and_adds_others_when_asked() {
+fn compact_tools_are_few_and_reach_every_command() {
     let (_g, mut cad, mut kernel) = fresh();
     cad.home = false;
     set_mode(&cad);
     let (url, asked) = provider(vec![
-        claude(&[tool("m1", "more_tools", json!({ "names": ["shell", "no_such_tool"] }))], "tool_use"),
-        claude(&[json!({ "type": "text", "text": "Ready." })], "end_turn"),
+        claude(&[tool("c1", "list_commands", json!({ "filter": "shell" })), tool("c2", "batch", json!({ "commands": [{ "command": "new_document", "params": { "kind": "part", "discard_changes": true } }, { "command": "create_sketch", "params": { "plane": "front", "entities": [{ "type": "rectangle", "center": [0, 0], "width": 10, "height": 10 }] } }, { "command": "extrude", "params": { "sketch": "Sketch1", "depth": 10 } }], "expect": { "volume_mm3": 1000 } }))], "tool_use"),
+        claude(&[json!({ "type": "text", "text": "Done." })], "end_turn"),
     ]);
     let mut w = way(api::Kind::Claude, &url);
     w.light = true;
-    talk(&w, "Shell it", &mut cad, &mut kernel, true).unwrap();
+    talk(&w, "A cube", &mut cad, &mut kernel, true).unwrap();
     let names = |v: &Value| v["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>();
     let (_, first) = asked.recv().unwrap();
     let (_, second) = asked.recv().unwrap();
-    let (a, b) = (names(&first), names(&second));
-    assert!(a.contains(&"more_tools".to_string()) && a.contains(&"extrude".to_string()) && !a.contains(&"shell".to_string()), "{a:?}");
-    assert!(b.contains(&"shell".to_string()), "{b:?}");
-    assert!(a.len() < 30, "{}", a.len());
+    let a = names(&first);
+    assert!(a.contains(&"batch".to_string()) && a.contains(&"list_commands".to_string()) && !a.contains(&"extrude".to_string()) && a.len() <= 8, "{a:?}");
+    // The batch built the cube, and said so.
+    let answers = second["messages"].to_string();
+    assert!(answers.contains("shell") && answers.contains("volume_mm3") && !answers.contains("is_error\":true"), "{answers}");
     chat().clear();
     MODE.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[test]
+fn agent_tools_and_permission_modes() {
+    // Claude Code titles a tool "mendy: x" and names it in its _meta; a
+    // title with other words is never one of ours.
+    assert_eq!(agent::our_tool(&json!({ "title": "mendy: get_state", "_meta": { "claudeCode": { "toolName": "mcp__mendy__get_state" } } })).as_deref(), Some("get_state"));
+    assert_eq!(agent::our_tool(&json!({ "title": "mcp__mendy__batch" })).as_deref(), Some("batch"));
+    assert_eq!(agent::our_tool(&json!({ "title": "mendy: rm -rf /" })), None);
+    assert_eq!(agent::our_tool(&json!({ "title": "Read /etc/passwd", "_meta": { "claudeCode": { "toolName": "Read" } } })), None);
+    // Edits: files ask, even inside a batch; All: nothing asks; Ask: every change, never a look.
+    let batch = json!({ "commands": [{ "command": "extrude", "params": {} }, { "command": "save_document", "params": { "path": "/x.mendy" } }] });
+    assert!(question(EDITS, &[], "claude", "batch", &batch).unwrap().0.contains("/x.mendy"));
+    assert!(question(ALL, &[], "claude", "batch", &batch).is_none());
+    assert!(question(ASK, &[], "claude", "get_state", &json!({})).is_none());
+    assert!(question(EDITS, &[], "claude", "execute", &json!({ "command": "extrude", "params": {} })).is_none());
+    let (what, key) = question(ASK, &[], "claude", "execute", &json!({ "command": "extrude", "params": {} })).unwrap();
+    assert!(what.contains("extrude") && key == "claude:extrude", "{what} {key}");
+    // Always allowed, for this agent only.
+    assert!(question(ASK, &["claude:extrude".into()], "claude", "execute", &json!({ "command": "extrude" })).is_none());
+    assert!(question(ASK, &["claude:extrude".into()], "codex", "execute", &json!({ "command": "extrude" })).is_some());
+}
+
+/// The AI panel draws its items: thinking, a plan, and a tool row that opens.
+#[test] fn ai_panel_shows_what_it_does() {
+    let (_g, mut cad, _) = fresh();
+    cad.ai_open = true;
+    cad.home = false;
+    {
+        let mut c = chat();
+        c.settings = Some(Settings::default());
+        c.items = vec![
+            Item::User("A cube".into(), vec![]),
+            Item::Thought("Work out the volume first".into()),
+            Item::Plan(vec![("Sketch".into(), "completed".into()), ("Extrude".into(), "in_progress".into())]),
+            Item::Tool { id: "1".into(), name: "batch".into(), about: "create sketch, extrude".into(), detail: "Input:\n{}".into(), done: Some(Ok(())) },
+            Item::Ask { what: "Save the document".into(), key: "claude:save_document".into(), answer: None },
+        ];
+    }
+    let w = crate::tests::draw(&mut cad, |ui, cad| panel(ui, cad));
+    chat().clear();
+    assert!(w.contains("Thinking") && w.contains("Plan") && w.contains("Batch: create sketch, extrude") && w.contains("Always allow") && w.contains("Edits"), "{w}");
+}
+
+/// The first assistant cannot start: the next one in the list takes the
+/// message, which shows once.
+#[test]
+fn falls_back_to_the_next_assistant() {
+    let (_g, ..) = fresh();
+    let (url, asked) = provider(vec![(200, sse(&[json!({ "choices": [{ "delta": { "content": "ok" }, "finish_reason": "stop" }] })]))]);
+    let mut s = Settings::default();
+    let other = settings::PROVIDERS.len() - 1;
+    s.agent_id = "custom".into();
+    s.agent_cmd = "mendy-no-such-agent-here".into();
+    s.url = url;
+    s.models[other] = "m".into();
+    s.light = true;
+    s.profiles = vec![settings::Profile { provider: "claude-code".into(), model: String::new(), agent: "custom".into() }, settings::Profile { provider: settings::PROVIDERS[other].id.into(), model: "m".into(), agent: "custom".into() }];
+    s.apply_profile(0);
+    {
+        let mut c = chat();
+        c.settings = Some(s);
+        c.send("Hello");
+    }
+    let began = std::time::Instant::now();
+    while chat().busy() && began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = asked.recv_timeout(Duration::from_secs(5)).expect("the second assistant was asked");
+    let items = chat().items.clone();
+    let users = items.iter().filter(|i| matches!(i, Item::User(..))).count();
+    assert!(users == 1 && items.iter().any(|i| matches!(i, Item::Note(n) if n.contains("Trying the next"))) && items.iter().any(|i| matches!(i, Item::Ai(t) if t == "ok")), "{items:?}");
+    assert_eq!(chat().settings().active, Some(1));
+    chat().clear();
+}
+
+/// A chat is kept as JSON and opened again as it was, and an assistant that
+/// starts afresh is told what was said.
+#[test]
+fn chats_are_kept_and_opened_again() {
+    let (_g, ..) = fresh();
+    let mut c = chat();
+    c.items = vec![Item::User("A plate".into(), vec![]), Item::Ai("Made it.".into()), Item::Tool { id: "1".into(), name: "batch".into(), about: String::new(), detail: String::new(), done: None }];
+    c.history = vec![json!({ "role": "user", "content": "A plate" })];
+    c.kind = Some(api::Kind::Claude);
+    let v = chat_json(&c);
+    c.clear();
+    c.load(&v);
+    assert_eq!(c.items.len(), 3);
+    assert!(matches!(&c.items[2], Item::Tool { done: Some(Err(_)), .. }), "nothing waits any more");
+    assert_eq!(c.history.len(), 1);
+    assert!(c.resume.as_deref().is_some_and(|r| r.contains("User: A plate") && r.contains("You: Made it.")));
+    c.clear();
 }

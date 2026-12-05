@@ -28,6 +28,7 @@ use crate::commands::KernelRes;
 use crate::state::Cad;
 
 pub use bridge::run as bridge;
+pub use bridge::run_for_chat as bridge_for_chat;
 pub use window::{badge, window};
 
 /// Longest request that is read.
@@ -201,6 +202,11 @@ pub fn has_tool(name: &str) -> bool {
     tools::exists(name)
 }
 
+/// Does the tool or command only look, and change nothing?
+pub fn only_reads(name: &str) -> bool {
+    tools::only_reads(name)
+}
+
 pub fn describe(cad: &Cad, s: &crate::state::Sel) -> (String, Value) {
     tools::describe(cad, s)
 }
@@ -221,6 +227,17 @@ pub fn base64(bytes: &[u8]) -> String {
 
 pub fn tool_list() -> Vec<Value> {
     tools::list()
+}
+
+/// The few tools of the compact way: the rest are commands (see `tools`).
+pub fn compact_tool_list() -> Vec<Value> {
+    tools::compact_list()
+}
+
+/// For the chat's own agent: listen, without turning AI access on for
+/// other programs.
+pub fn start_for_chat(wake: Option<EventLoopProxy<WinitUserEvent>>) {
+    start(wake);
 }
 
 pub fn instructions() -> &'static str {

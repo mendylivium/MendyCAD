@@ -10,6 +10,15 @@ use super::{ADDRESS, allowed, endpoint, failure, tools};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Started by the chat's own agent (`--mcp-chat`): only the window that
+/// started it is reached, AI access for other programs need not be on, and
+/// the tools are the compact few.
+static FOR_CHAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn for_chat() -> bool {
+    FOR_CHAT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn read_endpoint() -> Option<(u16, String)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(endpoint()?).ok()?).ok()?;
     Some((u16::try_from(v["port"].as_u64()?).ok()?, v["token"].as_str()?.to_string()))
@@ -29,6 +38,9 @@ fn connect() -> Option<Link> {
 
 /// The window that is open, or a new one.
 fn reach() -> Result<Link, String> {
+    if for_chat() {
+        return connect().ok_or_else(|| "Mendy CAD's chat cannot be reached: it was closed, or its chat was stopped.".to_string());
+    }
     // Off is off: no window of its own either.
     if !allowed() {
         return Err("AI access is turned off. The user can turn it on in Mendy CAD: Tools > AI Access (MCP). Ask them to.".into());
@@ -97,7 +109,7 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools::list() }),
+        "tools/list" => json!({ "tools": if for_chat() { tools::compact_list() } else { tools::list() } }),
         "tools/call" => match m["params"]["name"].as_str() {
             Some(t) => run(t, m["params"].get("arguments").unwrap_or(&Value::Null)),
             None => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "The name of the tool is missing." } })),
@@ -105,6 +117,12 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
         _ => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Method not found: {method}") } })),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+/// `mendy-cad --mcp-chat`, for the agent of the chat panel.
+pub fn run_for_chat() {
+    FOR_CHAT.store(true, std::sync::atomic::Ordering::Relaxed);
+    run();
 }
 
 pub fn run() {

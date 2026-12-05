@@ -354,14 +354,15 @@ fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
     let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
     let (wide, high) = (front.x + top.y, front.y + top.y);
     let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
-    let k = SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k <= room_x && high * k <= room_y).unwrap_or(1.0 / 500.0);
+    // Room is left between the views for their dimensions.
+    let k = SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k + 25.0 <= room_x && high * k + 15.0 <= room_y).unwrap_or(1.0 / 500.0);
     if let Some(s) = SCALES.iter().find(|s| (s.0 / s.1 - k).abs() < 1e-12) {
         dwg.d.sheet_mut().scale = *s;
     } else {
         dwg.d.sheet_mut().scale = (1.0, 500.0);
     }
     // The gaps between the views take what is left.
-    let gap = DVec2::new(((room_x - wide * k) / 3.0).clamp(15.0, 60.0), ((room_y - high * k) / 3.0).clamp(12.0, 50.0));
+    let gap = DVec2::new(((room_x - wide * k) / 3.0).clamp(25.0, 60.0), ((room_y - high * k) / 3.0).clamp(15.0, 50.0));
     let left = 20.0 + gap.x * 0.5;
     let low = 62.0 + gap.y * 0.3;
     let (fx, fy) = if third { (left, low) } else { (left + top.y * k + gap.x, low + top.y * k + gap.y) };
@@ -418,6 +419,7 @@ pub fn make(cad: &mut Cad) {
 /// Finish what is being edited in the part.
 fn leave_part(cad: &mut Cad) {
     if cad.pm.is_some() {
+        cad.pm_from_sketch = None;
         commands::cancel_pm(cad);
     }
     if cad.sketch.is_some() {

@@ -37,7 +37,7 @@ import CupIcon from './CupIcon.vue'
         <p class="mt-3 max-w-[65ch] leading-relaxed">If you like using Mendy CAD, you can help its development by donating. Donations go into new features and fixes for everyone who uses it. Bug reports and code are just as welcome.</p>
       </div>
       <div class="flex flex-wrap gap-3">
-        <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-neutral"><CupIcon />Donate on Ko-fi</a>
+        <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-neutral"><CupIcon />Support on Ko-fi</a>
         <a :href="`${REPO}/issues`" class="btn btn-outline">Report a bug</a>
       </div>
     </div>

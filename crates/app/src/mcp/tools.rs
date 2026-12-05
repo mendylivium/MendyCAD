@@ -57,13 +57,13 @@ const TOOLS: &[Tool] = &[
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
     Tool { name: "repair_sketch", about: "Close the gaps and remove the small and overlapping entities that check_sketch finds. Returns what is left.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number"}}"#, need: &["sketch"], reads: false },
     Tool { name: "extrude", about: "Extrude a sketch to a boss, or cut with it.", args: r#"{"sketch":{"type":"string"},"depth":{"type":"number"},"cut":{"type":"boolean"},"end":{"type":"string","enum":["blind","through_all","mid_plane"]},"reverse":{"type":"boolean"},"depth2":{"type":"number","description":"Also in the other direction"},"draft_deg":{"type":"number"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch instead of a solid"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["sketch"], reads: false },
-    Tool { name: "revolve", about: "Turn a sketch around its centerline (a construction line of that sketch).", args: r#"{"sketch":{"type":"string"},"angle_deg":{"type":"number"},"cut":{"type":"boolean"},"reverse":{"type":"boolean"},"merge":{"type":"boolean"}}"#, need: &["sketch"], reads: false },
-    Tool { name: "fillet", about: "Round edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"radius":{"type":"number"}}"#, need: &["radius"], reads: false },
-    Tool { name: "chamfer", about: "Bevel edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"distance":{"type":"number"}}"#, need: &["distance"], reads: false },
+    Tool { name: "revolve", about: "Turn a sketch around its centerline (a construction line of that sketch).", args: r#"{"sketch":{"type":"string"},"angle_deg":{"type":"number"},"cut":{"type":"boolean"},"reverse":{"type":"boolean"},"merge":{"type":"boolean"},"angle2_deg":{"type":"number","description":"Direction 2: an angle the other way too"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch, which may be open"},"axis_line":{"type":"integer","description":"Entity number of a line of the sketch to turn around, instead of its first centerline"}}"#, need: &["sketch"], reads: false },
+    Tool { name: "fillet", about: "Round edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"radius":{"type":"number"},"radii":{"type":"array","items":{"type":"number"},"description":"Multiple radius: one for each of edges, in order"},"end_radius":{"type":"number","description":"Variable size: the radius at the end of each edge (radius at its start)"}}"#, need: &["radius"], reads: false },
+    Tool { name: "chamfer", about: "Bevel edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"distance":{"type":"number"},"type":{"type":"string","enum":["distance","angle_distance","distance_distance"]},"angle_deg":{"type":"number","description":"angle_distance (45 if left out)"},"distance2":{"type":"number","description":"distance_distance"},"flip":{"type":"boolean","description":"Measure the distance on the other face"}}"#, need: &["distance"], reads: false },
     Tool { name: "shell", about: "Hollow the body out, leaving the given faces open.", args: r#"{"thickness":{"type":"number"},"faces":{"type":"array","items":{"type":"integer"}},"outward":{"type":"boolean"}}"#, need: &["thickness"], reads: false },
     Tool { name: "hole", about: "Holes at the points of a sketch (entities of type point) on a planar face, drilled into it.", args: r#"{"sketch":{"type":"string"},"kind":{"type":"string","enum":["simple","counterbore","countersink"]},"diameter":{"type":"number"},"depth":{"type":"number","description":"Left out: through all"},"head_diameter":{"type":"number"},"head_depth":{"type":"number"},"head_angle_deg":{"type":"number"}}"#, need: &["sketch", "diameter"], reads: false },
-    Tool { name: "linear_pattern", about: "Repeat features in a direction.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"direction":{"description":"\"x\", \"y\", \"z\" or {\"edge\": index}"},"spacing":{"type":"number"},"count":{"type":"integer","description":"Including the original"},"reverse":{"type":"boolean"},"direction2":{},"spacing2":{"type":"number"},"count2":{"type":"integer"}}"#, need: &["features", "direction", "spacing", "count"], reads: false },
-    Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": index} or {\"face\": index of a cylinder}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"}}"#, need: &["features", "axis", "count"], reads: false },
+    Tool { name: "linear_pattern", about: "Repeat features in a direction.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"direction":{"description":"\"x\", \"y\", \"z\" or {\"edge\": index}"},"spacing":{"type":"number"},"count":{"type":"integer","description":"Including the original"},"reverse":{"type":"boolean"},"direction2":{},"spacing2":{"type":"number"},"count2":{"type":"integer"},"skip":{"type":"array","items":{"type":"array","items":{"type":"integer"}},"description":"Instances to leave out, [column, row] from 1"}}"#, need: &["features", "direction", "spacing", "count"], reads: false },
+    Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": index} or {\"face\": index of a cylinder}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"},"skip":{"type":"array","items":{"type":"integer"},"description":"Instances to leave out, numbered from 1 (the original)"}}"#, need: &["features", "axis", "count"], reads: false },
     Tool { name: "mirror", about: "Mirror features on a plane; without features, the whole body.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"plane":{"description":"As in create_sketch"}}"#, need: &["plane"], reads: false },
     Tool { name: "reference_plane", about: "A plane at a distance from another plane or face.", args: r#"{"base":{"description":"As the plane in create_sketch"},"offset":{"type":"number"},"flip":{"type":"boolean"}}"#, need: &["base", "offset"], reads: false },
     Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, FlatPattern), Thicken, Flex, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[3,5],\"cut\":false,\"ruled\":false}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
@@ -89,11 +89,11 @@ const TOOLS: &[Tool] = &[
 ];
 
 pub fn exists(name: &str) -> bool {
-    TOOLS.iter().any(|t| t.name == name)
+    compact_own(name) || TOOLS.iter().any(|t| t.name == name)
 }
 
 pub fn only_reads(name: &str) -> bool {
-    TOOLS.iter().any(|t| t.name == name && t.reads)
+    matches!(name, "list_commands" | "describe_command") || TOOLS.iter().any(|t| t.name == name && t.reads)
 }
 
 pub fn list() -> Vec<Value> {
@@ -111,6 +111,96 @@ pub fn list() -> Vec<Value> {
         .collect()
 }
 
+// ---------------------------------------------------------------------
+// The compact way, after SolidCraft's MCP server (MIT, Copyright (c) 2026
+// SolidCraft contributors): a few tools are offered whole; every other tool
+// is a command, found with list_commands, described with describe_command
+// when needed, and run with execute or batch. Every request carries the
+// tools offered, so this costs a fraction of the tokens.
+// ---------------------------------------------------------------------
+
+/// Tools offered whole in the compact way.
+pub const COMPACT: &[&str] = &["get_state", "render_view", "mass_properties", "undo"];
+
+/// The tools of the compact way.
+pub fn compact_list() -> Vec<Value> {
+    let mut v: Vec<Value> = list().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| COMPACT.contains(&n))).collect();
+    let step = json!({"type": "object", "properties": {"command": {"type": "string"}, "params": {"type": "object"}}, "required": ["command"]});
+    v.push(json!({"name": "list_commands", "description": "All other commands of Mendy CAD, one line each: name and what it does. Read it once per chat; use describe_command for the arguments of those you use.", "inputSchema": {"type": "object", "properties": {"filter": {"type": "string", "description": "Only commands with this word in name or description"}}}, "annotations": {"readOnlyHint": true}}));
+    v.push(json!({"name": "describe_command", "description": "The arguments of commands (JSON schema), and what they do.", "inputSchema": {"type": "object", "properties": {"commands": {"type": "array", "items": {"type": "string"}}}, "required": ["commands"]}, "annotations": {"readOnlyHint": true}}));
+    v.push(json!({"name": "execute", "description": "Run one command with its params.", "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}, "params": {"type": "object"}}, "required": ["command"]}}));
+    v.push(json!({"name": "batch", "description": "Run several commands in order, stopping at the first error; then the steps already done are undone (unless rollback: false). The usual way to build: sketch, extrude, fillet... in one call. Give `expect` {volume_mm3, tol} with the volume you worked out: the result is measured and a mismatch is an error, so no separate check is needed.", "inputSchema": {"type": "object", "properties": {"commands": {"type": "array", "items": step}, "rollback": {"type": "boolean"}, "expect": {"type": "object", "properties": {"volume_mm3": {"type": "number"}, "tol": {"type": "number", "description": "Allowed difference, mm³ (default 0.5 %)"}}}}, "required": ["commands"]}}));
+    v
+}
+
+/// Is it one of the compact way's own tools?
+pub fn compact_own(name: &str) -> bool {
+    matches!(name, "list_commands" | "describe_command" | "execute" | "batch")
+}
+
+fn list_commands(a: Args) -> Value {
+    let want = a["filter"].as_str().unwrap_or_default().to_lowercase();
+    let lines: Vec<String> = TOOLS
+        .iter()
+        .filter(|t| !COMPACT.contains(&t.name))
+        .filter(|t| want.is_empty() || t.name.contains(&want) || t.about.to_lowercase().contains(&want))
+        .map(|t| format!("{}: {}", t.name, t.about.split(". ").next().unwrap_or(t.about)))
+        .collect();
+    text(lines.join("\n"))
+}
+
+fn describe_commands(a: Args) -> Result<Value> {
+    let names: Vec<&str> = match &a["commands"] {
+        Value::Array(l) => l.iter().filter_map(Value::as_str).collect(),
+        Value::String(s) => vec![s.as_str()],
+        _ => return Err("Give commands: a list of names from list_commands.".into()),
+    };
+    let all = list();
+    let mut out = vec![];
+    for n in names {
+        let t = all.iter().find(|t| t["name"] == n).ok_or_else(|| format!("There is no command {n}. See list_commands."))?;
+        out.push(json!({"command": n, "description": t["description"], "params": t["inputSchema"]}));
+    }
+    Ok(text(Value::Array(out).to_string()))
+}
+
+/// What a command answered, short: its text, without pictures.
+fn brief(v: &Value) -> Value {
+    let words: Vec<&str> = v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+    let joined = words.join("\n");
+    serde_json::from_str(&joined).unwrap_or(Value::String(joined))
+}
+
+fn batch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
+    let steps = a["commands"].as_array().ok_or("Give commands: [{\"command\": name, \"params\": {...}}, ...].")?;
+    let rollback = a["rollback"].as_bool().unwrap_or(true);
+    let mut done = vec![];
+    for (i, s) in steps.iter().enumerate() {
+        let name = s["command"].as_str().unwrap_or_default();
+        let params = if s["params"].is_null() { json!({}) } else { s["params"].clone() };
+        let r = if name == "batch" { Err("A batch cannot hold a batch.".into()) } else { blocked(cad, name).map_or_else(|| call(cad, kernel, name, &params), Err) };
+        match r {
+            Ok(v) => done.push(json!({"step": i, "command": name, "result": brief(&v)})),
+            // Everything is undone by the caller, which restores the document.
+            Err(e) if rollback => return Err(format!("Step {i} ({name}) failed: {e}. All steps were undone, nothing changed. Steps before it: {}", Value::Array(done))),
+            Err(e) => return Ok(json!({"content": [{"type": "text", "text": json!({"failed_step": i, "error": e, "done": done, "note": "The steps before it stay done."}).to_string()}], "isError": true})),
+        }
+    }
+    let mut reply = json!({"done": done.len(), "steps": done});
+    if let Some(want) = a["expect"]["volume_mm3"].as_f64() {
+        if cad.needs_rebuild {
+            commands::rebuild(cad, kernel);
+        }
+        let got = mass(cad, kernel)["volume_mm3"].as_f64().unwrap_or(0.0);
+        let tol = a["expect"]["tol"].as_f64().unwrap_or(want.abs() * 0.005 + 0.01);
+        reply["volume_mm3"] = json!(round(got));
+        if (got - want).abs() > tol {
+            return Ok(json!({"content": [{"type": "text", "text": format!("The steps ran, but the volume is {} mm³, not the {want} mm³ expected. The model is kept as built: check it. {}", round(got), reply)}], "isError": true}));
+        }
+    }
+    Ok(text(reply.to_string()))
+}
+
 /// Is the user in the middle of something this would disturb?
 pub fn blocked(cad: &Cad, tool: &str) -> Option<String> {
     let busy = cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy() || a.dragging() || a.in_motion());
@@ -118,7 +208,24 @@ pub fn blocked(cad: &Cad, tool: &str) -> Option<String> {
 }
 
 pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Value> {
-    let Some(t) = TOOLS.iter().find(|t| t.name == tool) else { return Err(format!("There is no tool {tool}.")) };
+    match tool {
+        "list_commands" => return Ok(list_commands(a)),
+        "describe_command" => return describe_commands(a),
+        "batch" => return batch(cad, kernel, a),
+        "execute" => {
+            let name = a["command"].as_str().ok_or("Give command: a name from list_commands.")?;
+            if compact_own(name) {
+                return Err("execute runs the commands of list_commands.".into());
+            }
+            let params = if a["params"].is_null() { json!({}) } else { a["params"].clone() };
+            if let Some(e) = blocked(cad, name) {
+                return Err(e);
+            }
+            return call(cad, kernel, name, &params);
+        }
+        _ => {}
+    }
+    let Some(t) = TOOLS.iter().find(|t| t.name == tool) else { return Err(format!("There is no tool or command {tool}. See list_commands.")) };
     if let Some(n) = t.need.iter().find(|n| a.get(**n).is_none_or(Value::is_null)) {
         return Err(format!("The argument {n} is missing."));
     }
@@ -375,6 +482,18 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
 // ---------------------------------------------------------------------
 // Arguments
 // ---------------------------------------------------------------------
+
+/// Instances to skip, as the user counts them (from 1), made cells from 0.
+fn skips(a: Args, rows: bool) -> Vec<(u32, u32)> {
+    let n = |v: &Value| v.as_u64().map(|n| n.saturating_sub(1) as u32);
+    a["skip"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| if rows { Some((n(&v[0])?, n(&v[1]).unwrap_or(0))) } else { Some((n(v)?, 0)) })
+        .filter(|c| *c != (0, 0))
+        .collect()
+}
 
 fn round(v: f64) -> f64 {
     let r = (v * 1e6).round() / 1e6;
@@ -1085,13 +1204,30 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
             let dir2 = if a["depth2"].is_null() { None } else { Some((EndCondition::Blind, positive(a, "depth2")?)) };
             FeatureKind::Extrude { sketch: sketch(cad, a)?, cut: flag(a, "cut"), params: ExtrudeParams { end, depth, reverse: flag(a, "reverse"), dir2, merge, draft_deg: or(a, "draft_deg", 0.0)?, thin, ..Default::default() } }
         }
-        "revolve" => FeatureKind::Revolve { sketch: sketch(cad, a)?, cut: flag(a, "cut"), angle_deg: or(a, "angle_deg", 360.0)?, axis: None, reverse: flag(a, "reverse"), mid_plane: false },
+        "revolve" => {
+            let thin = if a["thin"].is_null() { None } else { Some(Thin { thickness: positive(a, "thin")?, mid_plane: false, reverse: false }) };
+            let angle2_deg = if a["angle2_deg"].is_null() { None } else { Some(positive(a, "angle2_deg")?) };
+            let axis = a["axis_line"].as_u64().map(|n| n.saturating_sub(1) as usize);
+            FeatureKind::Revolve { sketch: sketch(cad, a)?, cut: flag(a, "cut"), angle_deg: or(a, "angle_deg", 360.0)?, axis, reverse: flag(a, "reverse"), mid_plane: false, edge_axis: None, more: RevolveMore { angle2_deg, thin } }
+        }
         "fillet" | "chamfer" => {
             let (edges, faces) = (all_of(cad, &a["edges"], edge_at)?, all_of(cad, &a["faces"], face_at)?);
             if edges.is_empty() && faces.is_empty() {
                 return Err("Give edges or faces.".into());
             }
-            if tool == "fillet" { FeatureKind::Fillet { radius: positive(a, "radius")?, edges, faces } } else { FeatureKind::Chamfer { distance: positive(a, "distance")?, edges, faces } }
+            if tool == "fillet" {
+                let radii = a["radii"].as_array().map(|l| l.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                let end_radius = if a["end_radius"].is_null() { None } else { Some(positive(a, "end_radius")?) };
+                FeatureKind::Fillet { radius: positive(a, "radius")?, edges, faces, more: FilletMore { radii, end_radius } }
+            } else {
+                let (kind, second) = match a["type"].as_str().unwrap_or("distance") {
+                    "distance" => (ChamferKind::Distance, 0.0),
+                    "angle_distance" => (ChamferKind::AngleDistance, or(a, "angle_deg", 45.0)?),
+                    "distance_distance" => (ChamferKind::DistanceDistance, positive(a, "distance2")?),
+                    t => return Err(format!("There is no chamfer of type {t}.")),
+                };
+                FeatureKind::Chamfer { distance: positive(a, "distance")?, edges, faces, more: ChamferMore { kind, second, flip: flag(a, "flip") } }
+            }
         }
         "shell" => FeatureKind::Shell { thickness: positive(a, "thickness")?, faces: all_of(cad, &a["faces"], face_at)?, outward: flag(a, "outward") },
         "hole" => {
@@ -1103,15 +1239,15 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                 k => return Err(format!("There is no hole of kind {k}.")),
             };
             let head = or(a, "head_diameter", d * 1.8)?;
-            FeatureKind::Hole { sketch: sketch(cad, a)?, params: HoleParams { kind, diameter: d, depth: or(a, "depth", 10.0)?, through_all: a["depth"].is_null(), cbore_diameter: head, cbore_depth: or(a, "head_depth", d)?, csk_diameter: head, csk_angle_deg: or(a, "head_angle_deg", 90.0)?, drill_tip: false } }
+            FeatureKind::Hole { sketch: sketch(cad, a)?, params: HoleParams { kind, diameter: d, depth: or(a, "depth", 10.0)?, through_all: a["depth"].is_null(), cbore_diameter: head, cbore_depth: or(a, "head_depth", d)?, csk_diameter: head, csk_angle_deg: or(a, "head_angle_deg", 90.0)?, drill_tip: false, size: String::new(), fit: 1, tapped: false } }
         }
         "linear_pattern" => {
             let dir2 = if a["direction2"].is_null() { None } else { Some((axis(cad, &a["direction2"])?, false, positive(a, "spacing2")?, count(a, "count2")?)) };
-            FeatureKind::LinearPattern { features: features(cad, a)?, dir: axis(cad, &a["direction"])?, reverse: flag(a, "reverse"), spacing: positive(a, "spacing")?, count: count(a, "count")?, dir2 }
+            FeatureKind::LinearPattern { features: features(cad, a)?, dir: axis(cad, &a["direction"])?, reverse: flag(a, "reverse"), spacing: positive(a, "spacing")?, count: count(a, "count")?, dir2, more: PatternMore { skip: skips(a, true) } }
         }
         "circular_pattern" => {
             let angle = or(a, "angle_deg", 360.0)?;
-            FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true }
+            FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true, more: PatternMore { skip: skips(a, false) } }
         }
         "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])? },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },

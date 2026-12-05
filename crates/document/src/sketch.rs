@@ -56,6 +56,10 @@ pub struct Entity {
     /// Construction geometry (centerlines) does not form profiles.
     pub construction: bool,
     pub deleted: bool,
+    /// `converted` is an entity of another sketch, not a model edge: it
+    /// follows that sketch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_sketch: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -286,7 +290,7 @@ impl Sketch {
     }
 
     pub fn add_entity(&mut self, kind: EntityKind, construction: bool) -> EntityId {
-        self.entities.push(Entity { kind, converted: None, reference: None, plane: None, construction, deleted: false });
+        self.entities.push(Entity { kind, converted: None, reference: None, plane: None, construction, deleted: false, from_sketch: false });
         self.entities.len() - 1
     }
 

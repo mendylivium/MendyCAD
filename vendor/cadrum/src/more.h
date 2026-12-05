@@ -32,6 +32,10 @@ Bodies surf_pieces(const TopoDS_Solid& shape, const std::vector<TopoDS_Solid>& t
 Bodies freeform(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& face, rust::Slice<const double> bumps);
 // The solid a surface sweeps over.
 Bodies surf_prism(const TopoDS_Solid& shape, double dx, double dy, double dz);
+// Mendy CAD: does OCCT find the solid sound? And the solid mended, if it
+// can be (empty when it cannot).
+bool solid_valid(const TopoDS_Solid& shape);
+Bodies solid_fixed(const TopoDS_Solid& shape);
 // Coordinates of points all over it.
 rust::Vec<double> points_on(const TopoDS_Solid& shape);
 // A large flat face.

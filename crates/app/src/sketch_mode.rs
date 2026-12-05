@@ -302,7 +302,7 @@ pub fn sketch_input(
         hover
     };
     // The model under the cursor: vertices, midpoints, centers and edges.
-    let model_tool = drawing || matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim) || (sess.tool == SketchTool::Mirror && sess.ts.mirror_pick_axis);
+    let model_tool = drawing || matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim) || (sess.tool == SketchTool::Mirror && sess.ts.mirror_pick_axis) || (sess.tool == SketchTool::Xform(Xform::Linear) && matches!(cad.xform.pick, PatPick::Dir1 | PatPick::Dir2));
     let model = match cursor {
         Some(c) if over && model_tool && q.is_some() && sess.drag.is_none() => crate::view::pick_model(&cad, &vi, c, &sess.frame, drawing),
         _ => None,
@@ -442,6 +442,30 @@ pub fn sketch_input(
     if pressed {
         timer.last_time = now;
         timer.last_pos = cur;
+    }
+    // The text's Curves box is waiting: the click picks what it follows.
+    if let (Some(anchor), true) = (cad.text_curve, pressed) {
+        let near = sk
+            .live_entities()
+            .filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. } | EntityKind::Arc { .. } | EntityKind::Circle { .. }) && e.reference.is_none())
+            .map(|(i, _)| (i, sk.distance_to_entity(i, qraw)))
+            .filter(|x| x.1 < px * 7.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0);
+        match (near, sk.texts.iter().position(|t| t.anchor == anchor)) {
+            (Some(e), Some(i)) => {
+                cad.checkpoint();
+                if let Some(s) = cad.active_sketch_mut() {
+                    s.attach_text(i, e);
+                }
+                cad.text_curve = None;
+                cad.selection = vec![Sel::SkEntity(anchor)];
+                cad.set_status("");
+            }
+            (_, None) => cad.text_curve = None,
+            _ => cad.set_status("Click a line, a centerline, an arc or a circle for the text to follow."),
+        }
+        return;
     }
 
     // Enter or the right button is OK, for what waits for one. A click is not.
@@ -805,6 +829,12 @@ pub fn sketch_input(
                 sk.solve();
             }
         }
+        SketchTool::Xform(kind @ (Xform::Linear | Xform::Circular)) if cad.xform.pick != PatPick::Entities => {
+            if pressed {
+                let frame = sess.frame;
+                pattern_pick(&mut cad, kind, qraw, px, model.map(|m| m.edge), &frame);
+            }
+        }
         SketchTool::Mirror | SketchTool::Xform(_) => {
             if buttons.just_released(MouseButton::Left) {
                 if let Some(DragState::Box { start }) = sess.drag {
@@ -897,7 +927,8 @@ pub fn sketch_input(
                 return;
             }
             let sides = cad.polygon_sides;
-            run_op(&mut cad, |s| mendy_document::shapes::build(s, kind, &clicks, sides).map(|_| true));
+            let inscribed = cad.polygon_inscribed;
+            run_op(&mut cad, |s| mendy_document::shapes::build_with(s, kind, &clicks, sides, inscribed).map(|_| true));
             cad.sketch.as_mut().unwrap().ts = ToolState::default();
         }
         SketchTool::Spline => {
@@ -1390,7 +1421,13 @@ pub fn apply_offset(cad: &mut Cad) {
 
 /// Round or bevel one corner.
 pub fn corner(cad: &Cad, s: &mut Sketch, tool: SketchTool, a: usize, b: usize) -> Result<(), String> {
-    if tool == SketchTool::Fillet { sketch_ops::fillet(s, a, b, cad.fillet_radius) } else { sketch_ops::chamfer(s, a, b, cad.chamfer_dist) }.map(|_| ())
+    match (tool, cad.chamfer_kind) {
+        (SketchTool::Fillet, _) => sketch_ops::fillet(s, a, b, cad.fillet_radius),
+        (_, 1) => sketch_ops::chamfer_angle(s, a, b, cad.chamfer_dist, cad.chamfer_angle),
+        (_, 2) => sketch_ops::chamfer_with(s, a, b, cad.chamfer_dist, cad.chamfer_dist2),
+        _ => sketch_ops::chamfer(s, a, b, cad.chamfer_dist),
+    }
+    .map(|_| ())
 }
 
 fn apply_corners(cad: &mut Cad) {
@@ -1506,7 +1543,8 @@ pub fn pick_plane_reference(cad: &mut Cad, plane: PlaneRef, additive: bool) {
 }
 
 /// Where each copy goes. For Move, Rotate and Scale there is one placement.
-pub fn xform_placements(kind: Xform, p: &XformParams) -> Vec<sketch_ops::Placement> {
+/// Pattern instances that are skipped are left out.
+pub fn xform_placements(kind: Xform, p: &XformParams, sk: &Sketch) -> Vec<sketch_ops::Placement> {
     let still = sketch_ops::Placement { center: p.center, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
     let n = p.count.clamp(1, 500);
     match kind {
@@ -1514,13 +1552,58 @@ pub fn xform_placements(kind: Xform, p: &XformParams) -> Vec<sketch_ops::Placeme
         Xform::Rotate => vec![sketch_ops::Placement { angle: p.angle_deg.to_radians(), ..still }],
         Xform::Scale => vec![sketch_ops::Placement { scale: p.scale, ..still }],
         Xform::Copy => (1..=n).map(|i| sketch_ops::Placement { shift: p.shift * i as f64, ..still }).collect(),
-        Xform::Linear => (1..n).map(|i| sketch_ops::Placement { shift: p.shift * i as f64, ..still }).collect(),
-        Xform::Circular => {
-            let full = (p.angle_deg.abs() - 360.0).abs() < 1e-9;
-            let step = p.angle_deg.to_radians() / if full { n as f64 } else { (n.max(2) - 1) as f64 };
-            (1..n).map(|i| sketch_ops::Placement { angle: step * i as f64, ..still }).collect()
-        }
+        Xform::Linear | Xform::Circular => pattern_cells(kind, p, sk).into_iter().filter(|(c, _)| !p.skip.contains(c)).map(|x| x.1).collect(),
     }
+}
+
+/// The way one direction of a linear pattern goes: along its line, if it
+/// has one, else at its angle.
+pub fn pattern_dir(sk: &Sketch, d: &PatternDir) -> DVec2 {
+    let along = d.line.filter(|e| sk.entities.get(*e).is_some_and(|x| !x.deleted)).and_then(|e| sk.line_points(e)).and_then(|(a, b)| (sk.p(b) - sk.p(a)).try_normalize());
+    let u = along.unwrap_or_else(|| DVec2::from_angle(d.angle_deg.to_radians()));
+    if d.reverse { -u } else { u }
+}
+
+/// The center a circular pattern turns about.
+pub fn pattern_center(sk: &Sketch, p: &XformParams) -> DVec2 {
+    p.center_point.filter(|q| sk.points.get(*q).is_some_and(|x| !x.deleted)).map_or(p.center, |q| sk.p(q))
+}
+
+/// Every instance of a pattern but the seed, skipped ones too: its cell
+/// (column, row) and where it goes.
+pub fn pattern_cells(kind: Xform, p: &XformParams, sk: &Sketch) -> Vec<((u32, u32), sketch_ops::Placement)> {
+    let still = sketch_ops::Placement { center: pattern_center(sk, p), angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
+    match kind {
+        Xform::Linear => {
+            let [a, b] = p.dirs;
+            let (u, v) = (pattern_dir(sk, &a), pattern_dir(sk, &b));
+            let rows = if p.dir2_on { b.count.max(1) } else { 1 };
+            let mut out = vec![];
+            for j in 0..rows {
+                for i in 0..a.count.max(1) {
+                    if (i, j) != (0, 0) && out.len() < 500 {
+                        out.push(((i, j), sketch_ops::Placement { shift: u * a.spacing * i as f64 + v * b.spacing * j as f64, ..still }));
+                    }
+                }
+            }
+            out
+        }
+        Xform::Circular => {
+            let n = p.count.clamp(1, 500);
+            let full = (p.angle_deg.abs() - 360.0).abs() < 1e-9;
+            // Equal spacing shares the angle out; else it is the step.
+            let step = if !p.equal { p.angle_deg.to_radians() } else if full { p.angle_deg.to_radians() / n as f64 } else { p.angle_deg.to_radians() / (n.max(2) - 1) as f64 };
+            let sign = if p.reverse { -1.0 } else { 1.0 };
+            (1..n).map(|i| ((i, 0), sketch_ops::Placement { angle: sign * step * i as f64, ..still })).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// A point that stands for the seed entities: the middle of their points.
+pub fn seed_point(sk: &Sketch, list: &[usize]) -> Option<DVec2> {
+    let pts: Vec<DVec2> = list.iter().filter(|e| sk.entities.get(**e).is_some_and(|x| !x.deleted)).flat_map(|e| sk.entity_points(*e)).map(|q| sk.p(q)).collect();
+    (!pts.is_empty()).then(|| pts.iter().sum::<DVec2>() / pts.len() as f64)
 }
 
 /// Start a move/copy tool with what is selected.
@@ -1528,13 +1611,23 @@ pub fn start_xform(cad: &mut Cad, kind: Xform) {
     let Some(sk) = cad.active_sketch() else { return };
     let list: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).filter(|e| sk.entities[*e].reference.is_none()).collect();
     finish_spline(cad, false);
-    // Sensible starting values for each tool.
+    // Sensible starting values for each tool; distances start at zero, as
+    // in SolidWorks.
     match kind {
-        Xform::Copy => cad.xform.count = 1,
-        Xform::Linear | Xform::Circular => cad.xform.count = cad.xform.count.max(3),
+        Xform::Move => cad.xform.shift = DVec2::ZERO,
+        Xform::Copy => {
+            cad.xform.count = 1;
+            cad.xform.shift = DVec2::ZERO;
+        }
+        Xform::Circular => cad.xform.count = cad.xform.count.max(3),
         _ => {}
     }
     cad.xform.angle_deg = if kind == Xform::Rotate { 90.0 } else { 360.0 };
+    cad.xform.skip.clear();
+    cad.xform.pick = PatPick::Entities;
+    cad.xform.center_point = None;
+    cad.xform.dirs[0].line = None;
+    cad.xform.dirs[1].line = None;
     let s = cad.sketch.as_mut().unwrap();
     s.tool = SketchTool::Xform(kind);
     s.modify = None;
@@ -1553,7 +1646,11 @@ pub fn apply_xform(cad: &mut Cad, kind: Xform) {
         cad.set_status("Select the entities first.");
         return;
     }
-    let places = xform_placements(kind, &cad.xform);
+    let places = xform_placements(kind, &cad.xform, sk);
+    if places.is_empty() {
+        cad.set_status("There are no instances to make: add instances, or skip fewer.");
+        return;
+    }
     let done = run_op(cad, |s| {
         if matches!(kind, Xform::Move | Xform::Rotate | Xform::Scale) {
             sketch_ops::transform(s, &list, &places[0])?;
@@ -1567,10 +1664,86 @@ pub fn apply_xform(cad: &mut Cad, kind: Xform) {
     });
     if done {
         cad.selection.clear();
+        cad.xform.pick = PatPick::Entities;
         if let Some(s) = &mut cad.sketch {
             s.tool = SketchTool::Select;
             s.ts = ToolState::default();
         }
+    }
+}
+
+/// A click in the graphics area while a pattern box other than the
+/// entities is active: the direction, the center or an instance to skip.
+fn pattern_pick(cad: &mut Cad, kind: Xform, q: DVec2, px: f64, model: Option<usize>, frame: &Frame) {
+    let Some(sk) = cad.active_sketch() else { return };
+    let pick = cad.xform.pick;
+    match pick {
+        PatPick::Dir1 | PatPick::Dir2 => {
+            let near = sk.live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).map(|(i, _)| (i, sk.distance_to_entity(i, q))).filter(|(_, d)| *d < px * 7.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+            let line = match (near, model) {
+                (Some(e), _) => Some(e),
+                (None, Some(m)) => {
+                    let (edge, fine) = (cad.out.edges[m].edge_ref(), cad.out.edges[m].fine.clone());
+                    match cad.active_sketch_mut().and_then(|s| sketch_ops::add_reference(s, EdgeSpot::Edge, edge, &fine, frame)) {
+                        Some(RefHit::Entity(e)) => Some(e),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match line.filter(|e| cad.active_sketch().is_some_and(|s| s.line_points(*e).is_some())) {
+                Some(e) => {
+                    cad.xform.dirs[(pick == PatPick::Dir2) as usize].line = Some(e);
+                    cad.xform.pick = PatPick::Entities;
+                    cad.set_status("");
+                }
+                None => cad.set_status("Direction: click a line, a centerline or a straight model edge."),
+            }
+        }
+        PatPick::Center => {
+            // A point, or the center of a circle or an arc.
+            let point = sk.points.iter().enumerate().filter(|(i, p)| !p.deleted && (*i == mendy_document::sketch::ORIGIN || sk.entities.iter().any(|e| !e.deleted && sk_has_point(sk, e, *i)))).map(|(i, p)| (i, p.pos.distance(q))).filter(|(_, d)| *d < px * 8.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+            let round = sk.live_entities().filter_map(|(i, e)| match e.kind {
+                EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } if sk.distance_to_entity(i, q) < px * 7.0 => Some(center),
+                _ => None,
+            }).next();
+            match point.or(round) {
+                Some(p) => {
+                    let at = sk.p(p);
+                    cad.xform.center_point = Some(p);
+                    cad.xform.center = at;
+                    cad.xform.pick = PatPick::Entities;
+                    cad.set_status("");
+                }
+                None => cad.set_status("Center: click a point, the origin, or a circle or an arc for its center."),
+            }
+        }
+        PatPick::Skip => {
+            let list = cad.sketch.as_ref().map(|s| s.ts.mirror_list.clone()).unwrap_or_default();
+            let Some(seed) = seed_point(sk, &list) else { return };
+            let hit = pattern_cells(kind, &cad.xform, sk).into_iter().map(|(c, t)| (c, t.apply(seed).distance(q))).filter(|x| x.1 < px * 10.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+            if let Some(c) = hit {
+                let skip = &mut cad.xform.skip;
+                if let Some(i) = skip.iter().position(|x| *x == c) {
+                    skip.remove(i);
+                } else {
+                    skip.push(c);
+                }
+            }
+        }
+        PatPick::Entities => {}
+    }
+}
+
+/// Is point `p` one of entity `e`'s?
+fn sk_has_point(sk: &Sketch, e: &mendy_document::sketch::Entity, p: PointId) -> bool {
+    match e.kind {
+        EntityKind::Point { p: q } => q == p,
+        EntityKind::Line { a, b } => a == p || b == p,
+        EntityKind::Circle { center, .. } => center == p,
+        EntityKind::Arc { center, start, end } => center == p || start == p || end == p,
+        EntityKind::Ellipse { center, .. } => center == p,
+        EntityKind::Spline { id } => sk.splines.get(id).is_some_and(|s| s.points.contains(&p)),
     }
 }
 

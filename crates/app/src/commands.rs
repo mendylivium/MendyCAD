@@ -80,8 +80,10 @@ fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
 
 pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     // Feature commands from inside a sketch exit the sketch first.
+    let mut from = None;
     if cad.sketch.is_some() {
         if cmd.needs_sketch() {
+            from = cad.sketch.as_ref().map(|s| s.feature);
             exit_sketch(cad, true);
         } else {
             return;
@@ -90,6 +92,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             return;
         }
     }
+    // An empty new sketch is dropped on exit: there is nothing to go back to.
+    cad.pm_from_sketch = from.filter(|id| cad.doc.get(*id).is_some());
     cad.last_command = Some(cmd);
     let sketch = selected_sketch(cad).filter(|s| cad.doc.consumer_of(*s).is_none() || cmd.needs_sketch());
     let draft = match cmd {
@@ -98,9 +102,9 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             cut: cmd == CadCmd::ExtrudeCut,
             params: if cmd == CadCmd::ExtrudeCut { ExtrudeParams { end: EndCondition::Blind, depth: 10.0, ..Default::default() } } else { ExtrudeParams::default() },
         },
-        CadCmd::RevolveBoss | CadCmd::RevolveCut => FeatureKind::Revolve { sketch: sketch.unwrap_or(NO_SKETCH), cut: cmd == CadCmd::RevolveCut, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false },
-        CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad) },
-        CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad) },
+        CadCmd::RevolveBoss | CadCmd::RevolveCut => FeatureKind::Revolve { sketch: sketch.unwrap_or(NO_SKETCH), cut: cmd == CadCmd::RevolveCut, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false, edge_axis: None, more: Default::default() },
+        CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad), more: Default::default() },
+        CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad), more: Default::default() },
         CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad), outward: false },
         CadCmd::CopyBody => {
             let mut picked: Vec<usize> = vec![];
@@ -112,9 +116,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             if picked.is_empty() && cad.out.bodies.len() == 1 {
                 picked.push(0);
             }
-            // Start with the copy clear of the original.
-            let step = cad.out.bbox.map_or(50.0, |(lo, hi)| (hi.x - lo.x + 10.0).round());
-            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).filter(|m| !m.surface).collect(), copy: true, count: 1, delta: DVec3::new(step, 0.0, 0.0), origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
+            // Like SolidWorks, every distance starts at zero.
+            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).filter(|m| !m.surface).collect(), copy: true, count: 1, delta: DVec3::ZERO, origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
         }
         CadCmd::Helix => FeatureKind::Helix { sketch: sketch.unwrap_or(NO_SKETCH), pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: true },
         CadCmd::SweepBoss | CadCmd::SweepCut => {
@@ -143,6 +146,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             spacing: 20.0,
             count: 3,
             dir2: None,
+            more: Default::default(),
         },
         CadCmd::CircularPattern => FeatureKind::CircularPattern {
             features: selected_tool_features(cad),
@@ -151,6 +155,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             angle_deg: 360.0,
             count: 4,
             equal_spacing: true,
+            more: Default::default(),
         },
         CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
         CadCmd::Extra(k) => FeatureKind::Extra(k.draft()),
@@ -159,7 +164,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut => PmFocus::Sketch,
         CadCmd::Fillet | CadCmd::Chamfer => PmFocus::Edges,
         CadCmd::Shell => PmFocus::Faces,
-        CadCmd::HoleWizard => PmFocus::HoleFace,
+        // The Type tab first; the face is picked on the Positions tab.
+        CadCmd::HoleWizard => PmFocus::Idle,
         CadCmd::CopyBody => PmFocus::Bodies,
         CadCmd::Helix => PmFocus::Sketch,
         CadCmd::SweepBoss | CadCmd::SweepCut => if selected_curves(cad).is_empty() && sketch.is_none() { PmFocus::Profile } else { PmFocus::Path },
@@ -171,6 +177,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::Extra(_) => PmFocus::Extra(0),
     };
     let focus = if matches!(cmd, CadCmd::Mirror | CadCmd::LinearPattern | CadCmd::CircularPattern) && selected_tool_features(cad).is_empty() { PmFocus::Features } else { focus };
+    let no_centerline = sketch.and_then(|s| cad.doc.sketch(s)).is_some_and(|s| s.first_centerline().is_none());
+    let focus = if matches!(cmd, CadCmd::RevolveBoss | CadCmd::RevolveCut) && no_centerline { PmFocus::Axis } else { focus };
     let picked = std::mem::take(&mut cad.selection);
     cad.pm = Some(PmState { cmd, editing: None, draft, scope: Scope::default(), focus, error: None, preview_dirty: true, links: vec![] });
     if let CadCmd::Extra(_) = cmd {
@@ -243,9 +251,11 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
         CadCmd::SweepBoss | CadCmd::SweepCut => PmFocus::Path,
         CadCmd::LoftBoss | CadCmd::LoftCut => PmFocus::Sections,
         CadCmd::Extra(_) => PmFocus::Extra(0),
+        CadCmd::HoleWizard => PmFocus::Idle,
         _ => PmFocus::Sketch,
     };
     cad.selection.clear();
+    cad.pm_from_sketch = None;
     let links = cad.doc.links.iter().filter(|l| l.key.feature == id).map(|l| (l.key.index, l.expr.clone())).collect();
     cad.pm = Some(PmState { cmd, editing: Some(id), draft: f.kind, scope: f.scope, focus, error: None, preview_dirty: true, links });
 }
@@ -253,8 +263,13 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
 pub fn cancel_pm(cad: &mut Cad) {
     cad.pm = None;
     cad.preview_tool = None;
+    cad.preview_lines.clear();
     cad.needs_rebuild = true;
     cad.set_status("");
+    // Back into the sketch the command was started from.
+    if let Some(id) = cad.pm_from_sketch.take().filter(|id| cad.doc.get(*id).is_some()) {
+        edit_sketch(cad, id);
+    }
 }
 
 pub fn commit_pm(cad: &mut Cad) {
@@ -318,7 +333,9 @@ pub fn commit_pm(cad: &mut Cad) {
     }
     cad.eq_errors = errors;
     cad.pm = None;
+    cad.pm_from_sketch = None;
     cad.preview_tool = None;
+    cad.preview_lines.clear();
     cad.selection.clear();
     cad.needs_rebuild = true;
     cad.set_status("");
@@ -351,6 +368,14 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                 if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Helix { sketch, .. } = &mut pm.draft {
                     *sketch = f.id;
                     pm.preview_dirty = true;
+                }
+                // With no centerline, the axis is asked for next.
+                if let FeatureKind::Revolve { axis: None, edge_axis: None, .. } = &pm.draft {
+                    if let FeatureKind::Sketch { sketch, .. } = &f.kind {
+                        if sketch.first_centerline().is_none() {
+                            pm.focus = PmFocus::Axis;
+                        }
+                    }
                 }
                 return true;
             }
@@ -483,6 +508,35 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                 }
             }
         }
+        (FeatureKind::Revolve { sketch, axis, edge_axis, .. }, PmFocus::Axis) => {
+            // A line of the profile sketch, or a model edge or axis.
+            let picked = match axis_feature {
+                Some(AxisRef::Sketch(id, e)) if id == *sketch => {
+                    *axis = Some(e);
+                    *edge_axis = None;
+                    true
+                }
+                Some(a) => {
+                    *edge_axis = Some(a);
+                    true
+                }
+                None => match (edge, &face) {
+                    (Some(e), _) => {
+                        *edge_axis = Some(AxisRef::Edge(e));
+                        true
+                    }
+                    (None, Some(f)) if f.axis.is_some() => {
+                        *edge_axis = Some(AxisRef::Face(f.face_ref()));
+                        true
+                    }
+                    _ => false,
+                },
+            };
+            if picked {
+                pm.focus = PmFocus::Sketch;
+                used = true;
+            }
+        }
         (FeatureKind::LinearPattern { dir, .. }, PmFocus::Axis) | (FeatureKind::CircularPattern { axis: dir, .. }, PmFocus::Axis) => {
             if let Some(e) = edge {
                 *dir = AxisRef::Edge(e);
@@ -535,7 +589,7 @@ pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
     cad.pm = None;
     // What it asked for has been done; the tool has a hint of its own.
     cad.set_status("");
-    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Line, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
+    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
     if crate::prefs::get().normal_to {
@@ -574,8 +628,27 @@ pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
     }
 }
 
+/// What was converted from another sketch (offered as an edge with no body)
+/// follows that sketch from now on, not the model's edges.
+fn mark_from_sketch(cad: &mut Cad) {
+    let Some(s) = &cad.sketch else { return };
+    let from: Vec<EdgeRef> = cad.out.edges.iter().filter(|e| e.solid == usize::MAX).map(|e| e.edge_ref()).collect();
+    if from.is_empty() {
+        return;
+    }
+    let same = |a: &EdgeRef, b: &EdgeRef| a.mid.distance(b.mid) < 1e-6 && a.a.distance(b.a) + a.b.distance(b.b) < 1e-6;
+    if let Some(sk) = cad.doc.sketch_mut(s.feature) {
+        for e in sk.entities.iter_mut().filter(|e| !e.from_sketch) {
+            if e.converted.is_some_and(|c| from.iter().any(|f| same(f, &c))) {
+                e.from_sketch = true;
+            }
+        }
+    }
+}
+
 pub fn exit_sketch(cad: &mut Cad, keep: bool) {
     if keep {
+        mark_from_sketch(cad);
         crate::sketch_mode::finish_spline(cad, false);
         if let Some(sk) = cad.active_sketch_mut() {
             sk.prune_orphans();
@@ -628,14 +701,40 @@ fn unfinished(k: &FeatureKind) -> bool {
         || matches!(k, FeatureKind::Extra(e) if e.unfinished())
 }
 
-pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+/// Holds a slow preview back while the values are still being changed.
+#[derive(Default)]
+pub struct PreviewWait {
+    seen: Option<(FeatureKind, Scope)>,
+    since: Option<bevy::platform::time::Instant>,
+    /// How long the last preview took, in milliseconds.
+    took: u128,
+}
+
+pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty);
+    if preview {
+        let pm = cad.pm.as_ref().unwrap();
+        let key = (pm.draft.clone(), pm.scope.clone());
+        if wait.seen.as_ref() != Some(&key) {
+            wait.seen = Some(key);
+            wait.since = Some(bevy::platform::time::Instant::now());
+        }
+        // Typing or dragging a value: a preview that takes long is made once
+        // the value rests, not for every step on the way.
+        if wait.took > 150 && wait.since.is_some_and(|t| t.elapsed().as_millis() < 300) {
+            return;
+        }
+    }
     // A long build goes on over several frames, with a window that shows how far.
     if cad.needs_rebuild && !preview && cad.insert_next.is_none() && !stage(&mut cad, &mut kernel.0) {
         return;
     }
     if cad.needs_rebuild || preview || cad.insert_next.is_some() {
+        let began = bevy::platform::time::Instant::now();
         rebuild(&mut cad, &mut kernel.0);
+        if preview {
+            wait.took = began.elapsed().as_millis();
+        }
         if !cad.needs_rebuild {
             cad.opening = false;
         }
@@ -723,26 +822,40 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         let skip = unfinished(&pm.draft);
         let flexing = matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. }));
         let upto = if skip { idx } else { idx + 1 };
-        let full = kernel.rebuild(&doc, Some(upto));
+        // Only what is shown is worked out: the faces, edges and mesh of the
+        // whole result are not, which on a big model took most of the time.
+        let full = kernel.preview(&doc, upto);
         let err = full.errors.get(&id).cloned();
         if flexing {
             cad.flex_reach = full.flexed.get(&id).copied().or(cad.flex_reach);
         } else {
             cad.flex_reach = None;
         }
-        cad.preview_tool = if skip || err.is_some() { None } else { kernel.tool_mesh(id).or_else(|| kernel.body_mesh()) };
+        cad.preview_lines.clear();
+        cad.preview_tool = None;
+        if !skip && err.is_none() && !pm.draft.is_curve() {
+            if let Some(m) = kernel.tool_mesh(id) {
+                cad.preview_tool = Some(m);
+                cad.preview_lines = kernel.tool_lines(id);
+            } else if let Some((m, lines)) = kernel.changed(&doc, idx) {
+                // Fillets, chamfers and the like: just the faces they make
+                // or take away, not the whole body.
+                cad.preview_tool = Some(m);
+                cad.preview_lines = lines;
+            } else {
+                cad.preview_tool = kernel.body_mesh();
+            }
+        }
         cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
         cad.split_edges = match full.curves.get(&id) {
             Some(c) => c.clone(),
             None if cad.split_pieces.is_empty() => vec![],
-            None => full.edges.iter().map(|e| e.points.clone()).collect(),
+            None => kernel.edge_lines(),
         };
-        if pm.draft.is_curve() {
-            cad.preview_tool = None;
-        }
         if pm.draft.is_plane() {
             let h = cad.model_extent() as f64 * 0.5;
             cad.preview_tool = None;
+            cad.preview_lines.clear();
             cad.split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
         }
         if let FeatureKind::Extra(e) = &pm.draft {
@@ -750,6 +863,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             let h = cad.model_extent() as f64 * 0.5;
             if e.kind() == mendy_document::extra::ExtraKind::Axis {
                 cad.preview_tool = None;
+                cad.preview_lines.clear();
                 cad.split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
             }
         }
@@ -769,9 +883,17 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         return;
     }
     let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
+    mark_from_sketch(cad);
     let problems = kernel.sync_converted(&mut cad.doc);
     let mut out = kernel.rebuild(&cad.doc, upto);
     out.errors.extend(problems);
+    // In a sketch, the other sketches shown can be picked like model edges:
+    // to convert, snap and relate to (they are drawn as sketches, not as
+    // edges: `solid` is none).
+    if let (Some(s), Some(n)) = (&cad.sketch, upto) {
+        let lines = mendy_document::sketch_ops::sketch_edges(&cad.doc, &out.frames, n, s.feature, false);
+        out.edges.extend(lines.into_iter().map(|p| mendy_kernel::EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }));
+    }
     cad.out = out;
     cad.refresh_hidden();
     cad.out_version += 1;

@@ -222,7 +222,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for f in &cad.doc.features[..cad.doc.active_len()] {
             let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
-            if !cad.doc.visible(f.id) {
+            if !crate::extra_ui::sketch_shown(cad, f.id) {
                 continue;
             }
             let Some(q) = cad.out.frames.get(&f.id).and_then(|fr| vi.on_frame(s, fr)) else { continue };

@@ -41,8 +41,8 @@ fn cut_hole(d: &mut Document, x: f64, y: f64, r: f64) -> FeatureId {
     d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { end: EndCondition::ThroughAll, ..Default::default() } })
 }
 
-#[test] fn fillet_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge()], faces: vec![] }); vol(&d, 8000. - (4. - PI) * 40.); }
-#[test] fn chamfer_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Chamfer { distance: 1., edges: vec![edge()], faces: vec![] }); vol(&d, 7980.); }
+#[test] fn fillet_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge()], faces: vec![], more: Default::default() }); vol(&d, 8000. - (4. - PI) * 40.); }
+#[test] fn chamfer_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Chamfer { distance: 1., edges: vec![edge()], faces: vec![], more: Default::default() }); vol(&d, 7980.); }
 #[test] fn shell_exact() { let (mut d, _) = block(); d.add_feature(FeatureKind::Shell { thickness: 1., faces: vec![top()], outward: false }); vol(&d, 8000. - 38. * 18. * 9.); }
 #[test] fn blind_cut() {
     let (mut d, _) = block();
@@ -82,7 +82,7 @@ fn hole(kind: HoleType, want: f64) {
     let p = s.add_point(DVec2::new(2., 1.));
     s.add_entity(EntityKind::Point { p }, false);
     let s = sketch(&mut d, s, PlaneRef::Face(top()));
-    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90., drill_tip: false } });
+    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90., drill_tip: false, size: String::new(), fit: 1, tapped: false } });
     vol(&d, want);
 }
 #[test] fn hole_simple() { hole(HoleType::Simple, 8000. - 90. * PI) }
@@ -92,12 +92,12 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn mirror_body() { let (mut d, _) = block(); d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front) }); vol(&d, 16000.); }
 #[test] fn linear_pattern() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
-    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)) });
+    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: Default::default() });
     vol(&d, 8000. - 8. * 40. * PI);
 }
 #[test] fn circular_pattern() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, 6., 0., 1.);
-    d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 6, equal_spacing: true });
+    d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 6, equal_spacing: true, more: Default::default() });
     vol(&d, 8000. - 60. * PI);
 }
 #[test] fn revolve_cut() {
@@ -107,7 +107,7 @@ fn hole(kind: HoleType, want: f64) {
     s.add_line(a, b, true);
     let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 5., flip: false });
     let s = sketch(&mut d, s, PlaneRef::Feature(plane));
-    d.add_feature(FeatureKind::Revolve { sketch: s, cut: true, angle_deg: 360., axis: None, reverse: false, mid_plane: false });
+    d.add_feature(FeatureKind::Revolve { sketch: s, cut: true, angle_deg: 360., axis: None, reverse: false, mid_plane: false, edge_axis: None, more: Default::default() });
     vol(&d, 8000. - 24. * PI);
 }
 #[test] fn sketch_on_face_follows_depth() {
@@ -121,7 +121,7 @@ fn hole(kind: HoleType, want: f64) {
 }
 #[test] fn failing_feature_keeps_body() {
     let (mut d, _) = block();
-    d.add_feature(FeatureKind::Fillet { radius: 500., edges: vec![edge()], faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius: 500., edges: vec![edge()], faces: vec![], more: Default::default() });
     let o = Kernel::new().rebuild(&d, None);
     assert_eq!(o.errors.len(), 1);
     assert!((o.volume - 8000.).abs() < 1e-3);
@@ -130,7 +130,7 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn missing_edge_is_an_error() {
     let (mut d, _) = block();
     let bogus = EdgeRef { mid: DVec3::new(0., 5., 400.), a: DVec3::new(-9., 5., 399.), b: DVec3::new(9., 5., 401.) };
-    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![bogus], faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![bogus], faces: vec![], more: Default::default() });
     assert_eq!(Kernel::new().rebuild(&d, None).errors.len(), 1);
 }
 #[test] fn seam_hidden_rims_kept() {
@@ -170,7 +170,7 @@ fn hole(kind: HoleType, want: f64) {
     // As picked, exactly closed, and with a rounding error either way.
     for end in [rim.b, rim.a, rim.a + DVec3::X * 1e-13, rim.a - DVec3::Z * 1e-13] {
         let mut d = d.clone();
-        d.add_feature(FeatureKind::Fillet { radius: 5., edges: vec![EdgeRef { b: end, ..rim }], faces: vec![] });
+        d.add_feature(FeatureKind::Fillet { radius: 5., edges: vec![EdgeRef { b: end, ..rim }], faces: vec![], more: Default::default() });
         filleted.push(build(&d).volume);
     }
     // An inside corner gains material.
@@ -188,4 +188,108 @@ fn hole(kind: HoleType, want: f64) {
         assert!((o.volume - 16000.).abs() < 1e-6, "{}", o.volume);
         assert_eq!(o.solid_count, if separate { 2 } else { 1 });
     }
+}
+
+// Parameters added after comparing with SolidCraft and SolidWorks.
+fn edge2() -> EdgeRef { EdgeRef { mid: DVec3::new(0., -10., 10.), a: DVec3::new(-20., -10., 10.), b: DVec3::new(20., -10., 10.) } }
+fn chamfer(kind: ChamferKind, d: f64, second: f64, flip: bool) -> Document {
+    let (mut doc, _) = block();
+    doc.add_feature(FeatureKind::Chamfer { distance: d, edges: vec![edge()], faces: vec![], more: ChamferMore { kind, second, flip } });
+    doc
+}
+#[test] fn chamfer_two_distances() {
+    // A right triangle of 1 by 3 along 40 mm, on either side.
+    vol(&chamfer(ChamferKind::DistanceDistance, 1., 3., false), 8000. - 60.);
+    vol(&chamfer(ChamferKind::DistanceDistance, 1., 3., true), 8000. - 60.);
+}
+#[test] fn chamfer_angle_distance() {
+    vol(&chamfer(ChamferKind::AngleDistance, 2., 45., false), 8000. - 80.);
+    vol(&chamfer(ChamferKind::AngleDistance, 2., 30., false), 8000. - 0.5 * 2. * 2. * 30f64.to_radians().tan() * 40.);
+}
+#[test] fn fillet_multiple_radius() {
+    let (mut d, _) = block();
+    d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge(), edge2()], faces: vec![], more: FilletMore { radii: vec![2., 1.], end_radius: None } });
+    vol(&d, 8000. - (4. - PI) * 40. - (1. - PI / 4.) * 40.);
+}
+#[test] fn fillet_variable_size() {
+    let (mut d, _) = block();
+    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![edge()], faces: vec![], more: FilletMore { radii: vec![], end_radius: Some(3.) } });
+    // From 1 to 3 along the edge: between the two constant ones, near their mean of r².
+    let removed = 8000. - build(&d).volume;
+    let linear = (1. - PI / 4.) * 40. * 13. / 3.;
+    assert!((removed - linear).abs() < 0.1 * linear, "removed {removed}, about {linear}");
+}
+fn revolve_doc(s: Sketch, angle: f64, more: RevolveMore, mid_plane: bool) -> Document {
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, s, PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: angle, axis: None, reverse: false, mid_plane, edge_axis: None, more });
+    d
+}
+fn ring() -> Sketch {
+    let mut s = rect(5., 0., 10., 20.);
+    let a = s.add_point(DVec2::ZERO);
+    let b = s.add_point(DVec2::new(0., 10.));
+    s.add_line(a, b, true);
+    s
+}
+#[test] fn revolve_two_directions() {
+    let full = PI * 75. * 20.;
+    vol(&revolve_doc(ring(), 90., RevolveMore { angle2_deg: Some(90.), thin: None }, false), full / 2.);
+    vol(&revolve_doc(ring(), 60., RevolveMore { angle2_deg: Some(30.), thin: None }, false), full / 4.);
+}
+#[test] fn revolve_thin() {
+    // An open line, made a wall of 1 mm around x = 5: a tube.
+    let mut s = Sketch::new();
+    let (p, q) = (s.add_point(DVec2::new(5., 0.)), s.add_point(DVec2::new(5., 20.)));
+    s.add_line(p, q, false);
+    let (a, b) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::new(0., 10.)));
+    s.add_line(a, b, true);
+    vol(&revolve_doc(s, 360., RevolveMore { angle2_deg: None, thin: Some(Thin { thickness: 1., mid_plane: true, reverse: false }) }, false), PI * (5.5f64.powi(2) - 4.5f64.powi(2)) * 20.);
+}
+#[test] fn patterns_skip_instances() {
+    let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
+    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: PatternMore { skip: vec![(1, 0), (3, 1)] } });
+    vol(&d, 8000. - 6. * 40. * PI);
+    let (mut d, _) = block(); let c = cut_hole(&mut d, 6., 0., 1.);
+    d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 6, equal_spacing: true, more: PatternMore { skip: vec![(2, 0), (4, 0)] } });
+    vol(&d, 8000. - 40. * PI);
+}
+#[test] fn extrude_offset_from_surface() {
+    // A cut from the top toward the bottom face, stopping 3 mm before it.
+    let (mut d, _) = block();
+    let s = sketch(&mut d, circle(0., 0., 3.), PlaneRef::Face(top()));
+    let bottom = FaceRef { point: DVec3::ZERO, normal: -DVec3::Z, radius: 0. };
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { end: EndCondition::UpToSurface, up_to: Some(UpTo::Surface(PlaneRef::Face(bottom))), up_to_offset: 3., ..Default::default() } });
+    vol(&d, 8000. - 9. * PI * 7.);
+}
+
+/// A chamfer along edges that a round boss only touches (its rim tangent to
+/// two sides of the plate): OCCT made a body that looked whole but was not,
+/// and the next feature on it turned to nothing (the user's "test 1 bug").
+#[test] fn chamfer_where_a_boss_only_touches() {
+    let (w, h, t) = (88.636, 45.437, 18.5);
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, rect(-w / 2., -h / 2., w / 2., h / 2.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: t, ..Default::default() } });
+    let r = 9.36;
+    let (cx, cy) = (-w / 2. + r, h / 2. - r);
+    let top_face = FaceRef { point: DVec3::new(0., 0., t), normal: DVec3::Z, radius: 0. };
+    let boss = sketch(&mut d, circle(cx, cy, r), PlaneRef::Face(top_face));
+    d.add_feature(FeatureKind::Extrude { sketch: boss, cut: false, params: ExtrudeParams { depth: 10., ..Default::default() } });
+    let (x, y) = (w / 2., h / 2.);
+    let e = |a: DVec3, b: DVec3| EdgeRef { mid: (a + b) / 2., a, b };
+    let edges = vec![e(DVec3::new(x, -y, t), DVec3::new(x, y, t)), e(DVec3::new(-x, -y, t), DVec3::new(x, -y, t)), e(DVec3::new(-x, cy, t), DVec3::new(-x, -y, t)), e(DVec3::new(cx, y, t), DVec3::new(x, y, t))];
+    d.add_feature(FeatureKind::Chamfer { distance: 1., edges, faces: vec![], more: Default::default() });
+    let before = Kernel::new().rebuild(&d, None);
+    // Either the chamfer is made soundly, or it says why: never a broken body.
+    if let Some(err) = before.errors.values().next() {
+        assert!(err.contains("soundly"), "{err}");
+        return;
+    }
+    let plate_and_boss = w * h * t + PI * r * r * 10.;
+    assert!(before.volume < plate_and_boss && before.volume > plate_and_boss - 0.5 * (2. * (w + h)), "{}", before.volume);
+    // Something on the chamfered face adds what it should.
+    let pin = sketch(&mut d, circle(20., 0., 3.), PlaneRef::Face(top_face));
+    d.add_feature(FeatureKind::Extrude { sketch: pin, cut: false, params: ExtrudeParams { depth: 2., ..Default::default() } });
+    vol(&d, before.volume + PI * 9. * 2.);
 }

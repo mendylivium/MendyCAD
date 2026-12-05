@@ -111,6 +111,13 @@ fn arc_slot(s: &mut Sketch, c: PointId, a: PointId, b: PointId, r: f64) -> Resul
 
 /// Build a shape from its clicks.
 pub fn build(s: &mut Sketch, shape: Shape, c: &[Click], sides: u32) -> Result<(), String> {
+    build_with(s, shape, c, sides, true)
+}
+
+/// The same; a polygon `inscribed` in its circle (the click is a corner) or
+/// circumscribed about it (the click is the middle of a side), as SolidWorks
+/// offers.
+pub fn build_with(s: &mut Sketch, shape: Shape, c: &[Click], sides: u32, inscribed: bool) -> Result<(), String> {
     if c.len() < shape.clicks() {
         return Err("More points are needed.".into());
     }
@@ -238,9 +245,26 @@ pub fn build(s: &mut Sketch, shape: Shape, c: &[Click], sides: u32) -> Result<()
                 return Err(flat());
             }
             let center = id(s, c[0]);
+            let step = std::f64::consts::TAU / n as f64;
+            if !inscribed {
+                // The click is the middle of a side: corners half a step
+                // round from it, farther out; the circle touches the sides.
+                let corner = DVec2::from_angle(-step / 2.0).rotate(v) / (step / 2.0).cos();
+                let p: Vec<PointId> = (0..n).map(|i| s.add_point(c[0].0 + DVec2::from_angle(step * i as f64).rotate(corner))).collect();
+                let l: Vec<EntityId> = (0..n).map(|i| s.add_line(p[i], p[(i + 1) % n], false)).collect();
+                let circle = s.add_entity(EntityKind::Circle { center, radius: v.length() }, true);
+                for e in &l {
+                    s.add_constraint(Constraint::Tangent(*e, circle), DVec2::ZERO);
+                }
+                for e in &l[1..] {
+                    s.add_constraint(Constraint::Equal(l[0], *e), DVec2::ZERO);
+                }
+                settle(s, first);
+                return Ok(());
+            }
             let mut p = vec![id(s, c[1])];
             for i in 1..n {
-                p.push(s.add_point(c[0].0 + DVec2::from_angle(std::f64::consts::TAU * i as f64 / n as f64).rotate(v)));
+                p.push(s.add_point(c[0].0 + DVec2::from_angle(step * i as f64).rotate(v)));
             }
             let l: Vec<EntityId> = (0..n).map(|i| s.add_line(p[i], p[(i + 1) % n], false)).collect();
             let circle = s.add_entity(EntityKind::Circle { center, radius: v.length() }, true);
@@ -254,4 +278,23 @@ pub fn build(s: &mut Sketch, shape: Shape, c: &[Click], sides: u32) -> Result<()
     }
     settle(s, first);
     Ok(())
+}
+
+#[cfg(test)]
+mod polygon_kinds {
+    use super::*;
+
+    #[test]
+    fn circumscribed_sides_touch_the_circle() {
+        let mut s = Sketch::new();
+        build_with(&mut s, Shape::Polygon, &[(DVec2::ZERO, None), (DVec2::new(10., 0.), None)], 6, false).unwrap();
+        assert!(s.solve());
+        // The middle of each side lies 10 from the center; the corners farther.
+        let lines: Vec<(DVec2, DVec2)> = s.live_entities().filter(|(_, e)| !e.construction).filter_map(|(i, _)| s.line_points(i)).map(|(a, b)| (s.p(a), s.p(b))).collect();
+        assert_eq!(lines.len(), 6);
+        for (a, b) in lines {
+            assert!((((a + b) / 2.).length() - 10.).abs() < 1e-6);
+            assert!((a.length() - 10. / (std::f64::consts::PI / 6.).cos()).abs() < 1e-6);
+        }
+    }
 }

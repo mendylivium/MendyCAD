@@ -29,7 +29,7 @@ function flip() {
         <a v-for="[t, h] in links" :key="h" :href="h" class="btn btn-ghost btn-sm font-medium">{{ t }}</a>
       </nav>
       <a :href="REPO" class="btn btn-ghost btn-sm hidden font-medium sm:inline-flex">GitHub</a>
-      <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-ghost btn-sm font-medium"><CupIcon /><span class="hidden sm:inline">Donate</span></a>
+      <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-ghost btn-sm font-medium"><CupIcon /><span class="hidden sm:inline">Support</span></a>
       <button type="button" class="btn btn-square btn-ghost btn-sm" :aria-label="dark ? 'Use light colors' : 'Use dark colors'" @click="flip">
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor" /></svg>
       </button>

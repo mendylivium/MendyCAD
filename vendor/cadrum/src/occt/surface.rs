@@ -209,6 +209,14 @@ impl Solid {
 	pub fn surf_prism(&self, by: DVec3) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_prism(self.inner(), by.x, by.y, by.z))
 	}
+	/// Does OCCT find it sound (BRepCheck)?
+	pub fn is_valid(&self) -> bool {
+		ffi::solid_valid(self.inner())
+	}
+	/// It mended (ShapeFix), if that gives sound solids.
+	pub fn fixed(&self) -> Result<Vec<Solid>, Error> {
+		solids(ffi::solid_fixed(self.inner()))
+	}
 	/// Points all over it.
 	pub fn points_on(&self) -> Vec<DVec3> {
 		ffi::points_on(self.inner()).map(|v| v.chunks_exact(3).map(|p| DVec3::new(p[0], p[1], p[2])).collect()).unwrap_or_default()

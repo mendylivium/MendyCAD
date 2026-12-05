@@ -1594,6 +1594,76 @@ std::unique_ptr<TopoDS_Solid> builder_chamfer(
     return out;
 }
 
+// Mendy CAD: a radius at each end of each edge (Multiple Radius and
+// Variable Size fillets).
+std::unique_ptr<TopoDS_Solid> builder_fillet_radii(
+    const TopoDS_Solid& solid,
+    const std::vector<TopoDS_Edge>& edges,
+    rust::Slice<const double> r1,
+    rust::Slice<const double> r2,
+    rust::Vec<uint64_t>& out_history)
+{
+    if (edges.empty() || r1.size() != edges.size() || r2.size() != edges.size()) throw std::runtime_error("one pair of radii for each edge");
+    BRepFilletAPI_MakeFillet mk(solid);
+    for (size_t i = 0; i < edges.size(); ++i) {
+        if (edges[i].IsNull()) continue;
+        if (std::abs(r1[i] - r2[i]) < 1e-12) mk.Add(r1[i], edges[i]);
+        else mk.Add(r1[i], r2[i], edges[i]);
+    }
+    mk.Build();
+    if (!mk.IsDone()) throw std::runtime_error("BRepFilletAPI_MakeFillet did not complete");
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) throw std::runtime_error("BRepFilletAPI_MakeFillet produced no shape");
+    auto out = to_solid(result);
+    std::unordered_map<uint64_t, uint64_t> relay;
+    relay_from_builder(mk, solid, result, relay, BRepTools_History::TRelationType_Modified);
+    relay_into_history(&relay, nullptr, out_history);
+    return out;
+}
+
+// Mendy CAD: chamfers of two distances, or of a distance and an angle
+// (radians), the distance measured on the first face of each edge, or with
+// `flip` on the second.
+std::unique_ptr<TopoDS_Solid> builder_chamfer_two(
+    const TopoDS_Solid& solid,
+    const std::vector<TopoDS_Edge>& edges,
+    double d1,
+    double d2,
+    bool angle,
+    bool flip,
+    rust::Vec<uint64_t>& out_history)
+{
+    if (edges.empty()) throw std::runtime_error("no edges");
+    BRepFilletAPI_MakeChamfer mk(solid);
+    for (const TopoDS_Edge& e : edges) {
+        if (e.IsNull()) continue;
+        // The faces on either side of the edge.
+        TopoDS_Face first, second;
+        for (TopExp_Explorer fx(solid, TopAbs_FACE); fx.More() && second.IsNull(); fx.Next()) {
+            for (TopExp_Explorer ex(fx.Current(), TopAbs_EDGE); ex.More(); ex.Next()) {
+                if (ex.Current().IsSame(e)) {
+                    if (first.IsNull()) first = TopoDS::Face(fx.Current());
+                    else if (!fx.Current().IsSame(first)) second = TopoDS::Face(fx.Current());
+                    break;
+                }
+            }
+        }
+        if (first.IsNull()) throw std::runtime_error("an edge is on no face");
+        const TopoDS_Face& f = (flip && !second.IsNull()) ? second : first;
+        if (angle) mk.AddDA(d1, d2, e, f);
+        else mk.Add(d1, d2, e, f);
+    }
+    mk.Build();
+    if (!mk.IsDone()) throw std::runtime_error("BRepFilletAPI_MakeChamfer did not complete");
+    TopoDS_Shape result = mk.Shape();
+    if (result.IsNull()) throw std::runtime_error("BRepFilletAPI_MakeChamfer produced no shape");
+    auto out = to_solid(result);
+    std::unordered_map<uint64_t, uint64_t> relay;
+    relay_from_builder(mk, solid, result, relay, BRepTools_History::TRelationType_Modified);
+    relay_into_history(&relay, nullptr, out_history);
+    return out;
+}
+
 std::unique_ptr<std::vector<TopoDS_Wire>> wires_from_edges(const std::vector<TopoDS_Edge>& edges, double tolerance)
 {
     auto near = [tolerance](const gp_Pnt& p, const gp_Pnt& q) { return p.Distance(q) <= tolerance; };

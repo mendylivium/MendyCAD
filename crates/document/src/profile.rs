@@ -189,6 +189,14 @@ pub fn regions(s: &Sketch) -> Vec<Region> {
             }
             EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => {
                 let mut pts = s.spline_samples(ei);
+                // A sketch spline is sampled 12 times between two of its
+                // points; a curve through each sample has as many poles,
+                // and lofts, booleans and meshes of it are slow. Every third
+                // keeps its points and stays within a few thousandths of a
+                // millimetre. An ellipse is left as it is.
+                if matches!(e.kind, EntityKind::Spline { .. }) {
+                    pts = thinned(pts);
+                }
                 if pts.len() < 2 {
                     continue;
                 }
@@ -683,5 +691,124 @@ mod tests {
         assert_eq!(r.len(), 1);
         let area = signed_area(&loop_polygon(&r[0].outer));
         assert!((area - (20.0 + std::f64::consts::PI)).abs() < 0.05, "{area}");
+    }
+}
+
+/// Every third sample of a sketch spline, with both ends (see `regions`).
+fn thinned(pts: Vec<DVec2>) -> Vec<DVec2> {
+    const KEEP: usize = 3;
+    let n = pts.len();
+    if n <= 4 * KEEP {
+        return pts;
+    }
+    let mut out: Vec<DVec2> = pts.iter().step_by(KEEP).copied().collect();
+    if (n - 1) % KEEP != 0 {
+        if (n - 1) % KEEP == 1 {
+            out.pop();
+        }
+        out.push(pts[n - 1]);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------
+// Fill of closed contours (shown shaded in a sketch, as in SolidWorks)
+// ---------------------------------------------------------------------
+
+/// Triangles that fill a region: its outer loop less its holes.
+pub fn fill_triangles(r: &Region) -> Vec<[DVec2; 3]> {
+    let clean = |mut p: Vec<DVec2>, ccw: bool| {
+        p.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        while p.len() > 1 && p[0].distance(p[p.len() - 1]) < 1e-9 {
+            p.pop();
+        }
+        if (signed_area(&p) > 0.0) != ccw {
+            p.reverse();
+        }
+        p
+    };
+    let mut poly = clean(loop_polygon(&r.outer), true);
+    if poly.len() < 3 {
+        return vec![];
+    }
+    // Each hole joined to the outline by a cut to its right-most point, the
+    // right-most holes first (a common way of making one polygon of them).
+    let mut holes: Vec<Vec<DVec2>> = r.holes.iter().map(|h| clean(loop_polygon(h), false)).filter(|h| h.len() >= 3).collect();
+    holes.sort_by(|a, b| {
+        let mx = |h: &Vec<DVec2>| h.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        mx(b).total_cmp(&mx(a))
+    });
+    for h in holes {
+        let (mi, m) = h.iter().enumerate().max_by(|a, b| a.1.x.total_cmp(&b.1.x)).map(|(i, p)| (i, *p)).unwrap();
+        // The nearest point of the outline that can be seen from it.
+        let crosses = |a: DVec2, b: DVec2, poly: &[DVec2]| {
+            let n = poly.len();
+            (0..n).any(|i| {
+                let (c, d) = (poly[i], poly[(i + 1) % n]);
+                if c.distance(a) < 1e-9 || d.distance(a) < 1e-9 || c.distance(b) < 1e-9 || d.distance(b) < 1e-9 {
+                    return false;
+                }
+                let s = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
+                (s(a, b, c) > 0.0) != (s(a, b, d) > 0.0) && (s(c, d, a) > 0.0) != (s(c, d, b) > 0.0)
+            })
+        };
+        let mut order: Vec<usize> = (0..poly.len()).collect();
+        order.sort_by(|a, b| poly[*a].distance(m).total_cmp(&poly[*b].distance(m)));
+        let Some(pi) = order.into_iter().find(|&i| !crosses(m, poly[i], &poly) && !crosses(m, poly[i], &h)) else { continue };
+        let mut joined: Vec<DVec2> = poly[..=pi].to_vec();
+        joined.extend((0..=h.len()).map(|k| h[(mi + k) % h.len()]));
+        joined.push(poly[pi]);
+        joined.extend_from_slice(&poly[pi + 1..]);
+        poly = joined;
+    }
+    ear_clip(&poly)
+}
+
+/// Ear clipping of a counterclockwise polygon (it may touch itself where
+/// holes were joined in).
+fn ear_clip(p: &[DVec2]) -> Vec<[DVec2; 3]> {
+    let mut left: Vec<usize> = (0..p.len()).collect();
+    let mut out = vec![];
+    let mut guard = 0;
+    while left.len() > 3 && guard < 4 * p.len() * p.len() + 16 {
+        guard += 1;
+        let n = left.len();
+        let side = |x: DVec2, y: DVec2, q: DVec2| (y - x).perp_dot(q - x);
+        let ear = (0..n).find(|&i| {
+            let [a, b, c] = [p[left[(i + n - 1) % n]], p[left[i]], p[left[(i + 1) % n]]];
+            side(a, b, c) > 1e-12
+                && left.iter().map(|&q| p[q]).all(|q| q.distance(a) < 1e-9 || q.distance(b) < 1e-9 || q.distance(c) < 1e-9 || side(a, b, q) < 0.0 || side(b, c, q) < 0.0 || side(c, a, q) < 0.0)
+        });
+        // No ear (a bad polygon): drop a point and go on, rather than stop.
+        let i = ear.unwrap_or(0);
+        if ear.is_some() {
+            out.push([p[left[(i + n - 1) % n]], p[left[i]], p[left[(i + 1) % n]]]);
+        }
+        left.remove(i);
+    }
+    if left.len() == 3 && side3(p[left[0]], p[left[1]], p[left[2]]) > 1e-12 {
+        out.push([p[left[0]], p[left[1]], p[left[2]]]);
+    }
+    out
+}
+
+fn side3(a: DVec2, b: DVec2, c: DVec2) -> f64 {
+    (b - a).perp_dot(c - a)
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::*;
+
+    #[test]
+    fn a_square_with_a_round_hole_is_filled_around_it() {
+        let sq = |x0: f64, y0: f64, x1: f64, y1: f64| vec![Seg::Line(DVec2::new(x0, y0), DVec2::new(x1, y0)), Seg::Line(DVec2::new(x1, y0), DVec2::new(x1, y1)), Seg::Line(DVec2::new(x1, y1), DVec2::new(x0, y1)), Seg::Line(DVec2::new(x0, y1), DVec2::new(x0, y0))];
+        let area = |t: &[[DVec2; 3]]| t.iter().map(|[a, b, c]| (b - a).perp_dot(c - a) / 2.0).sum::<f64>();
+        let plain = Region { outer: sq(0., 0., 10., 10.), holes: vec![] };
+        assert!((area(&fill_triangles(&plain)) - 100.0).abs() < 1e-9);
+        let holed = Region { outer: sq(0., 0., 10., 10.), holes: vec![vec![Seg::Circle { center: DVec2::new(5., 5.), radius: 2. }], sq(7., 7., 9., 9.)] };
+        let circle = 64.0 / 2.0 * 4.0 * (std::f64::consts::TAU / 64.0).sin();
+        let a = area(&fill_triangles(&holed));
+        assert!((a - (100.0 - circle - 4.0)).abs() < 1e-6, "{a}");
     }
 }

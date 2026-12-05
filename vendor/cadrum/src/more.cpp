@@ -1357,4 +1357,19 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     return out;
 }
 
+bool solid_valid(const TopoDS_Solid& shape) {
+    return !shape.IsNull() && BRepCheck_Analyzer(shape).IsValid();
+}
+
+Bodies solid_fixed(const TopoDS_Solid& shape) {
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    ShapeFix_Shape fix(shape);
+    fix.Perform();
+    for (TopExp_Explorer x(fix.Shape(), TopAbs_SOLID); x.More(); x.Next()) {
+        TopoDS_Solid s = TopoDS::Solid(x.Current());
+        if (BRepCheck_Analyzer(s).IsValid()) out->push_back(s);
+    }
+    return out;
+}
+
 } // namespace cadrum

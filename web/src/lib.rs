@@ -35,7 +35,7 @@ fn block(radius: f64) -> Document {
     let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
     d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: Default::default() });
     let edge = EdgeRef { mid: DVec3::new(0., 10., 10.), a: DVec3::new(-20., 10., 10.), b: DVec3::new(20., 10., 10.) };
-    d.add_feature(FeatureKind::Fillet { radius, edges: vec![edge], faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius, edges: vec![edge], faces: vec![], more: Default::default() });
     d
 }
 

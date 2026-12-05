@@ -529,3 +529,34 @@ impl Clone for Solid {
 		Solid::new(inner, colormap, Default::default())
 	}
 }
+
+// Mendy CAD: fillets and chamfers beyond one size.
+impl Solid {
+	/// A fillet with a radius at each end of each edge: (start, end).
+	pub fn fillet_edges_radii<'a>(&self, edges: impl IntoIterator<Item = (&'a Edge, f64, f64)>) -> Result<Solid, Error> {
+		let mut edge_vec = ffi::edge_vec_new();
+		let (mut r1, mut r2) = (vec![], vec![]);
+		for (e, a, b) in edges {
+			ffi::edge_vec_push(edge_vec.pin_mut(), &e.inner);
+			r1.push(a);
+			r2.push(b);
+		}
+		let mut history: Vec<u64> = Default::default();
+		let shape = ffi::builder_fillet_radii(&self.inner, &edge_vec, &r1, &r2, &mut history).map_err(|e| Error::Fillet(format!("these radii do not fit the local geometry on {} edge(s): {}", edge_vec.len(), e.what())))?;
+		let colormap = self.remap_colormap(&shape, &history);
+		Ok(Solid::new(shape, colormap, history))
+	}
+
+	/// A chamfer of two distances, or (`angle`) of a distance and an angle in
+	/// radians; `flip` measures the distance on the other face.
+	pub fn chamfer_edges_two<'a>(&self, d1: f64, d2: f64, angle: bool, flip: bool, edges: impl IntoIterator<Item = &'a Edge>) -> Result<Solid, Error> {
+		let mut edge_vec = ffi::edge_vec_new();
+		for e in edges {
+			ffi::edge_vec_push(edge_vec.pin_mut(), &e.inner);
+		}
+		let mut history: Vec<u64> = Default::default();
+		let shape = ffi::builder_chamfer_two(&self.inner, &edge_vec, d1, d2, angle, flip, &mut history).map_err(|e| Error::Chamfer(format!("this chamfer does not fit the local geometry on {} edge(s): {}", edge_vec.len(), e.what())))?;
+		let colormap = self.remap_colormap(&shape, &history);
+		Ok(Solid::new(shape, colormap, history))
+	}
+}

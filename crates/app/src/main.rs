@@ -10,5 +10,11 @@ fn main() {
         mendy_app::mcp::bridge();
         return;
     }
+    // Started by the agent of the chat panel.
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().nth(1).as_deref() == Some("--mcp-chat") {
+        mendy_app::mcp::bridge_for_chat();
+        return;
+    }
     mendy_app::run();
 }

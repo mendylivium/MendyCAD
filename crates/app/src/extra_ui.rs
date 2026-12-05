@@ -31,8 +31,21 @@ pub fn wants_line(cad: &Cad) -> bool {
     })
 }
 
+/// Is a sketch drawn and pickable? Visible ones are, and so is the one the
+/// open command is made from, as in SolidWorks.
+pub fn sketch_shown(cad: &Cad, id: FeatureId) -> bool {
+    cad.doc.visible(id) || cad.pm.as_ref().is_some_and(|p| p.draft.inputs().contains(&id))
+}
+
 /// Sketch lines the open command refers to.
 pub fn line_refs(k: &FeatureKind) -> Vec<(FeatureId, usize)> {
+    if let FeatureKind::Revolve { sketch, axis, edge_axis, .. } = k {
+        return match (edge_axis, axis) {
+            (Some(AxisRef::Sketch(id, e)), _) => vec![(*id, *e)],
+            (None, Some(e)) => vec![(*sketch, *e)],
+            _ => vec![],
+        };
+    }
     let axes = match k {
         FeatureKind::LinearPattern { dir, dir2, .. } => vec![Some(*dir), dir2.map(|d| d.0)],
         FeatureKind::CircularPattern { axis, .. } => vec![Some(*axis)],

@@ -43,9 +43,9 @@ fn sheet(o: &BuildOutput) -> BodyMark { let b = o.bodies.iter().find(|b| b.surfa
     near(area(&o), 1400., 1e-6);
     let e = o.edges.iter().map(|e| e.edge_ref()).find(|e| e.mid.distance(DVec3::new(40., 0., 10.)) < 1e-6).unwrap();
     let mut c = d.clone();
-    c.add_feature(FeatureKind::Chamfer { distance: 5., edges: vec![e], faces: vec![] });
+    c.add_feature(FeatureKind::Chamfer { distance: 5., edges: vec![e], faces: vec![], more: Default::default() });
     near(area(&out(&c)), 20. * (35. + 25. + 50f64.sqrt()), 1e-3);
-    d.add_feature(FeatureKind::Fillet { radius: 5., edges: vec![e], faces: vec![] });
+    d.add_feature(FeatureKind::Fillet { radius: 5., edges: vec![e], faces: vec![], more: Default::default() });
     let o = out(&d);
     near(area(&o), 20. * (35. + 25. + 2.5 * PI), 1e-3);
     for (reverse, both) in [(false, false), (true, false), (false, true)] {
@@ -64,10 +64,10 @@ fn sheet(o: &BuildOutput) -> BodyMark { let b = o.bodies.iter().find(|b| b.surfa
 #[test] fn surfaces_are_repeated_and_exported() {
     let (mut d, id) = angle();
     let one = d.clone();
-    d.add_feature(FeatureKind::LinearPattern { features: vec![id], dir: AxisRef::Std(StdAxis::Z), reverse: false, spacing: 30., count: 3, dir2: None });
+    d.add_feature(FeatureKind::LinearPattern { features: vec![id], dir: AxisRef::Std(StdAxis::Z), reverse: false, spacing: 30., count: 3, dir2: None, more: Default::default() });
     near(area(&out(&d)), 4200., 1e-6);
     let mut c = one.clone();
-    c.add_feature(FeatureKind::CircularPattern { features: vec![id], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 4, equal_spacing: true });
+    c.add_feature(FeatureKind::CircularPattern { features: vec![id], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 4, equal_spacing: true, more: Default::default() });
     near(area(&out(&c)), 5600., 1e-6);
     for features in [vec![], vec![id]] {
         let mut m = one.clone();
@@ -92,7 +92,7 @@ fn cone() -> Document {
     let (a, b) = (s.add_point(v(0., -5.)), s.add_point(v(0., 50.)));
     s.add_line(a, b, true);
     let s = on(&mut d, front(), s);
-    d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None });
+    d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None, edge_axis: None, more: Default::default() });
     d
 }
 
@@ -142,7 +142,7 @@ fn cone() -> Document {
         let (p, q) = (s.add_point(v(0., -30.)), s.add_point(v(0., 30.)));
         s.add_line(p, q, true);
         let s = on(&mut d, front(), s);
-        d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None });
+        d.add_feature(FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None, edge_axis: None, more: Default::default() });
         let o = out(&d);
         let was = o.volume;
         near(was, 4. / 3. * PI * 8000., 1.);

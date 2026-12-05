@@ -145,6 +145,23 @@ std::unique_ptr<TopoDS_Solid> builder_chamfer(
     double distance,
     rust::Vec<uint64_t>& out_history);
 
+// Mendy CAD: per-edge fillet radii (r1 at the start, r2 at the end), and
+// chamfers of two distances or of a distance and an angle.
+std::unique_ptr<TopoDS_Solid> builder_fillet_radii(
+    const TopoDS_Solid& solid,
+    const std::vector<TopoDS_Edge>& edges,
+    rust::Slice<const double> r1,
+    rust::Slice<const double> r2,
+    rust::Vec<uint64_t>& out_history);
+std::unique_ptr<TopoDS_Solid> builder_chamfer_two(
+    const TopoDS_Solid& solid,
+    const std::vector<TopoDS_Edge>& edges,
+    double d1,
+    double d2,
+    bool angle,
+    bool flip,
+    rust::Vec<uint64_t>& out_history);
+
 // ==================== Transforms (solid → solid, no history) ====================
 //
 // 3D transforms. translate/rotate use TopLoc_Location and preserve TShape*

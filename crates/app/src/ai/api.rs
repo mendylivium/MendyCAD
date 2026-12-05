@@ -20,7 +20,10 @@ pub struct Way {
     pub key: String,
     pub model: String,
     pub effort: String,
-    pub ask_first: bool,
+    /// How freely it may act (`ai::ASK`, `EDITS`, `ALL`), and whose that
+    /// is (the provider), for what is always allowed.
+    pub approval: u8,
+    pub who: String,
     pub pictures: bool,
     /// Only the main tools, and a way to ask for more.
     pub light: bool,
@@ -83,20 +86,12 @@ fn modern(model: &str) -> bool {
 }
 
 fn tools(way: &Way) -> Vec<Value> {
-    let mut list: Vec<Value> = crate::mcp::tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").filter(|t| super::useful(t["name"].as_str().unwrap_or_default())).collect();
+    // The compact way (as SolidCraft's): a few tools whole, the rest as
+    // commands looked up when needed.
     if way.light {
-        let more = super::chat().more_tools.clone();
-        let (main, rest): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|t| {
-            let n = t["name"].as_str().unwrap_or_default();
-            super::MAIN_TOOLS.contains(&n) || more.iter().any(|m| m == n)
-        });
-        list = main;
-        if !rest.is_empty() {
-            let names: Vec<&str> = rest.iter().filter_map(|t| t["name"].as_str()).collect();
-            list.push(json!({ "name": "more_tools", "description": format!("Only the main tools are here, to save tokens. These others can be added: {}. Ask for the ones you need; they are there from your next reply on.", names.join(", ")), "inputSchema": { "type": "object", "properties": { "names": { "type": "array", "items": { "type": "string" } } }, "required": ["names"] } }));
-        }
+        return crate::mcp::compact_tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").collect();
     }
-    list
+    crate::mcp::tool_list().into_iter().filter(|t| way.pictures && !blind(way) || t["name"] != "render_view").filter(|t| super::useful(t["name"].as_str().unwrap_or_default())).collect()
 }
 
 /// The request: the rest of the address, headers, and what is sent.
@@ -107,7 +102,7 @@ fn request(way: &Way, history: &[Value]) -> (&'static str, Vec<(&'static str, St
             head.push(("x-api-key", way.key.clone()));
             head.push(("anthropic-version", VERSION.into()));
             let list: Vec<Value> = tools(way).into_iter().map(|t| json!({ "name": t["name"], "description": t["description"], "input_schema": t["inputSchema"], "eager_input_streaming": true })).collect();
-            let mut b = json!({ "model": way.model, "max_tokens": 32000, "stream": true, "system": super::instructions(), "tools": list, "messages": history, "cache_control": { "type": "ephemeral" } });
+            let mut b = json!({ "model": way.model, "max_tokens": 32000, "stream": true, "system": super::instructions(way.light), "tools": list, "messages": history, "cache_control": { "type": "ephemeral" } });
             if modern(&way.model) {
                 let haiku = way.model.contains("haiku");
                 b["thinking"] = json!({ "type": "adaptive" });
@@ -127,11 +122,11 @@ fn request(way: &Way, history: &[Value]) -> (&'static str, Vec<(&'static str, St
                 head.push(("authorization", format!("Bearer {}", way.key)));
             }
             let list: Vec<Value> = tools(way).into_iter().map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })).collect();
-            let mut messages = vec![json!({ "role": "system", "content": super::instructions() })];
+            let mut messages = vec![json!({ "role": "system", "content": super::instructions(way.light) })];
             // Claude through OpenRouter keeps the tools and the instructions,
             // which come first each time, if asked to.
             if way.model.contains("claude") || way.model.starts_with("anthropic/") {
-                messages[0]["content"] = json!([{ "type": "text", "text": super::instructions(), "cache_control": { "type": "ephemeral" } }]);
+                messages[0]["content"] = json!([{ "type": "text", "text": super::instructions(way.light), "cache_control": { "type": "ephemeral" } }]);
             }
             messages.extend_from_slice(history);
             if blind(way) {

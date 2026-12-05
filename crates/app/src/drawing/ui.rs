@@ -2256,7 +2256,23 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
         }
         Tool::Section if dwg.clicks.len() == 2 => {
             p.line_segment([px(dwg.clicks[0]), px(dwg.clicks[1])], blue);
-            p.circle_stroke(px(q), 4.0, blue);
+            // Where the view will go, following the mouse, as for a
+            // projected view.
+            match on {
+                Some(w) => {
+                    let (a, b) = (dwg.clicks[0], dwg.clicks[1]);
+                    let n = (b - a).normalize_or(DVec2::X).perp();
+                    let dir = if (q - a).dot(n) >= 0.0 { n } else { -n };
+                    let k = sheet.scale_of(w);
+                    let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
+                    let pos = beside(cad, w, k, r, u, dir, q);
+                    let (_, c) = extent(cad, r, u);
+                    frame(r, u, k, pos + c * k);
+                }
+                None => {
+                    p.circle_stroke(px(q), 4.0, blue);
+                }
+            }
         }
         Tool::Section if dwg.clicks.len() == 1 => {
             p.line_segment([px(dwg.clicks[0]), px(straight(dwg.clicks[0], snap(dwg, q)))], blue);

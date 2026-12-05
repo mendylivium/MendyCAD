@@ -240,6 +240,9 @@ impl Rig {
     r.block();
     commands::start_command(r.cad(), CadCmd::HoleWizard);
     r.step();
+    // The Type tab comes first: a click on the model picks nothing yet.
+    assert_eq!(r.cad().pm.as_ref().unwrap().focus, PmFocus::Idle);
+    r.cad().pm.as_mut().unwrap().focus = PmFocus::HoleFace;
     r.click(5., 3., 10.);
     assert!(r.cad().sketch.is_some());
     r.click(8., 4., 10.);
@@ -1424,4 +1427,332 @@ fn bodies_keep_the_names_they_are_given() {
     r.cad().rename_body(0, "");
     assert_eq!(r.cad().body_name(0), "Boss-Extrude1");
     assert!(r.cad().doc.body_names.is_empty());
+}
+
+/// Draw a PropertyManager, as the window would, a few frames, without a
+/// screen. Returns what it draws, in words.
+pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> String {
+    let ctx = bevy_egui::egui::Context::default();
+    let mut words = String::new();
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(Default::default(), |ui| f(ui, cad));
+        // No screen takes the font pictures.
+        out.textures_delta.clear();
+        words.clear();
+        for s in out.shapes {
+            if let bevy_egui::egui::epaint::Shape::Text(t) = s.shape {
+                words += t.galley.text();
+                words += "|";
+            }
+        }
+    }
+    words
+}
+
+/// The parameters added after comparing with SolidCraft and SolidWorks: each
+/// PropertyManager shows them, and what is set there builds.
+#[test] fn new_feature_parameters_in_their_property_managers() {
+    let mut r = Rig::new();
+    r.block();
+    let top_edge = |_: &mut Cad| EdgeRef { mid: DVec3::new(0., 10., 10.), a: DVec3::new(-20., 10., 10.), b: DVec3::new(20., 10., 10.) };
+    // Chamfer: the three types.
+    commands::start_command(r.cad(), CadCmd::Chamfer);
+    let e = top_edge(r.cad());
+    if let Some(FeatureKind::Chamfer { edges, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
+        edges.push(e);
+    }
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Angle Distance") && w.contains("Distance Distance"), "{w}");
+    if let Some(FeatureKind::Chamfer { distance, more, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
+        *distance = 1.;
+        more.kind = ChamferKind::DistanceDistance;
+    }
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Distance 2") && w.contains("Flip direction"), "{w}");
+    r.step();
+    assert!(r.cad().pm.as_ref().unwrap().error.is_none(), "{:?}", r.cad().pm.as_ref().unwrap().error);
+    commands::commit_pm(r.cad());
+    r.step();
+    // Distance 2 started as distance 1: an equal chamfer of 1.
+    r.vol(8000. - 20.);
+    // Fillet: Variable Size and Multiple Radius.
+    r.cad().undo();
+    r.step();
+    commands::start_command(r.cad(), CadCmd::Fillet);
+    let e = top_edge(r.cad());
+    if let Some(FeatureKind::Fillet { edges, more, radius, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
+        edges.push(e);
+        *radius = 1.;
+        more.end_radius = Some(3.);
+    }
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Variable Size") && w.contains("End radius") && w.contains("Multiple radius fillet"), "{w}");
+    r.step();
+    assert!(r.cad().pm.as_ref().unwrap().error.is_none() && r.cad().preview_tool.is_some(), "no preview of the variable fillet");
+    // Only the new faces are yellow, with their edges.
+    assert!(!r.cad().preview_lines.is_empty());
+    commands::cancel_pm(r.cad());
+    r.step();
+    // Revolve: Direction 2 and Thin Feature are there.
+    commands::start_command(r.cad(), CadCmd::RevolveBoss);
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Direction 2") && w.contains("Thin Feature") && w.contains("Axis of Revolution"), "{w}");
+    commands::cancel_pm(r.cad());
+    // Patterns: Instances to Skip.
+    for cmd in [CadCmd::LinearPattern, CadCmd::CircularPattern] {
+        commands::start_command(r.cad(), cmd);
+        let w = draw(r.cad(), crate::ui::property_manager);
+        assert!(w.contains("Instances to Skip"), "{w}");
+        commands::cancel_pm(r.cad());
+    }
+    // Hole Wizard: the Type tab first, with ISO sizes and fits.
+    commands::start_command(r.cad(), CadCmd::HoleWizard);
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Positions") && w.contains("ISO") && w.contains("Fit") && w.contains("M6"), "{w}");
+    commands::cancel_pm(r.cad());
+    // Extrude, up to a surface: Offset distance.
+    commands::start_command(r.cad(), CadCmd::ExtrudeCut);
+    if let Some(FeatureKind::Extrude { params, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
+        params.end = EndCondition::UpToSurface;
+    }
+    let w = draw(r.cad(), crate::ui::property_manager);
+    assert!(w.contains("Offset distance"), "{w}");
+    commands::cancel_pm(r.cad());
+    // Sketch patterns: directions, center and instances to skip.
+    r.front_sketch();
+    let l = { let s = r.cad().active_sketch_mut().unwrap(); let (a, b) = (s.add_point(DVec2::new(30., 0.)), s.add_point(DVec2::new(35., 0.))); s.add_line(a, b, false) };
+    r.cad().selection = vec![Sel::SkEntity(l)];
+    sketch_mode::start_xform(r.cad(), Xform::Linear);
+    let w = draw(r.cad(), crate::ui::sketch_pm);
+    assert!(w.contains("Direction 1") && w.contains("Direction 2") && w.contains("Instances to Skip") && w.contains("X-axis"), "{w}");
+    r.cad().xform.dirs[0].count = 3;
+    r.cad().xform.skip = vec![(1, 0)];
+    sketch_mode::apply_xform(r.cad(), Xform::Linear);
+    // The seed and one copy: the second instance was skipped.
+    let lines = r.cad().active_sketch().unwrap().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).count();
+    assert!(lines >= 2);
+    r.cad().selection = vec![Sel::SkEntity(l)];
+    sketch_mode::start_xform(r.cad(), Xform::Circular);
+    let w = draw(r.cad(), crate::ui::sketch_pm);
+    // The radius shows as its value, by an icon.
+    assert!(w.contains("Equal spacing") && w.contains("32.50") && w.contains("Arc Angle") && w.contains("Center X"), "{w}");
+}
+
+
+/// While a sketch is edited, the other sketches shown can be picked like
+/// model edges: converted, and followed when they change.
+#[test] fn other_sketches_can_be_converted_and_followed() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    let c = {
+        let s = r.cad().active_sketch_mut().unwrap();
+        let p = s.add_point(DVec2::new(10., 0.));
+        s.add_entity(EntityKind::Circle { center: p, radius: 4. }, false)
+    };
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    let first = r.cad().doc.features[0].id;
+    commands::start_sketch(r.cad(), PlaneRef::Std(StdPlane::Front), AfterSketch::None);
+    r.step();
+    assert!(r.cad().out.edges.iter().any(|e| e.solid == usize::MAX), "the first sketch is not offered");
+    r.tool(SketchTool::Convert);
+    r.click(14., 0., 0.);
+    r.key(KeyCode::Enter);
+    let converted = r.sk().live_entities().filter(|(_, e)| e.converted.is_some() && !matches!(e.kind, EntityKind::Point { .. })).count();
+    assert!(converted >= 1, "nothing converted: {:?}", r.sk().live_entities().map(|e| e.1.kind).collect::<Vec<_>>());
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    // Larger in the first sketch: the converted one follows.
+    if let Some(EntityKind::Circle { radius, .. }) = r.cad().doc.sketch_mut(first).map(|s| &mut s.entities[c].kind) {
+        *radius = 6.;
+    }
+    r.cad().needs_rebuild = true;
+    r.step();
+    let second = r.cad().doc.features[1].id;
+    let sk = r.cad().doc.sketch(second).unwrap().clone();
+    let far = sk.live_entities().filter(|(_, e)| e.converted.is_some()).flat_map(|(e, _)| mendy_document::sketch_ops::entity_samples(&sk, e)).map(|p| p.distance(DVec2::new(10., 0.))).fold(0.0f64, f64::max);
+    assert!((far - 6.).abs() < 0.05, "the converted circle did not follow: {far}");
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+}
+
+/// A wooden cabinet of four drawers on slides, with knobs (1000 wide, 400
+/// deep, 1000 high): parts, assembly and drawing, made the way a user or
+/// the AI makes them, through the commands. Files go to DRAWER_OUT.
+#[test]
+#[ignore]
+fn design_drawer_cabinet() {
+    let out = std::env::var("DRAWER_OUT").unwrap_or_else(|_| std::env::temp_dir().join("drawer").to_string_lossy().into_owned());
+    let _ = std::fs::create_dir_all(&out);
+    let mut r = Rig::new();
+    let mut step = |r: &mut Rig, tool: &str, args: serde_json::Value| -> serde_json::Value {
+        let mut k = r.0.remove_non_send::<KernelRes>().unwrap();
+        let v = crate::mcp::perform(r.cad(), &mut k.0, tool, &args);
+        r.0.insert_non_send(k);
+        let text: String = v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join(" ");
+        println!("{tool}: {}", text.chars().take(240).collect::<String>());
+        assert!(v["isError"] != true, "{tool} {args}: {text}");
+        r.step();
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+    };
+    let path = |n: &str| format!("{out}/{n}");
+    let vol = |r: &mut Rig| r.cad().out.volume;
+    let face = |r: &mut Rig, n: DVec3, at: f64| r.cad().out.faces.iter().position(|f| f.planar && f.normal.dot(n) > 0.999 && (f.center.dot(n) - at).abs() < 1e-6).expect("face");
+
+    // Cabinet: sides, top and bottom of 18 mm board, a 6 mm back.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-500, 0], "width": 1000, "height": 1000 }, { "type": "rectangle", "corner": [-482, 18], "width": 964, "height": 964 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 400 }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-482, 18], "width": 964, "height": 964 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch2", "depth": 6 }));
+    let want = (1e6 - 964.0 * 964.0) * 400.0 + 964.0 * 964.0 * 6.0;
+    assert!((vol(&mut r) - want).abs() < 1.0, "cabinet {} vs {want}", vol(&mut r));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "Oak", "appearance": "oak" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Cabinet.mendy"), "overwrite": true }));
+
+    // Drawer: a box with 12 mm walls behind an 18 mm front, a hole for the knob.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-469, 20], "width": 938, "height": 180 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 340, "reverse": true }));
+    let top = face(&mut r, DVec3::Y, 200.0);
+    step(&mut r, "shell", serde_json::json!({ "thickness": 12, "faces": [top] }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-480, 0], "width": 960, "height": 238.5 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch2", "depth": 18 }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "circle", "center": [0, 119.25], "diameter": 5 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch3", "cut": true, "depth": 30, "depth2": 18 }));
+    let shell_vol = 938.0 * 180.0 * 340.0 - (938.0 - 24.0) * (180.0 - 12.0) * (340.0 - 24.0);
+    let want = shell_vol + 960.0 * 238.5 * 18.0 - std::f64::consts::PI * 6.25 * 30.0;
+    assert!((vol(&mut r) - want).abs() < 1.0, "drawer {} vs {want}", vol(&mut r));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "Oak", "appearance": "oak" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer.mendy"), "overwrite": true }));
+
+    // Slide: a steel rail.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [0, 0], "width": 12.7, "height": 45 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 340, "reverse": true }));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "AISI 304 Stainless", "appearance": "polished steel" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Slide.mendy"), "overwrite": true }));
+
+    // Knob: turned, its profile closed by the centerline.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "polyline", "points": [[0, 0], [6, 0], [6, 12], [14, 18], [16, 24], [14, 30], [0, 30]] }, { "type": "line", "from": [0, -5], "to": [0, 40], "construction": true }] }));
+    step(&mut r, "revolve", serde_json::json!({ "sketch": "Sketch1" }));
+    assert!(vol(&mut r) > 10000.0, "knob {}", vol(&mut r));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "Brass", "appearance": "polished brass" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Knob.mendy"), "overwrite": true }));
+
+    // Assembly.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "assembly", "discard_changes": true }));
+    step(&mut r, "insert_component", serde_json::json!({ "path": path("Cabinet.mendy"), "position": [0, 0, 0], "fixed": true }));
+    for i in 0..4 {
+        let y = 18.0 + 2.0 + i as f64 * 240.5;
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Drawer.mendy"), "position": [0, y, 382] }));
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide.mendy"), "position": [-482, y + 87.5, 382] }));
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide.mendy"), "position": [469.3, y + 87.5, 382] }));
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Knob.mendy"), "position": [0, y + 119.25, 400] }));
+        step(&mut r, "move_component", serde_json::json!({ "component": format!("Knob<{}>", i + 1), "rotation_deg": [90, 0, 0], "position": [0, y + 119.25, 400] }));
+    }
+    let state = step(&mut r, "get_state", serde_json::json!({}));
+    println!("{state}");
+    let clash = step(&mut r, "check_interference", serde_json::json!({}));
+    println!("interference: {clash}");
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer Cabinet.mendyasm"), "overwrite": true }));
+    step(&mut r, "make_drawing", serde_json::json!({ "dimensions": true }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer Cabinet.mendydrw"), "overwrite": true }));
+    step(&mut r, "export", serde_json::json!({ "path": path("Drawer Cabinet.pdf"), "overwrite": true }));
+}
+
+/// The drawer cabinet with mates, so that the drawers slide, and a motion
+/// study that opens them one after another and closes them. Files go to
+/// DRAWER_OUT, after `design_drawer_cabinet`.
+#[test]
+#[ignore]
+fn design_drawer_motion() {
+    design_drawer_cabinet();
+    let out = std::env::var("DRAWER_OUT").unwrap_or_else(|_| std::env::temp_dir().join("drawer").to_string_lossy().into_owned());
+    let mut r = Rig::new();
+    let step = |r: &mut Rig, tool: &str, args: serde_json::Value| -> serde_json::Value {
+        let mut k = r.0.remove_non_send::<KernelRes>().unwrap();
+        let v = crate::mcp::perform(r.cad(), &mut k.0, tool, &args);
+        r.0.insert_non_send(k);
+        let text: String = v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join(" ");
+        println!("{tool}: {}", text.chars().take(200).collect::<String>());
+        assert!(v["isError"] != true, "{tool} {args}: {text}");
+        r.step();
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))
+    };
+    let path = |n: &str| format!("{out}/{n}");
+    // The slide in two: a channel on the cabinet, and a rail on the drawer in it.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "polyline", "closed": true, "points": [[0, 0], [12.7, 0], [12.7, 5], [6.35, 5], [6.35, 40], [12.7, 40], [12.7, 45], [0, 45]] }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 340, "reverse": true }));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "AISI 304 Stainless", "appearance": "polished steel" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Slide Channel.mendy"), "overwrite": true }));
+    step(&mut r, "new_document", serde_json::json!({ "kind": "part", "discard_changes": true }));
+    step(&mut r, "create_sketch", serde_json::json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [0, 0], "width": 6, "height": 33 }] }));
+    step(&mut r, "extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 330, "reverse": true }));
+    step(&mut r, "set_appearance", serde_json::json!({ "material": "AISI 304 Stainless", "appearance": "brushed aluminum" }));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Slide Rail.mendy"), "overwrite": true }));
+
+    // The assembly: placed roughly, then put where they belong by mates.
+    step(&mut r, "new_document", serde_json::json!({ "kind": "assembly", "discard_changes": true }));
+    step(&mut r, "insert_component", serde_json::json!({ "path": path("Cabinet.mendy"), "position": [0, 0, 0], "fixed": true }));
+    let closed = 382.0;
+    for i in 0..4 {
+        let n = i + 1;
+        let y = 20.0 + i as f64 * 240.5;
+        let drawer = format!("Drawer<{n}>");
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Drawer.mendy"), "position": [3, y + 5.0, closed - 10.0] }));
+        // Centered, at its height, and its front from the cabinet's front plane: the one that moves.
+        step(&mut r, "add_mate", serde_json::json!({ "kind": "coincident", "a": { "component": drawer, "plane": "right" }, "b": { "component": "Cabinet<1>", "plane": "right" } }));
+        step(&mut r, "add_mate", serde_json::json!({ "kind": "distance", "a": { "component": drawer, "plane": "top" }, "b": { "component": "Cabinet<1>", "plane": "top" }, "value": y }));
+        step(&mut r, "add_mate", serde_json::json!({ "kind": "distance", "a": { "component": drawer, "plane": "front" }, "b": { "component": "Cabinet<1>", "plane": "front" }, "value": closed }));
+        // Channels fixed to the cabinet (the right one turned round), rails to the drawer.
+        let sy = y + 87.5;
+        let ch = 2 * i + 1;
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide Channel.mendy"), "position": [-482, sy, closed] }));
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide Channel.mendy"), "position": [482, sy, closed - 340.0] }));
+        step(&mut r, "move_component", serde_json::json!({ "component": format!("Slide Channel<{}>", ch + 1), "rotation_deg": [0, 180, 0], "position": [482, sy, closed - 340.0] }));
+        for c in [ch, ch + 1] {
+            step(&mut r, "add_mate", serde_json::json!({ "kind": "lock", "a": { "component": format!("Slide Channel<{c}>") }, "b": { "component": "Cabinet<1>" } }));
+        }
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide Rail.mendy"), "position": [-475.55, sy + 6.0, closed - 5.0] }));
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Slide Rail.mendy"), "position": [469.55, sy + 6.0, closed - 5.0] }));
+        for c in [ch, ch + 1] {
+            step(&mut r, "add_mate", serde_json::json!({ "kind": "lock", "a": { "component": format!("Slide Rail<{c}>") }, "b": { "component": drawer } }));
+        }
+        step(&mut r, "insert_component", serde_json::json!({ "path": path("Knob.mendy"), "position": [0, y + 119.25, 400] }));
+        step(&mut r, "move_component", serde_json::json!({ "component": format!("Knob<{n}>"), "rotation_deg": [90, 0, 0], "position": [0, y + 119.25, 400] }));
+        step(&mut r, "add_mate", serde_json::json!({ "kind": "lock", "a": { "component": format!("Knob<{n}>") }, "b": { "component": drawer } }));
+    }
+    let state = step(&mut r, "get_state", serde_json::json!({}));
+    let comps = state["components"].as_array().unwrap().clone();
+    let at = |name: &str| comps.iter().find(|c| c["name"] == name).map(|c| c["position"].clone()).unwrap();
+    for i in 0..4 {
+        let p = at(&format!("Drawer<{}>", i + 1));
+        let y = 20.0 + i as f64 * 240.5;
+        assert!((p[0].as_f64().unwrap()).abs() < 1e-6 && (p[1].as_f64().unwrap() - y).abs() < 1e-6 && (p[2].as_f64().unwrap() - closed).abs() < 1e-6, "Drawer<{}> at {p}", i + 1);
+    }
+    let clash = step(&mut r, "check_interference", serde_json::json!({}));
+    assert!(clash["overlaps"].as_array().is_some_and(|l| l.is_empty()), "{clash}");
+    let mates: Vec<String> = state["mates"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str().map(String::from)).collect();
+    println!("mates: {mates:?}");
+    // The motion: the drawers open one after another, a second each, stay
+    // open, then close together.
+    let fronts: Vec<String> = state["mates"].as_array().unwrap().iter().filter(|m| m["kind"].as_str().is_some_and(|k| k.eq_ignore_ascii_case("distance")) && m["value"].as_f64().is_some_and(|v| (v - closed).abs() < 1e-6)).filter_map(|m| m["name"].as_str().map(String::from)).collect();
+    assert_eq!(fronts.len(), 4, "{:?}", state["mates"]);
+    for (i, m) in fronts.iter().enumerate() {
+        let t0 = 0.5 + i as f64 * 1.0;
+        for (t, v) in [(0.0, closed), (t0, closed), (t0 + 1.0, closed + 300.0), (5.5, closed + 300.0), (7.0, closed)] {
+            step(&mut r, "add_motion_key", serde_json::json!({ "time": t, "mate": m, "value": v }));
+        }
+    }
+    let run = step(&mut r, "run_motion", serde_json::json!({ "duration": 7.5, "fps": 30, "times": [0.0, 2.5, 6.0], "show_at": 0.0 }));
+    // At 2.5 s the first two are out by 300, the others in; rails and knobs go along.
+    let pos = |k: usize, name: &str| run["at"][k]["components"].as_array().unwrap().iter().find(|c| c["name"] == name).map(|c| c["position"][2].as_f64().unwrap()).unwrap();
+    for (name, z) in [("Drawer<1>", closed + 300.0), ("Drawer<2>", closed + 300.0), ("Drawer<3>", closed), ("Drawer<4>", closed), ("Slide Rail<1>", closed - 5.0 + 300.0), ("Knob<1>", 700.0), ("Slide Channel<1>", closed), ("Knob<4>", 400.0)] {
+        assert!((pos(1, name) - z).abs() < 1e-3, "{name} at 2.5 s: {} not {z}", pos(1, name));
+    }
+    // At 6 s they are all on their way back in.
+    assert!(pos(2, "Drawer<1>") < closed + 300.0 - 1.0 && pos(2, "Drawer<1>") > closed, "{}", pos(2, "Drawer<1>"));
+    step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer Cabinet Motion.mendyasm"), "overwrite": true }));
 }

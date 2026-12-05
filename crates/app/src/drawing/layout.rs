@@ -1211,9 +1211,23 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<(DimKey, DVec2)> 
                 let Some((lo, _)) = s.doc.sketch(*sketch).and_then(|x| x.bounds()) else { continue };
                 let Some(fr) = s.out.frames.get(sketch) else { continue };
                 let base = w.flat(fr.to_world(lo));
-                // Beside the view, clear of its outline.
+                // Beside the view, clear of its whole outline (not only of
+                // its own sketch, which may lie inside it), one after another.
                 let side = w.flat(fr.normal()).perp().normalize_or(DVec2::X);
-                let at = base - side * (12.0 / a.k);
+                let (blo, bhi) = (shown.p.lo, shown.p.hi);
+                let reach_of = |away: DVec2| [blo, bhi, v(blo.x, bhi.y), v(bhi.x, blo.y)].into_iter().map(|c| (c - base).dot(away)).fold(0.0f64, f64::max);
+                // On the nearer side of the view (the other may have a view
+                // beside it), unless that runs off the sheet's frame.
+                let paper = sheet.paper.size();
+                let on_sheet = |away: DVec2| {
+                    let p = w.to_sheet(base + away * (reach_of(away) + 30.0 / a.k), a.k);
+                    p.x > 15.0 && p.y > 15.0 && p.x < paper.x - 15.0 && p.y < paper.y - 15.0
+                };
+                let near = if reach_of(side) < reach_of(-side) { side } else { -side };
+                let away = if on_sheet(near) || !on_sheet(-near) { near } else { -near };
+                let reach = reach_of(away);
+                let earlier = out.iter().filter(|(k, _): &&(DimKey, DVec2)| matches!(s.doc.get(k.feature).map(|f| &f.kind), Some(FeatureKind::Extrude { .. }))).count();
+                let at = base + away * (reach + (12.0 + 9.0 * earlier as f64) / a.k);
                 let key = DimKey { feature: f.id, index: 1 };
                 if model_dim(s, &a, key, at).is_some() {
                     out.push((key, at));

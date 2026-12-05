@@ -26,6 +26,8 @@ pub struct Attachment {
     /// Where it is in the model, in which document, and its number.
     pub pin: Option<(DVec3, String)>,
     pub number: usize,
+    /// A file given to a coding agent by its path, which it reads itself.
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// A message of the user.
@@ -189,7 +191,7 @@ pub(super) fn attach(cad: &mut Cad, vi: &ViewInfo, c: AiComment, title: String) 
     let text = format!("Comment {number} of the user, on {about}. Indices are those of when it was written; if the model has changed since, find the place by its geometry.{seen}\nThe comment: {}", c.text.trim());
     let pin = c.point.map(|p| (p, cad.doc.name.clone()));
     let short: String = c.text.trim().replace('\n', " ");
-    chat().attached.push(Attachment { title: format!("{title}: {short}"), text, image, pin, number });
+    chat().attached.push(Attachment { title: format!("{title}: {short}"), text, image, pin, number, path: None });
 }
 
 /// Numbered pins where the comments are that were not sent yet.
@@ -206,6 +208,22 @@ pub fn pins(painter: &egui::Painter, cad: &Cad, vi: &ViewInfo) {
         painter.add(egui::Shape::convex_polygon(vec![tip, c + vec2(-6.0, 5.0), c + vec2(6.0, 5.0)], RED, Stroke::NONE));
         painter.circle(c, 11.0, RED, Stroke::new(1.5, Color32::WHITE));
         painter.text(c, egui::Align2::CENTER_CENTER, t, FontId::proportional(12.5), Color32::WHITE);
+    }
+}
+
+/// Attach files of any kind for a coding agent: it gets each one's name, size
+/// and path, and reads it with its own read tool, which may read only these
+/// (as SolidCraft does). Pictures go along as pictures too.
+pub fn pick_by_path() {
+    let Some(paths) = rfd::FileDialog::new().pick_files() else { return };
+    let mut c = chat();
+    for p in paths.into_iter().take(200) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let size = std::fs::metadata(&p).map_or(0, |m| m.len());
+        let picture = ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|e| name.to_lowercase().ends_with(&format!(".{e}")));
+        let image = if picture && size <= 40 << 20 { std::fs::read(&p).ok().and_then(|b| file(&name, b).ok()).and_then(|a| a.image) } else { None };
+        let text = format!("A file the user attached by path: {} ({} bytes). Read it with your read tool if you need what is in it.", p.display(), size);
+        c.attached.push(Attachment { title: name, text, image, pin: None, number: 0, path: Some(p) });
     }
 }
 
@@ -236,7 +254,7 @@ pub(super) fn file(name: &str, bytes: Vec<u8>) -> Result<Attachment, String> {
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
         _ => None,
     };
-    let made = |text: String, image| Attachment { title: name.to_string(), text, image, pin: None, number: 0 };
+    let made = |text: String, image| Attachment { title: name.to_string(), text, image, pin: None, number: 0, path: None };
     if let Some(m) = mime {
         let image = if bytes.len() <= MOST_PICTURE { (m.to_string(), mcp::base64(&bytes)) } else { smaller(m, &bytes)? };
         return Ok(made(format!("A picture that the user attached: {name}"), Some(image)));
