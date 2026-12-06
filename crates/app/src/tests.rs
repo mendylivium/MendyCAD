@@ -1210,6 +1210,128 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
     assert!(Document::from_json(&v.to_string()).unwrap().paints.is_empty());
 }
 
+#[test] fn appearance_dropped_on_face_body_or_part() {
+    use crate::looks_ui::{Dropped, Level, dropped_on};
+    use mendy_document::looks::find;
+    let mut r = Rig::new();
+    r.block();
+    r.click(5., 3., 10.);
+    let Some(Sel::Face(f)) = r.cad().selection.first().copied() else { panic!() };
+    let drop = |r: &mut Rig, name: &str, level: Level| {
+        dropped_on(r.cad(), &Dropped { look: find(name).unwrap(), face: f, at: Default::default() }, level);
+        crate::looks::resolve(r.cad());
+    };
+    let undo = r.cad().undo.len();
+    drop(&mut r, "chrome", Level::Face);
+    assert_eq!(r.cad().looks.of(f).unwrap().name, "chrome");
+    assert_eq!(r.cad().looks.face.iter().filter(|x| **x > 0).count(), 1);
+    drop(&mut r, "matte rubber", Level::Body);
+    drop(&mut r, "oak", Level::Part);
+    // One step each; the face stays stronger than the body and the part.
+    assert_eq!(r.cad().undo.len(), undo + 3);
+    assert_eq!(r.cad().looks.of(f).unwrap().name, "chrome");
+    assert_eq!(r.cad().looks.of((f + 1) % 6).unwrap().name, "matte rubber");
+    assert_eq!(r.cad().doc.look.as_ref().unwrap().name, "oak");
+    r.cad().undo();
+    assert!(r.cad().doc.look.is_none());
+}
+
+#[test] fn appearance_dropped_on_a_part_of_an_assembly() {
+    use crate::looks_ui::{Dropped, Level, dropped_on};
+    use mendy_document::looks::find;
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.insert_block();
+    r.insert_block();
+    let part = r.cad().asm.as_ref().unwrap().a.comps[0].part;
+    assert_eq!(r.cad().asm.as_ref().unwrap().a.comps[1].part, part);
+    let built = r.cad().asm.as_ref().unwrap().built(part).unwrap();
+    let faces = r.cad().out.faces.len() / 2;
+    let drop = |r: &mut Rig, name: &str, level: Level| {
+        dropped_on(r.cad(), &Dropped { look: find(name).unwrap(), face: 2, at: Default::default() }, level);
+        r.step();
+        crate::looks::resolve(r.cad());
+    };
+    drop(&mut r, "chrome", Level::Face);
+    // In the part: on that face of both of its components.
+    let asm = r.cad().asm.as_ref().unwrap();
+    assert_eq!(asm.a.slot(part).unwrap().doc.paints.len(), 1);
+    assert!(asm.a.slot(part).unwrap().dirty && r.cad().dirty_file);
+    assert_eq!(r.cad().looks.of(2).unwrap().name, "chrome");
+    assert_eq!(r.cad().looks.of(faces + 2).unwrap().name, "chrome");
+    assert!(r.cad().looks.of(3).is_none());
+    // Not built again for it.
+    assert!(std::sync::Arc::ptr_eq(&built, &r.cad().asm.as_ref().unwrap().built(part).unwrap()));
+    drop(&mut r, "oak", Level::Part);
+    assert_eq!(r.cad().looks.of(3).unwrap().name, "oak");
+    assert_eq!(r.cad().looks.of(2).unwrap().name, "chrome");
+    // Undone, nor built again then.
+    r.cad().undo();
+    r.step();
+    crate::looks::resolve(r.cad());
+    assert!(r.cad().looks.of(3).is_none());
+    assert!(std::sync::Arc::ptr_eq(&built, &r.cad().asm.as_ref().unwrap().built(part).unwrap()));
+}
+
+/// A feature deleted: what is above stays as it was, what broke below is
+/// not moved elsewhere, and the bar goes right under the first that broke.
+#[test] fn delete_rolls_back_to_what_broke() {
+    let mut r = Rig::new();
+    let mut d = block_part();
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(2.0, 2.0), (12.0, 2.0), (12.0, 8.0), (2.0, 8.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let s2 = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    let e2 = d.add_feature(FeatureKind::Extrude { sketch: s2, cut: false, params: ExtrudeParams { depth: 12.0, ..Default::default() } });
+    r.cad().doc = d;
+    r.cad().needs_rebuild = true;
+    r.step();
+    // A sketch on the top of the second extrude, and a cut from it.
+    let top = r.cad().out.faces.iter().find(|f| f.planar && f.normal.z > 0.9 && f.center.z > 11.0).unwrap().face_ref();
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let s3 = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
+    let e3 = r.cad().doc.add_feature(FeatureKind::Extrude { sketch: s3, cut: true, params: ExtrudeParams { depth: 2.0, ..Default::default() } });
+    r.cad().doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 3.0, flip: false });
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    let above = r.cad().doc.features[..2].to_vec();
+    let s1 = r.cad().doc.features[0].id;
+    let frame = r.cad().out.frames[&s1];
+    let names = crate::commands::delete_features(r.cad(), &[e2]);
+    assert_eq!(names, vec!["Sketch2".to_string(), "Boss-Extrude2".to_string()]);
+    r.step();
+    assert_eq!(r.cad().doc.features[..2], above[..]);
+    assert_eq!(r.cad().out.frames[&s1], frame);
+    // The sketch lost its face: an error there, and the bar right under it.
+    assert!(r.cad().out.errors.contains_key(&s3), "{:?}", r.cad().out.errors);
+    // Right under the cut made of it, where the tree shows the sketch.
+    let at = r.cad().doc.index_of(e3).map(|i| i + 1);
+    assert_eq!(r.cad().doc.rollback, at);
+    // Rebuilt again, it stays lost; Edit Sketch Plane puts it on the block.
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.contains_key(&s3));
+    let block = r.cad().out.faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
+    crate::commands::start_replane(r.cad(), s3);
+    crate::commands::plane_picked(r.cad(), PlaneRef::Face(block));
+    r.cad().doc.rollback = None;
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    assert!((r.cad().out.frames[&s3].origin.z - 5.0).abs() < 1e-6);
+    r.cad().undo();
+    r.cad().undo();
+    r.step();
+    assert!(r.cad().out.errors.is_empty() && r.cad().doc.rollback.is_none());
+}
+
 #[test] fn decals_cover_their_place() {
     use crate::looks::{decal_frame, decal_mesh};
     let mut r = Rig::new();

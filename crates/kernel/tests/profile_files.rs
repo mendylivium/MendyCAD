@@ -37,3 +37,81 @@ fn profile_import() {
     println!("build: {:.0} ms, {} triangles", t.elapsed().as_secs_f64() * 1000.0, out.mesh.indices.len() / 3);
     print!("{}", mendy_kernel::profile_report());
 }
+
+/// Deleting a feature changes nothing above it (MENDY_FILES as above):
+/// each feature in turn is deleted, and the features before it, their
+/// sketches and where the sketches lie are compared.
+#[test]
+#[ignore]
+fn delete_leaves_what_is_above() {
+    use mendy_document::FeatureKind;
+    let files = std::env::var("MENDY_FILES").unwrap_or_default();
+    for path in files.split(':').filter(|p| !p.is_empty()) {
+        let doc = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut k = mendy_kernel::Kernel::new();
+        let mut first = doc.clone();
+        k.sync_converted(&mut first, None);
+        let out0 = k.rebuild(&first, None);
+        println!("\n=== {path}: {} features, errors before: {:?}", doc.features.len(), out0.errors.iter().map(|e| doc.get(*e.0).map(|f| f.name.clone())).collect::<Vec<_>>());
+        for (i, f) in first.features.iter().enumerate() {
+            if matches!(f.kind, FeatureKind::Sketch { .. }) {
+                continue;
+            }
+            let mut d = first.clone();
+            let gone = d.delete(f.id);
+            let mut d2 = d.clone();
+            let from = first.features[i..].iter().find_map(|g| d.index_of(g.id)).unwrap_or(d.features.len());
+            let problems = k.sync_converted(&mut d2, Some(from));
+            let out = k.rebuild(&d2, None);
+            let mut changed = vec![];
+            for g in d2.features.iter() {
+                let Some(j) = first.index_of(g.id) else { continue };
+                if j >= i {
+                    continue;
+                }
+                if first.features[j] != *g {
+                    changed.push(format!("{} (document)", g.name));
+                }
+                if let (Some(a), Some(b)) = (out0.frames.get(&g.id), out.frames.get(&g.id)) {
+                    if a.origin.distance(b.origin) > 1e-9 || a.normal().distance(b.normal()) > 1e-9 {
+                        changed.push(format!("{} (plane moved)", g.name));
+                    }
+                } else if out0.frames.contains_key(&g.id) {
+                    changed.push(format!("{} (plane lost)", g.name));
+                }
+                if out.errors.contains_key(&g.id) && !out0.errors.contains_key(&g.id) {
+                    changed.push(format!("{} (error)", g.name));
+                }
+            }
+            let pts = |g: &mendy_document::Feature| match &g.kind {
+                FeatureKind::Sketch { sketch, .. } => sketch.points.iter().map(|p| p.pos).collect::<Vec<_>>(),
+                _ => vec![],
+            };
+            let later: Vec<String> = d2.features.iter().filter(|g| first.index_of(g.id).is_some_and(|j| j > i) && d.get(g.id).is_some_and(|o| pts(o) != pts(g))).map(|g| g.name.clone()).collect();
+            println!("delete {:<18} gone {:?}; above changed {:?}; below moved {:?}; problems {}", f.name, gone, changed, later, problems.len());
+        }
+    }
+}
+
+/// Solving a sketch that is solved already moves nothing (as Undo does to
+/// every sketch).
+#[test]
+#[ignore]
+fn solving_again_moves_nothing() {
+    use mendy_document::FeatureKind;
+    let files = std::env::var("MENDY_FILES").unwrap_or_default();
+    for path in files.split(':').filter(|p| !p.is_empty()) {
+        let doc = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut moved = vec![];
+        for f in &doc.features {
+            let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
+            let mut s = sketch.clone();
+            s.solve();
+            let most = s.points.iter().zip(&sketch.points).map(|(a, b)| a.pos.distance(b.pos)).fold(0.0f64, f64::max);
+            if most > 1e-7 {
+                moved.push(format!("{} {:.4} mm", f.name, most * 1000.0));
+            }
+        }
+        println!("{path}: moved by solving {moved:?}");
+    }
+}

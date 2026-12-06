@@ -630,6 +630,70 @@ pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
 
 /// What was converted from another sketch (offered as an edge with no body)
 /// follows that sketch from now on, not the model's edges.
+/// Edit Sketch Plane: the next plane or planar face picked is the sketch's.
+pub fn start_replane(cad: &mut Cad, id: FeatureId) {
+    cad.replane = Some(id);
+    cad.awaiting_sketch_plane = true;
+    cad.selection.clear();
+    cad.set_status(format!("Select a plane or a planar face for {}.", cad.feature_name(id)));
+}
+
+/// A plane picked while one is awaited: a new sketch, or the new plane of one.
+pub fn plane_picked(cad: &mut Cad, p: PlaneRef) {
+    cad.awaiting_sketch_plane = false;
+    let Some(id) = cad.replane.take() else {
+        start_sketch(cad, p, AfterSketch::None);
+        return;
+    };
+    // Only what is above the sketch can carry it.
+    let at = cad.doc.index_of(id).unwrap_or(0);
+    if let PlaneRef::Feature(f) = p {
+        if cad.doc.index_of(f).is_none_or(|i| i >= at) {
+            cad.set_status("That plane comes after the sketch. Pick one above it.");
+            return;
+        }
+    }
+    cad.checkpoint();
+    if let Some(FeatureKind::Sketch { plane, sketch }) = cad.doc.get_mut(id).map(|f| &mut f.kind) {
+        *plane = p;
+        sketch.plane_lost = false;
+    }
+    cad.set_status(format!("{} is on its new plane.", cad.feature_name(id)));
+    cad.needs_rebuild = true;
+}
+
+/// Features were just deleted (`delete_features`).
+#[derive(Clone, Debug)]
+pub struct Deleted {
+    /// The first feature below what went.
+    pub from: usize,
+    /// What had errors before.
+    pub errors: Vec<FeatureId>,
+    /// Where the sketches lay before.
+    pub frames: std::collections::HashMap<FeatureId, Frame>,
+}
+
+/// Delete features (and what goes with them) as one step. The rebuild after
+/// it rolls back to the first feature that broke (`rebuild`).
+pub fn delete_features(cad: &mut Cad, ids: &[FeatureId]) -> Vec<String> {
+    if ids.is_empty() {
+        return vec![];
+    }
+    cad.checkpoint();
+    let order: Vec<FeatureId> = cad.doc.features.iter().map(|f| f.id).collect();
+    let mut names = vec![];
+    for id in ids {
+        names.extend(cad.doc.delete(*id));
+    }
+    // What is below the first that went: only that can have broken.
+    let first = order.iter().position(|id| cad.doc.get(*id).is_none()).unwrap_or(order.len());
+    let from = order[first..].iter().find_map(|id| cad.doc.index_of(*id)).unwrap_or(cad.doc.features.len());
+    cad.after_delete = Some(Deleted { from, errors: cad.out.errors.keys().copied().collect(), frames: cad.out.frames.clone() });
+    cad.selection.clear();
+    cad.needs_rebuild = true;
+    names
+}
+
 fn mark_from_sketch(cad: &mut Cad) {
     let Some(s) = &cad.sketch else { return };
     let from: Vec<EdgeRef> = cad.out.edges.iter().filter(|e| e.solid == usize::MAX).map(|e| e.edge_ref()).collect();
@@ -1154,9 +1218,44 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     }
     let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
     mark_from_sketch(cad);
-    let problems = kernel.sync_converted(&mut cad.doc);
+    let deleted = cad.after_delete.take();
+    let problems = kernel.sync_converted(&mut cad.doc, deleted.as_ref().map(|d| d.from));
     let mut out = kernel.rebuild(&cad.doc, upto);
-    out.errors.extend(problems);
+    out.errors.extend(problems.iter().cloned());
+    // What broke because of a delete: the bar goes right under the first of
+    // it, to be fixed there, and nothing after it is built meanwhile.
+    if let Some(Deleted { from, errors: before, frames }) = deleted.filter(|_| upto.is_none()) {
+        // A sketch on a face that went: its plane is now some other face.
+        // It keeps an error there instead (Edit Sketch Plane).
+        let moved = |a: &Frame, b: &Frame| a.origin.distance(b.origin) > 1e-6 || a.normal().dot(b.normal()) < 1.0 - 1e-9;
+        let mut lost = false;
+        for f in cad.doc.features.iter_mut().skip(from) {
+            if let FeatureKind::Sketch { plane: PlaneRef::Face(_), sketch } = &mut f.kind {
+                if frames.get(&f.id).is_some_and(|a| out.frames.get(&f.id).is_none_or(|b| moved(a, b))) {
+                    sketch.plane_lost = true;
+                    lost = true;
+                }
+            }
+        }
+        if lost {
+            out = kernel.rebuild(&cad.doc, upto);
+            out.errors.extend(problems.iter().cloned());
+        }
+        let n = cad.doc.active_len();
+        if let Some(i) = cad.doc.features[..n].iter().position(|f| out.errors.contains_key(&f.id) && !before.contains(&f.id)) {
+            let name = cad.doc.features[i].name.clone();
+            // A sketch shows under the feature made of it: the bar goes under that.
+            let id = cad.doc.features[i].id;
+            let i = cad.doc.features[i + 1..n].iter().position(|f| f.kind.inputs().contains(&id)).map_or(i, |j| i + 1 + j);
+            if i + 1 < n {
+                cad.doc.rollback = Some(i + 1);
+                out = kernel.rebuild(&cad.doc, None);
+                let on: Vec<FeatureId> = cad.doc.features[..i + 1].iter().map(|f| f.id).collect();
+                out.errors.extend(problems.into_iter().filter(|p| on.contains(&p.0)));
+            }
+            cad.set_status(format!("{name} lost what it was built on. Rolled back to it: fix it, then Roll to End."));
+        }
+    }
     // In a sketch, the other sketches shown can be picked like model edges:
     // to convert, snap and relate to (they are drawn as sketches, not as
     // edges: `solid` is none).

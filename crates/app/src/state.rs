@@ -518,6 +518,16 @@ pub struct Cad {
     /// How the model looks, and the DisplayManager.
     pub looks: crate::looks::Looks,
     pub look_edit: Option<Box<crate::looks_ui::Edit>>,
+    /// An appearance dragged from the library onto the model.
+    pub look_drag: Option<mendy_document::looks::Appearance>,
+    /// Features were just deleted: what had errors before. The next rebuild
+    /// leaves converted edges that are gone where they are, and rolls back
+    /// to the first feature that broke.
+    pub after_delete: Option<crate::commands::Deleted>,
+    /// Edit Sketch Plane: the sketch that gets the plane picked next.
+    pub replane: Option<FeatureId>,
+    /// Where it was dropped: which of face, body or part is asked.
+    pub look_drop: Option<crate::looks_ui::Dropped>,
     pub show_display: bool,
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
@@ -690,6 +700,10 @@ impl Default for Cad {
             quit: false,
             looks: Default::default(),
             look_edit: None,
+            look_drag: None,
+            after_delete: None,
+            replane: None,
+            look_drop: None,
             show_display: false,
             display_tab: crate::looks_ui::Tab::Appearances,
             scene_drag: None,

@@ -80,6 +80,6 @@ const ZIGZAG: [(f64, f64); 4] = [(-5., -15.), (-5., 0.), (5., 0.), (5., 15.)];
     if let FeatureKind::Sketch { sketch, .. } = &mut d.features[0].kind {
         for pt in &mut sketch.points { pt.pos.x *= 1.5; }
     }
-    assert!(Kernel::new().sync_converted(&mut d).is_empty());
+    assert!(Kernel::new().sync_converted(&mut d, None).is_empty());
     assert!(d.sketch(id).unwrap().p(p).distance(DVec2::new(30., 0.)) < 1e-6);
 }

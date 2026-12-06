@@ -578,15 +578,10 @@ fn cmd_item(ui: &mut egui::Ui, cad: &mut Cad, label: &str, c: CadCmd) {
 
 fn delete_selected_features(cad: &mut Cad) {
     let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
-    if feats.is_empty() {
-        return;
+    let names = commands::delete_features(cad, &feats);
+    if !names.is_empty() {
+        cad.set_status(format!("Deleted: {}", names.join(", ")));
     }
-    cad.checkpoint();
-    for f in feats {
-        cad.doc.delete(f);
-    }
-    cad.selection.clear();
-    cad.needs_rebuild = true;
 }
 
 pub fn set_tool(cad: &mut Cad, t: SketchTool) {
@@ -1275,8 +1270,7 @@ fn tree_click(cad: &mut Cad, s: Sel, additive: bool) {
     }
     if cad.awaiting_sketch_plane {
         if let Some(p) = commands::sel_to_plane(cad, &s) {
-            cad.awaiting_sketch_plane = false;
-            commands::start_sketch(cad, p, AfterSketch::None);
+            commands::plane_picked(cad, p);
             return;
         }
     }
@@ -1421,6 +1415,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                     action = Some((f.id, "edit_sketch"));
                     ui.close();
                 }
+                if ui.button("Edit Sketch Plane").clicked() {
+                    action = Some((f.id, "replane"));
+                    ui.close();
+                }
             } else {
                 if ui.button("Edit Feature").clicked() {
                     action = Some((f.id, "edit"));
@@ -1497,6 +1495,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 cad.needs_rebuild = true;
             }
             "show_hide" => show_hide(cad, id),
+            "replane" => commands::start_replane(cad, id),
             "rollback" => {
                 cad.doc.rollback = cad.doc.index_of(id);
                 cad.needs_rebuild = true;
@@ -1509,11 +1508,8 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 cad.rename = Some((id, cad.feature_name(id)));
             }
             "delete" => {
-                cad.checkpoint();
-                let names = cad.doc.delete(id);
+                let names = commands::delete_features(cad, &[id]);
                 cad.set_status(format!("Deleted: {}", names.join(", ")));
-                cad.selection.clear();
-                cad.needs_rebuild = true;
             }
             _ => {}
         }
@@ -4113,6 +4109,16 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     let in_sketch = cad.sketch.is_some();
     let in_pm = cad.pm.is_some();
     if !in_sketch && !in_pm {
+        // A part or subassembly opened from an assembly: the way back, as
+        // Edit Component in SolidWorks.
+        let back = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
+        if let Some(back) = back.filter(|_| !cad.in_drawing && !cad.home) {
+            egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 44.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
+                if icon_button(ui, Icon::Assembly, 30.0, None, true, true, &format!("Return to {back} (exit Edit Part)")).clicked() {
+                    crate::assembly::back(cad);
+                }
+            });
+        }
         return;
     }
     egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
@@ -4167,6 +4173,7 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
 
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::field_eq::popup(ctx, cad);
+    crate::looks_ui::drag_drop(ctx, cad, vi);
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::mcp::window(ctx, cad);
@@ -4514,6 +4521,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     }
                     if free && is_sketch && item(ui, "Edit Sketch") {
                         commands::edit_sketch(cad, id);
+                    }
+                    if free && is_sketch && item(ui, "Edit Sketch Plane") {
+                        commands::start_replane(cad, id);
                     }
                     if free && !is_sketch && item(ui, "Edit Feature") {
                         commands::edit_feature(cad, id);

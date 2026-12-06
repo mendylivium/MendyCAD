@@ -60,6 +60,11 @@ pub struct Entity {
     /// follows that sketch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_sketch: bool,
+    /// Its edge went away (a feature was deleted): it stays where it was,
+    /// with an error, until the edge is back or the sketch is fixed, instead
+    /// of jumping to some other edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dangling: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -266,6 +271,10 @@ pub struct Sketch {
     pub texts: Vec<crate::text::SketchText>,
     #[serde(default)]
     pub splines: Vec<SplineData>,
+    /// The face it was sketched on was deleted: it has an error until Edit
+    /// Sketch Plane gives it another, instead of jumping to some other face.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plane_lost: bool,
     /// Solver output, refreshed by [`Sketch::solve`]. Not persisted.
     #[serde(skip)]
     pub report: SolveReport,
@@ -279,7 +288,7 @@ impl Default for Sketch {
 
 impl Sketch {
     pub fn new() -> Self {
-        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], report: SolveReport::default() };
+        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, report: SolveReport::default() };
         s.points.push(SketchPoint { pos: DVec2::ZERO, fixed: true, deleted: false });
         s
     }
@@ -290,7 +299,7 @@ impl Sketch {
     }
 
     pub fn add_entity(&mut self, kind: EntityKind, construction: bool) -> EntityId {
-        self.entities.push(Entity { kind, converted: None, reference: None, plane: None, construction, deleted: false, from_sketch: false });
+        self.entities.push(Entity { kind, converted: None, reference: None, plane: None, construction, deleted: false, from_sketch: false, dangling: false });
         self.entities.len() - 1
     }
 

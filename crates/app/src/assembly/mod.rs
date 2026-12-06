@@ -288,8 +288,10 @@ fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
 
 pub struct Asm {
     pub a: Assembly,
-    undo: Vec<Assembly>,
-    redo: Vec<Assembly>,
+    /// Each step, and whether it changed the appearances of parts (parts
+    /// keep their own history otherwise).
+    undo: Vec<(Assembly, bool)>,
+    redo: Vec<(Assembly, bool)>,
     /// Parts as they were built last.
     shapes: HashMap<u32, Shape>,
     /// Gears count turns from here, if not from where they are.
@@ -323,6 +325,12 @@ pub struct Asm {
 }
 
 impl Asm {
+    /// What was built of a part, to see whether it is built again.
+    #[cfg(test)]
+    pub fn built(&self, part: u32) -> Option<Arc<BuildOutput>> {
+        self.shapes.get(&part).map(|s| s.out.clone())
+    }
+
     #[cfg(test)]
     pub fn empty_for_tests() -> Asm {
         Asm::new(Assembly::new("A"))
@@ -364,7 +372,7 @@ impl Asm {
     }
 
     fn remember(&mut self, before: Assembly) {
-        self.undo.push(before);
+        self.undo.push((before, false));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -378,15 +386,26 @@ impl Asm {
         self.cancel();
         motion::stop(self);
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(mut a) = from.pop() else { return false };
-        // Parts have a history of their own.
+        let Some((mut a, looks)) = from.pop() else { return false };
+        // Parts have a history of their own, but for appearances given to
+        // them out here.
+        let mut painted = vec![];
         for s in &mut a.parts {
             if let Some(now) = self.a.slot(s.id) {
-                *s = now.clone();
+                if looks && s.sub.is_none() && !Arc::ptr_eq(&s.doc, &now.doc) && s.doc.only_looks_differ(&now.doc) {
+                    s.dirty = true;
+                    painted.push(s.clone());
+                } else {
+                    *s = now.clone();
+                }
             }
         }
         a.next_id = a.next_id.max(self.a.next_id);
-        to.push(std::mem::replace(&mut self.a, a));
+        to.push((std::mem::replace(&mut self.a, a), looks));
+        // The same file elsewhere, in subassemblies too.
+        for s in &painted {
+            self.a.spread(s);
+        }
         true
     }
 
@@ -405,9 +424,24 @@ impl Asm {
         if self.editing.is_some() { Some(&self.a.name) } else { self.parent.as_ref().map(|p| p.a.name.as_str()) }
     }
 
+    /// Parts of which only the appearances changed take them over, without
+    /// being built again.
+    fn adopt_looks(&mut self) {
+        for p in &self.a.parts {
+            let Some((s, _)) = self.a.source(p.id) else { continue };
+            let Some(x) = self.shapes.get_mut(&p.id).filter(|x| x.sub.is_none() && s.sub.is_none()) else { continue };
+            if !Arc::ptr_eq(&x.doc, &s.doc) && x.doc.only_looks_differ(&s.doc) {
+                x.doc = s.doc.clone();
+                x.looks.iter_mut().for_each(|l| l.0 = s.doc.color);
+                x.leaves.iter_mut().for_each(|l| l.0 = s.doc.clone());
+            }
+        }
+    }
+
     /// Build what changed. Returns the parts that were built.
     fn build(&mut self, kernel: &mut Kernel, depth: u32) -> Vec<u32> {
         let mut done = vec![];
+        self.adopt_looks();
         for p in &self.a.parts {
             let Some((s, flip)) = self.a.source(p.id) else { continue };
             if self.shapes.get(&p.id).is_none_or(|x| !x.current(s)) {
@@ -1019,6 +1053,7 @@ fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
 pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool, worker: &mut Option<crate::loader::Worker>) -> bool {
     let Some(asm) = cad.asm.as_mut() else { return true };
     let total = asm.a.parts.len();
+    asm.adopt_looks();
     loop {
         let next = asm.a.parts.iter().find(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_none_or(|x| !x.current(s)))).map(|p| p.id);
         let Some(id) = next else { return true };
@@ -1969,6 +2004,57 @@ fn keep_sub(outer: &mut Asm, inner: &Asm, cad: &Cad) {
     for p in &inner.a.parts {
         outer.a.spread(p);
     }
+}
+
+/// The component a face of the assembly belongs to, by name.
+pub fn comp_name_at(cad: &Cad, face: usize) -> Option<String> {
+    let asm = cad.asm.as_ref()?;
+    asm.comp_of(&Sel::Face(face)).map(|c| asm.a.comp_name(c))
+}
+
+/// An appearance dropped on a face of the assembly goes into the part, on
+/// that face, its body or the whole part; saving the assembly writes the
+/// part's file. Gives the name of the part.
+pub fn paint_part(cad: &mut Cad, face: usize, level: crate::looks_ui::Level, look: mendy_document::looks::Appearance) -> Result<String, String> {
+    use crate::looks_ui::Level;
+    use mendy_document::looks::Target;
+    let asm = cad.asm.as_ref().ok_or("There is no assembly.")?;
+    let span = asm.span_of(&Sel::Face(face)).ok_or("Drop it on a face of a part.")?;
+    let (s, flip) = asm.a.source(span.part).ok_or("Drop it on a face of a part.")?;
+    if s.sub.is_some() {
+        return Err("That is a subassembly: open it to change the appearances of its parts.".into());
+    }
+    if flip {
+        return Err("That is an opposite-hand part: change the part it mirrors.".into());
+    }
+    let out = asm.shape(span.part).ok_or("The part is not built yet.")?.clone();
+    let f = out.faces.get(face - span.face).ok_or("Drop it on a face of a part.")?;
+    let (id, mut doc) = (s.id, (*s.doc).clone());
+    match level {
+        Level::Part => {
+            doc.color = look.color;
+            doc.look = Some(look);
+        }
+        Level::Face => crate::looks_ui::paint_doc(&mut doc, &out, Target::Face(f.face_ref()), look),
+        Level::Body => {
+            let t = crate::looks::body_target(&out, f.solid).ok_or("That body is not found.")?;
+            crate::looks_ui::paint_doc(&mut doc, &out, t, look);
+        }
+    }
+    let name = doc.name.clone();
+    cad.checkpoint();
+    let Some(asm) = cad.asm.as_mut() else { return Ok(name) };
+    if let Some(step) = asm.undo.last_mut() {
+        step.1 = true;
+    }
+    let Some(slot) = asm.a.slot_mut(id) else { return Ok(name) };
+    slot.doc = Arc::new(doc);
+    slot.dirty = true;
+    let slot = slot.clone();
+    asm.a.spread(&slot);
+    asm.dirty = true;
+    cad.needs_rebuild = true;
+    Ok(name)
 }
 
 /// Saving a part that has no file of its own keeps it in the assembly.

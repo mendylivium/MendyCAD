@@ -117,6 +117,146 @@ pub fn paint(cad: &mut Cad, on: Target, look: Appearance) {
     cad.doc.paints.push(Paint { on, look });
 }
 
+/// As `paint`, in a part that is not the one in front (in an assembly).
+pub fn paint_doc(doc: &mut mendy_document::Document, out: &mendy_kernel::BuildOutput, on: Target, look: Appearance) {
+    let same = |t: &Target| match (t, &on) {
+        (Target::Face(a), Target::Face(b)) => looks::face_for(out, a).is_some_and(|f| Some(f) == looks::face_for(out, b)),
+        (Target::Body(a), Target::Body(b)) => looks::body_for(out, a).is_some_and(|x| Some(x) == looks::body_for(out, b)),
+        _ => false,
+    };
+    doc.paints.retain(|p| !same(&p.on));
+    doc.paints.push(Paint { on, look });
+}
+
+// ---------------------------------------------------------------------
+// Dragging from the library onto the model
+// ---------------------------------------------------------------------
+
+/// An appearance dropped on the model, waiting for Face, Body or Part.
+#[derive(Clone, Debug)]
+pub struct Dropped {
+    pub look: Appearance,
+    pub face: usize,
+    pub at: egui::Pos2,
+}
+
+/// Follows an appearance dragged from the library, and asks where it goes
+/// when it is dropped on the model, as SolidWorks does.
+pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo) {
+    if let Some(a) = cad.look_drag.clone() {
+        let p = ctx.pointer_latest_pos();
+        let at = |p: egui::Pos2| bevy::math::Vec2::new(p.x, p.y);
+        let face = p.filter(|p| !cad.in_drawing && vi.viewport.contains(at(*p))).and_then(|p| crate::view::pick_face(cad, vi, at(p))).map(|f| f.0);
+        cad.hover = face.map(Sel::Face);
+        if let Some(p) = p {
+            egui::Area::new("look_drag".into()).fixed_pos(p - vec2(16.0, 16.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                draw_ball(ui, r, &a);
+            });
+        }
+        ctx.set_cursor_icon(if face.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::NoDrop });
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            cad.look_drag = None;
+            cad.hover = None;
+            if let (Some(face), Some(at)) = (face, p) {
+                if cad.sketch.is_some() || cad.pm.is_some() {
+                    cad.set_status("Finish the sketch or the command first.");
+                } else {
+                    cancel(cad);
+                    cad.selection = vec![Sel::Face(face)];
+                    cad.look_drop = Some(Dropped { look: a, face, at });
+                }
+            }
+        }
+        return;
+    }
+    let Some(d) = cad.look_drop.clone() else { return };
+    let assembly = cad.in_assembly();
+    let Some(f) = cad.out.faces.get(d.face) else {
+        cad.look_drop = None;
+        return;
+    };
+    let part = if assembly { crate::assembly::comp_name_at(cad, d.face).unwrap_or_default() } else { cad.doc.name.clone() };
+    let body = if assembly { "Body".to_string() } else { cad.body_name(f.solid) };
+    let mut pick = None;
+    let r = egui::Area::new("look_drop".into()).fixed_pos(d.at + vec2(10.0, 10.0)).order(egui::Order::Foreground).constrain(true).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(190.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                draw_ball(ui, r, &d.look);
+                ui.label(RichText::new(&d.look.name).strong());
+            });
+            ui.label(RichText::new("Apply to:").weak());
+            for (l, icon, t) in [(Level::Face, None, format!("Face<{}>", d.face + 1)), (Level::Body, Some(Icon::Body), body), (Level::Part, Some(if assembly { Icon::Assembly } else { Icon::Part }), part)] {
+                if drop_row(ui, icon, &t).clicked() {
+                    pick = Some(l);
+                }
+            }
+            if assembly {
+                ui.label(RichText::new("It goes into the part; saving the assembly saves the part.").weak().small());
+            }
+        });
+    });
+    if let Some(l) = pick {
+        cad.look_drop = None;
+        dropped_on(cad, &d, l);
+        cad.hover = None;
+    } else if r.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        cad.look_drop = None;
+        cad.selection.clear();
+    } else {
+        cad.hover = Some(Sel::Face(d.face));
+    }
+}
+
+/// A choice of the menu after a drop: an icon (a face when none) and text.
+fn drop_row(ui: &mut egui::Ui, icon: Option<Icon>, text: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(180.0), 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 2.0, Color32::from_rgb(229, 241, 251));
+    }
+    let i = egui::Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(16.0, 16.0));
+    match icon {
+        Some(icon) => crate::icons::paint(ui.painter(), i, icon, true),
+        None => {
+            let q = [pos2(i.left() + 1.0, i.top() + 5.0), pos2(i.left() + 11.0, i.top() + 1.0), pos2(i.right() - 1.0, i.bottom() - 5.0), pos2(i.left() + 5.0, i.bottom() - 1.0)];
+            ui.painter().add(egui::Shape::convex_polygon(q.to_vec(), Color32::from_rgb(120, 170, 225), Stroke::new(1.0, Color32::from_rgb(40, 90, 160))));
+        }
+    }
+    ui.painter_at(r).text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), Color32::from_rgb(25, 28, 34));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub fn dropped_on(cad: &mut Cad, d: &Dropped, level: Level) {
+    let a = d.look.clone().sound();
+    cad.selection.clear();
+    if cad.in_assembly() {
+        match crate::assembly::paint_part(cad, d.face, level, a) {
+            Ok(name) => cad.set_status(format!("{} put on {name}. Save the assembly to keep it in the part.", d.look.name)),
+            Err(e) => cad.set_status(e),
+        }
+        return;
+    }
+    if !can_edit(cad) {
+        return;
+    }
+    let Some(f) = cad.out.faces.get(d.face) else { return };
+    let target = match level {
+        Level::Part => None,
+        Level::Face => Some(Target::Face(f.face_ref())),
+        Level::Body => looks::body_target(&cad.out, f.solid),
+    };
+    cad.checkpoint();
+    match target {
+        Some(t) => paint(cad, t, a),
+        None => {
+            cad.doc.color = a.color;
+            cad.doc.look = Some(a);
+        }
+    }
+}
+
 pub fn cancel(cad: &mut Cad) {
     if let Some(e) = cad.look_edit.take() {
         match &*e {
@@ -308,7 +448,8 @@ fn big_button(ui: &mut egui::Ui, text: &str) -> bool {
 
 fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
     if cad.in_assembly() {
-        ui.label(RichText::new("The parts have their own appearances.").weak());
+        ui.label(RichText::new("  The parts have their own appearances.").weak());
+        library_panel(ui, cad);
         return;
     }
     let mut todo: Option<(Option<usize>, bool)> = None;
@@ -379,18 +520,84 @@ fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
         None => {}
     }
     if big_button(ui, "Add Appearance...") {
-        let level = if cad.selection.iter().any(|s| matches!(s, Sel::Face(_))) {
-            Level::Face
-        } else if cad.selection.iter().any(|s| matches!(s, Sel::Body(_))) {
-            Level::Body
-        } else {
-            Level::Part
-        };
-        start_look(cad, level);
+        start_look(cad, selected_level(cad));
     }
     if !cad.doc.paints.is_empty() && big_button(ui, "Remove from Faces and Bodies") {
         cad.checkpoint();
         cad.doc.paints.clear();
+    }
+    library_panel(ui, cad);
+}
+
+/// The balls of a group of the library: the one clicked, and the one that
+/// began to be dragged (when `drag`).
+fn library_grid(ui: &mut egui::Ui, group: &mut usize, chosen: &str, drag: bool) -> (Option<Appearance>, Option<Appearance>) {
+    let lib = library();
+    *group = (*group).min(lib.len() - 1);
+    egui::ComboBox::from_id_salt(("look_group", drag)).width(ui.available_width() - 8.0).selected_text(lib[*group].0).show_ui(ui, |ui| {
+        for (i, g) in lib.iter().enumerate() {
+            ui.selectable_value(group, i, g.0);
+        }
+    });
+    ui.add_space(3.0);
+    ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+    let (mut click, mut dragged) = (None, None);
+    ui.horizontal_wrapped(|ui| {
+        for x in &lib[*group].1 {
+            let (r, resp) = ui.allocate_exact_size(vec2(50.0, 50.0), if drag { Sense::click_and_drag() } else { Sense::click() });
+            let on = chosen == x.name;
+            if on || resp.hovered() {
+                ui.painter().rect(r, 3.0, if on { Color32::from_rgb(204, 228, 247) } else { Color32::from_rgb(232, 242, 251) }, Stroke::new(1.0, Color32::from_rgb(140, 180, 220)), egui::StrokeKind::Inside);
+            }
+            draw_ball(ui, r.shrink(4.0), x);
+            if drag && resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.drag_started() {
+                dragged = Some(x.clone());
+            }
+            if resp.on_hover_text(&x.name).clicked() {
+                click = Some(x.clone());
+            }
+        }
+    });
+    (click, dragged)
+}
+
+/// The library under what is applied: drag onto the model, or click.
+fn library_panel(ui: &mut egui::Ui, cad: &mut Cad) {
+    ui.add_space(6.0);
+    group_opt(ui, "Appearance Library", |ui| {
+        ui.label(RichText::new("Drag one onto a face of the model, then choose Face, Body or Part.").weak());
+        let id = egui::Id::new("library_group");
+        let mut group = ui.ctx().data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        let (click, drag) = library_grid(ui, &mut group, "", true);
+        ui.ctx().data_mut(|d| d.insert_temp(id, group));
+        if let Some(x) = drag {
+            cad.look_drop = None;
+            cad.look_drag = Some(x);
+        } else if let Some(x) = click {
+            if cad.in_assembly() {
+                cad.set_status("Drag it onto a face of a part.");
+                return;
+            }
+            // With what is selected, as Edit Appearance.
+            start_look(cad, selected_level(cad));
+            if let Some(Edit::Look { a, .. }) = cad.look_edit.as_deref_mut() {
+                *a = x;
+                apply(cad);
+            }
+        }
+    });
+}
+
+fn selected_level(cad: &Cad) -> Level {
+    if cad.selection.iter().any(|s| matches!(s, Sel::Face(_))) {
+        Level::Face
+    } else if cad.selection.iter().any(|s| matches!(s, Sel::Body(_))) {
+        Level::Body
+    } else {
+        Level::Part
     }
 }
 
@@ -593,28 +800,9 @@ fn look_fields(ui: &mut egui::Ui, cad: &mut Cad, level: &mut Level, a: &mut Appe
         }).weak()).wrap());
     });
     group_opt(ui, "Library", |ui| {
-        let lib = library();
-        *group = (*group).min(lib.len() - 1);
-        egui::ComboBox::from_id_salt("look_group").width(ui.available_width() - 8.0).selected_text(lib[*group].0).show_ui(ui, |ui| {
-            for (i, g) in lib.iter().enumerate() {
-                ui.selectable_value(group, i, g.0);
-            }
-        });
-        ui.add_space(3.0);
-        ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-        ui.horizontal_wrapped(|ui| {
-            for x in &lib[*group].1 {
-                let (r, resp) = ui.allocate_exact_size(vec2(50.0, 50.0), Sense::click());
-                let on = a.name == x.name;
-                if on || resp.hovered() {
-                    ui.painter().rect(r, 3.0, if on { Color32::from_rgb(204, 228, 247) } else { Color32::from_rgb(232, 242, 251) }, Stroke::new(1.0, Color32::from_rgb(140, 180, 220)), egui::StrokeKind::Inside);
-                }
-                draw_ball(ui, r.shrink(4.0), x);
-                if resp.on_hover_text(&x.name).clicked() {
-                    *a = x.clone();
-                }
-            }
-        });
+        if let (Some(x), _) = library_grid(ui, group, &a.name, false) {
+            *a = x;
+        }
     });
     group_opt(ui, "Color", |ui| {
         ui.label(RichText::new(a.name.as_str()).strong());

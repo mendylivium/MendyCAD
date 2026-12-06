@@ -327,7 +327,31 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
             ui.disable();
         }
         let open = cad.asm.as_ref().is_some_and(|a| a.busy());
-        egui::ScrollArea::vertical().id_salt("asm_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        // The tree, or the DisplayManager (appearances to drag onto parts).
+        let display = cad.show_display && !open;
+        let w = ui.available_width();
+        let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 30.0), egui::Sense::hover());
+        ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(240, 241, 244));
+        for (i, (icon, tip, on)) in [(Icon::Assembly, "FeatureManager Design Tree", !display), (Icon::Appearance, "DisplayManager", display)].into_iter().enumerate() {
+            let r = egui::Rect::from_min_size(bar.min + egui::vec2(6.0 + i as f32 * 38.0, 2.0), egui::vec2(36.0, 28.0));
+            let resp = ui.interact(r, egui::Id::new(("asm_manager_tab", i)), egui::Sense::click()).on_hover_text(tip);
+            if on {
+                ui.painter().rect_filled(r, 0.0, Color32::WHITE);
+                ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(2.5, Color32::from_rgb(0, 102, 204)));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, 0.0, Color32::from_rgb(229, 241, 251));
+            }
+            crate::icons::paint(ui.painter(), egui::Rect::from_center_size(r.center(), egui::Vec2::splat(18.0)), icon, true);
+            if resp.clicked() {
+                cad.show_display = i == 1;
+            }
+        }
+        ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, LINE));
+        egui::ScrollArea::vertical().id_salt(if display { "asm_display_scroll" } else { "asm_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
+            if display {
+                crate::looks_ui::panel(ui, cad);
+                return;
+            }
             if open {
                 property_manager(ui, cad);
                 ui.add_space(8.0);

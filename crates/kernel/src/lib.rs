@@ -484,7 +484,11 @@ impl Kernel {
 
     /// Re-project converted ("On Edge") sketch entities onto their edges.
     /// Call before rebuilding; returns the sketches whose edges are missing.
-    pub fn sync_converted(&mut self, doc: &mut Document) -> Vec<(FeatureId, String)> {
+    /// `strict_from` (after a delete, the first feature below it): there an
+    /// edge is only followed along its own line or circle. One that is gone
+    /// is not looked for among the others: the entity stays where it is and
+    /// is marked dangling, as long as its edge is not back.
+    pub fn sync_converted(&mut self, doc: &mut Document, strict_from: Option<usize>) -> Vec<(FeatureId, String)> {
         let mut problems = vec![];
         let mut known = hashes(doc, doc.active_len());
         for i in 0..doc.active_len() {
@@ -520,12 +524,16 @@ impl Kernel {
                     continue;
                 }
                 let Some(r) = sk.entities[e].converted.filter(|_| !sk.entities[e].deleted) else { continue };
+                let pool: Vec<&EdgeInfo> = if sk.entities[e].from_sketch { others.iter().collect() } else { out.edges.iter().collect() };
+                // After a delete (below it), or once its edge was gone: only
+                // the same line or circle, if any, never some other edge.
+                let careful = strict_from.is_some_and(|from| i >= from) || sk.entities[e].dangling;
                 let want = edge_dir(r.a, r.b);
                 // Converted from another sketch: it follows that, else the model.
-                let pool: Vec<&EdgeInfo> = if sk.entities[e].from_sketch { others.iter().collect() } else { out.edges.iter().collect() };
                 let hit = pool
                     .into_iter()
                     .map(|x| (x, x.edge_ref()))
+                    .filter(|(_, x)| !careful || same_carrier(&r, x))
                     .filter(|(_, x)| {
                         let have = edge_dir(x.a, x.b);
                         let same = if want == DVec3::ZERO || have == DVec3::ZERO { want == have } else { want.dot(have).abs() > 0.999 };
@@ -543,6 +551,15 @@ impl Kernel {
                     Some((info, now)) => mendy_document::sketch_ops::project_edge(&info.fine, &frame).and_then(|g| mendy_document::sketch_ops::update_converted(sk, e, g, now)),
                     None => Err("A converted edge no longer exists.".to_string()),
                 };
+                if careful {
+                    let gone = hit.is_none();
+                    changed |= sk.entities[e].dangling != gone;
+                    sk.entities[e].dangling = gone;
+                    if gone {
+                        problems.push((id, "A converted edge no longer exists.".to_string()));
+                        continue;
+                    }
+                }
                 match res {
                     Ok(c) => changed |= c,
                     Err(m) => problems.push((id, m)),
@@ -761,6 +778,39 @@ fn hashes(doc: &Document, n: usize) -> Vec<u64> {
 // ---------------------------------------------------------------------
 // Reference resolution
 // ---------------------------------------------------------------------
+
+/// Is `x` the same edge as `r`, maybe longer or shorter (a fillet or chamfer
+/// that went away): on the same line, or on the same circle. Other curves
+/// must be where they were.
+fn same_carrier(r: &EdgeRef, x: &EdgeRef) -> bool {
+    const TOL: f64 = 1e-5;
+    let straight = |e: &EdgeRef| e.a.distance(e.b) > TOL && e.mid.distance((e.a + e.b) / 2.0) < TOL;
+    if straight(r) {
+        let d = (r.b - r.a).normalize();
+        let off = |p: DVec3| (p - r.a - d * d.dot(p - r.a)).length();
+        let (lo, hi) = (0.0, r.a.distance(r.b));
+        let (s, t) = (d.dot(x.a - r.a), d.dot(x.b - r.a));
+        return straight(x) && off(x.a) < TOL && off(x.b) < TOL && s.max(t) > lo - TOL && s.min(t) < hi + TOL;
+    }
+    // A circle through three points (a full one: a and mid are opposite).
+    let circle = |e: &EdgeRef| -> Option<(DVec3, f64)> {
+        if e.a.distance(e.b) < TOL {
+            let c = (e.a + e.mid) / 2.0;
+            return Some((c, e.a.distance(c)));
+        }
+        let (u, v) = (e.mid - e.a, e.b - e.a);
+        let n = u.cross(v);
+        if n.length_squared() < 1e-18 {
+            return None;
+        }
+        let c = e.a + (n.cross(u) * v.length_squared() + v.cross(n) * u.length_squared()) / (2.0 * n.length_squared());
+        Some((c, e.a.distance(c)))
+    };
+    match (circle(r), circle(x)) {
+        (Some((c, rad)), Some((c2, rad2))) if !straight(x) => c.distance(c2) < 1e-4 && (rad - rad2).abs() < 1e-4,
+        _ => x.mid.distance(r.mid) < 1e-3 && (x.a.distance(r.a) + x.b.distance(r.b)).min(x.a.distance(r.b) + x.b.distance(r.a)) < 1e-3,
+    }
+}
 
 /// How far a face is from what a reference remembers.
 pub fn face_gap(f: &FaceInfo, r: &FaceRef) -> f64 {
@@ -1423,7 +1473,10 @@ fn get_sketch<'a>(doc: &'a Document, state: &State, id: FeatureId) -> Result<(&'
 
 fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), String> {
     match &f.kind {
-        FeatureKind::Sketch { plane, .. } => {
+        FeatureKind::Sketch { plane, sketch } => {
+            if sketch.plane_lost {
+                return Err("The face it was sketched on is gone. Right-click it: Edit Sketch Plane.".into());
+            }
             let fr = plane_frame(doc, state, plane)?;
             state.frames.insert(f.id, fr);
             Ok(())

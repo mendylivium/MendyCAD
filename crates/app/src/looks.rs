@@ -33,7 +33,7 @@ impl Looks {
     }
 }
 
-fn face_for(out: &BuildOutput, r: &mendy_document::FaceRef) -> Option<usize> {
+pub fn face_for(out: &BuildOutput, r: &mendy_document::FaceRef) -> Option<usize> {
     let planar = r.normal.length_squared() > 0.5;
     let size = out.bbox.map_or(1.0, |b| b.0.distance(b.1));
     out.faces

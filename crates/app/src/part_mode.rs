@@ -16,6 +16,10 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     if cad.sketch.is_some() || (assembly && !cad.eval.measure) {
         return;
     }
+    // An appearance dragged from the library or waiting for where it goes.
+    if cad.look_drag.is_some() || cad.look_drop.is_some() {
+        return;
+    }
     let Some(cur) = vi.cursor else { return };
     if drag_handle(&mut cad, &vi, cur, &buttons) || drag_trim(&mut cad, &vi, cur, &buttons) {
         cad.hover = None;
@@ -51,8 +55,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         };
         if cad.awaiting_sketch_plane {
             if let Some(p) = commands::sel_to_plane(&cad, &h) {
-                cad.awaiting_sketch_plane = false;
-                commands::start_sketch(&mut cad, p, AfterSketch::None);
+                commands::plane_picked(&mut cad, p);
             }
             return;
         }
@@ -273,6 +276,7 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
             commands::cancel_pm(&mut cad);
         } else if cad.awaiting_sketch_plane {
             cad.awaiting_sketch_plane = false;
+            cad.replane = None;
             cad.set_status("");
         } else {
             cad.selection.clear();
@@ -287,13 +291,9 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         }
     } else if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
         let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
-        if !feats.is_empty() {
-            cad.checkpoint();
-            for f in feats {
-                cad.doc.delete(f);
-            }
-            cad.selection.clear();
-            cad.needs_rebuild = true;
+        let names = commands::delete_features(&mut cad, &feats);
+        if !names.is_empty() {
+            cad.set_status(format!("Deleted: {}", names.join(", ")));
         }
     }
     if keys.just_pressed(KeyCode::KeyZ) {

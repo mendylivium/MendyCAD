@@ -639,6 +639,14 @@ impl Default for Document {
 }
 
 impl Document {
+    /// The same model: only its appearances, decals or scene differ, so
+    /// nothing needs to be built again.
+    pub fn only_looks_differ(&self, o: &Document) -> bool {
+        let mut a = self.clone();
+        (a.look, a.paints, a.decals, a.scene, a.color) = (o.look.clone(), o.paints.clone(), o.decals.clone(), o.scene.clone(), o.color);
+        a == *o
+    }
+
     pub fn new(name: &str) -> Self {
         Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None }
     }
