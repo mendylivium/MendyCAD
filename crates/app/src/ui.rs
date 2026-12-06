@@ -995,8 +995,18 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::mcp::badge(ui);
-                if let Some(e) = cad.eq_errors.first() {
-                    ui.label(egui::RichText::new("(!) Equation error").size(12.0).color(Color32::from_rgb(200, 0, 0))).on_hover_text(e.as_str());
+                if let Some(e) = cad.eq_errors.first().cloned() {
+                    // Says what is wrong and where; a click shows it.
+                    let more = cad.eq_errors.len() - 1;
+                    let short: String = if e.chars().count() > 70 { format!("{}…", e.chars().take(70).collect::<String>()) } else { e.clone() };
+                    let text = if more > 0 { format!("(!) Equation error: {short}  (+{more})") } else { format!("(!) Equation error: {short}") };
+                    let r = ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(Color32::from_rgb(200, 0, 0))).sense(egui::Sense::click()));
+                    if r.on_hover_text(format!("{}\n\nClick to open the Equations and select where it is.", cad.eq_errors.join("\n"))).clicked() {
+                        if let Some(id) = cad.doc.equation_error_feature(&e) {
+                            cad.selection = vec![Sel::Feature(id)];
+                        }
+                        cad.equations_open = true;
+                    }
                     ui.separator();
                 }
                 if let Some(s) = &cad.sketch {
@@ -1357,7 +1367,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         let f = cad.doc.features[i].clone();
         let sel = Sel::Feature(f.id);
         let rolled = i >= active && parent.is_none_or(|p| p >= active);
-        let err = cad.out.errors.get(&f.id).cloned();
+        let err = cad.out.errors.get(&f.id).map(|e| format!("Rebuild error: {e}")).or_else(|| {
+            let mine: Vec<&String> = cad.eq_errors.iter().filter(|e| cad.doc.equation_error_feature(e) == Some(f.id)).collect();
+            (!mine.is_empty()).then(|| format!("Equation error: {}", mine.iter().map(|e| e.as_str()).collect::<Vec<_>>().join("\n")))
+        });
         let name = if f.suppressed { format!("{} (suppressed)", f.name) } else { f.name.clone() };
         let editing = cad.sketch.as_ref().is_some_and(|s| s.feature == f.id);
         let label = if editing { format!("{name}  (editing)") } else { name };
@@ -1382,7 +1395,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         if is_top {
             row_rects.push((i, r.rect));
         }
-        let r = if let Some(e) = &err { r.on_hover_text(format!("Rebuild error: {e}")) } else { r };
+        let r = if let Some(e) = &err { r.on_hover_text(e.as_str()) } else { r };
         if r.hovered() {
             hover = Some(sel);
         }
@@ -2082,7 +2095,7 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
                 return true;
             }
         }
-        let drag = egui::DragValue::new(&mut *v)
+        let drag = egui::DragValue::new(&mut *v).update_while_editing(false)
             .speed(speed)
             .range(range.clone())
             .suffix(if length { u.length.symbol().to_string() } else { unit.to_string() })
@@ -3112,9 +3125,9 @@ fn skip_ui(ui: &mut egui::Ui, skip: &mut Vec<(u32, u32)>, cols: u32, rows: u32) 
         let id = egui::Id::new("pattern_skip_pick");
         let (mut c, mut r) = ui.ctx().data(|d| d.get_temp::<(u32, u32)>(id)).unwrap_or((2, 1));
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut c).range(1..=cols.max(1)).prefix(if rows > 1 { "Col " } else { "No. " }));
+            ui.add(egui::DragValue::new(&mut c).update_while_editing(false).range(1..=cols.max(1)).prefix(if rows > 1 { "Col " } else { "No. " }));
             if rows > 1 {
-                ui.add(egui::DragValue::new(&mut r).range(1..=rows).prefix("Row "));
+                ui.add(egui::DragValue::new(&mut r).update_while_editing(false).range(1..=rows).prefix("Row "));
             }
             let cell = (c.saturating_sub(1), if rows > 1 { r.saturating_sub(1) } else { 0 });
             let ok = cell != (0, 0) && !skip.contains(&cell) && cell.0 < cols && cell.1 < rows;

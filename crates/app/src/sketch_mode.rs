@@ -17,6 +17,8 @@ pub enum Snap {
     Point(PointId),
     Midpoint(usize),
     OnEntity(usize),
+    /// A quadrant point of a circle or arc: right, top, left, bottom.
+    Quadrant(usize, u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +56,7 @@ impl Snap {
             Snap::None => None,
             Snap::Point(_) => Some("o"),
             Snap::Midpoint(_) => Some("M"),
+            Snap::Quadrant(..) => Some("o"),
             Snap::OnEntity(_) => Some("x"),
         }
     }
@@ -83,6 +86,9 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
                 return (m, Snap::Midpoint(i), AutoRel::None, vec![]);
             }
         }
+    }
+    if let Some((e, k, at)) = quadrant_at(sk, q, tol * 0.8) {
+        return (at, Snap::Quadrant(e, k), AutoRel::None, vec![]);
     }
     // Horizontal / vertical from the previous click.
     let mut out = q;
@@ -211,8 +217,108 @@ fn resolve(sk: &mut Sketch, pos: DVec2, s: Snap) -> (PointId, Option<Constraint>
             };
             (p, Some(c))
         }
+        Snap::Quadrant(e, k) => (quadrant_point(sk, e, k, pos), None),
         Snap::None => (sk.add_point(pos), None),
     }
+}
+
+/// Quadrant points of a circle, or those an arc passes through, as in
+/// SolidWorks: (0 right, 1 top, 2 left, 3 bottom, position).
+pub fn quadrants(sk: &Sketch, e: usize) -> Vec<(u8, DVec2)> {
+    let dir = |k: u8| match k {
+        0 => DVec2::X,
+        1 => DVec2::Y,
+        2 => -DVec2::X,
+        _ => -DVec2::Y,
+    };
+    match sk.entities[e].kind {
+        EntityKind::Circle { center, radius } => (0..4).map(|k| (k, sk.p(center) + dir(k) * radius)).collect(),
+        EntityKind::Arc { center, start, end } => {
+            let c = sk.p(center);
+            let r = sk.p(start).distance(c);
+            let a0 = angle_of(sk.p(start) - c);
+            let sweep = (angle_of(sk.p(end) - c) - a0).rem_euclid(std::f64::consts::TAU);
+            (0..4u8)
+                .filter(|k| {
+                    let a = (*k as f64 * std::f64::consts::FRAC_PI_2 - a0).rem_euclid(std::f64::consts::TAU);
+                    a > 1e-6 && a < sweep - 1e-6
+                })
+                .map(|k| (k, c + dir(k) * r))
+                .collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// The quadrant point nearest `q`, within `tol`, unless a real point is as near.
+pub fn quadrant_at(sk: &Sketch, q: DVec2, tol: f64) -> Option<(usize, u8, DVec2)> {
+    let mut best: Option<(usize, u8, DVec2, f64)> = None;
+    for (e, _) in sk.live_entities() {
+        for (k, at) in quadrants(sk, e) {
+            let d = at.distance(q);
+            if d < tol && best.is_none_or(|b| d < b.3) {
+                best = Some((e, k, at, d));
+            }
+        }
+    }
+    let (e, k, at, d) = best?;
+    let taken = sk.points.iter().any(|p| !p.deleted && p.pos.distance(q) <= d + 1e-9);
+    (!taken).then_some((e, k, at))
+}
+
+/// A point held at a quadrant of a circle or arc: on it, and level with or
+/// above its center.
+fn quadrant_point(sk: &mut Sketch, e: usize, k: u8, pos: DVec2) -> PointId {
+    let p = sk.add_point(pos);
+    let center = match sk.entities[e].kind {
+        EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => center,
+        _ => return p,
+    };
+    sk.add_constraint(Constraint::PointOnCircle(p, e), DVec2::ZERO);
+    let level = if k % 2 == 0 { Constraint::HorizontalPoints(center, p) } else { Constraint::VerticalPoints(center, p) };
+    sk.add_constraint(level, DVec2::ZERO);
+    p
+}
+
+/// A construction point made by picking a quadrant (for a relation or a
+/// dimension): it goes once nothing uses it.
+fn is_quadrant_helper(sk: &Sketch, ent: usize) -> Option<PointId> {
+    let e = &sk.entities[ent];
+    let EntityKind::Point { p } = e.kind else { return None };
+    if !e.construction || e.deleted {
+        return None;
+    }
+    let mut on = false;
+    let mut level = false;
+    for (_, c) in sk.live_constraints().filter(|(_, c)| c.kind.points().contains(&p) || matches!(c.kind, Constraint::PointOnCircle(q, _) if q == p)) {
+        match c.kind {
+            Constraint::PointOnCircle(q, _) if q == p => on = true,
+            Constraint::HorizontalPoints(_, q) | Constraint::VerticalPoints(_, q) if q == p => level = true,
+            _ => return None,
+        }
+    }
+    (on && level).then_some(p)
+}
+
+/// Removes quadrant helpers that are neither kept nor used. True if any went.
+fn drop_unused_quadrants(sk: &mut Sketch, keep: impl Fn(usize, PointId) -> bool) -> bool {
+    let gone: Vec<(usize, PointId)> = (0..sk.entities.len()).filter_map(|e| is_quadrant_helper(sk, e).map(|p| (e, p))).filter(|(e, p)| !keep(*e, *p)).collect();
+    for (e, p) in &gone {
+        sk.entities[*e].deleted = true;
+        sk.points[*p].deleted = true;
+        for c in sk.constraints.iter_mut().filter(|c| c.kind.points().contains(p)) {
+            c.deleted = true;
+        }
+    }
+    !gone.is_empty()
+}
+
+/// Makes the construction point for a picked quadrant.
+fn quadrant_helper(sk: &mut Sketch, e: usize, k: u8, pos: DVec2) -> PointId {
+    let p = quadrant_point(sk, e, k, pos);
+    sk.add_entity(EntityKind::Point { p }, true);
+    sk.solve();
+    p
 }
 
 fn add_rels(sk: &mut Sketch, rels: impl IntoIterator<Item = Option<Constraint>>) {
@@ -243,6 +349,9 @@ pub fn sketch_input(
         if let Some(sk) = cad.active_sketch_mut() {
             let keep = |e: usize, pts: &[PointId]| picked.contains(&Sel::SkEntity(e)) || pts.iter().any(|p| picked.contains(&Sel::SkPoint(*p)));
             if sk.live_entities().any(|(_, e)| e.reference.is_some()) && sketch_ops::drop_unused_references_except(sk, keep) {
+                sk.solve();
+            }
+            if drop_unused_quadrants(sk, |e, p| keep(e, &[p])) {
                 sk.solve();
             }
         }
@@ -311,7 +420,7 @@ pub fn sketch_input(
         let on_edge = m.spot == EdgeSpot::Edge;
         if drawing {
             match snp {
-                Snap::Point(_) | Snap::Midpoint(_) => false,
+                Snap::Point(_) | Snap::Midpoint(_) | Snap::Quadrant(..) => false,
                 Snap::OnEntity(_) => !on_edge,
                 Snap::None => true,
             }
@@ -347,11 +456,14 @@ pub fn sketch_input(
             marks.push((on(m), q.is_some_and(|q| q.distance(m) < px * 7.0)));
         }
         marks.extend(sk.entity_points(e).into_iter().map(|p| (on(sk.p(p)), false)));
+        if sess.tool != SketchTool::SmartDim {
+            marks.extend(quadrants(sk, e).into_iter().map(|(_, m)| (on(m), q.is_some_and(|q| q.distance(m) < px * 7.0))));
+        }
     };
     if over && sess.drag.is_none() && model.is_none() {
         match (drawing, snp, hover) {
             (true, Snap::Point(p), _) => marks.push((on(sk.p(p)), true)),
-            (true, Snap::Midpoint(e), _) | (true, Snap::OnEntity(e), _) => entity_marks(e, &mut marks),
+            (true, Snap::Midpoint(e), _) | (true, Snap::OnEntity(e), _) | (true, Snap::Quadrant(e, _), _) => entity_marks(e, &mut marks),
             (false, _, Some(Sel::SkPoint(p))) => marks.push((on(sk.p(p)), true)),
             (false, _, Some(Sel::SkEntity(e))) => entity_marks(e, &mut marks),
             _ => {}
@@ -363,7 +475,7 @@ pub fn sketch_input(
         Some(m) if drawing => Some(Sel::Edge(m.edge)),
         _ => match (drawing, snp) {
             (true, Snap::Point(p)) => hover.or(Some(Sel::SkPoint(p))),
-            (true, Snap::Midpoint(e) | Snap::OnEntity(e)) => Some(Sel::SkEntity(e)),
+            (true, Snap::Midpoint(e) | Snap::OnEntity(e) | Snap::Quadrant(e, _)) => Some(Sel::SkEntity(e)),
             _ => hover.or(model.map(|m| Sel::Edge(m.edge))),
         },
     };
@@ -1027,6 +1139,17 @@ pub fn sketch_input(
             }
         }
         SketchTool::Trim => trim_tool(&mut cad, hover, qraw, pressed, &buttons, px),
+        // A quadrant of the circle under the cursor is picked as a point, for
+        // relations. (Smart Dimension takes the circle, for its diameter.)
+        SketchTool::Select
+            if pressed && sess.drag.is_none() && hover.is_none_or(|h| matches!(h, Sel::SkEntity(_))) && quadrant_at(sk, qraw, px * 7.0).is_some_and(|x| hover.is_none_or(|h| h == Sel::SkEntity(x.0))) =>
+        {
+            let (e, k, at) = quadrant_at(sk, qraw, px * 7.0).unwrap();
+            let p = quadrant_helper(cad.active_sketch_mut().unwrap(), e, k, at);
+            let hover = Some(Sel::SkPoint(p));
+            cad.hover = hover;
+            select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi);
+        }
         // An existing dimension behaves the same as with Select: click selects,
         // drag moves, double-click modifies.
         SketchTool::SmartDim if sess.drag.is_some() || (sess.ts.dim_picks.is_empty() && matches!(hover, Some(Sel::SkConstraint(_)))) => select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi),
@@ -2499,5 +2622,54 @@ pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
         sk.solve();
         cad.undo.pop();
         cad.set_status("That relation would over-define the sketch.");
+    }
+}
+
+#[cfg(test)]
+mod quadrant_tests {
+    use super::*;
+
+    fn circle() -> (Sketch, usize, PointId) {
+        let mut sk = Sketch::new();
+        let c = sk.add_point(DVec2::new(10.0, 5.0));
+        let e = sk.add_entity(EntityKind::Circle { center: c, radius: 4.0 }, false);
+        (sk, e, c)
+    }
+
+    #[test]
+    fn circles_and_arcs_have_their_quadrants() {
+        let (mut sk, e, c) = circle();
+        let q = quadrants(&sk, e);
+        assert_eq!(q.iter().map(|x| x.1).collect::<Vec<_>>(), vec![DVec2::new(14.0, 5.0), DVec2::new(10.0, 9.0), DVec2::new(6.0, 5.0), DVec2::new(10.0, 1.0)]);
+        assert_eq!(quadrant_at(&sk, DVec2::new(10.2, 8.9), 0.5).map(|x| x.1), Some(1));
+        // The center is no quadrant, nor is a place far from one.
+        assert!(quadrant_at(&sk, DVec2::new(12.0, 7.0), 0.5).is_none());
+        // A quarter arc from the right to the top has those two as ends, not as quadrants in between.
+        let s = sk.add_point(DVec2::new(10.0 + 4.0 * 0.6, 5.0 - 4.0 * 0.8));
+        let t = sk.add_point(DVec2::new(10.0 - 4.0 * 0.6, 5.0 + 4.0 * 0.8));
+        let arc = sk.add_entity(EntityKind::Arc { center: c, start: s, end: t }, false);
+        assert_eq!(quadrants(&sk, arc).iter().map(|x| x.0).collect::<Vec<_>>(), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_picked_quadrant_stays_while_used() {
+        let (mut sk, e, c) = circle();
+        let p = quadrant_helper(&mut sk, e, 1, DVec2::new(10.0, 9.0));
+        assert!(sk.p(p).distance(DVec2::new(10.0, 9.0)) < 1e-9);
+        // It follows the circle.
+        sk.add_constraint(Constraint::FixPoint(c, DVec2::new(10.0, 5.0)), DVec2::ZERO);
+        sk.add_constraint(Constraint::Diameter { e, value: 12.0 }, DVec2::ZERO);
+        sk.solve();
+        assert!(sk.p(p).distance(DVec2::new(10.0, 11.0)) < 1e-6, "{}", sk.p(p));
+        // Selected, it stays; once a dimension uses it, it stays too.
+        assert!(!drop_unused_quadrants(&mut sk, |_, q| q == p));
+        let o = sk.add_point(DVec2::new(0.0, 0.0));
+        sk.add_entity(EntityKind::Point { p: o }, false);
+        sk.add_constraint(Constraint::Distance { a: o, b: p, value: 12.0, orient: DistOrient::Vertical }, DVec2::ZERO);
+        assert!(!drop_unused_quadrants(&mut sk, |_, _| false));
+        // Unused, it goes.
+        let q = quadrant_helper(&mut sk, e, 0, DVec2::new(16.0, 5.0));
+        assert!(drop_unused_quadrants(&mut sk, |_, _| false));
+        assert!(sk.points[q].deleted && !sk.points[p].deleted);
     }
 }

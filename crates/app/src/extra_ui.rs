@@ -670,9 +670,9 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 let mut del = None;
                 for (i, p) in points.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut p.x).speed(0.5).max_decimals(3));
-                        ui.add(egui::DragValue::new(&mut p.y).speed(0.5).max_decimals(3));
-                        ui.add(egui::DragValue::new(&mut p.z).speed(0.5).max_decimals(3));
+                        ui.add(egui::DragValue::new(&mut p.x).update_while_editing(false).speed(0.5).max_decimals(3));
+                        ui.add(egui::DragValue::new(&mut p.y).update_while_editing(false).speed(0.5).max_decimals(3));
+                        ui.add(egui::DragValue::new(&mut p.z).update_while_editing(false).speed(0.5).max_decimals(3));
                         if ui.small_button("x").clicked() {
                             del = Some(i);
                         }

@@ -234,7 +234,7 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             head(ui, "Start page");
             ui.horizontal(|ui| {
                 ui.label("Recent documents to show");
-                ui.add(egui::DragValue::new(&mut p.recent).range(5..=100));
+                ui.add(egui::DragValue::new(&mut p.recent).update_while_editing(false).range(5..=100));
             });
             head(ui, "Files");
             note(ui, "File > Open reads Mendy CAD documents, STEP, BREP, STL, OBJ, 3MF and DXF, and DWG where a converter is installed.");
@@ -362,7 +362,7 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             });
             ui.horizontal(|ui| {
                 ui.label("Text height");
-                ui.add(egui::DragValue::new(&mut p.text).range(0.5..=20.0).speed(0.05).suffix(" mm"));
+                ui.add(egui::DragValue::new(&mut p.text).update_while_editing(false).range(0.5..=20.0).speed(0.05).suffix(" mm"));
             });
             note(ui, "Dimensions are in the units of the part.");
         }

@@ -418,6 +418,34 @@ mod tests {
     }
 
     #[test]
+    fn global_variables_drive_the_design() {
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        let d = ai.ok("list_dimensions", json!({}));
+        let dims = d["dimensions"].as_array().unwrap().clone();
+        let width = dims.iter().find(|d| d["value"] == 60.0).unwrap()["name"].clone();
+        let depth = dims.iter().find(|d| d["value"] == 10.0 && d["name"].as_str().unwrap().contains("Extrude")).unwrap()["name"].clone();
+        let r = ai.ok("set_equations", json!({ "globals": [{ "name": "width", "value": "80" }, { "name": "thick", "value": 12, "comment": "plate" }], "dimensions": [{ "name": width, "equation": "\"width\"" }, { "name": depth, "equation": "=\"thick\"" }] }));
+        let hole = std::f64::consts::PI * 64.0;
+        assert!((ai.volume() - (80.0 * 40.0 - hole) * 12.0).abs() < 1e-3, "{r}");
+        let t = ai.ok("list_equations", json!({}));
+        assert_eq!(t["globals"].as_array().unwrap().len(), 2, "{t}");
+        assert_eq!(t["globals"][0]["value"], "80", "{t}");
+        assert_eq!(t["dimensions"].as_array().unwrap().len(), 2, "{t}");
+        // Changing the variable changes the part.
+        ai.ok("set_equations", json!({ "globals": [{ "name": "width", "value": "\"thick\" * 5" }] }));
+        assert!((ai.volume() - (60.0 * 40.0 - hole) * 12.0).abs() < 1e-3);
+        // A bad one changes nothing.
+        let before = ai.0.doc.clone();
+        ai.fails("set_equations", json!({ "globals": [{ "name": "width", "value": "\"nothing\" + 1" }] }));
+        ai.fails("set_equations", json!({ "dimensions": [{ "name": "D9@Nothing", "equation": "1" }] }));
+        assert!(ai.0.doc.globals == before.globals);
+        // Removed, the dimension keeps no equation that cannot be worked out.
+        ai.ok("set_equations", json!({ "dimensions": [{ "name": width, "equation": "" }], "remove": ["width"] }));
+        assert_eq!(ai.ok("list_equations", json!({}))["globals"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn failures_leave_nothing_behind() {
         let mut ai = Ai::new();
         plate(&mut ai);

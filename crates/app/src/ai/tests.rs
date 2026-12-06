@@ -499,7 +499,7 @@ fn compact_tools_are_few_and_reach_every_command() {
     let (_, first) = asked.recv().unwrap();
     let (_, second) = asked.recv().unwrap();
     let a = names(&first);
-    assert!(a.contains(&"batch".to_string()) && a.contains(&"list_commands".to_string()) && !a.contains(&"extrude".to_string()) && a.len() <= 8, "{a:?}");
+    assert!(a.contains(&"batch".to_string()) && a.contains(&"list_commands".to_string()) && !a.contains(&"extrude".to_string()) && a.len() <= 10, "{a:?}");
     // The batch built the cube, and said so.
     let answers = second["messages"].to_string();
     assert!(answers.contains("shell") && answers.contains("volume_mm3") && !answers.contains("is_error\":true"), "{answers}");

@@ -22,6 +22,8 @@ Build parts from sketches: create_sketch on a plane, then extrude or revolve it,
 
 Faces and edges are named by index, from list_faces and list_edges. The indices change whenever the model does, so list them again after every change. Features are named as in get_state. Look at your work with render_view. Several changes can be needed; check each result.
 
+The user can change a design from its Equations table. When they ask for something adjustable (sizes they may change later, a parametric or dynamic design), make global variables with set_equations and drive the dimensions by them; list_equations shows the table, list_dimensions the dimensions.
+
 A failed call changes nothing. Do not save over files the user did not ask you to change.";
 
 type Args<'a> = &'a Value;
@@ -68,6 +70,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "reference_plane", about: "A plane at a distance from another plane or face.", args: r#"{"base":{"description":"As the plane in create_sketch"},"offset":{"type":"number"},"flip":{"type":"boolean"}}"#, need: &["base", "offset"], reads: false },
     Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, FlatPattern), Thicken, Flex, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[3,5],\"cut\":false,\"ruled\":false}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
     Tool { name: "edit_feature", about: "Change parameters of a feature: what is given replaces what get_feature shows, the rest stays.", args: r#"{"name":{"type":"string"},"changes":{"type":"object","description":"For example {\"Extrude\":{\"params\":{\"depth\":25}}}"}}"#, need: &["name", "changes"], reads: false },
+    Tool { name: "list_equations", about: "The equations of the part (its Equations table): global variables with their expressions and values, the dimensions driven by an equation, and the equations that suppress features, with any errors.", args: NONE, need: &[], reads: true },
+    Tool { name: "set_equations", about: "Add, change or remove global variables, and drive dimensions by equations, so the user can change the design from the Equations table. An expression uses numbers, + - * / ^, functions (sin, cos, sqrt, abs, min, max, round, iif...), other variables and dimensions in double quotes, like \"width\" / 2 or \"D1@Sketch1\" + 5. Lengths in mm, angles in degrees. Give dimensions of features too: D2@Boss-Extrude1.", args: r#"{"globals":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string","description":"Expression or number"},"text":{"type":"boolean","description":"A text variable (for text in sketches): value is a template"},"comment":{"type":"string"}},"required":["name","value"]}},"remove":{"type":"array","items":{"type":"string"},"description":"Global variables to delete"},"dimensions":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"Like D1@Sketch1"},"equation":{"type":"string","description":"Like \"width\" / 2; empty: the dimension is no longer driven"}},"required":["name","equation"]}}}"#, need: &[], reads: false },
     Tool { name: "set_dimension", about: "Change a dimension.", args: r#"{"name":{"type":"string","description":"Like D1@Sketch1"},"value":{"type":"number"}}"#, need: &["name", "value"], reads: false },
     Tool { name: "rename_feature", about: "Give a feature another name.", args: r#"{"name":{"type":"string"},"new_name":{"type":"string"}}"#, need: &["name", "new_name"], reads: false },
     Tool { name: "suppress_feature", about: "Leave a feature out of the model, or put it back.", args: r#"{"name":{"type":"string"},"suppressed":{"type":"boolean"}}"#, need: &["name", "suppressed"], reads: false },
@@ -121,7 +125,7 @@ pub fn list() -> Vec<Value> {
 // ---------------------------------------------------------------------
 
 /// Tools offered whole in the compact way.
-pub const COMPACT: &[&str] = &["get_state", "render_view", "mass_properties", "undo"];
+pub const COMPACT: &[&str] = &["get_state", "render_view", "mass_properties", "undo", "list_faces", "list_edges"];
 
 /// The tools of the compact way.
 pub fn compact_list() -> Vec<Value> {
@@ -311,7 +315,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if cad.needs_rebuild {
         commands::rebuild(cad, kernel);
     }
-    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
+    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "list_equations" | "set_equations" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
     // The scene belongs to the assembly too.
     let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene"));
     if part_only && !scene_only && cad.in_assembly() {
@@ -330,6 +334,27 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "id": f.id, "name": f.name, "suppressed": f.suppressed, "kind": f.kind, "error": cad.out.errors.get(&f.id) })
         }
         "list_dimensions" => json!({ "dimensions": cad.doc.dims().iter().map(|d| json!({ "name": d.name, "value": round(d.value), "equation": cad.doc.link(d.key) })).collect::<Vec<_>>() }),
+        "list_equations" => equations(cad),
+        "set_equations" => {
+            let before = cad.out.errors.len();
+            let old = cad.doc.clone();
+            cad.checkpoint();
+            if let Err(e) = set_equations(cad, a) {
+                cad.doc = old;
+                return Err(e);
+            }
+            let errors = cad.doc.apply_equations();
+            let new: Vec<&String> = errors.iter().filter(|e| !cad.eq_errors.contains(e)).collect();
+            if !new.is_empty() {
+                // Nothing is changed by a table that cannot be worked out.
+                cad.doc = old;
+                return Err(format!("Nothing was changed. Equation errors: {}", new.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(" ")));
+            }
+            cad.eq_errors = errors;
+            let mut v = rebuilt(cad, kernel, before)?;
+            v["equations"] = equations(cad);
+            v
+        }
         "mass_properties" => mass(cad, kernel),
         "check_interference" => {
             let v = kernel.interference()?;
@@ -1310,6 +1335,70 @@ fn label_of(s: &Sketch, c: &Constraint) -> DVec2 {
 // ---------------------------------------------------------------------
 
 /// Build, and report. Fails if there are more errors than before.
+/// The Equations table.
+fn equations(cad: &Cad) -> Value {
+    use mendy_document::equation::VarKind;
+    let doc = &cad.doc;
+    let globals: Vec<Value> = doc
+        .globals
+        .iter()
+        .map(|g| {
+            let value = match g.kind {
+                VarKind::Number => doc.eval_value(&format!("\"{}\"", g.name)).map(|v| v.show(None)),
+                VarKind::Text => Ok(g.source.clone()),
+            };
+            json!({ "name": g.name, "text": g.kind == VarKind::Text, "expression": g.source, "value": value.as_ref().ok(), "error": value.err(), "comment": (!g.comment.is_empty()).then_some(&g.comment) })
+        })
+        .collect();
+    let dims: Vec<Value> = doc.dims().iter().filter_map(|d| doc.link(d.key).map(|e| json!({ "name": d.name, "equation": e, "value": round(d.value) }))).collect();
+    let suppress: Vec<Value> = doc.suppress.iter().filter_map(|l| doc.get(l.feature).map(|f| json!({ "feature": f.name, "equation": l.expr }))).collect();
+    json!({ "globals": globals, "dimensions": dims, "suppress": suppress, "errors": cad.eq_errors })
+}
+
+fn set_equations(cad: &mut Cad, a: Args) -> Result<()> {
+    use mendy_document::equation::{GlobalVar, VarKind};
+    for n in a["remove"].as_array().into_iter().flatten() {
+        let n = n.as_str().ok_or("remove: names of global variables.")?.trim().trim_matches('"');
+        let at = cad.doc.globals.iter().position(|g| g.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("There is no global variable {n}."))?;
+        cad.doc.globals.remove(at);
+    }
+    for g in a["globals"].as_array().into_iter().flatten() {
+        let name = g["name"].as_str().map(|n| n.trim().trim_matches('"').trim().to_string()).filter(|n| !n.is_empty()).ok_or("Each global needs a name.")?;
+        if name.contains('@') {
+            return Err(format!("{name}: a global variable's name has no @; dimensions go into dimensions."));
+        }
+        let source = match &g["value"] {
+            Value::String(s) => s.trim().trim_start_matches('=').trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => return Err(format!("{name}: give value, an expression or a number.")),
+        };
+        let kind = if g["text"].as_bool().unwrap_or(false) { VarKind::Text } else { VarKind::Number };
+        let comment = g["comment"].as_str().map(String::from);
+        match cad.doc.globals.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&name)) {
+            Some(x) => {
+                x.source = source;
+                x.kind = kind;
+                if let Some(c) = comment {
+                    x.comment = c;
+                }
+            }
+            None => cad.doc.globals.push(GlobalVar { name, kind, source, comment: comment.unwrap_or_default() }),
+        }
+    }
+    let dims = cad.doc.dims();
+    for d in a["dimensions"].as_array().into_iter().flatten() {
+        let name = d["name"].as_str().unwrap_or_default().trim().trim_matches('"');
+        let key = dims.iter().find(|x| x.name.eq_ignore_ascii_case(name)).map(|x| x.key).ok_or_else(|| format!("There is no dimension {name}. See list_dimensions."))?;
+        let eq = match &d["equation"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
+        cad.doc.set_link(key, &eq);
+    }
+    Ok(())
+}
+
 fn rebuilt(cad: &mut Cad, kernel: &mut Kernel, before: usize) -> Result<Value> {
     cad.selection.clear();
     cad.hover = None;

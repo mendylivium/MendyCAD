@@ -874,9 +874,9 @@ fn sheet_properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
         ui.label("Scale");
         pick(ui, "sheet_scale", &mut s.scale, &scales());
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut s.scale.0).range(0.01..=1000.0).speed(0.1));
+            ui.add(egui::DragValue::new(&mut s.scale.0).update_while_editing(false).range(0.01..=1000.0).speed(0.1));
             ui.label(":");
-            ui.add(egui::DragValue::new(&mut s.scale.1).range(0.01..=1000.0).speed(0.1));
+            ui.add(egui::DragValue::new(&mut s.scale.1).update_while_editing(false).range(0.01..=1000.0).speed(0.1));
         });
         ui.label("Type of projection");
         ui.radio_value(&mut s.third_angle, false, "First angle");
@@ -982,7 +982,7 @@ fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32) {
             if s != was {
                 *k = s.0 / s.1;
             }
-            ui.add(egui::DragValue::new(k).range(0.001..=100.0).speed(0.01).max_decimals(4));
+            ui.add(egui::DragValue::new(k).update_while_editing(false).range(0.001..=100.0).speed(0.01).max_decimals(4));
         } else {
             w.scale = None;
         }

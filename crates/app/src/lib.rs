@@ -199,9 +199,20 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 /// `MENDY_VIEW=iso|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
-fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<(u8, f64)>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
+#[allow(clippy::too_many_arguments)]
+fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<(u8, f64)>, mut zoomed: Local<u32>, mut drawn: Local<bool>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
     #[cfg(target_arch = "wasm32")]
     let _ = &mut recorded;
+    // MENDY_ZOOM=<k>: once the model is built, it is seen k times nearer
+    // than when it just fits (for pictures of the model).
+    if let Some(k) = std::env::var("MENDY_ZOOM").ok().and_then(|v| v.parse::<f64>().ok()).filter(|k| *k > 0.0) {
+        let ready = cad.loading.is_none() && !cad.needs_rebuild && !cad.lent && *frame > 20;
+        if let (true, Some((lo, hi))) = (ready && *zoomed < 2, cad.out.bbox) {
+            // Twice: once more after the view has turned to MENDY_VIEW.
+            *zoomed += 1;
+            cad.view_requests.push(commands::ViewRequest::Spot((lo + hi) / 2.0, lo.distance(hi) / k));
+        }
+    }
     // MENDY_RECORD=<file.mp4>: the motion study of the assembly opened, as a
     // video, once it is built (after MENDY_DELAY seconds, 8 if not given).
     #[cfg(not(target_arch = "wasm32"))]
@@ -238,7 +249,9 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             commands::part_opened(&mut cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path.into()), text, bytes: None });
         }
     }
-    if *frame == 12 && std::env::var("MENDY_DRAWING").is_ok() {
+    // MENDY_DRAWING: a drawing of the part once it has opened and built.
+    if !*drawn && *frame > 12 && std::env::var("MENDY_DRAWING").is_ok() && cad.loading.is_none() && !cad.needs_rebuild && !cad.lent && cad.out.bbox.is_some() {
+        *drawn = true;
         drawing::make(&mut cad);
     }
     if *frame == 6 {

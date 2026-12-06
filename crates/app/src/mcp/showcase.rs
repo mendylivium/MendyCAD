@@ -615,3 +615,29 @@ fn wind_turbine() {
     eprintln!("{} components, mates {}", s["components"].as_array().map_or(0, |c| c.len()), s["mates"]);
     eprintln!("interference: {}", ai.ok("check_interference", json!({})));
 }
+
+/// The drone with its props turning, for a video: each prop on its motor's
+/// shaft, driven by a motor. `MENDY_SHOWCASE=<folder>` as above.
+#[test]
+#[ignore]
+fn drone_motion() {
+    let dir = std::path::PathBuf::from(std::env::var("MENDY_SHOWCASE").expect("MENDY_SHOWCASE=<folder>"));
+    let mut ai = Ai(Cad { home: false, ..Cad::default() }, mendy_kernel::Kernel::new(), dir);
+    let f = ai.file("Quad Drone.mendyasm");
+    ai.ok("open_document", json!({ "path": f, "discard_changes": true }));
+    let cyl = |ai: &mut Ai, c: &str| ai.ok("list_faces", json!({ "component": c, "kind": "cylinder" }))["faces"].as_array().cloned().unwrap_or_default();
+    for k in 1..=4 {
+        let (prop, motor) = (format!("Prop 5x4.3x3<{k}>"), format!("Motor 2306<{k}>"));
+        ai.ok("move_component", json!({ "component": prop, "fixed": false }));
+        let r = |f: &Value| f["radius"].as_f64().unwrap_or(0.0);
+        let hub = cyl(&mut ai, &prop).into_iter().find(|f| (r(f) - 6.5).abs() < 0.01).expect("the hub")["index"].clone();
+        let shaft = cyl(&mut ai, &motor).into_iter().find(|f| (r(f) - 2.5).abs() < 0.01).expect("the shaft")["index"].clone();
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": hub }, "b": { "face": shaft } }));
+        let hub = cyl(&mut ai, &prop).into_iter().find(|f| (r(f) - 6.5).abs() < 0.01).unwrap()["index"].clone();
+        // Neighbouring props turn opposite ways, as on a real quad.
+        ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": hub }, "profile": "constant", "value": 90, "reverse": k % 2 == 0, "relative_to": motor }));
+    }
+    let m = ai.ok("run_motion", json!({ "duration": 6, "fps": 30, "times": [1] }));
+    assert!(m["stopped"].is_null(), "{m}");
+    ai.save("Quad Drone Motion.mendyasm");
+}

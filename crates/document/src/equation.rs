@@ -934,6 +934,22 @@ impl Document {
     }
 }
 
+impl Document {
+    /// The feature an equation error is about (its dimension, its
+    /// suppression, its text, or its sketch), if it is about one.
+    pub fn equation_error_feature(&self, error: &str) -> Option<FeatureId> {
+        self.features
+            .iter()
+            .filter(|f| {
+                let n = f.name.as_str();
+                error.contains(&format!("@{n}\"")) || error.starts_with(&format!("\"{n}\":")) || error.starts_with(&format!("{n} cannot")) || error.starts_with(&format!("Text in {n}:"))
+            })
+            // The longest name: Sketch10 rather than Sketch1.
+            .max_by_key(|f| f.name.len())
+            .map(|f| f.id)
+    }
+}
+
 fn replace_feature_name(s: &str, old: &str, new: &str) -> String {
     let pat = format!("@{old}");
     let mut out = String::new();
@@ -948,4 +964,24 @@ fn replace_feature_name(s: &str, old: &str, new: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod error_place_tests {
+    use super::*;
+    use crate::document::{PlaneRef, StdPlane};
+
+    #[test]
+    fn equation_errors_name_their_feature() {
+        let mut doc = Document::default();
+        for n in ["Sketch1", "Sketch10", "Boss-Extrude1"] {
+            let id = doc.add_feature(FeatureKind::Sketch { sketch: Default::default(), plane: PlaneRef::Std(StdPlane::Front) });
+            doc.features.iter_mut().find(|f| f.id == id).unwrap().name = n.into();
+        }
+        let id = |n: &str| doc.features.iter().find(|f| f.name == n).map(|f| f.id);
+        assert_eq!(doc.equation_error_feature("\"D1@Sketch10\": unknown \"x\""), id("Sketch10"));
+        assert_eq!(doc.equation_error_feature("Sketch1 cannot be solved with the values from its equations."), id("Sketch1"));
+        assert_eq!(doc.equation_error_feature("\"D2@Boss-Extrude1\" cannot be -3."), id("Boss-Extrude1"));
+        assert_eq!(doc.equation_error_feature("\"width\": unknown \"y\""), None);
+    }
 }

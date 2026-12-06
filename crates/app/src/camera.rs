@@ -241,7 +241,8 @@ pub fn navigate(
         cam.scale = new_scale;
     }
 
-    // Arrow keys, like SolidWorks: rotate 15° (Shift: 90°); with Ctrl, pan;
+    // Arrow keys, like SolidWorks: rotate 15° (Shift: 90°); Ctrl+Left /
+    // Ctrl+Right rotate 10° for finer steps; Ctrl+Up / Ctrl+Down pan;
     // Alt+Left / Alt+Right turn the model clockwise / counterclockwise.
     if layout.keyboard_free && cad.sketch.as_ref().is_none_or(|s| s.modify.is_none()) {
         let step = if shift { std::f32::consts::FRAC_PI_2 } else { 15f32.to_radians() };
@@ -250,16 +251,15 @@ pub fn navigate(
         let toward_eye = -cam.forward();
         let pressed = |k| keys.just_pressed(k);
         let (l, rt, u, d) = (pressed(KeyCode::ArrowLeft), pressed(KeyCode::ArrowRight), pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
-        if ctrl {
+        if ctrl && !alt && (l || rt) {
+            let fine = 10f32.to_radians();
+            let r = Quat::from_axis_angle(up, if l { -fine } else { fine });
+            let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
+            cam.animate_to(t, q, s);
+        } else if ctrl {
             // A tenth of the view each time; the model goes the way of the arrow.
             let size = layout.viewport.size().max(Vec2::ONE) * cam.scale * 0.1;
             let mut shift_by = Vec3::ZERO;
-            if l {
-                shift_by += right * size.x;
-            }
-            if rt {
-                shift_by -= right * size.x;
-            }
             if u {
                 shift_by -= up * size.y;
             }
