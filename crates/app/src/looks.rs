@@ -700,7 +700,7 @@ impl Material for Veil {
 }
 
 /// The colors behind the model.
-fn back_colors(cad: &Cad) -> ([f32; 3], [f32; 3]) {
+pub fn back_colors(cad: &Cad) -> ([f32; 3], [f32; 3]) {
     let (s, p) = (scene_of(cad), crate::prefs::get());
     match s.back {
         Backdrop::User if p.back == crate::prefs::Back::Plain => (p.top, p.top),

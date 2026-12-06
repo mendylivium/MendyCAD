@@ -306,6 +306,8 @@ pub struct Asm {
     pub explode: f64,
     pub explode_open: bool,
     evaluate: bool,
+    /// The Render Tools tab is in front.
+    pub render_tools: bool,
     open_rows: HashSet<u32>,
     mates_closed: bool,
     menu: Option<(Vec2, Option<u32>)>,
@@ -337,7 +339,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None }
     }
 
     pub fn undo_len(&self) -> usize {

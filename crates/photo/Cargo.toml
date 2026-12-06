@@ -1,0 +1,11 @@
+[package]
+name = "mendy-photo"
+version.workspace = true
+edition.workspace = true
+
+# The path tracer of Render Tools: a crate of its own so that it is always
+# built optimized (see the workspace's profile), also in quick dev builds.
+
+[dependencies]
+glam.workspace = true
+mendy-document = { path = "../document" }

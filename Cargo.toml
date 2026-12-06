@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/document", "crates/kernel", "crates/app"]
+members = ["crates/document", "crates/kernel", "crates/photo", "crates/app"]
 exclude = ["vendor/cadrum", "web"]
 
 [workspace.package]
@@ -16,4 +16,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [profile.dev]
 opt-level = 1
 [profile.dev.package."*"]
+opt-level = 3
+# The renderer is slow without it, and small to build.
+[profile.dev.package.mendy-photo]
 opt-level = 3

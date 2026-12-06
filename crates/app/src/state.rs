@@ -399,10 +399,11 @@ pub enum CmTab {
     Surfaces,
     Sheet,
     Evaluate,
+    Render,
 }
 
 impl CmTab {
-    pub const ALL: [CmTab; 5] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Evaluate];
+    pub const ALL: [CmTab; 6] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Evaluate, CmTab::Render];
 }
 
 /// A long build, done a little at a time so that the window stays alive.
@@ -520,6 +521,8 @@ pub struct Cad {
     pub look_edit: Option<Box<crate::looks_ui::Edit>>,
     /// An appearance dragged from the library onto the model.
     pub look_drag: Option<mendy_document::looks::Appearance>,
+    /// Render Tools: the Final Render window and the render going on.
+    pub photo: crate::photo::Photo,
     /// Features were just deleted: what had errors before. The next rebuild
     /// leaves converted edges that are gone where they are, and rolls back
     /// to the first feature that broke.
@@ -701,6 +704,7 @@ impl Default for Cad {
             looks: Default::default(),
             look_edit: None,
             look_drag: None,
+            photo: Default::default(),
             after_delete: None,
             replane: None,
             look_drop: None,

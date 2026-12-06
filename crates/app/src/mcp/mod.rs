@@ -492,6 +492,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A ring with engraved letters, found the way an AI finds them.
+    #[test]
+    fn engraved_ring() {
+        let mut ai = Ai::new();
+        let found = ai.raw("list_commands", json!({ "filter": "engrave" }));
+        let found = found["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        assert!(found.contains("feature:Wrap") && found.contains("create_sketch"), "{found}");
+        let all = ai.raw("list_commands", json!({}));
+        assert!(all["content"][0]["text"].as_str().unwrap().contains("Wrap, "), "{all}");
+        let d = ai.raw("describe_command", json!({ "commands": ["feature:Wrap"] }));
+        let d = d["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(d.contains("deboss"), "{d}");
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "circle", "center": [0, 0], "diameter": 20 }, { "type": "circle", "center": [0, 0], "diameter": 16 }] }));
+        ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 6 }));
+        let ring = ai.volume();
+        // Letters on a plane that touches the ring.
+        ai.ok("reference_plane", json!({ "base": "right", "offset": 10 }));
+        ai.ok("create_sketch", json!({ "plane": { "feature": "Plane1" }, "entities": [{ "type": "text", "text": "MENDY", "at": [-3, 0], "height": 2.5, "angle_deg": 90, "align": "center" }] }));
+        let faces = ai.ok("list_faces", json!({}));
+        let outer = faces["faces"].as_array().unwrap().iter().find(|f| f["kind"] == "cylinder" && (f["radius"].as_f64().unwrap() - 10.0).abs() < 1e-6).unwrap()["index"].clone();
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Wrap": { "sketch": "Sketch2", "face": outer, "thickness": 0.4, "deboss": true } } } }));
+        let s = ai.ok("get_state", json!({}));
+        assert!(s.to_string().contains("Wrap") && !s.to_string().contains("\"error\":\""), "{s}");
+        let after = ai.volume();
+        assert!(after < ring - 0.5, "{ring} -> {after}");
+        // Unknown fonts are told, not taken.
+        assert!(ai.fails("create_sketch", json!({ "plane": "front", "entities": [{ "type": "text", "text": "A", "font": "No Such Font" }] })).contains("font"));
+    }
+
     #[test]
     fn looks() {
         let mut ai = Ai::new();

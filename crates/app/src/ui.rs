@@ -647,7 +647,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Sheet, "Sheet Metal"), (CmTab::Evaluate, "Evaluate")] {
+            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Sheet, "Sheet Metal"), (CmTab::Evaluate, "Evaluate"), (CmTab::Render, "Render Tools")] {
                 let sel = cad.cm_tab == t;
                 let txt = egui::RichText::new(name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
@@ -794,6 +794,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
                 cad.export_flat = true;
             }
         }
+        CmTab::Render => crate::photo::ribbon(ui, cad, big),
         CmTab::Evaluate => {
             use crate::evaluate::Colors;
             let b = |ui: &mut egui::Ui, i: Icon, l: &str, on: bool, tip: &str| icon_button(ui, i, big, Some(l), on, true, tip).clicked();
@@ -4174,6 +4175,7 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::field_eq::popup(ctx, cad);
     crate::looks_ui::drag_drop(ctx, cad, vi);
+    crate::photo::window(ctx, cad, vi);
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::mcp::window(ctx, cad);

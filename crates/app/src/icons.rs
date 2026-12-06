@@ -69,6 +69,7 @@ pub enum Icon {
     Appearance,
     Decal,
     Scene,
+    Render,
     New,
     Open,
     Save,
@@ -770,6 +771,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             painter.add(Shape::convex_polygon(vec![p(r, 0.18, 0.76), p(r, 0.42, 0.42), p(r, 0.66, 0.76)], Color32::from_rgb(70, 150, 90), Stroke::NONE));
             painter.add(Shape::convex_polygon(vec![p(r, 0.5, 0.76), p(r, 0.68, 0.54), p(r, 0.84, 0.76)], Color32::from_rgb(50, 120, 75), Stroke::NONE));
             painter.circle_filled(p(r, 0.7, 0.34), r.width() * 0.08, Color32::from_rgb(250, 180, 40));
+        }
+        Icon::Render => {
+            // A teapot-like shine on a ball, in a frame like a photograph.
+            painter.rect_filled(Rect::from_min_max(p(r, 0.06, 0.1), p(r, 0.94, 0.9)), 2.0, Color32::from_rgb(52, 58, 72));
+            painter.add(Shape::ellipse_filled(p(r, 0.52, 0.8), vec2(r.width() * 0.26, r.height() * 0.05), Color32::from_black_alpha(120)));
+            let (c, k) = (p(r, 0.5, 0.5), r.width() * 0.27);
+            for (i, a) in [Color32::from_rgb(170, 60, 20), Color32::from_rgb(215, 95, 35), Color32::from_rgb(245, 150, 70), Color32::from_rgb(255, 215, 160)].into_iter().enumerate() {
+                let t = i as f32 / 4.0;
+                painter.circle_filled(c - vec2(k, k) * 0.35 * t, k * (1.0 - 0.82 * t), a);
+            }
+            painter.circle_filled(c - vec2(k, k) * 0.42, k * 0.1, Color32::WHITE);
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.06, 0.1), p(r, 0.94, 0.9)), 2.0, Stroke::new(1.0, INK), StrokeKind::Inside);
         }
         Icon::Scene => {
             painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.14), p(r, 0.92, 0.6)), 1.0, Color32::from_rgb(150, 195, 245));

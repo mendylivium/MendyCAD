@@ -4136,6 +4136,7 @@ dependencies = [
  "glam 0.33.12",
  "mendy-document",
  "mendy-kernel",
+ "mendy-photo",
  "miniz_oxide 0.8.9",
  "rfd",
  "serde",
@@ -4163,6 +4164,14 @@ dependencies = [
  "glam 0.33.12",
  "mendy-document",
  "serde_json",
+]
+
+[[package]]
+name = "mendy-photo"
+version = "0.6.8"
+dependencies = [
+ "glam 0.33.12",
+ "mendy-document",
 ]
 
 [[package]]

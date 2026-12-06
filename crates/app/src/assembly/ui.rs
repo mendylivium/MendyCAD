@@ -232,6 +232,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
 
 fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let evaluate = cad.asm.as_ref().is_some_and(|a| a.evaluate);
+    let render = cad.asm.as_ref().is_some_and(|a| a.render_tools);
     let (mate, linear, circular, mirror, exploded) = cad.asm.as_ref().map_or((false, false, false, false, false), |a| {
         let pattern = |c: Repeat| matches!(&a.pm, Some(Pm { draft: Draft::Pattern(d), .. }) if Repeat::of(&d.p) == c);
         (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), pattern(Repeat::Linear), pattern(Repeat::Circular), pattern(Repeat::Mirror), a.explode_open)
@@ -243,6 +244,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         egui::ScrollArea::horizontal().id_salt("asm_cm_scroll").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(68.0);
+                if render {
+                    crate::photo::ribbon(ui, cad, 30.0);
+                    return;
+                }
                 let b = |ui: &mut egui::Ui, i: Icon, label: &str, on: bool, tip: &str| icon_button(ui, i, 30.0, Some(label), on, true, tip).clicked();
                 if !evaluate {
                     if b(ui, Icon::InsertPart, "Insert\nComponents", false, "Adds an existing part or subassembly.") {
@@ -307,12 +312,13 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (name, on) in [("Assembly", !evaluate), ("Evaluate", evaluate)] {
+            for (name, on) in [("Assembly", !evaluate && !render), ("Evaluate", evaluate && !render), ("Render Tools", render)] {
                 let text = egui::RichText::new(name).size(12.5).color(if on { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let r = ui.add(egui::Button::new(text).fill(if on { Color32::WHITE } else { PANEL }).stroke(if on { Stroke::new(1.0, LINE) } else { Stroke::NONE }).corner_radius(0).min_size(vec2(78.0, 22.0)));
                 if r.clicked() {
                     if let Some(a) = &mut cad.asm {
                         a.evaluate = name == "Evaluate";
+                        a.render_tools = name == "Render Tools";
                     }
                 }
             }

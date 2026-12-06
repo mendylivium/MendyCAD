@@ -1332,6 +1332,33 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
     assert!(r.cad().out.errors.is_empty() && r.cad().doc.rollback.is_none());
 }
 
+/// Render Tools: the part as the renderer sees it, with its appearance, in
+/// front of the viewport's background.
+#[test] fn rendered_with_its_appearance() {
+    let mut r = Rig::new();
+    r.block();
+    r.cad().doc.look = mendy_document::looks::find("red high gloss plastic");
+    r.cad().doc.color = r.cad().doc.look.as_ref().unwrap().color;
+    crate::looks::resolve(r.cad());
+    let mut vi = r.0.resource::<ViewInfo>().clone();
+    vi.rot = Quat::from_rotation_x(-0.5) * Quat::from_rotation_y(0.6);
+    let (w, h) = (100, 80);
+    let world = crate::photo::world(r.cad(), &vi, (w, h), true);
+    assert_eq!(world.stats().0, r.cad().out.mesh.indices.len() / 3);
+    let mut color = vec![glam::Vec3::ZERO; w * h];
+    let mut aux = vec![mendy_photo::Aux::default(); w * h];
+    for pass in 0..4 {
+        world.pass(pass, 0..h, &mut color, &mut aux);
+    }
+    let avg: Vec<glam::Vec3> = color.iter().map(|c| *c / 4.0).collect();
+    let px = mendy_photo::to_rgba(&mendy_photo::denoise(&avg, &aux, w, h, 1.0), 1.0);
+    // The middle is the red part, a corner the light background.
+    let at = |x: usize, y: usize| &px[(y * w + x) * 4..][..3];
+    let (mid, corner) = (at(50, 40), at(2, 2));
+    assert!(mid[0] > 120 && mid[1] < 60, "{mid:?}");
+    assert!(corner.iter().all(|c| *c > 150), "{corner:?}");
+}
+
 #[test] fn decals_cover_their_place() {
     use crate::looks::{decal_frame, decal_mesh};
     let mut r = Rig::new();

@@ -27,6 +27,7 @@ mod stored;
 pub mod import_ui;
 pub mod looks;
 pub mod looks_ui;
+pub mod photo;
 pub mod prefs;
 mod prompt;
 pub mod prefs_ui;

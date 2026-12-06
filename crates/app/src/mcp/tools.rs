@@ -52,7 +52,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step or .stl file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
-    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving.", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point"]},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
+    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
     Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Numbers are those of get_feature; point 0 is the origin. Lengths in mm, angles in radians.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":radians}}"}}"#, need: &["sketch", "relations"], reads: false },
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
     Tool { name: "repair_sketch", about: "Close the gaps and remove the small and overlapping entities that check_sketch finds. Returns what is left.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number"}}"#, need: &["sketch"], reads: false },
@@ -140,13 +140,82 @@ pub fn compact_own(name: &str) -> bool {
 
 fn list_commands(a: Args) -> Value {
     let want = a["filter"].as_str().unwrap_or_default().to_lowercase();
-    let lines: Vec<String> = TOOLS
+    // Engrave finds engraving too: words longer than four letters are
+    // looked for without their last letters (e, s, ing...).
+    let stems: Vec<String> = want.split_whitespace().map(|w| if w.len() > 4 { w.trim_end_matches("ing").trim_end_matches(['e', 's']).to_string() } else { w.to_string() }).collect();
+    let hit = |name: &str, about: &str| want.is_empty() || stems.iter().any(|w| name.to_lowercase().contains(w.as_str()) || about.to_lowercase().contains(w.as_str()));
+    let mut lines: Vec<String> = TOOLS
         .iter()
         .filter(|t| !COMPACT.contains(&t.name))
-        .filter(|t| want.is_empty() || t.name.contains(&want) || t.about.to_lowercase().contains(&want))
+        .filter(|t| hit(t.name, t.about))
         .map(|t| format!("{}: {}", t.name, t.about.split(". ").next().unwrap_or(t.about)))
         .collect();
+    // The features made with add_feature: all their names, or with a filter
+    // those it finds, with what they do.
+    let cat = catalog();
+    if want.is_empty() {
+        lines.push(format!("Features made with add_feature (describe_command \"feature:Name\" gives their parameters): {}.", cat.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", ")));
+    } else {
+        lines.extend(cat.iter().filter(|f| hit(&f.0, f.1)).map(|f| format!("feature:{}: {} (add_feature)", f.0, f.1)));
+    }
+    if lines.is_empty() {
+        lines.push("Nothing has that word. Call list_commands without a filter to see all.".into());
+    }
     text(lines.join("\n"))
+}
+
+/// The features add_feature makes beyond the commands: name, what it does,
+/// and one of them as it is given.
+fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
+    use mendy_document::extra::{ExtraKind as K, SurfOp};
+    let none = FeatureId(0);
+    let mut v: Vec<(String, &'static str, FeatureKind)> = vec![
+        ("Sweep".into(), "A profile sketch moved along a path sketch (pipes, springs with a helix); cut: true removes.", FeatureKind::Sweep { profile: none, path: none, cut: false }),
+        ("Loft".into(), "A solid through two or more profile sketches; cut: true removes.", FeatureKind::Loft { sketches: vec![], cut: false, ruled: false }),
+        ("Helix".into(), "A helix curve on a circle sketch, for springs and threads (then Sweep).", FeatureKind::Helix { sketch: none, pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: false }),
+    ];
+    let about = |k: K| -> &'static str {
+        match k {
+            K::Combine => "Add, subtract or keep the common part of bodies.",
+            K::DeleteBody => "Delete bodies, or keep only them.",
+            K::Scale => "Make bodies larger or smaller.",
+            K::Rib => "A wall from an open sketch line to the body.",
+            K::Thread => "Cut a screw thread starting at a circular edge (bolts, screws, nuts).",
+            K::SketchPattern => "Copies of features at the points of a sketch.",
+            K::CurvePattern => "Copies of features spaced along a sketch curve.",
+            K::Axis => "An axis through a cylinder, an edge, or where two planes cross.",
+            K::PlaneAngle => "A plane at an angle to another, about an axis.",
+            K::PlaneMid => "A plane midway between two others.",
+            K::PlaneNormal => "A plane square to the end of a curve.",
+            K::Curve => "A 3D curve through XYZ points.",
+            K::TaperHelix => "A tapered helix or a flat spiral.",
+            K::FillPattern => "Holes or copies filling a face (perforation, vents, grilles).",
+            K::Wrap => "Sketch contours or text rolled onto a cylinder face (ring, bottle, knob): raised (emboss) or sunk in (deboss: engrave, engraving). The sketch is on a plane that touches the cylinder.",
+            K::Indent => "A pocket in a body shaped by another body.",
+            K::Thicken => "A solid from a surface body.",
+            K::SheetBase => "Sheet metal: base flange or tab from a sketch.",
+            K::EdgeFlange => "Sheet metal: flanges or hems along edges.",
+            K::SketchedBend => "Sheet metal: a bend along a sketch line.",
+            K::MiterFlange => "Sheet metal: flanges along edges that meet in a miter.",
+            K::Jog => "Sheet metal: two bends that offset part of the sheet.",
+            K::Form => "Sheet metal: louvers, dimples, beads or a forming tool part pressed in.",
+            K::LoftedBend => "Sheet metal: a sheet from one outline to another.",
+            K::FlatPattern => "Sheet metal: unfold the part.",
+            K::Flex => "Bend, twist, taper or stretch bodies.",
+            K::SurfaceExtrude => "A surface extruded from a sketch.",
+            K::DeleteFace => "Delete faces, and patch the hole or leave a surface.",
+            K::Surf(_) => "A surface feature.",
+            K::Stock | K::Imported => "",
+        }
+    };
+    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace];
+    for k in kinds {
+        v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
+    }
+    for op in SurfOp::ALL {
+        v.push((format!("Surface{}", op.label().replace([' ', '-', '/'], "")), "A surface feature (surfaces).", FeatureKind::Extra(K::Surf(op).draft())));
+    }
+    v
 }
 
 fn describe_commands(a: Args) -> Result<Value> {
@@ -158,6 +227,12 @@ fn describe_commands(a: Args) -> Result<Value> {
     let all = list();
     let mut out = vec![];
     for n in names {
+        if let Some(f) = n.strip_prefix("feature:") {
+            let cat = catalog();
+            let (name, about, kind) = cat.iter().find(|c| c.0.eq_ignore_ascii_case(f)).ok_or_else(|| format!("There is no feature {f}. See list_commands."))?;
+            out.push(json!({"feature": name, "description": about, "made_with": "add_feature", "example_kind": kind, "note": "Give this as kind, changed as needed. Sketches and features: their name, like \"Sketch2\". face, faces, edge, edges: indexes from list_faces and list_edges. bodies, target, tools: body indexes. plane, base: \"front\", {\"face\": index} or a plane's name."}));
+            continue;
+        }
         let t = all.iter().find(|t| t["name"] == n).ok_or_else(|| format!("There is no command {n}. See list_commands."))?;
         out.push(json!({"command": n, "description": t["description"], "params": t["inputSchema"]}));
     }
@@ -558,6 +633,44 @@ fn sketch(cad: &Cad, a: Args) -> Result<FeatureId> {
 fn features(cad: &Cad, a: Args) -> Result<Vec<FeatureId>> {
     let names = a["features"].as_array().map_or(&[][..], |v| v);
     names.iter().map(|n| by_name(cad, n.as_str().unwrap_or_default()).and_then(|f| if f.kind.is_tool_feature() { Ok(f.id) } else { Err(format!("{} cannot be repeated.", f.name)) })).collect()
+}
+
+/// In the parameters of add_feature: indexes of faces, edges and bodies, and
+/// names of sketches, features and planes, as the document holds them.
+fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
+    let one = |cad: &Cad, key: &str, x: &Value| -> Result<Option<Value>> {
+        let id = |x: &Value| by_name(cad, x.as_str().unwrap_or_default()).map(|f| json!(f.id));
+        let body = |x: &Value| {
+            let b = x.as_u64().and_then(|i| cad.out.bodies.get(i as usize)).ok_or_else(|| format!("There is no body {x}. See get_state."))?;
+            Ok::<Value, String>(json!(BodyMark { center: b.home, volume: b.volume, surface: b.surface }))
+        };
+        Ok(match key {
+            "face" | "faces" if x.is_u64() => Some(json!(face_at(cad, x)?)),
+            "edge" | "edges" if x.is_u64() => Some(json!(edge_at(cad, x)?)),
+            "bodies" | "body" | "target" | "tools" if x.is_u64() => Some(body(x)?),
+            "sketch" | "sketches" | "sketches2" | "profile" | "path" | "from" | "to" | "curve" | "features" if x.is_string() => Some(id(x)?),
+            "plane" | "base" if x.is_string() || x["face"].is_u64() || x["feature"].is_string() => Some(json!(plane(cad, x)?)),
+            _ => None,
+        })
+    };
+    if let Some(n) = one(cad, key, v)? {
+        *v = n;
+        return Ok(());
+    }
+    match v {
+        Value::Array(list) => {
+            for x in list {
+                resolve_refs(cad, x, key)?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, x) in map.iter_mut() {
+                resolve_refs(cad, x, k)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn face_at(cad: &Cad, v: &Value) -> Result<FaceRef> {
@@ -1048,6 +1161,39 @@ impl Pen {
                 let p = self.point(place2(&e["at"], "at")?);
                 self.s.add_entity(EntityKind::Point { p }, construction);
             }
+            "text" => {
+                use mendy_document::text::{SketchText, TextAlign, font_exists};
+                let words = e["text"].as_str().filter(|t| !t.trim().is_empty()).ok_or("text is missing: the letters to write.")?;
+                let at = if e["at"].is_null() { DVec2::ZERO } else { place2(&e["at"], "at")? };
+                let p = self.s.add_point(at);
+                let anchor = self.s.add_entity(EntityKind::Point { p }, true);
+                let mut t = SketchText::new(anchor);
+                (t.text, t.resolved) = (words.to_string(), words.to_string());
+                if let Some(h) = e["height"].as_f64() {
+                    t.height = if h > 0.0 && h < 1e5 { h } else { return Err("height must be above 0.".into()) };
+                }
+                if let Some(f) = e["font"].as_str() {
+                    if !font_exists(f) {
+                        return Err(format!("There is no font {f}. Leave it out for the default font."));
+                    }
+                    t.font = f.to_string();
+                }
+                t.align = match e["align"].as_str() {
+                    Some("center") => TextAlign::Center,
+                    Some("right") => TextAlign::Right,
+                    _ => TextAlign::Left,
+                };
+                t.angle_deg = e["angle_deg"].as_f64().unwrap_or(0.0);
+                t.mirrored = flag(e, "mirrored");
+                self.s.texts.push(t);
+                if let Some(n) = e["along"].as_u64() {
+                    let on = self.made.get(n as usize).and_then(|m| m["entities"][0].as_u64()).ok_or("along: there is no such item before this one.")?;
+                    let i = self.s.texts.len() - 1;
+                    if !self.s.attach_text(i, on as usize) {
+                        return Err("along must be a line, an arc or a circle.".into());
+                    }
+                }
+            }
             k => return Err(format!("There is no entity of type {k}.")),
         }
         let ids: Vec<usize> = (first..self.s.entities.len()).collect();
@@ -1252,7 +1398,9 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
         "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])? },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },
         "add_feature" => {
-            let mut kind: FeatureKind = serde_json::from_value(a["kind"].clone()).map_err(|e| format!("These parameters do not fit: {e}"))?;
+            let mut given = a["kind"].clone();
+            resolve_refs(cad, &mut given, "")?;
+            let mut kind: FeatureKind = serde_json::from_value(given).map_err(|e| format!("These parameters do not fit: {e}"))?;
             // What a forming tool presses comes from its file.
             if let FeatureKind::Extra(mendy_document::extra::Extra::Form { part, path, .. }) = &mut kind {
                 if !path.is_empty() && part.features.is_empty() {
