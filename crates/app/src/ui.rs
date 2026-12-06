@@ -103,7 +103,7 @@ pub fn ui_system(
     let mut bar = window.begin();
     crate::splash::draw(&ctx, &splash, cad.loading.as_ref());
     if splash.covers() {
-        layout.viewport = to_rect(root.available_rect_before_wrap());
+        layout.viewport = to_rect(if crate::splash::CARD { crate::splash::hidden_view(&ctx) } else { root.available_rect_before_wrap() });
         layout.pointer_over_ui = true;
         layout.mid_drag_started_in_vp = false;
         layout.keyboard_free = false;
@@ -111,7 +111,10 @@ pub fn ui_system(
             g.over_ui = Some(true);
         }
         labels.0.clear();
-        titlebar::edges(&ctx, &mut bar);
+        // The card has no border and cannot be resized.
+        if !crate::splash::CARD {
+            titlebar::edges(&ctx, &mut bar);
+        }
         window.finish(bar);
         return Ok(());
     }
@@ -159,7 +162,7 @@ pub fn ui_system(
         return Ok(());
     }
     let assembly = cad.in_assembly();
-    let recording = cad.asm.as_ref().is_some_and(|a| a.recording());
+    let recording = cad.asm.as_ref().is_some_and(|a| a.locked());
     let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
     if assembly {
         crate::assembly::bars(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
@@ -216,7 +219,9 @@ pub fn ui_system(
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::attach::pins(&painter, &cad, &vi);
     popups(&ctx, &mut cad, &vi);
-    if !recording {
+    // Mass properties and sections read the kernel, which is on another
+    // thread while the model is built or previewed: they come back after.
+    if !recording && !cad.lent {
         crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
     }
     crate::extra_ui::dialogs(&ctx, &mut cad);
@@ -2314,6 +2319,18 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         None => pm.cmd.title().to_string(),
     };
     let (ok, cancel) = pm_header(ui, &title, icon);
+    // The preview being worked out on another thread: the panel says so.
+    if let Some(since) = cad.previewing {
+        egui::Frame::new().fill(Color32::from_rgb(236, 244, 253)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0));
+                let s = since.elapsed().as_secs();
+                ui.label(if s >= 2 { format!("Calculating the preview… {}", duration(s)) } else { "Calculating the preview…".to_string() });
+            });
+            busy_bar(ui, ui.available_width(), 4.0);
+        });
+    }
     if let Some(e) = &pm.error {
         egui::Frame::new().fill(Color32::from_rgb(255, 235, 235)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -4602,22 +4619,69 @@ pub fn rename_field(ui: &egui::Ui, resp: &egui::Response, text: &str, what: u64)
     done
 }
 
+/// A bar for work whose end is not known: a piece of it goes to and fro.
+pub fn busy_bar(ui: &mut egui::Ui, width: f32, height: f32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, height / 2.0, Color32::from_rgb(222, 226, 232));
+    let t = ui.input(|i| i.time) as f32;
+    let piece = r.width() * 0.3;
+    // Smooth to and fro, once every two seconds.
+    let x = (1.0 - (t * std::f32::consts::PI).cos()) / 2.0 * (r.width() - piece);
+    p.rect_filled(egui::Rect::from_min_size(egui::pos2(r.left() + x, r.top()), egui::vec2(piece, height)), height / 2.0, ACCENT);
+    ui.ctx().request_repaint();
+}
+
+/// "45 s", "2 min 5 s".
+pub fn duration(s: u64) -> String {
+    if s < 60 { format!("{s} s") } else { format!("{} min {} s", s / 60, s % 60) }
+}
+
 /// While a long build goes on: how far it is, and a way to give up opening.
 fn loading_window(ctx: &egui::Context, cad: &mut Cad) {
     let Some(l) = cad.loading.clone() else { return };
     let mut cancel = false;
+    // A feature of a part that takes long: (its id, skip it).
+    let mut interrupt = None;
     crate::prompt::modal(ctx, "loading", &format!("{}…", l.title), 380.0, |ui| {
         let part = if l.total == 0 { 0.0 } else { l.done as f32 / l.total as f32 };
-        ui.add(egui::ProgressBar::new(part).desired_width(348.0).desired_height(10.0).fill(ACCENT));
+        if l.total == 0 {
+            // Without steps to count (a file being read): a piece that goes to and fro.
+            busy_bar(ui, 348.0, 10.0);
+        } else {
+            ui.add(egui::ProgressBar::new(part).desired_width(348.0).desired_height(10.0).fill(ACCENT));
+        }
         ui.add_space(4.0);
         ui.add(egui::Label::new(egui::RichText::new(&l.step).size(12.0)).truncate());
-        if l.opening {
+        if !l.detail.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(&l.detail).size(11.5).color(egui::Color32::from_gray(110))).truncate());
+        }
+        // A step that takes long: it is still working, not stuck.
+        if let Some(s) = l.taking() {
+            ui.add(egui::Label::new(egui::RichText::new(format!("Still working on it… {}", duration(s))).size(11.5).color(egui::Color32::from_gray(110))));
+        }
+        let slow = l.feature.filter(|_| l.taking().is_some());
+        if l.opening || slow.is_some() {
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = crate::prompt::button(ui, "Cancel", false);
+                if l.opening {
+                    cancel = crate::prompt::button(ui, "Cancel", false);
+                }
+                if let Some(id) = slow {
+                    if crate::prompt::button(ui, "Stop Here", false) {
+                        interrupt = Some((id, false));
+                    }
+                    if crate::prompt::button(ui, "Skip Feature", false) {
+                        interrupt = Some((id, true));
+                    }
+                }
             });
         }
     });
+    if let Some((id, skip)) = interrupt {
+        commands::interrupt_build(cad, id, skip);
+        return;
+    }
     if cancel {
         // Opening is given up: back to the start page.
         commands::reset_doc(cad);

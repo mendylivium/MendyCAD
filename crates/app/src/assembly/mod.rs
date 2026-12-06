@@ -193,15 +193,41 @@ impl Shape {
 }
 
 /// Build a part or a subassembly, down to its last part.
+/// The shape of a part (not a subassembly), from what the kernel made of it.
+fn plain_shape(s: &Slot, flip: bool, out: BuildOutput) -> Shape {
+    Shape {
+        doc: s.doc.clone(),
+        sub: None,
+        looks: vec![(s.doc.color, s.doc.material.clone()); out.bodies.len()],
+        leaves: vec![(s.doc.clone(), Pose::default(), flip)],
+        broken: !out.errors.is_empty(),
+        out: Arc::new(out),
+        kids: vec![],
+        inner: None,
+    }
+}
+
+/// Forget what was built of the parts, as if the assembly were just opened.
+pub fn forget_built(cad: &mut Cad) {
+    if let Some(a) = cad.asm.as_mut() {
+        a.shapes.clear();
+    }
+}
+
+/// A part the build thread has made (`loader::assembly`).
+pub fn take_piece(cad: &mut Cad, id: u32, out: BuildOutput) {
+    let Some(asm) = cad.asm.as_mut() else { return };
+    let Some((s, flip)) = asm.a.source(id) else { return };
+    if s.sub.is_none() {
+        let shape = plain_shape(s, flip, out);
+        asm.shapes.insert(id, shape);
+    }
+}
+
 fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
     let mut shape = Shape { doc: s.doc.clone(), sub: s.sub.clone(), out: Arc::new(BuildOutput::default()), looks: vec![], leaves: vec![], broken: false, kids: vec![], inner: None };
     let Some(sub) = &s.sub else {
-        let out = kernel.assembly_shape(&s.doc, flip);
-        shape.looks = vec![(s.doc.color, s.doc.material.clone()); out.bodies.len()];
-        shape.leaves = vec![(s.doc.clone(), Pose::default(), flip)];
-        shape.broken = !out.errors.is_empty();
-        shape.out = Arc::new(out);
-        return shape;
+        return plain_shape(s, flip, kernel.assembly_shape(&s.doc, flip));
     };
     if depth > 16 {
         shape.broken = true;
@@ -990,17 +1016,37 @@ fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
 
 /// Build the parts the next rebuild needs, one at a time, until `over`. True
 /// when all are built; else what is being done is in `cad.loading`.
-pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool) -> bool {
+pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool, worker: &mut Option<crate::loader::Worker>) -> bool {
     let Some(asm) = cad.asm.as_mut() else { return true };
     let total = asm.a.parts.len();
     loop {
         let next = asm.a.parts.iter().find(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_none_or(|x| !x.current(s)))).map(|p| p.id);
         let Some(id) = next else { return true };
-        if over() {
+        // Just opened: the parts to the thread at once, where there is one
+        // (subassemblies are built here).
+        let parts_left = cad.opening && !crate::platform::WEB && asm.a.parts.iter().any(|p| asm.a.source(p.id).is_some_and(|(s, _)| s.sub.is_none() && asm.shapes.get(&p.id).is_none_or(|x| !x.current(s))));
+        if over() || parts_left {
             let done = asm.a.parts.iter().filter(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_some_and(|x| x.current(s)))).count();
+            // The parts (not subassemblies) on another thread, where there
+            // is one; subassemblies are built here after them.
+            let pieces: Vec<crate::loader::Piece> = asm
+                .a
+                .parts
+                .iter()
+                .filter_map(|p| {
+                    let (s, flip) = asm.a.source(p.id)?;
+                    let todo = s.sub.is_none() && asm.shapes.get(&p.id).is_none_or(|x| !x.current(s));
+                    todo.then(|| crate::loader::Piece { id: p.id, doc: s.doc.clone(), flip })
+                })
+                .collect();
+            if !pieces.is_empty() {
+                *worker = crate::loader::assembly(kernel, pieces, done, total);
+            }
             let name = asm.a.slot(id).map_or(String::new(), |s| s.doc.name.clone());
             let (title, opening) = (format!("Building {}", asm.a.name), cad.opening);
-            cad.loading = Some(crate::state::Loading { title, done, total, step: format!("Part {} of {total}: {name}", done + 1), opening });
+            let mut l = crate::state::Loading { title, done, total, step: format!("Part {} of {total}: {name}", done + 1), opening, ..Default::default() };
+            l.keep_time(cad.loading.as_ref());
+            cad.loading = Some(l);
             return false;
         }
         let Some((s, flip)) = asm.a.source(id) else { return true };

@@ -88,7 +88,7 @@ pub fn tabs(root: &mut egui::Ui, cad: &mut Cad) {
     let Some(asm) = &cad.asm else { return };
     let studies: Vec<(u32, String)> = asm.a.studies.iter().map(|s| (s.id, s.name.clone())).collect();
     let now = asm.motion.study;
-    let blocked = asm.motion.record.is_some();
+    let blocked = asm.locked();
     let mut todo: Option<Tab> = None;
     egui::Panel::bottom("motion_tabs").frame(egui::Frame::new().fill(Color32::from_rgb(232, 234, 238)).inner_margin(egui::Margin::symmetric(6, 2))).show(root, |ui| {
         ui.add_enabled_ui(!blocked, |ui| {
@@ -462,7 +462,7 @@ fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
     let (moving, pm) = (asm.in_motion(), asm.busy());
     let (fresh, autokey, speed, mode, views) = (asm.fresh(), asm.motion.ui.autokey, asm.motion.speed, s.mode, s.views);
     let (t, calc, duration) = (asm.motion.t, asm.motion.calculating(), s.duration);
-    let recording = asm.motion.record.as_ref().map(|r| r.progress());
+    let recording = asm.motion.record.as_ref().filter(|_| asm.locked()).map(|r| r.progress());
     let fault = asm.motion.fault().filter(|_| fresh).cloned();
     let can = !pm && recording.is_none();
     egui::Frame::new().fill(Color32::from_rgb(240, 241, 243)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {

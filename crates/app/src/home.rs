@@ -15,7 +15,7 @@ use crate::titlebar::{self, TitleBar};
 
 const LOGO: &[u8] = include_bytes!("../assets/home_logo.png");
 const MENU_BANNER: &[u8] = include_bytes!("../assets/menu_banner.png");
-const BANNER: &[u8] = include_bytes!("../assets/home_banner.png");
+pub const BANNER: &[u8] = include_bytes!("../assets/home_banner.png");
 
 /// The pixels of a PNG, and its size.
 pub fn decode(png: &[u8]) -> Option<(Vec<u8>, [usize; 2])> {

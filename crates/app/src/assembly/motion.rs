@@ -131,6 +131,12 @@ impl Asm {
         self.motion.record.is_some()
     }
 
+    /// Is the window locked for a video? Not when the whole window is in
+    /// it (automation, for the website), which then looks as it always does.
+    pub fn locked(&self) -> bool {
+        self.recording() && !super::video::whole()
+    }
+
     /// Does the picture differ from what the kernel knows?
     pub fn moving(&self) -> bool {
         self.dragging() || self.in_motion() || self.motion.sync

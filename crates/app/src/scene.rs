@@ -27,6 +27,14 @@ pub struct Overlay;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct Dashed;
 
+/// The other sketches shown while one is edited: over the model too, but
+/// under the edited sketch, and thinner, so that what is drawn on top of
+/// them is seen.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct Behind;
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct BehindDashed;
+
 #[derive(Component)]
 pub struct BodyMesh;
 #[derive(Component)]
@@ -83,6 +91,13 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     let (cfg, _) = store.config_mut::<Dashed>();
     cfg.line.width = 1.5;
     cfg.depth_bias = -1.0;
+    cfg.line.style = GizmoLineStyle::Dashed { gap_scale: 3.0, line_scale: 6.0 };
+    let (cfg, _) = store.config_mut::<Behind>();
+    cfg.line.width = 1.4;
+    cfg.depth_bias = -0.99;
+    let (cfg, _) = store.config_mut::<BehindDashed>();
+    cfg.line.width = 1.1;
+    cfg.depth_bias = -0.99;
     cfg.line.style = GizmoLineStyle::Dashed { gap_scale: 3.0, line_scale: 6.0 };
 }
 
@@ -407,7 +422,7 @@ fn sketch_missing(pm: &crate::state::PmState) -> bool {
 // Gizmo drawing
 // ---------------------------------------------------------------------
 
-pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks::Rims>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>) {
+pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks::Rims>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>, mut behind: Gizmos<Behind>, mut behind_dash: Gizmos<BehindDashed>) {
     let edge_col = crate::prefs::edge();
     // Model edges
     if cad.display != DisplayStyle::Shaded {
@@ -577,7 +592,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         }
         let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
         let feature_selected = cad.is_selected(Sel::Feature(f.id)) || cad.hover == Some(Sel::Feature(f.id));
-        draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut ov, &mut dash);
+        if !is_active && cad.sketch.is_some() {
+            draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut behind, &mut behind_dash);
+        } else {
+            draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut ov, &mut dash);
+        }
     }
     if let Some(s) = &cad.sketch {
         if cad.out.frames.get(&s.feature).is_none() {
@@ -622,7 +641,7 @@ pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_sketch(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_selected: bool, vi: &ViewInfo, ov: &mut Gizmos<Overlay>, dash: &mut Gizmos<Dashed>) {
+fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_selected: bool, vi: &ViewInfo, ov: &mut Gizmos<A>, dash: &mut Gizmos<B>) {
     let w = |p: DVec2| frame.to_world(p).as_vec3();
     for (_, t) in sk.live_texts() {
         let p = sk.text_point(t);

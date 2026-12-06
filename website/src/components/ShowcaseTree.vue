@@ -19,6 +19,7 @@ const icons = {
   extrude: 'M2 13h12v-4H2zM8 8V1M5.5 3.5 8 1l2.5 2.5',
   indent: 'M1 6h4v6h6V6h4M7 1h2v8H7z',
   assembly: 'M1 9h7v6H1zM8 1h7v6H8zM8 9V7',
+  motion: 'M1 3h14v10H1zM6.5 5.5v5l4-2.5z',
   looks: 'M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13M5 6a3 3 0 0 1 3-2',
   drawing: 'M3 1h7l3 3v11H3zM10 1v3h3M5.5 8h5M5.5 11h5',
 }

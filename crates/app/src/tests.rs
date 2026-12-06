@@ -29,7 +29,18 @@ impl Rig {
     }
     fn cad(&mut self) -> &mut Cad { self.0.resource_mut::<Cad>().into_inner() }
     fn look(&mut self, rot: Quat) { self.0.resource_mut::<ViewInfo>().rot = rot; }
+    /// One frame, and the frames after it until a build or a preview on
+    /// the thread is done (most tests look at the outcome).
     fn step(&mut self) {
+        self.step_once();
+        let mut n = 0;
+        while self.cad().lent && n < 20_000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.step_once();
+            n += 1;
+        }
+    }
+    fn step_once(&mut self) {
         self.0.run_system_once(sketch_mode::sketch_input).unwrap();
         self.0.run_system_once(crate::part_mode::part_input).unwrap();
         self.0.run_system_once(commands::rebuild_system).unwrap();
@@ -863,6 +874,8 @@ fn bodies_saved_as_assembly() {
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
         commands::part_opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: name.into(), path: Some(path), text, bytes: None });
         r.frame();
+        // A file just opened is built on another thread.
+        r.build_frames();
     };
     let mut r = Rig::new();
     load(&mut r, "Block.mendy");
@@ -871,6 +884,7 @@ fn bodies_saved_as_assembly() {
     let d = r.cad().save_bodies.take().unwrap();
     crate::bodies::save(r.cad(), &d).unwrap();
     r.frame();
+    r.build_frames();
     // The assembly is in front, with both bodies where they were.
     assert!(r.cad().in_assembly());
     assert_eq!(r.cad().out.bodies.len(), 2);
@@ -1487,7 +1501,11 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     }
     let w = draw(r.cad(), crate::ui::property_manager);
     assert!(w.contains("Variable Size") && w.contains("End radius") && w.contains("Multiple radius fillet"), "{w}");
-    r.step();
+    r.step_once();
+    // A fillet's preview is worked out on another thread, with a bar in the panel.
+    assert!(r.cad().previewing.is_some() && r.cad().lent);
+    assert!(draw(r.cad(), crate::ui::property_manager).contains("Calculating the preview"));
+    r.settle();
     assert!(r.cad().pm.as_ref().unwrap().error.is_none() && r.cad().preview_tool.is_some(), "no preview of the variable fillet");
     // Only the new faces are yellow, with their edges.
     assert!(!r.cad().preview_lines.is_empty());
@@ -1755,4 +1773,185 @@ fn design_drawer_motion() {
     // At 6 s they are all on their way back in.
     assert!(pos(2, "Drawer<1>") < closed + 300.0 - 1.0 && pos(2, "Drawer<1>") > closed, "{}", pos(2, "Drawer<1>"));
     step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer Cabinet Motion.mendyasm"), "overwrite": true }));
+}
+
+/// A 400 × 200 × 10 plate with `n` square holes, one feature each: long
+/// enough to build that it does not fit in a frame.
+fn holed_plate(name: &str, n: usize) -> Document {
+    let mut d = Document::new(name);
+    let rect = |d: &mut Document, x: f64, y: f64, w: f64, h: f64| {
+        let mut s = Sketch::new();
+        let p: Vec<_> = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4], false);
+        }
+        d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s })
+    };
+    let id = rect(&mut d, 0.0, 0.0, 400.0, 200.0);
+    d.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 10.0, ..Default::default() } });
+    for i in 0..n {
+        let (x, y) = (10.0 + (i % 19) as f64 * 20.0, 10.0 + (i / 19) as f64 * 20.0);
+        let s = rect(&mut d, x, y, 6.0, 6.0);
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { depth: 10.0, reverse: true, ..Default::default() } });
+    }
+    d
+}
+
+impl Rig {
+    /// Frames until what the build thread is doing is done.
+    fn settle(&mut self) {
+        for _ in 0..20_000 {
+            self.step_once();
+            if !self.cad().lent {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the thread did not end");
+    }
+
+    /// Frames until the build is done; whether the kernel was lent to the
+    /// build thread on the way, and the longest frame (ms).
+    fn build_frames(&mut self) -> (bool, u128) {
+        let (mut lent, mut longest) = (false, 0);
+        for _ in 0..20_000 {
+            let t = std::time::Instant::now();
+            self.step_once();
+            longest = longest.max(t.elapsed().as_millis());
+            lent |= self.cad().lent;
+            if !self.cad().needs_rebuild {
+                return (lent, longest);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the build did not end");
+    }
+}
+
+#[test]
+fn long_build_on_another_thread() {
+    let mut r = Rig::new();
+    let doc = holed_plate("Plate", 24);
+    // What it should come to, built here at once.
+    let t = std::time::Instant::now();
+    let want = mendy_kernel::Kernel::new().rebuild(&doc, None);
+    println!("built at once in {} ms", t.elapsed().as_millis());
+    assert!(want.errors.is_empty(), "{:?}", want.errors);
+    assert!((want.volume - (400.0 * 200.0 - 24.0 * 36.0) * 10.0).abs() < 1e-3, "{}", want.volume);
+
+    r.cad().doc = doc.clone();
+    r.cad().home = false;
+    r.cad().opening = true;
+    r.cad().needs_rebuild = true;
+    let (lent, longest) = r.build_frames();
+    assert!(lent, "the build should have gone to the thread");
+    // No frame waits for a feature: only the first (a frame's worth) and the
+    // last (putting the model on the screen) do any work.
+    println!("longest frame {longest} ms");
+    let cad = r.cad();
+    assert!(!cad.lent && cad.loading.is_none());
+    assert!((cad.out.volume - want.volume).abs() < 1e-6);
+    assert_eq!((cad.out.faces.len(), cad.out.edges.len()), (want.faces.len(), want.edges.len()));
+    // The kernel came back, with what it built.
+    let k = &r.0.get_non_send::<KernelRes>().unwrap().0;
+    assert_eq!(k.warmed(&doc), doc.active_len());
+
+    // Cancel while the thread builds: home at once, and the next file builds.
+    // Not in the kernel's cache: the plate is a little longer.
+    let mut other = holed_plate("Plate 2", 26);
+    if let Some(FeatureKind::Extrude { params, .. }) = other.features.get_mut(1).map(|f| &mut f.kind) {
+        params.depth = 11.0;
+    }
+    r.cad().doc = other;
+    r.cad().opening = true;
+    r.cad().needs_rebuild = true;
+    for _ in 0..1000 {
+        r.step_once();
+        if r.cad().lent {
+            break;
+        }
+    }
+    assert!(r.cad().lent);
+    let l = r.cad().loading.clone().unwrap();
+    assert!(l.step.starts_with("Feature ") && l.opening, "{l:?}");
+    commands::reset_doc(r.cad());
+    r.cad().home = true;
+    r.step_once();
+    assert!(!r.cad().lent && r.cad().loading.is_none());
+    r.cad().home = false;
+    r.cad().doc = doc.clone();
+    r.cad().needs_rebuild = true;
+    r.build_frames();
+    assert!((r.cad().out.volume - want.volume).abs() < 1e-6);
+}
+
+#[test]
+fn long_assembly_build_on_another_thread() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    for (i, n) in ["Plate A", "Plate B", "Plate C"].iter().enumerate() {
+        let text = Ok(holed_plate(n, 8 + i * 2).to_json());
+        crate::assembly::inserted(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: format!("{n}.mendy"), path: Some(format!("/nowhere/{n}.mendy").into()), text, bytes: None });
+        r.frame();
+        r.build_frames();
+    }
+    let want: Vec<f64> = r.cad().out.bodies.iter().map(|b| b.volume).collect();
+    assert_eq!(want.len(), 3);
+    // As if just opened, with an empty kernel.
+    crate::assembly::forget_built(r.cad());
+    r.0.insert_non_send(KernelRes(mendy_kernel::Kernel::new()));
+    r.cad().opening = true;
+    r.cad().needs_rebuild = true;
+    let (lent, longest) = r.build_frames();
+    println!("longest frame {longest} ms");
+    assert!(lent, "the parts should have been built on the thread");
+    let got: Vec<f64> = r.cad().out.bodies.iter().map(|b| b.volume).collect();
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6), "{got:?} vs {want:?}");
+    assert!(!r.cad().lent && r.cad().loading.is_none());
+}
+
+#[test]
+fn slow_feature_skipped_or_rolled_back_while_opening() {
+    for skip in [true, false] {
+        let mut r = Rig::new();
+        let doc = holed_plate(if skip { "Skip" } else { "Stop" }, 26);
+        r.cad().doc = doc.clone();
+        r.cad().home = false;
+        r.cad().opening = true;
+        r.cad().needs_rebuild = true;
+        // On the thread, at some feature: that one is given up.
+        let mut at = None;
+        for _ in 0..1000 {
+            r.step_once();
+            // Not the plate itself: a hole, which is left out or rolled back before.
+            at = r.cad().loading.as_ref().and_then(|l| l.feature).filter(|id| r.cad().lent && doc.index_of(*id).is_some_and(|i| i >= 2));
+            if at.is_some() {
+                break;
+            }
+        }
+        let id = at.expect("a feature being built on the thread");
+        let i = doc.index_of(id).unwrap();
+        commands::interrupt_build(r.cad(), id, skip);
+        assert!(!r.cad().lent && r.cad().needs_rebuild);
+        r.build_frames();
+        let cad = r.cad();
+        // What is left: the plate and the holes before (and, skipping, after).
+        let cuts_before = doc.features[..i].iter().filter(|f| matches!(f.kind, FeatureKind::Extrude { cut: true, .. })).count();
+        // Skipping a hole's sketch or its cut takes that hole away (a cut
+        // without its sketch fails).
+        let holes = if skip { 26 - usize::from(i >= 2) } else { cuts_before };
+        let want = (400.0 * 200.0 - holes as f64 * 36.0) * 10.0;
+        assert!((cad.out.volume - want).abs() < 1e-3, "skip {skip} at {i}: {} vs {want}", cad.out.volume);
+        if skip {
+            assert!(cad.doc.get(id).unwrap().suppressed && cad.doc.rollback.is_none());
+        } else {
+            assert_eq!(cad.doc.rollback, Some(i));
+        }
+        // Undo brings it back as it was.
+        assert_eq!(cad.undo.last().map(|d| d.features[i].suppressed), Some(false));
+        assert!(cad.dirty_file);
+    }
 }

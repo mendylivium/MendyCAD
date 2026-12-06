@@ -711,6 +711,36 @@ pub struct PreviewWait {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
+    // A build or a preview on the thread: hear from it. Nothing else uses
+    // the kernel meanwhile.
+    let (mut busy, mut took) = (false, None);
+    crate::loader::with(|w| {
+        if w.is_none() {
+            return;
+        }
+        if cad.home && w.as_ref().is_some_and(|w| !w.preview) {
+            // Opening given up: the kernel left here is empty, the lent one goes.
+            *w = None;
+            cad.loading = None;
+            cad.previewing = None;
+            crate::loader::set_note(None);
+            return;
+        }
+        took = poll(&mut cad, &mut kernel.0, w);
+        busy = w.is_some();
+    });
+    if let Some(ms) = took {
+        wait.took = ms as u128;
+    }
+    cad.lent = busy;
+    if busy {
+        return;
+    }
+    // A command is open: the model is built as it always was, without the
+    // window of a long build (an opening that ended under it is done).
+    if cad.pm.is_some() && cad.loading.as_ref().is_some_and(|l| l.title.starts_with("Building ")) {
+        cad.loading = None;
+    }
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty);
     if preview {
         let pm = cad.pm.as_ref().unwrap();
@@ -725,8 +755,24 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
             return;
         }
     }
+    // A preview that takes long (fillets and the like, or one that did) is
+    // worked out on another thread, with a bar in the command's panel.
+    let wants = cad.pm.as_ref().is_some_and(|pm| (pm.preview_dirty || cad.needs_rebuild) && (wait.took > 60 || slow_kind(&pm.draft)));
+    if wants && !crate::platform::WEB && cad.insert_next.is_none() && !cad.in_assembly() {
+        let job = preview_job(&mut cad);
+        if let Some(w) = crate::loader::preview(&mut kernel.0, job) {
+            crate::loader::with(|x| *x = Some(w));
+            cad.lent = true;
+            cad.previewing = Some(bevy::platform::time::Instant::now());
+            if let Some(pm) = cad.pm.as_mut() {
+                pm.preview_dirty = false;
+            }
+            cad.needs_rebuild = false;
+            return;
+        }
+    }
     // A long build goes on over several frames, with a window that shows how far.
-    if cad.needs_rebuild && !preview && cad.insert_next.is_none() && !stage(&mut cad, &mut kernel.0) {
+    if cad.needs_rebuild && !preview && cad.insert_next.is_none() && !crate::loader::with(|worker| stage(&mut cad, &mut kernel.0, worker)) {
         return;
     }
     if cad.needs_rebuild || preview || cad.insert_next.is_some() {
@@ -744,44 +790,337 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     }
 }
 
+/// The model is being built or previewed on another thread: what needs it
+/// waits (the kernel here is empty meanwhile).
+pub fn wait_for_build(cad: &mut Cad) -> bool {
+    if cad.lent {
+        cad.set_status("Wait until the model is built, then try again.");
+    }
+    cad.lent
+}
+
+/// Features whose preview is worth a thread from the start.
+fn slow_kind(k: &FeatureKind) -> bool {
+    matches!(k, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::Shell { .. } | FeatureKind::Extra(_) | FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } | FeatureKind::Mirror { .. })
+}
+
 /// Time a frame may take for a long build, in milliseconds.
 const BUDGET_MS: u128 = 120;
 
 /// Build what the next rebuild needs, a part or a feature at a time, until
 /// this frame's time is used up. True when all is built, so that the rebuild
-/// itself is quick.
-fn stage(cad: &mut Cad, kernel: &mut Kernel) -> bool {
+/// itself is quick. What takes longer than a frame goes on in another thread
+/// (desktop), with `worker`.
+fn stage(cad: &mut Cad, kernel: &mut Kernel, worker: &mut Option<crate::loader::Worker>) -> bool {
     let began = bevy::platform::time::Instant::now();
     let over = || began.elapsed().as_millis() >= BUDGET_MS;
-    // While editing, the model is rebuilt as it always was.
+    // While editing, the model is rebuilt as it always was; going home gives
+    // a build up (the kernel left here is empty, the lent one is dropped).
     if cad.pm.is_some() || cad.sketch.is_some() || cad.home {
+        *worker = None;
+        crate::loader::set_note(None);
+        cad.lent = false;
         cad.loading = None;
         return true;
     }
+    if worker.is_some() {
+        let _ = poll(cad, kernel, worker);
+        cad.lent = worker.is_some();
+        return false;
+    }
+    cad.lent = false;
     if cad.in_assembly() {
-        let done = crate::assembly::stage(cad, kernel, &over);
-        if done {
-            cad.loading = None;
-        }
-        return done;
+        let done = crate::assembly::stage(cad, kernel, &over, worker);
+        cad.lent = worker.is_some();
+        return finish(cad, done);
     }
     if cad.loading.is_none() {
         cad.eq_errors = cad.doc.apply_equations();
     }
     let total = cad.doc.active_len();
     let mut done = kernel.warmed(&cad.doc);
+    // A file just opened (one feature may be a whole import), or features
+    // that took long the last time: straight to the thread, where there is
+    // one, so that no frame waits for them.
+    let left: f64 = cad.doc.features[done.min(total)..total].iter().map(|f| kernel.time_of(f.id).unwrap_or(if cad.opening { f64::INFINITY } else { 0.0 })).sum();
+    if done < total && left > BUDGET_MS as f64 {
+        if let Some(w) = crate::loader::part(kernel, cad.doc.clone()) {
+            *worker = Some(w);
+            cad.lent = true;
+            let step = cad.doc.features.get(done).map_or(String::new(), |f| f.name.clone());
+            let mut l = crate::state::Loading { title: format!("Building {}", cad.doc.name), done, total, step: format!("Feature {} of {total}: {step}", done + 1), opening: cad.opening, feature: cad.doc.features.get(done).map(|f| f.id), ..Default::default() };
+            l.keep_time(cad.loading.as_ref());
+            cad.loading = Some(l);
+            return false;
+        }
+    }
     while done < total && !over() {
         kernel.warm(&cad.doc, done + 1);
         done += 1;
     }
     if done >= total {
-        cad.loading = None;
-        return true;
+        return finish(cad, true);
     }
+    // More than a frame: the rest on another thread, where there is one.
+    *worker = crate::loader::part(kernel, cad.doc.clone());
+    cad.lent = worker.is_some();
     let step = cad.doc.features.get(done).map_or(String::new(), |f| f.name.clone());
-    let opening = cad.opening;
-    cad.loading = Some(crate::state::Loading { title: format!("Building {}", cad.doc.name), done, total, step: format!("Feature {} of {total}: {step}", done + 1), opening });
+    let mut l = crate::state::Loading { title: format!("Building {}", cad.doc.name), done, total, step: format!("Feature {} of {total}: {step}", done + 1), opening: cad.opening, feature: cad.doc.features.get(done).map(|f| f.id), ..Default::default() };
+    l.keep_time(cad.loading.as_ref());
+    cad.loading = Some(l);
     false
+}
+
+/// All is built (`done`): one more frame shows that the model is being put
+/// on the screen, which can take a while on its own, before it is.
+fn finish(cad: &mut Cad, done: bool) -> bool {
+    if !done {
+        return false;
+    }
+    let step = if cad.in_assembly() { "Placing the components…" } else { "Making the display…" };
+    match &mut cad.loading {
+        Some(l) if !l.last => {
+            l.last = true;
+            l.done = l.total;
+            l.step = step.into();
+            l.detail.clear();
+            l.feature = None;
+            l.since = Some(bevy::platform::time::Instant::now());
+            false
+        }
+        _ => {
+            // Said already, if the build ended here.
+            crate::loader::set_note(None);
+            cad.loading = None;
+            true
+        }
+    }
+}
+
+/// What the build thread has to say, and the kernel back when it is done.
+/// The time a preview took, when one came.
+fn poll(cad: &mut Cad, kernel: &mut Kernel, worker: &mut Option<crate::loader::Worker>) -> Option<f64> {
+    use crate::loader::Msg;
+    use std::sync::mpsc::TryRecvError;
+    let Some(w) = worker.as_mut() else { return None };
+    let mut took = None;
+    let preview = w.preview;
+    let before = cad.loading.clone();
+    let title = if cad.in_assembly() { cad.asm.as_ref().map_or(String::new(), |a| a.a.name.clone()) } else { cad.doc.name.clone() };
+    let mut l = before.clone().unwrap_or_default();
+    l.title = format!("Building {title}");
+    l.opening = cad.opening;
+    loop {
+        match w.rx.try_recv() {
+            Ok(Msg::Step { part: Some((p, parts, name)), feature: (f, features, fname) }) => {
+                (l.done, l.total) = (p, parts);
+                l.feature = None;
+                l.step = format!("Part {} of {parts}: {name}", p + 1);
+                l.detail = format!("Feature {} of {features}: {fname}", f + 1);
+            }
+            Ok(Msg::Step { part: None, feature: (f, features, fname) }) => {
+                (l.done, l.total) = (f, features);
+                l.feature = cad.doc.features.get(f).map(|x| x.id);
+                l.step = format!("Feature {} of {features}: {fname}", f + 1);
+                l.detail.clear();
+            }
+            Ok(Msg::Display) => {
+                l.done = l.total;
+                l.feature = None;
+                l.step = "Making the display…".into();
+                l.detail.clear();
+            }
+            Ok(Msg::Piece { id, out }) => crate::assembly::take_piece(cad, id, out),
+            Ok(Msg::Preview(o)) => {
+                took = Some(o.ms);
+                // Shown only if the command is still open.
+                if cad.pm.is_some() {
+                    apply_preview(cad, *o);
+                }
+            }
+            Ok(Msg::Slow(place, ms)) => {
+                bevy::log::warn!("Slow to build: {place}, {:.1} s", ms / 1000.0);
+                w.slow.push((place, ms));
+            }
+            Ok(Msg::Done(lent)) => {
+                *kernel = lent.into_inner();
+                cad.previewing = None;
+                let notes: Vec<String> = crate::loader::set_note(None).into_iter().chain(crate::loader::slow_note(&w.slow)).collect();
+                if !notes.is_empty() {
+                    cad.set_status(notes.join(" "));
+                }
+                *worker = None;
+                break;
+            }
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                // The thread is gone without the kernel (it failed): start
+                // over here with the empty one.
+                bevy::log::error!("The build thread stopped; building again here.");
+                *worker = None;
+                cad.previewing = None;
+                if let Some(pm) = cad.pm.as_mut() {
+                    pm.preview_dirty = true;
+                }
+                break;
+            }
+        }
+    }
+    if !preview {
+        l.keep_time(before.as_ref());
+        cad.loading = Some(l);
+    }
+    took
+}
+
+/// A feature that takes too long to build, while a part is opened: suppressed
+/// (`skip`), or the part rolled back before it, as interrupting a rebuild in
+/// SolidWorks does. The build starts again without it; Undo brings it back.
+pub fn interrupt_build(cad: &mut Cad, id: mendy_document::FeatureId, skip: bool) {
+    let Some(name) = cad.doc.get(id).map(|f| f.name.clone()) else { return };
+    bevy::log::info!("Build interrupted at {name} (skip {skip})");
+    cad.checkpoint();
+    let note = if skip {
+        cad.doc.set_suppress_link(id, "");
+        if let Some(f) = cad.doc.get_mut(id) {
+            f.suppressed = true;
+        }
+        format!("{name} was suppressed: it took too long to build. Unsuppress it to build it again.")
+    } else {
+        cad.doc.rollback = cad.doc.index_of(id);
+        format!("Rolled back before {name}: it took too long to build. Drag the rollback bar down to build it.")
+    };
+    cad.set_status(note.clone());
+    // Kept when the build ends, before what else was slow.
+    crate::loader::set_note(Some(note));
+    // What the build thread was doing is given up (its kernel goes with it);
+    // the build starts over from the kernel left here.
+    crate::loader::with(|w| *w = None);
+    cad.lent = false;
+    cad.loading = None;
+    cad.needs_rebuild = true;
+}
+
+/// What a preview of the open command is worked out from: all a thread needs.
+pub struct PreviewJob {
+    doc: Document,
+    /// Where the feature is, and its id (`DRAFT_ID` for a new one).
+    idx: usize,
+    id: FeatureId,
+    /// Still waiting for its sketch or tool: nothing of it to show.
+    skip: bool,
+    flexing: bool,
+    plane: bool,
+    axis: bool,
+    curve: bool,
+    /// Half the model's size, for planes and axes.
+    h: f64,
+}
+
+/// A preview worked out, to be shown.
+pub struct PreviewOut {
+    job_id: FeatureId,
+    skip: bool,
+    flexing: bool,
+    full: mendy_kernel::BuildOutput,
+    tool: Option<mendy_kernel::RenderMesh>,
+    lines: Vec<Vec<DVec3>>,
+    split_edges: Vec<Vec<DVec3>>,
+    /// The model before the feature, which picks refer to.
+    out: mendy_kernel::BuildOutput,
+    /// How long it took (ms).
+    pub ms: f64,
+}
+
+/// The document with the command's draft in it.
+pub fn preview_job(cad: &mut Cad) -> PreviewJob {
+    if cad.needs_rebuild {
+        cad.eq_errors = cad.doc.apply_equations();
+    }
+    let pm = cad.pm.clone().expect("a command is open");
+    let mut doc = cad.doc.clone();
+    let (idx, id) = match pm.editing {
+        Some(id) => {
+            let i = doc.index_of(id).unwrap_or(doc.features.len());
+            if let Some(f) = doc.get_mut(id) {
+                f.kind = pm.draft.clone();
+                f.scope = pm.scope.clone();
+            }
+            (i, id)
+        }
+        None => {
+            let at = doc.active_len();
+            doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false, scope: pm.scope.clone() });
+            doc.rollback = None;
+            (at, DRAFT_ID)
+        }
+    };
+    let axis = matches!(&pm.draft, FeatureKind::Extra(e) if e.kind() == mendy_document::extra::ExtraKind::Axis);
+    PreviewJob { doc, idx, id, skip: unfinished(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), h: cad.model_extent() as f64 * 0.5 }
+}
+
+/// The preview itself: only the kernel is needed, so it can be worked out on
+/// another thread while the window goes on.
+pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
+    let began = bevy::platform::time::Instant::now();
+    let PreviewJob { doc, idx, id, skip, flexing, plane, axis, curve, h } = job;
+    let upto = if skip { idx } else { idx + 1 };
+    // Only what is shown is worked out: the faces, edges and mesh of the
+    // whole result are not, which on a big model took most of the time.
+    let full = kernel.preview(&doc, upto);
+    let err = full.errors.get(&id).is_some();
+    let (mut tool, mut lines) = (None, vec![]);
+    if !skip && !err && !curve {
+        if let Some(m) = kernel.tool_mesh(id) {
+            tool = Some(m);
+            lines = kernel.tool_lines(id);
+        } else if let Some((m, l)) = kernel.changed(&doc, idx) {
+            // Fillets, chamfers and the like: just the faces they make or
+            // take away, not the whole body.
+            tool = Some(m);
+            lines = l;
+        } else {
+            tool = kernel.body_mesh();
+        }
+    }
+    let split_pieces_empty = full.split.get(&id).is_none_or(|v| v.is_empty());
+    let mut split_edges = match full.curves.get(&id) {
+        Some(c) => c.clone(),
+        None if split_pieces_empty => vec![],
+        None => kernel.edge_lines(),
+    };
+    if plane {
+        tool = None;
+        lines.clear();
+        split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
+    }
+    if axis {
+        // Reference geometry is previewed as an outline.
+        tool = None;
+        lines.clear();
+        split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
+    }
+    // Picks must refer to the model as it is before this feature.
+    let out = kernel.rebuild(&doc, Some(idx));
+    PreviewOut { job_id: id, skip, flexing, full, tool, lines, split_edges, out, ms: began.elapsed().as_secs_f64() * 1000.0 }
+}
+
+/// Show a preview worked out.
+pub fn apply_preview(cad: &mut Cad, o: PreviewOut) {
+    let PreviewOut { job_id: id, skip, flexing, full, tool, lines, split_edges, out, .. } = o;
+    let err = full.errors.get(&id).cloned();
+    cad.flex_reach = if flexing { full.flexed.get(&id).copied().or(cad.flex_reach) } else { None };
+    cad.preview_tool = tool;
+    cad.preview_lines = lines;
+    cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
+    cad.split_edges = split_edges;
+    cad.preview_version += 1;
+    cad.out = out;
+    cad.refresh_hidden();
+    cad.out_version += 1;
+    if let Some(pm) = cad.pm.as_mut() {
+        pm.error = if skip { None } else { err };
+    }
 }
 
 /// Bring the model up to date with the document.
@@ -801,81 +1140,12 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     }
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || (cad.pm.is_some() && cad.needs_rebuild);
     if preview {
-        let pm = cad.pm.clone().unwrap();
-        let mut doc = cad.doc.clone();
-        let (idx, id) = match pm.editing {
-            Some(id) => {
-                let i = doc.index_of(id).unwrap_or(doc.features.len());
-                if let Some(f) = doc.get_mut(id) {
-                    f.kind = pm.draft.clone();
-                    f.scope = pm.scope.clone();
-                }
-                (i, id)
-            }
-            None => {
-                let at = doc.active_len();
-                doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false, scope: pm.scope.clone() });
-                doc.rollback = None;
-                (at, DRAFT_ID)
-            }
-        };
-        let skip = unfinished(&pm.draft);
-        let flexing = matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. }));
-        let upto = if skip { idx } else { idx + 1 };
-        // Only what is shown is worked out: the faces, edges and mesh of the
-        // whole result are not, which on a big model took most of the time.
-        let full = kernel.preview(&doc, upto);
-        let err = full.errors.get(&id).cloned();
-        if flexing {
-            cad.flex_reach = full.flexed.get(&id).copied().or(cad.flex_reach);
-        } else {
-            cad.flex_reach = None;
+        let job = preview_job(cad);
+        let o = compute_preview(kernel, job);
+        apply_preview(cad, o);
+        if let Some(pm) = cad.pm.as_mut() {
+            pm.preview_dirty = false;
         }
-        cad.preview_lines.clear();
-        cad.preview_tool = None;
-        if !skip && err.is_none() && !pm.draft.is_curve() {
-            if let Some(m) = kernel.tool_mesh(id) {
-                cad.preview_tool = Some(m);
-                cad.preview_lines = kernel.tool_lines(id);
-            } else if let Some((m, lines)) = kernel.changed(&doc, idx) {
-                // Fillets, chamfers and the like: just the faces they make
-                // or take away, not the whole body.
-                cad.preview_tool = Some(m);
-                cad.preview_lines = lines;
-            } else {
-                cad.preview_tool = kernel.body_mesh();
-            }
-        }
-        cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
-        cad.split_edges = match full.curves.get(&id) {
-            Some(c) => c.clone(),
-            None if cad.split_pieces.is_empty() => vec![],
-            None => kernel.edge_lines(),
-        };
-        if pm.draft.is_plane() {
-            let h = cad.model_extent() as f64 * 0.5;
-            cad.preview_tool = None;
-            cad.preview_lines.clear();
-            cad.split_edges = full.frames.get(&id).map(|f| [(-h, -h), (h, -h), (h, h), (-h, h), (-h, -h)].map(|(x, y)| f.to_world(DVec2::new(x, y))).to_vec()).into_iter().collect();
-        }
-        if let FeatureKind::Extra(e) = &pm.draft {
-            // Reference geometry is previewed as an outline.
-            let h = cad.model_extent() as f64 * 0.5;
-            if e.kind() == mendy_document::extra::ExtraKind::Axis {
-                cad.preview_tool = None;
-                cad.preview_lines.clear();
-                cad.split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
-            }
-        }
-        // Picks must refer to the model as it is before this feature.
-        let out = kernel.rebuild(&doc, Some(idx));
-        cad.preview_version += 1;
-        cad.out = out;
-        cad.refresh_hidden();
-        cad.out_version += 1;
-        let pm = cad.pm.as_mut().unwrap();
-        pm.error = if skip { None } else { err };
-        pm.preview_dirty = false;
         cad.needs_rebuild = false;
         return;
     }
@@ -980,8 +1250,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
                 None => file.text.map(String::into_bytes),
             },
         };
-        let r = crate::import_ui::open(cad, &file.name, file.path.as_deref(), bytes);
-        crate::import_ui::tell(cad, r);
+        crate::import_ui::open_later(cad, &file.name, file.path.as_deref(), bytes);
         return;
     }
     if file.name.ends_with(mendy_document::drawing::EXT) {
@@ -1057,6 +1326,9 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
 }
 
 pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
+    if wait_for_build(cad) {
+        return;
+    }
     if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| a.busy()) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
@@ -1130,6 +1402,9 @@ pub fn flat_dxf(flat: &mendy_kernel::sheet::Flat) -> String {
 }
 
 pub fn export_flat(cad: &mut Cad, kernel: &KernelRes) {
+    if wait_for_build(cad) {
+        return;
+    }
     if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.in_assembly() {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
@@ -1153,6 +1428,9 @@ pub fn export_flat(cad: &mut Cad, kernel: &KernelRes) {
 
 /// One STL file for every body, numbered.
 pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
+    if wait_for_build(cad) {
+        return;
+    }
     if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| a.busy()) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;

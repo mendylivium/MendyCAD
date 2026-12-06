@@ -139,7 +139,7 @@ fn reset(d: &mut Draft) {
     let (p, n) = (&mut d.p, DEFAULT);
     match d.page {
         Page::General => p.recent = n.recent,
-        Page::Display => (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine),
+        Page::Display => (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality),
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
         Page::Sketch => (p.auto_relations, p.snap, p.normal_to, p.input_value) = (n.auto_relations, n.snap, n.normal_to, n.input_value),
@@ -255,6 +255,17 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             ui.checkbox(&mut p.triad, "Reference triad");
             head(ui, "Graphics");
             ui.checkbox(&mut p.antialias, "Anti-aliasing (smooth edges)").on_hover_text("Turn it off on slow computers");
+            ui.horizontal(|ui| {
+                ui.label("Image quality");
+                let names = ["Low (faster)", "Medium", "High (smoother curves)"];
+                egui::ComboBox::from_id_salt("image_quality").selected_text(names[p.quality.min(2) as usize]).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut p.quality, i as u8, *n);
+                    }
+                });
+            })
+            .response
+            .on_hover_text("How finely curved faces are shown. Lower builds and opens faster; the model itself is the same.");
             slider(ui, "Edge width", &mut p.edge_width, 0.5..=5.0);
             slider(ui, "Sketch line width", &mut p.sketch_width, 0.5..=6.0);
             slider(ui, "Brightness", &mut p.brightness, 0.3..=2.0);

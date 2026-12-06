@@ -620,6 +620,9 @@ Side::GeomAPI_Project::GeomAPI_Project(const gp_Pnt& p, const H<Geom_Surface>& s
 
 static TopoDS_Shape split(const ShapeList& what, const TopoDS_Solid& tool) {
     BRepAlgoAPI_Splitter maker;
+#ifndef __wasm__
+    maker.SetRunParallel(true);
+#endif
     ShapeList tools;
     for (TopExp_Explorer x(tool, TopAbs_FACE); x.More(); x.Next()) tools.Append(x.Current());
     maker.SetArguments(what);
@@ -1153,6 +1156,9 @@ static Bodies dome(const std::vector<TopoDS_Edge>& rim, const std::vector<TopoDS
 
 Bodies surf_pieces(const TopoDS_Solid& shape, const std::vector<TopoDS_Solid>& tools) {
     BRepAlgoAPI_Splitter maker;
+#ifndef __wasm__
+    maker.SetRunParallel(true);
+#endif
     ShapeList what, with;
     what.Append(shape);
     for (const TopoDS_Solid& t : tools) {
@@ -1326,6 +1332,9 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     }
     if (!tools.IsEmpty()) {
         BRepAlgoAPI_Splitter maker;
+#ifndef __wasm__
+    maker.SetRunParallel(true);
+#endif
         maker.SetArguments(what);
         maker.SetTools(tools);
         maker.SetNonDestructive(true);

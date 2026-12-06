@@ -558,6 +558,11 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
     cb.SetArguments(args);
     // Mendy CAD: the arguments may be shared with earlier results, which must stay as they are.
     cb.SetNonDestructive(true);
+    // Mendy CAD: on every core, with oriented boxes to rule out pairs early.
+#ifndef __wasm__
+    cb.SetRunParallel(true);
+#endif
+    cb.SetUseOBB(true);
     cb.Perform();
     if (cb.HasErrors()) throw std::runtime_error("BOPAlgo_CellsBuilder reported errors");
 

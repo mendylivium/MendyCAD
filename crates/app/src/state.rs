@@ -406,7 +406,7 @@ impl CmTab {
 }
 
 /// A long build, done a little at a time so that the window stays alive.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Loading {
     /// "Building Flange"
     pub title: String,
@@ -414,8 +414,33 @@ pub struct Loading {
     pub total: usize,
     /// What is being built now.
     pub step: String,
+    /// Below it: in an assembly, the feature of the part being built.
+    pub detail: String,
+    /// When `step` began, to show how long it takes.
+    pub since: Option<bevy::platform::time::Instant>,
+    /// All is built; what is left is putting it on the screen.
+    pub last: bool,
+    /// The feature of the part being built, which can be skipped or rolled
+    /// back before when it takes long.
+    pub feature: Option<mendy_document::FeatureId>,
     /// The document was just opened: Cancel gives up opening it.
     pub opening: bool,
+}
+
+impl Loading {
+    /// The same step as before keeps its time.
+    pub fn keep_time(&mut self, before: Option<&Loading>) {
+        self.since = match before {
+            Some(b) if b.step == self.step && b.detail == self.detail => b.since,
+            _ => Some(bevy::platform::time::Instant::now()),
+        };
+    }
+
+    /// How long the step has taken, once it is long enough to say.
+    pub fn taking(&self) -> Option<u64> {
+        let s = self.since?.elapsed().as_secs();
+        (s >= 2).then_some(s)
+    }
 }
 
 /// What the Equations dialog can change, as it was on opening.
@@ -510,6 +535,11 @@ pub struct Cad {
     /// Bi-directional: close the ends of an open chain, with arcs or lines.
     /// A long build in progress, shown in a window.
     pub loading: Option<Loading>,
+    /// The kernel is lent to another thread for a long build: what is in
+    /// `KernelRes` meanwhile is empty, so nothing may use it.
+    pub lent: bool,
+    /// A preview being worked out on another thread, since when.
+    pub previewing: Option<bevy::platform::time::Instant>,
     /// The document was opened and is not built yet.
     pub opening: bool,
     pub offset_cap: bool,
@@ -672,6 +702,8 @@ impl Default for Cad {
             offset_dist: 2.0,
             offset_both: false,
             loading: None,
+            lent: false,
+            previewing: None,
             opening: false,
             offset_cap: false,
             offset_cap_arcs: true,

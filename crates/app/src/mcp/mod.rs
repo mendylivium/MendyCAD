@@ -269,6 +269,7 @@ pub fn plugin(app: &mut App) {
 
 fn begin(proxy: Option<Res<EventLoopProxyWrapper>>) {
     crate::ai::begin(proxy.as_ref().map(|p| (***p).clone()));
+    crate::platform::set_waker(proxy.as_ref().map(|p| (***p).clone()));
     if allowed() {
         start(proxy.map(|p| (**p).clone()));
     }
@@ -278,6 +279,10 @@ fn begin(proxy: Option<Res<EventLoopProxyWrapper>>) {
 fn serve(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, proxy: Option<Res<EventLoopProxyWrapper>>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
     if let Some(on) = cad.mcp_switch.take() {
         allow(on, proxy.map(|p| (**p).clone()));
+    }
+    // The kernel is lent for a long build: calls wait for it.
+    if cad.lent {
+        return;
     }
     if let Some(call) = crate::ai::next_call() {
         let answer = perform(&mut cad, &mut kernel.0, &call.name, &call.args);

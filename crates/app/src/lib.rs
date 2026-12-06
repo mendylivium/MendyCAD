@@ -16,6 +16,7 @@ mod topbar;
 mod font_pick;
 mod home;
 mod icons;
+mod loader;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,8 +51,10 @@ use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use commands::KernelRes;
 
 pub fn run() {
+    // The desktop's splash box: its dark from the first frame.
+    let clear = if splash::CARD { Color::srgb_u8(20, 26, 34) } else { Color::srgb_u8(splash::BACK[0], splash::BACK[1], splash::BACK[2]) };
     App::new()
-        .insert_resource(ClearColor(Color::srgb_u8(splash::BACK[0], splash::BACK[1], splash::BACK[2])))
+        .insert_resource(ClearColor(clear))
         .add_plugins(quiet(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Mendy CAD".into(),
@@ -65,7 +68,9 @@ pub fn run() {
                 // The browser replaces it by the size of the page, but draws a
                 // first frame with it: times the pixel ratio of a phone, it
                 // must not exceed the largest texture (4096 on some).
-                resolution: if platform::WEB { WindowResolution::new(320, 480) } else { WindowResolution::new(1600, 950) },
+                resolution: if platform::WEB { WindowResolution::new(320, 480) } else { WindowResolution::new(splash::BOX.0 as u32, splash::BOX.1 as u32) },
+                // The splash box first (desktop): small, in the middle.
+                position: bevy::window::WindowPosition::Centered(bevy::window::MonitorSelection::Primary),
                 present_mode: PresentMode::AutoVsync,
                 ..default()
             }),
@@ -76,6 +81,8 @@ pub fn run() {
         .add_plugins(EguiPlugin::default())
         .init_gizmo_group::<scene::Overlay>()
         .init_gizmo_group::<scene::Dashed>()
+        .init_gizmo_group::<scene::Behind>()
+        .init_gizmo_group::<scene::BehindDashed>()
         .insert_non_send(KernelRes(mendy_kernel::Kernel::new()))
         .init_resource::<state::Cad>()
         .init_resource::<ui::UiLayout>()
@@ -87,7 +94,7 @@ pub fn run() {
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
-        .add_systems(Update, (prefs::apply, import_ui::dropped))
+        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(
@@ -131,12 +138,27 @@ fn desktop_only(_app: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use bevy::winit::{UpdateMode, WinitSettings};
-        use std::time::Duration;
         // Draw when something happens, rather than all the time. Ten times a
         // second regardless, for what notices changes by looking.
-        _app.insert_resource(WinitSettings { focused_mode: UpdateMode::reactive(Duration::from_millis(100)), unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(500)) });
-        _app.add_systems(Update, (titlebar::window_icon, stay_awake));
+        // Without a pause while the splash is shown: its small window may
+        // not have the focus, and would get a frame twice a second.
+        _app.insert_resource(WinitSettings { focused_mode: UpdateMode::Continuous, unfocused_mode: UpdateMode::Continuous });
+        _app.add_systems(Update, (titlebar::window_icon, stay_awake, calm_down));
         _app.add_plugins(mcp::plugin);
+    }
+}
+
+/// Once the splash is gone: draw when something happens, rather than all the
+/// time. Ten times a second regardless, for what notices changes by looking.
+#[cfg(not(target_arch = "wasm32"))]
+fn calm_down(splash: Res<splash::Splash>, mut settings: ResMut<bevy::winit::WinitSettings>, mut done: Local<bool>) {
+    use bevy::winit::UpdateMode;
+    use std::time::Duration;
+    if !*done && splash.stage == splash::Stage::Done {
+        *done = true;
+        // Twice a second when nothing happens (input, a thread's news, what
+        // moves and the like wake it at once): ten times was most of the idle CPU.
+        *settings = bevy::winit::WinitSettings { focused_mode: UpdateMode::reactive(Duration::from_millis(500)), unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(2000)) };
     }
 }
 
@@ -145,7 +167,7 @@ fn desktop_only(_app: &mut App) {
 #[allow(clippy::too_many_arguments)]
 fn stay_awake(cad: Res<state::Cad>, cams: Query<&camera::CadCamera>, mouse: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, mut moved: MessageReader<bevy::input::mouse::MouseMotion>, mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, mut left: Local<u32>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
     let input = moved.read().count() + wheel.read().count() > 0 || mouse.get_pressed().next().is_some() || keys.get_pressed().next().is_some();
-    let busy = ai::chat().busy() && cad.ai_open || cad.asm.as_ref().is_some_and(|a| a.moving()) || cad.needs_rebuild || cad.loading.is_some() || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
+    let busy = cad.lent || cad.loading.is_some() || ai::chat().busy() && cad.ai_open || cad.asm.as_ref().is_some_and(|a| a.moving()) || cad.needs_rebuild || cad.loading.is_some() || !cad.view_requests.is_empty() || cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || cams.iter().any(|c| c.anim.is_some());
     if input || busy {
         *left = 20;
     }
@@ -230,6 +252,12 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Ok(name) = std::env::var("MENDY_SKETCH") {
             if let Some(id) = cad.doc.features.iter().find(|f| f.name == name).map(|f| f.id) {
                 commands::edit_sketch(&mut cad, id);
+            }
+        }
+        // A feature opened for editing: MENDY_EDIT=<feature name>.
+        if let Ok(name) = std::env::var("MENDY_EDIT") {
+            if let Some(id) = cad.doc.features.iter().find(|f| f.name == name).map(|f| f.id) {
+                commands::edit_feature(&mut cad, id);
             }
         }
         if let Ok(name) = std::env::var("MENDY_SELECT") {

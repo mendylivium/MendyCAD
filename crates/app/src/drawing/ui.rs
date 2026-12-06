@@ -82,12 +82,18 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     if !cad.in_drawing {
         return;
     }
+    // The model is still being built on another thread.
+    if cad.lent {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::ai::panel(root, cad);
+        return;
+    }
     let Some(mut dwg) = cad.drawing.take() else { return };
     // Views a few at a time when they take long, with the loading window.
     let (done, total) = dwg.refresh_for(cad, &kernel.0, Some(bevy::platform::time::Instant::now()));
     if done < total {
         let opening = cad.opening;
-        cad.loading = Some(crate::state::Loading { title: format!("Drawing {}", dwg.d.name), done, total, step: format!("View {} of {total}", done + 1), opening });
+        cad.loading = Some(crate::state::Loading { title: format!("Drawing {}", dwg.d.name), done, total, step: format!("View {} of {total}", done + 1), opening, since: cad.loading.as_ref().and_then(|l| l.since).or_else(|| Some(bevy::platform::time::Instant::now())), ..Default::default() });
     } else if cad.loading.as_ref().is_some_and(|l| l.title.starts_with("Drawing ")) {
         cad.loading = None;
     }

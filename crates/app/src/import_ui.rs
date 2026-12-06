@@ -26,6 +26,24 @@ fn stem(name: &str) -> String {
 
 /// Open it as a new part. The present document is closed only if this works.
 pub fn open(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8>, String>) -> Result<String, String> {
+    match prepare(cad, name, path, bytes)? {
+        Ready::Told(s) => Ok(s),
+        Ready::Read(e, bytes) => {
+            let i = mendy_kernel::import::read(&e, &bytes)?;
+            Ok(adopt(cad, name, i))
+        }
+    }
+}
+
+/// What `open` finds before the slow part.
+enum Ready {
+    /// Done already (a drawing).
+    Told(String),
+    /// To be read by the kernel: the kind and the bytes.
+    Read(String, Vec<u8>),
+}
+
+fn prepare(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8>, String>) -> Result<Ready, String> {
     let e = ext(name);
     if let Some((_, program, how)) = CLOSED.iter().find(|c| c.0 == e) {
         let convert = path.filter(|_| converter(program).is_some()).map(|p| (p.to_path_buf(), *program));
@@ -34,10 +52,15 @@ pub fn open(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8
     let bytes = bytes?;
     if DRAWINGS.contains(&e.as_str()) {
         let bytes = if e == "dwg" { dwg(path)? } else { bytes };
-        return sketch(cad, name, &bytes);
+        return sketch(cad, name, &bytes).map(Ready::Told);
     }
-    let i = mendy_kernel::import::read(&e, &bytes)?;
+    Ok(Ready::Read(e, bytes))
+}
+
+/// The part made of what the kernel read.
+fn adopt(cad: &mut Cad, name: &str, i: mendy_kernel::import::Imported) -> String {
     fresh(cad, name);
+    cad.opening = true;
     if let Some(c) = i.color {
         cad.doc.color = c;
     }
@@ -48,7 +71,70 @@ pub fn open(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8
     if i.surfaces > 0 {
         s += &format!(" and {} open surface(s), which cannot be used as solids", i.surfaces);
     }
-    Ok(format!("{s}, {} faces.", i.faces))
+    format!("{s}, {} faces.", i.faces)
+}
+
+/// A file being read on another thread (desktop): the window keeps drawing,
+/// with how long it has taken, and Cancel answers.
+struct Reading {
+    name: String,
+    rx: std::sync::mpsc::Receiver<Result<mendy_kernel::import::Imported, String>>,
+}
+
+thread_local! {
+    static READING: std::cell::RefCell<Option<Reading>> = const { std::cell::RefCell::new(None) };
+}
+
+/// As `open`, with the reading on another thread where there is one; how it
+/// went is told when it is done (`poll`).
+pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8>, String>) {
+    let (e, bytes) = match prepare(cad, name, path, bytes) {
+        Ok(Ready::Read(e, b)) => (e, b),
+        Ok(Ready::Told(s)) => return tell(cad, Ok(s)),
+        Err(e) => return tell(cad, Err(e)),
+    };
+    if crate::platform::WEB {
+        let r = mendy_kernel::import::read(&e, &bytes).map(|i| adopt(cad, name, i));
+        return tell(cad, r);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("import".into()).spawn(move || {
+        let _ = tx.send(mendy_kernel::import::read(&e, &bytes));
+        crate::platform::wake();
+    });
+    if let Err(e) = spawned {
+        return tell(cad, Err(e.to_string()));
+    }
+    READING.with(|r| *r.borrow_mut() = Some(Reading { name: name.to_string(), rx }));
+    cad.home = false;
+    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: "Reading the file and making its faces into solids…".into(), opening: true, since: Some(bevy::platform::time::Instant::now()), ..Default::default() });
+}
+
+/// A file read on another thread: made into a part when it is done.
+pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
+    let Some(done) = READING.with(|r| {
+        let mut r = r.borrow_mut();
+        let reading = r.as_ref()?;
+        // Cancelled: the start page came back.
+        if cad.home {
+            *r = None;
+            return None;
+        }
+        match reading.rx.try_recv() {
+            Ok(res) => r.take().map(|x| (x.name, res)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => r.take().map(|x| (x.name, Err("The file could not be read.".to_string()))),
+        }
+    }) else {
+        return;
+    };
+    let (name, res) = done;
+    cad.loading = None;
+    let told = res.map(|i| adopt(&mut cad, &name, i));
+    if told.is_err() {
+        cad.home = true;
+    }
+    tell(&mut cad, told);
 }
 
 fn fresh(cad: &mut Cad, name: &str) {

@@ -68,6 +68,12 @@ fn tool(name: &str) -> std::process::Command {
     c
 }
 
+/// The whole window, panels and time line too (automation, for the
+/// website's clips): MENDY_RECORD_WINDOW=1.
+pub(super) fn whole() -> bool {
+    !cfg!(target_arch = "wasm32") && std::env::var("MENDY_RECORD_WINDOW").is_ok()
+}
+
 /// Is there something that makes videos, and how?
 pub fn encoder() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
@@ -119,6 +125,10 @@ fn step(cad: &mut Cad) {
         r.wait = if r.k == 0 { 6 } else { 2 };
         r.asked = false;
         asm.pose_at(t);
+        if whole() {
+            // The time line follows, as it is in the picture.
+            asm.motion.t = t;
+        }
         show(asm, cad);
     });
 }
@@ -182,6 +192,7 @@ pub fn record(mut cad: ResMut<Cad>, mut commands: Commands, layout: Res<crate::u
     let v = layout.viewport;
     let (x0, y0) = (((v.min.x * k).ceil().max(0.0)) as usize, ((v.min.y * k).ceil().max(0.0)) as usize);
     let (x1, y1) = (((v.max.x * k) as usize).min(w), ((v.max.y * k) as usize).min(h));
+    let (x0, y0, x1, y1) = if whole() { (0, 0, w / 2 * 2, h / 2 * 2) } else { (x0, y0, x1, y1) };
     if x1 < x0 + 8 || y1 < y0 + 8 {
         end(&mut cad, Some("the window is too small.".into()));
         return;

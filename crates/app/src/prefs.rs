@@ -31,6 +31,8 @@ pub struct Prefs {
     pub sketch_width: f32,
     pub brightness: f32,
     pub shine: f32,
+    /// Image Quality: 0 low, 1 medium, 2 high.
+    pub quality: u8,
     // ---- colors ----
     pub back: Back,
     pub top: Rgb,
@@ -74,6 +76,7 @@ pub const DEFAULT: Prefs = Prefs {
     sketch_width: 2.0,
     brightness: 1.0,
     shine: 0.55,
+    quality: 1,
     back: Back::Gradient,
     top: [0.74, 0.80, 0.88],
     bottom: [0.97, 0.98, 0.99],
@@ -158,6 +161,7 @@ impl Prefs {
         c(&mut self.sketch_width, 0.5, 6.0, 2.0);
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
+        self.quality = self.quality.min(2);
         c(&mut self.zoom_speed, 0.2, 4.0, 1.0);
         c(&mut self.rotate_speed, 0.2, 4.0, 1.0);
         c(&mut self.transition, 0.0, 2.0, 0.35);
@@ -246,15 +250,24 @@ pub fn apply(
     body: Query<&MeshMaterial3d<StandardMaterial>, With<crate::scene::BodyMesh>>,
     cams: Query<Entity, With<crate::camera::CadCamera>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut cad: ResMut<crate::state::Cad>,
 ) {
     let p = get();
     if *last == Some(p) {
         return;
     }
     let old = last.replace(p);
+    mendy_kernel::set_image_quality(p.quality);
+    // Another Image Quality: what is shown is meshed again.
+    if old.is_some_and(|o| o.quality != p.quality) {
+        crate::assembly::forget_built(&mut cad);
+        cad.needs_rebuild = true;
+    }
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
+    gizmos.config_mut::<crate::scene::Behind>().0.line.width = p.sketch_width * 0.7;
+    gizmos.config_mut::<crate::scene::BehindDashed>().0.line.width = p.sketch_width * 0.55;
     for m in &body {
         if let Some(mut m) = mats.get_mut(&m.0) {
             m.perceptual_roughness = 1.0 - p.shine.min(0.95);

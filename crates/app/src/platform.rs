@@ -106,6 +106,25 @@ pub fn with_host(f: impl FnOnce(&Host)) {
 
 pub fn deliver(o: Opened) {
     INBOX.lock().unwrap_or_else(|e| e.into_inner()).push(o);
+    wake();
+}
+
+/// What wakes the window from another thread (desktop): when nothing
+/// happens, it draws rarely, so news from a thread asks for a frame.
+#[cfg(not(target_arch = "wasm32"))]
+static WAKER: Mutex<Option<winit::event_loop::EventLoopProxy<bevy::winit::WinitUserEvent>>> = Mutex::new(None);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_waker(w: Option<winit::event_loop::EventLoopProxy<bevy::winit::WinitUserEvent>>) {
+    *WAKER.lock().unwrap_or_else(|e| e.into_inner()) = w;
+}
+
+/// A frame soon, from any thread.
+pub fn wake() {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(w) = &*WAKER.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = w.send_event(bevy::winit::WinitUserEvent::WakeUp);
+    }
 }
 
 /// Ask for a file to open; it comes to `receive`.

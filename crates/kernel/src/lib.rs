@@ -150,6 +150,29 @@ impl EdgeInfo {
 /// edges that references were made from and are looked up in.
 const SHOWN: Tessellation = Tessellation { deflection_linear: 0.0008, deflection_angular: 0.12, relative_linear: true };
 
+/// How finely bodies are meshed to be shown, as SolidWorks' Image Quality:
+/// 0 low (fastest), 1 medium, 2 high (as fine as the edges are drawn).
+static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Set the Image Quality: bodies built from now on are meshed with it.
+pub fn set_image_quality(q: u8) {
+    QUALITY.store(q.min(2), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn image_quality() -> u8 {
+    QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The display mesh's tolerances: medium takes half the time of high, with
+/// about half the triangles.
+fn shown_mesh() -> Tessellation {
+    match image_quality() {
+        0 => Tessellation { deflection_linear: 0.003, deflection_angular: 0.25, relative_linear: true },
+        2 => SHOWN,
+        _ => Tessellation { deflection_linear: 0.0015, deflection_angular: 0.17, relative_linear: true },
+    }
+}
+
 /// Direction from one end of an edge to the other; zero for a closed edge,
 /// whose ends may differ by a rounding error.
 fn edge_dir(a: DVec3, b: DVec3) -> DVec3 {
@@ -190,7 +213,7 @@ impl RenderMesh {
         if solids.is_empty() {
             return Ok(RenderMesh::default());
         }
-        let mesh = Solid::mesh(solids.iter().copied(), SHOWN).map_err(|e| format!("{e:?}"))?;
+        let mesh = Solid::mesh(solids.iter().copied(), shown_mesh()).map_err(|e| format!("{e:?}"))?;
         let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         Ok(RenderMesh {
             positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
@@ -370,6 +393,11 @@ impl Kernel {
         self.build(doc, &hashes(doc, n));
     }
 
+    /// How long a feature took to build the last time (ms).
+    pub fn time_of(&self, id: FeatureId) -> Option<f64> {
+        self.times.get(&id).copied()
+    }
+
     /// How many features of the document are in the cache already, from the
     /// first on.
     pub fn warmed(&self, doc: &Document) -> usize {
@@ -394,9 +422,9 @@ impl Kernel {
             let f = &doc.features[i];
             if !f.suppressed {
                 // Work on a copy: a failing feature must leave the body intact.
-                let mut next = if alters(&f.kind) { state.deep_clone() } else { state.share() };
+                let mut next = if alters(&f.kind) { prof::span("copy before an altering feature", || state.deep_clone()) } else { state.share() };
                 let began = now();
-                match limit(f, &mut next).and_then(|_| apply_feature(doc, f, &mut next)) {
+                match limit(f, &mut next).and_then(|_| prof::span(feature_kind_name(&f.kind), || apply_feature(doc, f, &mut next))) {
                     Ok(()) => {
                         // Bodies this feature did not touch keep their name.
                         let moved = matches!(f.kind, FeatureKind::CopyBody { copy: false, .. }) && next.body.len() == state.body.len();
@@ -408,7 +436,7 @@ impl Kernel {
                                 if let Some(k) = state.body.iter().position(|b| b.is_same(s)) {
                                     return state.info[k];
                                 }
-                                let (volume, center) = s.volume_and_center();
+                                let (volume, center) = prof::span("volume of a new body", || s.volume_and_center());
                                 let center = d(center);
                                 let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
                                 let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
@@ -621,6 +649,8 @@ fn polyline(e: &Edge) -> Vec<DVec3> {
 struct Part {
     solid: Solid,
     open: bool,
+    /// The Image Quality it was meshed with.
+    quality: u8,
     faces: Vec<FaceInfo>,
     edges: Vec<EdgeInfo>,
     mesh: OnceCell<RenderMesh>,
@@ -656,11 +686,11 @@ impl Part {
             info.edges = f.iter_edge().filter_map(|e| index.get(&e.id()).copied()).collect();
         }
         let [lo, hi] = s.bounding_box();
-        Part { solid: s.share(), open, faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
+        Part { solid: s.share(), open, quality: image_quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
     }
 
     fn mesh(&self) -> &RenderMesh {
-        self.mesh.get_or_init(|| RenderMesh::from_solids(&[&self.solid], &self.faces).unwrap_or_default())
+        self.mesh.get_or_init(|| prof::span("mesh of a body", || RenderMesh::from_solids(&[&self.solid], &self.faces).unwrap_or_default()))
     }
 }
 
@@ -673,10 +703,10 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
     let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), ..Default::default() };
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
-        let part = match known.iter().position(|p| p.open == open && p.solid.is_same(s)) {
+        let part = match known.iter().position(|p| p.open == open && p.quality == image_quality() && p.solid.is_same(s)) {
             // The one used last comes last.
             Some(k) => known.remove(k),
-            None => Rc::new(Part::new(s, open)),
+            None => Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))),
         };
         known.push(part.clone());
         let (f0, e0, v0) = (out.faces.len(), out.edges.len(), out.mesh.positions.len() as u32);
@@ -765,6 +795,10 @@ fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, Str
 /// Body edges matching the refs (and all edges of the referenced faces),
 /// grouped by solid index.
 fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
+    prof::span("find the picked edges", || resolve_edges_now(state, edges, faces))
+}
+
+fn resolve_edges_now(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
     // How far a referenced edge may move between rebuilds before we call it missing.
     let reach = state.all().into_iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
     let mut all: Vec<(usize, usize, Vec<DVec3>)> = vec![];
@@ -1025,7 +1059,7 @@ fn bodies_of(b: Boolean<Solid>) -> Result<Vec<Solid>, String> {
 /// that only touches it): every feature after it then breaks, the surface
 /// shows torn. That fails here instead, as in SolidWorks.
 fn sound(s: Solid, what: &str) -> Result<Solid, String> {
-    if s.is_valid() {
+    if prof::span("check that a fillet or chamfer is sound", || s.is_valid()) {
         return Ok(s);
     }
     match s.fixed() {
@@ -1039,6 +1073,10 @@ fn sound(s: Solid, what: &str) -> Result<Solid, String> {
 /// chamfered face was one), give a solid with a second shell turned inside
 /// out, of no volume, which shows as a broken surface.
 fn cleaned(v: Vec<Solid>) -> Vec<Solid> {
+    prof::span("unify faces", || cleaned_now(v))
+}
+
+fn cleaned_now(v: Vec<Solid>) -> Vec<Solid> {
     v.into_iter()
         .map(|s| match s.clean() {
             Ok(c) if same_body(&s, &c) => c,
@@ -1620,8 +1658,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 let solid = &state.body[si];
                 let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
                 let res = match chamfer {
-                    _ if is_fillet => solid.fillet_edges(*radius, chosen),
-                    None => solid.chamfer_edges(*radius, chosen),
+                    _ if is_fillet => prof::span("OCCT fillet", || solid.fillet_edges(*radius, chosen)),
+                    None => prof::span("OCCT chamfer", || solid.chamfer_edges(*radius, chosen)),
                     Some(m) if m.kind == ChamferKind::AngleDistance => {
                         let angle = if m.second > 0.0 { m.second } else { 45.0 };
                         if !(0.5..89.5).contains(&angle) {
@@ -2016,5 +2054,97 @@ mod tests {
             let expect = std::f64::consts::PI * 100.0 * 20.0;
             assert!((out.volume - expect).abs() < 1.0, "{}", out.volume);
         }
+    }
+}
+
+/// The kernel, lent whole to another thread for a long build and given back
+/// after it.
+///
+/// `Kernel` is not `Send` only for the `Rc`s it holds between its own caches
+/// (`State::tools`, `Kernel::parts`): none of them is ever handed out, so all
+/// the clones of each go along with the kernel and no count is shared with
+/// the thread it leaves. The OCCT shapes in it are `Send` (cadrum).
+pub struct Lent(pub Kernel);
+
+// SAFETY: see above: everything the kernel's `Rc`s point to moves with it.
+unsafe impl Send for Lent {}
+
+impl Lent {
+    /// The kernel, on the thread it came to. (A method, so that a closure
+    /// takes the whole `Lent` along, not the field.)
+    pub fn into_inner(self) -> Kernel {
+        self.0
+    }
+}
+
+#[allow(dead_code)]
+fn output_is_send() {
+    fn send<T: Send>() {}
+    send::<BuildOutput>();
+    send::<Lent>();
+}
+
+/// Where the time goes: with MENDY_PROFILE=1, how long each step of the
+/// builds took in all, and how often ([`profile_report`]). Off, a step costs
+/// one look at a flag.
+pub mod prof {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static SPANS: RefCell<HashMap<&'static str, (f64, u32)>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("MENDY_PROFILE").is_ok_and(|v| v != "0"))
+    }
+
+    /// `f`, timed under `name`.
+    pub fn span<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        if !on() || cfg!(target_arch = "wasm32") {
+            return f();
+        }
+        let began = std::time::Instant::now();
+        let out = f();
+        let ms = began.elapsed().as_secs_f64() * 1000.0;
+        SPANS.with(|s| {
+            let mut s = s.borrow_mut();
+            let e = s.entry(name).or_default();
+            e.0 += ms;
+            e.1 += 1;
+        });
+        out
+    }
+
+    /// The steps, longest first, and forget them.
+    pub fn report() -> String {
+        let mut v: Vec<(&'static str, (f64, u32))> = SPANS.with(|s| s.borrow_mut().drain().collect());
+        v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        v.iter().map(|(n, (ms, k))| format!("{ms:>10.1} ms {k:>6}x  {n}\n")).collect()
+    }
+}
+pub use prof::report as profile_report;
+
+/// A feature's kind, for the profile.
+fn feature_kind_name(k: &FeatureKind) -> &'static str {
+    match k {
+        FeatureKind::Sketch { .. } => "feature: sketch",
+        FeatureKind::RefPlane { .. } => "feature: plane",
+        FeatureKind::Extrude { cut: false, .. } => "feature: extrude",
+        FeatureKind::Extrude { cut: true, .. } => "feature: extruded cut",
+        FeatureKind::Revolve { .. } => "feature: revolve",
+        FeatureKind::Fillet { .. } => "feature: fillet",
+        FeatureKind::Chamfer { .. } => "feature: chamfer",
+        FeatureKind::Shell { .. } => "feature: shell",
+        FeatureKind::Extra(_) => "feature: other (extra)",
+        FeatureKind::Helix { .. } => "feature: helix",
+        FeatureKind::Sweep { .. } => "feature: sweep",
+        FeatureKind::Loft { .. } => "feature: loft",
+        FeatureKind::CopyBody { .. } => "feature: move or copy body",
+        FeatureKind::Split { .. } => "feature: split",
+        FeatureKind::Hole { .. } => "feature: hole",
+        FeatureKind::Mirror { .. } => "feature: mirror",
+        FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } => "feature: pattern",
     }
 }
