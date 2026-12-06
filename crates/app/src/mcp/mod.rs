@@ -354,6 +354,9 @@ fn finish(mut exit: MessageReader<AppExit>) {
 }
 
 #[cfg(test)]
+mod showcase;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -490,6 +493,20 @@ mod tests {
         ai.ok("open_document", json!({ "path": file("Asm.mendyasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A cut that does not reach the model is an error, not a silent
+    /// success; turned around, it cuts.
+    #[test]
+    fn cut_that_misses_is_an_error() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "rectangle", "center": [0, 0], "width": 40, "height": 40 }] }));
+        ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 3 }));
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "circle", "center": [0, 0], "diameter": 10 }] }));
+        assert!(ai.fails("extrude", json!({ "sketch": "Sketch2", "cut": true, "end": "through_all" })).contains("Reverse Direction"));
+        ai.ok("extrude", json!({ "sketch": "Sketch2", "cut": true, "end": "through_all", "reverse": true }));
+        assert!((ai.volume() - (4800.0 - std::f64::consts::PI * 25.0 * 3.0)).abs() < 1e-3);
     }
 
     /// A ring with engraved letters, found the way an AI finds them.

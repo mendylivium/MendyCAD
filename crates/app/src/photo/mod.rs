@@ -58,8 +58,9 @@ pub struct Photo {
     seen: u32,
     /// The last picture shown, to save.
     picture: Option<(usize, usize, Vec<u8>)>,
-    /// For tests: this size instead.
+    /// For tests: this size instead, and frames waited before starting.
     auto_size: Option<(usize, usize)>,
+    auto_wait: u32,
 }
 
 impl std::fmt::Debug for Photo {
@@ -486,6 +487,12 @@ fn automation(cad: &mut Cad) {
         let Ok(path) = std::env::var("MENDY_RENDER") else { return };
         if cad.photo.job.is_none() && cad.photo.start.is_none() {
             if cad.out.mesh.indices.is_empty() || cad.loading.is_some() || cad.needs_rebuild || cad.lent {
+                cad.photo.auto_wait = 0;
+                return;
+            }
+            // A moment for the view to fit the model.
+            cad.photo.auto_wait += 1;
+            if cad.photo.auto_wait < 60 {
                 return;
             }
             if let Some(n) = std::env::var("MENDY_RENDER_PASSES").ok().and_then(|n| n.parse().ok()) {

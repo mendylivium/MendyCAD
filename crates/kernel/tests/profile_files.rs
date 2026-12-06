@@ -115,3 +115,18 @@ fn solving_again_moves_nothing() {
         println!("{path}: moved by solving {moved:?}");
     }
 }
+
+/// The errors each file has when built (MENDY_FILES as above).
+#[test]
+#[ignore]
+fn errors_in_files() {
+    let files = std::env::var("MENDY_FILES").unwrap_or_default();
+    for path in files.split(':').filter(|p| !p.is_empty()) {
+        let Ok(doc) = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()) else { continue };
+        let out = mendy_kernel::Kernel::new().rebuild(&doc, None);
+        let errs: Vec<String> = out.errors.iter().map(|(id, e)| format!("{}: {e}", doc.get(*id).map_or("?", |f| f.name.as_str()))).collect();
+        if !errs.is_empty() || std::env::var("MENDY_SIZES").is_ok() {
+            println!("{path}: {errs:?}; volume {:.1}, box {:?}, bodies {}", out.volume, out.bbox, out.bodies.len());
+        }
+    }
+}

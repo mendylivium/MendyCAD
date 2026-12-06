@@ -458,6 +458,16 @@ impl Kernel {
                                 BodyInfo { center, home: center, volume, feature, surface: true }
                             })
                             .collect();
+                        // A cut that takes nothing away is an error (as in
+                        // SolidWorks), not a silent success.
+                        let vol = |i: &[BodyInfo]| i.iter().map(|b| b.volume).sum::<f64>();
+                        let (was, left) = (vol(&state.info), vol(&next.info));
+                        if removes(&f.kind) && !state.body.is_empty() && next.body.len() == state.body.len() && (was - left).abs() <= 1e-9 * was.abs().max(1.0) {
+                            state.errors.insert(f.id, "The cut takes nothing away: it does not reach the model. Try Reverse Direction.".into());
+                            self.times.insert(f.id, now() - began);
+                            self.cache.insert(hashes[i], (clock, state.share()));
+                            continue;
+                        }
                         state = next;
                         // Only while the feature is built.
                         (state.apart, state.separate) = (0, false);
@@ -764,6 +774,11 @@ fn alters(kind: &FeatureKind) -> bool {
 }
 
 /// For every feature, a hash of it and all before it.
+/// Features that only take material away.
+fn removes(k: &FeatureKind) -> bool {
+    matches!(k, FeatureKind::Extrude { cut: true, .. } | FeatureKind::Revolve { cut: true, .. } | FeatureKind::Sweep { cut: true, .. } | FeatureKind::Loft { cut: true, .. })
+}
+
 fn hashes(doc: &Document, n: usize) -> Vec<u64> {
     let mut h = 0u64;
     doc.features[..n]
@@ -962,6 +977,47 @@ fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DV
 // ---------------------------------------------------------------------
 // Feature application
 // ---------------------------------------------------------------------
+
+/// A closed spline section of a loft, made to match the one before it: as
+/// many points, evenly spread along its length, running the same way round
+/// and beginning at the same side. Otherwise the loft joins points that do
+/// not belong together, and twists and bulges. Gives the points, the middle
+/// and the turn (the normal by the right hand).
+fn loft_ring(mut pts: Vec<DVec3>, before: Option<&(Vec<DVec3>, DVec3, DVec3)>) -> (Vec<DVec3>, DVec3, DVec3) {
+    const N: usize = 64;
+    let mid = pts.iter().copied().sum::<DVec3>() / pts.len().max(1) as f64;
+    let turn = |p: &[DVec3]| (0..p.len()).map(|i| (p[i] - mid).cross(p[(i + 1) % p.len()] - mid)).sum::<DVec3>();
+    if let Some((_, _, t)) = before {
+        if turn(&pts).dot(*t) < 0.0 {
+            pts.reverse();
+        }
+    }
+    // Evenly along the length, from the first point.
+    let n = pts.len();
+    let lens: Vec<f64> = (0..n).map(|i| pts[i].distance(pts[(i + 1) % n])).collect();
+    let total: f64 = lens.iter().sum();
+    let mut even = Vec::with_capacity(N);
+    let (mut i, mut walked) = (0, 0.0);
+    for j in 0..N {
+        let want = total * j as f64 / N as f64;
+        while i < n - 1 && walked + lens[i] < want {
+            walked += lens[i];
+            i += 1;
+        }
+        let t = if lens[i] > 1e-12 { ((want - walked) / lens[i]).clamp(0.0, 1.0) } else { 0.0 };
+        even.push(pts[i].lerp(pts[(i + 1) % n], t));
+    }
+    // Begin where it lies best against the one before: the turn of it
+    // whose points are, all together, nearest to those of the one before,
+    // each from its own middle (thin shapes, like blades, need all of them).
+    if let Some((prev, prev_mid, _)) = before {
+        let cost = |shift: usize| (0..N).map(|i| ((even[(i + shift) % N] - mid) - (prev[i] - *prev_mid)).length_squared()).sum::<f64>();
+        let best = (0..N).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0);
+        even.rotate_left(best);
+    }
+    let t = turn(&even);
+    (even, mid, t)
+}
 
 fn seg_edges(seg: &Seg, frame: &Frame, offset: DVec3) -> Result<Edge, String> {
     let w = |p: DVec2| k(frame.to_world(p) + offset);
@@ -1822,12 +1878,31 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 return Err("Select at least two profiles.".into());
             }
             let mut sections: Vec<Vec<Edge>> = vec![];
+            // The last closed spline section, as matched: its points, middle and turn.
+            let mut last: Option<(Vec<DVec3>, DVec3, DVec3)> = None;
             for id in sketches {
                 let (s, frame) = get_sketch(doc, state, *id)?;
                 let regions = profile::regions(s);
                 let [r] = &regions[..] else { return Err("Each loft profile must be one closed contour.".into()) };
                 if !r.holes.is_empty() {
                     return Err("Loft profiles cannot have holes yet.".into());
+                }
+                if let [Seg::Spline { pts, closed: true }] = &r.outer[..] {
+                    let ring = loft_ring(pts.iter().map(|p| frame.to_world(*p)).collect(), last.as_ref());
+                    // In four smooth pieces, cut at the same places of every
+                    // section: OCCT's smooth loft through sections of one
+                    // closed curve each swells between them, through
+                    // sections of matching pieces it does not.
+                    let ring_pts: Vec<cadrum::DVec3> = ring.0.iter().map(|p| k(*p)).collect();
+                    let q = ring_pts.len() / 4;
+                    let mut edges = vec![];
+                    for piece in 0..4 {
+                        let part: Vec<cadrum::DVec3> = (piece * q..=(piece + 1) * q).map(|i| ring_pts[i % ring_pts.len()]).collect();
+                        edges.push(Edge::bspline(&part, BSplineEnd::NotAKnot).map_err(|e| format!("{e:?}"))?);
+                    }
+                    sections.push(edges);
+                    last = Some(ring);
+                    continue;
                 }
                 sections.push(r.outer.iter().map(|s| seg_edges(s, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?);
             }

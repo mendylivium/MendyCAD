@@ -71,12 +71,13 @@ const TOOLS: &[Tool] = &[
     Tool { name: "set_dimension", about: "Change a dimension.", args: r#"{"name":{"type":"string","description":"Like D1@Sketch1"},"value":{"type":"number"}}"#, need: &["name", "value"], reads: false },
     Tool { name: "rename_feature", about: "Give a feature another name.", args: r#"{"name":{"type":"string"},"new_name":{"type":"string"}}"#, need: &["name", "new_name"], reads: false },
     Tool { name: "suppress_feature", about: "Leave a feature out of the model, or put it back.", args: r#"{"name":{"type":"string"},"suppressed":{"type":"boolean"}}"#, need: &["name", "suppressed"], reads: false },
+    Tool { name: "show_feature", about: "Hide or show a sketch, a reference plane or axis, or a curve in the graphics area (hide reference geometry when the model is done).", args: r#"{"name":{"type":"string"},"visible":{"type":"boolean"}}"#, need: &["name", "visible"], reads: false },
     Tool { name: "delete_feature", about: "Delete a feature, its sketch, and what depends on them.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "undo", about: "Take back the last change.", args: NONE, need: &[], reads: false },
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
-    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"type":"integer"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
+    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"type":"integer"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
-    Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"}}"#, need: &["component"], reads: false },
     Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": index}, {\"edge\": index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
@@ -310,8 +311,10 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if cad.needs_rebuild {
         commands::rebuild(cad, kernel);
     }
-    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "rename_feature" | "suppress_feature" | "delete_feature" | "set_appearance");
-    if part_only && cad.in_assembly() {
+    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
+    // The scene belongs to the assembly too.
+    let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene"));
+    if part_only && !scene_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
     if matches!(tool, "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
@@ -411,6 +414,16 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             cad.doc.rename_feature(id, &new);
             rebuilt(cad, kernel, usize::MAX)?
         }
+        "show_feature" => {
+            let f = feature(cad, a, "name")?;
+            let (id, name, hideable) = (f.id, f.name.clone(), matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::RefPlane { .. } | FeatureKind::Helix { .. }) || matches!(&f.kind, FeatureKind::Extra(e) if e.is_plane() || e.is_curve() || matches!(e, mendy_document::extra::Extra::Axis { .. })));
+            if !hideable {
+                return Err(format!("{name} is not a sketch, plane, axis or curve: hide bodies with suppress_feature, or leave them."));
+            }
+            cad.checkpoint();
+            cad.doc.set_visible(id, a["visible"].as_bool().unwrap_or(true));
+            json!({ "ok": true, "name": name, "visible": cad.doc.visible(id) })
+        }
         "suppress_feature" => {
             let id = feature(cad, a, "name")?.id;
             let on = a["suppressed"].as_bool().ok_or("suppressed must be true or false.")?;
@@ -457,9 +470,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "insert_component" => insert(cad, kernel, a)?,
         "move_component" => {
             let id = component(cad, word(a, "component")?)?;
-            let deg = |k: usize| a["rotation_deg"][k].as_f64().unwrap_or(0.0).to_radians();
-            let turn = a["rotation_deg"].is_array().then(|| DQuat::from_rotation_z(deg(2)) * DQuat::from_rotation_y(deg(1)) * DQuat::from_rotation_x(deg(0)));
-            crate::assembly::place(cad, id, spot(a, "position")?, turn, a["fixed"].as_bool(), a["hidden"].as_bool(), a["flexible"].as_bool());
+            crate::assembly::place(cad, id, spot(a, "position")?, turn_of(a), a["fixed"].as_bool(), a["hidden"].as_bool(), a["flexible"].as_bool());
             commands::rebuild(cad, kernel);
             state(cad)
         }
@@ -1485,6 +1496,12 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
     Ok(json!({ "material": cad.doc.material, "color": cad.doc.color }))
 }
 
+/// `rotation_deg`: about x, then y, then z.
+fn turn_of(a: Args) -> Option<DQuat> {
+    let deg = |k: usize| a["rotation_deg"][k].as_f64().unwrap_or(0.0).to_radians();
+    a["rotation_deg"].is_array().then(|| DQuat::from_rotation_z(deg(2)) * DQuat::from_rotation_y(deg(1)) * DQuat::from_rotation_x(deg(0)))
+}
+
 fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let p = path(a, &["mendy", "mendyasm"])?;
     let content = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -1497,8 +1514,9 @@ fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     }
     commands::rebuild(cad, kernel);
     let id = cad.asm.as_ref().and_then(|x| x.a.comps.last()).map(|c| c.id).ok_or("Nothing was inserted.")?;
-    if position.is_some() || a["fixed"].is_boolean() {
-        crate::assembly::place(cad, id, position, None, a["fixed"].as_bool(), None, None);
+    let turn = turn_of(a);
+    if position.is_some() || turn.is_some() || a["fixed"].is_boolean() {
+        crate::assembly::place(cad, id, position, turn, a["fixed"].as_bool(), None, None);
         commands::rebuild(cad, kernel);
     }
     let mut v = state(cad);
