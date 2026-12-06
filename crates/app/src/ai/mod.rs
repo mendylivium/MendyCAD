@@ -742,7 +742,7 @@ fn instructions(compact: bool) -> String {
 }
 
 /// With the compact tools.
-const COMPACT_NOTE: &str = "\n\nOnly get_state, render_view, mass_properties, undo, list_faces and list_edges are tools of their own. Every other command (create_sketch, extrude, fillet...) is found with list_commands (read it once), its arguments with describe_command, and it is run with execute, or several with batch. Many more features (wrap, thread, sweep, loft, sheet metal, surfaces...) are listed at its end and made with add_feature; when something seems missing, call list_commands with a filter word (text, engrave, thread, spring...) before saying it cannot be done. Global variables and equations: list_equations and set_equations. Work the numbers out first and build in one batch where you can, with expect {volume_mm3}: then no separate check is needed.";
+const COMPACT_NOTE: &str = "\n\nOnly guide, get_state, render_view, mass_properties, undo, list_faces and list_edges are tools of their own. Every other command (create_sketch, extrude, fillet...) is found with list_commands (read it once), its arguments with describe_command, and it is run with execute, or several with batch. Many more features (wrap, thread, sweep, loft, sheet metal, surfaces...) are listed at its end and made with add_feature; when something seems missing, call list_commands with a filter word (text, engrave, thread, spring...) before saying it cannot be done. Global variables and equations: list_equations and set_equations. Work the numbers out first and build in one batch where you can, with expect {volume_mm3}: then no separate check is needed.";
 
 #[cfg(test)]
 mod tests;

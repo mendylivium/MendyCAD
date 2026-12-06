@@ -6,6 +6,8 @@
 //! is allowed to, and only to who can read the key in the user's own folder.
 
 mod bridge;
+mod args;
+mod pick;
 pub mod png;
 mod tools;
 mod window;
@@ -415,6 +417,145 @@ mod tests {
         // Pictures are PNG files.
         let v = ai.raw("render_view", json!({ "view": "isometric", "width": 200, "height": 150 }));
         assert!(v["content"][0]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"), "{v}");
+    }
+
+    /// The worked example of the guide builds as it says, and follows its variables.
+    #[test]
+    fn guide_example_builds_as_documented() {
+        let g = tools::GUIDE;
+        let start = g.find("```json").unwrap() + 7;
+        let end = start + g[start..].find("```").unwrap();
+        let batch: Value = serde_json::from_str(&g[start..end]).unwrap();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        let r = ai.ok("batch", batch);
+        assert!((r["volume_mm3"].as_f64().unwrap() - 23335.15).abs() < 0.5, "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let names: Vec<&str> = s["features"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        for n in ["Plate", "Corners", "HolePoint", "Hole", "Holes"] {
+            assert!(names.contains(&n), "{n} in {names:?}");
+        }
+        ai.ok("set_equations", json!({ "globals": [{ "name": "L", "value": "120" }] }));
+        assert!((ai.volume() - 35335.15).abs() < 0.5, "{}", ai.volume());
+        // The holes moved with the corners: one is 8 mm in from x = -60.
+        let f = ai.ok("list_faces", json!({ "kind": "cylinder" }));
+        let near = f["faces"].as_array().unwrap().iter().filter(|f| f["radius"] == 1.7).any(|f| (f["axis_point"][0].as_f64().unwrap() + 52.0).abs() < 1e-6);
+        assert!(near, "{f}");
+    }
+
+    /// Every command the guide shows exists.
+    #[test]
+    fn guide_names_only_real_commands() {
+        let g = tools::GUIDE;
+        let mut names = vec![];
+        for part in g.split("\"command\":\"").skip(1) {
+            names.push(part.split('"').next().unwrap().to_string());
+        }
+        for span in g.split('`').skip(1).step_by(2) {
+            if let Some((w, _)) = span.split_once(" {").filter(|(w, _)| w.chars().all(|c| c.is_ascii_lowercase() || c == '_')) {
+                names.push(w.to_string());
+            }
+        }
+        assert!(names.len() > 20, "{names:?}");
+        for n in names {
+            assert!(tools::exists(&n), "the guide names {n}, which is no command");
+        }
+    }
+
+    #[test]
+    fn faces_and_edges_picked_by_points() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("box", json!({ "center": [0, 0, 5], "size": [40, 20, 10] }));
+        assert!((ai.volume() - 8000.0).abs() < 1e-3);
+        // An upright corner edge, by its middle.
+        ai.ok("fillet", json!({ "edges": [[20, 10, 5]], "radius": 2 }));
+        let one = 8000.0 - (4.0 - std::f64::consts::PI) * 10.0;
+        assert!((ai.volume() - one).abs() < 1e-3, "{}", ai.volume());
+        // A corner, and a point far from everything, are refused.
+        assert!(ai.fails("chamfer", json!({ "edges": [[-20, -10, 0]], "distance": 1 })).contains("meet"));
+        assert!(ai.fails("chamfer", json!({ "edges": [[0, 0, 60]], "distance": 1 })).contains("nearest"));
+        // A face by a point inside it: shell with the top open.
+        ai.ok("shell", json!({ "faces": [[0, 0, 10]], "thickness": 1 }));
+        assert!(ai.volume() < one * 0.5);
+        ai.ok("undo", json!({}));
+        // A border between two faces is refused.
+        assert!(ai.fails("shell", json!({ "faces": [[0, 10, 10]], "thickness": 1 })).contains("boundary"));
+        // A sketch on a face given by a point.
+        ai.ok("create_sketch", json!({ "plane": { "face": [5, 5, 10] }, "entities": [{ "type": "circle", "center": [0, 0], "diameter": 4 }] }));
+    }
+
+    #[test]
+    fn shapes_without_sketches() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [30, 20, 10], "name": "Block" }));
+        assert!((ai.volume() - 6000.0).abs() < 1e-3);
+        // A round cut down through it, and a pin along x on its side.
+        ai.ok("cylinder", json!({ "base": [15, 10, -1], "diameter": 6, "height": 12, "cut": true }));
+        let hole = std::f64::consts::PI * 9.0 * 10.0;
+        assert!((ai.volume() - 6000.0 + hole).abs() < 1e-3, "{}", ai.volume());
+        ai.ok("cylinder", json!({ "base": [30, 10, 5], "axis": "x", "diameter": 4, "height": 5 }));
+        let pin = std::f64::consts::PI * 4.0 * 5.0;
+        assert!((ai.volume() - 6000.0 + hole - pin).abs() < 1e-3, "{}", ai.volume());
+        let s = ai.ok("get_state", json!({}));
+        let bb = &s["bounding_box"];
+        assert_eq!(bb[1][0], 35.0, "{s}");
+        // Along y, from the front face.
+        ai.ok("cylinder", json!({ "base": [5, 20, 5], "axis": "y", "diameter": 4, "height": 3 }));
+        assert_eq!(ai.ok("get_state", json!({}))["bounding_box"][1][1], 23.0);
+        // A box cut away, and holes by positions on the top face.
+        ai.ok("box", json!({ "center": [0, 0, 10], "size": [10, 10, 4], "cut": true }));
+        let before = ai.volume();
+        ai.ok("hole", json!({ "positions": [[25, 5, 10], [25, 15, 10]], "diameter": 2, "depth": 4 }));
+        assert!((before - ai.volume() - 2.0 * std::f64::consts::PI * 4.0).abs() < 0.05, "{}", before - ai.volume());
+        assert!(ai.fails("hole", json!({ "positions": [[25, 5, 10], [30, 5, 5]], "diameter": 2 })).contains("one face"));
+    }
+
+    #[test]
+    fn expressions_link_and_follow() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("set_equations", json!({ "globals": [{ "name": "w", "value": "40" }, { "name": "t", "value": "5" }, { "name": "d", "value": "6" }] }));
+        // Bare names, quoted names and units.
+        let r = ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "center": [0, 0], "width": "w", "height": "\"w\" / 2" }, { "type": "circle", "center": ["w/4", 0], "diameter": "d mm" }] }));
+        assert_eq!(r["linked"].as_array().unwrap().len(), 4, "{r}");
+        let r = ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": "2*t" }));
+        assert_eq!(r["linked"][0]["dimension"], "D1@Boss-Extrude1", "{r}");
+        let area = |w: f64, d: f64| w * w / 2.0 - std::f64::consts::PI * d * d / 4.0;
+        assert!((ai.volume() - area(40.0, 6.0) * 10.0).abs() < 1e-3);
+        // Everything follows, and the centre rectangle stays centred.
+        ai.ok("set_equations", json!({ "globals": [{ "name": "w", "value": "60" }, { "name": "t", "value": "4" }, { "name": "d", "value": "8" }] }));
+        assert!((ai.volume() - area(60.0, 8.0) * 8.0).abs() < 1e-3, "{}", ai.volume());
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["bounding_box"][0][0], -30.0, "{s}");
+        // The hole moved to x = w/4 = 15.
+        let f = ai.ok("list_faces", json!({ "kind": "cylinder" }));
+        assert_eq!(f["faces"][0]["axis_point"][0], 15.0, "{f}");
+        // An unknown name says what there is.
+        assert!(ai.fails("extrude", json!({ "sketch": "Sketch1", "depth": "depth" })).contains("Global variables: w, t, d"));
+    }
+
+    #[test]
+    fn arguments_by_other_names() {
+        let mut ai = Ai::new();
+        // type for kind, radius for diameter, distance for depth, edge for edges.
+        ai.ok("new_document", json!({ "type": "part" }));
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "circle", "center": [0, 0], "diameter": 10 }] }));
+        ai.ok("extrude", json!({ "sketch": "Sketch1", "distance": 5 }));
+        ai.ok("fillet", json!({ "edge": [5, 0, 5], "r": 1 }));
+        // An argument it cannot place lists the real ones.
+        let e = ai.fails("extrude", json!({ "sketch": "Sketch1", "deepness": 5 }));
+        assert!(e.contains("has no argument deepness") && e.contains("depth"), "{e}");
+        let e = ai.fails("hole", json!({ "position": [0, 0, 5] }));
+        assert!(e.contains("diameter is missing") && e.contains("head_depth"), "{e}");
+        // Relations by names, angles in degrees.
+        let r = ai.ok("create_sketch", json!({ "plane": "right", "entities": [{ "type": "line", "from": [0, 0], "to": [10, 0] }, { "type": "line", "from": [0, 0], "to": [8, 6] }] }));
+        let (l1, l2) = (r["drawn"][0]["entities"][0].clone(), r["drawn"][1]["entities"][0].clone());
+        ai.ok("add_relations", json!({ "sketch": "Sketch2", "relations": [{ "Angle": { "l1": format!("e{l1}"), "l2": format!("e{l2}"), "value": 30 } }, { "Horizontal": format!("e{l1}") }] }));
+        let f = ai.ok("get_feature", json!({ "name": "Sketch2" }));
+        let angle = f["kind"]["Sketch"]["sketch"]["constraints"].as_array().unwrap().iter().find_map(|c| c["kind"]["Angle"]["value"].as_f64()).unwrap();
+        assert!((angle - 30f64.to_radians()).abs() < 1e-9, "{angle}");
     }
 
     #[test]

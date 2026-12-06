@@ -16,15 +16,17 @@ use crate::commands;
 use crate::platform;
 use crate::state::{Cad, Sel};
 
-pub const INSTRUCTIONS: &str = "Mendy CAD is a parametric 3D modeler that works like SolidWorks. Units: millimetres and degrees. The user sees everything you do in an open window and can undo it.
+pub const INSTRUCTIONS: &str = "Mendy CAD is a parametric 3D modeler that works like SolidWorks. Units: millimetres and degrees. The user sees everything you do in an open window and can undo it. When asked to design or build something, do it with these tools straight away.
 
-Build parts from sketches: create_sketch on a plane, then extrude or revolve it, then fillet, chamfer, pattern. Planes and their sketch axes: front: x = +X, y = +Y, normal +Z. top: x = +X, y = -Z, normal +Y. right: x = -Z, y = +Y, normal +X. On a planar face the sketch origin is the part origin projected onto the face; list_faces gives the axes as sketch_x and sketch_y. Bosses grow along the normal, cuts against it; reverse turns that round.
+Start: for anything more than one simple shape, read `guide` first (command shapes, plane axes, a worked example, the traps and what errors mean). Then get_state, to see what is open.
 
-Faces and edges are named by index, from list_faces and list_edges. The indices change whenever the model does, so list them again after every change. Features are named as in get_state. Look at your work with render_view. Several changes can be needed; check each result.
+Plan as numbers before the first call: the global variables, where the part sits (centred on the origin), each feature with the world point [x, y, z] you will use to pick its edges or faces, and the volume you expect. Then build in a few batch calls, one per stage, each with expect {volume_mm3}: all-or-nothing, the reply names the failing step. Name every feature (name).
 
-The user can change a design from its Equations table. When they ask for something adjustable (sizes they may change later, a parametric or dynamic design), make global variables with set_equations and drive the dimensions by them; list_equations shows the table, list_dimensions the dimensions.
+Pick faces and edges by a point on them, [x, y, z], worked out from your numbers: indices change with every change of the model. Plates, blocks, bosses and holes are quickest as box, cylinder and hole {position}, without a sketch; sketch other profiles.
 
-A failed call changes nothing. Do not save over files the user did not ask you to change.";
+A number may be an expression of global variables (\"L/2 - 6\"): the dimension then follows it. When the user may want to change sizes later (a parametric or dynamic design), make global variables with set_equations first and use them; list_equations shows the table.
+
+ok: true alone proves nothing: compare the volume with your number (a cut that removes nothing is an error). Fix, don't rebuild: edit_feature, set_dimension, set_equations, undo. A failed call changes nothing. Do not save over files the user did not ask you to change.";
 
 type Args<'a> = &'a Value;
 type Result<T> = std::result::Result<T, String>;
@@ -42,6 +44,7 @@ const NONE: &str = "{}";
 const FEATURE: &str = r#"{"name":{"type":"string","description":"Name of the feature, as in get_state"}}"#;
 
 const TOOLS: &[Tool] = &[
+    Tool { name: "guide", about: "How to model with these tools: the workflow, plane axes, picking faces and edges by a point, variables and expressions, shapes without a sketch, sketches, features, a worked example, traps and what to do about errors. Read it once per chat, before building anything more than one simple shape.", args: NONE, need: &[], reads: true },
     Tool { name: "get_state", about: "The open document: features with their errors, bodies, components and mates, whether it is saved, and what the user has selected.", args: NONE, need: &[], reads: true },
     Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
     Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]}}"#, need: &[], reads: true },
@@ -54,18 +57,20 @@ const TOOLS: &[Tool] = &[
     Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step or .stl file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
-    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
-    Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Numbers are those of get_feature; point 0 is the origin. Lengths in mm, angles in radians.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":radians}}"}}"#, need: &["sketch", "relations"], reads: false },
+    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
+    Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Points and entities are the numbers create_sketch returned in drawn (points, entities), or get_feature's; they may be written p3 (point 3), e2 (entity 2) and origin. Lengths in mm, angles in degrees.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":degrees}}"}}"#, need: &["sketch", "relations"], reads: false },
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
     Tool { name: "repair_sketch", about: "Close the gaps and remove the small and overlapping entities that check_sketch finds. Returns what is left.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number"}}"#, need: &["sketch"], reads: false },
-    Tool { name: "extrude", about: "Extrude a sketch to a boss, or cut with it.", args: r#"{"sketch":{"type":"string"},"depth":{"type":"number"},"cut":{"type":"boolean"},"end":{"type":"string","enum":["blind","through_all","mid_plane"]},"reverse":{"type":"boolean"},"depth2":{"type":"number","description":"Also in the other direction"},"draft_deg":{"type":"number"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch instead of a solid"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["sketch"], reads: false },
+    Tool { name: "extrude", about: "Extrude a sketch to a boss, or cut with it.", args: r#"{"sketch":{"type":"string"},"depth":{"type":"number"},"cut":{"type":"boolean"},"end":{"type":"string","enum":["blind","through_all","mid_plane"]},"reverse":{"type":"boolean"},"depth2":{"type":"number","description":"Also in the other direction"},"draft_deg":{"type":"number"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch instead of a solid"},"start_offset":{"type":"number","description":"Start this far from the sketch plane, along its normal"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["sketch"], reads: false },
+    Tool { name: "box", about: "A block with its sides along the axes, without drawing a sketch (a sketch and an extrusion are made for it, and stay editable). With cut: true it cuts the block away. Numbers may be expressions of global variables, which the block then follows.", args: r#"{"center":{"type":"array","items":{"type":"number"},"description":"[x, y, z] of its middle"},"corner":{"type":"array","items":{"type":"number"},"description":"Or [x, y, z] of its lowest corner"},"size":{"type":"array","items":{"type":"number"},"description":"[along x, along y, along z]"},"cut":{"type":"boolean"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["size"], reads: false },
+    Tool { name: "cylinder", about: "A cylinder (a boss, or with cut: true a round cut) standing on base along an axis, without drawing a sketch (a sketch and an extrusion are made, and stay editable). Numbers may be expressions of global variables.", args: r#"{"base":{"type":"array","items":{"type":"number"},"description":"[x, y, z]: the center of its bottom"},"axis":{"type":"string","enum":["x","y","z"],"description":"It stands along this (+), z if left out"},"diameter":{"type":"number"},"height":{"type":"number"},"cut":{"type":"boolean"},"merge":{"type":"boolean"}}"#, need: &["diameter", "height"], reads: false },
     Tool { name: "revolve", about: "Turn a sketch around its centerline (a construction line of that sketch).", args: r#"{"sketch":{"type":"string"},"angle_deg":{"type":"number"},"cut":{"type":"boolean"},"reverse":{"type":"boolean"},"merge":{"type":"boolean"},"angle2_deg":{"type":"number","description":"Direction 2: an angle the other way too"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch, which may be open"},"axis_line":{"type":"integer","description":"Entity number of a line of the sketch to turn around, instead of its first centerline"}}"#, need: &["sketch"], reads: false },
-    Tool { name: "fillet", about: "Round edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"radius":{"type":"number"},"radii":{"type":"array","items":{"type":"number"},"description":"Multiple radius: one for each of edges, in order"},"end_radius":{"type":"number","description":"Variable size: the radius at the end of each edge (radius at its start)"}}"#, need: &["radius"], reads: false },
-    Tool { name: "chamfer", about: "Bevel edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"type":"integer"}},"faces":{"type":"array","items":{"type":"integer"}},"distance":{"type":"number"},"type":{"type":"string","enum":["distance","angle_distance","distance_distance"]},"angle_deg":{"type":"number","description":"angle_distance (45 if left out)"},"distance2":{"type":"number","description":"distance_distance"},"flip":{"type":"boolean","description":"Measure the distance on the other face"}}"#, need: &["distance"], reads: false },
-    Tool { name: "shell", about: "Hollow the body out, leaving the given faces open.", args: r#"{"thickness":{"type":"number"},"faces":{"type":"array","items":{"type":"integer"}},"outward":{"type":"boolean"}}"#, need: &["thickness"], reads: false },
-    Tool { name: "hole", about: "Holes at the points of a sketch (entities of type point) on a planar face, drilled into it.", args: r#"{"sketch":{"type":"string"},"kind":{"type":"string","enum":["simple","counterbore","countersink"]},"diameter":{"type":"number"},"depth":{"type":"number","description":"Left out: through all"},"head_diameter":{"type":"number"},"head_depth":{"type":"number"},"head_angle_deg":{"type":"number"}}"#, need: &["sketch", "diameter"], reads: false },
-    Tool { name: "linear_pattern", about: "Repeat features in a direction.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"direction":{"description":"\"x\", \"y\", \"z\" or {\"edge\": index}"},"spacing":{"type":"number"},"count":{"type":"integer","description":"Including the original"},"reverse":{"type":"boolean"},"direction2":{},"spacing2":{"type":"number"},"count2":{"type":"integer"},"skip":{"type":"array","items":{"type":"array","items":{"type":"integer"}},"description":"Instances to leave out, [column, row] from 1"}}"#, need: &["features", "direction", "spacing", "count"], reads: false },
-    Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": index} or {\"face\": index of a cylinder}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"},"skip":{"type":"array","items":{"type":"integer"},"description":"Instances to leave out, numbered from 1 (the original)"}}"#, need: &["features", "axis", "count"], reads: false },
+    Tool { name: "fillet", about: "Round edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"description":"A point on the edge, [x, y, z] (it snaps to the nearest edge; a corner is refused), or an index from list_edges"}},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"radius":{"type":"number"},"radii":{"type":"array","items":{"type":"number"},"description":"Multiple radius: one for each of edges, in order"},"end_radius":{"type":"number","description":"Variable size: the radius at the end of each edge (radius at its start)"}}"#, need: &["radius"], reads: false },
+    Tool { name: "chamfer", about: "Bevel edges, or all edges of faces.", args: r#"{"edges":{"type":"array","items":{"description":"A point on the edge, [x, y, z] (it snaps to the nearest edge; a corner is refused), or an index from list_edges"}},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"distance":{"type":"number"},"type":{"type":"string","enum":["distance","angle_distance","distance_distance"]},"angle_deg":{"type":"number","description":"angle_distance (45 if left out)"},"distance2":{"type":"number","description":"distance_distance"},"flip":{"type":"boolean","description":"Measure the distance on the other face"}}"#, need: &["distance"], reads: false },
+    Tool { name: "shell", about: "Hollow the body out, leaving the given faces open.", args: r#"{"thickness":{"type":"number"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"outward":{"type":"boolean"}}"#, need: &["thickness"], reads: false },
+    Tool { name: "hole", about: "Holes drilled into a flat face: at position(s) [x, y, z] on the face, or at the points of a sketch on it (entities of type point).", args: r#"{"position":{"type":"array","items":{"type":"number"},"description":"[x, y, z] on the face where the hole starts"},"positions":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"Several, on one face"},"sketch":{"type":"string"},"kind":{"type":"string","enum":["simple","counterbore","countersink"]},"diameter":{"type":"number"},"depth":{"type":"number","description":"Left out: through all"},"head_diameter":{"type":"number"},"head_depth":{"type":"number"},"head_angle_deg":{"type":"number"}}"#, need: &["diameter"], reads: false },
+    Tool { name: "linear_pattern", about: "Repeat features in a direction.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"direction":{"description":"\"x\", \"y\", \"z\" or {\"edge\": [x, y, z] on it, or index}"},"spacing":{"type":"number"},"count":{"type":"integer","description":"Including the original"},"reverse":{"type":"boolean"},"direction2":{},"spacing2":{"type":"number"},"count2":{"type":"integer"},"skip":{"type":"array","items":{"type":"array","items":{"type":"integer"}},"description":"Instances to leave out, [column, row] from 1"}}"#, need: &["features", "direction", "spacing", "count"], reads: false },
+    Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": [x, y, z] on it, or index} or {\"face\": a point on a cylinder, or its index}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"},"skip":{"type":"array","items":{"type":"integer"},"description":"Instances to leave out, numbered from 1 (the original)"}}"#, need: &["features", "axis", "count"], reads: false },
     Tool { name: "mirror", about: "Mirror features on a plane; without features, the whole body.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"plane":{"description":"As in create_sketch"}}"#, need: &["plane"], reads: false },
     Tool { name: "reference_plane", about: "A plane at a distance from another plane or face.", args: r#"{"base":{"description":"As the plane in create_sketch"},"offset":{"type":"number"},"flip":{"type":"boolean"}}"#, need: &["base", "offset"], reads: false },
     Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, FlatPattern), Thicken, Flex, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[3,5],\"cut\":false,\"ruled\":false}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
@@ -79,13 +84,13 @@ const TOOLS: &[Tool] = &[
     Tool { name: "delete_feature", about: "Delete a feature, its sketch, and what depends on them.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "undo", about: "Take back the last change.", args: NONE, need: &[], reads: false },
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
-    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"type":"integer"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
+    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
     Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"}}"#, need: &["component"], reads: false },
-    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": index}, {\"edge\": index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"}}"#, need: &["kind", "a", "b"], reads: false },
+    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
-    Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": index} or {\"edge\": index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
+    Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
@@ -125,7 +130,10 @@ pub fn list() -> Vec<Value> {
 // ---------------------------------------------------------------------
 
 /// Tools offered whole in the compact way.
-pub const COMPACT: &[&str] = &["get_state", "render_view", "mass_properties", "undo", "list_faces", "list_edges"];
+pub const COMPACT: &[&str] = &["guide", "get_state", "render_view", "mass_properties", "undo", "list_faces", "list_edges"];
+
+/// What `guide` answers. Its worked example is built by a test.
+pub const GUIDE: &str = include_str!("guide.md");
 
 /// The tools of the compact way.
 pub fn compact_list() -> Vec<Value> {
@@ -235,7 +243,7 @@ fn describe_commands(a: Args) -> Result<Value> {
         if let Some(f) = n.strip_prefix("feature:") {
             let cat = catalog();
             let (name, about, kind) = cat.iter().find(|c| c.0.eq_ignore_ascii_case(f)).ok_or_else(|| format!("There is no feature {f}. See list_commands."))?;
-            out.push(json!({"feature": name, "description": about, "made_with": "add_feature", "example_kind": kind, "note": "Give this as kind, changed as needed. Sketches and features: their name, like \"Sketch2\". face, faces, edge, edges: indexes from list_faces and list_edges. bodies, target, tools: body indexes. plane, base: \"front\", {\"face\": index} or a plane's name."}));
+            out.push(json!({"feature": name, "description": about, "made_with": "add_feature", "example_kind": kind, "note": "Give this as kind, changed as needed. Sketches and features: their name, like \"Sketch2\". face, faces, edge, edges: points on them [x, y, z], or indexes from list_faces and list_edges. bodies, target, tools: body indexes. plane, base: \"front\", {\"face\": [x, y, z] on it, or index} or a plane's name."}));
             continue;
         }
         let t = all.iter().find(|t| t["name"] == n).ok_or_else(|| format!("There is no command {n}. See list_commands."))?;
@@ -306,10 +314,15 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         _ => {}
     }
     let Some(t) = TOOLS.iter().find(|t| t.name == tool) else { return Err(format!("There is no tool or command {tool}. See list_commands.")) };
+    let prep = super::args::prepare(cad, tool, t.args, a)?;
+    let a = &prep.args;
+    EXPRS.with_borrow_mut(|w| *w = prep.exprs.iter().map(|e| e.0.clone()).collect());
+    SOURCES.with_borrow_mut(|w| w.clone_from(&prep.exprs));
     if let Some(n) = t.need.iter().find(|n| a.get(**n).is_none_or(Value::is_null)) {
-        return Err(format!("The argument {n} is missing."));
+        let props: Value = serde_json::from_str(t.args).unwrap_or_default();
+        return Err(format!("The argument {n} is missing. {tool} takes: {props}"));
     }
-    if cad.home && !matches!(tool, "get_state" | "new_document" | "open_document") {
+    if cad.home && !matches!(tool, "guide" | "get_state" | "new_document" | "open_document") {
         return Err("No document is open. Use new_document or open_document.".into());
     }
     if cad.needs_rebuild {
@@ -324,8 +337,9 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if matches!(tool, "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
-    let done = match tool {
+    let mut done = match tool {
         "get_state" => state(cad),
+        "guide" => return Ok(text(GUIDE)),
         "render_view" => return render(cad, kernel, a),
         "list_faces" => faces(cad, a),
         "list_edges" => edges(cad, a),
@@ -585,9 +599,146 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             state(cad)
         }
+        "box" | "cylinder" => primitive(cad, kernel, tool, a)?,
         _ => build(cad, kernel, tool, a)?,
     };
+    let linked = super::args::link(cad, tool, &prep, &done)?;
+    if !linked.is_empty() {
+        done["linked"] = linked.into();
+    }
+    if done["id"].is_u64() && !prep.args["name"].is_null() {
+        done["created"] = done["id"].as_u64().map(|i| cad.feature_name(FeatureId(i as u32))).into();
+    }
     Ok(text(done.to_string()))
+}
+
+thread_local! {
+    /// Arguments of the command running that were expressions (JSON pointers).
+    static EXPRS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+    /// The same, with the expressions.
+    static SOURCES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// An argument as it was given: its expression if it was one, else its number.
+fn given(at: &str, v: &Value) -> Value {
+    SOURCES.with_borrow(|s| s.iter().find(|x| x.0 == at).map(|x| json!(x.1))).unwrap_or_else(|| v.clone())
+}
+
+/// `-x`, for a number or an expression.
+fn negated(v: &Value) -> Value {
+    match v {
+        Value::String(e) => json!(format!("-({e})")),
+        v => json!(-v.as_f64().unwrap_or(0.0)),
+    }
+}
+
+/// `a + k * b`, for numbers or expressions.
+fn sum(a: &Value, k: f64, b: &Value) -> Value {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => json!(x.as_f64().unwrap_or(0.0) + k * y.as_f64().unwrap_or(0.0)),
+        _ => {
+            let e = |v: &Value| v.as_str().map_or_else(|| v.as_f64().unwrap_or(0.0).to_string(), String::from);
+            json!(format!("({}) + {k} * ({})", e(a), e(b)))
+        }
+    }
+}
+
+/// A box or a cylinder: a sketch on a standard plane and an extrusion from
+/// it, both made by the commands themselves, so that expressions link.
+fn primitive(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Value> {
+    // Each argument as given (an expression stays one).
+    let g = |at: &str, v: &Value| given(at, v);
+    let three = |key: &str| -> Result<[Value; 3]> {
+        let v = &a[key];
+        if v.as_array().is_none_or(|l| l.len() != 3) {
+            return Err(format!("{key} must be [x, y, z]."));
+        }
+        Ok([0, 1, 2].map(|i| g(&format!("/{key}/{i}"), &v[i])))
+    };
+    // The sketch plane, the place on it, and the offset along its normal.
+    let (plane, at, offset, size, depth, shape) = if tool == "box" {
+        let size = three("size")?;
+        if (0..3).any(|i| a["size"][i].as_f64().is_none_or(|x| x <= 0.0)) {
+            return Err("size must be three lengths above 0.".into());
+        }
+        let (c, z0) = if !a["corner"].is_null() {
+            let k = three("corner")?;
+            ([sum(&k[0], 0.5, &size[0]), sum(&k[1], 0.5, &size[1])], k[2].clone())
+        } else if !a["center"].is_null() {
+            let c = three("center")?;
+            ([c[0].clone(), c[1].clone()], sum(&c[2], -0.5, &size[2]))
+        } else {
+            return Err("Give center or corner.".into());
+        };
+        ("front", c, z0, [size[0].clone(), size[1].clone()], size[2].clone(), "rectangle")
+    } else {
+        let b = three("base")?;
+        let [x, y, z] = b;
+        let d = g("/diameter", &a["diameter"]);
+        let (plane, at, off) = match a["axis"].as_str().unwrap_or("z") {
+            // Planes and their sketch axes: front x = X, y = Y; right x = -Z,
+            // y = Y; top x = X, y = -Z.
+            "z" => ("front", [x, y], z),
+            "x" => ("right", [negated(&z), y], x),
+            "y" => ("top", [x, negated(&z)], y),
+            o => return Err(format!("axis must be x, y or z, not {o}.")),
+        };
+        (plane, at, off, [d.clone(), d], g("/height", &a["height"]), "circle")
+    };
+    let entity = if shape == "rectangle" { json!({ "type": "rectangle", "center": at, "width": size[0], "height": size[1] }) } else { json!({ "type": "circle", "center": at, "diameter": size[0] }) };
+    let sk = call(cad, kernel, "create_sketch", &json!({ "plane": plane, "entities": [entity] }))?;
+    let sk = brief(&sk);
+    let name = sk["created"].as_str().ok_or("The sketch was not made.")?.to_string();
+    let cut = flag(a, "cut");
+    let mut ex = json!({ "sketch": name, "depth": depth, "cut": cut, "merge": a["merge"].as_bool().unwrap_or(true) });
+    // A cut goes against the normal unless reversed; this one goes along it.
+    if cut {
+        ex["reverse"] = true.into();
+    }
+    if offset.is_string() || offset.as_f64() != Some(0.0) {
+        ex["start_offset"] = offset;
+    }
+    let v = call(cad, kernel, "extrude", &ex)?;
+    let mut v = brief(&v);
+    v["sketch"] = name.into();
+    if let Some(l) = sk.get("linked") {
+        v["linked_sketch"] = l.clone();
+    }
+    Ok(v)
+}
+
+/// A sketch on the face under the positions of a hole, with a point at each.
+fn hole_points(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<FeatureId> {
+    let mut list: Vec<Value> = a["positions"].as_array().cloned().unwrap_or_default();
+    if !a["position"].is_null() {
+        list.push(a["position"].clone());
+    }
+    if list.is_empty() {
+        return Err("Give position [x, y, z] on the face, positions, or a sketch with points.".into());
+    }
+    let mut face = None;
+    let mut at = vec![];
+    for p in &list {
+        let f = super::pick::face(cad, p)?;
+        if face.is_some_and(|g| g != f) {
+            return Err("The positions of one hole command must lie on one face.".into());
+        }
+        face = Some(f);
+        let info = &cad.out.faces[f];
+        if !info.planar {
+            return Err(format!("{p} is on a face that is not flat. Holes start on flat faces."));
+        }
+        let fr = info.frame();
+        let q = super::pick::point(p).ok_or("A position is [x, y, z].")? - fr.origin;
+        at.push(json!({ "type": "point", "at": [round(q.dot(fr.x)), round(q.dot(fr.y))] }));
+    }
+    let f = face.unwrap();
+    let plane = json!({ "face": f });
+    let keep = EXPRS.with_borrow(|e| e.clone());
+    let made = create_sketch(cad, kernel, &json!({ "plane": plane, "entities": at }));
+    EXPRS.with_borrow_mut(|e| *e = keep);
+    let v = made?;
+    v["id"].as_u64().map(|i| FeatureId(i as u32)).ok_or_else(|| "The sketch for the hole was not made.".into())
 }
 
 // ---------------------------------------------------------------------
@@ -681,8 +832,10 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
             Ok::<Value, String>(json!(BodyMark { center: b.home, volume: b.volume, surface: b.surface }))
         };
         Ok(match key {
-            "face" | "faces" if x.is_u64() => Some(json!(face_at(cad, x)?)),
-            "edge" | "edges" if x.is_u64() => Some(json!(edge_at(cad, x)?)),
+            "face" if x.is_u64() || super::pick::point(x).is_some() => Some(json!(face_at(cad, x)?)),
+            "edge" if x.is_u64() || super::pick::point(x).is_some() => Some(json!(edge_at(cad, x)?)),
+            "faces" if x.is_u64() => Some(json!(face_at(cad, x)?)),
+            "edges" if x.is_u64() => Some(json!(edge_at(cad, x)?)),
             "bodies" | "body" | "target" | "tools" if x.is_u64() => Some(body(x)?),
             "sketch" | "sketches" | "sketches2" | "profile" | "path" | "from" | "to" | "curve" | "features" if x.is_string() => Some(id(x)?),
             "plane" | "base" if x.is_string() || x["face"].is_u64() || x["feature"].is_string() => Some(json!(plane(cad, x)?)),
@@ -696,7 +849,12 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
     match v {
         Value::Array(list) => {
             for x in list {
-                resolve_refs(cad, x, key)?;
+                // A list of faces or edges may hold points.
+                match key {
+                    "faces" if super::pick::point(x).is_some() => *x = json!(face_at(cad, x)?),
+                    "edges" if super::pick::point(x).is_some() => *x = json!(edge_at(cad, x)?),
+                    _ => resolve_refs(cad, x, key)?,
+                }
             }
         }
         Value::Object(map) => {
@@ -709,12 +867,14 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// A face: a point on it [x, y, z] (it snaps to the nearest face), or its index.
 fn face_at(cad: &Cad, v: &Value) -> Result<FaceRef> {
-    v.as_u64().and_then(|i| cad.out.faces.get(i as usize)).map(|f| f.face_ref()).ok_or_else(|| format!("There is no face {v}. See list_faces."))
+    Ok(cad.out.faces[super::pick::face(cad, v)?].face_ref())
 }
 
+/// An edge: a point on it [x, y, z] (it snaps to the nearest edge), or its index.
 fn edge_at(cad: &Cad, v: &Value) -> Result<EdgeRef> {
-    v.as_u64().and_then(|i| cad.out.edges.get(i as usize)).map(|e| e.edge_ref()).ok_or_else(|| format!("There is no edge {v}. See list_edges."))
+    Ok(cad.out.edges[super::pick::edge(cad, v)?].edge_ref())
 }
 
 fn all_of<T>(cad: &Cad, v: &Value, f: fn(&Cad, &Value) -> Result<T>) -> Result<Vec<T>> {
@@ -735,7 +895,7 @@ fn plane(cad: &Cad, v: &Value) -> Result<PlaneRef> {
         return Ok(PlaneRef::Std(p));
     }
     if !v["face"].is_null() {
-        let f = v["face"].as_u64().and_then(|i| cad.out.faces.get(i as usize)).ok_or("There is no such face. See list_faces.")?;
+        let f = &cad.out.faces[super::pick::face(cad, &v["face"])?];
         return if f.planar { Ok(PlaneRef::Face(f.face_ref())) } else { Err("That face is not flat.".into()) };
     }
     let f = by_name(cad, v["feature"].as_str().or(v.as_str()).unwrap_or_default())?;
@@ -755,7 +915,7 @@ fn axis(cad: &Cad, v: &Value) -> Result<AxisRef> {
     if !v["face"].is_null() {
         return Ok(AxisRef::Face(face_at(cad, &v["face"])?));
     }
-    Err("A direction is \"x\", \"y\", \"z\", {\"edge\": index} or {\"face\": index}.".into())
+    Err("A direction is \"x\", \"y\", \"z\", {\"edge\": [x, y, z] on it, or index} or {\"face\": [x, y, z] on it, or index}.".into())
 }
 
 fn view(a: Args) -> Result<StdView> {
@@ -815,11 +975,11 @@ fn component(cad: &Cad, name: &str) -> Result<u32> {
 }
 
 fn mate_part(cad: &Cad, v: &Value) -> Result<Sel> {
-    if let Some(i) = v["face"].as_u64().map(|i| i as usize) {
-        return if i < cad.out.faces.len() { Ok(Sel::Face(i)) } else { Err(format!("There is no face {i}.")) };
+    if !v["face"].is_null() {
+        return Ok(Sel::Face(super::pick::face(cad, &v["face"])?));
     }
-    if let Some(i) = v["edge"].as_u64().map(|i| i as usize) {
-        return if i < cad.out.edges.len() { Ok(Sel::Edge(i)) } else { Err(format!("There is no edge {i}.")) };
+    if !v["edge"].is_null() {
+        return Ok(Sel::Edge(super::pick::edge(cad, &v["edge"])?));
     }
     let p = if v["plane"].is_null() { None } else { Some(std_plane(&v["plane"]).ok_or("plane must be front, top or right.")?) };
     match (v["component"].as_str(), p) {
@@ -981,7 +1141,7 @@ fn edge(cad: &Cad, i: usize, e: &mendy_kernel::EdgeInfo) -> Value {
 
 fn edges(cad: &Cad, a: Args) -> Value {
     let only = a["body"].as_u64().map(|b| b as usize);
-    let around = a["face"].as_u64().and_then(|i| cad.out.faces.get(i as usize)).map(|f| f.edges.clone());
+    let around = if a["face"].is_null() { None } else { super::pick::face(cad, &a["face"]).ok().map(|i| cad.out.faces[i].edges.clone()) };
     let list: Vec<Value> = cad
         .out
         .edges
@@ -1093,6 +1253,12 @@ struct Pen {
     made: Vec<Value>,
     /// Dimensions of concentric circles should not lie on one line.
     turn: usize,
+    /// Arguments given as expressions (JSON pointers): their dimensions are
+    /// linked to them, places get dimensions from the origin.
+    want: Vec<String>,
+    /// The dimension each argument of the item being drawn made.
+    dims: serde_json::Map<String, Value>,
+    halved: Vec<&'static str>,
 }
 
 impl Pen {
@@ -1112,17 +1278,41 @@ impl Pen {
         Ok(self.s.add_line(x, y, construction))
     }
 
-    fn dim(&mut self, c: Constraint, label: DVec2) {
-        self.s.add_constraint(c, label);
+    fn dim(&mut self, c: Constraint, label: DVec2) -> usize {
+        self.s.add_constraint(c, label)
     }
 
-    fn add(&mut self, e: &Value) -> Result<()> {
+    /// The dimension `field` of the item made.
+    fn note(&mut self, field: &str, c: usize) {
+        self.dims.insert(field.into(), json!(c));
+    }
+
+    /// A point placed by expressions: dimensions from the origin hold it.
+    fn place(&mut self, item: usize, field: &str, p: PointId, at: DVec2) {
+        for (k, orient) in [(0, DistOrient::Horizontal), (1, DistOrient::Vertical)] {
+            let v = if k == 0 { at.x } else { at.y };
+            if p == mendy_document::sketch::ORIGIN || v.abs() < 1e-9 || !self.want.contains(&format!("/entities/{item}/{field}/{k}")) {
+                continue;
+            }
+            let label = if k == 0 { DVec2::new(at.x / 2.0, at.y + 3.0) } else { DVec2::new(at.x + 3.0, at.y / 2.0) };
+            let c = self.dim(Constraint::Distance { a: mendy_document::sketch::ORIGIN, b: p, value: v.abs(), orient }, label);
+            self.note(&format!("{field}/{k}"), c);
+        }
+    }
+
+    fn add(&mut self, item: usize, e: &Value) -> Result<()> {
+        self.dims = serde_json::Map::new();
+        self.halved.clear();
         let kind = word(e, "type")?;
         let construction = flag(e, "construction");
         let first = self.s.entities.len();
         match kind {
             "line" => {
-                self.line(place2(&e["from"], "from")?, place2(&e["to"], "to")?, construction)?;
+                let (a, b) = (place2(&e["from"], "from")?, place2(&e["to"], "to")?);
+                self.line(a, b, construction)?;
+                let (p, q) = (self.point(a), self.point(b));
+                self.place(item, "from", p, a);
+                self.place(item, "to", q, b);
             }
             "polyline" | "spline" => {
                 let pts: Vec<DVec2> = e["points"].as_array().ok_or("points are missing.")?.iter().map(|p| place2(p, "A point")).collect::<Result<_>>()?;
@@ -1158,14 +1348,32 @@ impl Pen {
                 }
                 let p = c.map(|c| self.point(c));
                 let off = (size.max_element() * 0.12).max(2.0);
-                self.dim(Constraint::Distance { a: p[0], b: p[1], value: size.x, orient: DistOrient::Horizontal }, DVec2::new(o.x + size.x / 2.0, o.y - off));
-                self.dim(Constraint::Distance { a: p[1], b: p[2], value: size.y, orient: DistOrient::Vertical }, DVec2::new(o.x + size.x + off, o.y + size.y / 2.0));
+                let w = self.dim(Constraint::Distance { a: p[0], b: p[1], value: size.x, orient: DistOrient::Horizontal }, DVec2::new(o.x + size.x / 2.0, o.y - off));
+                let h = self.dim(Constraint::Distance { a: p[1], b: p[2], value: size.y, orient: DistOrient::Vertical }, DVec2::new(o.x + size.x + off, o.y + size.y / 2.0));
+                self.note("width", w);
+                self.note("height", h);
+                if e["corner"].is_null() {
+                    // A center rectangle keeps its center, as SolidWorks':
+                    // a construction diagonal with the center at its middle.
+                    let m = o + size / 2.0;
+                    let diag = self.line(c[0], c[2], true)?;
+                    let center = self.point(m);
+                    if center != mendy_document::sketch::ORIGIN {
+                        self.s.add_entity(EntityKind::Point { p: center }, true);
+                    }
+                    self.dim(Constraint::Midpoint(center, diag), DVec2::ZERO);
+                    self.place(item, "center", center, m);
+                } else {
+                    self.place(item, "corner", p[0], o);
+                }
             }
             "circle" => {
                 let (c, d) = (place2(&e["center"], "center")?, positive(e, "diameter")?);
                 let center = self.point(c);
                 let id = self.s.add_entity(EntityKind::Circle { center, radius: d / 2.0 }, construction);
-                self.dim(Constraint::Diameter { e: id, value: d }, c + DVec2::from_angle(0.6 + (self.turn + id) as f64 * 1.1) * (d * 0.78 + 2.0));
+                let k = self.dim(Constraint::Diameter { e: id, value: d }, c + DVec2::from_angle(0.6 + (self.turn + id) as f64 * 1.1) * (d * 0.78 + 2.0));
+                self.note("diameter", k);
+                self.place(item, "center", center, c);
             }
             "arc" => {
                 let (c, a, b) = (place2(&e["center"], "center")?, place2(&e["start"], "start")?, place2(&e["end"], "end")?);
@@ -1174,6 +1382,7 @@ impl Pen {
                 }
                 let (center, start, end) = (self.point(c), self.point(a), self.point(b));
                 self.s.add_entity(EntityKind::Arc { center, start, end }, construction);
+                self.place(item, "center", center, c);
             }
             "polygon" => {
                 let (c, d) = (place2(&e["center"], "center")?, positive(e, "diameter")?);
@@ -1198,11 +1407,17 @@ impl Pen {
                     self.dim(Constraint::Tangent(line, arc), DVec2::ZERO);
                 }
                 self.dim(Constraint::Distance { a: p[1], b: p[0], value: a.distance(b), orient: DistOrient::Aligned }, (a + b) / 2.0 - n * 2.5);
-                self.dim(Constraint::Radius { e: r, value: w / 2.0 }, b + n * 2.5);
+                let k = self.dim(Constraint::Radius { e: r, value: w / 2.0 }, b + n * 2.5);
+                self.note("width", k);
+                self.halved.push("width");
+                self.place(item, "from", p[1], a);
+                self.place(item, "to", p[0], b);
             }
             "point" => {
-                let p = self.point(place2(&e["at"], "at")?);
+                let at = place2(&e["at"], "at")?;
+                let p = self.point(at);
                 self.s.add_entity(EntityKind::Point { p }, construction);
+                self.place(item, "at", p, at);
             }
             "text" => {
                 use mendy_document::text::{SketchText, TextAlign, font_exists};
@@ -1241,7 +1456,14 @@ impl Pen {
         }
         let ids: Vec<usize> = (first..self.s.entities.len()).collect();
         let points: Vec<Vec<PointId>> = ids.iter().map(|i| self.s.entity_points(*i)).collect();
-        self.made.push(json!({ "type": kind, "entities": ids, "points": points }));
+        let mut made = json!({ "type": kind, "entities": ids, "points": points });
+        if !self.dims.is_empty() {
+            made["dims"] = Value::Object(std::mem::take(&mut self.dims));
+        }
+        if !self.halved.is_empty() {
+            made["halved"] = json!(self.halved);
+        }
+        self.made.push(made);
         Ok(())
     }
 }
@@ -1252,9 +1474,10 @@ fn create_sketch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     if list.is_empty() {
         return Err("The sketch is empty.".into());
     }
-    let mut pen = Pen { s: Sketch::new(), made: vec![], turn: cad.doc.features.len() };
-    for e in list {
-        pen.add(e)?;
+    let want = EXPRS.with_borrow(|w| w.clone());
+    let mut pen = Pen { s: Sketch::new(), made: vec![], turn: cad.doc.features.len(), want, dims: Default::default(), halved: vec![] };
+    for (i, e) in list.iter().enumerate() {
+        pen.add(i, e).map_err(|err| format!("entities[{i}] ({}): {err}", e["type"].as_str().unwrap_or("?")))?;
     }
     pen.s.solve();
     let state = pen.s.state();
@@ -1273,7 +1496,20 @@ fn create_sketch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
 
 fn relations(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let id = sketch(cad, a)?;
-    let list: Vec<Constraint> = a["relations"].as_array().ok_or("relations must be a list.")?.iter().map(|r| serde_json::from_value(r.clone()).map_err(|e| format!("{r} is not a relation: {e}"))).collect::<Result<_>>()?;
+    let list: Vec<Constraint> = a["relations"]
+        .as_array()
+        .ok_or("relations must be a list.")?
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            named_ids(&mut r);
+            // Angles are given in degrees, and kept in radians.
+            if let Some(v) = r.pointer_mut("/Angle/value") {
+                *v = json!(v.as_f64().unwrap_or(0.0).to_radians());
+            }
+            serde_json::from_value(r.clone()).map_err(|e| format!("{r} is not a relation: {e}. Example: {{\"Distance\":{{\"a\":\"origin\",\"b\":\"p4\",\"value\":20,\"orient\":\"Horizontal\"}}}}"))
+        })
+        .collect::<Result<_>>()?;
     let before = cad.out.errors.len();
     cad.checkpoint();
     let sk = cad.doc.sketch_mut(id).ok_or("The sketch is gone.")?;
@@ -1290,6 +1526,28 @@ fn relations(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let mut v = rebuilt(cad, kernel, before)?;
     v["fully_defined"] = defined.into();
     Ok(v)
+}
+
+/// "origin", "p3", "e2" (and "l2", "c2"), as the numbers relations take.
+fn named_ids(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let t = s.trim().to_lowercase();
+            let n = if t == "origin" { Some(0) } else { t.strip_prefix(['p', 'e', 'l', 'c']).and_then(|d| d.parse::<u64>().ok()) };
+            if let Some(n) = n {
+                *v = json!(n);
+            }
+        }
+        Value::Array(l) => l.iter_mut().for_each(named_ids),
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                if k != "orient" {
+                    named_ids(x);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn problems(list: &[mendy_document::repair::Problem]) -> Value {
@@ -1455,7 +1713,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
             let depth = if end == EndCondition::ThroughAll { 10.0 } else { positive(a, "depth")? };
             let thin = if a["thin"].is_null() { None } else { Some(Thin { thickness: positive(a, "thin")?, mid_plane: false, reverse: false }) };
             let dir2 = if a["depth2"].is_null() { None } else { Some((EndCondition::Blind, positive(a, "depth2")?)) };
-            FeatureKind::Extrude { sketch: sketch(cad, a)?, cut: flag(a, "cut"), params: ExtrudeParams { end, depth, reverse: flag(a, "reverse"), dir2, merge, draft_deg: or(a, "draft_deg", 0.0)?, thin, ..Default::default() } }
+            FeatureKind::Extrude { sketch: sketch(cad, a)?, cut: flag(a, "cut"), params: ExtrudeParams { end, depth, reverse: flag(a, "reverse"), dir2, merge, draft_deg: or(a, "draft_deg", 0.0)?, thin, start_offset: or(a, "start_offset", 0.0)?, ..Default::default() } }
         }
         "revolve" => {
             let thin = if a["thin"].is_null() { None } else { Some(Thin { thickness: positive(a, "thin")?, mid_plane: false, reverse: false }) };
@@ -1492,7 +1750,8 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                 k => return Err(format!("There is no hole of kind {k}.")),
             };
             let head = or(a, "head_diameter", d * 1.8)?;
-            FeatureKind::Hole { sketch: sketch(cad, a)?, params: HoleParams { kind, diameter: d, depth: or(a, "depth", 10.0)?, through_all: a["depth"].is_null(), cbore_diameter: head, cbore_depth: or(a, "head_depth", d)?, csk_diameter: head, csk_angle_deg: or(a, "head_angle_deg", 90.0)?, drill_tip: false, size: String::new(), fit: 1, tapped: false } }
+            let on = if a["sketch"].is_null() { hole_points(cad, kernel, a)? } else { sketch(cad, a)? };
+            FeatureKind::Hole { sketch: on, params: HoleParams { kind, diameter: d, depth: or(a, "depth", 10.0)?, through_all: a["depth"].is_null(), cbore_diameter: head, cbore_depth: or(a, "head_depth", d)?, csk_diameter: head, csk_angle_deg: or(a, "head_angle_deg", 90.0)?, drill_tip: false, size: String::new(), fit: 1, tapped: false } }
         }
         "linear_pattern" => {
             let dir2 = if a["direction2"].is_null() { None } else { Some((axis(cad, &a["direction2"])?, false, positive(a, "spacing2")?, count(a, "count2")?)) };
@@ -1547,8 +1806,7 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
         }
         let mut on = vec![];
         for f in a["faces"].as_array().into_iter().flatten() {
-            let f = f.as_u64().and_then(|i| cad.out.faces.get(i as usize)).ok_or("There is no such face. Use list_faces.")?;
-            on.push(looks::Target::Face(f.face_ref()));
+            on.push(looks::Target::Face(face_at(cad, f)?));
         }
         if let Some(b) = a["body"].as_u64() {
             on.push(crate::looks::body_target(&cad.out, b as usize).ok_or("There is no such body.")?);
