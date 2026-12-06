@@ -31,6 +31,8 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffset_MakeOffset.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <ShapeFix_Face.hxx>
 #include <BRepOffset_Mode.hxx>
 #include <GeomAbs_JoinType.hxx>
 #include <Geom_ConicalSurface.hxx>
@@ -242,6 +244,13 @@ bool solid_same(const TopoDS_Solid& a, const TopoDS_Solid& b) {
 // (angle, height) pairs. Two points make a straight line.
 static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>& surface, rust::Slice<const double> data) {
     std::vector<TopoDS_Edge> out;
+    // Angles and heights are not alike: a curve fitted through them leans
+    // the wrong way and can cross the letter's own straight sides. It is
+    // fitted where an angle counts as the arc length it makes, and brought
+    // back (a B-spline goes along with its poles).
+    double k = 1.0;
+    if (auto c = opencascade::handle<Geom_CylindricalSurface>::DownCast(surface)) k = c->Radius();
+    if (auto c = opencascade::handle<Geom_ConicalSurface>::DownCast(surface)) k = std::max(c->RefRadius(), 1e-3);
     size_t at = 0;
     while (at < data.size()) {
         const int n = static_cast<int>(data[at++]);
@@ -255,20 +264,26 @@ static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>&
             if (!maker.IsDone()) throw std::runtime_error("a line could not be wrapped");
             edge = maker.Edge();
         } else {
+            auto even = [&](int i) { const gp_Pnt2d p = point(i); return gp_Pnt2d(p.X() * k, p.Y()); };
             opencascade::handle<NCollection_HArray1<gp_Pnt2d>> pts = new NCollection_HArray1<gp_Pnt2d>(1, n);
-            for (int i = 0; i < n; ++i) pts->SetValue(i + 1, point(i));
+            for (int i = 0; i < n; ++i) pts->SetValue(i + 1, even(i));
             Geom2dAPI_Interpolate fit(pts, false, 1e-9);
             // End tangents from the parabola through three points.
             auto slope = [&](int a, int b, int c) {
-                const gp_Pnt2d p = point(a), q = point(b), r = point(c);
+                const gp_Pnt2d p = even(a), q = even(b), r = even(c);
                 return gp_Vec2d((4 * q.X() - 3 * p.X() - r.X()) / 2, (4 * q.Y() - 3 * p.Y() - r.Y()) / 2);
             };
             const gp_Vec2d first = slope(0, 1, 2), last = slope(n - 1, n - 2, n - 3).Reversed();
             if (first.Magnitude() > 1e-9 && last.Magnitude() > 1e-9) fit.Load(first, last, true);
             fit.Perform();
             if (!fit.IsDone()) throw std::runtime_error("a curve could not be wrapped");
+            opencascade::handle<Geom2d_BSplineCurve> bent = fit.Curve();
+            for (int i = 1; i <= bent->NbPoles(); ++i) {
+                const gp_Pnt2d p = bent->Pole(i);
+                bent->SetPole(i, gp_Pnt2d(p.X() / k, p.Y()));
+            }
             // Through the raw pointer: GCC 11 rejects the handle upcast here.
-            opencascade::handle<Geom2d_Curve> curve = fit.Curve().get();
+            opencascade::handle<Geom2d_Curve> curve = bent.get();
             BRepBuilderAPI_MakeEdge maker(curve, surface);
             if (!maker.IsDone()) throw std::runtime_error("a curve could not be wrapped");
             edge = maker.Edge();
@@ -280,7 +295,59 @@ static std::vector<TopoDS_Edge> loop_on(const opencascade::handle<Geom_Surface>&
     return out;
 }
 
+// The face of the loop on the first surface, made thick up to the second
+// (they are parallel): OCCT offsets a cylinder or cone exactly, and its sides
+// come out sound, where sewing ruled sides between two copies of the loop
+// can leave gaps along curved letters.
+static std::unique_ptr<TopoDS_Solid> thickened(const opencascade::handle<Geom_Surface>& surface, const opencascade::handle<Geom_Surface>& other, rust::Slice<const double> data) {
+    // Toward the other surface, as far as it is: the same parameters lie on
+    // the same normal of both, and a cone's normal may point in or out.
+    if (data.size() < 3) return nullptr;
+    gp_Pnt p0, p1;
+    gp_Vec du, dv;
+    surface->D1(data[1], data[2], p0, du, dv);
+    other->D0(data[1], data[2], p1);
+    const gp_Vec n = du.Crossed(dv);
+    if (n.Magnitude() < 1e-12) return nullptr;
+    const gp_Vec across(p0, p1);
+    const double thickness = across.Dot(n) / n.Magnitude();
+    std::vector<TopoDS_Edge> loop = loop_on(surface, data);
+    BRepBuilderAPI_MakeWire wire;
+    for (const TopoDS_Edge& e : loop) wire.Add(e);
+    if (!wire.IsDone()) return nullptr;
+    BRepBuilderAPI_MakeFace face(surface, wire.Wire(), true);
+    if (!face.IsDone()) return nullptr;
+    // The edges were made from curves in the surface's parameters: their
+    // curves in space and tolerances made to agree, and the face mended.
+    TopoDS_Face made = face.Face();
+    BRepLib::SameParameter(made, 1e-5, true);
+    ShapeFix_Face fix(made);
+    fix.Perform();
+    made = fix.Face();
+    GProp_GProps sheet;
+    BRepGProp::SurfaceProperties(made, sheet);
+    BRepOffset_MakeOffset maker;
+    maker.Initialize(made, thickness, 1e-6, BRepOffset_Skin, false, false, GeomAbs_Intersection, true);
+    maker.MakeOffsetShape();
+    if (!maker.IsDone()) return nullptr;
+    for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) {
+        TopoDS_Solid solid = TopoDS::Solid(x.Current());
+        BRepLib::OrientClosedSolid(solid);
+        // Sound, and about as much as the face times the thickness (on a
+        // cone the offset of curved sides can come out sound but wrong).
+        GProp_GProps g;
+        BRepGProp::VolumeProperties(solid, g);
+        const double want = sheet.Mass() * std::abs(thickness);
+        if (BRepCheck_Analyzer(solid).IsValid() && std::abs(g.Mass() - want) < 0.2 * want) return std::make_unique<TopoDS_Solid>(solid);
+    }
+    return nullptr;
+}
+
 static std::unique_ptr<TopoDS_Solid> wrapped(const opencascade::handle<Geom_Surface> surfaces[2], rust::Slice<const double> data) {
+    try {
+        if (auto solid = thickened(surfaces[0], surfaces[1], data)) return solid;
+    } catch (...) {
+    }
     BRepBuilderAPI_Sewing sewing(1e-4);
     std::vector<TopoDS_Edge> loops[2];
     for (int i = 0; i < 2; ++i) {
@@ -392,8 +459,11 @@ public:
         }
         surface_ = BRep_Tool::Surface(own);
         if (mesh.IsNull() || surface_.IsNull() || !mesh->HasUVNodes()) return;
-        // Extruded faces have few triangles, none of them inside.
-        const int fine = BRepAdaptor_Surface(face, false).GetType() == GeomAbs_SurfaceOfExtrusion ? 2 : 0;
+        // Extruded faces have few triangles, none of them inside; on a
+        // round face (a cone with letters cut in, say) the big triangles of
+        // a coarse mesh span angles over which seven points are not enough.
+        const GeomAbs_SurfaceType kind = BRepAdaptor_Surface(face, false).GetType();
+        const int fine = kind == GeomAbs_Plane ? 0 : kind == GeomAbs_SurfaceOfExtrusion ? 2 : (mesh->NbTriangles() < 4000 ? 2 : 1);
         for (int i = 1; i <= mesh->NbTriangles(); ++i) {
             int a = 0, b = 0, c = 0;
             mesh->Triangle(i).Get(a, b, c);
@@ -566,8 +636,12 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
         if (surface.NaturalRestriction()) {
             part.Perform(surface);
         } else {
+            // Trimmed by curves (a round face with letters cut in): the
+            // fixed rule misses by a little of all of it, the adaptive one
+            // gets it.
             BRepGProp_Domain domain(face);
-            part.Perform(surface, domain);
+            if (is_elementary(face)) part.Perform(surface, domain);
+            else part.Perform(surface, domain, 1e-6);
         }
         total.Add(part);
         GProp_GProps flat;

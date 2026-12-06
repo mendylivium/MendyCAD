@@ -583,6 +583,12 @@ impl Kernel {
         problems
     }
 
+    /// The bodies of the last rebuild that OCCT's checker finds broken
+    /// (they show torn, and what is built on them can fail).
+    pub fn unsound_bodies(&self) -> Vec<usize> {
+        self.last.body.iter().enumerate().filter(|(_, b)| !b.is_valid()).map(|(i, _)| i).collect()
+    }
+
     /// Tessellated result of the last rebuild.
     pub fn body_mesh(&self) -> Option<RenderMesh> {
         RenderMesh::from_solids(&self.last.all(), &faces_of(self.last.all())).ok()
@@ -1158,6 +1164,58 @@ fn bodies_of(b: Boolean<Solid>) -> Result<Vec<Solid>, String> {
         Err(cadrum::Error::NotOne(0)) => Ok(vec![]),
         Err(e) => Err(format!("{e:?}")),
     }
+}
+
+/// The edges rounded or bevelled one chain of touching edges at a time, each
+/// found again on the body the one before made (by its ends and middle).
+/// None if one of them fails too, or there is only one chain.
+fn by_chains<E>(solid: &Solid, edges: &[&Edge], round: &dyn Fn(&Solid, Vec<&Edge>) -> Result<Solid, E>) -> Option<Solid> {
+    let tess = cadrum::Tessellation { deflection_linear: 0.01, deflection_angular: 0.3, relative_linear: true };
+    let key = |e: &Edge| {
+        let pts = e.approximation_segments(tess);
+        (d(e.start_point()), d(e.end_point()), pts.get(pts.len() / 2).map_or(DVec3::ZERO, |p| d(*p)))
+    };
+    let keys: Vec<(DVec3, DVec3, DVec3)> = edges.iter().map(|e| key(e)).collect();
+    // Chains: edges that share an end.
+    let near = |a: DVec3, b: DVec3| a.distance(b) < 1e-6;
+    let mut chain: Vec<usize> = (0..keys.len()).collect();
+    fn root(c: &mut [usize], mut i: usize) -> usize {
+        while c[i] != i {
+            c[i] = c[c[i]];
+            i = c[i];
+        }
+        i
+    }
+    for i in 0..keys.len() {
+        for j in i + 1..keys.len() {
+            let (a, b) = (keys[i], keys[j]);
+            if near(a.0, b.0) || near(a.0, b.1) || near(a.1, b.0) || near(a.1, b.1) {
+                let (ri, rj) = (root(&mut chain, i), root(&mut chain, j));
+                chain[ri] = rj;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..keys.len() {
+        let r = root(&mut chain, i);
+        groups.entry(r).or_default().push(i);
+    }
+    if groups.len() < 2 {
+        return None;
+    }
+    let mut now = solid.clone();
+    for g in groups.values() {
+        let same = |k: (DVec3, DVec3, DVec3), e: &Edge| {
+            let m = key(e);
+            ((near(k.0, m.0) && near(k.1, m.1)) || (near(k.0, m.1) && near(k.1, m.0))) && k.2.distance(m.2) < 1e-3
+        };
+        let found: Vec<&Edge> = now.iter_edge().filter(|e| g.iter().any(|i| same(keys[*i], e))).collect();
+        if found.len() != g.len() {
+            return None;
+        }
+        now = round(&now, found).ok()?;
+    }
+    Some(now)
 }
 
 /// A body a fillet or chamfer made, if it is sound, or mended. OCCT can make
@@ -1764,19 +1822,29 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     state.surf[i] = sheet.surface_fillet(*radius, !is_fillet, chosen).map_err(|e| format!("{e:?}"))?;
                     continue;
                 }
+                if let Some(m) = chamfer.filter(|m| m.kind == ChamferKind::AngleDistance) {
+                    let angle = if m.second > 0.0 { m.second } else { 45.0 };
+                    if !(0.5..89.5).contains(&angle) {
+                        return Err("The chamfer angle must be between 0.5° and 89.5°.".into());
+                    }
+                }
+                let round = |solid: &Solid, chosen: Vec<&Edge>| match chamfer {
+                    _ if is_fillet => prof::span("OCCT fillet", || solid.fillet_edges(*radius, chosen)),
+                    // The plain chamfer, or else the same with both distances
+                    // given against a face: another way through OCCT, which
+                    // gets round concave corners of curves (letters) the
+                    // first cannot.
+                    None => prof::span("OCCT chamfer", || solid.chamfer_edges(*radius, chosen.clone()).or_else(|_| solid.chamfer_edges_two(*radius, *radius, false, false, chosen))),
+                    Some(m) if m.kind == ChamferKind::AngleDistance => solid.chamfer_edges_two(*radius, (if m.second > 0.0 { m.second } else { 45.0 }).to_radians(), true, m.flip, chosen),
+                    Some(m) => solid.chamfer_edges_two(*radius, if m.second > 0.0 { m.second } else { *radius }, false, m.flip, chosen),
+                };
                 let solid = &state.body[si];
                 let chosen: Vec<&Edge> = solid.iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e).collect();
-                let res = match chamfer {
-                    _ if is_fillet => prof::span("OCCT fillet", || solid.fillet_edges(*radius, chosen)),
-                    None => prof::span("OCCT chamfer", || solid.chamfer_edges(*radius, chosen)),
-                    Some(m) if m.kind == ChamferKind::AngleDistance => {
-                        let angle = if m.second > 0.0 { m.second } else { 45.0 };
-                        if !(0.5..89.5).contains(&angle) {
-                            return Err("The chamfer angle must be between 0.5° and 89.5°.".into());
-                        }
-                        solid.chamfer_edges_two(*radius, angle.to_radians(), true, m.flip, chosen)
-                    }
-                    Some(m) => solid.chamfer_edges_two(*radius, if m.second > 0.0 { m.second } else { *radius }, false, m.flip, chosen),
+                let res = match round(solid, chosen.clone()) {
+                    Ok(done) => Ok(done),
+                    // OCCT can fail on many edges at once where it manages
+                    // them chain by chain (the tops of letters, say).
+                    Err(e) => by_chains(solid, &chosen, &round).ok_or(e),
                 };
                 state.body[si] = sound(res.map_err(|e| format!("{e:?}"))?, if is_fillet { "fillet" } else { "chamfer" })?;
             }

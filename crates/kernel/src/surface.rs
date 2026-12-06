@@ -87,6 +87,38 @@ fn delete_face(state: &mut State, faces: &[FaceRef], patch: bool) -> Result<(), 
 // Wrap
 // ---------------------------------------------------------------------
 
+/// The pieces of a loop in the parameters of the surface, running
+/// counterclockwise there, as the wrapping wants them (a loop the other way
+/// round makes a face of all the surface but the inside of it), as data for
+/// `Solid::wrapped`: each piece's count of points, then the points.
+fn counterclockwise(mut uv: Vec<Vec<[f64; 2]>>) -> Vec<f64> {
+    let all: Vec<[f64; 2]> = uv.iter().flat_map(|p| p.iter().copied()).collect();
+    let area: f64 = (0..all.len()).map(|i| { let (p, q) = (all[i], all[(i + 1) % all.len()]); p[0] * q[1] - q[0] * p[1] }).sum();
+    if area < 0.0 {
+        uv.reverse();
+        uv.iter_mut().for_each(|p| p.reverse());
+    }
+    let mut data = vec![];
+    for p in uv {
+        data.push(p.len() as f64);
+        data.extend(p.into_iter().flatten());
+    }
+    data
+}
+
+/// A wrapped letter or contour as a sound solid: the sewn one is mended when
+/// it is not (its curved sides came out slightly apart); one that stays
+/// broken would break the body it is wrapped onto.
+fn whole(s: Solid) -> Result<Solid, String> {
+    if s.is_valid() {
+        return Ok(s);
+    }
+    match s.fixed() {
+        Ok(mut v) if v.len() == 1 && v[0].volume() > 0.0 && v[0].is_valid() => Ok(v.remove(0)),
+        _ => Err("A contour of the sketch could not be wrapped soundly.".into()),
+    }
+}
+
 /// The pieces of a loop, as points; two points stand for a straight line.
 fn pieces(l: &profile::Loop) -> Vec<Vec<DVec2>> {
     let mut out: Vec<Vec<DVec2>> = vec![];
@@ -159,19 +191,22 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
         return wrap_cone(f, state, s, &frame, (o, z, x0, y0), (r, semi), (r1 - r, r2 - r), lap, at, deboss);
     }
     let solid = |l: &profile::Loop, a: f64, c: f64| -> Result<Solid, String> {
-        let mut data = vec![];
+        let mut uv = vec![];
         for piece in pieces(l) {
-            data.push(piece.len() as f64);
+            let mut one = vec![];
             for q in piece {
                 let v = frame.to_world(q) - o;
                 let u = PI + v.dot(y0) / r;
                 if u <= 1e-3 || u >= TAU - 1e-3 {
                     return Err("The sketch goes more than all the way round the cylinder.".into());
                 }
-                data.extend([u, v.dot(z)]);
+                one.push([u, v.dot(z)]);
             }
+            uv.push(one);
         }
-        Solid::wrapped(k(o), k(z), k(-x0), a, c, &data).map_err(|e| format!("The sketch could not be wrapped: {e}"))
+        let data = counterclockwise(uv);
+        let made = Solid::wrapped(k(o), k(z), k(-x0), a, c, &data).map_err(|e| format!("The sketch could not be wrapped: {e}"))?;
+        whole(made)
     };
     let regions = profile::regions(s);
     if regions.is_empty() {
@@ -179,15 +214,16 @@ fn wrap(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, face:
     }
     let mut tool = vec![];
     for g in &regions {
-        let mut t = b(&solid(&g.outer, r1, r2)?);
+        let outer_solid = prof::span("wrap: a letter or contour", || solid(&g.outer, r1, r2))?;
+        let mut t = b(&outer_solid);
         for h in &g.holes {
-            t = t - b(&solid(h, r1 - lap * 0.5, r2 + lap * 0.5)?);
+            t = prof::span("wrap: its holes", || Ok::<_, String>(t - b(&solid(h, r1 - lap * 0.5, r2 + lap * 0.5)?)))?;
         }
-        tool.extend(bodies_of(t)?);
+        tool.extend(prof::span("wrap: bodies of it", || bodies_of(t))?);
     }
     let op = if deboss { Op::Cut } else { Op::Add };
     let mut one = vec![state.body.remove(at)];
-    apply_op(&mut one, &tool, op)?;
+    prof::span("wrap: onto the body", || apply_op(&mut one, &tool, op))?;
     for (i, x) in one.into_iter().enumerate() {
         state.body.insert(at + i, x);
     }
@@ -208,11 +244,11 @@ fn wrap_cone(f: &Feature, state: &mut State, s: &Sketch, frame: &Frame, (o, z, x
         return Err("The sketch lies beyond the tip of the cone.".into());
     }
     let solid = |l: &profile::Loop, a: f64, c: f64| -> Result<Solid, String> {
-        let mut data = vec![];
+        let mut uv = vec![];
         for piece in pieces(l) {
             // What is straight in the sketch is curved in the parameters.
             let piece: Vec<DVec2> = if piece.len() == 2 { (0..=16).map(|i| piece[0].lerp(piece[1], i as f64 / 16.0)).collect() } else { piece };
-            data.push(piece.len() as f64);
+            let mut one = vec![];
             for q in piece {
                 let v = frame.to_world(q) - o;
                 let flat = DVec2::new(v.dot(y0), rho0 + g * (v.dot(z) - h0));
@@ -221,9 +257,11 @@ fn wrap_cone(f: &Feature, state: &mut State, s: &Sketch, frame: &Frame, (o, z, x
                 if flat.y <= 0.0 || u <= 1e-3 || u >= TAU - 1e-3 {
                     return Err("The sketch goes more than all the way round the cone, or beyond its tip.".into());
                 }
-                data.extend([u, (rho * k1 - r) / sin]);
+                one.push([u, (rho * k1 - r) / sin]);
             }
+            uv.push(one);
         }
+        let data = counterclockwise(uv);
         Solid::wrapped_cone(k(o), k(z), k(-x0), r, semi, a, c, &data).map_err(|e| format!("The sketch could not be wrapped: {e}"))
     };
     let regions = profile::regions(s);

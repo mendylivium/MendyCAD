@@ -130,3 +130,35 @@ fn errors_in_files() {
         }
     }
 }
+
+/// Bodies that come out broken (MENDY_FILES as above), and the first feature
+/// after which a body is broken.
+#[test]
+#[ignore]
+fn sound_bodies_in_files() {
+    let files = std::env::var("MENDY_FILES").unwrap_or_default();
+    let mut broken = vec![];
+    for path in files.split(':').filter(|p| !p.is_empty()) {
+        let Ok(doc) = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()) else { continue };
+        let mut k = mendy_kernel::Kernel::new();
+        k.rebuild(&doc, None);
+        if k.unsound_bodies().is_empty() {
+            continue;
+        }
+        // Feature by feature: where it begins.
+        let mut first = String::from("?");
+        for n in 1..=doc.features.len() {
+            let mut d = doc.clone();
+            d.rollback = Some(n);
+            let mut k = mendy_kernel::Kernel::new();
+            k.rebuild(&d, None);
+            if !k.unsound_bodies().is_empty() {
+                first = doc.features[n - 1].name.clone();
+                break;
+            }
+        }
+        println!("BROKEN {path}: after {first}");
+        broken.push(path.to_string());
+    }
+    println!("{} broken files", broken.len());
+}

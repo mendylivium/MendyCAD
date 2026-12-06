@@ -384,3 +384,234 @@ fn showcase() {
     let clash = ai.ok("check_interference", json!({}));
     eprintln!("interference: {clash}");
 }
+
+// ---------------------------------------------------------------------
+// A vertical-axis wind turbine (H-type Darrieus), as a small rooftop one
+// is: a base plate with anchor bolts, a tubular tower with flanges and
+// gussets, a generator with cooling fins and its name wrapped on, a shaft,
+// and a rotor of three straight NACA 0018 blades on struts, 1.2 m across.
+// `MENDY_TURBINE=<folder> cargo test -p mendy-cad --lib wind_turbine -- --ignored`
+// ---------------------------------------------------------------------
+
+const ROTOR_R: f64 = 600.0;
+const BLADE_H: f64 = 1500.0;
+const CHORD: f64 = 200.0;
+const TOWER_H: f64 = 1500.0;
+const BOLT_R: f64 = 120.0;
+
+/// Points around a NACA 00xx airfoil, from the trailing edge over the top
+/// and back under it; `x` along the chord, `y` across.
+fn naca(chord: f64, t: f64, n: usize) -> Vec<[f64; 2]> {
+    let half = |x: f64| 5.0 * t * chord * (0.2969 * x.sqrt() - 0.1260 * x - 0.3516 * x * x + 0.2843 * x.powi(3) - 0.1036 * x.powi(4));
+    let at = |i: usize| 0.5 * (1.0 - (std::f64::consts::PI * i as f64 / n as f64).cos());
+    let mut pts = vec![];
+    for i in (1..n).rev() {
+        let x = at(i);
+        pts.push([x * chord, half(x)]);
+    }
+    pts.push([0.0, 0.0]);
+    for i in 1..n {
+        let x = at(i);
+        pts.push([x * chord, -half(x)]);
+    }
+    pts
+}
+
+fn base_plate(ai: &mut Ai) {
+    ai.part();
+    let mut e = vec![json!({ "type": "rectangle", "center": [0, 0], "width": 600, "height": 600 })];
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        e.push(circle([240.0 * x, 240.0 * y], 26.0));
+        let k = BOLT_R / 2f64.sqrt();
+        e.push(circle([k * x, k * y], 22.0));
+    }
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": e }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 20 }));
+    let edges = ai.ok("list_edges", json!({}))["edges"].as_array().cloned().unwrap_or_default();
+    let corners: Vec<u64> = edges.iter().filter(|e| (e["length"].as_f64().unwrap_or(0.0) - 20.0).abs() < 0.01).filter_map(|e| e["index"].as_u64()).collect();
+    ai.ok("fillet", json!({ "edges": corners, "radius": 30 }));
+    ai.look("powder coat grey", vec![]);
+    ai.save("Base Plate.mendy");
+}
+
+fn tower(ai: &mut Ai) {
+    ai.part();
+    // Bottom flange, tube, top flange.
+    let mut flange = vec![circle([0.0, 0.0], 300.0), circle([0.0, 0.0], 102.0)];
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        let k = BOLT_R / 2f64.sqrt();
+        flange.push(circle([k * x, k * y], 22.0));
+    }
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": flange }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 12 }));
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 114.0), circle([0.0, 0.0], 102.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch2", "depth": TOWER_H }));
+    ai.ok("reference_plane", json!({ "base": "top", "offset": TOWER_H - 12.0 }));
+    ai.ok("create_sketch", json!({ "plane": { "feature": "Plane1" }, "entities": [circle([0.0, 0.0], 220.0), circle([0.0, 0.0], 102.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch3", "depth": 12 }));
+    // Gussets: four triangles between the tube and the bottom flange.
+    ai.ok("create_sketch", json!({ "plane": "front", "entities": [closed(&[[56.0, 12.0], [140.0, 12.0], [56.0, 180.0]])] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch4", "depth": 10, "end": "mid_plane" }));
+    ai.ok("circular_pattern", json!({ "features": ["Boss-Extrude4"], "axis": "y", "count": 4 }));
+    ai.ok("show_feature", json!({ "name": "Plane1", "visible": false }));
+    ai.look("galvanized steel", vec![]);
+    ai.save("Tower.mendy");
+}
+
+fn generator(ai: &mut Ai) {
+    ai.part();
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 300.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 180 }));
+    // Its name, sunk into the side (a wrap onto the cylinder).
+    ai.ok("reference_plane", json!({ "base": "right", "offset": 150 }));
+    ai.ok("create_sketch", json!({ "plane": { "feature": "Plane1" }, "entities": [{ "type": "text", "text": "MENDY 1kW", "at": [0, 80], "height": 28, "align": "center" }] }));
+    let side = ai.faces_where(|f| f["kind"] == "cylinder" && (f["radius"].as_f64().unwrap_or(0.0) - 150.0).abs() < 0.01);
+    ai.ok("add_feature", json!({ "kind": { "Extra": { "Wrap": { "sketch": "Sketch2", "face": side[0], "thickness": 1.5, "deboss": true } } } }));
+    // A bearing boss on top, with the bore for the shaft.
+    let top = ai.top([0.0, 1.0, 0.0]);
+    ai.ok("create_sketch", json!({ "plane": { "face": top["index"] }, "entities": [circle(on_face(&top, [0.0, 180.0, 0.0]).0, 110.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch3", "depth": 30 }));
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 40.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch4", "cut": true, "end": "mid_plane", "depth": 500 }));
+    // Cooling fins all round, but for where the name is.
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "rectangle", "corner": [-166.0, -3.0], "width": 18, "height": 6 }] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch5", "depth": 170 }));
+    ai.ok("circular_pattern", json!({ "features": ["Boss-Extrude3"], "axis": "y", "count": 24, "skip": [10, 11, 12, 13, 14, 15, 16] }));
+    ai.ok("show_feature", json!({ "name": "Plane1", "visible": false }));
+    ai.look("car paint blue", vec![]);
+    let fins = ai.faces_where(|f| { let c = &f["center"]; (c[0].as_f64().unwrap_or(0.0).powi(2) + c[2].as_f64().unwrap_or(0.0).powi(2)).sqrt() > 150.5 });
+    ai.look("brushed aluminum", fins);
+    let boss = ai.faces_where(|f| f["center"][1].as_f64().unwrap_or(0.0) > 180.01);
+    ai.look("brushed steel", boss);
+    ai.save("Generator.mendy");
+}
+
+fn shaft(ai: &mut Ai) {
+    ai.part();
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 40.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 1700 }));
+    ai.look("polished steel", vec![]);
+    ai.save("Shaft.mendy");
+}
+
+fn top_cap(ai: &mut Ai) {
+    ai.part();
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 80.0), circle([0.0, 0.0], 40.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 30 }));
+    let top = ai.top([0.0, 1.0, 0.0]);
+    ai.ok("create_sketch", json!({ "plane": { "face": top["index"] }, "entities": [circle(on_face(&top, [0.0, 30.0, 0.0]).0, 80.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch2", "depth": 12 }));
+    let edges = ai.ok("list_edges", json!({}))["edges"].as_array().cloned().unwrap_or_default();
+    let rim: Vec<u64> = edges.iter().filter(|e| e["kind"] == "circle" && e["middle"][1].as_f64().unwrap_or(0.0) > 41.9).filter_map(|e| e["index"].as_u64()).collect();
+    ai.ok("fillet", json!({ "edges": rim, "radius": 10 }));
+    ai.look("chrome", vec![]);
+    ai.save("Top Cap.mendy");
+}
+
+fn rotor(ai: &mut Ai) {
+    ai.part();
+    // A blade at +X, its chord along the way it turns (Z), a quarter of it ahead.
+    let pts: Vec<[f64; 2]> = naca(CHORD, 0.18, 24).into_iter().map(|p| [ROTOR_R + p[1], -(p[0] - CHORD / 4.0)]).collect();
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "spline", "points": pts, "closed": true }] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": BLADE_H }));
+    // Struts: flat bars from the hub to the blade, low and high.
+    let mut planes = vec![];
+    for (k, y) in [300.0, 1200.0].into_iter().enumerate() {
+        ai.ok("reference_plane", json!({ "base": "top", "offset": y - 6.0 }));
+        planes.push(format!("Plane{}", k + 1));
+    }
+    for (k, p) in planes.iter().enumerate() {
+        ai.ok("create_sketch", json!({ "plane": { "feature": p }, "entities": [{ "type": "rectangle", "corner": [40.0, -22.0], "width": ROTOR_R - 40.0, "height": 44 }] }));
+        let _ = k;
+    }
+    ai.ok("extrude", json!({ "sketch": "Sketch2", "depth": 12 }));
+    ai.ok("extrude", json!({ "sketch": "Sketch3", "depth": 12 }));
+    ai.ok("circular_pattern", json!({ "features": ["Boss-Extrude1", "Boss-Extrude2", "Boss-Extrude3"], "axis": "y", "count": 3 }));
+    // Hubs on the shaft.
+    for (k, y) in [300.0, 1200.0].into_iter().enumerate() {
+        ai.ok("reference_plane", json!({ "base": "top", "offset": y - 40.0 }));
+        let plane = format!("Plane{}", k + 3);
+        ai.ok("create_sketch", json!({ "plane": { "feature": plane }, "entities": [circle([0.0, 0.0], 130.0), circle([0.0, 0.0], 40.0)] }));
+    }
+    ai.ok("extrude", json!({ "sketch": "Sketch4", "depth": 80 }));
+    ai.ok("extrude", json!({ "sketch": "Sketch5", "depth": 80 }));
+    for k in 1..=4 {
+        ai.ok("show_feature", json!({ "name": format!("Plane{k}"), "visible": false }));
+    }
+    ai.look("white high gloss plastic", vec![]);
+    let metal = ai.faces_where(|f| { let c = &f["center"]; (c[0].as_f64().unwrap_or(0.0).powi(2) + c[2].as_f64().unwrap_or(0.0).powi(2)).sqrt() < ROTOR_R - 30.0 });
+    ai.look("brushed aluminum", metal);
+    ai.save("Rotor.mendy");
+}
+
+fn anchor_bolt(ai: &mut Ai) {
+    ai.part();
+    // A rod set in concrete below the plate, a washer and a nut above.
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 24.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 160 }));
+    ai.ok("reference_plane", json!({ "base": "top", "offset": 120 }));
+    ai.ok("create_sketch", json!({ "plane": { "feature": "Plane1" }, "entities": [circle([0.0, 0.0], 50.0), circle([0.0, 0.0], 24.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch2", "depth": 4, "merge": false }));
+    ai.ok("reference_plane", json!({ "base": "top", "offset": 124 }));
+    ai.ok("create_sketch", json!({ "plane": { "feature": "Plane2" }, "entities": [{ "type": "polygon", "center": [0, 0], "diameter": 41.6, "sides": 6 }, circle([0.0, 0.0], 24.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch3", "depth": 22, "merge": false }));
+    ai.ok("show_feature", json!({ "name": "Plane1", "visible": false }));
+    ai.ok("show_feature", json!({ "name": "Plane2", "visible": false }));
+    ai.look("galvanized steel", vec![]);
+    ai.save("Anchor Bolt M24.mendy");
+}
+
+fn flange_bolt(ai: &mut Ai) {
+    ai.part();
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "polygon", "center": [0, 0], "diameter": 34.6, "sides": 6 }] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 13 }));
+    ai.ok("create_sketch", json!({ "plane": "top", "entities": [circle([0.0, 0.0], 20.0)] }));
+    ai.ok("extrude", json!({ "sketch": "Sketch2", "depth": 45, "reverse": true }));
+    ai.look("galvanized steel", vec![]);
+    ai.save("Hex Bolt M20.mendy");
+}
+
+#[test]
+#[ignore]
+fn wind_turbine() {
+    let dir = std::path::PathBuf::from(std::env::var("MENDY_TURBINE").expect("MENDY_TURBINE=<folder>"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ai = Ai(Cad { home: false, ..Cad::default() }, mendy_kernel::Kernel::new(), dir);
+    for make in [base_plate, tower, generator, shaft, top_cap, rotor, anchor_bolt, flange_bolt] {
+        make(&mut ai);
+    }
+    ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+    let put = |ai: &mut Ai, file: &str, at: [f64; 3], fixed: bool| {
+        let f = ai.file(file);
+        ai.ok("insert_component", json!({ "path": f, "position": at, "fixed": fixed }));
+    };
+    // From the ground up (Y is up).
+    put(&mut ai, "Base Plate.mendy", [0.0, 0.0, 0.0], true);
+    for (x, z) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        put(&mut ai, "Anchor Bolt M24.mendy", [240.0 * x, -100.0, 240.0 * z], true);
+        let k = BOLT_R / 2f64.sqrt();
+        put(&mut ai, "Hex Bolt M20.mendy", [k * x, 32.0, k * z], true);
+    }
+    put(&mut ai, "Tower.mendy", [0.0, 20.0, 0.0], true);
+    let gen_y = 20.0 + TOWER_H;
+    put(&mut ai, "Generator.mendy", [0.0, gen_y, 0.0], true);
+    let shaft_y = gen_y + 60.0;
+    put(&mut ai, "Shaft.mendy", [0.0, shaft_y, 0.0], true);
+    let rotor_y = gen_y + 260.0;
+    put(&mut ai, "Rotor.mendy", [0.0, rotor_y, 0.0], false);
+    put(&mut ai, "Top Cap.mendy", [0.0, shaft_y + 1700.0 - 30.0, 0.0], true);
+    // The rotor turns about the shaft.
+    let list = |ai: &mut Ai, c: &str| ai.ok("list_faces", json!({ "component": c, "kind": "cylinder" }))["faces"].as_array().cloned().unwrap_or_default();
+    let hub = list(&mut ai, "Rotor<1>").into_iter().find(|f| (f["radius"].as_f64().unwrap_or(0.0) - 65.0).abs() < 0.01).expect("the hub")["index"].clone();
+    let bore = list(&mut ai, "Shaft<1>").into_iter().next().expect("the shaft")["index"].clone();
+    ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": hub }, "b": { "face": bore } }));
+    ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": hub }, "profile": "constant", "value": 30 }));
+    let m = ai.ok("run_motion", json!({ "duration": 6, "fps": 30, "times": [0, 1] }));
+    eprintln!("motion: {m}");
+    ai.ok("set_appearance", json!({ "scene": "Courtyard" }));
+    ai.ok("set_view", json!({ "view": "isometric" }));
+    ai.save("Wind Turbine.mendyasm");
+    let s = ai.ok("get_state", json!({}));
+    eprintln!("{} components, mates {}", s["components"].as_array().map_or(0, |c| c.len()), s["mates"]);
+    eprintln!("interference: {}", ai.ok("check_interference", json!({})));
+}

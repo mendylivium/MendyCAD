@@ -199,7 +199,7 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 /// `MENDY_VIEW=iso|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
-fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<u8>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
+fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<(u8, f64)>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
     #[cfg(target_arch = "wasm32")]
     let _ = &mut recorded;
     // MENDY_RECORD=<file.mp4>: the motion study of the assembly opened, as a
@@ -208,14 +208,19 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
     if let Ok(path) = std::env::var("MENDY_RECORD") {
         let delay: f64 = std::env::var("MENDY_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(8.0);
         let t = time.elapsed_secs_f64();
-        if *recorded == 0 && t > delay && cad.asm.is_some() && cad.loading.is_none() {
-            *recorded = 1;
+        // Each step two seconds after the one before, whenever the model
+        // was done: the study's timeline changes the viewport, and the view
+        // is fitted to it after that.
+        let (step, at) = *recorded;
+        let ready = cad.asm.is_some() && cad.loading.is_none() && !cad.needs_rebuild && !cad.lent;
+        if step == 0 && t > delay && ready {
+            *recorded = (1, t);
             assembly::open_first_study(&mut cad);
-        } else if *recorded == 1 && t > delay + 2.0 {
-            *recorded = 2;
+        } else if step == 1 && t > at + 2.0 && ready {
+            *recorded = (2, t);
             cad.view_requests.push(commands::ViewRequest::Std(camera::StdView::Isometric));
-        } else if *recorded == 2 && t > delay + 4.0 && !cad.needs_rebuild {
-            *recorded = 3;
+        } else if step == 2 && t > at + 2.0 && ready {
+            *recorded = (3, t);
             assembly::record_video(&mut cad, path.into());
         }
     }

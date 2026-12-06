@@ -42,8 +42,8 @@ const FEATURE: &str = r#"{"name":{"type":"string","description":"Name of the fea
 const TOOLS: &[Tool] = &[
     Tool { name: "get_state", about: "The open document: features with their errors, bodies, components and mates, whether it is saved, and what the user has selected.", args: NONE, need: &[], reads: true },
     Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
-    Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"}}"#, need: &[], reads: true },
-    Tool { name: "list_edges", about: "The edges of the model: index, kind (line, circle, curve), ends, middle, length, body.", args: r#"{"body":{"type":"integer"},"face":{"type":"integer","description":"Only the edges around this face"}}"#, need: &[], reads: true },
+    Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]}}"#, need: &[], reads: true },
+    Tool { name: "list_edges", about: "The edges of the model: index, kind (line, circle, curve), ends, middle, length, body.", args: r#"{"body":{"type":"integer"},"face":{"type":"integer","description":"Only the edges around this face"},"component":{"type":"string","description":"In an assembly: only those of this component"},"kind":{"type":"string","enum":["line","circle","curve"]}}"#, need: &[], reads: true },
     Tool { name: "get_feature", about: "All parameters of a feature, as they can be given to edit_feature. For a sketch: its points, entities and relations with their numbers.", args: FEATURE, need: &["name"], reads: true },
     Tool { name: "list_dimensions", about: "All dimensions of the part, like D1@Sketch1, with their values.", args: NONE, need: &[], reads: true },
     Tool { name: "mass_properties", about: "Volume, area, center of mass, bounding box and, if materials are set, mass.", args: NONE, need: &[], reads: true },
@@ -918,8 +918,9 @@ fn faces(cad: &Cad, a: Args) -> Value {
         .faces
         .iter()
         .enumerate()
-        .filter(|(_, f)| only.is_none_or(|b| f.solid == b))
+        .filter(|(_, f)| only.is_none_or(|b| f.solid == b) && of_component(cad, a, f.solid))
         .map(|(i, f)| face(cad, i, f))
+        .filter(|v| a["kind"].as_str().is_none_or(|k| v["kind"] == k))
         .collect();
     cut(list, "faces")
 }
@@ -930,7 +931,7 @@ fn cut(mut list: Vec<Value>, name: &str) -> Value {
     list.truncate(400);
     let mut v = json!({ "count": all });
     if all > list.len() {
-        v["note"] = "Only the first 400 are listed. Ask for those of one body.".into();
+        v["note"] = "Only the first 400 are listed. Ask for those of one body or component, or of one kind.".into();
     }
     v[name] = list.into();
     v
@@ -961,10 +962,16 @@ fn edges(cad: &Cad, a: Args) -> Value {
         .edges
         .iter()
         .enumerate()
-        .filter(|(i, e)| only.is_none_or(|b| e.solid == b) && around.as_ref().is_none_or(|v| v.contains(i)))
+        .filter(|(i, e)| only.is_none_or(|b| e.solid == b) && around.as_ref().is_none_or(|v| v.contains(i)) && of_component(cad, a, e.solid))
         .map(|(i, e)| edge(cad, i, e))
+        .filter(|v| a["kind"].as_str().is_none_or(|k| v["kind"] == k))
         .collect();
     cut(list, "edges")
+}
+
+/// Whether a body belongs to the component asked for (`component`), if any.
+fn of_component(cad: &Cad, a: Args, body: usize) -> bool {
+    a["component"].as_str().is_none_or(|c| cad.out.labels.get(body).is_some_and(|l| l.name.eq_ignore_ascii_case(c)))
 }
 
 fn mass(cad: &Cad, kernel: &Kernel) -> Value {
