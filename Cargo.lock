@@ -4129,7 +4129,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-cad"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4147,7 +4147,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "glam 0.33.12",
  "miniz_oxide 0.8.9",
@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-kernel"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "cadrum",
  "glam 0.33.12",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-photo"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "glam 0.33.12",
  "mendy-document",
