@@ -271,6 +271,18 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     if keys.just_pressed(KeyCode::KeyF) {
         cad.view_requests.push(ViewRequest::Fit);
     }
+    // The Selection Filter: F5 shows it; X, E and V filter faces, edges and vertices.
+    if keys.just_pressed(KeyCode::F5) {
+        cad.filter.shown = !cad.filter.shown;
+    }
+    if cad.sketch.is_none() && !cad.in_assembly() {
+        let f = &mut cad.filter;
+        for (k, on) in [(KeyCode::KeyX, &mut f.faces), (KeyCode::KeyE, &mut f.edges), (KeyCode::KeyV, &mut f.vertices)] {
+            if keys.just_pressed(k) {
+                *on = !*on;
+            }
+        }
+    }
     if keys.just_pressed(KeyCode::Space) {
         cad.orientation_popup = !cad.orientation_popup;
     }
@@ -391,6 +403,7 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
                 let (rot, size) = (cam.rot, layout.viewport.size().min_element().max(1.0));
                 cam.animate_to(p.as_vec3(), rot, wide as f32 / size);
             }
+            ViewRequest::Saved(t, r, s) => cam.animate_to(t, r, s),
             ViewRequest::Previous => {
                 if let Some((t, r, s)) = cam.previous.pop() {
                     cam.anim = Some(crate::camera::ViewAnim { from: (cam.target, cam.rot, cam.scale), to: (t, r, s), t: 0.0 });

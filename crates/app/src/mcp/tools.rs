@@ -235,11 +235,12 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::SnapHook => "Plastic parts: a snap hook beam on a flat face (face, at), angle_deg of the hook in the face, height, thickness, width, overhang, lip.",
             K::Vent => "Plastic parts: parallel slots through a wall (face, at its middle), angle_deg, width (across all), length, slot, rib, depth (0: through that wall only).",
             K::LipGroove => "Plastic parts: on the rim face of a shelled part (face: a point on the rim), a lip (lip: true) along its inner edge, or a groove (lip: false, clearance), height, width.",
+            K::MoveFace => "Move Face: faces of a solid (points on them) moved without a sketch. how \"Offset\" (distance along their normals; reverse), \"Translate\" (delta [x,y,z]; a hole or boss moves with its faces) or \"Rotate\" (axis, angle_deg). Offset a hole's face to make it smaller, a flat face to make the part thicker.",
             K::Sketch3d => "A 3D sketch: lines through points in space (pts [[x,y,z],...]); a new chain begins at each index in breaks; radius rounds the corners. A path for sweeps (pipes) and for structural members.",
             K::CoordSys => "A coordinate system: origin {\"At\": [x,y,z]}, x and z as axes (\"X\", an edge...). Sketches can go on it.",
         }
     };
-    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove];
+    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace];
     for k in kinds {
         v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
     }

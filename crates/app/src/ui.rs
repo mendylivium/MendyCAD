@@ -239,6 +239,11 @@ pub fn ui_system(
     crate::equations_ui::equations_window(&ctx, &mut cad);
     crate::config_ui::windows(&ctx, &mut cad);
     crate::weld_ui::window(&ctx, &mut cad);
+    if !cad.in_drawing && !cad.home {
+        crate::select::window(&ctx, &mut cad, vi.viewport);
+        crate::picture_ui::window(&ctx, &mut cad);
+    }
+    crate::assembly::pack::windows(&ctx, &mut cad);
     context_menu(&ctx, &mut cad, &vi);
 
     titlebar::edges(&ctx, &mut bar);
@@ -482,6 +487,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.menu_button("       Face", |ui| {
                         cmd_item(ui, cad, "Replace...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::ReplaceFace)));
                         cmd_item(ui, cad, "Delete...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteFace));
+                        cmd_item(ui, cad, "Move...", CadCmd::Extra(mendy_document::extra::ExtraKind::MoveFace));
                     });
                     ui.menu_button("       Curve", |ui| {
                         cmd_item(ui, cad, "Helix/Spiral...", CadCmd::Helix);
@@ -507,6 +513,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     cmd_item(ui, cad, "3D Sketch", CadCmd::Extra(mendy_document::extra::ExtraKind::Sketch3d));
                 });
                 ui.menu_button("Tools", |ui| {
+                    if crate::icons::menu_item(ui, "Selection Filter (F5)").on_hover_text("Lets only faces, edges or vertices be selected.").clicked() {
+                        cad.filter.shown = !cad.filter.shown;
+                        ui.close();
+                    }
                     if crate::icons::menu_item(ui, "Hardware...").on_hover_text("Standard screws, nuts, washers, pins and bearings (ISO).").clicked() {
                         crate::hardware::open(cad, false);
                         ui.close();
@@ -532,6 +542,19 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         }
                         if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Mirror Entities").clicked() {
                             sketch_mode::mirror_selected(cad);
+                            ui.close();
+                        }
+                        if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Sketch Picture...").on_hover_text("A picture on the sketch plane, to trace over.").clicked() {
+                            crate::picture_ui::start_picture(cad);
+                            ui.close();
+                        }
+                        let pictures = cad.active_sketch().is_some_and(|s| !s.pictures.is_empty());
+                        if pictures && crate::icons::menu_item(ui, "Edit Sketch Picture...").clicked() {
+                            cad.picture_edit = Some(0);
+                            ui.close();
+                        }
+                        if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Insert DXF...").on_hover_text("Adds the lines and curves of a DXF file to the open sketch.").clicked() {
+                            crate::picture_ui::start_dxf(cad);
                             ui.close();
                         }
                     });
@@ -813,7 +836,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
             flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
             ui.separator();
-            flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
+            flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::MoveFace, "Move\nFace", Act::Cmd(CadCmd::Extra(X::MoveFace)), "Offsets, translates or rotates faces of a solid, without a sketch."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
             flyout(ui, cad, "surf_ext", on, big, &[(Icon::Extend, "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
             flyout(ui, cad, "surf_trim", on, big, &[(Icon::Trim, "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
             flyout(ui, cad, "surf_knit", on, big, &[(Icon::Knit, "Knit\nSurface", a(S::Knit), "Joins surfaces into one, or into a solid.")]);
@@ -1335,6 +1358,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         }
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
+        X::MoveFace => Icon::MoveFace,
         X::Stock | X::Imported => Icon::Part,
     }
 }
@@ -4326,6 +4350,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 }
                 ui.end_row();
             });
+            named_views(ui, cad, vi);
         });
         if !open {
             cad.orientation_popup = false;
@@ -4563,6 +4588,84 @@ pub fn eval_expr(s: &str) -> Option<f64> {
     (i == t.len()).then_some(v)
 }
 
+/// The views saved by name, under the standard ones; New View saves the one
+/// on the screen (SolidWorks: View Orientation > New View).
+fn named_views(ui: &mut egui::Ui, cad: &mut Cad, vi: &ViewInfo) {
+    ui.separator();
+    let views = cad.views().to_vec();
+    let mut gone = None;
+    for (i, v) in views.iter().enumerate() {
+        let r = ui.add(egui::Button::new(&v.name).min_size(vec2(232.0, 22.0)));
+        if r.clicked() {
+            let [x, y, z, w] = v.rot;
+            cad.view_requests.push(ViewRequest::Saved(Vec3::from_array(v.target), Quat::from_xyzw(x, y, z, w).normalize(), v.scale));
+            cad.orientation_popup = false;
+        }
+        r.on_hover_text("Right-click to update or delete").context_menu(|ui| {
+            if ui.button("Update to This View").clicked() {
+                cad.checkpoint();
+                if let Some(x) = cad.views_mut().get_mut(i) {
+                    x.rot = vi.rot.to_array();
+                    x.target = vi.target.to_array();
+                    x.scale = vi.scale;
+                }
+                ui.close();
+            }
+            if ui.button("Delete").clicked() {
+                gone = Some(i);
+                ui.close();
+            }
+        });
+    }
+    if let Some(i) = gone {
+        cad.checkpoint();
+        cad.views_mut().remove(i);
+    }
+    let mut done = None;
+    match &mut cad.new_view {
+        None => {
+            if ui.button("New View...").on_hover_text("Saves the view on the screen under a name, with the part.").clicked() {
+                cad.new_view = Some(format!("View {}", views.len() + 1));
+            }
+        }
+        Some(name) => {
+            ui.horizontal(|ui| {
+                ui.label("View name:");
+                let r = ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("OK").clicked() || enter {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        }
+    }
+    match (done, cad.new_view.take()) {
+        (Some(true), Some(name)) => {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                cad.set_status("Give the view a name.");
+                cad.new_view = Some(name);
+            } else {
+                cad.checkpoint();
+                let v = mendy_document::NamedView { name: name.clone(), rot: vi.rot.to_array(), target: vi.target.to_array(), scale: vi.scale };
+                match cad.views().iter().position(|x| x.name == name) {
+                    Some(i) => cad.views_mut()[i] = v,
+                    None => cad.views_mut().push(v),
+                }
+                cad.set_status(format!("View \"{name}\" saved"));
+            }
+        }
+        (None, keep) => cad.new_view = keep,
+        _ => {}
+    }
+}
+
 fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some((at, hit)) = cad.context_menu else { return };
     let mut close = false;
@@ -4614,6 +4717,16 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                             cad.selection = vec![Sel::Edge(e)];
                         }
                         commands::start_command(cad, CadCmd::Chamfer);
+                    }
+                    ui.separator();
+                    if item(ui, "Select Loop") {
+                        let under = crate::view::pick_face(cad, vi, at).map(|x| x.0);
+                        let l = crate::select::select_loop(&cad.out, e, under, &crate::select::chosen_edges(cad));
+                        crate::select::add_edges(cad, &l);
+                    }
+                    if item(ui, "Select Tangency") {
+                        let t = crate::select::select_tangency(&cad.out, e);
+                        crate::select::add_edges(cad, &t);
                     }
                 }
                 Some(Sel::Plane(p)) => {

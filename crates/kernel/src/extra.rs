@@ -1,7 +1,7 @@
 //! Building of the extra features, and model queries for the Evaluate tab.
 
 use super::*;
-use mendy_document::extra::{CombineOp, Extra};
+use mendy_document::extra::{CombineOp, Extra, FaceMove};
 
 pub(super) fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
     let mut out: Vec<usize> = vec![];
@@ -273,6 +273,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::Flex { .. } => flex::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
         Extra::Draft { neutral, faces, angle_deg, reverse } => draft(doc, state, neutral, faces, *angle_deg, *reverse),
+        Extra::MoveFace { faces, how, distance, reverse, delta, axis, angle_deg } => move_face(doc, state, faces, *how, *distance, *reverse, *delta, axis, *angle_deg),
         Extra::Sketch3d { pts, breaks, closed, radius } => {
             let mut edges = vec![];
             for c in mendy_document::extra::chains3d(pts, breaks, *closed) {
@@ -366,6 +367,84 @@ fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &
         let mut made = made.into_iter();
         state.body[i] = made.next().ok_or("The draft left no solid.")?;
         state.body.extend(made);
+    }
+    Ok(())
+}
+
+/// Move Face: faces offset along their normals, or moved or turned with
+/// what they bound (a hole, a boss), the faces around them following.
+#[allow(clippy::too_many_arguments)]
+fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove, distance: f64, reverse: bool, delta: DVec3, axis: &Option<AxisRef>, angle_deg: f64) -> Result<(), String> {
+    if faces.is_empty() {
+        return Err("Select the faces to move.".into());
+    }
+    let per = face_ids(state, faces)?;
+    let solids = state.body.len();
+    if per.keys().any(|i| *i >= solids) {
+        return Err("Move Face works on the faces of solid bodies.".into());
+    }
+    let info = faces_of(state.all());
+    let picked: Vec<&FaceInfo> = faces.iter().filter_map(|r| resolve_face(&info, r)).collect();
+    // Moving flat faces along their normals is offsetting them.
+    let along = match how {
+        FaceMove::Offset => Some(if reverse { -distance } else { distance }),
+        FaceMove::Translate => {
+            if delta.length() < 1e-9 {
+                return Err("Give the distance to move in X, Y or Z.".into());
+            }
+            let first = picked.first().map_or(0.0, |f| f.normal.dot(delta));
+            let same = picked.iter().all(|f| f.planar && f.normal.cross(delta.normalize()).length() < 1e-6 && (f.normal.dot(delta) - first).abs() < 1e-9);
+            same.then_some(first)
+        }
+        FaceMove::Rotate => None,
+    };
+    if let Some(by) = along {
+        if by.abs() < 1e-9 {
+            return Err("The distance must not be zero.".into());
+        }
+        for (i, ids) in per {
+            let made = state.body[i].offset_faces(&ids, by).map_err(|e| format!("The faces cannot be moved so far: {}", msg(e)))?;
+            let mut made = made.into_iter();
+            state.body[i] = made.next().ok_or("Moving the faces left no solid.")?;
+            state.body.extend(made);
+        }
+        return Ok(());
+    }
+    // Otherwise the faces are taken away (their neighbours closing the gap),
+    // and what they made is put back moved.
+    let turn = match how {
+        FaceMove::Rotate => {
+            if angle_deg.abs() < 1e-9 {
+                return Err("The angle must not be zero.".into());
+            }
+            Some(resolve_axis(doc, state, axis.as_ref().ok_or("Select the axis to turn about: an edge, an axis, or a cylindrical face.")?)?)
+        }
+        _ => None,
+    };
+    let place = |s: Solid| -> Result<Solid, String> {
+        Ok(match turn {
+            Some((o, d)) => s.rotate(k(o), k(d), if reverse { -angle_deg } else { angle_deg }.to_radians()),
+            None => s.translate(k(delta)),
+        })
+    };
+    for (i, ids) in per {
+        // Face ids belong to this very shape: not to a copy of it.
+        let healed = state.body[i].heal_faces(&ids).map_err(|_| "The faces cannot be moved this way: the faces around them cannot close the gap they leave. Select all the faces of the hole or boss, or use Offset.")?;
+        let orig = state.body[i].clone();
+        let mut added = vec![orig.clone()];
+        apply_op(&mut added, &healed, Op::Cut)?;
+        let mut removed = healed.clone();
+        apply_op(&mut removed, std::slice::from_ref(&orig), Op::Cut)?;
+        let mut out = healed;
+        let added: Vec<Solid> = added.into_iter().filter(|s| s.volume().abs() > 1e-6).map(place).collect::<Result<_, _>>()?;
+        let removed: Vec<Solid> = removed.into_iter().filter(|s| s.volume().abs() > 1e-6).map(place).collect::<Result<_, _>>()?;
+        apply_op(&mut out, &added, Op::Add)?;
+        if !removed.is_empty() {
+            apply_op(&mut out, &removed, Op::Cut)?;
+        }
+        let mut out = out.into_iter();
+        state.body[i] = out.next().ok_or("Moving the faces left no solid.")?;
+        state.body.extend(out);
     }
     Ok(())
 }

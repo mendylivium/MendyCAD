@@ -537,6 +537,13 @@ pub struct Cad {
     pub cfg: crate::config_ui::CfgUi,
     /// The Cut List window of a weldment.
     pub cut_list_open: bool,
+    /// The picture of the open sketch whose Sketch Picture is open.
+    pub picture_edit: Option<usize>,
+    pub picture_lock: bool,
+    /// The name of the view being saved (View Orientation > New View).
+    pub new_view: Option<String>,
+    /// The Selection Filter (F5).
+    pub filter: crate::select::Filter,
     /// Appearances, Scenes, and Decals open in the Task Pane at the right.
     pub looks_pane: bool,
     pub display_tab: crate::looks_ui::Tab,
@@ -725,6 +732,10 @@ impl Default for Cad {
             show_display: false,
             cfg: Default::default(),
             cut_list_open: false,
+            filter: Default::default(),
+            new_view: None,
+            picture_edit: None,
+            picture_lock: true,
             looks_pane: false,
             display_tab: crate::looks_ui::Tab::Appearances,
             scene_drag: None,
@@ -840,6 +851,22 @@ impl Cad {
         }
         self.redo.clear();
         self.dirty_file = true;
+    }
+
+    /// The views saved by name, of the part or the assembly in front.
+    pub fn views(&self) -> &[mendy_document::NamedView] {
+        match &self.asm {
+            Some(a) if self.in_assembly() => &a.a.views,
+            _ => &self.doc.views,
+        }
+    }
+
+    pub fn views_mut(&mut self) -> &mut Vec<mendy_document::NamedView> {
+        let asm = self.in_assembly();
+        match &mut self.asm {
+            Some(a) if asm => &mut a.a.views,
+            _ => &mut self.doc.views,
+        }
     }
 
     /// Is an assembly in front, rather than a part?

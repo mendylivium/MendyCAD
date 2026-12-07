@@ -87,6 +87,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if crate::platform::WEB && item(ui, "Download a Copy") {
                         crate::platform::download_copy(cad);
                     }
+                    if item(ui, "Pack and Go...") {
+                        super::pack::start_pack(cad);
+                    }
                     ui.separator();
                     if item(ui, "Make Drawing from Assembly") {
                         cancel(cad);
@@ -647,6 +650,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
         (virt && !hw, "Rename Part (F2)", Do::Rename),
         (virt && !hw && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
+        (own, "Replace Components...", Do::Replace),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
     ];

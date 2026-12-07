@@ -159,7 +159,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Store>();
     let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(VEIL.id(), Shader::from_wgsl(VEIL_CODE, "veil.wgsl"));
     app.add_systems(Startup, warm_up);
-    app.add_systems(Update, (update_looks, show_looks, show_decals, show_scene, show_floor, show_veil).chain().after(crate::commands::rebuild_system).before(crate::scene::sync_meshes));
+    app.add_systems(Update, (update_looks, show_looks, show_decals, crate::picture_ui::show_pictures, show_scene, show_floor, show_veil).chain().after(crate::commands::rebuild_system).before(crate::scene::sync_meshes));
 }
 
 #[derive(Resource, Default)]

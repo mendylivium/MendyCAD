@@ -47,5 +47,7 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
 Bodies draft_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, rust::Slice<const double> n);
 // Split Line: the faces (all if none) divided where `tool` crosses them.
 Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, const TopoDS_Solid& tool);
+// Move Face: the faces offset along their normals by `by`, the rest following.
+Bodies offset_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, double by);
 
 } // namespace cadrum

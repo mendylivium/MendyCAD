@@ -632,6 +632,19 @@ pub struct Document {
     /// Custom properties (File > Properties).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<crate::config::Prop>,
+    /// Views saved by name (View Orientation > New View).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<NamedView>,
+}
+
+/// A view saved by name: how the camera is turned, the point it looks at,
+/// and its zoom (mm per pixel).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NamedView {
+    pub name: String,
+    pub rot: [f32; 4],
+    pub target: [f32; 3],
+    pub scale: f32,
 }
 
 fn default_color() -> [f32; 3] {
@@ -654,7 +667,7 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![] }
     }
 
     fn make_name(&mut self, base: &str) -> String {

@@ -1441,3 +1441,35 @@ Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& fa
 }
 
 } // namespace cadrum
+
+namespace cadrum {
+
+// Mendy CAD: Move Face (Offset). The faces move along their normals by `by`,
+// the faces around them stretching or shrinking to meet them.
+Bodies offset_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, double by) {
+    if (faces.empty()) throw std::runtime_error("no face to move");
+    for (GeomAbs_JoinType join : {GeomAbs_Intersection, GeomAbs_Arc}) {
+        BRepOffset_MakeOffset maker;
+        maker.Initialize(shape, 0.0, 1e-6, BRepOffset_Skin, true, false, join);
+        for (const TopoDS_Face& f : faces) maker.SetOffsetOnFace(f, by);
+        maker.MakeOffsetShape();
+        if (!maker.IsDone() || maker.Shape().IsNull()) continue;
+        auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+        for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) out->push_back(TopoDS::Solid(x.Current()));
+        if (out->empty()) {
+            for (TopExp_Explorer x(maker.Shape(), TopAbs_SHELL); x.More(); x.Next()) {
+                BRepBuilderAPI_MakeSolid solid(TopoDS::Shell(x.Current()));
+                if (!solid.IsDone()) continue;
+                TopoDS_Solid s = solid.Solid();
+                BRepLib::OrientClosedSolid(s);
+                out->push_back(s);
+            }
+        }
+        bool sound = !out->empty();
+        for (const TopoDS_Solid& s : *out) sound = sound && BRepCheck_Analyzer(s).IsValid();
+        if (sound) return out;
+    }
+    throw std::runtime_error("the faces around cannot follow the moved faces");
+}
+
+} // namespace cadrum

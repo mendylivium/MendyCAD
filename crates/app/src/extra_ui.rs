@@ -2,7 +2,7 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef};
+use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
@@ -573,6 +573,18 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
+        Extra::MoveFace { faces, axis: along, .. } => match (slot, face, axis) {
+            (1, _, Some(a)) => {
+                *along = Some(a);
+                true
+            }
+            (0, Some(i), _) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            _ => false,
+        },
         Extra::Wrap { sketch: to, face: on, .. } => match (sketch, face) {
             (Some(id), _) => {
                 *to = id;
@@ -712,6 +724,13 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch = NO_SKETCH,
         Extra::LoftedBend { from, to, .. } => *(if slot == 0 { from } else { to }) = NO_SKETCH,
         Extra::DeleteFace { faces, .. } => r.from(faces),
+        Extra::MoveFace { faces, axis, .. } => {
+            if slot == 0 {
+                r.from(faces);
+            } else {
+                *axis = None;
+            }
+        }
         Extra::Indent { target, faces, .. } => {
             if slot == 0 {
                 *target = None;
@@ -755,6 +774,7 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
+        Extra::MoveFace { faces, .. } if slot == 0 => face(faces.get(i)),
         Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } if slot == 1 => face(faces.get(i)),
         Extra::TrimExtend { bodies, .. } if slot == 0 => body(bodies.get(i)),
         Extra::Gusset { faces, .. } => face(faces[if slot == 0 { 0 } else { 1 }].as_ref()),
@@ -1207,6 +1227,36 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.radio_value(patch, false, "Delete");
                 ui.radio_value(patch, true, "Delete and Patch");
             });
+        }
+        Extra::MoveFace { faces, how, distance, reverse, delta, axis: a, angle_deg } => {
+            group_opt(ui, "Move Face", |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(how, FaceMove::Offset, "Offset");
+                    ui.radio_value(how, FaceMove::Translate, "Translate");
+                    ui.radio_value(how, FaceMove::Rotate, "Rotate");
+                });
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 0, &items, "Click the faces to move");
+                if ui.small_button("Clear Selections").clicked() {
+                    faces.clear();
+                }
+            });
+            match how {
+                FaceMove::Offset => group_opt(ui, "Parameters", |ui| {
+                    mm_field(ui, "Distance", distance, 0.001);
+                    ui.checkbox(reverse, "Reverse Direction");
+                }),
+                FaceMove::Translate => group_opt(ui, "Parameters", |ui| {
+                    num_field(ui, "Delta X", &mut delta.x, 0.5, -1e5..=1e5, "mm");
+                    num_field(ui, "Delta Y", &mut delta.y, 0.5, -1e5..=1e5, "mm");
+                    num_field(ui, "Delta Z", &mut delta.z, 0.5, -1e5..=1e5, "mm");
+                }),
+                FaceMove::Rotate => group_opt(ui, "Parameters", |ui| {
+                    boxed(ui, 1, &axis(a), "Axis: an edge, an axis or a cylindrical face");
+                    num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
+                    ui.checkbox(reverse, "Reverse Direction");
+                }),
+            }
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => {
             group_opt(ui, "Selections", |ui| {

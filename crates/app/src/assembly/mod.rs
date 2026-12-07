@@ -1,6 +1,7 @@
 //! Assemblies: the document that is open, its components, mates and files.
 
 pub mod fasten;
+pub mod pack;
 mod input;
 mod motion;
 mod motion_ui;
@@ -330,6 +331,10 @@ pub struct Asm {
     motion: motion::Motion,
     /// The component whose part is being renamed in the tree, and the text so far.
     pub renaming: Option<(u32, String)>,
+    /// Replace Components, while it is open.
+    pub replace: Option<pack::Replace>,
+    /// Pack and Go, while it is open.
+    pub pack: Option<pack::Pack>,
 }
 
 impl Asm {
@@ -345,7 +350,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
     }
 
     pub fn undo_len(&self) -> usize {
@@ -1429,6 +1434,8 @@ enum Do {
     EditHardware,
     /// Use the n-th configuration of its part.
     Config(usize),
+    /// Replace Components.
+    Replace,
 }
 
 /// The configurations a component may use, and the one it uses.
@@ -1442,6 +1449,7 @@ pub fn configs_of(a: &Assembly, part: u32) -> (Vec<String>, String) {
 fn act(cad: &mut Cad, comp: u32, what: Do) {
     match what {
         Do::Open => open_comp(cad, comp, false),
+        Do::Replace => pack::start_replace(cad, comp),
         Do::EditHardware => {
             cad.selection = vec![Sel::Comp(comp)];
             crate::hardware::open(cad, false);
@@ -1613,6 +1621,9 @@ pub fn inserted(cad: &mut Cad, file: platform::Opened) {
 /// Its size is needed to find a place for it, so the kernel must see it first.
 pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
     let Some((doc, sub, path)) = cad.insert_next.take() else { return };
+    // Replace Components asked for this file.
+    let replace = cad.asm.as_mut().and_then(|a| a.replace.take()).filter(|r| r.waiting);
+    let mut changed = 0;
     change(cad, |asm| {
         // The same file again is the same part.
         let part = match sub {
@@ -1626,9 +1637,18 @@ pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
                 asm.shapes.insert(part, x);
             }
         }
-        let pose = beside(asm, part, Pose::default());
-        asm.a.add_comp(part, pose);
+        match &replace {
+            Some(r) => changed = asm.a.replace_comps(&r.comps, part, r.all).len(),
+            None => {
+                let pose = beside(asm, part, Pose::default());
+                asm.a.add_comp(part, pose);
+            }
+        }
     });
+    if replace.is_some() {
+        cad.set_status(if changed == 1 { "1 component replaced".to_string() } else { format!("{changed} components replaced") });
+        return;
+    }
     cad.view_requests.push(ViewRequest::Fit);
 }
 

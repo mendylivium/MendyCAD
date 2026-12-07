@@ -218,8 +218,11 @@ pub fn pick_plane(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting: bool) -> Option<(S
 /// Generic part-mode pick: edge > face > plane > origin.
 pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> Option<Sel> {
     let lines = crate::extra_ui::wants_line(cad);
+    // The Selection Filter: only what it lets through (planes always when one is asked for).
+    let flt = cad.filter;
+    let other = flt.takes_other() || waiting_for_plane || lines;
     // Visible sketches are drawn on top, so they are picked first.
-    if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
+    if other && cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for f in &cad.doc.features[..cad.doc.active_len()] {
             let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
             if !crate::extra_ui::sketch_shown(cad, f.id) {
@@ -242,7 +245,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
             }
         }
     }
-    if cad.sketch.is_none() && !cad.awaiting_sketch_plane {
+    if other && cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for (id, curves) in &cad.out.curves {
             let near = |w: &[DVec3]| seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1])).0 < 6.0;
             if (cad.doc.visible(*id) || cad.pm.is_some()) && curves.iter().any(|c| c.windows(2).any(near)) {
@@ -251,7 +254,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
     }
     // Reference points, and the arrows of coordinate systems.
-    if cad.sketch.is_none() && !waiting_for_plane {
+    if other && cad.sketch.is_none() && !waiting_for_plane {
         for (id, p) in &cad.out.points {
             if cad.doc.visible(*id) && vi.to_screen_d(*p).distance(s) < 8.0 {
                 return Some(Sel::Feature(*id));
@@ -266,7 +269,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
     }
     // Reference axes
-    if cad.sketch.is_none() && !waiting_for_plane {
+    if other && cad.sketch.is_none() && !waiting_for_plane {
         let l = cad.model_extent() as f64 * 0.5;
         for (id, (p, dir)) in &cad.out.axes {
             if !cad.doc.visible(*id) {
@@ -280,12 +283,19 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     // Origin
     let o = vi.to_screen(Vec3::ZERO);
     let face = pick_face(cad, vi, s);
-    if let Some(e) = pick_edge(cad, vi, s, 6.0, face.map(|f| f.1)) {
-        if !waiting_for_plane {
-            return Some(Sel::Edge(e));
+    if flt.takes_edge() || flt.vertices {
+        if let Some(e) = pick_edge(cad, vi, s, if flt.only_vertices() { 10.0 } else { 6.0 }, face.map(|f| f.1)) {
+            // Vertices only: near one end of the edge.
+            let at_end = cad.out.edges.get(e).is_some_and(|x| edge_spots(x).iter().any(|(k, p)| *k != EdgeSpot::Mid && vi.to_screen_d(*p).distance(s) < 10.0));
+            if !waiting_for_plane && (!flt.only_vertices() || at_end) {
+                return Some(Sel::Edge(e));
+            }
         }
     }
-    let plane = pick_plane(cad, vi, s, waiting_for_plane);
+    if !flt.takes_face() && !waiting_for_plane {
+        return None;
+    }
+    let plane = if other { pick_plane(cad, vi, s, waiting_for_plane) } else { None };
     match (face, plane) {
         (Some(f), Some(p)) => {
             // Planes are drawn translucent: prefer the face unless the plane is in front.
@@ -293,7 +303,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
         (Some(f), None) => Some(Sel::Face(f.0)),
         (None, Some(p)) => Some(p.0),
-        (None, None) => (crate::prefs::get().origin && o.distance(s) < 8.0).then_some(Sel::Origin),
+        (None, None) => (other && crate::prefs::get().origin && o.distance(s) < 8.0).then_some(Sel::Origin),
     }
 }
 

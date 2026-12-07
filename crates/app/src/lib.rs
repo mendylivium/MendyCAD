@@ -37,6 +37,8 @@ pub mod units;
 mod recent;
 mod repair_ui;
 mod scene;
+mod picture_ui;
+mod select;
 mod sketch_mode;
 mod task_pane;
 mod splash;
@@ -277,6 +279,14 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 commands::edit_sketch(&mut cad, id);
             }
         }
+        // A picture or a DXF file put into the open sketch, as if picked:
+        // MENDY_PICTURE=<file>, MENDY_DXF=<file>.
+        for (var, pick) in [("MENDY_PICTURE", platform::Pick::Picture), ("MENDY_DXF", platform::Pick::SketchDxf)] {
+            if let Some(path) = std::env::var(var).ok().map(std::path::PathBuf::from) {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                platform::deliver(platform::Opened { pick, name, path: Some(path), text: Ok(String::new()), bytes: None });
+            }
+        }
         // A feature opened for editing: MENDY_EDIT=<feature name>.
         if let Ok(name) = std::env::var("MENDY_EDIT") {
             if let Some(id) = cad.doc.features.iter().find(|f| f.name == name).map(|f| f.id) {
@@ -318,7 +328,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 title => {
                     use mendy_document::extra::ExtraKind as X;
                     use state::CadCmd as C;
-                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
+                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove, X::MoveFace].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
                     [C::RevolveBoss, C::RevolveCut, C::Chamfer, C::Shell, C::Split, C::CopyBody, C::Helix, C::SweepBoss, C::SweepCut, C::LoftBoss, C::LoftCut, C::HoleWizard, C::Mirror, C::LinearPattern, C::CircularPattern, C::RefPlane].into_iter().chain(extras).find(|c| c.title() == title)
                 }
             };

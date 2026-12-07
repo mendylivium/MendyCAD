@@ -117,6 +117,7 @@ pub enum Icon {
     Knit,
     Flex,
     DeleteFace,
+    MoveFace,
     Assembly,
     InsertPart,
     Mate,
@@ -424,6 +425,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             block(painter, r, 0.08, 0.15, 0.55, 0.5, 0.2, YELLOW, BODY);
             line(painter, r, (0.6, 0.6), (0.94, 0.94), Stroke::new(2.0, RED));
             line(painter, r, (0.94, 0.6), (0.6, 0.94), Stroke::new(2.0, RED));
+        }
+        Icon::MoveFace => {
+            block(painter, r, 0.08, 0.42, 0.62, 0.42, 0.2, AZURE[0], BODY);
+            arrow(painter, r, (0.5, 0.5), (0.5, 0.04), GREEN, 2.0);
         }
         Icon::Assembly => {
             cube(painter, r, (0.68, 0.32), 0.31, AZURE, ink);

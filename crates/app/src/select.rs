@@ -1,0 +1,248 @@
+//! Selection helpers as SolidWorks has them: Select Loop, Select Tangency,
+//! and the Selection Filter (F5) that limits what clicks pick.
+
+use bevy_egui::egui;
+use mendy_document::{DVec3, EdgeRef, FeatureKind};
+use mendy_kernel::BuildOutput;
+
+use crate::state::{Cad, Sel};
+
+/// What the Selection Filter lets through. All off: anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub faces: bool,
+    pub edges: bool,
+    pub vertices: bool,
+    /// The toolbar is shown.
+    pub shown: bool,
+}
+
+impl Filter {
+    pub fn active(&self) -> bool {
+        self.faces || self.edges || self.vertices
+    }
+
+    pub fn takes_face(&self) -> bool {
+        !self.active() || self.faces
+    }
+
+    pub fn takes_edge(&self) -> bool {
+        !self.active() || self.edges
+    }
+
+    /// Only vertices: an edge is picked only near its ends.
+    pub fn only_vertices(&self) -> bool {
+        self.vertices && !self.edges
+    }
+
+    /// Anything else (planes, sketches, axes, the origin).
+    pub fn takes_other(&self) -> bool {
+        !self.active()
+    }
+}
+
+const NEAR: f64 = 1e-4;
+
+fn ends(out: &BuildOutput, e: usize) -> Option<(DVec3, DVec3)> {
+    let p = &out.edges.get(e)?.points;
+    Some((*p.first()?, *p.last()?))
+}
+
+/// The edges of the loop of `face` that `edge` belongs to.
+pub fn face_loop(out: &BuildOutput, face: usize, edge: usize) -> Vec<usize> {
+    let Some(f) = out.faces.get(face) else { return vec![] };
+    let mut found = vec![edge];
+    let mut todo = vec![edge];
+    while let Some(e) = todo.pop() {
+        let Some((a, b)) = ends(out, e) else { continue };
+        for &o in &f.edges {
+            if found.contains(&o) {
+                continue;
+            }
+            let Some((c, d)) = ends(out, o) else { continue };
+            if [a, b].iter().any(|p| p.distance(c) < NEAR || p.distance(d) < NEAR) {
+                found.push(o);
+                todo.push(o);
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The faces an edge bounds.
+pub fn faces_of_edge(out: &BuildOutput, edge: usize) -> Vec<usize> {
+    out.faces.iter().enumerate().filter(|(_, f)| f.edges.contains(&edge)).map(|(i, _)| i).collect()
+}
+
+/// Select Loop: the loop the edge belongs to, on the face under the cursor
+/// if it bounds it; on the other face when that loop is chosen already.
+pub fn select_loop(out: &BuildOutput, edge: usize, under: Option<usize>, chosen: &[usize]) -> Vec<usize> {
+    let mut faces = faces_of_edge(out, edge);
+    if let Some(i) = under.and_then(|u| faces.iter().position(|f| *f == u)) {
+        faces.swap(0, i);
+    }
+    let loops: Vec<Vec<usize>> = faces.iter().map(|f| face_loop(out, *f, edge)).collect();
+    match loops.iter().position(|l| !l.iter().all(|e| chosen.contains(e))) {
+        Some(i) => loops[i].clone(),
+        None => loops.into_iter().next().unwrap_or_else(|| vec![edge]),
+    }
+}
+
+/// Which way the edge leaves its point `p` (one of its ends).
+fn leaving(out: &BuildOutput, e: usize, p: DVec3) -> Option<DVec3> {
+    let x = out.edges.get(e)?;
+    let pts = if x.fine.len() >= 2 { &x.fine } else { &x.points };
+    let n = pts.len();
+    if n < 2 {
+        return None;
+    }
+    let d = if pts[0].distance(p) < NEAR { pts[1] - pts[0] } else if pts[n - 1].distance(p) < NEAR { pts[n - 2] - pts[n - 1] } else { return None };
+    (d.length() > 1e-12).then(|| d.normalize())
+}
+
+/// Select Tangency: the edge and those that run on from it smoothly.
+pub fn select_tangency(out: &BuildOutput, edge: usize) -> Vec<usize> {
+    let Some(solid) = out.edges.get(edge).map(|e| e.solid) else { return vec![] };
+    let mut found = vec![edge];
+    let mut todo = vec![edge];
+    while let Some(e) = todo.pop() {
+        let Some((a, b)) = ends(out, e) else { continue };
+        for p in [a, b] {
+            let Some(out_e) = leaving(out, e, p) else { continue };
+            for (o, x) in out.edges.iter().enumerate() {
+                if x.solid != solid || found.contains(&o) {
+                    continue;
+                }
+                // Smooth where the other one goes on the way this one comes in.
+                if leaving(out, o, p).is_some_and(|d| d.dot(out_e) < -0.9995) {
+                    found.push(o);
+                    todo.push(o);
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The edges the open PropertyManager has chosen.
+pub fn pm_edges(cad: &Cad) -> Vec<EdgeRef> {
+    let Some(pm) = &cad.pm else { return vec![] };
+    match &pm.draft {
+        FeatureKind::Fillet { edges, .. } | FeatureKind::Chamfer { edges, .. } => edges.clone(),
+        FeatureKind::Extra(e) => e.edges(),
+        _ => vec![],
+    }
+}
+
+/// Edges chosen now, in the PropertyManager or the selection.
+pub fn chosen_edges(cad: &Cad) -> Vec<usize> {
+    if cad.pm.is_some() {
+        pm_edges(cad).iter().filter_map(|r| crate::scene::find_edge(cad, r)).collect()
+    } else {
+        cad.selection.iter().filter_map(|s| if let Sel::Edge(e) = s { Some(*e) } else { None }).collect()
+    }
+}
+
+/// Add the edges to what is chosen: to the PropertyManager's box when one
+/// is open, otherwise to the selection.
+pub fn add_edges(cad: &mut Cad, edges: &[usize]) {
+    let have = chosen_edges(cad);
+    for &e in edges {
+        if have.contains(&e) {
+            continue;
+        }
+        if cad.pm.is_some() {
+            crate::commands::pm_pick(cad, Sel::Edge(e));
+        } else {
+            cad.selection.push(Sel::Edge(e));
+        }
+    }
+    cad.set_status(format!("{} edges selected", chosen_edges(cad).len()));
+}
+
+/// The Selection Filter toolbar near the top of the graphics area: shown
+/// with F5, and while a filter is on.
+pub fn window(ctx: &egui::Context, cad: &mut Cad, viewport: bevy::math::Rect) {
+    if !cad.filter.shown && !cad.filter.active() {
+        return;
+    }
+    egui::Area::new("selection_filter".into()).fixed_pos(egui::pos2(viewport.min.x + 12.0, viewport.min.y + 48.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| toolbar(ui, cad));
+    });
+}
+
+/// The Selection Filter toolbar.
+pub fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
+    let f = &mut cad.filter;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Selection Filter").strong());
+        ui.toggle_value(&mut f.faces, "Faces (X)").on_hover_text("Filter Faces: only faces can be selected.");
+        ui.toggle_value(&mut f.edges, "Edges (E)").on_hover_text("Filter Edges: only edges can be selected.");
+        ui.toggle_value(&mut f.vertices, "Vertices (V)").on_hover_text("Filter Vertices: only the ends of edges can be selected.");
+        if ui.button("Clear All Filters").clicked() {
+            *f = Filter { shown: true, ..Default::default() };
+        }
+        if ui.small_button("Close").on_hover_text("Hide this toolbar (F5)").clicked() {
+            f.shown = false;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mendy_document::sketch::*;
+    use mendy_document::*;
+
+    /// A block 40 × 20 × 10 with its four upright edges rounded.
+    fn rounded() -> BuildOutput {
+        let mut d = Document::new("t");
+        let mut s = Sketch::new();
+        let q = [DVec2::new(0., 0.), DVec2::new(40., 0.), DVec2::new(40., 20.), DVec2::new(0., 20.)].map(|x| s.add_point(x));
+        for i in 0..4 {
+            s.add_line(q[i], q[(i + 1) % 4], false);
+        }
+        let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 10., ..Default::default() } });
+        let up = |x: f64, y: f64| EdgeRef { a: DVec3::new(x, y, 0.), b: DVec3::new(x, y, 10.), mid: DVec3::new(x, y, 5.) };
+        d.add_feature(FeatureKind::Fillet { edges: vec![up(0., 0.), up(40., 0.), up(40., 20.), up(0., 20.)], faces: vec![], radius: 3.0, more: Default::default() });
+        let o = mendy_kernel::Kernel::new().rebuild(&d, None);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        o
+    }
+
+    fn top_edge(o: &BuildOutput, x: f64) -> usize {
+        o.edges.iter().position(|e| e.points.iter().all(|p| (p.z - 10.).abs() < 1e-6) && (e.edge_ref().mid.x - x).abs() < 1e-6 && e.edge_ref().mid.y.abs() < 1e-6).expect("edge")
+    }
+
+    #[test]
+    fn loop_and_tangency() {
+        let o = rounded();
+        let e = top_edge(&o, 20.0);
+        // The top outline: 4 lines and 4 arcs, all tangent to each other.
+        let t = select_tangency(&o, e);
+        assert_eq!(t.len(), 8, "{t:?}");
+        assert!(t.iter().all(|i| o.edges[*i].points.iter().all(|p| (p.z - 10.).abs() < 1e-6)));
+        // The loop of the top face is the same edges.
+        let top = o.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap();
+        assert_eq!(select_loop(&o, e, Some(top), &[]), t);
+        // On the front face: its four edges (top, bottom and two seams).
+        let front = o.faces.iter().position(|f| f.planar && f.normal.y < -0.9).unwrap();
+        let l = select_loop(&o, e, Some(front), &[]);
+        assert_eq!(l.len(), 4, "{l:?}");
+        // Asked again with that loop chosen: the other face's.
+        assert_eq!(select_loop(&o, e, Some(front), &l), t);
+    }
+
+    #[test]
+    fn filter_takes_what_is_on() {
+        let mut f = Filter::default();
+        assert!(f.takes_face() && f.takes_edge() && f.takes_other());
+        f.edges = true;
+        assert!(!f.takes_face() && f.takes_edge() && !f.takes_other() && !f.only_vertices());
+        f = Filter { vertices: true, ..Default::default() };
+        assert!(f.only_vertices() && !f.takes_edge());
+    }
+}

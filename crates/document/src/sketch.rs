@@ -243,6 +243,33 @@ impl Constraint {
     }
 }
 
+/// A picture on the sketch plane (Tools > Sketch Tools > Sketch Picture): a
+/// PNG, its lower left corner, size and turn in the sketch, and how much
+/// can be seen through it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SketchPicture {
+    pub name: String,
+    pub image: crate::import::Blob,
+    pub origin: DVec2,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub angle_deg: f64,
+    /// 0 opaque, 1 not seen.
+    #[serde(default)]
+    pub transparency: f32,
+    #[serde(default)]
+    pub flip: bool,
+}
+
+impl SketchPicture {
+    /// Its four corners in the sketch: lower left, lower right, upper right, upper left.
+    pub fn corners(&self) -> [DVec2; 4] {
+        let r = DVec2::from_angle(self.angle_deg.to_radians());
+        [DVec2::ZERO, DVec2::new(self.width, 0.0), DVec2::new(self.width, self.height), DVec2::new(0.0, self.height)].map(|p| self.origin + r.rotate(p))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SketchConstraint {
     pub kind: Constraint,
@@ -275,6 +302,9 @@ pub struct Sketch {
     /// Sketch Plane gives it another, instead of jumping to some other face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plane_lost: bool,
+    /// Sketch Picture: pictures on the sketch plane, to trace over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<SketchPicture>,
     /// Solver output, refreshed by [`Sketch::solve`]. Not persisted.
     #[serde(skip)]
     pub report: SolveReport,
@@ -288,7 +318,7 @@ impl Default for Sketch {
 
 impl Sketch {
     pub fn new() -> Self {
-        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, report: SolveReport::default() };
+        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, pictures: vec![], report: SolveReport::default() };
         s.points.push(SketchPoint { pos: DVec2::ZERO, fixed: true, deleted: false });
         s
     }

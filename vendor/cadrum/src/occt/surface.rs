@@ -217,6 +217,11 @@ impl Solid {
 	pub fn split_faces(&self, faces: &[u64], tool: &Solid) -> Result<Vec<Solid>, Error> {
 		solids(ffi::split_faces(self.inner(), &self.pick_faces(faces), tool.inner()))
 	}
+	/// Move Face (Offset): the faces moved along their normals by `by`, the faces
+	/// around them following.
+	pub fn offset_faces(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
+		solids(ffi::offset_faces(self.inner(), &self.pick_faces(faces), by))
+	}
 	pub fn surf_prism(&self, by: DVec3) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_prism(self.inner(), by.x, by.y, by.z))
 	}

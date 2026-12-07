@@ -505,6 +505,26 @@ mod tests {
     }
 
     #[test]
+    fn inserted_into_a_sketch() {
+        // The slot, in mm, put into a sketch that has a circle, moved by (100, 50).
+        let r = read(&file(4, "", "0 LINE 10 0 20 0 11 20 21 0 0 LINE 10 20 20 10 11 0 21 10 0 ARC 10 20 20 5 40 5 50 270 51 90 0 ARC 10 0 20 5 40 5 50 90 51 270")).unwrap();
+        let mut s = Sketch::new();
+        let c = s.add_point(DVec2::new(-30.0, 0.0));
+        s.add_entity(EntityKind::Circle { center: c, radius: 4.0 }, false);
+        let t = crate::sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::new(100.0, 50.0) };
+        let made = crate::sketch_ops::insert_sketch(&mut s, &r.sketch, &t);
+        assert_eq!(made.len(), 4);
+        assert_eq!(s.live_entities().count(), 5);
+        // Two regions: the circle and the slot, which is closed still.
+        let regions = crate::profile::regions(&s);
+        assert_eq!(regions.len(), 2);
+        let want = PI * 16.0 + 200.0 + PI * 25.0;
+        assert!((area(&s) - want).abs() < 0.01 * want, "{} {want}", area(&s));
+        let lo = made.iter().flat_map(|e| s.entity_points(*e)).map(|p| s.p(p)).fold(DVec2::splat(f64::MAX), DVec2::min);
+        assert!((lo - DVec2::new(100.0, 50.0)).length() < 1e-6, "{lo}");
+    }
+
+    #[test]
     fn polylines_with_bulges() {
         // The same slot, closed, by bulges; and as an old polyline, seen from below.
         let f = file(4, "", "0 LWPOLYLINE 90 4 70 1 10 0 20 0 10 2 20 0 42 1 10 2 20 1 10 0 20 1 42 1");

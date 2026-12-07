@@ -1,0 +1,228 @@
+//! Sketch Picture (a picture on the sketch plane, to trace over) and Insert
+//! DXF into the open sketch, as SolidWorks has them under Tools > Sketch Tools.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy_egui::egui;
+use mendy_document::import::{Blob, dxf};
+use mendy_document::sketch::SketchPicture;
+use mendy_document::sketch_ops;
+use mendy_document::{DVec2, FeatureKind};
+
+use crate::platform::{self, Opened, Pick};
+use crate::state::{Cad, Sel};
+
+/// The bytes of a picked file, wherever they are.
+fn bytes_of(f: Opened) -> Result<Vec<u8>, String> {
+    match (f.path, f.bytes) {
+        (Some(p), _) => std::fs::read(p).map_err(|e| e.to_string()),
+        (None, Some(b)) => Ok(b),
+        (None, None) => f.text.map(String::into_bytes),
+    }
+}
+
+/// Tools > Sketch Tools > Sketch Picture.
+pub fn start_picture(cad: &mut Cad) {
+    if cad.sketch.is_none() {
+        cad.set_status("Open a sketch first: the picture goes on its plane.");
+        return;
+    }
+    platform::open(Pick::Picture);
+}
+
+/// Tools > Sketch Tools > Insert DXF.
+pub fn start_dxf(cad: &mut Cad) {
+    if cad.sketch.is_none() {
+        cad.set_status("Open a sketch first, or open the DXF file as a new part (File > Open).");
+        return;
+    }
+    platform::open(Pick::SketchDxf);
+}
+
+pub fn picture_opened(cad: &mut Cad, f: Opened) {
+    let name = f.name.clone();
+    let made = bytes_of(f).and_then(|b| crate::looks_ui::picture(&b));
+    match made {
+        Ok((image, ratio)) => add_picture(cad, &name, image, ratio),
+        Err(e) => cad.set_status(format!("{name}: {e}")),
+    }
+}
+
+/// The picture, 100 mm wide, with its lower left corner on the origin.
+pub fn add_picture(cad: &mut Cad, name: &str, image: Blob, ratio: f64) {
+    if cad.active_sketch().is_none() {
+        return;
+    }
+    let p = SketchPicture { name: name.to_string(), image, origin: DVec2::ZERO, width: 100.0, height: 100.0 / ratio.max(1e-6), angle_deg: 0.0, transparency: 0.0, flip: false };
+    cad.checkpoint();
+    if let Some(s) = cad.active_sketch_mut() {
+        s.pictures.push(p);
+        cad.picture_edit = Some(s.pictures.len() - 1);
+    }
+    cad.set_status(format!("{name} is on the sketch plane. Set its size and place in Sketch Picture."));
+}
+
+pub fn dxf_opened(cad: &mut Cad, f: Opened) {
+    let name = f.name.clone();
+    let read = bytes_of(f).and_then(|b| dxf::read(&b));
+    let r = match read {
+        Ok(r) => r,
+        Err(e) => return cad.set_status(format!("{name}: {e}")),
+    };
+    if cad.active_sketch().is_none() {
+        return;
+    }
+    let t = sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
+    let mut made = vec![];
+    crate::sketch_mode::run_op(cad, |s| {
+        made = sketch_ops::insert_sketch(s, &r.sketch, &t);
+        Ok(true)
+    });
+    // Selected, to be moved with Move Entities.
+    cad.selection = made.iter().map(|e| Sel::SkEntity(*e)).collect();
+    let mut t = format!("{name}: {} lines and curves inserted, selected", made.len());
+    if !r.skipped.is_empty() {
+        let l: Vec<String> = r.skipped.iter().map(|(k, n)| format!("{n} {}", k.to_lowercase())).collect();
+        t += &format!(". Left out: {}", l.join(", "));
+    }
+    cad.set_status(t + ".");
+}
+
+/// The Sketch Picture PropertyManager, while a picture of the open sketch is edited.
+pub fn window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(i) = cad.picture_edit else { return };
+    let Some(count) = cad.active_sketch().map(|s| s.pictures.len()) else {
+        cad.picture_edit = None;
+        return;
+    };
+    if i >= count {
+        cad.picture_edit = None;
+        return;
+    }
+    let mut open = true;
+    let mut gone = false;
+    let mut ok = false;
+    let mut pick = i;
+    let names: Vec<String> = cad.active_sketch().map(|s| s.pictures.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+    let mut lock = cad.picture_lock;
+    egui::Window::new("Sketch Picture").default_pos(egui::pos2(330.0, 160.0)).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        if names.len() > 1 {
+            egui::ComboBox::from_label("Picture").selected_text(&names[i]).show_ui(ui, |ui| {
+                for (k, n) in names.iter().enumerate() {
+                    ui.selectable_value(&mut pick, k, n);
+                }
+            });
+        }
+        let Some(p) = cad.active_sketch_mut().and_then(|s| s.pictures.get_mut(i)) else { return };
+        ui.label(egui::RichText::new(&p.name).weak());
+        let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, unit: &str| {
+            ui.horizontal(|ui| {
+                ui.add_sized([90.0, 18.0], egui::Label::new(label));
+                ui.add(egui::DragValue::new(v).speed(speed).suffix(unit).max_decimals(3))
+            })
+            .inner
+        };
+        ui.strong("Properties");
+        num(ui, "Origin X", &mut p.origin.x, 0.5, " mm");
+        num(ui, "Origin Y", &mut p.origin.y, 0.5, " mm");
+        num(ui, "Angle", &mut p.angle_deg, 0.5, "°");
+        let ratio = p.width / p.height.max(1e-9);
+        if num(ui, "Width", &mut p.width, 0.5, " mm").changed() && lock {
+            p.width = p.width.max(0.01);
+            p.height = p.width / ratio;
+        }
+        if num(ui, "Height", &mut p.height, 0.5, " mm").changed() && lock {
+            p.height = p.height.max(0.01);
+            p.width = p.height * ratio;
+        }
+        p.width = p.width.max(0.01);
+        p.height = p.height.max(0.01);
+        ui.checkbox(&mut lock, "Lock aspect ratio");
+        ui.checkbox(&mut p.flip, "Flip horizontal");
+        let mut pct = (p.transparency * 100.0).round();
+        ui.horizontal(|ui| {
+            ui.add_sized([90.0, 18.0], egui::Label::new("Transparency"));
+            ui.add(egui::DragValue::new(&mut pct).range(0.0..=95.0).speed(1.0).suffix(" %"));
+        });
+        p.transparency = pct / 100.0;
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                ok = true;
+            }
+            if ui.button("Delete Picture").clicked() {
+                gone = true;
+            }
+        });
+    });
+    cad.picture_lock = lock;
+    if gone {
+        cad.checkpoint();
+        if let Some(s) = cad.active_sketch_mut() {
+            s.pictures.remove(i);
+        }
+        cad.picture_edit = None;
+        return;
+    }
+    cad.picture_edit = if ok || !open { None } else { Some(pick) };
+    if ok || !open {
+        cad.dirty_file = true;
+    }
+}
+
+#[derive(Component)]
+pub struct PictureMesh;
+
+type Shown = Vec<([[f32; 3]; 4], SketchPicture)>;
+
+/// The pictures of the sketches that are shown (and of the open one) on
+/// their planes.
+#[allow(clippy::too_many_arguments)]
+pub fn show_pictures(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<Shown>>, old: Query<Entity, With<PictureMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut cache: Local<Vec<(Blob, Handle<Image>)>>) {
+    let mut now: Shown = vec![];
+    if !cad.in_assembly() && !cad.in_drawing && !cad.home {
+        for f in &cad.doc.features[..cad.doc.active_len()] {
+            let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
+            let editing = cad.sketch.as_ref().filter(|s| s.feature == f.id);
+            if sketch.pictures.is_empty() || (editing.is_none() && !crate::extra_ui::sketch_shown(&cad, f.id)) {
+                continue;
+            }
+            let Some(frame) = editing.map(|s| s.frame).or_else(|| cad.out.frames.get(&f.id).copied()) else { continue };
+            for p in &sketch.pictures {
+                now.push((p.corners().map(|c| frame.to_world(c).as_vec3().to_array()), p.clone()));
+            }
+        }
+    }
+    if last.as_ref() == Some(&now) {
+        return;
+    }
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    for (corners, p) in &now {
+        let pic = match cache.iter().find(|c| c.0 == p.image) {
+            Some(c) => c.1.clone(),
+            None => {
+                let Some((px, [w, h])) = p.image.unpack().ok().and_then(|b| crate::home::decode(&b)) else { continue };
+                let h = images.add(crate::looks::image(w, h, px, 1, false));
+                cache.push((p.image.clone(), h.clone()));
+                h
+            }
+        };
+        let a = Vec3::from(corners[0]);
+        let n = (Vec3::from(corners[1]) - a).cross(Vec3::from(corners[3]) - a).normalize_or_zero();
+        let (l, r) = if p.flip { (1.0, 0.0) } else { (0.0, 1.0) };
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, corners.to_vec());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![n.to_array(); 4]);
+        // Pictures are stored from the top row down.
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[l, 1.0], [r, 1.0], [r, 0.0], [l, 0.0]]);
+        mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+        let m = StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 1.0 - p.transparency), base_color_texture: Some(pic), alpha_mode: AlphaMode::Blend, unlit: true, double_sided: true, cull_mode: None, ..default() };
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mats.add(m)), Transform::IDENTITY, PictureMesh));
+    }
+    let used: Vec<Blob> = now.iter().map(|x| x.1.image.clone()).collect();
+    cache.retain(|c| used.contains(&c.0));
+    *last = Some(now);
+}

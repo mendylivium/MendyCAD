@@ -24,6 +24,8 @@ pub enum ViewRequest {
     /// A place, and how much around it should be seen (mm).
     Spot(DVec3, f64),
     Previous,
+    /// A saved view: what it looks at, how it is turned, the zoom.
+    Saved(bevy::math::Vec3, bevy::math::Quat, f32),
 }
 
 #[derive(Resource, Default)]

@@ -293,6 +293,19 @@ pub enum ExtraKind {
     SnapHook,
     Vent,
     LipGroove,
+    MoveFace,
+}
+
+/// How Move Face moves the faces.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FaceMove {
+    /// Along their normals, the faces around following.
+    #[default]
+    Offset,
+    /// By a distance in X, Y and Z.
+    Translate,
+    /// About an axis.
+    Rotate,
 }
 
 /// How two structural members meet at a corner.
@@ -489,6 +502,8 @@ pub enum Extra {
     /// Plastic parts: on the rim face of a shelled part, a lip standing along
     /// its inner edge (or a groove cut there, `clearance` wider and deeper).
     LipGroove { face: Option<crate::document::FaceRef>, lip: bool, height: f64, width: f64, clearance: f64 },
+    /// Move Face: faces of a solid offset, moved or turned, the faces around them following.
+    MoveFace { faces: Vec<FaceRef>, how: FaceMove, distance: f64, reverse: bool, delta: DVec3, axis: Option<AxisRef>, angle_deg: f64 },
 }
 
 /// The chains of a 3D sketch, each a list of points.
@@ -565,6 +580,7 @@ impl ExtraKind {
             ExtraKind::SnapHook => "Snap Hook",
             ExtraKind::Vent => "Vent",
             ExtraKind::LipGroove => "Lip/Groove",
+            ExtraKind::MoveFace => "Move Face",
         }
     }
 
@@ -616,6 +632,7 @@ impl ExtraKind {
             ExtraKind::SnapHook => Extra::SnapHook { face: None, at: DVec3::ZERO, angle_deg: 0.0, height: 10.0, thickness: 1.5, width: 6.0, overhang: 1.0, lip: 2.0 },
             ExtraKind::Vent => Extra::Vent { face: None, at: DVec3::ZERO, angle_deg: 0.0, width: 30.0, length: 20.0, slot: 2.0, rib: 2.0, depth: 0.0 },
             ExtraKind::LipGroove => Extra::LipGroove { face: None, lip: true, height: 1.5, width: 1.0, clearance: 0.1 },
+            ExtraKind::MoveFace => Extra::MoveFace { faces: vec![], how: FaceMove::Offset, distance: 5.0, reverse: false, delta: DVec3::ZERO, axis: None, angle_deg: 10.0 },
         }
     }
 }
@@ -671,6 +688,7 @@ impl Extra {
                 let _ = lip;
                 ExtraKind::LipGroove
             }
+            Extra::MoveFace { .. } => ExtraKind::MoveFace,
         }
     }
 
@@ -694,6 +712,7 @@ impl Extra {
             Extra::LipGroove { lip: true, .. } => "Lip",
             Extra::LipGroove { lip: false, .. } => "Groove",
             Extra::DeleteFace { .. } => "DeleteFace",
+            Extra::MoveFace { .. } => "Moved Face",
             Extra::TaperHelix { .. } => "Helix/Spiral",
             other => other.kind().label(),
         }
@@ -747,7 +766,7 @@ impl Extra {
                 }
             }
         }
-        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
+        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::MoveFace { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
             out.push(*id);
         }
         out
@@ -809,6 +828,12 @@ impl Extra {
             Extra::SnapHook { angle_deg, height, thickness, width, overhang, lip, .. } => vec![("Angle", angle_deg), ("Beam Height", height), ("Beam Thickness", thickness), ("Width", width), ("Overhang", overhang), ("Lip Height", lip)],
             Extra::Vent { angle_deg, width, length, slot, rib, depth, .. } => vec![("Angle", angle_deg), ("Width", width), ("Length", length), ("Slot Width", slot), ("Rib Width", rib), ("Depth", depth)],
             Extra::LipGroove { height, width, clearance, .. } => vec![("Height", height), ("Width", width), ("Clearance", clearance)],
+            Extra::MoveFace { how: FaceMove::Offset, distance, .. } => vec![("Distance", distance)],
+            Extra::MoveFace { how: FaceMove::Translate, delta, .. } => {
+                let DVec3 { x, y, z } = delta;
+                vec![("Delta X", x), ("Delta Y", y), ("Delta Z", z)]
+            }
+            Extra::MoveFace { how: FaceMove::Rotate, angle_deg, .. } => vec![("Angle", angle_deg)],
             _ => vec![],
         }
     }
@@ -877,7 +902,7 @@ impl Extra {
                 GeoRef::Edge(e) | GeoRef::Point(PointRef::Edge(e, _)) => Some(*e),
                 _ => None,
             }).collect(),
-            Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } | Extra::Flex { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
+            Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } | Extra::Flex { axis: Some(AxisRef::Edge(e)), .. } | Extra::MoveFace { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
             _ => vec![],
         }
     }
@@ -885,6 +910,7 @@ impl Extra {
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
             Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } | Extra::SplitLine { faces, .. } => return faces.clone(),
+            Extra::MoveFace { faces, axis, .. } => return faces.iter().copied().chain(if let Some(AxisRef::Face(f)) = axis { Some(*f) } else { None }).collect(),
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
             Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
             Extra::Gusset { faces, .. } => return faces.iter().flatten().copied().collect(),
@@ -940,6 +966,7 @@ impl Extra {
             Extra::Thicken { bodies, .. } => bodies.is_empty(),
             Extra::EdgeFlange { edges, .. } => edges.is_empty(),
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
+            Extra::MoveFace { faces, how, axis, .. } => faces.is_empty() || (*how == FaceMove::Rotate && axis.is_none()),
             Extra::Stock { .. } | Extra::Imported { .. } | Extra::FlatPattern {} => false,
             Extra::Draft { neutral, faces, .. } => neutral.is_none() || faces.is_empty(),
             Extra::SplitLine { sketch, .. } => *sketch == NONE,

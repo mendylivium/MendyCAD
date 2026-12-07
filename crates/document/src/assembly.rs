@@ -304,11 +304,14 @@ pub struct Assembly {
     pub scene: Option<crate::looks::Scene>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<crate::motion::Study>,
+    /// Views saved by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<crate::document::NamedView>,
 }
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![] }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], views: vec![] }
     }
 
     pub fn new_id(&mut self) -> u32 {
@@ -493,6 +496,79 @@ impl Assembly {
             self.delete_comp(c);
         }
         self.patterns.retain(|p| p.id != id);
+    }
+
+    /// Pack and Go: the assembly and the files of its parts and
+    /// subassemblies, all in one folder: (file name, contents), the assembly
+    /// first. Each name gets `prefix` and `suffix`; the paths in the
+    /// assemblies are in `folder` (bare names when it is empty, as in a zip).
+    pub fn pack(&self, name: &str, prefix: &str, suffix: &str, folder: &str) -> Vec<(String, String)> {
+        let top = format!("{prefix}{name}{suffix}.{EXT}");
+        let mut out = vec![(top, String::new())];
+        let mut names = std::collections::HashMap::new();
+        let packed = self.pack_into(&mut out, &mut names, prefix, suffix, folder, 0);
+        out[0].1 = packed.to_json();
+        out
+    }
+
+    fn pack_into(&self, out: &mut Vec<(String, String)>, names: &mut std::collections::HashMap<String, String>, prefix: &str, suffix: &str, folder: &str, depth: u32) -> Assembly {
+        let mut a = self.clone();
+        if depth > 16 {
+            return a;
+        }
+        for s in a.parts.iter_mut() {
+            let Some(old) = s.path.clone() else { continue };
+            let sub = s.sub.as_ref().map(|x| Arc::new(x.pack_into(out, names, prefix, suffix, folder, depth + 1)));
+            let new = match names.get(&old) {
+                Some(n) => n.clone(),
+                None => {
+                    let stem = std::path::Path::new(&old).file_stem().map_or("Part".to_string(), |x| x.to_string_lossy().into_owned());
+                    let ext = if sub.is_some() { EXT } else { "mendy" };
+                    let taken = |n: &str, out: &Vec<(String, String)>| out.iter().any(|(f, _)| f.eq_ignore_ascii_case(n));
+                    let mut n = format!("{prefix}{stem}{suffix}.{ext}");
+                    let mut k = 2;
+                    while taken(&n, out) {
+                        n = format!("{prefix}{stem}{suffix} ({k}).{ext}");
+                        k += 1;
+                    }
+                    let text = match &sub {
+                        Some(x) => x.to_json(),
+                        None => s.doc.to_json(),
+                    };
+                    out.push((n.clone(), text));
+                    names.insert(old.clone(), n.clone());
+                    n
+                }
+            };
+            s.path = Some(if folder.is_empty() { new } else { std::path::Path::new(folder).join(new).to_string_lossy().into_owned() });
+            if sub.is_some() {
+                s.sub = sub;
+            }
+        }
+        a
+    }
+
+    /// Replace Components: the components use `part` instead of the part
+    /// they use; with `all`, every component of that part does. They stay
+    /// where they are, and their mates stay: those on faces the new part has
+    /// too go on holding. Returns the components changed.
+    pub fn replace_comps(&mut self, comps: &[u32], part: u32, all: bool) -> Vec<u32> {
+        let old: Vec<u32> = self.comps.iter().filter(|c| comps.contains(&c.id)).map(|c| c.part).filter(|p| *p != part).collect();
+        let mut changed = vec![];
+        let mut number = self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
+        for c in self.comps.iter_mut() {
+            let hit = if all { old.contains(&c.part) } else { comps.contains(&c.id) && c.part != part };
+            // What a pattern made follows its seed.
+            let seed = c.made_by.is_some_and(|m| comps.contains(&m.seed));
+            if hit || (seed && c.part != part) {
+                number += 1;
+                c.part = part;
+                c.number = number;
+                changed.push(c.id);
+            }
+        }
+        self.drop_unused();
+        changed
     }
 
     fn drop_unused(&mut self) {
@@ -1560,6 +1636,62 @@ mod tests {
         let (x, y) = (at(0).y.atan2(at(0).x), at(1).y.atan2(at(1).x));
         assert!((x - 3.0).abs() < 0.05, "{x}");
         assert!((DVec2::from_angle(-2.0 * x) - DVec2::from_angle(y)).length() < 1e-3, "{x} {y}");
+    }
+
+    /// Replace Components: one of two, then all of them.
+    #[test]
+    fn replace_components() {
+        let mut a = Assembly::new("a");
+        let bolt = a.add_part(Document::new("Bolt"), Some("/x/Bolt.mendy".into()));
+        let pin = a.add_part(Document::new("Pin"), Some("/x/Pin.mendy".into()));
+        let one = a.add_comp(bolt, Pose::default());
+        let two = a.add_comp(bolt, Pose { t: DVec3::new(50.0, 0.0, 0.0), q: DQuat::IDENTITY });
+        a.add_comp(pin, Pose::default());
+        assert_eq!(a.replace_comps(&[two], pin, false), vec![two]);
+        assert_eq!(a.comp(two).unwrap().part, pin);
+        assert_eq!(a.comp(two).unwrap().pose.t.x, 50.0, "it stays where it is");
+        assert_eq!(a.comp(two).unwrap().number, 2, "Pin<2>");
+        assert_eq!(a.comp(one).unwrap().part, bolt);
+        // All of them: no component uses the bolt, and it goes.
+        let nut = a.add_part(Document::new("Nut"), Some("/x/Nut.mendy".into()));
+        a.add_comp(nut, Pose::default());
+        let changed = a.replace_comps(&[one], nut, true);
+        assert_eq!(changed, vec![one]);
+        assert!(a.slot(bolt).is_none());
+        let changed = a.replace_comps(&[two], nut, true);
+        assert_eq!(changed.len(), 2, "both pins");
+        assert!(a.slot(pin).is_none());
+        assert_eq!(a.comps.iter().filter(|c| c.part == nut).count(), 4);
+    }
+
+    /// Pack and Go: every file once, renamed, and the paths pointing to them.
+    #[test]
+    fn pack_and_go() {
+        let mut sub = Assembly::new("Wheel");
+        let rim = sub.add_part(Document::new("Rim"), Some("/a/b/Rim.mendy".into()));
+        sub.add_comp(rim, Pose::default());
+        let mut a = Assembly::new("Cart");
+        let frame = a.add_part(Document::new("Frame"), Some("/a/Frame.mendy".into()));
+        let other = a.add_part(Document::new("Frame"), Some("/c/Frame.mendy".into()));
+        let wheel = a.add_sub(sub, Some("/a/Wheel.mendyasm".into()));
+        let virt = a.add_part(Document::new("Plate"), None);
+        for p in [frame, other, wheel, wheel, virt] {
+            a.add_comp(p, Pose::default());
+        }
+        let files = a.pack("Cart", "", "-v2", "/out");
+        let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["Cart-v2.mendyasm", "Frame-v2.mendy", "Frame-v2 (2).mendy", "Rim-v2.mendy", "Wheel-v2.mendyasm"]);
+        let top = Assembly::from_json(&files[0].1).unwrap();
+        let path = |id: u32| top.slot(id).and_then(|s| s.path.clone());
+        assert_eq!(path(frame).as_deref(), Some(std::path::Path::new("/out").join("Frame-v2.mendy").to_string_lossy().as_ref()));
+        assert!(path(other).unwrap().ends_with("Frame-v2 (2).mendy"));
+        assert_eq!(path(virt), None, "a virtual part stays in the assembly");
+        let w = top.slot(wheel).and_then(|s| s.sub.clone()).unwrap();
+        assert!(w.parts[0].path.as_deref().unwrap().ends_with("Rim-v2.mendy"));
+        // In a zip: bare names.
+        let zipped = a.pack("Cart", "x_", "", "");
+        let top = Assembly::from_json(&zipped[0].1).unwrap();
+        assert_eq!(top.slot(frame).and_then(|s| s.path.clone()).as_deref(), Some("x_Frame.mendy"));
     }
 
     /// A lead screw: turning it in a fixed nut moves it a pitch per turn.

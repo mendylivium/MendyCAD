@@ -1273,6 +1273,43 @@ pub fn duplicate(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Vec<Entity
     made
 }
 
+/// Insert DXF into a sketch: the lines and curves of `src` added
+/// to `s`, placed by `t`, with the ends they share still shared. Returns the
+/// entities made.
+pub fn insert_sketch(s: &mut Sketch, src: &Sketch, t: &Placement) -> Vec<EntityId> {
+    let mut map: std::collections::HashMap<PointId, PointId> = Default::default();
+    let mut point = |s: &mut Sketch, p: PointId| -> PointId {
+        *map.entry(p).or_insert_with(|| s.add_point(t.apply(src.p(p))))
+    };
+    let mut made = vec![];
+    for (_, x) in src.live_entities() {
+        if x.reference.is_some() || x.plane.is_some() || x.converted.is_some() {
+            continue;
+        }
+        let kind = match x.kind {
+            EntityKind::Point { p } => EntityKind::Point { p: point(s, p) },
+            EntityKind::Ellipse { center, a, b } => EntityKind::Ellipse { center: point(s, center), a: point(s, a), b: point(s, b) },
+            EntityKind::Line { a, b } => EntityKind::Line { a: point(s, a), b: point(s, b) },
+            EntityKind::Circle { center, radius } => EntityKind::Circle { center: point(s, center), radius: radius * t.scale },
+            EntityKind::Arc { center, start, end } => EntityKind::Arc { center: point(s, center), start: point(s, start), end: point(s, end) },
+            EntityKind::Spline { id } => {
+                let Some(old) = src.splines.get(id) else { continue };
+                let pts = old.points.iter().map(|p| point(s, *p)).collect();
+                s.splines.push(crate::sketch::SplineData { points: pts, closed: old.closed });
+                EntityKind::Spline { id: s.splines.len() - 1 }
+            }
+        };
+        made.push(s.add_entity(kind, x.construction));
+    }
+    // A fixed point stays fixed (a drawing with many lines comes in fixed).
+    for (from, to) in &map {
+        if src.points.get(*from).is_some_and(|p| p.fixed) && *from != 0 {
+            s.points[*to].fixed = true;
+        }
+    }
+    made
+}
+
 /// Move, rotate or scale entities in place. Relations that tie them to other
 /// geometry, or that the change breaks, are removed.
 pub fn transform(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Result<(), String> {

@@ -1,0 +1,129 @@
+//! Move Face: offset, translate and rotate.
+
+use mendy_document::extra::*;
+use mendy_document::sketch::*;
+use mendy_document::*;
+use mendy_kernel::*;
+use std::f64::consts::PI;
+
+fn v(x: f64, y: f64) -> DVec2 {
+    DVec2::new(x, y)
+}
+fn p(x: f64, y: f64, z: f64) -> DVec3 {
+    DVec3::new(x, y, z)
+}
+fn front() -> PlaneRef {
+    PlaneRef::Std(StdPlane::Front)
+}
+/// A block 40 × 20 × 10 standing on the Front plane, with a hole of radius
+/// 3 through it at (20, 10) if `hole`.
+fn block(hole: bool) -> Document {
+    let mut d = Document::new("t");
+    let mut s = Sketch::new();
+    let q = [v(0., 0.), v(40., 0.), v(40., 20.), v(0., 20.)].map(|x| s.add_point(x));
+    for i in 0..4 {
+        s.add_line(q[i], q[(i + 1) % 4], false);
+    }
+    let sketch = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 10., ..Default::default() } });
+    if hole {
+        let mut s = Sketch::new();
+        let center = s.add_point(v(20., 10.));
+        s.add_entity(EntityKind::Circle { center, radius: 3. }, false);
+        let h = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+        d.add_feature(FeatureKind::Extrude { sketch: h, cut: true, params: ExtrudeParams { reverse: true, end: EndCondition::ThroughAll, ..Default::default() } });
+    }
+    d
+}
+fn out(d: &Document) -> BuildOutput {
+    let o = Kernel::new().rebuild(d, None);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    o
+}
+fn top() -> FaceRef {
+    FaceRef { point: p(20., 5., 10.), normal: DVec3::Z, radius: 0.0 }
+}
+fn hole_face() -> FaceRef {
+    // As the app makes it for a curved face: its center, no normal.
+    FaceRef { point: p(20., 10., 5.), normal: DVec3::ZERO, radius: 3.0 }
+}
+fn mv(faces: Vec<FaceRef>, how: FaceMove) -> Extra {
+    mf(faces, how, 5.0, DVec3::ZERO, None, 0.0)
+}
+fn mf(faces: Vec<FaceRef>, how: FaceMove, distance: f64, delta: DVec3, axis: Option<AxisRef>, angle_deg: f64) -> Extra {
+    Extra::MoveFace { faces, how, distance, reverse: false, delta, axis, angle_deg }
+}
+#[track_caller]
+fn near(a: f64, b: f64, tol: f64) {
+    assert!((a - b).abs() < tol, "{a} vs {b}");
+}
+/// The center of the cylindrical face of the hole.
+fn hole_at(o: &BuildOutput) -> DVec3 {
+    o.faces.iter().find(|f| f.radius.is_some_and(|r| (r - 3.0).abs() < 1e-6)).expect("the hole").center
+}
+
+#[test]
+fn offset_pushes_and_pulls_a_face() {
+    let mut d = block(false);
+    let id = d.add_feature(FeatureKind::Extra(mv(vec![top()], FaceMove::Offset)));
+    let o = out(&d);
+    near(o.volume, 40. * 20. * 15., 1e-6);
+    assert_eq!(o.faces.len(), 6);
+    if let FeatureKind::Extra(Extra::MoveFace { reverse, .. }) = &mut d.get_mut(id).unwrap().kind {
+        *reverse = true;
+    }
+    near(out(&d).volume, 40. * 20. * 5., 1e-6);
+}
+
+#[test]
+fn offset_makes_a_hole_smaller() {
+    let mut d = block(true);
+    d.add_feature(FeatureKind::Extra(mf(vec![hole_face()], FaceMove::Offset, 1.0, DVec3::ZERO, None, 0.0)));
+    let o = out(&d);
+    // The hole's face looks into the hole: offsetting it fills the hole in.
+    near(o.volume, 8000. - PI * 4. * 10., 1e-3);
+    assert!(o.faces.iter().any(|f| f.radius.is_some_and(|r| (r - 2.0).abs() < 1e-6)));
+}
+
+#[test]
+fn translate_moves_a_flat_face_and_a_hole() {
+    let mut d = block(false);
+    d.add_feature(FeatureKind::Extra(mf(vec![top()], FaceMove::Translate, 0.0, p(0., 0., 3.), None, 0.0)));
+    near(out(&d).volume, 40. * 20. * 13., 1e-6);
+
+    let mut d = block(true);
+    d.add_feature(FeatureKind::Extra(mf(vec![hole_face()], FaceMove::Translate, 0.0, p(8., -2., 0.), None, 0.0)));
+    let o = out(&d);
+    near(o.volume, 8000. - PI * 9. * 10., 1e-3);
+    let c = hole_at(&o);
+    near(c.x, 28., 1e-6);
+    near(c.y, 8., 1e-6);
+    assert_eq!(o.solid_count, 1);
+}
+
+#[test]
+fn rotate_turns_a_hole_about_an_axis() {
+    let mut d = block(true);
+    let a = 10f64.to_radians();
+    d.add_feature(FeatureKind::Extra(mf(vec![hole_face()], FaceMove::Rotate, 0.0, DVec3::ZERO, Some(AxisRef::Std(StdAxis::Z)), 10.0)));
+    let o = out(&d);
+    near(o.volume, 8000. - PI * 9. * 10., 1e-3);
+    let c = hole_at(&o);
+    near(c.x, 20. * a.cos() - 10. * a.sin(), 1e-6);
+    near(c.y, 20. * a.sin() + 10. * a.cos(), 1e-6);
+}
+
+#[test]
+fn move_face_explains_what_it_cannot_do() {
+    // No axis to turn about.
+    let mut d = block(true);
+    d.add_feature(FeatureKind::Extra(mf(vec![hole_face()], FaceMove::Rotate, 0.0, DVec3::ZERO, None, 10.0)));
+    assert!(!Kernel::new().rebuild(&d, None).errors.is_empty());
+    // The top face cannot slide sideways: nothing closes the gap it leaves.
+    let mut d = block(false);
+    d.add_feature(FeatureKind::Extra(mf(vec![top()], FaceMove::Translate, 0.0, p(5., 0., 0.), None, 0.0)));
+    let e = Kernel::new().rebuild(&d, None).errors;
+    assert!(e.values().any(|m| m.contains("cannot")), "{e:?}");
+}
+
+

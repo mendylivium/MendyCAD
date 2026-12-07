@@ -23,6 +23,10 @@ pub enum Pick {
     Format,
     /// What a forming tool presses.
     Press,
+    /// Sketch Picture.
+    Picture,
+    /// Insert DXF into the open sketch.
+    SketchDxf,
 }
 
 impl Pick {
@@ -34,6 +38,8 @@ impl Pick {
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
+            Pick::Picture => ("Pictures", &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"]),
+            Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
         }
     }
 }
@@ -129,6 +135,14 @@ pub fn wake() {
 
 /// Ask for a file to open; it comes to `receive`.
 pub fn open(pick: Pick) {
+    // For tests of the real window: the file that would be picked.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = std::env::var("MENDY_PICK").ok().map(PathBuf::from) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let text = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+        deliver(Opened { pick, name, path: Some(path), text, bytes: None });
+        return;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (_filter, exts) = pick.filter();
@@ -146,7 +160,7 @@ pub fn open(pick: Pick) {
         if let Some(path) = dialog.pick_file() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // Others are read where they are needed.
-            let text = if mendy_document::import::foreign(&name) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+            let text = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
             deliver(Opened { pick, name, path: Some(path), text, bytes: None });
         }
     }
@@ -169,7 +183,7 @@ pub fn pick_from_computer(pick: Pick) {
         // Phones do not know ".mendy" and would refuse to pick such files.
         let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| {
-            let o = if mendy_document::import::foreign(&name) { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
+            let o = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
             deliver(o)
         }));
     }
@@ -197,6 +211,10 @@ pub fn save_path(filter: &str, ext: &str, name: &str) -> Option<PathBuf> {
 }
 
 pub fn pick_folder() -> Option<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(p) = std::env::var("MENDY_PICK_FOLDER") {
+        return Some(PathBuf::from(p));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     return rfd::FileDialog::new().pick_folder();
     #[cfg(target_arch = "wasm32")]
@@ -278,6 +296,8 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Press => crate::extra_ui::press_opened(&mut cad, f),
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
             Pick::Format => crate::drawing::format_opened(&mut cad, f),
+            Pick::Picture => crate::picture_ui::picture_opened(&mut cad, f),
+            Pick::SketchDxf => crate::picture_ui::dxf_opened(&mut cad, f),
         }
     }
     if RECOVERED.swap(false, Ordering::Relaxed) {
