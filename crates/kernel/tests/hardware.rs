@@ -1,7 +1,7 @@
 //! Every piece of hardware in every size builds as one sound body of the
 //! size its standard gives, with its cosmetic thread on the right face.
 
-use mendy_document::hardware::{Kind, Spec};
+use mendy_document::hardware::{Kind, Spec, Standard};
 use mendy_document::looks::{Pattern, Target};
 use mendy_kernel::*;
 
@@ -62,7 +62,7 @@ fn every_piece_builds() {
             }
         }
     }
-    assert!(n > 200, "{n}");
+    assert!(n > 350, "{n}");
 }
 
 #[test]
@@ -79,6 +79,24 @@ fn sizes_for_holes() {
     assert_eq!(s.length_for(17.0, true), Some(16.0));
     assert!(Spec::new(Kind::SocketHeadCapScrew, "M5", 13.0).valid().is_err());
     assert!(Spec::new(Kind::ButtonHeadScrew, "M24", 20.0).valid().is_err());
+    // Inch: clearance and tap drills of 1/4-20, an R8 bearing, a 1/4 pin.
+    let ansi = Some(Standard::Ansi);
+    assert_eq!(Spec::size_for_hole_in(Kind::SocketHeadCapScrew, 0.266 * 25.4, ansi).unwrap().0, "1/4-20");
+    // 0.201 is both the tap drill of 1/4-20 and the clearance of #10-24.
+    assert_eq!(Spec::size_for(Kind::SocketHeadCapScrew, 0.201 * 25.4, ansi, Some(true)).unwrap().0, "1/4-20");
+    assert_eq!(Spec::size_for(Kind::SocketHeadCapScrew, 0.201 * 25.4, ansi, Some(false)).unwrap().0, "#10-24");
+    assert_eq!(Spec::size_for_hole_in(Kind::SocketHeadCapScrew, 0.144 * 25.4, ansi).unwrap().0, "#6-32");
+    assert_eq!(Spec::size_for_hole_in(Kind::BallBearing, 1.125 * 25.4, ansi).unwrap().0, "R8");
+    assert_eq!(Spec::size_for_hole_in(Kind::DowelPin, 6.35, ansi).unwrap().0, "1/4");
+    // Metric holes stay metric when either will do.
+    assert_eq!(Spec::size_for_hole(Kind::SocketHeadCapScrew, 6.6).unwrap().0, "M6");
+    let s = Spec::new(Kind::SocketHeadCapScrew, "1/4-20", 25.4);
+    assert!(s.valid().is_ok());
+    assert_eq!(s.standard(), Standard::Ansi);
+    assert_eq!(s.name(), "Socket Head Cap Screw ASME B18.3 1/4-20 x 1");
+    assert_eq!(Spec::new(Kind::HexScrew, "1/2-13", 1.25 * 25.4).name(), "Hex Screw ASME B18.2.1 1/2-13 x 1-1/4");
+    assert_eq!(Spec::default_in(Kind::HexNut, Standard::Ansi).name(), "Hex Nut ASME B18.2.2 1/4-20");
+    assert_eq!(s.length_text(0.75 * 25.4), "3/4 in");
 }
 
 #[test]

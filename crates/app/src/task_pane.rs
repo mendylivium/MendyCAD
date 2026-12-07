@@ -44,10 +44,8 @@ pub fn buttons(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             }
             if resp.clicked() {
                 match task {
-                    Task::Hardware => {
-                        cad.hw.open = !on;
-                        cad.looks_pane = false;
-                    }
+                    Task::Hardware if on => cad.hw.open = false,
+                    Task::Hardware => crate::hardware::open(cad, false),
                     Task::Looks => {
                         cad.looks_pane = !on;
                         cad.hw.open = false;

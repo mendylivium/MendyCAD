@@ -1,5 +1,5 @@
-//! Hardware: standard screws, bolts, nuts, washers, pins and bearings (ISO,
-//! metric), as SolidWorks' Toolbox has them. Each is made as a part with
+//! Hardware: standard screws, bolts, nuts, washers, pins and bearings, ISO
+//! (metric) and ANSI (inch), as SolidWorks' Toolbox has them. Each is made as a part with
 //! ordinary features, simplified as Toolbox makes them: smooth shanks with
 //! a cosmetic thread.
 //!
@@ -29,6 +29,34 @@ pub enum Kind {
     LargeWasher,
     DowelPin,
     BallBearing,
+}
+
+/// The family of standards: metric, or inch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Standard {
+    #[default]
+    Iso,
+    Ansi,
+}
+
+impl Standard {
+    pub const ALL: [Standard; 2] = [Standard::Iso, Standard::Ansi];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Standard::Iso => "ISO (metric)",
+            Standard::Ansi => "ANSI (inch)",
+        }
+    }
+
+    /// "iso", "metric", "ansi", "inch".
+    pub fn parse(text: &str) -> Option<Standard> {
+        match text.trim().to_lowercase().as_str() {
+            "iso" | "metric" | "mm" | "din" => Some(Standard::Iso),
+            "ansi" | "asme" | "inch" | "in" | "imperial" | "unc" => Some(Standard::Ansi),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +115,24 @@ impl Kind {
         }
     }
 
+    /// The standard of the metric kind.
     pub fn standard(self) -> &'static str {
+        self.standard_in(Standard::Iso)
+    }
+
+    pub fn standard_in(self, st: Standard) -> &'static str {
+        if st == Standard::Ansi {
+            return match self {
+                Kind::SocketHeadCapScrew | Kind::ButtonHeadScrew | Kind::CountersunkScrew | Kind::SetScrew => "ASME B18.3",
+                Kind::HexBolt | Kind::HexScrew => "ASME B18.2.1",
+                Kind::HexNut => "ASME B18.2.2",
+                Kind::LockNut => "ASME B18.16.6",
+                Kind::Washer => "ASME B18.22.1 Narrow",
+                Kind::LargeWasher => "ASME B18.22.1 Wide",
+                Kind::DowelPin => "ASME B18.8.2",
+                Kind::BallBearing => "ABMA 12 (inch)",
+            };
+        }
         match self {
             Kind::SocketHeadCapScrew => "ISO 4762",
             Kind::ButtonHeadScrew => "ISO 7380",
@@ -110,6 +155,15 @@ impl Kind {
         let t = text.trim().to_lowercase().replace(['_', '-'], " ");
         let t = t.trim();
         let exact = Kind::ALL.iter().copied().find(|k| k.label().to_lowercase() == t || k.standard().to_lowercase() == t || format!("{k:?}").to_lowercase() == t.replace(' ', ""));
+        // Inch names: flat head socket cap screw, hex cap screw, fender washer.
+        let exact = exact.or(match t {
+            "flat head socket cap screw" | "flat head screw" | "flat head" => Some(Kind::CountersunkScrew),
+            "hex cap screw" => Some(Kind::HexScrew),
+            "button head socket cap screw" => Some(Kind::ButtonHeadScrew),
+            "fender washer" | "wide washer" => Some(Kind::LargeWasher),
+            "nylock nut" | "nylon insert lock nut" => Some(Kind::LockNut),
+            _ => None,
+        });
         exact.or_else(|| {
             let words: Vec<&str> = t.split_whitespace().collect();
             Kind::ALL.iter().copied().find(|k| {
@@ -144,27 +198,43 @@ impl Kind {
         self.category() == Category::Screws
     }
 
-    /// Sizes, from small to large.
+    /// Sizes of both standards, from small to large: metric, then inch.
     pub fn sizes(self) -> Vec<&'static str> {
+        let mut v = self.sizes_in(Standard::Iso);
+        v.extend(self.sizes_in(Standard::Ansi));
+        v
+    }
+
+    /// Sizes of one standard.
+    pub fn sizes_in(self, st: Standard) -> Vec<&'static str> {
+        let inch = st == Standard::Ansi;
         match self {
-            Kind::DowelPin => PINS.iter().map(|p| p.0).collect(),
-            Kind::BallBearing => BEARINGS.iter().map(|b| b.0).collect(),
-            k => METRIC.iter().filter(|m| k.fits(m)).map(|m| m.name).collect(),
+            Kind::DowelPin => pins(inch).map(|p| p.0).collect(),
+            Kind::BallBearing => bearings(inch).map(|b| b.0).collect(),
+            k => threads(inch).filter(|m| k.fits(m)).map(|m| m.name).collect(),
         }
     }
 
+    /// Made in this thread size: the table has its sizes.
     fn fits(self, m: &Metric) -> bool {
         match self {
-            Kind::SocketHeadCapScrew | Kind::HexNut | Kind::Washer => true,
-            Kind::ButtonHeadScrew => m.d >= 3.0 && m.d <= 16.0,
-            Kind::CountersunkScrew => m.d >= 3.0 && m.d <= 20.0,
-            Kind::LockNut | Kind::LargeWasher | Kind::HexBolt | Kind::HexScrew | Kind::SetScrew => m.d >= 3.0,
+            Kind::SocketHeadCapScrew => m.shcs[0] > 0.0,
+            Kind::ButtonHeadScrew => m.button[0] > 0.0,
+            Kind::CountersunkScrew => m.csk[0] > 0.0,
+            Kind::HexBolt | Kind::HexScrew => m.hex[0] > 0.0,
+            Kind::SetScrew => m.set[0] > 0.0,
+            Kind::HexNut => m.nut[0] > 0.0,
+            Kind::LockNut => m.nut[2] > 0.0,
+            Kind::Washer => m.washer[0] > 0.0,
+            Kind::LargeWasher => m.large[0] > 0.0,
             Kind::DowelPin | Kind::BallBearing => false,
         }
     }
 }
 
-/// A metric thread size and the sizes of the things made for it (mm).
+/// A thread size and the sizes of the things made for it (mm; the inch
+/// table is written in inches and read in mm).
+#[derive(Clone, Copy)]
 struct Metric {
     name: &'static str,
     d: f64,
@@ -192,8 +262,8 @@ struct Metric {
 
 #[rustfmt::skip]
 const METRIC: [Metric; 12] = [
-    Metric { name: "M2", d: 2.0, pitch: 0.4, shcs: [3.8, 2.0, 1.5, 1.0], button: [0.0; 4], csk: [0.0; 3], hex: [4.0, 1.4], set: [0.9, 0.8], nut: [4.0, 1.6, 0.0], washer: [2.2, 5.0, 0.3], large: [0.0; 3], holes: [1.6, 2.2, 2.4, 2.6] },
-    Metric { name: "M2.5", d: 2.5, pitch: 0.45, shcs: [4.5, 2.5, 2.0, 1.1], button: [0.0; 4], csk: [0.0; 3], hex: [5.0, 1.7], set: [1.3, 1.0], nut: [5.0, 2.0, 0.0], washer: [2.7, 6.0, 0.5], large: [0.0; 3], holes: [2.05, 2.7, 2.9, 3.1] },
+    Metric { name: "M2", d: 2.0, pitch: 0.4, shcs: [3.8, 2.0, 1.5, 1.0], button: [0.0; 4], csk: [0.0; 3], hex: [0.0; 2], set: [0.0; 2], nut: [4.0, 1.6, 0.0], washer: [2.2, 5.0, 0.3], large: [0.0; 3], holes: [1.6, 2.2, 2.4, 2.6] },
+    Metric { name: "M2.5", d: 2.5, pitch: 0.45, shcs: [4.5, 2.5, 2.0, 1.1], button: [0.0; 4], csk: [0.0; 3], hex: [0.0; 2], set: [0.0; 2], nut: [5.0, 2.0, 0.0], washer: [2.7, 6.0, 0.5], large: [0.0; 3], holes: [2.05, 2.7, 2.9, 3.1] },
     Metric { name: "M3", d: 3.0, pitch: 0.5, shcs: [5.5, 3.0, 2.5, 1.3], button: [5.7, 1.65, 2.0, 1.04], csk: [6.1, 2.0, 1.1], hex: [5.5, 2.0], set: [1.5, 1.2], nut: [5.5, 2.4, 4.0], washer: [3.2, 7.0, 0.5], large: [3.2, 9.0, 0.8], holes: [2.5, 3.2, 3.4, 3.6] },
     Metric { name: "M4", d: 4.0, pitch: 0.7, shcs: [7.0, 4.0, 3.0, 2.0], button: [7.6, 2.2, 2.5, 1.3], csk: [8.2, 2.5, 1.5], hex: [7.0, 2.8], set: [2.0, 1.5], nut: [7.0, 3.2, 5.0], washer: [4.3, 9.0, 0.8], large: [4.3, 12.0, 1.0], holes: [3.3, 4.3, 4.5, 4.8] },
     Metric { name: "M5", d: 5.0, pitch: 0.8, shcs: [8.5, 5.0, 4.0, 2.5], button: [9.5, 2.75, 3.0, 1.56], csk: [10.2, 3.0, 1.9], hex: [8.0, 3.5], set: [2.5, 2.0], nut: [8.0, 4.7, 5.0], washer: [5.3, 10.0, 1.0], large: [5.3, 15.0, 1.2], holes: [4.2, 5.3, 5.5, 5.8] },
@@ -205,6 +275,69 @@ const METRIC: [Metric; 12] = [
     Metric { name: "M20", d: 20.0, pitch: 2.5, shcs: [30.0, 20.0, 17.0, 10.0], button: [0.0; 4], csk: [38.2, 12.0, 6.4], hex: [30.0, 12.5], set: [10.0, 8.0], nut: [30.0, 18.0, 20.0], washer: [21.0, 37.0, 3.0], large: [22.0, 60.0, 4.0], holes: [17.5, 21.0, 22.0, 24.0] },
     Metric { name: "M24", d: 24.0, pitch: 3.0, shcs: [36.0, 24.0, 19.0, 12.0], button: [0.0; 4], csk: [0.0; 3], hex: [36.0, 15.0], set: [12.0, 10.0], nut: [36.0, 21.5, 24.0], washer: [25.0, 44.0, 4.0], large: [26.0, 72.0, 5.0], holes: [21.0, 25.0, 26.0, 28.0] },
 ];
+
+/// Unified inch threads (UNC) and what is made for them, in inches:
+/// socket head cap screws, button heads and flat heads (82°, as made) and
+/// set screws of ASME B18.3, hex cap screws of B18.2.1, nuts of B18.2.2 and
+/// B18.16.6 (nylon insert), plain washers of B18.22.1 type A narrow and
+/// wide; tap drills and close, normal and loose clearance drills.
+#[rustfmt::skip]
+const INCH: [Metric; 14] = [
+    Metric { name: "#2-56", d: 0.086, pitch: 1.0 / 56.0, shcs: [0.140, 0.086, 0.078, 0.038], button: [0.0; 4], csk: [0.0; 3], hex: [0.0; 2], set: [0.035, 0.035], nut: [0.1875, 0.0625, 0.0], washer: [0.094, 0.250, 0.020], large: [0.0; 3], holes: [0.070, 0.089, 0.096, 0.104] },
+    Metric { name: "#4-40", d: 0.112, pitch: 1.0 / 40.0, shcs: [0.183, 0.112, 0.094, 0.051], button: [0.213, 0.059, 0.078, 0.035], csk: [0.245, 0.0625, 0.040], hex: [0.0; 2], set: [0.050, 0.045], nut: [0.25, 0.094, 0.141], washer: [0.125, 0.312, 0.032], large: [0.0; 3], holes: [0.089, 0.116, 0.1285, 0.1406] },
+    Metric { name: "#6-32", d: 0.138, pitch: 1.0 / 32.0, shcs: [0.226, 0.138, 0.109, 0.064], button: [0.262, 0.079, 0.094, 0.044], csk: [0.295, 0.078, 0.050], hex: [0.0; 2], set: [0.0625, 0.055], nut: [0.3125, 0.109, 0.172], washer: [0.156, 0.375, 0.049], large: [0.0; 3], holes: [0.1065, 0.144, 0.1495, 0.1695] },
+    Metric { name: "#8-32", d: 0.164, pitch: 1.0 / 32.0, shcs: [0.270, 0.164, 0.141, 0.077], button: [0.312, 0.087, 0.125, 0.052], csk: [0.345, 0.094, 0.058], hex: [0.0; 2], set: [0.078, 0.065], nut: [0.344, 0.125, 0.203], washer: [0.188, 0.438, 0.049], large: [0.0; 3], holes: [0.136, 0.1695, 0.177, 0.1935] },
+    Metric { name: "#10-24", d: 0.190, pitch: 1.0 / 24.0, shcs: [0.312, 0.190, 0.156, 0.090], button: [0.361, 0.096, 0.125, 0.057], csk: [0.395, 0.125, 0.066], hex: [0.0; 2], set: [0.094, 0.075], nut: [0.375, 0.125, 0.234], washer: [0.219, 0.500, 0.049], large: [0.0; 3], holes: [0.1495, 0.196, 0.201, 0.228] },
+    Metric { name: "1/4-20", d: 0.250, pitch: 1.0 / 20.0, shcs: [0.375, 0.250, 0.188, 0.120], button: [0.437, 0.132, 0.156, 0.077], csk: [0.510, 0.156, 0.083], hex: [0.4375, 0.163], set: [0.125, 0.100], nut: [0.4375, 0.219, 0.328], washer: [0.281, 0.625, 0.065], large: [0.312, 0.734, 0.065], holes: [0.201, 0.257, 0.266, 0.281] },
+    Metric { name: "5/16-18", d: 0.3125, pitch: 1.0 / 18.0, shcs: [0.469, 0.3125, 0.250, 0.151], button: [0.547, 0.166, 0.188, 0.098], csk: [0.630, 0.188, 0.100], hex: [0.500, 0.211], set: [0.156, 0.125], nut: [0.500, 0.266, 0.359], washer: [0.344, 0.688, 0.065], large: [0.375, 0.875, 0.083], holes: [0.257, 0.323, 0.332, 0.3438] },
+    Metric { name: "3/8-16", d: 0.375, pitch: 1.0 / 16.0, shcs: [0.5625, 0.375, 0.3125, 0.182], button: [0.656, 0.199, 0.219, 0.120], csk: [0.750, 0.219, 0.117], hex: [0.5625, 0.243], set: [0.188, 0.150], nut: [0.5625, 0.328, 0.453], washer: [0.406, 0.812, 0.065], large: [0.438, 1.000, 0.083], holes: [0.3125, 0.386, 0.397, 0.4062] },
+    Metric { name: "7/16-14", d: 0.4375, pitch: 1.0 / 14.0, shcs: [0.656, 0.4375, 0.375, 0.213], button: [0.0; 4], csk: [0.0; 3], hex: [0.625, 0.291], set: [0.219, 0.175], nut: [0.6875, 0.375, 0.484], washer: [0.469, 0.922, 0.065], large: [0.500, 1.250, 0.083], holes: [0.368, 0.4531, 0.4687, 0.4844] },
+    Metric { name: "1/2-13", d: 0.500, pitch: 1.0 / 13.0, shcs: [0.750, 0.500, 0.375, 0.245], button: [0.875, 0.265, 0.3125, 0.158], csk: [0.990, 0.3125, 0.168], hex: [0.750, 0.323], set: [0.250, 0.200], nut: [0.750, 0.4375, 0.593], washer: [0.531, 1.062, 0.095], large: [0.562, 1.375, 0.109], holes: [0.4219, 0.5156, 0.5312, 0.5625] },
+    Metric { name: "5/8-11", d: 0.625, pitch: 1.0 / 11.0, shcs: [0.9375, 0.625, 0.500, 0.307], button: [1.000, 0.331, 0.375, 0.190], csk: [1.230, 0.375, 0.202], hex: [0.9375, 0.403], set: [0.3125, 0.250], nut: [0.9375, 0.547, 0.718], washer: [0.656, 1.312, 0.095], large: [0.688, 1.750, 0.134], holes: [0.5312, 0.6406, 0.6562, 0.6875] },
+    Metric { name: "3/4-10", d: 0.750, pitch: 1.0 / 10.0, shcs: [1.125, 0.750, 0.625, 0.370], button: [0.0; 4], csk: [1.470, 0.500, 0.218], hex: [1.125, 0.483], set: [0.375, 0.300], nut: [1.125, 0.641, 0.813], washer: [0.812, 1.469, 0.134], large: [0.812, 2.000, 0.148], holes: [0.6562, 0.7656, 0.7812, 0.8125] },
+    Metric { name: "7/8-9", d: 0.875, pitch: 1.0 / 9.0, shcs: [1.3125, 0.875, 0.750, 0.432], button: [0.0; 4], csk: [0.0; 3], hex: [1.3125, 0.563], set: [0.0; 2], nut: [1.3125, 0.750, 0.937], washer: [0.938, 1.750, 0.134], large: [0.938, 2.250, 0.165], holes: [0.7656, 0.8906, 0.9062, 0.9375] },
+    Metric { name: "1-8", d: 1.000, pitch: 1.0 / 8.0, shcs: [1.500, 1.000, 0.750, 0.495], button: [0.0; 4], csk: [0.0; 3], hex: [1.500, 0.627], set: [0.0; 2], nut: [1.500, 0.859, 1.000], washer: [1.062, 2.000, 0.134], large: [1.062, 2.500, 0.165], holes: [0.875, 1.0156, 1.0312, 1.0625] },
+];
+
+const MM: f64 = 25.4;
+
+impl Metric {
+    /// The same, from inches into millimetres.
+    fn in_mm(&self) -> Metric {
+        let s = |v: &[f64]| v.iter().map(|x| x * MM).collect::<Vec<f64>>();
+        let a4 = |v: [f64; 4]| <[f64; 4]>::try_from(s(&v)).unwrap();
+        let a3 = |v: [f64; 3]| <[f64; 3]>::try_from(s(&v)).unwrap();
+        let a2 = |v: [f64; 2]| <[f64; 2]>::try_from(s(&v)).unwrap();
+        Metric { name: self.name, d: self.d * MM, pitch: self.pitch * MM, shcs: a4(self.shcs), button: a4(self.button), csk: a3(self.csk), hex: a2(self.hex), set: a2(self.set), nut: a3(self.nut), washer: a3(self.washer), large: a3(self.large), holes: a4(self.holes) }
+    }
+}
+
+/// The thread sizes of a standard, in mm.
+fn threads(inch: bool) -> Box<dyn Iterator<Item = Metric>> {
+    if inch { Box::new(INCH.iter().map(|m| m.in_mm())) } else { Box::new(METRIC.iter().copied()) }
+}
+
+fn pins(inch: bool) -> Box<dyn Iterator<Item = (&'static str, f64)>> {
+    if inch { Box::new(PINS_INCH.iter().map(|p| (p.0, p.1 * MM))) } else { Box::new(PINS.iter().copied()) }
+}
+
+fn bearings(inch: bool) -> Box<dyn Iterator<Item = (&'static str, f64, f64, f64)>> {
+    if inch { Box::new(BEARINGS_INCH.iter().map(|b| (b.0, b.1 * MM, b.2 * MM, b.3 * MM))) } else { Box::new(BEARINGS.iter().copied()) }
+}
+
+/// Dowel pins (ASME B18.8.2, hardened and ground), in inches.
+const PINS_INCH: [(&str, f64); 13] = [("1/16", 0.0625), ("3/32", 0.09375), ("1/8", 0.125), ("5/32", 0.15625), ("3/16", 0.1875), ("1/4", 0.25), ("5/16", 0.3125), ("3/8", 0.375), ("7/16", 0.4375), ("1/2", 0.5), ("5/8", 0.625), ("3/4", 0.75), ("1", 1.0)];
+
+/// Inch ball bearings (R series): designation, bore, outside, width, in
+/// inches.
+#[rustfmt::skip]
+const BEARINGS_INCH: [(&str, f64, f64, f64); 9] = [
+    ("R2", 0.125, 0.375, 0.156), ("R3", 0.1875, 0.5, 0.196), ("R4", 0.25, 0.625, 0.196), ("R6", 0.375, 0.875, 0.281), ("R8", 0.5, 1.125, 0.3125),
+    ("R10", 0.625, 1.375, 0.344), ("R12", 0.75, 1.625, 0.4375), ("R14", 0.875, 1.875, 0.5), ("R16", 1.0, 2.0, 0.5),
+];
+
+/// Lengths of inch screws and pins, in inches.
+const LENGTHS_INCH: [f64; 30] = [0.125, 0.1875, 0.25, 0.3125, 0.375, 0.4375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 3.75, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0, 10.0];
 
 /// Dowel pins (ISO 8734): diameter name and diameter.
 const PINS: [(&str, f64); 12] = [("1.5", 1.5), ("2", 2.0), ("2.5", 2.5), ("3", 3.0), ("4", 4.0), ("5", 5.0), ("6", 6.0), ("8", 8.0), ("10", 10.0), ("12", 12.0), ("16", 16.0), ("20", 20.0)];
@@ -230,17 +363,44 @@ pub struct Spec {
     pub length: f64,
 }
 
-fn metric(size: &str) -> Option<&'static Metric> {
-    METRIC.iter().find(|m| m.name.eq_ignore_ascii_case(size.trim()))
+/// A thread size of either standard, in mm.
+fn metric(size: &str) -> Option<Metric> {
+    let s = size.trim();
+    METRIC.iter().copied().find(|m| m.name.eq_ignore_ascii_case(s)).or_else(|| INCH.iter().find(|m| m.name.eq_ignore_ascii_case(s)).map(|m| m.in_mm()))
 }
 
 fn bearing(size: &str) -> Option<(&'static str, f64, f64, f64)> {
-    BEARINGS.iter().copied().find(|b| b.0 == size.trim())
+    let s = size.trim();
+    bearings(false).chain(bearings(true)).find(|b| b.0.eq_ignore_ascii_case(s))
 }
 
 fn pin(size: &str) -> Option<f64> {
     let s = size.trim().trim_start_matches(['D', 'd', 'Ø']).trim();
-    PINS.iter().find(|p| p.0 == s).map(|p| p.1)
+    pins(false).chain(pins(true)).find(|p| p.0 == s).map(|p| p.1)
+}
+
+/// Is this size an inch one?
+fn is_inch(size: &str) -> bool {
+    let s = size.trim();
+    INCH.iter().any(|m| m.name.eq_ignore_ascii_case(s)) || PINS_INCH.iter().any(|p| p.0 == s) || BEARINGS_INCH.iter().any(|b| b.0.eq_ignore_ascii_case(s))
+}
+
+/// Inches, as a mixed fraction: "1-1/4", "3/8", "2".
+pub fn inch_text(mm: f64) -> String {
+    let x = mm / MM;
+    let mut n = (x * 64.0).round() as i64;
+    let whole = n / 64;
+    n -= whole * 64;
+    let mut den = 64;
+    while n > 0 && n % 2 == 0 {
+        n /= 2;
+        den /= 2;
+    }
+    match (whole, n) {
+        (w, 0) => format!("{w}"),
+        (0, n) => format!("{n}/{den}"),
+        (w, n) => format!("{w}-{n}/{den}"),
+    }
 }
 
 impl Spec {
@@ -248,17 +408,38 @@ impl Spec {
         Spec { kind, size: size.trim().to_string(), length: if kind.has_length() { length } else { 0.0 } }
     }
 
-    /// The usual piece of a kind: a middle size, a middle length.
+    /// The usual metric piece of a kind: a middle size, a middle length.
     pub fn default_of(kind: Kind) -> Spec {
-        let size = match kind {
-            Kind::BallBearing => "608",
-            Kind::DowelPin => "5",
-            _ => "M5",
+        Spec::default_in(kind, Standard::Iso)
+    }
+
+    pub fn default_in(kind: Kind, st: Standard) -> Spec {
+        let size = match (kind, st) {
+            (Kind::BallBearing, Standard::Iso) => "608",
+            (Kind::DowelPin, Standard::Iso) => "5",
+            (_, Standard::Iso) => "M5",
+            (Kind::BallBearing, Standard::Ansi) => "R8",
+            (Kind::DowelPin, Standard::Ansi) => "1/4",
+            (_, Standard::Ansi) => "1/4-20",
         };
-        let size = if kind.sizes().contains(&size) { size } else { kind.sizes()[0] };
+        let sizes = kind.sizes_in(st);
+        let size = if sizes.contains(&size) { size } else { sizes[0] };
         let lengths = Spec::new(kind, size, 0.0).lengths();
         let length = lengths.iter().copied().find(|l| *l >= 16.0).or(lengths.last().copied()).unwrap_or(0.0);
         Spec::new(kind, size, length)
+    }
+
+    /// Metric or inch, by its size.
+    pub fn standard(&self) -> Standard {
+        if is_inch(&self.size) { Standard::Ansi } else { Standard::Iso }
+    }
+
+    /// A length as its standard writes it: "16 mm", "1-1/4 in".
+    pub fn length_text(&self, l: f64) -> String {
+        match self.standard() {
+            Standard::Iso => format!("{} mm", fmt(l)),
+            Standard::Ansi => format!("{} in", inch_text(l)),
+        }
     }
 
     /// Nominal diameter: of the thread, the pin, or the bearing's bore.
@@ -290,30 +471,43 @@ impl Spec {
             Kind::DowelPin => ((2.0 * d).max(4.0), (10.0 * d).min(100.0)),
             _ => (0.0, 0.0),
         };
-        LENGTHS.iter().copied().filter(|l| *l >= lo - 1e-9 && *l <= hi + 1e-9).collect()
+        let all: Vec<f64> = if self.standard() == Standard::Ansi { LENGTHS_INCH.iter().map(|l| l * MM).collect() } else { LENGTHS.to_vec() };
+        all.into_iter().filter(|l| *l >= lo - 1e-9 && *l <= hi + 1e-9).collect()
     }
 
     /// Everything about it is in the tables.
     pub fn valid(&self) -> Result<(), String> {
         if !self.kind.sizes().contains(&self.size.as_str()) {
-            return Err(format!("{} {} is not made in size {}. Sizes: {}.", self.kind.label(), self.kind.standard(), self.size, self.kind.sizes().join(", ")));
+            return Err(format!("{} is not made in size {}. Sizes: {}.", self.kind.label(), self.size, self.kind.sizes().join(", ")));
         }
         if self.kind.has_length() && !self.lengths().iter().any(|l| (l - self.length).abs() < 1e-6) {
-            let l: Vec<String> = self.lengths().iter().map(|l| fmt(*l)).collect();
-            return Err(format!("{} {} is not made {} mm long. Lengths: {}.", self.kind.label(), self.size, fmt(self.length), l.join(", ")));
+            let l: Vec<String> = self.lengths().iter().map(|l| self.length_text(*l)).collect();
+            return Err(format!("{} {} is not made {} long ({} mm). Lengths: {}.", self.kind.label(), self.size, self.length_text(self.length), fmt(self.length), l.join(", ")));
         }
         Ok(())
     }
 
-    /// "Socket Head Cap Screw ISO 4762 M5 x 16".
+    /// "Socket Head Cap Screw ISO 4762 M5 x 16", "... ASME B18.3 1/4-20 x 1".
     pub fn name(&self) -> String {
+        let st = self.standard();
+        let long = |l: f64| if st == Standard::Ansi { inch_text(l) } else { fmt(l) };
         let size = match self.kind {
-            Kind::DowelPin => format!("{} x {}", fmt(self.diameter()), fmt(self.length)),
-            _ if self.kind.has_length() => format!("{} x {}", self.size, fmt(self.length)),
-            Kind::BallBearing => self.size.clone(),
+            Kind::DowelPin if st == Standard::Iso => format!("{} x {}", fmt(self.diameter()), fmt(self.length)),
+            _ if self.kind.has_length() => format!("{} x {}", self.size, long(self.length)),
             _ => self.size.clone(),
         };
-        format!("{} {} {}", self.kind.label(), self.kind.standard(), size)
+        format!("{} {} {}", self.kind.label(), self.kind.standard_in(st), size)
+    }
+
+    /// Half the angle of a countersunk head: 45° (ISO, 90°) or 41° (inch,
+    /// 82°).
+    fn csk_half(&self) -> f64 {
+        if self.standard() == Standard::Ansi { 41f64.to_radians() } else { 45f64.to_radians() }
+    }
+
+    /// The height of a countersunk head.
+    fn csk_height(&self) -> f64 {
+        (self.outside() - self.diameter()) / 2.0 / self.csk_half().tan()
     }
 
     /// The round face a mate holds on to: radius, and the middle of the face
@@ -410,7 +604,7 @@ impl Spec {
             Kind::CountersunkScrew => {
                 let m = metric(&self.size).unwrap();
                 let [dk, s, t] = m.csk;
-                let k = (dk - d) / 2.0;
+                let k = self.csk_height();
                 let thread = self.thread_from(l - k);
                 let rt = self.thread_radius();
                 // The shank up to the cone under the head.
@@ -523,7 +717,7 @@ impl Spec {
         let plain = match self.kind {
             Kind::SocketHeadCapScrew | Kind::ButtonHeadScrew | Kind::HexBolt => self.thread_from(self.length) < self.length - 1e-9,
             Kind::CountersunkScrew => {
-                let k = (self.outside() - self.diameter()) / 2.0;
+                let k = self.csk_height();
                 self.thread_from(self.length - k) < self.length - k - 1e-9
             }
             _ => false,
@@ -547,18 +741,47 @@ impl Spec {
     /// `hole`: through which it passes, or which is drilled for its thread.
     /// The best size and how far off the hole is from what it should be.
     pub fn size_for_hole(kind: Kind, hole: f64) -> Option<(String, f64)> {
+        Spec::size_for_hole_in(kind, hole, None)
+    }
+
+    /// The same, of one standard only, or of either.
+    pub fn size_for_hole_in(kind: Kind, hole: f64, st: Option<Standard>) -> Option<(String, f64)> {
+        Spec::size_for(kind, hole, st, None)
+    }
+
+    /// The same, knowing whether the hole is blind (so tapped: a tap drill
+    /// is likelier than a clearance) or goes through.
+    pub fn size_for(kind: Kind, hole: f64, st: Option<Standard>, blind: Option<bool>) -> Option<(String, f64)> {
+        let (tap, clear) = match blind {
+            Some(true) => (0.0, 0.03),
+            Some(false) => (0.03, 0.0),
+            None => (0.0, 0.0),
+        };
+        let inch: Vec<bool> = match st {
+            Some(s) => vec![s == Standard::Ansi],
+            None => vec![false, true],
+        };
+        let best = |v: Vec<(String, f64)>| v.into_iter().min_by(|a, b| a.1.total_cmp(&b.1));
         match kind {
-            Kind::DowelPin => PINS.iter().map(|p| (p.0.to_string(), (p.1 - hole).abs())).min_by(|a, b| a.1.total_cmp(&b.1)),
-            Kind::BallBearing => BEARINGS.iter().map(|b| (b.0.to_string(), (b.2 - hole).abs())).min_by(|a, b| a.1.total_cmp(&b.1)),
+            Kind::DowelPin => best(inch.iter().flat_map(|i| pins(*i)).map(|p| (p.0.to_string(), (p.1 - hole).abs())).collect()),
+            Kind::BallBearing => best(inch.iter().flat_map(|i| bearings(*i)).map(|b| (b.0.to_string(), (b.2 - hole).abs())).collect()),
             // Nominal, tapped and normal clearance first; close and loose
             // clearances count a little less.
-            k => METRIC.iter().filter(|m| k.fits(m)).map(|m| (m.name.to_string(), [(m.d, 0.0), (m.holes[0], 0.0), (m.holes[1], 0.02), (m.holes[2], 0.0), (m.holes[3], 0.05)].iter().map(|(x, p)| (x - hole).abs() + p).fold(f64::MAX, f64::min))).min_by(|a, b| a.1.total_cmp(&b.1)),
+            k => best(inch.iter().flat_map(|i| threads(*i)).filter(|m| k.fits(m)).map(|m| (m.name.to_string(), [(m.d, 0.0), (m.holes[0], tap), (m.holes[1], 0.02 + clear), (m.holes[2], clear), (m.holes[3], 0.05 + clear)].iter().map(|(x, p)| (x - hole).abs() + p).fold(f64::MAX, f64::min))).collect()),
         }
     }
 
     /// The bearing that fits on a shaft of this diameter (its bore).
     pub fn bearing_for_shaft(shaft: f64) -> Option<(String, f64)> {
-        BEARINGS.iter().map(|b| (b.0.to_string(), (b.1 - shaft).abs())).min_by(|a, b| a.1.total_cmp(&b.1))
+        Spec::bearing_for_shaft_in(shaft, None)
+    }
+
+    pub fn bearing_for_shaft_in(shaft: f64, st: Option<Standard>) -> Option<(String, f64)> {
+        let inch: Vec<bool> = match st {
+            Some(s) => vec![s == Standard::Ansi],
+            None => vec![false, true],
+        };
+        inch.iter().flat_map(|i| bearings(*i)).map(|b| (b.0.to_string(), (b.1 - shaft).abs())).min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The standard length nearest to `want`: the next longer, or with

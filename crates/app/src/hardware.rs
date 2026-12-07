@@ -6,7 +6,7 @@
 
 use bevy::math::{DVec3, Vec2};
 use bevy_egui::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
-use mendy_document::hardware::{Category, Kind, Spec};
+use mendy_document::hardware::{Category, Kind, Spec, Standard};
 
 use crate::assembly::fasten::{self, Stack};
 use crate::icons::Icon;
@@ -19,6 +19,9 @@ const INK: Color32 = Color32::from_rgb(25, 28, 34);
 /// What the pane holds between frames.
 pub struct State {
     pub open: bool,
+    /// ISO (metric) or ANSI (inch); `standard_set` once chosen by hand.
+    pub standard: Standard,
+    pub standard_set: bool,
     /// The kind chosen in the list.
     pub kind: Kind,
     /// None: sized from the hole it is dropped on.
@@ -42,13 +45,15 @@ impl Default for State {
     fn default() -> Self {
         State {
             open: false,
+            standard: Standard::Iso,
+            standard_set: false,
             kind: Kind::SocketHeadCapScrew,
             size: None,
             length: None,
             stack: Stack::alone(),
             drag: None,
             smart_kind: None,
-            smart_stack: Stack { top_washer: Some(Kind::Washer), bottom_washer: Some(Kind::Washer), nut: Some(Kind::HexNut) },
+            smart_stack: Stack { top_washer: Some(Kind::Washer), bottom_washer: Some(Kind::Washer), nut: Some(Kind::HexNut), standard: None },
             smart_open: false,
             edit: None,
             job: None,
@@ -67,14 +72,30 @@ pub enum Job {
 
 /// Opens the pane (Smart Fasteners: on its part of it).
 pub fn open(cad: &mut Cad, smart: bool) {
+    // Inch hardware in an inch document, until chosen by hand.
+    if !cad.hw.standard_set {
+        let units = cad.asm.as_ref().map_or(cad.doc.units, |a| a.a.units);
+        let inch = matches!(units.length, mendy_document::units::Length::Inch | mendy_document::units::Length::Foot);
+        set_standard(cad, if inch { Standard::Ansi } else { Standard::Iso });
+    }
     cad.hw.open = true;
     cad.looks_pane = false;
     cad.hw.smart_open |= smart;
 }
 
+fn set_standard(cad: &mut Cad, st: Standard) {
+    if cad.hw.standard != st {
+        cad.hw.size = None;
+        cad.hw.length = None;
+    }
+    cad.hw.standard = st;
+    cad.hw.stack.standard = Some(st);
+    cad.hw.smart_stack.standard = Some(st);
+}
+
 /// A piece of the chosen kind, of the size and length chosen, or the usual one.
 fn chosen(st: &State) -> Spec {
-    let mut s = Spec::default_of(st.kind);
+    let mut s = Spec::default_in(st.kind, st.standard);
     if let Some(size) = &st.size {
         s.size = size.clone();
         if st.kind.has_length() {
@@ -105,7 +126,15 @@ pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
                     }
                 });
             });
-            ui.label(RichText::new("ISO, metric. Drag a piece onto a hole: it is sized for the hole and mated. Drop it in open space to place it and mate it yourself.").weak().small());
+            ui.horizontal(|ui| {
+                for st in Standard::ALL {
+                    if ui.selectable_label(cad.hw.standard == st, st.label()).clicked() {
+                        set_standard(cad, st);
+                        cad.hw.standard_set = true;
+                    }
+                }
+            });
+            ui.label(RichText::new("Drag a piece onto a hole: it is sized for the hole and mated. Drop it in open space to place it and mate it yourself.").weak().small());
         });
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -141,7 +170,7 @@ fn library(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(26.0, 26.0)), kind);
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y - 7.0), Align2::LEFT_CENTER, kind.label(), FontId::proportional(12.5), INK);
-                    ui.painter().text(pos2(r.left() + 40.0, r.center().y + 8.0), Align2::LEFT_CENTER, kind.standard(), FontId::proportional(10.5), Color32::from_rgb(110, 116, 128));
+                    ui.painter().text(pos2(r.left() + 40.0, r.center().y + 8.0), Align2::LEFT_CENTER, kind.standard_in(cad.hw.standard), FontId::proportional(10.5), Color32::from_rgb(110, 116, 128));
                     let resp = resp.on_hover_text(if cad.in_assembly() { "Drag onto a hole: it is sized and mated. Drop it on a face or in open space to mate it yourself." } else { "Choose it, then Open as Part. Hardware is dragged into assemblies." });
                     if resp.clicked() || resp.drag_started() {
                         if cad.hw.kind != kind {
@@ -165,17 +194,13 @@ fn size_label(s: &Option<String>) -> String {
     s.clone().unwrap_or_else(|| "From the hole".into())
 }
 
-fn length_label(l: Option<f64>) -> String {
-    l.map_or_else(|| "From the hole".into(), |l| format!("{} mm", crate::scene::fmt_num(l)))
-}
-
-fn kind_choice(ui: &mut egui::Ui, id: &str, label: &str, v: &mut Option<Kind>, kinds: &[Kind]) {
+fn kind_choice(ui: &mut egui::Ui, id: &str, label: &str, v: &mut Option<Kind>, kinds: &[Kind], st: Standard) {
     ui.horizontal(|ui| {
         ui.label(label);
         egui::ComboBox::from_id_salt(id).selected_text(v.map_or("None", |k| k.label())).width(150.0).show_ui(ui, |ui| {
             ui.selectable_value(v, None, "None");
             for k in kinds {
-                ui.selectable_value(v, Some(*k), format!("{} ({})", k.label(), k.standard()));
+                ui.selectable_value(v, Some(*k), format!("{} ({})", k.label(), k.standard_in(st)));
             }
         });
     });
@@ -193,21 +218,22 @@ fn options(ui: &mut egui::Ui, cad: &mut Cad) {
                 if auto {
                     ui.selectable_value(&mut cad.hw.size, None, "From the hole");
                 }
-                for s in kind.sizes() {
+                for s in kind.sizes_in(cad.hw.standard) {
                     ui.selectable_value(&mut cad.hw.size, Some(s.to_string()), s);
                 }
             });
             ui.end_row();
             if kind.has_length() {
                 ui.label("Length");
-                let lengths = Spec::new(kind, &chosen(&cad.hw).size, 0.0).lengths();
-                let shown = if auto { length_label(cad.hw.length) } else { format!("{} mm", crate::scene::fmt_num(chosen(&cad.hw).length)) };
+                let probe = Spec::new(kind, &chosen(&cad.hw).size, 0.0);
+                let lengths = probe.lengths();
+                let shown = if auto { cad.hw.length.map_or_else(|| "From the hole".into(), |l| probe.length_text(l)) } else { probe.length_text(chosen(&cad.hw).length) };
                 egui::ComboBox::from_id_salt("hw_length").selected_text(shown).width(130.0).show_ui(ui, |ui| {
                     if auto {
                         ui.selectable_value(&mut cad.hw.length, None, "From the hole");
                     }
                     for l in lengths {
-                        ui.selectable_value(&mut cad.hw.length, Some(l), format!("{} mm", crate::scene::fmt_num(l)));
+                        ui.selectable_value(&mut cad.hw.length, Some(l), probe.length_text(l));
                     }
                 });
                 ui.end_row();
@@ -215,10 +241,11 @@ fn options(ui: &mut egui::Ui, cad: &mut Cad) {
         });
         if kind.is_screw() && !kind.flush() && auto {
             let washers = [Kind::Washer, Kind::LargeWasher];
-            kind_choice(ui, "hw_top", "Under the head", &mut cad.hw.stack.top_washer, &washers);
-            kind_choice(ui, "hw_nut", "Nut (through)", &mut cad.hw.stack.nut, &[Kind::HexNut, Kind::LockNut]);
+            let st = cad.hw.standard;
+            kind_choice(ui, "hw_top", "Under the head", &mut cad.hw.stack.top_washer, &washers, st);
+            kind_choice(ui, "hw_nut", "Nut (through)", &mut cad.hw.stack.nut, &[Kind::HexNut, Kind::LockNut], st);
             if cad.hw.stack.nut.is_some() {
-                kind_choice(ui, "hw_bottom", "Under the nut", &mut cad.hw.stack.bottom_washer, &washers);
+                kind_choice(ui, "hw_bottom", "Under the nut", &mut cad.hw.stack.bottom_washer, &washers, st);
             }
         }
         if auto {
@@ -271,7 +298,7 @@ fn edit_panel(ui: &mut egui::Ui, cad: &mut Cad) {
         egui::Grid::new("hw_edit").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Size");
             egui::ComboBox::from_id_salt("hw_edit_size").selected_text(spec.size.clone()).width(130.0).show_ui(ui, |ui| {
-                for s in spec.kind.sizes() {
+                for s in spec.kind.sizes_in(spec.standard()) {
                     if ui.selectable_label(spec.size == s, s).clicked() {
                         spec.size = s.to_string();
                         if spec.kind.has_length() {
@@ -283,9 +310,10 @@ fn edit_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             ui.end_row();
             if spec.kind.has_length() {
                 ui.label("Length");
-                egui::ComboBox::from_id_salt("hw_edit_length").selected_text(format!("{} mm", crate::scene::fmt_num(spec.length))).width(130.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("hw_edit_length").selected_text(spec.length_text(spec.length)).width(130.0).show_ui(ui, |ui| {
                     for l in spec.lengths() {
-                        ui.selectable_value(&mut spec.length, l, format!("{} mm", crate::scene::fmt_num(l)));
+                        let text = spec.length_text(l);
+                        ui.selectable_value(&mut spec.length, l, text);
                     }
                 });
                 ui.end_row();
@@ -326,15 +354,16 @@ fn smart_panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 egui::ComboBox::from_id_salt("hw_smart_kind").selected_text(cad.hw.smart_kind.map_or("By the hole", |k| k.label())).width(150.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut cad.hw.smart_kind, None, "By the hole");
                     for k in &screws {
-                        ui.selectable_value(&mut cad.hw.smart_kind, Some(*k), format!("{} ({})", k.label(), k.standard()));
+                        ui.selectable_value(&mut cad.hw.smart_kind, Some(*k), format!("{} ({})", k.label(), k.standard_in(cad.hw.standard)));
                     }
                 });
             });
             let washers = [Kind::Washer, Kind::LargeWasher];
-            kind_choice(ui, "hw_smart_top", "Under the head", &mut cad.hw.smart_stack.top_washer, &washers);
-            kind_choice(ui, "hw_smart_nut", "Nut (through)", &mut cad.hw.smart_stack.nut, &[Kind::HexNut, Kind::LockNut]);
+            let st = cad.hw.standard;
+            kind_choice(ui, "hw_smart_top", "Under the head", &mut cad.hw.smart_stack.top_washer, &washers, st);
+            kind_choice(ui, "hw_smart_nut", "Nut (through)", &mut cad.hw.smart_stack.nut, &[Kind::HexNut, Kind::LockNut], st);
             if cad.hw.smart_stack.nut.is_some() {
-                kind_choice(ui, "hw_smart_bottom", "Under the nut", &mut cad.hw.smart_stack.bottom_washer, &washers);
+                kind_choice(ui, "hw_smart_bottom", "Under the nut", &mut cad.hw.smart_stack.bottom_washer, &washers, st);
             }
             let comps: Vec<u32> = {
                 let asm = cad.asm.as_ref();
@@ -433,9 +462,12 @@ pub fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel) {
                 // Not a hole: where it fell, standing on the face, or
                 // upright in open space, to be mated later.
                 None => {
-                    let mut spec = Spec::default_of(kind);
+                    let mut spec = Spec::default_in(kind, stack.standard.unwrap_or_default());
                     if let Some(s) = size {
                         spec.size = s;
+                        if kind.has_length() {
+                            spec.length = spec.length_for(spec.length, false).unwrap_or(spec.length);
+                        }
                     }
                     if let Some(l) = length {
                         spec.length = l;

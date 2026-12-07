@@ -129,6 +129,7 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
   - Options: `size`, `length`, `top_washer`, `nut`, `bottom_washer`.
 - **Every hole at once.** `smart_fasteners {"top_washer":"plain washer","nut":"hex nut","bottom_washer":"plain washer"}` fills every free round hole.
   - Countersinks get countersunk screws; counterbores and blind holes get socket head cap screws; plain through holes get hex screws.
+- **Inch.** `"standard":"ansi"` takes ANSI inch sizes (ASME B18.3, B18.2.1, B18.2.2, B18.22.1): `size` like `"1/4-20"` or `"#10-24"`, pins `"1/4"`, bearings `"R8"`. `length` stays in mm, or is written `"1.25 in"`. Left out, the size is whichever fits the hole best.
 - **Kinds:**
   - socket head cap screw (ISO 4762)
   - button head screw (ISO 7380)

@@ -633,6 +633,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Inch plates, 1/2 in thick, drilled for 1/4-20: ANSI hardware fills them.
+    #[test]
+    fn inch_hardware() {
+        let dir = std::env::temp_dir().join(format!("mendy-hw3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        let (t, clear, tap) = (12.7, 0.266 * 25.4, 0.201 * 25.4);
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "center": [0, 0, t / 2.0], "size": [80, 40, t] }));
+        ai.ok("hole", json!({ "position": [-25, 0, t], "diameter": clear }));
+        ai.ok("hole", json!({ "position": [0, 0, t], "diameter": clear, "kind": "counterbore", "head_diameter": 0.4375 * 25.4, "head_depth": 0.27 * 25.4 }));
+        ai.ok("hole", json!({ "position": [25, 0, t], "diameter": clear, "kind": "countersink", "head_diameter": 0.53 * 25.4, "head_angle_deg": 82 }));
+        ai.ok("save_document", json!({ "path": file("Top.mendy") }));
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "center": [0, 0, t / 2.0], "size": [80, 40, t] }));
+        ai.ok("hole", json!({ "positions": [[-25, 0, t], [25, 0, t]], "diameter": clear }));
+        ai.ok("hole", json!({ "position": [0, 0, t], "diameter": tap, "depth": 10 }));
+        ai.ok("save_document", json!({ "path": file("Base.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Top.mendy"), "position": [0, 0, t], "fixed": true }));
+        let r = ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 2.0 * t], "standard": "ansi" }));
+        let name = r["added"][0].as_str().unwrap().to_string();
+        assert!(name.starts_with("Socket Head Cap Screw ASME B18.3 1/4-20 x "), "{r}");
+        let r = ai.ok("smart_fasteners", json!({ "standard": "ansi", "top_washer": "plain washer", "bottom_washer": "plain washer", "nut": "hex nut" }));
+        assert_eq!(r["holes_filled"], 2, "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let names: Vec<String> = s["components"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.iter().any(|n| n.starts_with("Hex Screw ASME B18.2.1 1/4-20 x ")), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Countersunk Screw ASME B18.3 1/4-20 x ")), "{names:?}");
+        assert_eq!(names.iter().filter(|n| n.starts_with("Hex Nut ASME B18.2.2 1/4-20")).count(), 2, "{names:?}");
+        assert!(names.iter().filter(|n| n.starts_with("Plain Washer")).all(|n| n.contains("ASME")), "{names:?}");
+        // Nothing overlaps but the thread in the tapped hole.
+        let c = ai.ok("check_interference", json!({}));
+        for o in c["overlaps"].as_array().unwrap() {
+            let pair = format!("{} {}", o["a"], o["b"]);
+            assert!(pair.contains("Socket") && pair.contains("Base"), "{c}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn bearings_and_pins() {
         let dir = std::env::temp_dir().join(format!("mendy-hw2-{}", std::process::id()));

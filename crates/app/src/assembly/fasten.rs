@@ -277,11 +277,13 @@ pub struct Stack {
     pub top_washer: Option<Kind>,
     pub bottom_washer: Option<Kind>,
     pub nut: Option<Kind>,
+    /// Sizes of this standard only; None: whichever fits the hole best.
+    pub standard: Option<mendy_document::hardware::Standard>,
 }
 
 impl Stack {
     pub fn alone() -> Stack {
-        Stack { top_washer: None, bottom_washer: None, nut: None }
+        Stack { top_washer: None, bottom_washer: None, nut: None, standard: None }
     }
 }
 
@@ -316,7 +318,7 @@ fn standing(at: DVec3, up: DVec3) -> Pose {
 /// The pieces for a hole: `kind`, sized for it, with its stack.
 pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>) -> Result<Vec<Fit>, String> {
     let d = 2.0 * h.radius;
-    let (size, off) = Spec::size_for_hole(kind, d).ok_or("No size fits this hole.")?;
+    let (size, off) = Spec::size_for(kind, d, stack.standard, Some(h.bottom.is_some())).ok_or("No size fits this hole.")?;
     if off > 0.06 * d + 0.2 {
         return Err(format!("No {} fits a hole of {:.2} mm.", kind.label(), d));
     }
