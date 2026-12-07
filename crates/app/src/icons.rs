@@ -896,3 +896,148 @@ pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>
     }
     resp.on_hover_text(tip)
 }
+
+/// The picture for a menu item, found from its words, like the icons
+/// SolidWorks puts beside its menu items. None leaves the place empty.
+pub fn menu_icon(text: &str) -> Option<Icon> {
+    let t = text.split("   ").next().unwrap_or(text).trim().trim_end_matches("...").trim().to_lowercase();
+    let t = t.as_str();
+    let has = |w: &str| t.contains(w);
+    Some(match t {
+        _ if t.starts_with("new part") => Icon::Part,
+        _ if t.starts_with("new assembly") => Icon::Assembly,
+        _ if t.starts_with("new drawing") || has("make drawing") || t == "standard 3 view" => Icon::Drawing,
+        _ if t.starts_with("new") => Icon::New,
+        _ if has("make assembly") => Icon::Assembly,
+        _ if t.starts_with("open") || has("open source part") => Icon::Open,
+        _ if t.starts_with("save") || has("download") => Icon::Save,
+        _ if t.starts_with("export") || t.starts_with("import") => Icon::Save,
+        _ if t.starts_with("undo") || has("roll back") => Icon::Undo,
+        _ if t.starts_with("redo") || has("roll to end") => Icon::Redo,
+        _ if t.starts_with("rebuild") => Icon::Rebuild,
+        _ if t.starts_with("delete") || t.starts_with("remove") || t == "clear" || has("clear list") || has("clear selections") => Icon::Cross,
+        _ if has("comment for ai") || t.starts_with("ai ") || t == "ai assistant" => Icon::Wizard,
+        _ if t.starts_with("hide") || t.starts_with("show") || t.starts_with("isolate") => Icon::Eye,
+        _ if has("suppress") => Icon::Body,
+        _ if has("zoom to fit") => Icon::Fit,
+        _ if has("normal to") || has("view orientation") || t == "front" || t == "back" || t == "top" || t == "bottom" || t == "left" || t == "right" || t == "isometric" || t == "trimetric" || t == "dimetric" => Icon::ViewCube,
+        _ if has("edit sketch plane") || t.starts_with("plane") || has("mid plane") => Icon::Plane,
+        _ if has("exit sketch") => Icon::ExitSketch,
+        _ if has("sketch") && !has("pattern") && !has("repair") => Icon::Sketch,
+        _ if has("repair") => Icon::Check2,
+        _ if has("edit feature") || t.starts_with("options") || has("settings") || has("preferences") => Icon::Options,
+        _ if has("appearance") => Icon::Appearance,
+        _ if has("decal") => Icon::Decal,
+        _ if has("scene") => Icon::Scene,
+        _ if has("render") || has("photo") => Icon::Render,
+        _ if has("material") => Icon::Material,
+        _ if has("equation") => Icon::Equation,
+        _ if has("mass properties") => Icon::MassProps,
+        _ if has("measure") => Icon::Measure,
+        _ if has("section") => Icon::Section,
+        _ if has("hardware") || has("fastener") => Icon::Thread,
+        _ if has("hole") => Icon::Hole,
+        _ if t.starts_with("mate") => Icon::Mate,
+        _ if has("insert component") => Icon::InsertPart,
+        _ if has("explode") => Icon::Explode,
+        _ if has("motion") || has("motor") => Icon::Motor,
+        _ if has("move/copy") || t.starts_with("move") => Icon::CopyBody,
+        _ if has("body") || has("bodies") => Icon::Body,
+        _ if has("cut") && has("extrude") => Icon::Cut,
+        _ if has("cut") && has("revolve") => Icon::RevolveCut,
+        _ if has("cut") && has("sweep") => Icon::SweepCut,
+        _ if has("cut") && has("loft") => Icon::LoftCut,
+        _ if has("extrude") => Icon::Extrude,
+        _ if has("revolve") => Icon::Revolve,
+        _ if has("sweep") => Icon::Sweep,
+        _ if has("loft") => Icon::Loft,
+        _ if has("fillet") => Icon::Fillet,
+        _ if has("chamfer") => Icon::Chamfer,
+        _ if has("shell") => Icon::Shell,
+        _ if has("split") => Icon::Split,
+        _ if has("rib") => Icon::Rib,
+        _ if has("thread") => Icon::Thread,
+        _ if has("wrap") => Icon::Wrap,
+        _ if has("indent") => Icon::Indent,
+        _ if has("flex") => Icon::Flex,
+        _ if has("scale") => Icon::Scale,
+        _ if has("combine") => Icon::Combine,
+        _ if has("thicken") => Icon::Thicken,
+        _ if has("flatten") => Icon::Flatten,
+        _ if has("mirror") => Icon::Mirror,
+        _ if has("circular") => Icon::CircularPattern,
+        _ if has("fill pattern") => Icon::FillPattern,
+        _ if has("pattern") => Icon::LinearPattern,
+        _ if has("helix") || has("spiral") => Icon::Helix,
+        _ if has("curve") => Icon::Curve,
+        _ if has("axis") => Icon::Axis,
+        _ if has("smart dimension") || has("model items") => Icon::SmartDim,
+        _ if has("trim") => Icon::Trim,
+        _ if t.starts_with("line") => Icon::Line,
+        _ if has("centerline") => Icon::Centerline,
+        _ if has("rectangle") => Icon::Rect,
+        _ if has("circle") => Icon::Circle,
+        _ if has("arc") => Icon::Arc,
+        _ if t.starts_with("point") => Icon::Point,
+        _ if t.starts_with("slot") => Icon::Slot,
+        _ if has("spline") => Icon::Spline,
+        _ if t.starts_with("text") || has("note") => Icon::Text,
+        _ if has("offset") => Icon::Offset,
+        _ if has("convert") => Icon::Convert,
+        _ if has("relation") => Icon::Relations,
+        _ if has("table") || has("bill of") || t == "sheet" || has("sheet format") => Icon::Drawing,
+        _ if t.starts_with("rename") || t.starts_with("edit") || has("copy path") => Icon::Text,
+        _ if t.starts_with("close") || t.starts_with("exit") || t == "cancel" => Icon::Cross,
+        _ if t == "ok" => Icon::Check,
+        _ if has("select") => Icon::Construction,
+        _ if has("keyboard") || has("about") || has("help") => Icon::Relations,
+        _ => return None,
+    })
+}
+
+/// A menu item with its icon in a column at the left and any shortcut at
+/// the right, found from its words.
+pub fn menu_item(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    menu_row(ui, menu_icon(text), true, text)
+}
+
+pub fn menu_item_on(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    menu_row(ui, menu_icon(text), enabled, text)
+}
+
+/// A menu item with a given icon.
+pub fn menu_row(ui: &mut egui::Ui, icon: Option<Icon>, enabled: bool, text: &str) -> egui::Response {
+    menu_row_with(ui, enabled, text, |p, r| {
+        if let Some(icon) = icon {
+            paint(p, r, icon, enabled);
+        }
+    })
+}
+
+/// A menu item whose picture is drawn by `picture` in a 16 × 16 square.
+pub fn menu_row_with(ui: &mut egui::Ui, enabled: bool, text: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
+    // "Save        Ctrl+S": the shortcut goes to the right.
+    let (label, keys) = match text.find("   ") {
+        Some(i) => (text[..i].trim(), text[i..].trim().trim_start_matches('(').trim_end_matches(')')),
+        None => (text, ""),
+    };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let vis = ui.visuals().clone();
+    let ink = if enabled { vis.widgets.inactive.fg_stroke.color } else { vis.weak_text_color() };
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), ink);
+    let k = ui.painter().layout_no_wrap(keys.to_string(), font, vis.weak_text_color());
+    let gutter = 26.0;
+    let w = gutter + g.size().x + if keys.is_empty() { 10.0 } else { 28.0 + k.size().x + 8.0 };
+    let h = (g.size().y + 6.0).max(22.0);
+    let resp = ui.allocate_response(vec2(w, h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let r = resp.rect;
+    if enabled && (resp.hovered() || resp.has_focus()) {
+        ui.painter().rect_filled(r, 3.0, vis.widgets.hovered.weak_bg_fill);
+    }
+    picture(ui.painter(), Rect::from_center_size(pos2(r.left() + gutter / 2.0, r.center().y), vec2(16.0, 16.0)));
+    ui.painter().galley(pos2(r.left() + gutter, r.center().y - g.size().y / 2.0), g, ink);
+    if !keys.is_empty() {
+        ui.painter().galley(pos2(r.right() - 8.0 - k.size().x, r.center().y - k.size().y / 2.0), k, ink);
+    }
+    resp
+}

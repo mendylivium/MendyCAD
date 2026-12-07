@@ -558,6 +558,118 @@ mod tests {
         assert!((angle - 30f64.to_radians()).abs() < 1e-9, "{angle}");
     }
 
+    /// Two plates: on top a through hole, a counterbore and a countersink;
+    /// below, through holes and a tapped blind hole under the counterbore.
+    fn plates(ai: &mut Ai, dir: &std::path::Path) {
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "center": [0, 0, 4], "size": [60, 40, 8] }));
+        ai.ok("hole", json!({ "position": [-20, 0, 8], "diameter": 5.5 }));
+        ai.ok("hole", json!({ "position": [0, 0, 8], "diameter": 5.5, "kind": "counterbore", "head_diameter": 10, "head_depth": 5 }));
+        ai.ok("hole", json!({ "position": [20, 0, 8], "diameter": 5.5, "kind": "countersink", "head_diameter": 10.4, "head_angle_deg": 90 }));
+        ai.ok("save_document", json!({ "path": file("Top.mendy") }));
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "center": [0, 0, 5], "size": [60, 40, 10] }));
+        ai.ok("hole", json!({ "positions": [[-20, 0, 10], [20, 0, 10]], "diameter": 5.5 }));
+        ai.ok("hole", json!({ "position": [0, 0, 10], "diameter": 4.2, "depth": 8 }));
+        ai.ok("save_document", json!({ "path": file("Base.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Top.mendy"), "position": [0, 0, 10], "fixed": true }));
+    }
+
+    /// The plates of `hardware_in_holes`, as an assembly in MENDY_PLATES, to try by hand.
+    #[test]
+    #[ignore]
+    fn plates_for_hardware() {
+        let dir = std::path::PathBuf::from(std::env::var("MENDY_PLATES").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ai = Ai::new();
+        plates(&mut ai, &dir);
+        ai.ok("save_document", json!({ "path": dir.join("Plates.mendyasm").to_string_lossy() }));
+    }
+
+    #[test]
+    fn hardware_in_holes() {
+        let dir = std::env::temp_dir().join(format!("mendy-hw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ai = Ai::new();
+        plates(&mut ai, &dir);
+        // In the counterbore, down into the tapped hole: M5, 10 long, flush.
+        let r = ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18] }));
+        assert_eq!(r["added"][0], "Socket Head Cap Screw ISO 4762 M5 x 10", "{r}");
+        assert_eq!(r["hole"]["counterbore"], true, "{r}");
+        assert!((r["hole"]["blind_depth"].as_f64().unwrap() - 11.0).abs() < 0.01, "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let screw = s["components"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap().starts_with("Socket")).unwrap().clone();
+        let at = screw["position"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>();
+        assert!(at[0].abs() < 1e-6 && at[1].abs() < 1e-6 && (at[2] - 13.0).abs() < 1e-6, "{screw}");
+        assert_eq!(s["mates"].as_array().unwrap().len(), 2, "{s}");
+        // The rest: a hex screw with washers and a nut through the plain
+        // holes, a countersunk one with a nut.
+        let r = ai.ok("smart_fasteners", json!({ "top_washer": "plain washer", "bottom_washer": "plain washer", "nut": "hex nut" }));
+        assert_eq!(r["holes_filled"], 2, "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let names: Vec<String> = s["components"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(r["components_added"], 7, "{r} {names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Hex Screw ISO 4017 M5 x 28")), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Countersunk Screw ISO 10642 M5 x 28")), "{names:?}");
+        assert_eq!(names.iter().filter(|n| n.starts_with("Hex Nut")).count(), 2, "{names:?}");
+        assert_eq!(names.iter().filter(|n| n.starts_with("Plain Washer")).count(), 3, "{names:?}");
+        // Nothing overlaps but the thread in the tapped hole.
+        let c = ai.ok("check_interference", json!({}));
+        for o in c["overlaps"].as_array().unwrap() {
+            let pair = format!("{} {}", o["a"], o["b"]);
+            assert!(pair.contains("Socket") && pair.contains("Base"), "{c}");
+        }
+        // Mates hold: the plates do not move, the screws are where they were.
+        let again = ai.ok("get_state", json!({}));
+        assert_eq!(again["components"], s["components"]);
+        // Saved and opened again, the hardware is still hardware.
+        ai.ok("save_document", json!({ "path": dir.join("Bolted.mendyasm").to_string_lossy() }));
+        ai.ok("open_document", json!({ "path": dir.join("Bolted.mendyasm").to_string_lossy(), "discard_changes": true }));
+        assert_eq!(ai.ok("get_state", json!({}))["components"].as_array().unwrap().len(), 10);
+        assert!(ai.0.asm.as_ref().unwrap().a.parts.iter().filter(|p| p.hardware.is_some()).count() >= 5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bearings_and_pins() {
+        let dir = std::env::temp_dir().join(format!("mendy-hw2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("box", json!({ "center": [0, 0, 6], "size": [60, 40, 12] }));
+        // A pocket for a 608 bearing over a smaller bore, and a blind hole for a pin.
+        ai.ok("hole", json!({ "position": [0, 0, 12], "diameter": 12, "kind": "counterbore", "head_diameter": 22, "head_depth": 7 }));
+        ai.ok("hole", json!({ "position": [20, 0, 12], "diameter": 6, "depth": 10 }));
+        ai.ok("save_document", json!({ "path": file("Housing.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Housing.mendy") }));
+        let r = ai.ok("insert_hardware", json!({ "kind": "bearing", "hole": [11, 0, 8] }));
+        assert_eq!(r["added"][0], "Deep Groove Ball Bearing ISO 15 608", "{r}");
+        let r = ai.ok("insert_hardware", json!({ "kind": "dowel pin", "hole": [24, 6, 12] }));
+        assert_eq!(r["added"][0], "Dowel Pin ISO 8734 6 x 16", "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let pos = |name: &str| s["components"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap().starts_with(name)).unwrap()["position"].clone();
+        // On the shoulder, 7 down; the pin's top 6 above the face.
+        assert_eq!(pos("Deep Groove"), json!([0.0, 0.0, 5.0]), "{s}");
+        assert_eq!(pos("Dowel Pin"), json!([20.0, 0.0, 18.0]), "{s}");
+        assert!(ai.ok("check_interference", json!({}))["overlaps"].as_array().unwrap().is_empty());
+        // Another size: the mates follow.
+        let comp = ai.0.asm.as_ref().unwrap().a.comps.iter().find(|c| crate::assembly::fasten::spec_of(&ai.0, c.id).is_some_and(|s| s.kind == mendy_document::hardware::Kind::DowelPin)).unwrap().id;
+        let spec = mendy_document::hardware::Spec::new(mendy_document::hardware::Kind::DowelPin, "6", 20.0);
+        crate::assembly::fasten::change_spec(&mut ai.0, &mut ai.1, comp, spec).unwrap();
+        let s = ai.ok("get_state", json!({}));
+        let pin = s["components"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap().starts_with("Dowel")).unwrap().clone();
+        assert!(pin["name"].as_str().unwrap().contains("6 x 20"), "{pin}");
+        assert_eq!(pin["position"], json!([20.0, 0.0, 22.0]), "{pin}");
+        // Not a hole: refused with a reason.
+        assert!(ai.fails("insert_hardware", json!({ "kind": "hex nut", "hole": [-25, 15, 12] })).contains("no round hole"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn global_variables_drive_the_design() {
         let mut ai = Ai::new();
@@ -651,7 +763,9 @@ mod tests {
         ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [100, 20, 0] }));
         let f = ai.ok("list_faces", json!({}));
         let round = |c: &str| f["faces"].as_array().unwrap().iter().find(|f| f["component"] == c && f["kind"] == "cylinder").unwrap()["index"].clone();
-        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": round("Plate<1>") }, "b": { "face": round("Pin<1>") } }));
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": round("Plate<1>") }, "b": { "face": round("Pin<1>") }, "lock_rotation": true }));
+        // Lock rotation keeps how the pin was turned.
+        assert!(ai.0.asm.as_ref().unwrap().a.mates[0].held.is_some());
         let s = ai.ok("get_state", json!({}));
         let at = s["components"][1]["position"].clone();
         assert!((at[0].as_f64().unwrap() - 30.0).abs() < 1e-6 && (at[1].as_f64().unwrap() - 20.0).abs() < 1e-6, "{at}");

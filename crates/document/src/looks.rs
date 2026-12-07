@@ -19,10 +19,12 @@ pub enum Pattern {
     Cast,
     Mesh,
     Stripes,
+    /// A cosmetic thread: rings a pitch apart, along a round face.
+    Thread,
 }
 
 impl Pattern {
-    pub const ALL: [(Pattern, &'static str); 12] = [
+    pub const ALL: [(Pattern, &'static str); 13] = [
         (Pattern::Brushed, "Brushed"),
         (Pattern::Wood, "Wood grain"),
         (Pattern::Carbon, "Carbon fiber"),
@@ -35,6 +37,7 @@ impl Pattern {
         (Pattern::Cast, "Cast"),
         (Pattern::Mesh, "Perforated"),
         (Pattern::Stripes, "Stripes"),
+        (Pattern::Thread, "Thread"),
     ];
     pub fn name(self) -> &'static str {
         Pattern::ALL.iter().find(|p| p.0 == self).map_or("", |p| p.1)
@@ -375,6 +378,11 @@ pub fn shade(p: Pattern, u: f32, v: f32) -> f32 {
             if d < 0.27 { 0.06 } else if d < 0.31 { 0.5 } else { 1.0 }
         }
         Pattern::Stripes => if ((u + v) * 2.0).rem_euclid(1.0) < 0.5 { 1.0 } else { 0.05 },
+        // Crests bright, roots dark, one pitch per tile.
+        Pattern::Thread => {
+            let t = (v.rem_euclid(1.0) - 0.5).abs() * 2.0;
+            0.3 + 0.7 * (1.0 - t).powf(0.7)
+        }
     }
 }
 

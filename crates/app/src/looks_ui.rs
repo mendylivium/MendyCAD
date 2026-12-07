@@ -459,11 +459,11 @@ fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
         todo = Some((None, false));
     }
     r.context_menu(|ui| {
-        if ui.button("Edit Appearance").clicked() {
+        if crate::icons::menu_item(ui, "Edit Appearance").clicked() {
             todo = Some((None, false));
             ui.close();
         }
-        if ui.button("Remove Appearance").clicked() {
+        if crate::icons::menu_item(ui, "Remove Appearance").clicked() {
             todo = Some((None, true));
             ui.close();
         }
@@ -488,11 +488,11 @@ fn appearances(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some((Some(i), false));
         }
         r.context_menu(|ui| {
-            if ui.button("Edit Appearance").clicked() {
+            if crate::icons::menu_item(ui, "Edit Appearance").clicked() {
                 todo = Some((Some(i), false));
                 ui.close();
             }
-            if ui.button("Remove Appearance").clicked() {
+            if crate::icons::menu_item(ui, "Remove Appearance").clicked() {
                 todo = Some((Some(i), true));
                 ui.close();
             }
@@ -613,11 +613,11 @@ fn decals(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some((d.id, false));
         }
         r.context_menu(|ui| {
-            if ui.button("Edit Decal").clicked() {
+            if crate::icons::menu_item(ui, "Edit Decal").clicked() {
                 todo = Some((d.id, false));
                 ui.close();
             }
-            if ui.button("Delete").clicked() {
+            if crate::icons::menu_item(ui, "Delete").clicked() {
                 todo = Some((d.id, true));
                 ui.close();
             }

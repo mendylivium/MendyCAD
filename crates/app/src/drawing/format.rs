@@ -17,7 +17,7 @@ pub(super) fn allowed(t: Tool) -> bool {
 }
 
 pub(super) fn menu_item(ui: &mut egui::Ui, dwg: &mut Dwg) {
-    if ui.button(if dwg.format { "Edit Sheet" } else { "Edit Sheet Format" }).clicked() {
+    if crate::icons::menu_item(ui, if dwg.format { "Edit Sheet" } else { "Edit Sheet Format" }).clicked() {
         let on = !dwg.format;
         dwg.edit_format(on);
         ui.close();
@@ -139,7 +139,7 @@ pub(super) fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, i
                 ui.menu_button("Link to Property...", |ui| {
                     egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                         for (name, label) in PROPS {
-                            if ui.button(label).clicked() {
+                            if crate::icons::menu_item(ui, label).clicked() {
                                 if text == "NOTE" {
                                     text.clear();
                                 }

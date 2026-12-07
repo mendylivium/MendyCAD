@@ -119,6 +119,30 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
 - `reference_plane {"base", "offset"}`
 - **Other features.** Many more (sweep, loft, helix, wrap, thread, sheet metal, surfaces and others) are made with `add_feature`. `list_commands {"filter": word}` finds them, and `describe_command {"commands":["feature:Wrap"]}` gives a working example to change.
 
+## Assemblies: hardware (screws, nuts, washers, pins, bearings)
+
+- **One piece.** `insert_hardware {"kind":"socket head cap screw", "hole":[x,y,z]}` puts standard ISO hardware into a hole.
+  - `hole` is a point on the face around the hole, on the side it goes in from.
+  - The piece is sized for the hole: clearance, tapped, or a bearing's bore.
+  - Its length comes from the material: into a blind hole as long as fits, through a stack with room for a nut.
+  - It is mated (concentric and coincident) and sits in counterbores and countersinks.
+  - Options: `size`, `length`, `top_washer`, `nut`, `bottom_washer`.
+- **Every hole at once.** `smart_fasteners {"top_washer":"plain washer","nut":"hex nut","bottom_washer":"plain washer"}` fills every free round hole.
+  - Countersinks get countersunk screws; counterbores and blind holes get socket head cap screws; plain through holes get hex screws.
+- **Kinds:**
+  - socket head cap screw (ISO 4762)
+  - button head screw (ISO 7380)
+  - countersunk screw (ISO 10642)
+  - hex bolt (ISO 4014)
+  - hex screw (ISO 4017)
+  - set screw (ISO 4026)
+  - hex nut (ISO 4032)
+  - nylon lock nut (ISO 10511)
+  - plain washer (ISO 7089)
+  - large washer (ISO 7093)
+  - dowel pin (ISO 8734)
+  - deep groove ball bearing (608, 6201...)
+
 ## Worked example: a plate with four counterbored holes that follows its variables
 
 One batch, in an empty part:

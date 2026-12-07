@@ -222,7 +222,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                 let mut item = |ui: &mut egui::Ui, text: &str, a: Act| {
-                    if ui.button(text).clicked() {
+                    if crate::icons::menu_item(ui, text).clicked() {
                         *act = a;
                         ui.close();
                     }
@@ -244,79 +244,79 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                     ui.separator();
                     item(ui, "Save Sheet Format...", Act::SaveFormat);
                     item(ui, "Load Sheet Format...", Act::LoadFormat);
-                    if !platform::WEB && ui.button("Exit").clicked() {
+                    if !platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
                 });
                 ui.menu_button("Edit", |ui| {
                     item(ui, "Undo   Ctrl+Z", Act::Undo);
                     item(ui, "Redo   Ctrl+Y", Act::Redo);
-                    if ui.button("Rebuild   Ctrl+B").clicked() {
+                    if crate::icons::menu_item(ui, "Rebuild   Ctrl+B").clicked() {
                         cad.needs_rebuild = true;
                         ui.close();
                     }
-                    if ui.button("Delete    Del").clicked() {
+                    if crate::icons::menu_item(ui, "Delete    Del").clicked() {
                         delete(dwg);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button(if dwg.format { "Sheet" } else { "Sheet Format" }).clicked() {
+                    if crate::icons::menu_item(ui, if dwg.format { "Sheet" } else { "Sheet Format" }).clicked() {
                         let on = !dwg.format;
                         dwg.edit_format(on);
                         ui.close();
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    if ui.button("Zoom to Fit    F").clicked() {
+                    if crate::icons::menu_item(ui, "Zoom to Fit    F").clicked() {
                         dwg.fit = true;
                         ui.close();
                     }
-                    if ui.button(if cad.in_assembly() { "Assembly" } else { "Part" }).clicked() {
+                    if crate::icons::menu_row(ui, Some(if cad.in_assembly() { Icon::Assembly } else { Icon::Part }), true, if cad.in_assembly() { "Assembly" } else { "Part" }).clicked() {
                         cad.in_drawing = false;
                         ui.close();
                     }
                 });
                 ui.add_enabled_ui(!dwg.format, |ui| ui.menu_button("Insert", |ui| {
-                    if ui.button("Standard 3 View").clicked() {
+                    if crate::icons::menu_item(ui, "Standard 3 View").clicked() {
                         standard_views(dwg, cad, false);
                         ui.close();
                     }
-                    ui.menu_button("Model View", |ui| model_views(ui, dwg));
+                    ui.menu_button("       Model View", |ui| model_views(ui, dwg));
                     for (tab, text) in [(Tab::Drawing, "Drawing View"), (Tab::Annotation, "Annotations"), (Tab::Sketch, "Sketch")] {
-                        ui.menu_button(text, |ui| {
+                        ui.menu_button(format!("       {text}"), |ui| {
                             for t in TOOLS.iter().filter(|t| t.0 == tab) {
-                                if ui.button(t.1.replace('\n', " ")).clicked() {
+                                if crate::icons::menu_row_with(ui, true, &t.1.replace('\n', " "), |p, r| tool_picture(p, r, Some(t.2))).clicked() {
                                     dwg.set_tool(t.2);
                                     ui.close();
                                 }
                             }
                         });
                     }
-                    if ui.button("Model Items").clicked() {
+                    if crate::icons::menu_item(ui, "Model Items").clicked() {
                         add_model_items(dwg, cad);
                         ui.close();
                     }
-                    ui.menu_button("Tables", |ui| {
-                        if ui.button("Hole Table").clicked() {
+                    ui.menu_button("       Tables", |ui| {
+                        if crate::icons::menu_item(ui, "Hole Table").clicked() {
                             dwg.set_tool(Tool::Holes);
                             ui.close();
                         }
-                        if ui.button("Revision Table").clicked() {
+                        if crate::icons::menu_item(ui, "Revision Table").clicked() {
                             add_revisions(dwg);
                             ui.close();
                         }
-                        if ui.button("Bill of Bodies").clicked() {
+                        if crate::icons::menu_item(ui, "Bill of Bodies").clicked() {
                             add_bodies(dwg, cad);
                             ui.close();
                         }
                     });
-                    if ui.button("Sheet").clicked() {
+                    if crate::icons::menu_item(ui, "Sheet").clicked() {
                         add_sheet(dwg);
                         ui.close();
                     }
                 }));
                 ui.menu_button("Help", |ui| {
-                    if ui.button("Keyboard Shortcuts / About").clicked() {
+                    if crate::icons::menu_item(ui, "Keyboard Shortcuts / About").clicked() {
                         cad.about = true;
                         ui.close();
                     }
@@ -352,7 +352,7 @@ fn model_views(ui: &mut egui::Ui, dwg: &mut Dwg) {
         (r, n.cross(r))
     };
     for (name, r, u) in [("Front", x, y), ("Back", -x, y), ("Left", z, y), ("Right", -z, y), ("Top", x, -z), ("Bottom", x, z), ("Isometric", iso.0, iso.1), ("Trimetric", tri.0, tri.1)] {
-        if ui.button(name).clicked() {
+        if crate::icons::menu_row(ui, Some(Icon::ViewCube), true, name).clicked() {
             dwg.set_tool(Tool::View(r, u));
             ui.close();
         }
@@ -635,7 +635,7 @@ fn sheet_tabs(ui: &mut egui::Ui, dwg: &mut Dwg) {
                     if dwg.d.active == i {
                         super::format::menu_item(ui, dwg);
                     }
-                    if dwg.d.sheets.len() > 1 && ui.button("Delete Sheet").clicked() {
+                    if dwg.d.sheets.len() > 1 && crate::icons::menu_item(ui, "Delete Sheet").clicked() {
                         gone = true;
                         ui.close();
                     }
@@ -1548,13 +1548,35 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
         }
         resp.context_menu(|ui| {
             super::format::menu_item(ui, dwg);
-            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+            if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
                 if let Some((q, p)) = ui.ctx().data(|d| d.get_temp::<(DVec2, Pos2)>(id)) {
                     comment(dwg, cad, kernel, q, p);
                 }
                 ui.close();
             }
-            if ui.button("Zoom to Fit").clicked() {
+            if !dwg.sel.is_empty() && crate::icons::menu_item(ui, "Delete").clicked() {
+                delete(dwg);
+                ui.close();
+            }
+            ui.separator();
+            if !dwg.format {
+                if crate::icons::menu_item(ui, "Standard 3 View").clicked() {
+                    standard_views(dwg, cad, false);
+                    ui.close();
+                }
+                if crate::icons::menu_item(ui, "Model Items").clicked() {
+                    add_model_items(dwg, cad);
+                    ui.close();
+                }
+                for t in TOOLS.iter().filter(|t| matches!(t.2, Tool::Dim | Tool::Note | Tool::Balloon | Tool::CenterMark)) {
+                    if crate::icons::menu_row_with(ui, true, &t.1.replace('\n', " "), |p, r| tool_picture(p, r, Some(t.2))).clicked() {
+                        dwg.set_tool(t.2);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+            }
+            if crate::icons::menu_item(ui, "Zoom to Fit").clicked() {
                 dwg.fit = true;
                 ui.close();
             }

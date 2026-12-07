@@ -187,6 +187,10 @@ pub fn ui_system(
     if !compact {
         crate::ai::panel(&mut root, &mut cad);
     }
+    if !compact {
+        crate::hardware::pane(&mut root, &mut cad);
+        crate::task_pane::looks(&mut root, &mut cad);
+    }
     if assembly {
         // The menus may have closed it.
         if cad.in_assembly() {
@@ -207,6 +211,9 @@ pub fn ui_system(
         heads_up_toolbar(&ctx, vp, &mut cad);
     }
     confirmation_corner(&ctx, vp, &mut cad);
+    if !compact && !recording {
+        crate::task_pane::buttons(&ctx, vp, &mut cad);
+    }
     if assembly && cad.in_assembly() && !recording {
         crate::assembly::overlays(&ctx, vp, &mut cad);
     }
@@ -272,80 +279,80 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                 ui.menu_button("File", |ui| {
-                    if ui.button("New Part...           Ctrl+N").clicked() {
+                    if crate::icons::menu_item(ui, "New Part...           Ctrl+N").clicked() {
                         commands::new_doc(cad);
                         ui.close();
                     }
-                    if ui.button("New Assembly...").clicked() {
+                    if crate::icons::menu_item(ui, "New Assembly...").clicked() {
                         crate::assembly::new_assembly(cad);
                         ui.close();
                     }
-                    if ui.button("Open...               Ctrl+O").clicked() {
+                    if crate::icons::menu_item(ui, "Open...               Ctrl+O").clicked() {
                         commands::open_doc(cad);
                         ui.close();
                     }
                     crate::home::recent_menu(ui, &mut cad.open_next);
-                    if ui.button("Close                  Ctrl+W").clicked() {
+                    if crate::icons::menu_item(ui, "Close                  Ctrl+W").clicked() {
                         commands::close_doc(cad);
                         ui.close();
                     }
-                    if ui.button("Save                    Ctrl+S").clicked() {
+                    if crate::icons::menu_item(ui, "Save                    Ctrl+S").clicked() {
                         commands::save_doc(cad, false);
                         ui.close();
                     }
-                    if ui.button("Save As...").clicked() {
+                    if crate::icons::menu_item(ui, "Save As...").clicked() {
                         commands::save_doc(cad, true);
                         ui.close();
                     }
-                    if crate::platform::WEB && ui.button("Download a Copy").clicked() {
+                    if crate::platform::WEB && crate::icons::menu_item(ui, "Download a Copy").clicked() {
                         crate::platform::download_copy(cad);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Make Drawing from Part").clicked() {
+                    if crate::icons::menu_item(ui, "Make Drawing from Part").clicked() {
                         crate::drawing::make(cad);
                         ui.close();
                     }
-                    if ui.add_enabled(cad.asm.is_none(), egui::Button::new("Make Assembly from Part")).clicked() {
+                    if crate::icons::menu_item_on(ui, cad.asm.is_none(), "Make Assembly from Part").clicked() {
                         crate::assembly::make_from_part(cad);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Export STEP...").clicked() {
+                    if crate::icons::menu_item(ui, "Export STEP...").clicked() {
                         commands::export(cad, kernel, true);
                         ui.close();
                     }
-                    if ui.button("Export STL per Body...").clicked() {
+                    if crate::icons::menu_item(ui, "Export STL per Body...").clicked() {
                         commands::export_bodies(cad, kernel);
                         ui.close();
                     }
-                    if ui.button("Export Flat Pattern DXF...").clicked() {
+                    if crate::icons::menu_item(ui, "Export Flat Pattern DXF...").clicked() {
                         commands::export_flat(cad, kernel);
                         ui.close();
                     }
-                    if ui.button("Export STL...").clicked() {
+                    if crate::icons::menu_item(ui, "Export STL...").clicked() {
                         commands::export(cad, kernel, false);
                         ui.close();
                     }
-                    if !crate::platform::WEB && ui.button("Exit").clicked() {
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
                 });
                 ui.menu_button("Edit", |ui| {
-                    if ui.add_enabled(!cad.undo.is_empty(), egui::Button::new("Undo   Ctrl+Z")).clicked() {
+                    if crate::icons::menu_item_on(ui, !cad.undo.is_empty(), "Undo   Ctrl+Z").clicked() {
                         cad.undo();
                         ui.close();
                     }
-                    if ui.add_enabled(!cad.redo.is_empty(), egui::Button::new("Redo   Ctrl+Y")).clicked() {
+                    if crate::icons::menu_item_on(ui, !cad.redo.is_empty(), "Redo   Ctrl+Y").clicked() {
                         cad.redo();
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Rebuild   Ctrl+B").clicked() {
+                    if crate::icons::menu_item(ui, "Rebuild   Ctrl+B").clicked() {
                         cad.needs_rebuild = true;
                         ui.close();
                     }
-                    if ui.button("Delete    Del").clicked() {
+                    if crate::icons::menu_item(ui, "Delete    Del").clicked() {
                         if cad.sketch.is_some() {
                             sketch_mode::delete_selection(cad);
                         } else {
@@ -377,30 +384,30 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     ui.checkbox(&mut cad.show_relations, "Sketch Relations");
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
-                        if ui.button(v.label()).clicked() {
+                        if crate::icons::menu_row(ui, Some(Icon::ViewCube), true, v.label()).clicked() {
                             cad.view_requests.push(ViewRequest::Std(v));
                             ui.close();
                         }
                     }
-                    if ui.button("Zoom to Fit    F").clicked() {
+                    if crate::icons::menu_item(ui, "Zoom to Fit    F").clicked() {
                         cad.view_requests.push(ViewRequest::Fit);
                         ui.close();
                     }
                 });
                 ui.menu_button("Insert", |ui| {
-                    ui.menu_button("Boss/Base", |ui| {
+                    ui.menu_button("       Boss/Base", |ui| {
                         cmd_item(ui, cad, "Extrude...", CadCmd::ExtrudeBoss);
                         cmd_item(ui, cad, "Revolve...", CadCmd::RevolveBoss);
                         cmd_item(ui, cad, "Sweep...", CadCmd::SweepBoss);
                         cmd_item(ui, cad, "Loft...", CadCmd::LoftBoss);
                     });
-                    ui.menu_button("Cut", |ui| {
+                    ui.menu_button("       Cut", |ui| {
                         cmd_item(ui, cad, "Extrude...", CadCmd::ExtrudeCut);
                         cmd_item(ui, cad, "Revolve...", CadCmd::RevolveCut);
                         cmd_item(ui, cad, "Sweep...", CadCmd::SweepCut);
                         cmd_item(ui, cad, "Loft...", CadCmd::LoftCut);
                     });
-                    ui.menu_button("Features", |ui| {
+                    ui.menu_button("       Features", |ui| {
                         cmd_item(ui, cad, "Fillet...", CadCmd::Fillet);
                         cmd_item(ui, cad, "Chamfer...", CadCmd::Chamfer);
                         cmd_item(ui, cad, "Shell...", CadCmd::Shell);
@@ -414,13 +421,13 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Flex...", CadCmd::Extra(mendy_document::extra::ExtraKind::Flex));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
-                        if ui.button("Save Bodies...").clicked() {
+                        if crate::icons::menu_item(ui, "Save Bodies...").clicked() {
                             crate::bodies::start(cad, None);
                             ui.close();
                         }
                         cmd_item(ui, cad, "Delete/Keep Body...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteBody));
                     });
-                    ui.menu_button("Pattern/Mirror", |ui| {
+                    ui.menu_button("       Pattern/Mirror", |ui| {
                         cmd_item(ui, cad, "Mirror...", CadCmd::Mirror);
                         cmd_item(ui, cad, "Linear Pattern...", CadCmd::LinearPattern);
                         cmd_item(ui, cad, "Circular Pattern...", CadCmd::CircularPattern);
@@ -428,17 +435,17 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Sketch Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::SketchPattern));
                         cmd_item(ui, cad, "Fill Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::FillPattern));
                     });
-                    ui.menu_button("Sheet Metal", |ui| {
+                    ui.menu_button("       Sheet Metal", |ui| {
                         use mendy_document::extra::ExtraKind as X;
                         for k in [X::SheetBase, X::LoftedBend, X::EdgeFlange, X::MiterFlange, X::SketchedBend, X::Jog, X::Form] {
                             cmd_item(ui, cad, &format!("{}...", k.label()), CadCmd::Extra(k));
                         }
-                        if ui.button("Flatten").clicked() {
+                        if crate::icons::menu_item(ui, "Flatten").clicked() {
                             commands::toggle_flat(cad);
                             ui.close();
                         }
                     });
-                    ui.menu_button("Surface", |ui| {
+                    ui.menu_button("       Surface", |ui| {
                         for op in mendy_document::extra::SurfOp::ALL.into_iter().filter(|o| !matches!(o, mendy_document::extra::SurfOp::ReplaceFace | mendy_document::extra::SurfOp::CutWith | mendy_document::extra::SurfOp::ThickenCut)) {
                             cmd_item(ui, cad, &format!("{}...", op.label().trim_start_matches("Surface-")), CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(op)));
                         }
@@ -446,20 +453,20 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Thicken...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thicken));
                         cmd_item(ui, cad, "Extrude...", CadCmd::Extra(mendy_document::extra::ExtraKind::SurfaceExtrude));
                     });
-                    ui.menu_button("Cut", |ui| {
+                    ui.menu_button("       Cut", |ui| {
                         cmd_item(ui, cad, "With Surface...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::CutWith)));
                         cmd_item(ui, cad, "Thicken...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::ThickenCut)));
                     });
-                    ui.menu_button("Face", |ui| {
+                    ui.menu_button("       Face", |ui| {
                         cmd_item(ui, cad, "Replace...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::ReplaceFace)));
                         cmd_item(ui, cad, "Delete...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteFace));
                     });
-                    ui.menu_button("Curve", |ui| {
+                    ui.menu_button("       Curve", |ui| {
                         cmd_item(ui, cad, "Helix/Spiral...", CadCmd::Helix);
                         cmd_item(ui, cad, "Tapered Helix / Spiral...", CadCmd::Extra(mendy_document::extra::ExtraKind::TaperHelix));
                         cmd_item(ui, cad, "Curve Through XYZ Points...", CadCmd::Extra(mendy_document::extra::ExtraKind::Curve));
                     });
-                    ui.menu_button("Reference Geometry", |ui| {
+                    ui.menu_button("       Reference Geometry", |ui| {
                         cmd_item(ui, cad, "Plane...", CadCmd::RefPlane);
                         cmd_item(ui, cad, "Plane at Angle...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneAngle));
                         cmd_item(ui, cad, "Mid Plane...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneMid));
@@ -467,73 +474,77 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Axis...", CadCmd::Extra(mendy_document::extra::ExtraKind::Axis));
                     });
                     ui.separator();
-                    if ui.button("Sketch").clicked() {
+                    if crate::icons::menu_item(ui, "Sketch").clicked() {
                         sketch_button(cad);
                         ui.close();
                     }
                 });
                 ui.menu_button("Tools", |ui| {
-                    ui.menu_button("Sketch Entities", |ui| {
+                    if crate::icons::menu_item(ui, "Hardware...").on_hover_text("Standard screws, nuts, washers, pins and bearings (ISO).").clicked() {
+                        crate::hardware::open(cad, false);
+                        ui.close();
+                    }
+                    ui.menu_button("       Sketch Entities", |ui| {
                         for t in [SketchTool::Line, SketchTool::Centerline, SketchTool::CornerRect, SketchTool::CenterRect, SketchTool::Circle, SketchTool::Arc, SketchTool::TangentArc, SketchTool::Point, SketchTool::Slot, SketchTool::Spline, SketchTool::Text] {
-                            if ui.add_enabled(cad.sketch.is_some(), egui::Button::new(t.label())).clicked() {
+                            if crate::icons::menu_item_on(ui, cad.sketch.is_some(), t.label()).clicked() {
                                 set_tool(cad, t);
                                 ui.close();
                             }
                         }
                     });
-                    ui.menu_button("Sketch Tools", |ui| {
+                    ui.menu_button("       Sketch Tools", |ui| {
                         for t in [SketchTool::Fillet, SketchTool::Offset, SketchTool::Convert] {
-                            if ui.add_enabled(cad.sketch.is_some(), egui::Button::new(t.label())).clicked() {
+                            if crate::icons::menu_item_on(ui, cad.sketch.is_some(), t.label()).clicked() {
                                 set_tool(cad, t);
                                 ui.close();
                             }
                         }
-                        if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Repair Sketch...")).clicked() {
+                        if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Repair Sketch...").clicked() {
                             crate::repair_ui::toggle(cad);
                             ui.close();
                         }
-                        if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Mirror Entities")).clicked() {
+                        if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Mirror Entities").clicked() {
                             sketch_mode::mirror_selected(cad);
                             ui.close();
                         }
                     });
-                    if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Trim Entities")).clicked() {
+                    if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Trim Entities").clicked() {
                         set_tool(cad, SketchTool::Trim);
                         ui.close();
                     }
-                    if ui.add_enabled(cad.sketch.is_some(), egui::Button::new("Smart Dimension")).clicked() {
+                    if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Smart Dimension").clicked() {
                         set_tool(cad, SketchTool::SmartDim);
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Equations...").clicked() {
+                    if crate::icons::menu_item(ui, "Equations...").clicked() {
                         cad.equations_open = true;
                         ui.close();
                     }
-                    if ui.button("Mass Properties...").clicked() {
+                    if crate::icons::menu_item(ui, "Mass Properties...").clicked() {
                         cad.mass_props = true;
                         ui.close();
                     }
-                    if !crate::platform::WEB && ui.button("AI Assistant").clicked() {
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "AI Assistant").clicked() {
                         cad.ai_open = true;
                         cad.ai_focus = true;
                         ui.close();
                     }
-                    if !crate::platform::WEB && ui.button("AI Assistant Settings...").clicked() {
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "AI Assistant Settings...").clicked() {
                         cad.ai_settings = true;
                         ui.close();
                     }
-                    if !crate::platform::WEB && ui.button("AI Access (MCP)...").clicked() {
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "AI Access (MCP)...").clicked() {
                         cad.mcp_open = true;
                         ui.close();
                     }
-                    if ui.button("Options...").clicked() {
+                    if crate::icons::menu_item(ui, "Options...").clicked() {
                         crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                         ui.close();
                     }
                 });
                 ui.menu_button("Help", |ui| {
-                    if ui.button("Keyboard Shortcuts / About").clicked() {
+                    if crate::icons::menu_item(ui, "Keyboard Shortcuts / About").clicked() {
                         cad.about = true;
                         ui.close();
                     }
@@ -570,7 +581,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
 }
 
 fn cmd_item(ui: &mut egui::Ui, cad: &mut Cad, label: &str, c: CadCmd) {
-    if ui.button(label).clicked() {
+    let icon = match c {
+        CadCmd::Extra(k) => Some(extra_icon(k)),
+        _ => crate::icons::menu_icon(label),
+    };
+    if crate::icons::menu_row(ui, icon, true, label).clicked() {
         commands::start_command(cad, c);
         ui.close();
     }
@@ -1318,11 +1333,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             tree_click(cad, s, additive);
         }
         r.context_menu(|ui| {
-            if ui.button("Sketch").clicked() {
+            if crate::icons::menu_item(ui, "Sketch").clicked() {
                 commands::start_sketch(cad, PlaneRef::Std(p), AfterSketch::None);
                 ui.close();
             }
-            if ui.button("Normal To").clicked() {
+            if crate::icons::menu_item(ui, "Normal To").clicked() {
                 cad.view_requests.push(ViewRequest::NormalToggle(p.frame()));
                 ui.close();
             }
@@ -1409,65 +1424,65 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         r.context_menu(|ui| {
             comment_item(ui, cad, Sel::Feature(f.id));
             let is_plane = f.kind.is_plane();
-            if is_plane && cad.pm.is_none() && cad.sketch.is_none() && ui.button("Sketch").clicked() {
+            if is_plane && cad.pm.is_none() && cad.sketch.is_none() && crate::icons::menu_item(ui, "Sketch").clicked() {
                 action = Some((f.id, "sketch_on"));
                 ui.close();
             }
             if let Some(fr) = cad.out.frames.get(&f.id).copied() {
-                if ui.button("Normal To").clicked() {
+                if crate::icons::menu_item(ui, "Normal To").clicked() {
                     cad.view_requests.push(ViewRequest::NormalToggle(fr));
                     ui.close();
                 }
             }
-            if hideable && ui.button(if cad.doc.visible(f.id) { "Hide" } else { "Show" }).clicked() {
+            if hideable && crate::icons::menu_item(ui, if cad.doc.visible(f.id) { "Hide" } else { "Show" }).clicked() {
                 action = Some((f.id, "show_hide"));
                 ui.close();
             }
             ui.separator();
             if is_sketch {
-                if ui.button("Edit Sketch").clicked() {
+                if crate::icons::menu_item(ui, "Edit Sketch").clicked() {
                     action = Some((f.id, "edit_sketch"));
                     ui.close();
                 }
-                if ui.button("Edit Sketch Plane").clicked() {
+                if crate::icons::menu_item(ui, "Edit Sketch Plane").clicked() {
                     action = Some((f.id, "replane"));
                     ui.close();
                 }
             } else {
-                if ui.button("Edit Feature").clicked() {
+                if crate::icons::menu_item(ui, "Edit Feature").clicked() {
                     action = Some((f.id, "edit"));
                     ui.close();
                 }
-                if crate::bodies::source_of(cad, f.id).is_some() && ui.button("Open Source Part").clicked() {
+                if crate::bodies::source_of(cad, f.id).is_some() && crate::icons::menu_item(ui, "Open Source Part").clicked() {
                     action = Some((f.id, "source"));
                     ui.close();
                 }
                 if let Some(s) = f.kind.sketch_input() {
-                    if ui.button("Edit Sketch").clicked() {
+                    if crate::icons::menu_item(ui, "Edit Sketch").clicked() {
                         action = Some((s, "edit_sketch"));
                         ui.close();
                     }
                 }
             }
             ui.separator();
-            if ui.button(if f.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
+            if crate::icons::menu_item(ui, if f.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
                 action = Some((f.id, "suppress"));
                 ui.close();
             }
-            if is_top && ui.button("Roll Back").clicked() {
+            if is_top && crate::icons::menu_item(ui, "Roll Back").clicked() {
                 action = Some((f.id, "rollback"));
                 ui.close();
             }
-            if cad.doc.rollback.is_some() && ui.button("Roll to End").clicked() {
+            if cad.doc.rollback.is_some() && crate::icons::menu_item(ui, "Roll to End").clicked() {
                 action = Some((f.id, "roll_end"));
                 ui.close();
             }
-            if ui.button("Rename (F2)").clicked() {
+            if crate::icons::menu_item(ui, "Rename (F2)").clicked() {
                 action = Some((f.id, "rename"));
                 ui.close();
             }
             ui.separator();
-            if ui.button("Delete...").clicked() {
+            if crate::icons::menu_item(ui, "Delete...").clicked() {
                 action = Some((f.id, "delete"));
                 ui.close();
             }
@@ -1575,17 +1590,17 @@ fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Opt
         cad.bodies_open = !cad.bodies_open;
     }
     row.context_menu(|ui| {
-        if ui.button("Show All").clicked() {
+        if crate::icons::menu_item(ui, "Show All").clicked() {
             cad.set_hidden(|i| was(i) && !list.contains(&i));
             ui.close();
         }
-        if ui.button("Hide All").clicked() {
+        if crate::icons::menu_item(ui, "Hide All").clicked() {
             cad.set_hidden(|i| was(i) || list.contains(&i));
             ui.close();
         }
         if !surface {
             ui.separator();
-            if ui.button("Save Bodies...").clicked() {
+            if crate::icons::menu_item(ui, "Save Bodies...").clicked() {
                 crate::bodies::start(cad, None);
                 ui.close();
             }
@@ -1671,33 +1686,33 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
         group = vec![body];
     }
     if was(body) {
-        if ui.button("Show").clicked() {
+        if crate::icons::menu_item(ui, "Show").clicked() {
             cad.set_hidden(|i| was(i) && !group.contains(&i));
             ui.close();
         }
-    } else if ui.button("Hide").clicked() {
+    } else if crate::icons::menu_item(ui, "Hide").clicked() {
         cad.set_hidden(|i| was(i) || group.contains(&i));
         ui.close();
     }
-    if cad.out.labels.is_empty() && ui.button("Rename (F2)").clicked() {
+    if cad.out.labels.is_empty() && crate::icons::menu_item(ui, "Rename (F2)").clicked() {
         cad.body_rename = Some((body, cad.body_name(body)));
         cad.bodies_open = true;
         ui.close();
     }
-    if ui.button("Isolate").clicked() {
+    if crate::icons::menu_item(ui, "Isolate").clicked() {
         cad.set_hidden(|i| !group.contains(&i));
         ui.close();
     }
-    if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && ui.button("Move/Copy Body...").clicked() {
+    if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Move/Copy Body...").clicked() {
         cad.selection = group.iter().map(|b| Sel::Body(*b)).collect();
         commands::start_command(cad, CadCmd::CopyBody);
         ui.close();
     }
-    if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && ui.button("Save Body as Part...").clicked() {
+    if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Save Body as Part...").clicked() {
         crate::bodies::start(cad, Some(group));
         ui.close();
     }
-    if cad.hidden.contains(&true) && ui.button("Show All Bodies").clicked() {
+    if cad.hidden.contains(&true) && crate::icons::menu_item(ui, "Show All Bodies").clicked() {
         cad.set_hidden(|_| false);
         ui.close();
     }
@@ -1962,11 +1977,11 @@ pub fn sel_list(ui: &mut egui::Ui, items: &[String], focused: bool, empty_hint: 
                     out.hot = Some(i);
                 }
                 row.context_menu(|ui| {
-                    if ui.button("Delete").clicked() {
+                    if crate::icons::menu_item(ui, "Delete").clicked() {
                         out.removed = Some(Removed::One(i));
                         ui.close();
                     }
-                    if ui.button("Clear Selections").clicked() {
+                    if crate::icons::menu_item(ui, "Clear Selections").clicked() {
                         out.removed = Some(Removed::All);
                         ui.close();
                     }
@@ -4188,6 +4203,7 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::field_eq::popup(ctx, cad);
     crate::looks_ui::drag_drop(ctx, cad, vi);
+    crate::hardware::drag_drop(ctx, cad, vi);
     crate::photo::window(ctx, cad, vi);
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -4467,7 +4483,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(160.0);
             let mut item = |ui: &mut egui::Ui, l: &str| -> bool {
-                let c = ui.add(egui::Button::new(l).frame(false).min_size(vec2(150.0, 20.0))).clicked();
+                let c = crate::icons::menu_item(ui, l).clicked();
                 if c {
                     close = true;
                 }

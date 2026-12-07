@@ -58,7 +58,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                 let item = |ui: &mut egui::Ui, text: &str| {
-                    let hit = ui.button(text).clicked();
+                    let hit = crate::icons::menu_item(ui, text).clicked();
                     if hit {
                         ui.close();
                     }
@@ -102,7 +102,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if item(ui, "Export STL...") {
                         commands::export(cad, kernel, false);
                     }
-                    if !platform::WEB && ui.button("Exit").clicked() {
+                    if !platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
                 });
@@ -150,7 +150,13 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if item(ui, "Mate...") {
                         start_mate(cad, None);
                     }
-                    ui.menu_button("Component", |ui| {
+                    if item(ui, "Hardware...") {
+                        crate::hardware::open(cad, false);
+                    }
+                    if item(ui, "Smart Fasteners...") {
+                        crate::hardware::open(cad, true);
+                    }
+                    ui.menu_button("       Component", |ui| {
                         if item(ui, "Existing Part/Assembly...") {
                             insert(cad);
                         }
@@ -158,7 +164,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                             new_part(cad);
                         }
                     });
-                    ui.menu_button("Component Pattern", |ui| {
+                    ui.menu_button("       Component Pattern", |ui| {
                         if item(ui, "Linear Pattern...") {
                             start_pattern(cad, Repeat::Linear, None);
                         }
@@ -255,6 +261,12 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     if b(ui, Icon::Part, "New\nPart", false, "Makes a part that is kept in the assembly, and opens it.") {
                         new_part(cad);
+                    }
+                    if b(ui, Icon::Thread, "Hardware", cad.hw.open, "Standard screws, nuts, washers, pins and bearings (ISO): drag them onto holes.") {
+                        if cad.hw.open { cad.hw.open = false } else { crate::hardware::open(cad, false) }
+                    }
+                    if b(ui, Icon::Hole, "Smart\nFasteners", false, "Puts screws, washers and nuts in the holes of the assembly, sized and mated.") {
+                        crate::hardware::open(cad, true);
                     }
                     ui.separator();
                     if b(ui, Icon::Mate, "Mate", mate, "Positions two components relative to each other.") {
@@ -424,6 +436,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         };
         let slot = asm.a.slot(c.part);
         let virt = slot.is_some_and(|s| s.path.is_none() && s.mirror_of.is_none());
+        let hw = asm.a.slot(c.part).is_some_and(|s| s.hardware.is_some());
         let sub = asm.a.source(c.part).is_some_and(|(s, _)| s.sub.is_some());
         let name = format!("{mark}{}{}", asm.a.comp_name(c.id), if virt { " ^" } else { "" });
         let broken = asm.shapes.get(&c.part).is_some_and(|x| x.broken);
@@ -462,11 +475,11 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         let mut chosen = None;
         let mut comment = false;
         r.context_menu(|ui| {
-            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+            if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt);
+            chosen = comp_menu(ui, c, sub, virt, hw);
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -497,11 +510,11 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some(Row::EditPattern(p.id));
         }
         r.context_menu(|ui| {
-            if ui.button("Edit Feature").clicked() {
+            if crate::icons::menu_item(ui, "Edit Feature").clicked() {
                 todo = Some(Row::EditPattern(p.id));
                 ui.close();
             }
-            if ui.button("Delete...").clicked() {
+            if crate::icons::menu_item(ui, "Delete...").clicked() {
                 todo = Some(Row::Delete(s));
                 ui.close();
             }
@@ -534,19 +547,19 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             todo = Some(Row::EditMate(m.id));
         }
         r.context_menu(|ui| {
-            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+            if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
                 todo = Some(Row::Comment(s));
                 ui.close();
             }
-            if ui.button("Edit Feature").clicked() {
+            if crate::icons::menu_item(ui, "Edit Feature").clicked() {
                 todo = Some(Row::EditMate(m.id));
                 ui.close();
             }
-            if ui.button(if m.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
+            if crate::icons::menu_item(ui, if m.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
                 todo = Some(Row::SuppressMate(m.id));
                 ui.close();
             }
-            if ui.button("Delete...").clicked() {
+            if crate::icons::menu_item(ui, "Delete...").clicked() {
                 todo = Some(Row::Delete(s));
                 ui.close();
             }
@@ -607,23 +620,24 @@ fn short(asm: &Asm, r: &MateRef) -> String {
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool) -> Option<Do> {
     let own = c.made_by.is_none();
     let list = [
+        (hw, "Edit Hardware", Do::EditHardware),
         (true, "Edit in Place", Do::Edit),
         (true, "Open", Do::Open),
         (own, if c.fixed { "Float" } else { "Fix" }, Do::Fix),
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
-        (virt, "Rename Part (F2)", Do::Rename),
-        (virt && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
+        (virt && !hw, "Rename Part (F2)", Do::Rename),
+        (virt && !hw && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
     ];
     let mut out = None;
     for (shown, text, d) in list {
-        if shown && ui.button(text).clicked() {
+        if shown && crate::icons::menu_item(ui, text).clicked() {
             out = Some(d);
             ui.close();
         }
@@ -672,6 +686,253 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     }
 }
 
+/// Another kind of mate for the same selections.
+fn set_kind(asm: &Asm, d: &mut MateDraft, k: MateKind) {
+    if d.kind == MateKind::Width {
+        // The others take one face of each component.
+        let all = std::mem::take(&mut d.refs);
+        for r in all {
+            if d.refs.len() < 2 && !d.refs.iter().any(|x| x.0.comp == r.0.comp) {
+                d.refs.push(r);
+            }
+        }
+    }
+    d.kind = k;
+    d.chosen = true;
+    d.held = None;
+    asm.guess(d);
+    if d.editing.is_none() && k.has_value() {
+        d.value = if k == MateKind::Angle { 45.0 } else { 10.0 };
+        d.limit = (0.0, d.value);
+        d.limits = false;
+    }
+}
+
+/// The Mate pop-up toolbar, by the mouse once both items are picked: the
+/// kinds that suit, Flip Mate Alignment, Undo and Add.
+fn mate_popup(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
+    let Some(mut asm) = cad.asm.take() else { return };
+    let Some(mut pm) = asm.pm.take() else {
+        cad.asm = Some(asm);
+        return;
+    };
+    let Draft::Mate(d) = &mut pm.draft else {
+        asm.pm = Some(pm);
+        cad.asm = Some(asm);
+        return;
+    };
+    if chosen(d).is_none() {
+        d.pop = None;
+        d.pop_ask = false;
+    } else if d.pop_ask {
+        d.pop_ask = false;
+        let p = ctx.pointer_latest_pos().filter(|p| vp.contains(*p)).unwrap_or(pos2(vp.center().x, vp.top() + 60.0));
+        d.pop = Some(p + vec2(26.0, 18.0));
+    }
+    let Some(at) = d.pop else {
+        asm.pm = Some(pm);
+        cad.asm = Some(asm);
+        return;
+    };
+    let (mut changed, mut add, mut undo) = (false, false, false);
+    egui::Area::new("mate_pop".into()).fixed_pos(at).order(egui::Order::Foreground).constrain_to(vp).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(4.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let list: &[MateKind] = if d.kind.has_value() || MateKind::ALL.contains(&d.kind) { &MateKind::ALL } else { &[d.kind] };
+                let shown: Vec<MateKind> = list.iter().copied().filter(|k| *k == d.kind || asm.suits(d, *k)).collect();
+                for k in shown {
+                    if mate_button(ui, Some(k), d.kind == k, k.label()).clicked() && d.kind != k {
+                        set_kind(&asm, d, k);
+                        changed = true;
+                    }
+                }
+                ui.add_space(4.0);
+                if mate_button(ui, None, false, "Flip Mate Alignment").clicked() {
+                    d.align = !d.align;
+                    changed = true;
+                }
+                if icon_button(ui, Icon::Undo, 24.0, None, false, true, "Undo: pick both again").clicked() {
+                    undo = true;
+                }
+                if icon_button(ui, Icon::Check, 24.0, None, false, true, "Add/Finish Mate").clicked() {
+                    add = true;
+                }
+            });
+            if d.kind.has_value() {
+                let angle = d.kind == MateKind::Angle;
+                let (unit, range) = if angle { ("°", 0.0..=180.0) } else { ("mm", -1e6..=1e6) };
+                ui.scope(|ui| {
+                    ui.set_max_width(230.0);
+                    changed |= num_field(ui, if angle { "Angle" } else { "Distance" }, &mut d.value, 0.5, range, unit);
+                });
+                if matches!(d.kind, MateKind::Distance) && ui.checkbox(&mut d.flip, "Flip dimension").changed() {
+                    changed = true;
+                }
+            }
+            if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").changed() {
+                d.held = None;
+                changed = true;
+            }
+        });
+    });
+    if undo {
+        d.refs.clear();
+        d.held = None;
+        d.pop = None;
+        d.chosen = false;
+        d.kind = MateKind::Coincident;
+        cad.selection.clear();
+        changed = true;
+    }
+    asm.pm = Some(pm);
+    cad.asm = Some(asm);
+    cad.needs_rebuild |= changed;
+    if add && !changed {
+        commit(cad);
+    }
+}
+
+/// The back of a row or button: chosen, under the mouse, or plain.
+fn row_back(ui: &egui::Ui, r: egui::Rect, selected: bool, hovered: bool, enabled: bool) {
+    let p = ui.painter();
+    if selected {
+        p.rect(r.shrink(1.0), 3.0, Color32::from_rgb(200, 220, 248), Stroke::new(1.0, Color32::from_rgb(70, 120, 200)), egui::StrokeKind::Inside);
+    } else if hovered && enabled {
+        p.rect(r.shrink(1.0), 3.0, Color32::from_rgb(228, 236, 248), Stroke::new(1.0, Color32::from_rgb(150, 175, 215)), egui::StrokeKind::Inside);
+    }
+}
+
+/// A kind of mate in the PropertyManager: its picture and its name.
+fn kind_row(ui: &mut egui::Ui, k: MateKind, selected: bool, enabled: bool) -> egui::Response {
+    let w = ui.available_width().min(220.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    row_back(ui, r, selected, resp.hovered(), enabled);
+    let g = egui::Rect::from_min_size(r.min + vec2(5.0, 4.0), vec2(16.0, 16.0));
+    mate_glyph(ui.painter(), g, k);
+    if !enabled {
+        // Greyed out.
+        ui.painter().rect_filled(g.expand(1.0), 0.0, Color32::from_rgba_unmultiplied(248, 248, 250, 170));
+    }
+    let ink = if enabled { Color32::from_rgb(30, 32, 36) } else { Color32::from_rgb(160, 164, 172) };
+    ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, k.label(), FontId::proportional(12.5), ink);
+    resp
+}
+
+/// Two arrows, the same way or opposite ways.
+fn arrows(p: &egui::Painter, r: egui::Rect, same: bool) {
+    let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
+    for (x, up, c) in [(0.3, true, Color32::from_rgb(45, 50, 60)), (0.7, same, Color32::from_rgb(40, 110, 210))] {
+        let s = Stroke::new(1.6, c);
+        let (tip, tail, back) = if up { (0.05, 0.95, 0.35) } else { (0.95, 0.05, 0.65) };
+        p.line_segment([at(x, tail), at(x, tip)], s);
+        p.line_segment([at(x, tip), at(x - 0.2, back)], s);
+        p.line_segment([at(x, tip), at(x + 0.2, back)], s);
+    }
+}
+
+/// A button with the picture of a kind of mate.
+fn mate_button(ui: &mut egui::Ui, kind: Option<MateKind>, selected: bool, tip: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), egui::Sense::click());
+    let resp = resp.on_hover_text(tip);
+    row_back(ui, r, selected, resp.hovered(), true);
+    let p = ui.painter();
+    match kind {
+        Some(k) => mate_glyph(p, r.shrink(5.0), k),
+        // Flip: two arrows, one each way.
+        None => arrows(p, r.shrink(5.0), false),
+    }
+    resp
+}
+
+/// Pictures of the kinds of mates, after the usual CAD ones.
+fn mate_glyph(p: &egui::Painter, r: egui::Rect, k: MateKind) {
+    let ink = Stroke::new(1.5, Color32::from_rgb(45, 50, 60));
+    let blue = Stroke::new(1.5, Color32::from_rgb(40, 110, 210));
+    let (c, w, h) = (r.center(), r.width(), r.height());
+    let at = |x: f32, y: f32| pos2(r.left() + x * w, r.top() + y * h);
+    match k {
+        MateKind::Coincident => {
+            // Two flat plates, one on the other.
+            let plate = |y: f32, s: Stroke| p.add(egui::Shape::closed_line(vec![at(0.25, y), at(1.0, y), at(0.75, y + 0.3), at(0.0, y + 0.3)], s));
+            plate(0.1, ink);
+            plate(0.55, blue);
+        }
+        MateKind::Parallel => {
+            p.line_segment([at(0.15, 0.95), at(0.5, 0.05)], ink);
+            p.line_segment([at(0.5, 0.95), at(0.85, 0.05)], blue);
+        }
+        MateKind::Perpendicular => {
+            p.line_segment([at(0.5, 0.05), at(0.5, 0.9)], blue);
+            p.line_segment([at(0.05, 0.9), at(0.95, 0.9)], ink);
+        }
+        MateKind::Tangent => {
+            p.circle_stroke(at(0.5, 0.4), 0.33 * w, ink);
+            p.line_segment([at(0.0, 0.73 + 0.0), at(1.0, 0.73)], blue);
+        }
+        MateKind::Concentric => {
+            p.circle_stroke(c, 0.48 * w, ink);
+            p.circle_stroke(c, 0.26 * w, blue);
+            p.circle_filled(c, 1.5, blue.color);
+        }
+        MateKind::Lock => {
+            p.rect(egui::Rect::from_min_max(at(0.15, 0.45), at(0.85, 1.0)), 1.5, blue.color, ink, egui::StrokeKind::Inside);
+            let mut arc: Vec<egui::Pos2> = (0..=12).map(|i| {
+                let t = std::f32::consts::PI * i as f32 / 12.0;
+                pos2(c.x - 0.24 * w * t.cos(), r.top() + 0.42 * h - 0.32 * h * t.sin())
+            }).collect();
+            arc.insert(0, at(0.26, 0.45));
+            arc.push(at(0.74, 0.45));
+            p.add(egui::Shape::line(arc, ink));
+        }
+        MateKind::Distance => {
+            p.line_segment([at(0.05, 0.1), at(0.05, 0.9)], ink);
+            p.line_segment([at(0.95, 0.1), at(0.95, 0.9)], ink);
+            p.line_segment([at(0.1, 0.5), at(0.9, 0.5)], blue);
+            for (x, s) in [(0.1, 1.0), (0.9, -1.0)] {
+                p.line_segment([at(x, 0.5), at(x + s * 0.2, 0.32)], blue);
+                p.line_segment([at(x, 0.5), at(x + s * 0.2, 0.68)], blue);
+            }
+        }
+        MateKind::Angle => {
+            p.line_segment([at(0.05, 0.9), at(0.95, 0.9)], ink);
+            p.line_segment([at(0.05, 0.9), at(0.8, 0.1)], ink);
+            let arc: Vec<egui::Pos2> = (0..=8).map(|i| {
+                let t = 0.82 * i as f32 / 8.0;
+                pos2(r.left() + 0.05 * w + 0.6 * w * t.cos(), r.top() + 0.9 * h - 0.6 * h * t.sin())
+            }).collect();
+            p.add(egui::Shape::line(arc, blue));
+        }
+        MateKind::Width => {
+            // A tab centred between two walls.
+            p.line_segment([at(0.05, 0.05), at(0.05, 0.95)], ink);
+            p.line_segment([at(0.95, 0.05), at(0.95, 0.95)], ink);
+            p.rect_stroke(egui::Rect::from_min_max(at(0.32, 0.2), at(0.68, 0.8)), 0.0, blue, egui::StrokeKind::Inside);
+            p.line_segment([at(0.08, 0.5), at(0.3, 0.5)], ink);
+            p.line_segment([at(0.7, 0.5), at(0.92, 0.5)], ink);
+        }
+        MateKind::Gear => {
+            let teeth: Vec<egui::Pos2> = (0..32).map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 32.0;
+                let rr = if (i / 2) % 2 == 0 { 0.5 } else { 0.36 };
+                pos2(c.x + rr * w * t.cos(), c.y + rr * h * t.sin())
+            }).collect();
+            p.add(egui::Shape::closed_line(teeth, ink));
+            p.circle_stroke(c, 0.14 * w, blue);
+        }
+        MateKind::Cam => {
+            let lobe: Vec<egui::Pos2> = (0..24).map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / 24.0;
+                let rr = 0.28 + 0.12 * (1.0 - t.sin()) * 0.5;
+                pos2(c.x + rr * w * t.cos(), r.top() + 0.62 * h + rr * h * t.sin())
+            }).collect();
+            p.add(egui::Shape::closed_line(lobe, ink));
+            p.line_segment([at(0.5, 0.0), at(0.5, 0.2)], blue);
+            p.circle_stroke(at(0.5, 0.2), 0.08 * w, blue);
+        }
+    }
+}
+
 fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -> bool {
     let mut changed = false;
     group_opt(ui, "Mate Selections", |ui| {
@@ -693,25 +954,8 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -
     let mut kinds = |ui: &mut egui::Ui, d: &mut MateDraft, list: &[MateKind]| {
         for k in list.iter().copied() {
             let on = asm.suits(d, k);
-            if ui.add_enabled(on, egui::Button::selectable(d.kind == k, k.label())).clicked() && d.kind != k {
-                if d.kind == MateKind::Width {
-                    // The others take one face of each component.
-                    let all = std::mem::take(&mut d.refs);
-                    for r in all {
-                        if d.refs.len() < 2 && !d.refs.iter().any(|x| x.0.comp == r.0.comp) {
-                            d.refs.push(r);
-                        }
-                    }
-                }
-                d.kind = k;
-                d.chosen = true;
-                d.held = None;
-                asm.guess(d);
-                if d.editing.is_none() && k.has_value() {
-                    d.value = if k == MateKind::Angle { 45.0 } else { 10.0 };
-                    d.limit = (0.0, d.value);
-                    d.limits = false;
-                }
+            if kind_row(ui, k, d.kind == k, on).clicked() && d.kind != k {
+                set_kind(asm, d, k);
                 changed_kind = true;
             }
         }
@@ -719,6 +963,10 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -
     group_opt(ui, "Standard Mates", |ui| {
         kinds(ui, d, &MateKind::ALL);
     });
+    if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").on_hover_text("It may not turn about the axis.").changed() {
+        d.held = None;
+        changed = true;
+    }
     group_opt(ui, "Advanced and Mechanical Mates", |ui| {
         kinds(ui, d, &MateKind::ADVANCED);
         let hint = match d.kind {
@@ -752,8 +1000,16 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -
     });
     group_opt(ui, "Mate Alignment", |ui| {
         ui.horizontal(|ui| {
-            changed |= ui.selectable_value(&mut d.align, true, "Aligned").changed();
-            changed |= ui.selectable_value(&mut d.align, false, "Anti-Aligned").changed();
+            for (way, text) in [(true, "Aligned"), (false, "Anti-Aligned")] {
+                let (r, resp) = ui.allocate_exact_size(vec2(118.0, 26.0), egui::Sense::click());
+                row_back(ui, r, d.align == way, resp.hovered(), true);
+                arrows(ui.painter(), egui::Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(16.0, 16.0)), way);
+                ui.painter().text(pos2(r.left() + 27.0, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
+                if resp.clicked() && d.align != way {
+                    d.align = way;
+                    changed = true;
+                }
+            }
         });
         if matches!(d.kind, MateKind::Distance | MateKind::Tangent) {
             changed |= ui.checkbox(&mut d.flip, "Flip dimension").changed();
@@ -845,6 +1101,7 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
 
 /// Over the view: confirmation corner, right-click menu, exploded view.
 pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
+    mate_popup(ctx, vp, cad);
     let Some(asm) = &cad.asm else { return };
     let (busy, menu, explode_open) = (asm.busy(), asm.menu, asm.explode_open);
     let empty = asm.a.comps.is_empty();
@@ -895,7 +1152,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             ui.set_min_width(140.0);
             let w = &mut ui.visuals_mut().widgets;
             (w.inactive.weak_bg_fill, w.inactive.bg_stroke) = (Color32::TRANSPARENT, Stroke::NONE);
-            if crate::ui::can_comment() && ui.button("Add Comment for AI...").clicked() {
+            if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
                 close = true;
                 let on = comp.map(Sel::Comp).into_iter().collect();
                 cad.ai_comment = Some(crate::state::AiComment { on, point: None, sheet: None, text: String::new(), pick: true, at, fresh: true });
@@ -904,22 +1161,23 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 ui.label(egui::RichText::new(cad.asm.as_ref().map_or(String::new(), |a| a.a.comp_name(c.id))).weak());
                 let sub = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.sub.is_some()));
                 let virt = cad.asm.as_ref().is_some_and(|a| super::is_virtual(a, c.id));
-                todo = comp_menu(ui, c, sub, virt);
+                let hw = super::fasten::spec_of(cad, c.id).is_some();
+                todo = comp_menu(ui, c, sub, virt, hw);
                 ui.separator();
             }
-            if ui.button("Mate").clicked() {
+            if crate::icons::menu_item(ui, "Mate").clicked() {
                 close = true;
                 start_mate(cad, None);
             }
-            if ui.button("Insert Components...").clicked() {
+            if crate::icons::menu_item(ui, "Insert Components...").clicked() {
                 close = true;
                 insert(cad);
             }
-            if ui.button("Show Hidden Components").clicked() {
+            if crate::icons::menu_item(ui, "Show Hidden Components").clicked() {
                 close = true;
                 show_hidden(cad);
             }
-            if ui.button("Zoom to Fit").clicked() {
+            if crate::icons::menu_item(ui, "Zoom to Fit").clicked() {
                 close = true;
                 cad.view_requests.push(ViewRequest::Fit);
             }

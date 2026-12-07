@@ -16,7 +16,7 @@ pub fn bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
         ui.horizontal(|ui| {
             ui.menu_button("File", |ui| {
                 let item = |ui: &mut egui::Ui, text: &str| {
-                    let hit = ui.button(text).clicked();
+                    let hit = crate::icons::menu_item(ui, text).clicked();
                     if hit {
                         ui.close();
                     }
@@ -45,7 +45,7 @@ pub fn bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
             });
             ui.menu_button("View", |ui| {
                 for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric] {
-                    if ui.button(v.label()).clicked() {
+                    if crate::icons::menu_row(ui, Some(crate::icons::Icon::ViewCube), true, v.label()).clicked() {
                         cad.view_requests.push(ViewRequest::Std(v));
                         ui.close();
                     }

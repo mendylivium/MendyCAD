@@ -111,7 +111,7 @@ pub fn tabs(root: &mut egui::Ui, cad: &mut Cad) {
                     }
                     r.context_menu(|ui| {
                         for (text, t) in [("Rename...", Tab::Rename(*id, name.clone())), ("Duplicate", Tab::Duplicate(*id)), ("Delete", Tab::Delete(*id)), ("Create New Motion Study", Tab::New)] {
-                            if ui.button(text).clicked() {
+                            if crate::icons::menu_item(ui, text).clicked() {
                                 todo = Some(t);
                                 ui.close();
                             }
@@ -762,11 +762,11 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
             let r = r.on_hover_text(describe(&asm, k));
             if !locked {
                 r.context_menu(|ui| {
-                    if ui.button("Edit Key...").clicked() {
+                    if crate::icons::menu_item(ui, "Edit Key...").clicked() {
                         todo = Some(Todo::Ask(Ask { key: Some(k.id), on: k.on, t: k.t, value: k.value, ease: k.ease }));
                         ui.close();
                     }
-                    ui.menu_button("Interpolation Mode", |ui| {
+                    ui.menu_button("       Interpolation Mode", |ui| {
                         for (e, n) in Ease::ALL {
                             if ui.radio(k.ease == e, n).clicked() {
                                 todo = Some(Todo::Ease(k.id, e));
@@ -774,7 +774,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
                             }
                         }
                     });
-                    if ui.button("Delete").clicked() {
+                    if crate::icons::menu_item(ui, "Delete").clicked() {
                         todo = Some(Todo::DeleteKey(k.id));
                         ui.close();
                     }
@@ -893,7 +893,7 @@ fn describe(asm: &Asm, k: &Key) -> String {
 
 fn row_menu(ui: &mut egui::Ui, asm: &Asm, s: &Study, row: RowOf, t: f64, todo: &mut Option<Todo>) {
     let mut item = |ui: &mut egui::Ui, text: &str, d: Todo| {
-        if ui.button(text).clicked() {
+        if crate::icons::menu_item(ui, text).clicked() {
             *todo = Some(d);
             ui.close();
         }

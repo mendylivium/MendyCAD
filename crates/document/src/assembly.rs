@@ -132,7 +132,8 @@ pub struct Mate {
     /// Any value from the first to the second.
     #[serde(default)]
     pub limit: Option<(f64, f64)>,
-    /// Lock: the second component as seen from the first.
+    /// Lock: the second component as seen from the first. Concentric with
+    /// Lock rotation: the same, of which only the turn about the axis holds.
     #[serde(default)]
     pub held: Option<Pose>,
     /// Width: the second face of either component.
@@ -171,6 +172,10 @@ pub struct Slot {
     /// The opposite-hand version of another part.
     #[serde(default)]
     pub mirror_of: Option<u32>,
+    /// A standard piece of hardware (a screw, nut, bearing...), made from
+    /// this description; it lives in the assembly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<crate::hardware::Spec>,
     /// Changed since it was read from or written to its file.
     #[serde(skip)]
     pub dirty: bool,
@@ -323,8 +328,22 @@ impl Assembly {
             return s.id;
         }
         let id = self.new_id();
-        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, dirty: false });
+        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, hardware: None, dirty: false });
         id
+    }
+
+    /// The part for a piece of hardware: the one there is, or a new one.
+    pub fn hardware_part(&mut self, spec: &crate::hardware::Spec) -> Result<u32, String> {
+        if let Some(s) = self.parts.iter().find(|s| s.hardware.as_ref() == Some(spec)) {
+            return Ok(s.id);
+        }
+        let mut doc = spec.document()?;
+        doc.units = self.units;
+        let id = self.add_part(doc, None);
+        if let Some(s) = self.slot_mut(id) {
+            s.hardware = Some(spec.clone());
+        }
+        Ok(id)
     }
 
     pub fn add_sub(&mut self, sub: Assembly, path: Option<String>) -> u32 {
@@ -921,6 +940,13 @@ impl System<'_> {
             }
             _ => {
                 t.residual(&a, &b, &mut Sum { v: out, l: self.l });
+                // Lock rotation: it may not turn about the axis.
+                if t.kind == MateKind::Concentric
+                    && let (Some(h), Some((_, u))) = (&t.held, a.line().or(b.line()))
+                {
+                    let (pa, pb) = (pa.unwrap_or(&still), pb.unwrap_or(&still));
+                    out.push(turned(&pb.within(pa), h, pa.q.conjugate() * u) * self.l);
+                }
             }
         }
     }
@@ -1361,6 +1387,24 @@ mod tests {
     }
 
     #[test]
+    fn concentric_lock_rotation() {
+        let mut b = pair();
+        let line = Geom::Cylinder(DVec3::ZERO, DVec3::Z, 5.0);
+        let ties = vec![tie(MateKind::Concentric, line, line), tie(MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z))];
+        held(&mut b, &ties);
+        // Free to turn about its axis, then not.
+        assert_eq!(defined(&b, &ties), [true, false]);
+        let h = b[1].pose.within(&b[0].pose);
+        let mut locked = ties.clone();
+        locked[0].held = Some(h);
+        assert_eq!(defined(&b, &locked), [true, true]);
+        let before = b[1].pose;
+        b[1].pose.q = DQuat::from_rotation_z(0.4) * b[1].pose.q;
+        held(&mut b, &locked);
+        assert!(b[1].pose.q.angle_between(before.q) < 1e-4, "{:?}", b[1].pose);
+    }
+
+    #[test]
     fn lock_and_conflict() {
         let mut b = pair();
         let h = Pose { t: DVec3::new(1.0, 2.0, 3.0), q: DQuat::from_rotation_z(0.7) };
@@ -1464,7 +1508,7 @@ mod tests {
         assert_eq!(a.comp_name(c), "Inner<1>");
         assert!(a.uses_file("/inner.mendyasm") && !a.uses_file("/p.mendy"));
         assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
-        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, dirty: true };
+        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, hardware: None, dirty: true };
         a.spread(&new);
         assert_eq!(a.slot(sub).unwrap().sub.as_ref().unwrap().parts[0].doc.name, "Q");
         // Mirrored, the part stays while its opposite is used.

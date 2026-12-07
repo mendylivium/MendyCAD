@@ -836,10 +836,10 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
         }
     }
     // A long build goes on over several frames, with a window that shows how far.
-    if cad.needs_rebuild && !preview && cad.insert_next.is_none() && !crate::loader::with(|worker| stage(&mut cad, &mut kernel.0, worker)) {
+    if cad.needs_rebuild && !preview && cad.insert_next.is_none() && cad.hw.job.is_none() && !crate::loader::with(|worker| stage(&mut cad, &mut kernel.0, worker)) {
         return;
     }
-    if cad.needs_rebuild || preview || cad.insert_next.is_some() {
+    if cad.needs_rebuild || preview || cad.insert_next.is_some() || cad.hw.job.is_some() {
         let began = bevy::platform::time::Instant::now();
         rebuild(&mut cad, &mut kernel.0);
         if preview {
@@ -1192,6 +1192,9 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     if cad.in_assembly() {
         if cad.insert_next.is_some() {
             crate::assembly::place_inserted(cad, kernel);
+        }
+        if cad.hw.job.is_some() {
+            crate::hardware::run(cad, kernel);
         }
         if cad.needs_rebuild {
             crate::assembly::rebuild(cad, kernel);

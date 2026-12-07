@@ -215,7 +215,7 @@ pub fn show_items(ui: &mut bevy_egui::egui::Ui, word: &str) {
 /// The origin hides and shows from its row in the tree, too.
 pub fn origin_menu(ui: &mut bevy_egui::egui::Ui) {
     let mut p = get();
-    if ui.button(if p.origin { "Hide" } else { "Show" }).clicked() {
+    if crate::icons::menu_item(ui, if p.origin { "Hide" } else { "Show" }).clicked() {
         p.origin = !p.origin;
         let _ = set(p);
         ui.close();

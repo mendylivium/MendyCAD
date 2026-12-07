@@ -59,46 +59,46 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                 ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
                 ui.menu_button("File", |ui| {
-                    if ui.button("New Part...           Ctrl+N").clicked() {
+                    if crate::icons::menu_item(ui, "New Part...           Ctrl+N").clicked() {
                         commands::new_doc(cad);
                         ui.close();
                     }
-                    if ui.button("New Assembly...").clicked() {
+                    if crate::icons::menu_item(ui, "New Assembly...").clicked() {
                         crate::assembly::new_assembly(cad);
                         ui.close();
                     }
-                    if ui.button("Open...               Ctrl+O").clicked() {
+                    if crate::icons::menu_item(ui, "Open...               Ctrl+O").clicked() {
                         commands::open_doc(cad);
                         ui.close();
                     }
                     recent_menu(ui, &mut cad.open_next);
-                    if !crate::platform::WEB && ui.button("Exit").clicked() {
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
                 });
                 if !crate::platform::WEB {
                     ui.menu_button("Tools", |ui| {
-                        if ui.button("AI Assistant").clicked() {
+                        if crate::icons::menu_item(ui, "AI Assistant").clicked() {
                             cad.ai_open = true;
                             cad.ai_focus = true;
                             ui.close();
                         }
-                        if ui.button("AI Assistant Settings...").clicked() {
+                        if crate::icons::menu_item(ui, "AI Assistant Settings...").clicked() {
                             cad.ai_settings = true;
                             ui.close();
                         }
-                        if ui.button("AI Access (MCP)...").clicked() {
+                        if crate::icons::menu_item(ui, "AI Access (MCP)...").clicked() {
                             cad.mcp_open = true;
                             ui.close();
                         }
-                        if ui.button("Options...").clicked() {
+                        if crate::icons::menu_item(ui, "Options...").clicked() {
                             crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                             ui.close();
                         }
                     });
                 }
                 ui.menu_button("Help", |ui| {
-                    if ui.button("Keyboard Shortcuts / About").clicked() {
+                    if crate::icons::menu_item(ui, "Keyboard Shortcuts / About").clicked() {
                         cad.about = true;
                         ui.close();
                     }
@@ -129,7 +129,7 @@ pub fn recent_menu(ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
     if list.is_empty() {
         return;
     }
-    ui.menu_button("Open Recent", |ui| {
+    ui.menu_button("       Open Recent", |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for e in list.iter().filter(|e| !e.missing).take(10) {
             let (r, resp) = ui.allocate_exact_size(vec2(270.0, 28.0), egui::Sense::click());
@@ -145,7 +145,7 @@ pub fn recent_menu(ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
             }
         }
         ui.separator();
-        if ui.button("Clear List").clicked() {
+        if crate::icons::menu_item(ui, "Clear List").clicked() {
             recent::clear();
             ui.close();
         }
@@ -361,20 +361,20 @@ fn card(ui: &mut egui::Ui, cad: &mut Cad, e: &Entry, r: egui::Rect, high: f32) {
         cad.open_next = Some(e.path.clone());
     }
     resp.context_menu(|ui| {
-        if ui.button("Open").clicked() {
+        if crate::icons::menu_item(ui, "Open").clicked() {
             cad.open_next = Some(e.path.clone());
             ui.close();
         }
-        if ui.button("Copy Path").clicked() {
+        if crate::icons::menu_item(ui, "Copy Path").clicked() {
             ui.ctx().copy_text(e.path.display().to_string());
             ui.close();
         }
-        if ui.button("Remove from List").clicked() {
+        if crate::icons::menu_item(ui, "Remove from List").clicked() {
             gone = true;
             ui.close();
         }
         ui.separator();
-        if ui.button("Clear List").clicked() {
+        if crate::icons::menu_item(ui, "Clear List").clicked() {
             recent::clear();
             ui.close();
         }

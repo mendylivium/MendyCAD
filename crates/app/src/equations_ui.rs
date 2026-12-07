@@ -439,7 +439,7 @@ fn row_menu(ctx: &egui::Context, cad: &mut Cad) {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(150.0);
             let mut item = |ui: &mut egui::Ui, label: &str, enabled: bool| -> bool {
-                let hit = ui.add_enabled(enabled, egui::Button::new(label).frame(false).min_size(vec2(146.0, 20.0))).clicked();
+                let hit = crate::icons::menu_item_on(ui, enabled, label).clicked();
                 close |= hit;
                 hit
             };

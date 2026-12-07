@@ -1,5 +1,6 @@
 //! Assemblies: the document that is open, its components, mates and files.
 
+pub mod fasten;
 mod input;
 mod motion;
 mod motion_ui;
@@ -65,6 +66,11 @@ struct MateDraft {
     limit: (f64, f64),
     held: Option<Pose>,
     teeth: (f64, f64),
+    /// Concentric: it may not turn about the axis.
+    lock_rot: bool,
+    /// The pop-up toolbar near the mouse, once both are picked in the view.
+    pop: Option<bevy_egui::egui::Pos2>,
+    pop_ask: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -861,7 +867,8 @@ impl Asm {
         match &mut pm.draft {
             Draft::Mate(d) => {
                 if let Some((a, b, more)) = chosen(d) {
-                    if d.kind == MateKind::Lock && d.held.is_none() {
+                    let lock = d.kind == MateKind::Lock || (d.kind == MateKind::Concentric && d.lock_rot);
+                    if lock && d.held.is_none() {
                         d.held = Some(self.pose_of(&b).within(&self.pose_of(&a)));
                     }
                     let (a, b) = if d.kind == MateKind::Lock { (MateRef { geo: Geo::Origin, ..a }, MateRef { geo: Geo::Origin, ..b }) } else { (a, b) };
@@ -870,7 +877,7 @@ impl Asm {
                         Some(i) => (self.a.mates[i].id, self.a.mates[i].name.clone()),
                         None => (self.a.new_id(), self.a.new_name(d.kind.label())),
                     };
-                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| d.kind == MateKind::Lock), more, teeth: d.teeth, suppressed: false };
+                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false };
                     match old {
                         Some(i) => self.a.mates[i] = m,
                         None => self.a.mates.push(m),
@@ -1207,10 +1214,10 @@ fn start_mate(cad: &mut Cad, editing: Option<u32>) {
     with(cad, |asm, cad| {
         asm.cancel();
         asm.explode = 0.0;
-        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0) };
+        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0), lock_rot: false, pop: None, pop_ask: false };
         if let Some(m) = editing.and_then(|id| asm.a.mates.iter().find(|m| m.id == id)) {
             let shown = |r: &MateRef| r.comp.map_or(Sel::Origin, Sel::Comp);
-            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth };
+            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), pop: None, pop_ask: false };
         }
         let picked = std::mem::take(&mut cad.selection);
         asm.pm = Some(Pm { draft: Draft::Mate(d), saved: asm.a.clone(), made: None });
@@ -1276,6 +1283,8 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
                         }
                     };
                     d.held = None;
+                    d.pop = None;
+                    d.pop_ask = fresh && chosen(d).is_some();
                     if fresh {
                         asm.guess(d);
                         if d.kind == MateKind::Distance || d.kind == MateKind::Angle {
@@ -1403,11 +1412,17 @@ enum Do {
     Rename,
     /// Such a part, into a file of its own.
     SaveExternal,
+    /// Another size or length of a piece of hardware.
+    EditHardware,
 }
 
 fn act(cad: &mut Cad, comp: u32, what: Do) {
     match what {
         Do::Open => open_comp(cad, comp, false),
+        Do::EditHardware => {
+            cad.selection = vec![Sel::Comp(comp)];
+            crate::hardware::open(cad, false);
+        }
         Do::Edit => open_comp(cad, comp, true),
         Do::Delete => delete(cad, vec![Sel::Comp(comp)]),
         Do::Copy => change(cad, |asm| {
@@ -1636,7 +1651,7 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
 /// A mate between two things. Nothing changes if it cannot hold.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]
-pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, value: Option<f64>, align: Option<bool>, flip: Option<bool>) -> Result<String, String> {
+pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool) -> Result<String, String> {
     cad.selection.clear();
     start_mate(cad, None);
     with(cad, |asm, cad| {
@@ -1651,6 +1666,7 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
             asm.a = shown;
             d.align = align.unwrap_or(d.align);
             d.flip = flip.unwrap_or(d.flip);
+            d.lock_rot = lock_rot && kind == MateKind::Concentric;
             d.value = value.unwrap_or(if kind == MateKind::Angle { 45.0 } else { 10.0 });
         }
         asm.pm = Some(pm);

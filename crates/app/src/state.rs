@@ -532,6 +532,8 @@ pub struct Cad {
     /// Where it was dropped: which of face, body or part is asked.
     pub look_drop: Option<crate::looks_ui::Dropped>,
     pub show_display: bool,
+    /// Appearances, Scenes, and Decals open in the Task Pane at the right.
+    pub looks_pane: bool,
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
     pub notice: Option<crate::import_ui::Notice>,
@@ -643,6 +645,8 @@ pub struct Cad {
     pub mcp_open: bool,
     /// The assistant's chat, what is being written in it, and its settings.
     pub ai_open: bool,
+    /// The Hardware pane (Toolbox) and what it is doing.
+    pub hw: crate::hardware::State,
     pub ai_focus: bool,
     pub ai_text: String,
     pub ai_settings: bool,
@@ -709,6 +713,7 @@ impl Default for Cad {
             replane: None,
             look_drop: None,
             show_display: false,
+            looks_pane: false,
             display_tab: crate::looks_ui::Tab::Appearances,
             scene_drag: None,
             cursor_sk: None,
@@ -791,6 +796,7 @@ impl Default for Cad {
             repair: None,
             mcp_open: false,
             ai_open: false,
+            hw: Default::default(),
             ai_focus: false,
             ai_text: String::new(),
             ai_settings: false,

@@ -86,9 +86,11 @@ const TOOLS: &[Tool] = &[
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
     Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
+    Tool { name: "insert_hardware", about: "Put standard hardware (ISO metric: screws, bolts, nuts, washers, dowel pins, ball bearings) into the open assembly, in a hole: sized for the hole, as long as the parts it holds need, and mated. kind: socket head cap screw (ISO 4762), button head screw (ISO 7380), countersunk screw (ISO 10642), hex bolt (ISO 4014), hex screw (ISO 4017), set screw (ISO 4026), hex nut (ISO 4032), nylon lock nut (ISO 10511), plain washer (ISO 7089), large washer (ISO 7093), dowel pin (ISO 8734), deep groove ball bearing (ISO 15: 608, 6201...).", args: r#"{"kind":{"type":"string"},"hole":{"type":"array","items":{"type":"number"},"description":"[x, y, z] on the face around the hole (the side it goes in from), or on the hole's wall"},"from":{"type":"array","items":{"type":"number"},"description":"With a point on the wall: the direction it goes in from, [x, y, z] (+Z if left out)"},"size":{"type":"string","description":"Like M5, or 608 for a bearing; left out: from the hole"},"length":{"type":"number","description":"Left out: from the hole"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"],"description":"Through holes: a nut where it comes out"}}"#, need: &["kind", "hole"], reads: false },
+    Tool { name: "smart_fasteners", about: "Fill every free round hole of the assembly (or of the given components) with screws, as SolidWorks' Smart Fasteners: countersunk screws in countersinks, socket head cap screws in counterbores and blind holes, hex screws through plain holes, with washers and nuts as asked. Sized and mated.", args: r#"{"kind":{"type":"string","description":"One kind for all; left out: by the hole"},"components":{"type":"array","items":{"type":"string"}},"from":{"type":"array","items":{"type":"number"},"description":"The side screws go in from, [x, y, z] (+Z if left out)"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"]}}"#, need: &[], reads: false },
     Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"}}"#, need: &["component"], reads: false },
-    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"}}"#, need: &["kind", "a", "b"], reads: false },
+    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
@@ -334,7 +336,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if part_only && !scene_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
-    if matches!(tool, "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
+    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
     let mut done = match tool {
@@ -507,6 +509,17 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "ok": true })
         }
         "insert_component" => insert(cad, kernel, a)?,
+        "insert_hardware" => hardware(cad, kernel, a)?,
+        "smart_fasteners" => {
+            let stack = stack_of(a)?;
+            let kind = if a["kind"].is_null() { None } else { Some(hw_kind(&a["kind"])?) };
+            let comps: Vec<u32> = a["components"].as_array().into_iter().flatten().map(|c| component(cad, c.as_str().unwrap_or_default())).collect::<Result<_>>()?;
+            let eye = spot(a, "from")?.unwrap_or(DVec3::Z).normalize_or(DVec3::Z);
+            let before = cad.asm.as_ref().map_or(0, |x| x.a.comps.len());
+            let (n, skipped) = crate::assembly::fasten::smart(cad, kernel, kind, &stack, &comps, eye)?;
+            let after = cad.asm.as_ref().map_or(0, |x| x.a.comps.len());
+            json!({ "holes_filled": n, "components_added": after - before, "skipped": skipped })
+        }
         "move_component" => {
             let id = component(cad, word(a, "component")?)?;
             crate::assembly::place(cad, id, spot(a, "position")?, turn_of(a), a["fixed"].as_bool(), a["hidden"].as_bool(), a["flexible"].as_bool());
@@ -516,7 +529,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "add_mate" => {
             let kind = MateKind::ALL.into_iter().find(|k| a["kind"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(k.label()))).ok_or("This kind of mate is not known.")?;
             let (x, y) = (mate_part(cad, &a["a"])?, mate_part(cad, &a["b"])?);
-            let name = crate::assembly::add_mate(cad, kernel, kind, x, y, a["value"].as_f64(), a["align"].as_bool(), a["flip"].as_bool())?;
+            let name = crate::assembly::add_mate(cad, kernel, kind, x, y, a["value"].as_f64(), a["align"].as_bool(), a["flip"].as_bool(), a["lock_rotation"].as_bool() == Some(true))?;
             let mut v = state(cad);
             v["created"] = json!(name);
             v
@@ -1854,6 +1867,45 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
 fn turn_of(a: Args) -> Option<DQuat> {
     let deg = |k: usize| a["rotation_deg"][k].as_f64().unwrap_or(0.0).to_radians();
     a["rotation_deg"].is_array().then(|| DQuat::from_rotation_z(deg(2)) * DQuat::from_rotation_y(deg(1)) * DQuat::from_rotation_x(deg(0)))
+}
+
+fn hw_kind(v: &Value) -> Result<mendy_document::hardware::Kind> {
+    let t = v.as_str().unwrap_or_default();
+    mendy_document::hardware::Kind::parse(t).ok_or_else(|| format!("There is no hardware like {t}. Kinds: {}.", mendy_document::hardware::Kind::ALL.iter().map(|k| format!("{} ({})", k.label(), k.standard())).collect::<Vec<_>>().join(", ")))
+}
+
+fn stack_of(a: Args) -> Result<crate::assembly::fasten::Stack> {
+    let opt = |key: &str| -> Result<Option<mendy_document::hardware::Kind>> {
+        match a[key].as_str() {
+            None | Some("none") => Ok(None),
+            Some(_) => hw_kind(&a[key]).map(Some),
+        }
+    };
+    Ok(crate::assembly::fasten::Stack { top_washer: opt("top_washer")?, bottom_washer: opt("bottom_washer")?, nut: opt("nut")? })
+}
+
+/// insert_hardware: a piece (and its washers and nut) in a hole.
+fn hardware(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
+    use crate::assembly::fasten;
+    let kind = hw_kind(&a["kind"])?;
+    let at = super::pick::point(&a["hole"]).ok_or("hole must be [x, y, z].")?;
+    let face = super::pick::face(cad, &a["hole"])?;
+    let eye = spot(a, "from")?.unwrap_or(DVec3::Z).normalize_or(DVec3::Z);
+    let bearing = kind == mendy_document::hardware::Kind::BallBearing;
+    let h = fasten::hole_at(cad, face, at, eye, bearing).ok_or("There is no round hole there. Give a point on the face around it or on its wall.")?;
+    let mut fits = fasten::fits(&h, kind, &stack_of(a)?, a["length"].as_f64())?;
+    if let Some(size) = a["size"].as_str() {
+        for f in fits.iter_mut().filter(|f| f.spec.kind == kind) {
+            f.spec.size = size.trim().to_string();
+            f.spec.valid()?;
+        }
+    }
+    let names: Vec<String> = fits.iter().map(|f| f.spec.name()).collect();
+    let made = fasten::put(cad, kernel, fits)?;
+    let asm = cad.asm.as_ref().ok_or("No assembly is open.")?;
+    let comps: Vec<String> = made.iter().map(|c| asm.a.comp_name(*c)).collect();
+    let hole = json!({ "diameter": round(2.0 * h.radius), "grip": round(h.grip), "blind_depth": h.bottom.map(|b| round(b.0)), "counterbore": h.cbore, "countersink": h.csk });
+    Ok(json!({ "added": names, "components": comps, "hole": hole }))
 }
 
 fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {

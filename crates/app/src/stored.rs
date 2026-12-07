@@ -380,7 +380,7 @@ pub fn recent_menu(ui: &mut egui::Ui) {
     if files.is_empty() {
         return;
     }
-    ui.menu_button("Open Recent", |ui| {
+    ui.menu_button("       Open Recent", |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for f in files.iter().take(10) {
             let (r, resp) = ui.allocate_exact_size(vec2(270.0, 28.0), egui::Sense::click());

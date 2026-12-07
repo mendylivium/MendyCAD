@@ -6,6 +6,7 @@ pub mod document;
 pub mod drawing;
 pub mod equation;
 pub mod extra;
+pub mod hardware;
 pub mod import;
 pub mod looks;
 pub mod motion;

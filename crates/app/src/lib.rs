@@ -11,6 +11,7 @@ mod equations_ui;
 mod evaluate;
 mod extra_ui;
 mod field_eq;
+mod hardware;
 mod search;
 mod topbar;
 mod font_pick;
@@ -36,6 +37,7 @@ mod recent;
 mod repair_ui;
 mod scene;
 mod sketch_mode;
+mod task_pane;
 mod splash;
 mod state;
 #[cfg(test)]
@@ -295,6 +297,10 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Ok(a) = std::env::var("MENDY_AI") {
             cad.ai_open = true;
             cad.ai_settings = a == "settings";
+        }
+        // The Hardware pane: MENDY_HW=1, or =smart for Smart Fasteners.
+        if let Ok(h) = std::env::var("MENDY_HW") {
+            crate::hardware::open(&mut cad, h == "smart");
         }
         // Text in the chat box, to be sent with a click: MENDY_AI_TEXT.
         if let Ok(t) = std::env::var("MENDY_AI_TEXT") {
