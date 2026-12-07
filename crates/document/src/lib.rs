@@ -1,10 +1,12 @@
 //! Mendy CAD document model — pure data and math, no rendering, no kernel.
 
 pub mod assembly;
+pub mod config;
 pub mod define;
 pub mod document;
 pub mod drawing;
 pub mod equation;
+pub mod export;
 pub mod extra;
 pub mod hardware;
 pub mod import;
@@ -21,6 +23,7 @@ pub mod solver;
 pub mod spline;
 pub mod text;
 pub mod units;
+pub mod weld;
 
 pub use document::*;
 pub use glam::{DMat3, DQuat, DVec2, DVec3};

@@ -310,7 +310,15 @@ fn snapshot(cad: &Cad) -> (String, String) {
 /// In the browser: keep unsaved work in the page's storage now and then, so
 /// that a tab closed by mistake loses little. The next start offers it back.
 pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool)>) {
-    let Some(host) = HOST.get() else { return };
+    let Some(host) = HOST.get() else {
+        // Real time: the app's own clock hardly moves while it is idle.
+        #[cfg(not(target_arch = "wasm32"))]
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        #[cfg(target_arch = "wasm32")]
+        let now = time.elapsed_secs_f64();
+        desktop_keep(&cad, now, &mut last);
+        return;
+    };
     let now = time.elapsed_secs_f64();
     if !last.2 {
         // First the question whether to open what was kept.
@@ -348,5 +356,99 @@ pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool
     if sum != last.1 {
         (host.keep)(&name, &text);
         last.1 = sum;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Auto-recover on the desktop
+// ---------------------------------------------------------------------
+
+/// Work that was not saved, kept by the last run: name, contents, when.
+static FOUND: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+
+fn kept_file() -> Option<PathBuf> {
+    Some(crate::recent::dir()?.join("autosave").join("kept.json"))
+}
+
+/// The local date and time, "2026-12-07 14:05".
+fn now_text() -> String {
+    #[cfg(unix)]
+    if let Some(s) = std::process::Command::new("date").arg("+%Y-%m-%d %H:%M").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 16) {
+        return s;
+    }
+    today()
+}
+
+/// Desktop: unsaved work is written to the data folder every minute, and
+/// taken away once it is saved; a crash leaves it for the next start.
+fn desktop_keep(cad: &Cad, now: f64, last: &mut (f64, u64, bool)) {
+    if WEB {
+        return;
+    }
+    let Some(file) = kept_file() else { return };
+    if !last.2 {
+        last.2 = true;
+        last.0 = now;
+        let found = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| Some((v["name"].as_str()?.to_string(), v["text"].as_str()?.to_string(), v["when"].as_str().unwrap_or_default().to_string())));
+        *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        return;
+    }
+    if now - last.0 < 60.0 {
+        return;
+    }
+    last.0 = now;
+    // What the last run left is not overwritten before it is decided on.
+    if FOUND.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return;
+    }
+    if !has_unsaved() || cad.home {
+        if last.1 != 0 {
+            let _ = std::fs::remove_file(&file);
+            last.1 = 0;
+        }
+        return;
+    }
+    let (name, text) = snapshot(cad);
+    let sum = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&name, &text).hash(&mut h);
+        h.finish() | 1
+    };
+    if sum == last.1 {
+        return;
+    }
+    let body = serde_json::json!({ "name": name, "text": text, "when": now_text(), "path": cad.path });
+    let tmp = file.with_extension("tmp");
+    let ok = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_ok();
+    if ok {
+        last.1 = sum;
+    }
+}
+
+/// The question at start whether to open what the last run kept.
+pub fn recover_window(ctx: &bevy_egui::egui::Context, cad: &mut Cad) {
+    use bevy_egui::egui;
+    let found = FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((name, text, when)) = found else { return };
+    let (mut open, mut drop) = (false, false);
+    egui::Window::new("Recover Unsaved Work").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
+        ui.label(format!("Mendy CAD kept work that was not saved when it last closed:\n\n{name}  ({when})"));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            open = ui.button("Open It").clicked();
+            drop = ui.button("Discard").clicked();
+        });
+    });
+    if open || drop {
+        *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(f) = kept_file() {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    if open {
+        deliver(Opened { pick: Pick::Part, name, path: None, text: Ok(text), bytes: None });
+        RECOVERED.store(true, Ordering::Relaxed);
+        cad.set_status("Recovered. Save it to keep it.");
     }
 }

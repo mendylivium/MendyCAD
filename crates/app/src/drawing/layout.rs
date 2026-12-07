@@ -41,6 +41,8 @@ pub struct Source<'a> {
     pub views: &'a Views,
     pub doc: &'a Document,
     pub out: &'a BuildOutput,
+    /// The assembly drawn, if it is one: for the Bill of Materials.
+    pub asm: Option<&'a mendy_document::assembly::Assembly>,
     /// Grams.
     pub mass: f64,
     /// The sheet format is being edited: nothing else shows.
@@ -292,8 +294,9 @@ pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
     let or = |a: &str, b: String| if a.is_empty() { b } else { a.to_string() };
     Some(match name {
         "Company" => t.company.clone(),
-        "Title" | "Description" => or(&t.title, s.doc.name.to_uppercase()),
-        "Number" => or(&t.number, s.d.name.clone()),
+        "Title" => or(&t.title, s.doc.prop("Description").unwrap_or_else(|| s.doc.name.to_uppercase())),
+        "Description" => or(&t.title, s.doc.prop("Description").unwrap_or_else(|| s.doc.name.to_uppercase())),
+        "Number" => or(&t.number, s.doc.prop("PartNo").unwrap_or_else(|| s.d.name.clone())),
         "Revision" => or(&t.revision, sheet.revisions.last().map(|r| r.rev.clone()).unwrap_or_default()),
         "DrawnBy" => t.drawn.clone(),
         "CheckedBy" => t.checked.clone(),
@@ -313,7 +316,9 @@ pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
         "SW-Model Name" => s.doc.name.clone(),
         "SW-Projection" => if sheet.third_angle { "THIRD ANGLE" } else { "FIRST ANGLE" }.into(),
         "SW-Units" => crate::units::now().length.name().to_uppercase(),
-        _ => return None,
+        "SW-Configuration Name" => s.doc.config_name().to_string(),
+        // The part's own custom properties ($PRP:"Vendor").
+        other => return s.doc.prop(other),
     })
 }
 
@@ -719,6 +724,22 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             p.grab(a.min(b) - v(0.0, th * 2.0), a.max(b) + v(0.0, th * 2.0));
         }
         Kind::HoleTable { origin } => hole_table(s, sheet, i, origin, &mut p),
+        Kind::CutList => {
+            let mut rows = vec![["ITEM NO.", "QTY.", "DESCRIPTION", "LENGTH"].map(String::from).to_vec()];
+            for (n, it) in crate::weld_ui::cut_list_of(s.doc, s.out).iter().enumerate() {
+                rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), it.length_text()]);
+            }
+            table(&mut p, i.pos, th * 0.85, &rows);
+        }
+        Kind::BodyTable if !s.out.labels.is_empty() => {
+            let mut rows = vec![["ITEM NO.", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY."].map(String::from).to_vec()];
+            for (n, (b, count)) in bodies(s).into_iter().enumerate() {
+                let Some(l) = s.out.labels.get(b) else { continue };
+                let (number, description, material) = bom_row(s, l);
+                rows.push(vec![(n + 1).to_string(), number, description, material, count.to_string()]);
+            }
+            table(&mut p, i.pos, th * 0.85, &rows);
+        }
         Kind::BodyTable => {
             let mut rows = vec![["ITEM", "NAME", "QTY", "MATERIAL", "MASS (g)"].map(String::from).to_vec()];
             let material = s.doc.material.clone().unwrap_or_default();
@@ -772,6 +793,27 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             table(&mut p, i.pos, th * 0.85, &rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>());
         }
     }
+}
+
+/// Part number, description and material of a component's part, as a Bill
+/// of Materials shows them.
+pub fn bom_row(s: &Source, l: &mendy_kernel::assembly::Label) -> (String, String, String) {
+    let name = l.name.rsplit_once('<').map_or(l.name.as_str(), |x| x.0).trim().to_string();
+    let material = || {
+        let own: Vec<&Option<String>> = s.out.labels.iter().filter(|x| x.comp == l.comp).map(|x| &x.material).collect();
+        if own.iter().all(|m| **m == l.material) { l.material.clone().unwrap_or_default() } else { String::new() }
+    };
+    let Some(slot) = s.asm.and_then(|a| a.slot(l.part)) else { return (name, String::new(), material()) };
+    if let Some(h) = &slot.hardware {
+        let full = h.name();
+        let number = full.strip_prefix(h.kind.label()).unwrap_or(&full).trim().to_string();
+        return (number, h.kind.label().to_string(), slot.doc.material.clone().unwrap_or_else(material));
+    }
+    if let Some(sub) = &slot.sub {
+        return (sub.name.clone(), String::new(), String::new());
+    }
+    let d = &slot.doc;
+    (d.part_number(), d.prop("Description").unwrap_or_default(), d.material.clone().unwrap_or_else(material))
 }
 
 /// The solid bodies, one of each kind, with how many there are.

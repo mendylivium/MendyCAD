@@ -117,7 +117,7 @@ pub(super) fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, i
     let shown = match &i.kind {
         Kind::Note { text, .. } => {
             let mass = dwg.mass.map_or(0.0, |m| m.1);
-            let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass, format: true };
+            let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: true };
             text.contains("$PRP").then(|| expand(text, &|n| layout::property(&src, dwg.d.sheet(), n)))
         }
         _ => None,

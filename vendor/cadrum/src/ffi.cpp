@@ -1827,7 +1827,13 @@ std::unique_ptr<TopoDS_Solid> make_pipe_shell(
         case 2: {
             // Up(v): fix the binormal direction.
             gp_Vec up_vec(ux, uy, uz);
-            if (up_vec.Magnitude() < Precision::Confusion()) throw std::runtime_error("up vector is zero-length");
+            // Mendy CAD: no up vector means corrected Frenet, which turns
+            // the profile with the path without twisting it, also along
+            // straight stretches (pipes along 3D sketches).
+            if (up_vec.Magnitude() < Precision::Confusion()) {
+                shell.SetMode(false);
+                break;
+            }
             shell.SetMode(gp_Dir(up_vec));
             break;
         }

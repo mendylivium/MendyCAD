@@ -6,7 +6,10 @@
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Section.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepOffsetAPI_DraftAngle.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -1378,6 +1381,62 @@ Bodies solid_fixed(const TopoDS_Solid& shape) {
         TopoDS_Solid s = TopoDS::Solid(x.Current());
         if (BRepCheck_Analyzer(s).IsValid()) out->push_back(s);
     }
+    return out;
+}
+
+} // namespace cadrum
+
+namespace cadrum {
+
+// Mendy CAD: Draft. The faces turn by the angle about where they meet the
+// neutral plane, away from the direction of pull.
+Bodies draft_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, rust::Slice<const double> n) {
+    if (n.size() < 10) throw std::runtime_error("draft: ten numbers are needed");
+    if (faces.empty()) throw std::runtime_error("no face to draft");
+    const gp_Dir pull(n[0], n[1], n[2]);
+    const gp_Pln neutral(gp_Pnt(n[3], n[4], n[5]), gp_Dir(n[6], n[7], n[8]));
+    BRepOffsetAPI_DraftAngle maker(shape);
+    for (const TopoDS_Face& f : faces) {
+        maker.Add(f, pull, n[9], neutral);
+        if (!maker.AddDone()) throw std::runtime_error("a face cannot be drafted about this neutral plane (it may be parallel to it, or too steep)");
+    }
+    maker.Build();
+    if (!maker.IsDone() || maker.Shape().IsNull()) throw std::runtime_error("the draft could not be made");
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) out->push_back(TopoDS::Solid(x.Current()));
+    if (out->empty()) throw std::runtime_error("the draft left no solid");
+    return out;
+}
+
+// Mendy CAD: Split Line. The faces are divided where the tool (a surface)
+// crosses them; the solid stays one, with more faces.
+Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, const TopoDS_Solid& tool) {
+    BRep_Builder b;
+    TopoDS_Compound picked;
+    b.MakeCompound(picked);
+    if (faces.empty()) {
+        for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) b.Add(picked, x.Current());
+    } else {
+        for (const TopoDS_Face& f : faces) b.Add(picked, f);
+    }
+    BRepAlgoAPI_Section section(picked, tool, false);
+    section.ComputePCurveOn1(true);
+    section.Approximation(true);
+    section.Build();
+    if (!section.IsDone()) throw std::runtime_error("the line could not be found on the faces");
+    ShapeList tools;
+    for (TopExp_Explorer x(section.Shape(), TopAbs_EDGE); x.More(); x.Next()) tools.Append(x.Current());
+    if (tools.IsEmpty()) throw std::runtime_error("the sketch does not cross the faces");
+    BRepAlgoAPI_Splitter maker;
+    ShapeList args;
+    args.Append(shape);
+    maker.SetArguments(args);
+    maker.SetTools(tools);
+    maker.Build();
+    if (!maker.IsDone() || maker.Shape().IsNull()) throw std::runtime_error("the faces could not be split");
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(maker.Shape(), TopAbs_SOLID); x.More(); x.Next()) out->push_back(TopoDS::Solid(x.Current()));
+    if (out->empty()) throw std::runtime_error("the split left no solid");
     return out;
 }
 

@@ -626,6 +626,12 @@ pub struct Document {
     pub decals: Vec<crate::looks::Decal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<crate::looks::Scene>,
+    /// Configurations and their table (ConfigurationManager).
+    #[serde(default, skip_serializing_if = "crate::config::Configs::is_empty")]
+    pub configs: crate::config::Configs,
+    /// Custom properties (File > Properties).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<crate::config::Prop>,
 }
 
 fn default_color() -> [f32; 3] {
@@ -648,7 +654,7 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![] }
     }
 
     fn make_name(&mut self, base: &str) -> String {
@@ -784,6 +790,12 @@ impl Document {
     }
 
     pub fn to_json(&self) -> String {
+        // The active configuration's row holds what the part is now.
+        if !self.configs.is_empty() {
+            let mut d = self.clone();
+            d.capture_config();
+            return serde_json::to_string_pretty(&d).unwrap();
+        }
         serde_json::to_string_pretty(self).unwrap()
     }
 

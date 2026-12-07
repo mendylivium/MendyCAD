@@ -884,6 +884,221 @@ mod tests {
     }
 
     #[test]
+    fn plastic_housing() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [100, 60, 40], "name": "Housing" }));
+        ai.ok("shell", json!({ "thickness": 2, "faces": [[50, 30, 40]], "name": "Shell1" }));
+        let base = ai.volume();
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "MountingBoss": { "face": [50, 30, 2], "at": [20, 20, 2], "diameter": 8, "height": 12, "hole": 2.5, "hole_depth": 10, "fins": 4, "fin_length": 4, "fin_height": 7, "fin_thickness": 1.2 } } }, "name": "Boss1" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "SnapHook": { "face": [50, 30, 2], "at": [80, 30, 2], "angle_deg": 0, "height": 12, "thickness": 1.5, "width": 6, "overhang": 1, "lip": 2 } } }, "name": "Hook1" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Vent": { "face": [0, 30, 20], "at": [0, 30, 20], "angle_deg": 90, "width": 30, "length": 20, "slot": 2, "rib": 2, "depth": 0 } } }, "name": "Vent1" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "LipGroove": { "face": [1, 30, 40], "lip": true, "height": 1.5, "width": 1, "clearance": 0.1 } } }, "name": "Lip1" }));
+        assert!(ai.0.out.errors.is_empty(), "{:?}", ai.0.out.errors);
+        let lip = (98.0 * 58.0 - 96.0 * 56.0) * 1.5;
+        let hook = (1.5 * 12.0 + 0.5 * 2.0) * 6.0;
+        let vent = 8.0 * 2.0 * 20.0 * 2.0;
+        let got = ai.volume() - base;
+        // The boss adds about 560 (with fins); the rest is known.
+        assert!(got - lip - hook + vent > 450.0 && got - lip - hook + vent < 700.0, "{got}");
+        // For printing: one closed mesh, read back.
+        let dir = std::env::temp_dir().join(format!("mendy-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["3mf", "obj"] {
+            let to = dir.join(format!("Housing.{ext}"));
+            ai.ok("export", json!({ "path": to.to_string_lossy(), "overwrite": true }));
+            let m = mendy_document::import::mesh::read(ext, &std::fs::read(&to).unwrap()).unwrap();
+            assert!(m.triangles.len() > 100, "{ext}");
+        }
+        if let Ok(dir) = std::env::var("MENDY_KEEP") {
+            ai.ok("save_document", json!({ "path": format!("{dir}/Housing.mendy"), "overwrite": true }));
+            ai.ok("export", json!({ "path": format!("{dir}/Housing.3mf"), "overwrite": true }));
+        }
+    }
+
+    #[test]
+    fn weldment_table() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        // A table: a top frame 600 × 400 and four legs 700 long.
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "polyline", "points": [[0, 0], [600, 0], [600, -400], [0, -400]], "closed": true }], "name": "Top frame" }));
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "line", "from": [0, 0], "to": [0, -700] }, { "type": "line", "from": [600, 0], "to": [600, -700] }], "name": "Front legs" }));
+        ai.ok("reference_plane", json!({ "base": "front", "offset": 400, "name": "Back" }));
+        ai.ok("create_sketch", json!({ "plane": "Back", "entities": [{ "type": "line", "from": [0, 0], "to": [0, -700] }, { "type": "line", "from": [600, 0], "to": [600, -700] }], "name": "Back legs" }));
+        let tube = json!({ "shape": "SquareTube", "size": "40 x 40 x 3" });
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Member": { "sketches": ["Top frame"], "profile": tube, "corner": "Miter", "angle_deg": 0, "mirror": false } } }, "name": "Frame" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Member": { "sketches": ["Front legs", "Back legs"], "profile": tube, "corner": "None", "angle_deg": 0, "mirror": false } } }, "name": "Legs" }));
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["bodies"].as_array().unwrap().len(), 8, "{s}");
+        let cut = s["cut_list"].as_array().unwrap();
+        let qty = |len: f64| cut.iter().find(|c| c["length_mm"].as_f64().is_some_and(|l| (l - len).abs() < 0.5)).map_or(0, |c| c["qty"].as_u64().unwrap());
+        // Mitered rails are their line plus a half width at each end, on the outside.
+        assert_eq!((qty(640.0), qty(440.0)), (2, 2), "{cut:?}");
+        assert_eq!(qty(700.0), 4, "{cut:?}");
+        assert!(cut.iter().all(|c| c["description"] == "SHS 40 x 40 x 3"));
+        // A gusset between the first leg and a rail, under the frame.
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Gusset": { "faces": [[300, -20, 0], [20, -300, 0]], "d1": 60, "d2": 60, "thickness": 5 } } }, "name": "Gusset1" }));
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["bodies"].as_array().unwrap().len(), 9, "{s}");
+        // An end cap at the foot of a leg.
+        let before = ai.volume();
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "EndCap": { "face": [0, -700, -18.5], "thickness": 4, "inset": 0, "inward": false } } }, "name": "Foot" }));
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["bodies"].as_array().unwrap().len(), 10, "{s}");
+        // 40 × 40 less the round corners, 4 thick, below the leg.
+        let cap = ai.volume() - before;
+        assert!((cap - 4.0 * (1600.0 - (4.0 - std::f64::consts::PI) * 36.0)).abs() < 20.0, "{cap}");
+        assert!(s["bounding_box"][0][1].as_f64().unwrap() < -703.9);
+        // The cap is not a piece of tube.
+        assert_eq!(s["cut_list"].as_array().unwrap().iter().filter(|c| c["description"] == "SHS 40 x 40 x 3").map(|c| c["qty"].as_u64().unwrap()).sum::<u64>(), 8, "{}", s["cut_list"]);
+        assert!(ai.0.out.errors.is_empty(), "{:?}", ai.0.out.errors);
+        if let Ok(dir) = std::env::var("MENDY_KEEP") {
+            ai.ok("save_document", json!({ "path": format!("{dir}/Table.mendy"), "overwrite": true }));
+        }
+    }
+
+    #[test]
+    fn draft_split_line_and_references() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [40, 20, 10], "name": "Block" }));
+        // Draft the four sides 3° about the bottom.
+        let sides = json!([[0, 10, 5], [40, 10, 5], [20, 0, 5], [20, 20, 5]]);
+        let r = ai.ok("add_feature", json!({ "kind": { "Extra": { "Draft": { "neutral": "front", "faces": sides, "angle_deg": 3, "reverse": false } } }, "name": "Draft1" }));
+        let v = r["volume_mm3"].as_f64().unwrap();
+        assert!((v - 8000.0).abs() > 100.0 && (v - 8000.0).abs() < 600.0, "{r}");
+        // A line across the top, projected: the top face is split.
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "line", "from": [20, -5], "to": [20, 25] }], "name": "Cut line" }));
+        let faces = ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().len();
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Cut line", "faces": [] } } }, "name": "Split Line1" }));
+        assert!(ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().len() >= faces + 4);
+        // Reference geometry, and a sketch on a plane through three points.
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "RefPoint": { "at": { "At": [5, 5, 30] }, "offset": [0, 0, 0] } } }, "name": "P1" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "PlaneThrough": { "refs": [{ "Point": { "At": [0, 0, 30] } }, { "Point": { "At": [10, 0, 30] } }, { "Point": { "At": [0, 10, 30] } }], "offset": 0, "flip": false } } }, "name": "High" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "PlaneThrough": { "refs": [{ "Edge": [10, 0, 0] }, { "Plane": "front" }], "offset": 0, "flip": false } } }, "name": "Square" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "CoordSys": { "origin": { "At": [40, 0, 0] }, "x": "X", "z": null, "flip_x": false, "flip_z": false } } }, "name": "CS1" }));
+        let before = ai.volume();
+        ai.ok("create_sketch", json!({ "plane": "High", "entities": [{ "type": "rectangle", "corner": [0, 0], "width": 5, "height": 5 }] }));
+        let s = ai.ok("get_state", json!({}));
+        let last = s["features"].as_array().unwrap().last().unwrap()["name"].as_str().unwrap().to_string();
+        ai.ok("extrude", json!({ "sketch": last, "depth": 2, "merge": false }));
+        assert!((ai.volume() - before - 50.0).abs() < 1e-3);
+        let errors = &ai.0.out.errors;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!((ai.0.out.points.len(), ai.0.out.triads.len()), (1, 1));
+        // To look at it in the app.
+        if let Ok(dir) = std::env::var("MENDY_KEEP") {
+            ai.ok("save_document", json!({ "path": format!("{dir}/Mold.mendy"), "overwrite": true }));
+        }
+    }
+
+    #[test]
+    fn configurations_and_bill_of_materials() {
+        let dir = std::env::temp_dir().join(format!("mendy-configs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [-20, -10, 0], "size": [40, 20, 10], "name": "Block" }));
+        ai.ok("cylinder", json!({ "base": [10, 0, 0], "axis": "z", "diameter": 6, "height": 10, "cut": true, "name": "Hole" }));
+        let short = 8000.0 - std::f64::consts::PI * 9.0 * 10.0;
+        assert!((ai.volume() - short).abs() < 1.0);
+        let dims = ai.ok("list_dimensions", json!({}));
+        let depth = dims["dimensions"].as_array().unwrap().iter().find(|d| d["name"].as_str().unwrap().ends_with("@Block") && d["value"] == 10.0).unwrap()["name"].as_str().unwrap().to_string();
+        ai.ok("set_configurations", json!({ "add": ["Long"], "values": { "Long": { depth.clone(): "3 * 10", "$STATE@Hole": "S" } }, "configuration_properties": { "Long": { "part_number": "BLK-30", "description": "Long block" } }, "properties": { "Description": "Spacer block", "Vendor": "Mendy" } }));
+        // Adding one shows it.
+        assert!((ai.volume() - 24000.0).abs() < 1.0, "{}", ai.volume());
+        ai.ok("set_configurations", json!({ "show": "Default" }));
+        assert!((ai.volume() - short).abs() < 1.0);
+        let l = ai.ok("list_configurations", json!({}));
+        assert_eq!((l["shown"].as_str(), l["configurations"].as_array().unwrap().len(), l["columns"].as_array().unwrap().len()), (Some("Default"), 2, 2));
+        assert_eq!(l["configurations"][1]["values"][&depth], "3 * 10");
+        assert!(ai.fails("set_configurations", json!({ "delete": ["Default"] })).contains("active"));
+        assert!(ai.fails("set_configurations", json!({ "configure": ["D9@Nothing"] })).contains("no dimension"));
+        // A change of what is not configured is in every configuration.
+        ai.ok("set_configurations", json!({ "show": "Long" }));
+        ai.ok("save_document", json!({ "path": file("Block.mendy") }));
+        let saved = mendy_document::Document::from_json(&std::fs::read_to_string(dir.join("Block.mendy")).unwrap()).unwrap();
+        assert_eq!((saved.config_name(), saved.configs.list.len(), saved.props.len()), ("Long", 2, 2));
+        // An assembly with one of each.
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Block.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Block.mendy"), "position": [0, 60, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Block.mendy"), "position": [0, -60, 0] }));
+        assert!((ai.volume() - 3.0 * 24000.0).abs() < 3.0, "{}", ai.volume());
+        ai.ok("move_component", json!({ "component": "Block<1>", "configuration": "Default" }));
+        assert!((ai.volume() - 2.0 * 24000.0 - short).abs() < 3.0, "{}", ai.volume());
+        assert!(ai.fails("move_component", json!({ "component": "Block<2>", "configuration": "Huge" })).contains("Long"));
+        ai.ok("save_document", json!({ "path": file("Pair.mendyasm") }));
+        ai.ok("open_document", json!({ "path": file("Pair.mendyasm"), "discard_changes": true }));
+        assert!((ai.volume() - 2.0 * 24000.0 - short).abs() < 3.0, "{}", ai.volume());
+        // The Bill of Materials: a row for each configuration.
+        let d = ai.ok("make_drawing", json!({ "bill_of_materials": true }));
+        let rows = d["bill_of_materials"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{d}");
+        let find = |n: &str| rows.iter().find(|r| r["part_number"] == n).unwrap_or_else(|| panic!("{n}: {d}")).clone();
+        let (a, b) = (find("Block"), find("BLK-30"));
+        assert_eq!((a["description"].as_str(), a["quantity"].as_str()), (Some("Spacer block"), Some("1")));
+        assert_eq!((b["description"].as_str(), b["quantity"].as_str()), (Some("Long block"), Some("2")));
+        let sheet = &ai.0.drawing.as_ref().unwrap().d.sheets[0];
+        assert!(sheet.items.iter().any(|i| i.kind == mendy_document::drawing::Kind::BodyTable));
+        assert_eq!(sheet.items.iter().filter(|i| matches!(i.kind, mendy_document::drawing::Kind::Balloon { .. })).count(), 2);
+    }
+
+    #[test]
+    fn mechanical_mates() {
+        let dir = std::env::temp_dir().join(format!("mendy-mates-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        // A plate 60 × 20 × 5 with a hole 6 at x = 10, and a slot 6 wide from x = 30 to 50.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [60, 20, 5] }));
+        ai.ok("cylinder", json!({ "base": [10, 10, 0], "axis": "z", "diameter": 6, "height": 5, "cut": true }));
+        ai.ok("box", json!({ "corner": [30, 7, 0], "size": [20, 6, 5], "cut": true }));
+        ai.ok("save_document", json!({ "path": file("Plate.mendy") }));
+        // A pin 6 × 30.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "axis": "z", "diameter": 6, "height": 30 }));
+        ai.ok("save_document", json!({ "path": file("Pin.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [12, 30, 4] }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [45, -30, 4] }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mendy"), "position": [0, 0, 40] }));
+        let faces = ai.ok("list_faces", json!({}));
+        let find = |comp: &str, want: &dyn Fn(&Value) -> bool| faces["faces"].as_array().unwrap().iter().find(|f| f["component"] == comp && want(f)).unwrap_or_else(|| panic!("{comp}")).clone();
+        let round = |f: &Value| f["kind"] == "cylinder";
+        let pin1 = find("Pin<1>", &round);
+        let pin2 = find("Pin<2>", &round);
+        let hole = find("Plate<1>", &|f: &Value| round(f) && (f["center"][0].as_f64().unwrap() - 10.0).abs() < 1.0);
+        // Hinge: the pin in the hole, its end against the plate's top.
+        let pin_end = find("Pin<1>", &|f: &Value| f["kind"] == "plane" && f["normal"][2].as_f64().unwrap() < -0.5);
+        let top = find("Plate<1>", &|f: &Value| f["kind"] == "plane" && f["normal"][2].as_f64().unwrap() > 0.5 && f["area"].as_f64().unwrap() > 500.0);
+        let r = ai.ok("add_mate", json!({ "kind": "hinge", "a": { "face": hole["index"] }, "b": { "face": pin1["index"] }, "c": { "face": top["index"] }, "d": { "face": pin_end["index"] } }));
+        assert!(r["created"].as_str().unwrap().starts_with("Hinge"), "{r}");
+        let s = ai.ok("get_state", json!({}));
+        let p = &s["components"][1]["position"];
+        assert!((p[0].as_f64().unwrap() - 10.0).abs() < 1e-3 && (p[1].as_f64().unwrap() - 10.0).abs() < 1e-3 && (p[2].as_f64().unwrap() - 5.0).abs() < 1e-3, "{p}");
+        // Slot: the second pin between the slot's two sides.
+        let side = |y: f64| find("Plate<1>", &|f: &Value| f["kind"] == "plane" && (f["center"][1].as_f64().unwrap() - y).abs() < 1e-3 && f["center"][0].as_f64().unwrap() > 29.0);
+        let (s1, s2) = (side(7.0), side(13.0));
+        ai.ok("add_mate", json!({ "kind": "slot", "a": { "face": s1["index"] }, "c": { "face": s2["index"] }, "b": { "face": pin2["index"] } }));
+        let s = ai.ok("get_state", json!({}));
+        let p = &s["components"][2]["position"];
+        assert!((p[1].as_f64().unwrap() - 10.0).abs() < 1e-3, "{p}");
+        // Screw and rack pinion are accepted between suitable faces.
+        let hole2 = faces["faces"].as_array().unwrap().iter().find(|f| f["component"] == "Plate<2>" && round(f)).unwrap().clone();
+        ai.ok("add_mate", json!({ "kind": "screw", "a": { "face": hole2["index"] }, "b": { "face": pin1["index"] }, "value": 1.5 }));
+        let edge = ai.ok("list_edges", json!({ "component": "Plate<2>" }));
+        let straight = edge["edges"].as_array().unwrap().iter().find(|e| e["kind"] == "line").unwrap().clone();
+        ai.ok("add_mate", json!({ "kind": "rack and pinion", "a": { "edge": straight["index"] }, "b": { "face": pin2["index"] }, "value": 6 }));
+        let s = ai.ok("get_state", json!({}));
+        assert!(s["mates"].as_array().unwrap().iter().all(|m| m["error"].is_null()), "{}", s["mates"]);
+        assert_eq!(s["mates"].as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["Hinge", "Slot", "Screw", "Rack Pinion"]);
+    }
+
+    #[test]
     fn flexible_subassemblies() {
         let dir = std::env::temp_dir().join(format!("mendy-flex-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

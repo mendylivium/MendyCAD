@@ -40,10 +40,12 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Colors {
     Draft,
     Thickness,
+    Zebra,
+    Curvature,
 }
 
 pub struct Eval {
@@ -63,6 +65,8 @@ pub struct Eval {
     pull: StdAxis,
     draft_deg: f64,
     thin: f64,
+    /// Zebra Stripes: how many across a half turn of the normal.
+    stripes: f64,
     /// Bumped when the shown mesh changes without a rebuild.
     pub version: u64,
     // ---- sketch dialogs ----
@@ -90,6 +94,7 @@ impl Default for Eval {
             pull: StdAxis::Z,
             draft_deg: 1.0,
             thin: 2.0,
+            stripes: 12.0,
             version: 0,
             curve_open: false,
             curve: ("10 * sin(x * 9)".to_string(), 0.0, 40.0),
@@ -278,7 +283,12 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, limit: f32) -> bool {
 fn colors(ctx: &egui::Context, cad: &mut Cad) {
     let Some(kind) = cad.eval.colors else { return };
     let mut open = true;
-    let title = if kind == Colors::Draft { "Draft Analysis" } else { "Thickness Analysis" };
+    let title = match kind {
+        Colors::Draft => "Draft Analysis",
+        Colors::Thickness => "Thickness Analysis",
+        Colors::Zebra => "Zebra Stripes",
+        Colors::Curvature => "Curvature",
+    };
     egui::Window::new(title).default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
         let e = &mut cad.eval;
         let legend = |ui: &mut egui::Ui, c: [u8; 3], t: &str| {
@@ -288,7 +298,14 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
                 ui.label(t);
             });
         };
-        if kind == Colors::Draft {
+        if kind == Colors::Zebra {
+            num_field(ui, "Number of stripes", &mut e.stripes, 1.0, 2.0..=60.0, "");
+            ui.label(egui::RichText::new("Smooth faces show stripes running on without a break or a kink across their edges.").weak());
+        } else if kind == Colors::Curvature {
+            legend(ui, [60, 90, 220], "Flat");
+            legend(ui, [60, 180, 75], "Curved");
+            legend(ui, [220, 60, 50], "Most curved");
+        } else if kind == Colors::Draft {
             ui.horizontal(|ui| {
                 ui.label("Direction of pull");
                 for (a, l) in [(StdAxis::X, "X"), (StdAxis::Y, "Y"), (StdAxis::Z, "Z")] {
@@ -312,7 +329,7 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         cad.eval.toggle_colors(kind);
         return;
     }
-    let key = format!("{} {:?} {} {}", cad.out_version, cad.eval.pull, cad.eval.draft_deg, cad.eval.thin);
+    let key = format!("{} {:?} {} {} {} {kind:?}", cad.out_version, cad.eval.pull, cad.eval.draft_deg, cad.eval.thin, cad.eval.stripes);
     if key == cad.eval.color_key {
         return;
     }
@@ -325,6 +342,49 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
     let (green, yellow, red, blue) = (lin([60, 180, 75]), lin([240, 200, 40]), lin([220, 60, 50]), lin([60, 120, 220]));
     let m = &cad.out.mesh;
     let n = m.indices.len() / 3;
+    if kind == Colors::Zebra {
+        // Bands of the normal's angle from straight up: on smooth faces they
+        // run on smoothly; a kink or a jump shows where faces only touch.
+        let (black, white) = (lin([25, 25, 30]), lin([245, 245, 245]));
+        let k = cad.eval.stripes as f32 / std::f32::consts::PI;
+        cad.eval.tri_colors = (0..n)
+            .map(|t| {
+                let a = normal(m, t).y.clamp(-1.0, 1.0).acos();
+                if ((a * k).floor() as i64).rem_euclid(2) == 0 { black } else { white }
+            })
+            .collect();
+        cad.eval.color_note.clear();
+        return;
+    }
+    if kind == Colors::Curvature {
+        // Round faces: one over their radius; others from how much the
+        // normals of a triangle's corners part over its size.
+        let curv: Vec<f32> = (0..n)
+            .map(|t| {
+                let f = cad.out.faces.get(m.tri_face.get(t).copied().unwrap_or(usize::MAX));
+                match f {
+                    Some(f) if f.planar => 0.0,
+                    Some(f) if f.radius.is_some_and(|r| r > 1e-9) => (1.0 / f.radius.unwrap()) as f32,
+                    _ => {
+                        let v = tri(m, t);
+                        let size = ((v[1] - v[0]).length() + (v[2] - v[1]).length() + (v[0] - v[2]).length()) / 3.0;
+                        let nt = normal(m, t);
+                        let bend = (0..3).map(|i| Vec3::from(m.normals[m.indices[t * 3 + i] as usize]).angle_between(nt)).fold(0.0f32, f32::max);
+                        if size > 1e-6 { 2.0 * bend / size } else { 0.0 }
+                    }
+                }
+            })
+            .collect();
+        let most = curv.iter().copied().fold(0.0f32, f32::max);
+        let ramp = |x: f32| {
+            let (b, g, r) = (lin([60, 90, 220]), lin([60, 180, 75]), lin([220, 60, 50]));
+            let mix = |p: [f32; 4], q: [f32; 4], t: f32| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t, 1.0];
+            if x < 0.5 { mix(b, g, x * 2.0) } else { mix(g, r, (x - 0.5) * 2.0) }
+        };
+        cad.eval.tri_colors = curv.iter().map(|c| ramp(if most > 0.0 { (c / most).sqrt() } else { 0.0 })).collect();
+        cad.eval.color_note = if most > 0.0 { format!("Most curved: radius {} {}", fmt_mm(1.0 / most as f64), sym()) } else { "Every face is flat.".into() };
+        return;
+    }
     if kind == Colors::Draft {
         let pull = cad.eval.pull.dir().as_vec3();
         let limit = (cad.eval.draft_deg as f32).to_radians().sin() - 1e-5;

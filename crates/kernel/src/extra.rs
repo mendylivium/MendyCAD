@@ -272,6 +272,206 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
         Extra::Flex { .. } => flex::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
+        Extra::Draft { neutral, faces, angle_deg, reverse } => draft(doc, state, neutral, faces, *angle_deg, *reverse),
+        Extra::Sketch3d { pts, breaks, closed, radius } => {
+            let mut edges = vec![];
+            for c in mendy_document::extra::chains3d(pts, breaks, *closed) {
+                edges.extend(path3d(&c, *radius)?);
+            }
+            if edges.is_empty() {
+                return Err("The 3D sketch needs two points at least.".into());
+            }
+            state.paths.insert(f.id, edges);
+            Ok(())
+        }
+        Extra::MountingBoss { face, at, diameter, height, hole, hole_depth, fins, fin_length, fin_height, fin_thickness } => crate::plastic::mounting_boss(state, face, *at, *diameter, *height, *hole, *hole_depth, *fins, *fin_length, *fin_height, *fin_thickness),
+        Extra::SnapHook { face, at, angle_deg, height, thickness, width, overhang, lip } => crate::plastic::snap_hook(state, face, *at, *angle_deg, *height, *thickness, *width, *overhang, *lip),
+        Extra::Vent { face, at, angle_deg, width, length, slot, rib, depth } => crate::plastic::vent(state, face, *at, *angle_deg, *width, *length, *slot, *rib, *depth),
+        Extra::LipGroove { face, lip, height, width, clearance } => crate::plastic::lip_groove(state, face, *lip, *height, *width, *clearance),
+        Extra::Member { sketches, profile, corner, angle_deg, mirror } => crate::weld::member(doc, state, sketches, profile, *corner, *angle_deg, *mirror),
+        Extra::TrimExtend { bodies, boundary } => crate::weld::trim(doc, state, bodies, boundary),
+        Extra::Gusset { faces, d1, d2, thickness } => crate::weld::gusset(state, faces, *d1, *d2, *thickness),
+        Extra::EndCap { face, thickness, inset, inward } => crate::weld::end_cap(state, face, *thickness, *inset, *inward),
+        Extra::SplitLine { sketch, faces } => split_line(doc, state, *sketch, faces),
+        Extra::RefPoint { at, offset } => {
+            let p = resolve_point(state, at.as_ref().ok_or("Select where the point is: a vertex, edge, face, or the origin.")?)?;
+            state.points.insert(f.id, p + *offset);
+            Ok(())
+        }
+        Extra::PlaneThrough { refs, offset, flip } => {
+            let mut frame = plane_through(doc, state, refs)?.offset(*offset);
+            if *flip {
+                frame.x = -frame.x;
+            }
+            state.frames.insert(f.id, frame);
+            Ok(())
+        }
+        Extra::CoordSys { origin, x, z, flip_x, flip_z } => {
+            let o = resolve_point(state, origin.as_ref().ok_or("Select the origin: a vertex, an edge's end or middle, a point, or the part origin.")?)?;
+            let mut zd = match z {
+                Some(a) => resolve_axis(doc, state, a)?.1,
+                None => DVec3::Z,
+            };
+            if *flip_z {
+                zd = -zd;
+            }
+            let mut xd = match x {
+                Some(a) => resolve_axis(doc, state, a)?.1,
+                None if zd.cross(DVec3::X).length() > 1e-6 => DVec3::X,
+                None => DVec3::Y,
+            };
+            if *flip_x {
+                xd = -xd;
+            }
+            let xd = (xd - zd * xd.dot(zd)).try_normalize().ok_or("The X and Z directions must not be parallel.")?;
+            let frame = Frame { origin: o, x: xd, y: zd.normalize().cross(xd) };
+            state.triads.insert(f.id, frame);
+            // Its XY plane takes sketches.
+            state.frames.insert(f.id, frame);
+            Ok(())
+        }
+    }
+}
+
+/// The faces of each solid that the references are, as ids.
+fn face_ids(state: &State, faces: &[FaceRef]) -> Result<HashMap<usize, Vec<u64>>, String> {
+    let info = faces_of(state.all());
+    let mut per: HashMap<usize, Vec<u64>> = HashMap::new();
+    for r in faces {
+        let x = resolve_face(&info, r).ok_or("A selected face no longer exists. Edit the feature and reselect it.")?;
+        let v = per.entry(x.solid).or_default();
+        if !v.contains(&x.id) {
+            v.push(x.id);
+        }
+    }
+    Ok(per)
+}
+
+/// Draft: faces turned about where they meet the neutral plane.
+fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &[FaceRef], angle_deg: f64, reverse: bool) -> Result<(), String> {
+    let n = plane_frame(doc, state, neutral.as_ref().ok_or("Select the neutral plane: a plane or a flat face.")?)?;
+    if faces.is_empty() {
+        return Err("Select the faces to draft.".into());
+    }
+    if !(angle_deg.abs() > 1e-6 && angle_deg.abs() < 89.0) {
+        return Err("The draft angle must be between 0 and 89 degrees.".into());
+    }
+    let pull = if reverse { -n.normal() } else { n.normal() };
+    let solids = state.body.len();
+    for (i, ids) in face_ids(state, faces)? {
+        if i >= solids {
+            return Err("Draft works on solid bodies.".into());
+        }
+        let made = state.body[i].draft_faces(&ids, k(pull), k(n.origin), k(n.normal()), angle_deg.to_radians()).map_err(|e| format!("The draft could not be made: {}", msg(e)))?;
+        let mut made = made.into_iter();
+        state.body[i] = made.next().ok_or("The draft left no solid.")?;
+        state.body.extend(made);
+    }
+    Ok(())
+}
+
+fn msg(e: impl std::fmt::Debug) -> String {
+    let t = format!("{e:?}");
+    t.split('"').nth(1).map_or(t.clone(), String::from)
+}
+
+/// Split Line: the faces divided where the sketch, carried along its
+/// normal both ways, crosses them.
+fn split_line(doc: &Document, state: &mut State, sketch: FeatureId, faces: &[FaceRef]) -> Result<(), String> {
+    let (s, frame) = get_sketch(doc, state, sketch)?;
+    let mut chains = profile::open_chains(s)?;
+    for r in profile::regions(s) {
+        chains.push(r.outer);
+        chains.extend(r.holes);
+    }
+    if chains.is_empty() {
+        return Err("The sketch has no lines to split with.".into());
+    }
+    let far = state.info.iter().map(|b| b.center.distance(frame.origin) + b.volume.abs().cbrt() * 3.0).fold(100.0f64, f64::max) * 2.0;
+    let n = frame.normal();
+    let mut tools = vec![];
+    for c in &chains {
+        let edges: Vec<Edge> = c.iter().map(|x| seg_edges(x, &frame, -n * far)).collect::<Result<_, _>>()?;
+        tools.extend(Solid::extrude_surface(&edges, k(n * (2.0 * far))).map_err(|e| format!("{e:?}"))?);
+    }
+    let solids = state.body.len();
+    let before: usize = state.body.iter().map(|b| b.iter_face().count()).sum();
+    for tool in &tools {
+        let per: Vec<(usize, Vec<u64>)> = if faces.is_empty() { (0..solids).map(|i| (i, vec![])).collect() } else { face_ids(state, faces)?.into_iter().collect() };
+        for (i, ids) in per {
+            if i >= solids {
+                return Err("Split Line works on the faces of solid bodies.".into());
+            }
+            // A tool that misses this body leaves it as it is.
+            if let Ok(made) = state.body[i].split_faces(&ids, tool) {
+                if let Some(b) = made.into_iter().next() {
+                    state.body[i] = b;
+                }
+            }
+        }
+    }
+    let after: usize = state.body.iter().map(|b| b.iter_face().count()).sum();
+    if after <= before {
+        return Err("The sketch does not cross the selected faces. Sketch on a plane facing them.".into());
+    }
+    Ok(())
+}
+
+/// A plane through points, edges and a plane.
+fn plane_through(doc: &Document, state: &State, refs: &[mendy_document::extra::GeoRef]) -> Result<Frame, String> {
+    use mendy_document::extra::GeoRef;
+    mendy_document::extra::plane_through_ready(refs)?;
+    let (mut pts, mut lines, mut plane) = (vec![], vec![], None);
+    for r in refs {
+        match r {
+            GeoRef::Point(p) => pts.push(resolve_point(state, p)?),
+            GeoRef::Edge(e) => {
+                let ps = edge_points(state, e)?;
+                let (a, b) = (ps[0], *ps.last().unwrap());
+                let straight = a.distance(b) > 1e-9 && ps.iter().all(|p| (p - a).cross(b - a).length() < 1e-6 * (b - a).length().max(1.0));
+                if straight {
+                    lines.push((a, (b - a).normalize(), None));
+                } else {
+                    // A curved edge: the plane it lies in.
+                    let (c, axis) = circle_from_polyline(&ps).ok_or("The edge is neither straight nor flat.")?;
+                    lines.push((c, axis, Some(axis)));
+                }
+            }
+            GeoRef::Plane(p) => plane = Some(plane_frame(doc, state, p)?),
+        }
+    }
+    let frame = |o: DVec3, x: DVec3, n: DVec3| -> Result<Frame, String> {
+        let n = n.try_normalize().ok_or("These references do not make a plane: they lie in a line.")?;
+        let x = (x - n * x.dot(n)).try_normalize().unwrap_or_else(|| Frame::from_normal(o, n).x);
+        Ok(Frame { origin: o, x, y: n.cross(x) })
+    };
+    match (pts.len(), lines.len(), plane) {
+        (3, 0, None) => frame(pts[0], pts[1] - pts[0], (pts[1] - pts[0]).cross(pts[2] - pts[0])),
+        (1, 1, None) => match lines[0] {
+            (c, _, Some(axis)) => frame(c, pts[0] - c, axis).map(|f| Frame { origin: pts[0], ..f }),
+            (a, d, None) => frame(a, d, d.cross(pts[0] - a)).map_err(|_| "The point lies on the line.".to_string()),
+        },
+        (0, 2, None) => {
+            let ((a, d, ca), (b, e, _)) = (lines[0], lines[1]);
+            if let Some(axis) = ca {
+                return frame(a, b - a, axis);
+            }
+            let n = d.cross(e);
+            let n = if n.length() < 1e-9 { d.cross(b - a) } else { n };
+            if n.length() > 1e-9 && (b - a).dot(n.normalize()).abs() > 1e-4 * (b - a).length().max(1.0) {
+                return Err("The two edges do not lie in one plane.".into());
+            }
+            frame(a, d, n)
+        }
+        (1, 0, Some(f)) => {
+            let n = f.normal();
+            Ok(Frame { origin: f.origin + n * n.dot(pts[0] - f.origin), x: f.x, y: f.y })
+        }
+        (0, 1, Some(f)) => {
+            let (a, d, _) = lines[0];
+            frame(a, d, d.cross(f.normal())).map_err(|_| "The edge is square to the plane: any plane through it is. Pick a point instead.".to_string())
+        }
+        _ => Err("Select three points, an edge and a point, two edges, a point and a plane, or an edge and a plane.".into()),
     }
 }
 
@@ -635,4 +835,45 @@ impl Kernel {
         }
         Ok(self.last.body.len())
     }
+}
+
+/// Lines through the points, their corners rounded by `radius`.
+fn path3d(p: &[DVec3], radius: f64) -> Result<Vec<Edge>, String> {
+    let line = |a: DVec3, b: DVec3| Edge::line(k(a), k(b)).map_err(|e| format!("{e:?}"));
+    let mut out = vec![];
+    let mut from = p[0];
+    let closed = p.len() > 3 && p[0].distance(p[p.len() - 1]) < 1e-9;
+    for i in 1..p.len() {
+        let (a, c) = (p[i - 1], p[i]);
+        if a.distance(c) < 1e-9 {
+            continue;
+        }
+        let last = i + 1 == p.len();
+        if radius <= 0.0 || last {
+            out.push(line(from, c)?);
+            from = c;
+            continue;
+        }
+        let b = p[i + 1];
+        let (u, v) = ((a - c).normalize(), (b - c).normalize());
+        let theta = u.dot(v).clamp(-1.0, 1.0).acos();
+        if theta < 1e-6 || (std::f64::consts::PI - theta) < 1e-6 {
+            out.push(line(from, c)?);
+            from = c;
+            continue;
+        }
+        // Where the round begins and ends on the two lines.
+        let t = (radius / (theta / 2.0).tan()).min(a.distance(c) / 2.0).min(b.distance(c) / 2.0);
+        let r = t * (theta / 2.0).tan();
+        let (p1, p2) = (c + u * t, c + v * t);
+        let center = c + (u + v).normalize() * (r / (theta / 2.0).sin());
+        let mid = center + (c - center).normalize() * r;
+        if from.distance(p1) > 1e-9 {
+            out.push(line(from, p1)?);
+        }
+        out.push(Edge::arc_3pts(k(p1), k(mid), k(p2)).map_err(|e| format!("{e:?}"))?);
+        from = p2;
+    }
+    let _ = closed;
+    Ok(out)
 }

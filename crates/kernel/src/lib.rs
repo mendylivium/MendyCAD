@@ -10,6 +10,8 @@ pub mod sheet;
 pub mod flex;
 mod surface;
 mod surfaces;
+pub mod weld;
+mod plastic;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};
@@ -63,6 +65,12 @@ struct State {
     flexed: HashMap<FeatureId, flex::Reach>,
     /// Reference axes: a point and a direction.
     axes: HashMap<FeatureId, (DVec3, DVec3)>,
+    /// Reference points.
+    points: HashMap<FeatureId, DVec3>,
+    /// Coordinate systems.
+    triads: HashMap<FeatureId, Frame>,
+    /// Structural members, for the cut list.
+    members: Vec<weld::Member>,
     /// How the sheet metal bodies are made up.
     sheets: Vec<sheet::Sheet>,
 }
@@ -96,7 +104,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone() }
     }
 }
 
@@ -243,6 +251,11 @@ pub struct BuildOutput {
     /// Helices and other curves, for display.
     pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
     pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
+    /// Reference points, and coordinate systems.
+    pub points: HashMap<FeatureId, DVec3>,
+    pub triads: HashMap<FeatureId, Frame>,
+    /// Structural members (weldments), for the cut list.
+    pub members: Vec<weld::Member>,
     /// Time each feature took to build (ms), as last measured.
     pub times: HashMap<FeatureId, f64>,
 }
@@ -322,6 +335,9 @@ impl Kernel {
             bodies: state.info.iter().chain(&state.surf_info).copied().collect(),
             curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(),
             axes: state.axes.clone(),
+            points: state.points.clone(),
+            triads: state.triads.clone(),
+            members: state.members.clone(),
             times: self.times.clone(),
             ..Default::default()
         };
@@ -628,6 +644,21 @@ impl Kernel {
     pub fn export_stl(&self, path: &std::path::Path) -> Result<(), String> {
         self.write_stl(&mut std::fs::File::create(path).map_err(|e| e.to_string())?)
     }
+
+    /// The solid bodies as closed meshes, for OBJ and 3MF, named as given.
+    pub fn mesh_bodies(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<mendy_document::export::MeshBody>, String> {
+        let mut out = vec![];
+        for (i, s) in self.last.body.iter().enumerate() {
+            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            let pts: Vec<DVec3> = mesh.vertices.iter().map(|p| d(*p)).collect();
+            let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
+            out.push(mendy_document::export::MeshBody::welded(&name(i), &pts, &tris));
+        }
+        if out.is_empty() {
+            return Err("There is no solid body to write.".into());
+        }
+        Ok(out)
+    }
 }
 
 /// Do two faces lie on the same surface? Then one is the other, made
@@ -733,7 +764,7 @@ fn output(state: &State) -> BuildOutput {
 
 /// Without the mesh it is quick. `known` holds bodies shown before.
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
-    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), ..Default::default() };
+    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
         let part = match known.iter().position(|p| p.open == open && p.quality == image_quality() && p.solid.is_same(s)) {
@@ -774,7 +805,7 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
 fn alters(kind: &FeatureKind) -> bool {
     match kind {
         FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. } | FeatureKind::Shell { .. } => true,
-        FeatureKind::Extra(e) => !(e.is_plane() || e.is_curve() || e.kind() == mendy_document::extra::ExtraKind::Axis),
+        FeatureKind::Extra(e) => !(e.is_plane() || e.is_curve() || e.is_reference() || e.kind() == mendy_document::extra::ExtraKind::Axis),
         _ => false,
     }
 }
@@ -850,7 +881,7 @@ fn resolve_face<'a>(faces: &'a [FaceInfo], r: &FaceRef) -> Option<&'a FaceInfo> 
 fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, String> {
     match p {
         PlaneRef::Std(s) => Ok(s.frame()),
-        PlaneRef::Feature(id) => state.frames.get(id).copied().ok_or_else(|| "reference plane is missing".to_string()),
+        PlaneRef::Feature(id) => state.frames.get(id).or_else(|| state.triads.get(id)).copied().ok_or_else(|| "reference plane is missing".to_string()),
         PlaneRef::Face(r) => {
             let faces = faces_of(state.all());
             let f = resolve_face(&faces, r).ok_or("sketch face could not be found")?;
@@ -945,6 +976,42 @@ fn sketch_line(doc: &Document, state: &State, id: FeatureId, e: usize) -> Result
 }
 
 /// Returns (origin, unit direction).
+/// The points along an edge of the model, as it is now.
+fn edge_points(state: &State, r: &EdgeRef) -> Result<Vec<DVec3>, String> {
+    let map = resolve_edges(state, std::slice::from_ref(r), &[])?;
+    let (si, eis) = map.into_iter().next().ok_or("The edge no longer exists. Edit the feature and reselect it.")?;
+    let e = state.all()[si].iter_edge().nth(eis[0]).ok_or("The edge no longer exists. Edit the feature and reselect it.")?;
+    let pts: Vec<DVec3> = e.approximation_segments(Tessellation::default()).into_iter().map(d).collect();
+    if pts.is_empty() {
+        return Err("The edge has no points.".into());
+    }
+    Ok(pts)
+}
+
+/// Where a point reference is.
+fn resolve_point(state: &State, p: &mendy_document::extra::PointRef) -> Result<DVec3, String> {
+    use mendy_document::extra::PointRef;
+    match p {
+        PointRef::Origin => Ok(DVec3::ZERO),
+        PointRef::At(v) => Ok(*v),
+        PointRef::Feature(id) => state.points.get(id).copied().or_else(|| state.triads.get(id).map(|f| f.origin)).ok_or_else(|| "The reference point is missing.".into()),
+        PointRef::Face(r) => {
+            let faces = faces_of(state.all());
+            Ok(resolve_face(&faces, r).ok_or("The face no longer exists. Edit the feature and reselect it.")?.center)
+        }
+        PointRef::Edge(r, spot) => {
+            let pts = edge_points(state, r)?;
+            let (s, t) = (pts[0], *pts.last().unwrap());
+            Ok(match spot {
+                EdgeSpot::Start => s,
+                EdgeSpot::End => t,
+                EdgeSpot::Center => circle_from_polyline(&pts).map(|c| c.0).ok_or("The edge is not round: it has no center.")?,
+                EdgeSpot::Mid | EdgeSpot::Edge => polyline_mid(&pts),
+            })
+        }
+    }
+}
+
 fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {
     match a {
         AxisRef::Std(s) => Ok((DVec3::ZERO, s.dir())),
@@ -1475,6 +1542,8 @@ fn sweep_path(doc: &Document, state: &State, id: FeatureId, near: DVec3) -> Resu
         let p = state.paths.get(&id).cloned().ok_or("The curve has errors.")?;
         let up = match e {
             mendy_document::extra::Extra::TaperHelix { sketch, .. } => state.frames.get(sketch).ok_or("The curve has errors.")?.normal(),
+            // Lines and rounds in space: the profile turns with them.
+            mendy_document::extra::Extra::Sketch3d { .. } => DVec3::ZERO,
             // Any direction the curve does not start along.
             _ => {
                 let t = d(p[0].start_tangent());

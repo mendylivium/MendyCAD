@@ -279,6 +279,53 @@ pub enum ExtraKind {
     DeleteFace,
     Stock,
     Imported,
+    Draft,
+    SplitLine,
+    RefPoint,
+    PlaneThrough,
+    CoordSys,
+    Member,
+    TrimExtend,
+    Gusset,
+    EndCap,
+    Sketch3d,
+    MountingBoss,
+    SnapHook,
+    Vent,
+    LipGroove,
+}
+
+/// How two structural members meet at a corner.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Corner {
+    /// Both cut along the line halfway between them.
+    #[default]
+    Miter,
+    /// The first runs on to cover the corner; the second stops against it.
+    Butt,
+    /// Both stop where their lines meet.
+    None,
+}
+
+/// A place: for reference points, planes and coordinate systems.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum PointRef {
+    Origin,
+    At(DVec3),
+    /// The start, end, middle or center of an edge.
+    Edge(EdgeRef, crate::sketch::EdgeSpot),
+    /// The middle of a face.
+    Face(crate::document::FaceRef),
+    /// A reference point.
+    Feature(FeatureId),
+}
+
+/// What a plane can go through.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum GeoRef {
+    Point(PointRef),
+    Edge(EdgeRef),
+    Plane(PlaneRef),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -406,6 +453,62 @@ pub enum Extra {
     },
     /// Bodies from a file of another program.
     Imported { file: String, data: crate::import::Blob },
+    /// Faces turned by an angle about where they meet the neutral plane.
+    Draft { neutral: Option<PlaneRef>, faces: Vec<crate::document::FaceRef>, angle_deg: f64, reverse: bool },
+    /// Split Line: faces divided where a sketch, projected along its normal, crosses them.
+    SplitLine { sketch: FeatureId, faces: Vec<crate::document::FaceRef> },
+    /// A reference point, moved by `offset` from where it is.
+    RefPoint { at: Option<PointRef>, offset: DVec3 },
+    /// A plane through points, edges and planes: three points; an edge and a
+    /// point; two edges; a point and a plane (parallel to it); an edge and a
+    /// plane (square to it).
+    PlaneThrough { refs: Vec<GeoRef>, offset: f64, flip: bool },
+    /// A coordinate system: an origin, and the directions of X and Z.
+    CoordSys { origin: Option<PointRef>, x: Option<AxisRef>, z: Option<AxisRef>, flip_x: bool, flip_z: bool },
+    /// Weldments: a profile along every line of the sketches, a body each.
+    Member { sketches: Vec<FeatureId>, profile: crate::weld::Profile, corner: Corner, angle_deg: f64, #[serde(default)] mirror: bool },
+    /// Weldments: bodies cut back to a plane or a flat face.
+    TrimExtend { bodies: Vec<BodyMark>, boundary: Option<PlaneRef> },
+    /// Weldments: a triangular plate where two flat faces meet.
+    Gusset { faces: [Option<crate::document::FaceRef>; 2], d1: f64, d2: f64, thickness: f64 },
+    /// Weldments: a plate closing the open end of a tube.
+    EndCap { face: Option<crate::document::FaceRef>, thickness: f64, inset: f64, inward: bool },
+    /// A 3D sketch: lines between points in space, chain after chain (a new
+    /// one begins at each index in `breaks`), their corners rounded by
+    /// `radius` (0: sharp).
+    Sketch3d { pts: Vec<DVec3>, breaks: Vec<usize>, closed: bool, radius: f64 },
+    /// Plastic parts: a round boss for a screw, standing on a flat face at
+    /// `at`, with a hole down it and fins round it.
+    MountingBoss { face: Option<crate::document::FaceRef>, at: DVec3, diameter: f64, height: f64, hole: f64, hole_depth: f64, fins: f64, fin_length: f64, fin_height: f64, fin_thickness: f64 },
+    /// Plastic parts: a beam standing on a flat face, with a hook at its top
+    /// pointing `angle_deg` round from the face's x direction.
+    SnapHook { face: Option<crate::document::FaceRef>, at: DVec3, angle_deg: f64, height: f64, thickness: f64, width: f64, overhang: f64, lip: f64 },
+    /// Plastic parts: parallel slots cut through a flat face, `length` long,
+    /// filling `width` across, `slot` wide with `rib` between them.
+    Vent { face: Option<crate::document::FaceRef>, at: DVec3, angle_deg: f64, width: f64, length: f64, slot: f64, rib: f64, depth: f64 },
+    /// Plastic parts: on the rim face of a shelled part, a lip standing along
+    /// its inner edge (or a groove cut there, `clearance` wider and deeper).
+    LipGroove { face: Option<crate::document::FaceRef>, lip: bool, height: f64, width: f64, clearance: f64 },
+}
+
+/// The chains of a 3D sketch, each a list of points.
+pub fn chains3d(pts: &[DVec3], breaks: &[usize], closed: bool) -> Vec<Vec<DVec3>> {
+    let mut out: Vec<Vec<DVec3>> = vec![];
+    for (i, p) in pts.iter().enumerate() {
+        if i == 0 || breaks.contains(&i) {
+            out.push(vec![]);
+        }
+        out.last_mut().unwrap().push(*p);
+    }
+    out.retain(|c| c.len() >= 2);
+    if closed {
+        for c in &mut out {
+            if c.len() >= 3 && c[0].distance(c[c.len() - 1]) > 1e-9 {
+                c.push(c[0]);
+            }
+        }
+    }
+    out
 }
 
 fn no_part(p: &std::sync::Arc<crate::document::Document>) -> bool {
@@ -448,6 +551,20 @@ impl ExtraKind {
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
             ExtraKind::Imported => "Imported",
+            ExtraKind::Draft => "Draft",
+            ExtraKind::SplitLine => "Split Line",
+            ExtraKind::RefPoint => "Point",
+            ExtraKind::PlaneThrough => "Plane Through References",
+            ExtraKind::CoordSys => "Coordinate System",
+            ExtraKind::Member => "Structural Member",
+            ExtraKind::TrimExtend => "Trim/Extend",
+            ExtraKind::Gusset => "Gusset",
+            ExtraKind::EndCap => "End Cap",
+            ExtraKind::Sketch3d => "3D Sketch",
+            ExtraKind::MountingBoss => "Mounting Boss",
+            ExtraKind::SnapHook => "Snap Hook",
+            ExtraKind::Vent => "Vent",
+            ExtraKind::LipGroove => "Lip/Groove",
         }
     }
 
@@ -485,6 +602,20 @@ impl ExtraKind {
             ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
             ExtraKind::Stock => Extra::Stock { part: Default::default(), path: None, body: BodyMark { center: DVec3::ZERO, volume: 0.0, surface: false }, from: NONE },
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
+            ExtraKind::Draft => Extra::Draft { neutral: None, faces: vec![], angle_deg: 1.0, reverse: false },
+            ExtraKind::SplitLine => Extra::SplitLine { sketch: NONE, faces: vec![] },
+            ExtraKind::RefPoint => Extra::RefPoint { at: None, offset: DVec3::ZERO },
+            ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false },
+            ExtraKind::CoordSys => Extra::CoordSys { origin: None, x: None, z: None, flip_x: false, flip_z: false },
+            ExtraKind::Member => Extra::Member { sketches: vec![], profile: crate::weld::Profile::new(crate::weld::Shape::SquareTube, "40 x 40 x 3"), corner: Corner::Miter, angle_deg: 0.0, mirror: false },
+            ExtraKind::TrimExtend => Extra::TrimExtend { bodies: vec![], boundary: None },
+            ExtraKind::Gusset => Extra::Gusset { faces: [None, None], d1: 50.0, d2: 50.0, thickness: 5.0 },
+            ExtraKind::EndCap => Extra::EndCap { face: None, thickness: 5.0, inset: 0.0, inward: false },
+            ExtraKind::Sketch3d => Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0 },
+            ExtraKind::MountingBoss => Extra::MountingBoss { face: None, at: DVec3::ZERO, diameter: 8.0, height: 10.0, hole: 2.5, hole_depth: 8.0, fins: 4.0, fin_length: 4.0, fin_height: 6.0, fin_thickness: 1.2 },
+            ExtraKind::SnapHook => Extra::SnapHook { face: None, at: DVec3::ZERO, angle_deg: 0.0, height: 10.0, thickness: 1.5, width: 6.0, overhang: 1.0, lip: 2.0 },
+            ExtraKind::Vent => Extra::Vent { face: None, at: DVec3::ZERO, angle_deg: 0.0, width: 30.0, length: 20.0, slot: 2.0, rib: 2.0, depth: 0.0 },
+            ExtraKind::LipGroove => Extra::LipGroove { face: None, lip: true, height: 1.5, width: 1.0, clearance: 0.1 },
         }
     }
 }
@@ -523,6 +654,23 @@ impl Extra {
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
             Extra::Imported { .. } => ExtraKind::Imported,
+            Extra::Draft { .. } => ExtraKind::Draft,
+            Extra::SplitLine { .. } => ExtraKind::SplitLine,
+            Extra::RefPoint { .. } => ExtraKind::RefPoint,
+            Extra::PlaneThrough { .. } => ExtraKind::PlaneThrough,
+            Extra::CoordSys { .. } => ExtraKind::CoordSys,
+            Extra::Member { .. } => ExtraKind::Member,
+            Extra::TrimExtend { .. } => ExtraKind::TrimExtend,
+            Extra::Gusset { .. } => ExtraKind::Gusset,
+            Extra::EndCap { .. } => ExtraKind::EndCap,
+            Extra::Sketch3d { .. } => ExtraKind::Sketch3d,
+            Extra::MountingBoss { .. } => ExtraKind::MountingBoss,
+            Extra::SnapHook { .. } => ExtraKind::SnapHook,
+            Extra::Vent { .. } => ExtraKind::Vent,
+            Extra::LipGroove { lip, .. } => {
+                let _ = lip;
+                ExtraKind::LipGroove
+            }
         }
     }
 
@@ -539,8 +687,12 @@ impl Extra {
             Extra::Form { shape: FormShape::Own, .. } => "Form",
             Extra::Form { .. } => "Louver",
             Extra::CurvePattern { .. } => "CrvPattern",
-            Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } => "Plane",
+            Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } | Extra::PlaneThrough { .. } => "Plane",
             Extra::Curve { .. } => "Curve",
+            Extra::SplitLine { .. } => "Split Line",
+            Extra::Sketch3d { .. } => "3DSketch",
+            Extra::LipGroove { lip: true, .. } => "Lip",
+            Extra::LipGroove { lip: false, .. } => "Groove",
             Extra::DeleteFace { .. } => "DeleteFace",
             Extra::TaperHelix { .. } => "Helix/Spiral",
             other => other.kind().label(),
@@ -550,8 +702,9 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::SplitLine { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
+            Extra::Member { sketches, .. } => sketches.clone(),
             Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
             _ => vec![],
         }
@@ -574,7 +727,25 @@ impl Extra {
                 plane(b);
             }
             Extra::PlaneNormal { curve, .. } => out.push(*curve),
+            Extra::Draft { neutral, .. } | Extra::TrimExtend { boundary: neutral, .. } => plane(neutral),
+            Extra::PlaneThrough { refs, .. } => {
+                for r in refs {
+                    match r {
+                        GeoRef::Plane(p) => plane(&Some(*p)),
+                        GeoRef::Point(PointRef::Feature(id)) => plane(&Some(PlaneRef::Feature(*id))),
+                        _ => {}
+                    }
+                }
+            }
+            Extra::RefPoint { at: Some(PointRef::Feature(id)), .. } | Extra::CoordSys { origin: Some(PointRef::Feature(id)), .. } => plane(&Some(PlaneRef::Feature(*id))),
             _ => {}
+        }
+        if let Extra::CoordSys { x, z, .. } = self {
+            for a in [x, z] {
+                if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = a {
+                    out.push(*id);
+                }
+            }
         }
         if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
             out.push(*id);
@@ -590,11 +761,16 @@ impl Extra {
     }
 
     pub fn is_plane(&self) -> bool {
-        matches!(self, Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. })
+        matches!(self, Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } | Extra::PlaneThrough { .. })
+    }
+
+    /// Reference points and coordinate systems: drawn, not built.
+    pub fn is_reference(&self) -> bool {
+        matches!(self, Extra::RefPoint { .. } | Extra::CoordSys { .. })
     }
 
     pub fn is_curve(&self) -> bool {
-        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. })
+        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. } | Extra::Sketch3d { .. })
     }
 
     /// Values equations can drive, with their names.
@@ -619,6 +795,20 @@ impl Extra {
             Extra::LoftedBend { thickness, radius, gap, .. } => vec![("Thickness", thickness), ("Bend Radius", radius), ("Gap", gap)],
             Extra::Indent { thickness, clearance, .. } => vec![("Thickness", thickness), ("Clearance", clearance)],
             Extra::SurfaceExtrude { depth, depth2, .. } => vec![("Depth", depth), ("Depth 2", depth2)],
+            Extra::Draft { angle_deg, .. } => vec![("Draft Angle", angle_deg)],
+            Extra::RefPoint { offset, .. } => {
+                let DVec3 { x, y, z } = offset;
+                vec![("Offset X", x), ("Offset Y", y), ("Offset Z", z)]
+            }
+            Extra::PlaneThrough { offset, .. } => vec![("Offset", offset)],
+            Extra::Member { angle_deg, .. } => vec![("Rotation", angle_deg)],
+            Extra::Gusset { d1, d2, thickness, .. } => vec![("D1", d1), ("D2", d2), ("Thickness", thickness)],
+            Extra::EndCap { thickness, inset, .. } => vec![("Thickness", thickness), ("Offset", inset)],
+            Extra::Sketch3d { radius, .. } => vec![("Bend Radius", radius)],
+            Extra::MountingBoss { diameter, height, hole, hole_depth, fins, fin_length, fin_height, fin_thickness, .. } => vec![("Boss Diameter", diameter), ("Boss Height", height), ("Hole Diameter", hole), ("Hole Depth", hole_depth), ("Fins", fins), ("Fin Length", fin_length), ("Fin Height", fin_height), ("Fin Thickness", fin_thickness)],
+            Extra::SnapHook { angle_deg, height, thickness, width, overhang, lip, .. } => vec![("Angle", angle_deg), ("Beam Height", height), ("Beam Thickness", thickness), ("Width", width), ("Overhang", overhang), ("Lip Height", lip)],
+            Extra::Vent { angle_deg, width, length, slot, rib, depth, .. } => vec![("Angle", angle_deg), ("Width", width), ("Length", length), ("Slot Width", slot), ("Rib Width", rib), ("Depth", depth)],
+            Extra::LipGroove { height, width, clearance, .. } => vec![("Height", height), ("Width", width), ("Clearance", clearance)],
             _ => vec![],
         }
     }
@@ -670,7 +860,7 @@ impl Extra {
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
-            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } => bodies.clone(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::TrimExtend { bodies, .. } => bodies.clone(),
             Extra::Surf(s) => s.bodies.iter().chain(&s.tools).copied().collect(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
             _ => vec![],
@@ -682,6 +872,11 @@ impl Extra {
             Extra::Thread { edge, .. } => edge.iter().copied().collect(),
             Extra::EdgeFlange { edges, .. } => edges.clone(),
             Extra::Surf(s) => s.edges.clone(),
+            Extra::RefPoint { at: Some(PointRef::Edge(e, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Edge(e, _)), .. } => vec![*e],
+            Extra::PlaneThrough { refs, .. } => refs.iter().filter_map(|r| match r {
+                GeoRef::Edge(e) | GeoRef::Point(PointRef::Edge(e, _)) => Some(*e),
+                _ => None,
+            }).collect(),
             Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } | Extra::Flex { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
             _ => vec![],
         }
@@ -689,7 +884,16 @@ impl Extra {
 
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
-            Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } => return faces.clone(),
+            Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } | Extra::SplitLine { faces, .. } => return faces.clone(),
+            Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
+            Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
+            Extra::Gusset { faces, .. } => return faces.iter().flatten().copied().collect(),
+            Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => return face.iter().copied().collect(),
+            Extra::TrimExtend { boundary: Some(PlaneRef::Face(f)), .. } => return vec![*f],
+            Extra::PlaneThrough { refs, .. } => return refs.iter().filter_map(|r| match r {
+                GeoRef::Plane(PlaneRef::Face(f)) | GeoRef::Point(PointRef::Face(f)) => Some(*f),
+                _ => None,
+            }).collect(),
             Extra::Surf(s) => {
                 let mut v = s.faces.clone();
                 if let Some(PlaneRef::Face(f)) = s.plane {
@@ -737,6 +941,17 @@ impl Extra {
             Extra::EdgeFlange { edges, .. } => edges.is_empty(),
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
             Extra::Stock { .. } | Extra::Imported { .. } | Extra::FlatPattern {} => false,
+            Extra::Draft { neutral, faces, .. } => neutral.is_none() || faces.is_empty(),
+            Extra::SplitLine { sketch, .. } => *sketch == NONE,
+            Extra::RefPoint { at, .. } => at.is_none(),
+            Extra::PlaneThrough { refs, .. } => crate::extra::plane_through_ready(refs).is_err(),
+            Extra::CoordSys { origin, .. } => origin.is_none(),
+            Extra::Member { sketches, .. } => sketches.is_empty(),
+            Extra::TrimExtend { bodies, boundary } => bodies.is_empty() || boundary.is_none(),
+            Extra::Gusset { faces, .. } => faces.iter().any(|f| f.is_none()),
+            Extra::EndCap { face, .. } => face.is_none(),
+            Extra::Sketch3d { pts, .. } => pts.len() < 2,
+            Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => face.is_none(),
         }
     }
 }
@@ -792,3 +1007,22 @@ pub const HOLE_SIZES: [(&str, f64, f64, f64, f64, f64); 11] = [
     ("M16", 17.5, 14.0, 26.0, 16.0, 32.0),
     ("M20", 22.0, 17.5, 33.0, 20.0, 40.0),
 ];
+
+/// Whether the picks are enough for a plane, and if not what is still wanted.
+pub fn plane_through_ready(refs: &[GeoRef]) -> Result<(), &'static str> {
+    let (mut points, mut edges, mut planes) = (0, 0, 0);
+    for r in refs {
+        match r {
+            GeoRef::Point(_) => points += 1,
+            GeoRef::Edge(_) => edges += 1,
+            GeoRef::Plane(_) => planes += 1,
+        }
+    }
+    match (points, edges, planes) {
+        (3, 0, 0) | (1, 1, 0) | (0, 2, 0) | (1, 0, 1) | (0, 1, 1) => Ok(()),
+        (p, e, q) if p + e + q == 0 => Err("Select three points, an edge and a point, two edges, a point and a plane, or an edge and a plane."),
+        (_, _, q) if q > 1 => Err("Only one plane can be used."),
+        _ if points > 3 || edges > 2 => Err("There are too many references."),
+        _ => Err("Select one more reference."),
+    }
+}

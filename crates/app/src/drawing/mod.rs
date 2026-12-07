@@ -247,7 +247,7 @@ impl Dwg {
         match &self.laid {
             Some((d, v, l)) if *d == self.d && *v == cad.out_version => l.clone(),
             _ => {
-                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass, format: self.format }));
+                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: self.format }));
                 self.laid = Some((self.d.clone(), cad.out_version, l.clone()));
                 l
             }
@@ -262,7 +262,7 @@ impl Dwg {
             .map(|i| {
                 self.d.active = i;
                 self.refresh(cad, kernel);
-                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, mass, format: false })
+                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: false })
             })
             .collect();
         self.d.active = active;
@@ -476,6 +476,35 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
         }
         Err(e) => cad.set_status(format!("Open failed: {e}")),
     }
+}
+
+/// A Bill of Materials (or of bodies) and balloons on the sheet in front.
+pub fn bill_of_materials(cad: &mut Cad) -> bool {
+    let Some(mut dwg) = cad.drawing.take() else { return false };
+    ui::add_bodies(&mut dwg, cad, true);
+    cad.drawing = Some(dwg);
+    true
+}
+
+/// The rows of the Bill of Materials of the sheet in front: item number,
+/// part number, description, material, quantity.
+pub fn bom_rows(cad: &Cad) -> Vec<[String; 5]> {
+    let Some(dwg) = cad.drawing.as_ref() else { return vec![] };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: live_asm(cad), mass: 0.0, format: false };
+    layout::bodies(&src)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, (b, count))| {
+            let l = cad.out.labels.get(b)?;
+            let (number, description, material) = layout::bom_row(&src, l);
+            Some([(n + 1).to_string(), number, description, material, count.to_string()])
+        })
+        .collect()
+}
+
+/// The assembly drawn, if it is one.
+pub fn live_asm(cad: &Cad) -> Option<&mendy_document::assembly::Assembly> {
+    cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| &a.a)
 }
 
 pub fn save(cad: &mut Cad, save_as: bool) {

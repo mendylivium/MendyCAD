@@ -508,6 +508,8 @@ pub enum Kind {
     RevisionTable,
     /// The bodies of the part, with how many there are of each.
     BodyTable,
+    /// Weldments: the members grouped by profile and length.
+    CutList,
     /// A line sketched on the sheet, measured from the item's place.
     Line { pts: Vec<DVec2>, style: LineStyle },
     /// The symbol of first or third angle projection.

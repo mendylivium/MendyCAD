@@ -44,6 +44,18 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     if buttons.just_pressed(MouseButton::Left) {
+        cad.pick_point = match hit {
+            Some(Sel::Face(_)) => crate::view::pick_face(&cad, &vi, cur).map(|(_, t)| {
+                let (o, d) = vi.ray(cur);
+                (o + d * t).as_dvec3()
+            }),
+            _ => None,
+        };
+    }
+    if buttons.just_pressed(MouseButton::Left) && crate::extra_ui::sketch3d_click(&mut cad, &vi, cur, hit) {
+        return;
+    }
+    if buttons.just_pressed(MouseButton::Left) {
         let Some(h) = hit else {
             if cad.eval.measure {
                 cad.eval.points.clear();
@@ -66,6 +78,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
                 let start = vi.to_screen_d(r.a).distance(cur) <= vi.to_screen_d(r.b).distance(cur);
                 cad.pick_spot = if start { mendy_document::sketch::EdgeSpot::Start } else { mendy_document::sketch::EdgeSpot::End };
             }
+            cad.pick_vertex = cad.out.edges.get(e).and_then(|e| crate::view::edge_spots(e).into_iter().filter(|(k, _)| *k != mendy_document::sketch::EdgeSpot::Mid).map(|(k, p)| (k, vi.to_screen_d(p).distance(cur))).filter(|x| x.1 < 12.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0));
         }
         if let (true, true, Sel::Edge(e)) = (cad.eval.measure, cad.pm.is_none(), h) {
             // The end of an edge: measure the vertex.

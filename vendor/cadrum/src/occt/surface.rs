@@ -206,6 +206,17 @@ impl Solid {
 	pub fn freeform(&self, face: u64, bumps: &[f64]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::freeform(self.inner(), &self.pick_faces(&[face]), bumps))
 	}
+	/// Draft: the faces turned by `angle` (radians) about where they meet the
+	/// neutral plane (`point`, `normal`), away from `pull`.
+	pub fn draft_faces(&self, faces: &[u64], pull: DVec3, point: DVec3, normal: DVec3, angle: f64) -> Result<Vec<Solid>, Error> {
+		let n = [pull.x, pull.y, pull.z, point.x, point.y, point.z, normal.x, normal.y, normal.z, angle];
+		solids(ffi::draft_faces(self.inner(), &self.pick_faces(faces), &n))
+	}
+	/// Split Line: the faces (all of them if none are given) divided where the
+	/// surface `tool` crosses them.
+	pub fn split_faces(&self, faces: &[u64], tool: &Solid) -> Result<Vec<Solid>, Error> {
+		solids(ffi::split_faces(self.inner(), &self.pick_faces(faces), tool.inner()))
+	}
 	pub fn surf_prism(&self, by: DVec3) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_prism(self.inner(), by.x, by.y, by.z))
 	}

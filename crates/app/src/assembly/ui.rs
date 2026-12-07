@@ -438,7 +438,8 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         let virt = slot.is_some_and(|s| s.path.is_none() && s.mirror_of.is_none());
         let hw = asm.a.slot(c.part).is_some_and(|s| s.hardware.is_some());
         let sub = asm.a.source(c.part).is_some_and(|(s, _)| s.sub.is_some());
-        let name = format!("{mark}{}{}", asm.a.comp_name(c.id), if virt { " ^" } else { "" });
+        let config = super::configs_of(&asm.a, c.part).1;
+        let name = format!("{mark}{}{}{}", asm.a.comp_name(c.id), if virt { " ^" } else { "" }, if config.is_empty() { String::new() } else { format!(" ({config})") });
         let broken = asm.shapes.get(&c.part).is_some_and(|x| x.broken);
         let sel = Sel::Comp(c.id);
         if let Some((_, text)) = renaming.as_ref().filter(|r| r.0 == c.id) {
@@ -479,7 +480,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt, hw);
+            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part));
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -620,8 +621,22 @@ fn short(asm: &Asm, r: &MateRef) -> String {
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String)) -> Option<Do> {
     let own = c.made_by.is_none();
+    let mut out = None;
+    if !configs.0.is_empty() {
+        ui.menu_button("       Configuration", |ui| {
+            for (n, name) in configs.0.iter().enumerate() {
+                let on = *name == configs.1;
+                if ui.add(egui::Button::selectable(on, name.as_str())).clicked() {
+                    if !on {
+                        out = Some(Do::Config(n));
+                    }
+                    ui.close();
+                }
+            }
+        });
+    }
     let list = [
         (hw, "Edit Hardware", Do::EditHardware),
         (true, "Edit in Place", Do::Edit),
@@ -635,7 +650,6 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool) 
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
     ];
-    let mut out = None;
     for (shown, text, d) in list {
         if shown && crate::icons::menu_item(ui, text).clicked() {
             out = Some(d);
@@ -920,6 +934,29 @@ fn mate_glyph(p: &egui::Painter, r: egui::Rect, k: MateKind) {
             p.add(egui::Shape::closed_line(teeth, ink));
             p.circle_stroke(c, 0.14 * w, blue);
         }
+        MateKind::Screw => {
+            // A threaded rod.
+            p.line_segment([at(0.3, 0.05), at(0.3, 0.95)], ink);
+            p.line_segment([at(0.7, 0.05), at(0.7, 0.95)], ink);
+            for i in 0..5 {
+                let y = 0.12 + i as f32 * 0.18;
+                p.line_segment([at(0.3, y + 0.08), at(0.7, y)], blue);
+            }
+        }
+        MateKind::RackPinion => {
+            let teeth: Vec<egui::Pos2> = (0..10).map(|i| pos2(r.left() + (0.05 + 0.1 * i as f32) * w, r.top() + if i % 2 == 0 { 0.95 } else { 0.8 } * h)).collect();
+            p.add(egui::Shape::line(teeth, ink));
+            p.circle_stroke(at(0.5, 0.4), 0.3 * w, blue);
+        }
+        MateKind::Hinge => {
+            p.rect_stroke(egui::Rect::from_min_max(at(0.05, 0.15), at(0.45, 0.85)), 0.0, ink, egui::StrokeKind::Inside);
+            p.rect_stroke(egui::Rect::from_min_max(at(0.55, 0.15), at(0.95, 0.85)), 0.0, ink, egui::StrokeKind::Inside);
+            p.line_segment([at(0.5, 0.0), at(0.5, 1.0)], blue);
+        }
+        MateKind::Slot => {
+            p.rect_stroke(egui::Rect::from_min_max(at(0.05, 0.3), at(0.95, 0.7)), 0.2 * h, ink, egui::StrokeKind::Inside);
+            p.circle_stroke(at(0.38, 0.5), 0.14 * w, blue);
+        }
         MateKind::Cam => {
             let lobe: Vec<egui::Pos2> = (0..24).map(|i| {
                 let t = std::f32::consts::TAU * i as f32 / 24.0;
@@ -973,10 +1010,22 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -
             MateKind::Width => "Select two opposite faces of one component, then two of the other.",
             MateKind::Gear => "Select a round face or edge of each gear. Both need an axis to turn about.",
             MateKind::Cam => "Select a face around the cam first, then the follower: a flat or round face, or a vertex.",
+            MateKind::Hinge => "Select the round face of one component and a flat face of it, then those of the other.",
+            MateKind::Slot => "Select the two sides of the slot, then the pin.",
+            MateKind::Screw => "Select the round face of the screw and of the nut (or the hole).",
+            MateKind::RackPinion => "Select a straight edge of the rack (the way it runs), then the round face of the pinion.",
             _ => "",
         };
         if !hint.is_empty() {
             ui.label(egui::RichText::new(hint).weak());
+        }
+        if d.kind == MateKind::Screw {
+            changed_teeth |= num_field(ui, "Distance/revolution", &mut d.value, 0.25, 0.001..=1e6, "mm");
+            changed_teeth |= ui.checkbox(&mut d.flip, "Reverse (left-hand)").changed();
+        }
+        if d.kind == MateKind::RackPinion {
+            changed_teeth |= num_field(ui, "Pinion pitch diameter", &mut d.value, 0.5, 0.001..=1e6, "mm");
+            changed_teeth |= ui.checkbox(&mut d.flip, "Reverse").changed();
         }
         if d.kind == MateKind::Gear {
             changed_teeth |= num_field(ui, "Ratio, first", &mut d.teeth.0, 0.5, 0.001..=1e6, "");
@@ -1162,7 +1211,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let sub = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.sub.is_some()));
                 let virt = cad.asm.as_ref().is_some_and(|a| super::is_virtual(a, c.id));
                 let hw = super::fasten::spec_of(cad, c.id).is_some();
-                todo = comp_menu(ui, c, sub, virt, hw);
+                let configs = cad.asm.as_ref().map_or_else(Default::default, |a| super::configs_of(&a.a, c.part));
+                todo = comp_menu(ui, c, sub, virt, hw, &configs);
                 ui.separator();
             }
             if crate::icons::menu_item(ui, "Mate").clicked() {

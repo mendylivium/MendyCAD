@@ -250,6 +250,21 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
             }
         }
     }
+    // Reference points, and the arrows of coordinate systems.
+    if cad.sketch.is_none() && !waiting_for_plane {
+        for (id, p) in &cad.out.points {
+            if cad.doc.visible(*id) && vi.to_screen_d(*p).distance(s) < 8.0 {
+                return Some(Sel::Feature(*id));
+            }
+        }
+        let l = vi.scale as f64 * 40.0;
+        for (id, f) in &cad.out.triads {
+            let o = f.origin;
+            if cad.doc.visible(*id) && [f.x, f.y, f.normal()].iter().any(|d| seg_dist(s, vi.to_screen_d(o), vi.to_screen_d(o + *d * l)).0 < 5.0) {
+                return Some(Sel::Feature(*id));
+            }
+        }
+    }
     // Reference axes
     if cad.sketch.is_none() && !waiting_for_plane {
         let l = cad.model_extent() as f64 * 0.5;

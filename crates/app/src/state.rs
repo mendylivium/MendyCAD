@@ -398,12 +398,13 @@ pub enum CmTab {
     Sketch,
     Surfaces,
     Sheet,
+    Weldments,
     Evaluate,
     Render,
 }
 
 impl CmTab {
-    pub const ALL: [CmTab; 6] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Evaluate, CmTab::Render];
+    pub const ALL: [CmTab; 7] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Weldments, CmTab::Evaluate, CmTab::Render];
 }
 
 /// A long build, done a little at a time so that the window stays alive.
@@ -532,6 +533,10 @@ pub struct Cad {
     /// Where it was dropped: which of face, body or part is asked.
     pub look_drop: Option<crate::looks_ui::Dropped>,
     pub show_display: bool,
+    /// ConfigurationManager, Design Table, File > Properties.
+    pub cfg: crate::config_ui::CfgUi,
+    /// The Cut List window of a weldment.
+    pub cut_list_open: bool,
     /// Appearances, Scenes, and Decals open in the Task Pane at the right.
     pub looks_pane: bool,
     pub display_tab: crate::looks_ui::Tab,
@@ -598,6 +603,11 @@ pub struct Cad {
     pub flex_hot: Option<usize>,
     /// End of the edge nearest the last click.
     pub pick_spot: mendy_document::sketch::EdgeSpot,
+    /// The vertex of the edge clicked last, when the click was on one: an end,
+    /// or the center of a round edge. Points and planes take it.
+    pub pick_vertex: Option<mendy_document::sketch::EdgeSpot>,
+    /// Where on a face the last click was.
+    pub pick_point: Option<DVec3>,
     pub drag_mark: Option<DVec3>,
     /// Split preview: resulting bodies (center, volume) and their edges.
     pub split_pieces: Vec<(DVec3, f64)>,
@@ -713,6 +723,8 @@ impl Default for Cad {
             replane: None,
             look_drop: None,
             show_display: false,
+            cfg: Default::default(),
+            cut_list_open: false,
             looks_pane: false,
             display_tab: crate::looks_ui::Tab::Appearances,
             scene_drag: None,
@@ -769,6 +781,8 @@ impl Default for Cad {
             flex_drag: None,
             flex_hot: None,
             pick_spot: mendy_document::sketch::EdgeSpot::Start,
+            pick_vertex: None,
+            pick_point: None,
             drag_mark: None,
             split_pieces: vec![],
             split_edges: vec![],

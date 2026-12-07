@@ -498,6 +498,33 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         let c = if cad.is_selected(s) { crate::prefs::select() } else if cad.hover == Some(s) { crate::prefs::hover() } else { Color::srgb(0.35, 0.5, 0.75) };
         dash.line((*o - *d * l).as_vec3(), (*o + *d * l).as_vec3(), c);
     }
+    // Reference points: a small cross; coordinate systems: three arrows.
+    let shade = |s: Sel, c: Color| if cad.is_selected(s) { crate::prefs::select() } else if cad.hover == Some(s) { crate::prefs::hover() } else { c };
+    for (id, p) in &cad.out.points {
+        let s = Sel::Feature(*id);
+        if !cad.doc.visible(*id) && !cad.is_selected(s) && cad.hover != Some(s) {
+            continue;
+        }
+        let c = shade(s, Color::srgb(0.2, 0.35, 0.85));
+        let (p, w) = (p.as_vec3(), vi.scale * 6.0);
+        ov.line(p - Vec3::X * w, p + Vec3::X * w, c);
+        ov.line(p - Vec3::Y * w, p + Vec3::Y * w, c);
+        ov.line(p - Vec3::Z * w, p + Vec3::Z * w, c);
+        ov.sphere(p, vi.scale * 2.0, c);
+    }
+    for (id, f) in &cad.out.triads {
+        let s = Sel::Feature(*id);
+        if !cad.doc.visible(*id) && !cad.is_selected(s) && cad.hover != Some(s) {
+            continue;
+        }
+        let (o, l) = (f.origin.as_vec3(), vi.scale * 40.0);
+        for (d, c) in [(f.x, Color::srgb(0.85, 0.15, 0.15)), (f.y, Color::srgb(0.15, 0.6, 0.2)), (f.normal(), Color::srgb(0.15, 0.3, 0.9))] {
+            let c = shade(s, c);
+            let tip = o + d.as_vec3() * l;
+            ov.line(o, tip, c);
+            ov.sphere(tip, vi.scale * 2.5, c);
+        }
+    }
     for p in &cad.eval.points {
         ov.sphere(p.as_vec3(), vi.scale * 4.0, crate::prefs::select());
     }

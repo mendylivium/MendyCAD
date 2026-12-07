@@ -920,8 +920,8 @@ impl Asm {
     /// With two selections: the kind that suits them best, and the alignment
     /// that moves them least.
     fn guess(&self, d: &mut MateDraft) {
-        if d.kind == MateKind::Width && d.chosen {
-            if let Some((a, b, _)) = chosen(d) {
+        if d.kind.takes_more() && d.chosen {
+            if let (MateKind::Width, Some((a, b, _))) = (d.kind, chosen(d)) {
                 let way = |r: &MateRef| match self.geom(r)?.placed(&self.pose_of(r)) {
                     Geom::Plane(_, n) => Some(n),
                     _ => None,
@@ -946,6 +946,12 @@ impl Asm {
             let size = |g: &Geom| if let Geom::Cylinder(.., r) | Geom::Circle(.., r) = *g { 2.0 * r } else { 1.0 };
             d.teeth = (size(&ga), size(&gb));
         }
+        // The pinion's diameter; a common pitch.
+        if d.kind == MateKind::RackPinion {
+            if let Geom::Cylinder(.., r) | Geom::Circle(.., r) = gb {
+                d.value = 2.0 * r;
+            }
+        }
         (d.align, d.flip) = t.closest(&ga.placed(&pa), &gb.placed(&pb));
     }
 
@@ -968,9 +974,16 @@ type Chosen = (MateRef, MateRef, Option<(MateRef, MateRef)>);
 
 fn chosen(d: &MateDraft) -> Option<Chosen> {
     let refs: Vec<MateRef> = d.refs.iter().map(|r| r.0).collect();
-    if d.kind != MateKind::Width {
+    if !d.kind.takes_more() {
         let [a, b] = refs[..] else { return None };
         return Some((a, b, None));
+    }
+    if d.kind == MateKind::Slot {
+        // Two sides of the slot, then the pin.
+        let first = refs.first()?.comp;
+        let (x, y): (Vec<MateRef>, Vec<MateRef>) = refs.iter().partition(|r| r.comp == first);
+        let ([a, c], [b]) = (&x[..], &y[..]) else { return None };
+        return Some((*a, *b, Some((*c, *b))));
     }
     // Two faces of each of two components.
     let first = refs.first()?.comp;
@@ -1267,7 +1280,7 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
                         }
                         None => {
                             // Another one of the same component replaces it.
-                            if d.kind == MateKind::Width && d.chosen {
+                            if d.kind.takes_more() && d.chosen {
                                 // The oldest one of the same component makes room.
                                 let same: Vec<usize> = (0..d.refs.len()).filter(|i| d.refs[*i].0.comp == r.comp).collect();
                                 if same.len() > 1 {
@@ -1414,6 +1427,16 @@ enum Do {
     SaveExternal,
     /// Another size or length of a piece of hardware.
     EditHardware,
+    /// Use the n-th configuration of its part.
+    Config(usize),
+}
+
+/// The configurations a component may use, and the one it uses.
+pub fn configs_of(a: &Assembly, part: u32) -> (Vec<String>, String) {
+    match a.slot(part) {
+        Some(s) if s.sub.is_none() && s.hardware.is_none() && s.doc.configs.list.len() > 1 => (s.doc.config_names(), s.doc.config_name().to_string()),
+        _ => (vec![], String::new()),
+    }
 }
 
 fn act(cad: &mut Cad, comp: u32, what: Do) {
@@ -1440,6 +1463,21 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }
         Do::SaveExternal => save_external(cad, comp),
+        Do::Config(n) => {
+            let Some(asm) = cad.asm.as_ref() else { return };
+            let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
+            let Some(name) = configs_of(&asm.a, part).0.get(n).cloned() else { return };
+            let mut error = None;
+            change(cad, |asm| {
+                if let Err(e) = asm.a.set_config(comp, &name) {
+                    error = Some(e);
+                }
+            });
+            match error {
+                Some(e) => cad.set_status(e),
+                None => cad.set_status(format!("The component now uses configuration \"{name}\".")),
+            }
+        }
         Do::Flexible => change(cad, |asm| {
             let on = !asm.a.comp(comp).is_some_and(|c| c.flexible);
             asm.make_flexible(comp, on);
@@ -1651,12 +1689,26 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
 /// A mate between two things. Nothing changes if it cannot hold.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]
-pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool) -> Result<String, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, more: &[Sel], value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool) -> Result<String, String> {
     cad.selection.clear();
     start_mate(cad, None);
     with(cad, |asm, cad| {
-        pm_pick(asm, cad, a, None);
-        pm_pick(asm, cad, b, None);
+        if kind.takes_more() {
+            if let Some(Draft::Mate(d)) = asm.pm.as_mut().map(|p| &mut p.draft) {
+                d.kind = kind;
+                d.chosen = true;
+            }
+        }
+        // In the order they belong: Slot takes both sides first.
+        let order: Vec<Sel> = match (kind, more) {
+            (MateKind::Slot, [c, ..]) => vec![a, *c, b],
+            (_, [c, d, ..]) => vec![a, *c, b, *d],
+            _ => [a, b].into_iter().chain(more.iter().copied()).collect(),
+        };
+        for s in order {
+            pm_pick(asm, cad, s, None);
+        }
         let Some(mut pm) = asm.pm.take() else { return };
         if let Draft::Mate(d) = &mut pm.draft {
             d.kind = kind;
@@ -1761,6 +1813,13 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
         match places().find_map(|p| Some((read(&p)?, p))) {
             Some((mut doc, p)) => {
                 crate::bodies::refresh(&mut doc, p.parent(), 0);
+                // The configuration this component uses.
+                if let Some(c) = &s.config {
+                    match doc.in_config(c) {
+                        Ok(d) => doc = d,
+                        Err(e) => missing.push(format!("{} ({e})", s.doc.name)),
+                    }
+                }
                 s.doc = Arc::new(Document { name: stem(&p), ..doc });
                 s.path = Some(path_text(&p));
             }

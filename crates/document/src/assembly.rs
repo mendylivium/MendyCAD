@@ -88,12 +88,26 @@ pub enum MateKind {
     Width,
     Gear,
     Cam,
+    /// Turning the one moves the other along the axis: a lead screw.
+    Screw,
+    /// Turning the pinion moves the rack along its edge.
+    RackPinion,
+    /// Concentric and coincident at once: a door hinge.
+    Hinge,
+    /// A pin in a slot: between its two sides, free along it.
+    Slot,
 }
 
 impl MateKind {
     pub const ALL: [MateKind; 8] = [MateKind::Coincident, MateKind::Parallel, MateKind::Perpendicular, MateKind::Tangent, MateKind::Concentric, MateKind::Lock, MateKind::Distance, MateKind::Angle];
 
-    pub const ADVANCED: [MateKind; 3] = [MateKind::Width, MateKind::Gear, MateKind::Cam];
+    pub const ADVANCED: [MateKind; 7] = [MateKind::Width, MateKind::Hinge, MateKind::Slot, MateKind::Gear, MateKind::RackPinion, MateKind::Screw, MateKind::Cam];
+
+    /// Chosen by picking two references of each component (Slot: two sides
+    /// of the slot, then the pin), rather than one.
+    pub fn takes_more(self) -> bool {
+        matches!(self, MateKind::Width | MateKind::Hinge | MateKind::Slot)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -108,6 +122,10 @@ impl MateKind {
             MateKind::Width => "Width",
             MateKind::Gear => "Gear",
             MateKind::Cam => "Cam",
+            MateKind::Screw => "Screw",
+            MateKind::RackPinion => "Rack Pinion",
+            MateKind::Hinge => "Hinge",
+            MateKind::Slot => "Slot",
         }
     }
 
@@ -176,6 +194,9 @@ pub struct Slot {
     /// this description; it lives in the assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<crate::hardware::Spec>,
+    /// The configuration of the part that is used; None: its active one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
     /// Changed since it was read from or written to its file.
     #[serde(skip)]
     pub dirty: bool,
@@ -324,12 +345,45 @@ impl Assembly {
     }
 
     pub fn add_part(&mut self, doc: Document, path: Option<String>) -> u32 {
-        if let Some(s) = self.parts.iter().find(|s| path.is_some() && s.path == path) {
+        let config = (!doc.configs.is_empty()).then(|| doc.config_name().to_string());
+        if let Some(s) = self.parts.iter().find(|s| path.is_some() && s.path == path && s.config == config) {
             return s.id;
         }
         let id = self.new_id();
-        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, hardware: None, dirty: false });
+        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, hardware: None, config, dirty: false });
         id
+    }
+
+    /// Use another configuration of its part for a component: a part of the
+    /// assembly of its own, shared with others in that configuration.
+    pub fn set_config(&mut self, comp: u32, name: &str) -> Result<(), String> {
+        let old = self.comp(comp).ok_or("There is no such component.")?.part;
+        let slot = self.slot(old).ok_or("The component has no part.")?;
+        if slot.sub.is_some() || slot.hardware.is_some() {
+            return Err("Only parts have configurations here.".into());
+        }
+        if slot.doc.config_name().eq_ignore_ascii_case(name.trim()) && (slot.config.is_some() || slot.doc.configs.is_empty()) {
+            return Ok(());
+        }
+        let doc = slot.doc.in_config(name)?;
+        let config = Some(doc.config_name().to_string());
+        let (path, mirror) = (slot.path.clone(), slot.mirror_of);
+        let id = match self.parts.iter().find(|s| s.path.is_some() && s.path == path && s.config == config && s.mirror_of == mirror) {
+            Some(s) => s.id,
+            None => {
+                let id = self.new_id();
+                self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: mirror, hardware: None, config, dirty: false });
+                id
+            }
+        };
+        if let Some(c) = self.comps.iter_mut().find(|c| c.id == comp) {
+            c.part = id;
+        }
+        // A part no component uses any more goes.
+        if !self.comps.iter().any(|c| c.part == old) && !self.parts.iter().any(|s| s.mirror_of == Some(old)) {
+            self.parts.retain(|s| s.id != old);
+        }
+        Ok(())
     }
 
     /// The part for a piece of hardware: the one there is, or a new one.
@@ -699,8 +753,35 @@ impl Tie {
                 s.same(n, m, self.align);
                 s.add(((q + d) - (p + c)).dot(n) / 2.0);
             }
-            // Those two need the poses; see `System::tie`.
-            MateKind::Gear => return a.line().is_some() && b.line().is_some() && self.a != self.b,
+            // Those need the poses; see `System::tie`.
+            MateKind::Gear | MateKind::RackPinion => return a.line().is_some() && b.line().is_some() && self.a != self.b,
+            MateKind::Screw => {
+                let (Some(x), Some(y)) = (a.line(), b.line()) else { return false };
+                s.same(x.1, y.1, self.align);
+                s.vec(off_line(y.0, x));
+            }
+            MateKind::Hinge => {
+                let (Some(x), Some(y)) = (a.line(), b.line()) else { return false };
+                s.same(x.1, y.1, self.align);
+                s.vec(off_line(y.0, x));
+                // Not all faces chosen yet.
+                let Some((c, d)) = self.more else { return true };
+                let (Some((p, n)), Some((q, m))) = (c.plane(), d.plane()) else { return false };
+                // The faces touch: their normals face each other.
+                s.same(n, m, false);
+                s.add((q - p).dot(n));
+            }
+            MateKind::Slot => {
+                let (Some((p, n)), Some((o, w))) = (a.plane(), b.line()) else { return false };
+                let Some((c, _)) = self.more else { return true };
+                let Some((q, u)) = c.plane() else { return false };
+                if n.cross(u).length() > 1e-6 {
+                    return false;
+                }
+                // The pin across the slot, halfway between its sides.
+                s.add(w.dot(n) * s.l);
+                s.add(((o - p).dot(n) + (o - q).dot(n)) / 2.0);
+            }
             MateKind::Cam => return matches!(b, Geom::Plane(..) | Geom::Cylinder(..) | Geom::Sphere(..) | Geom::Point(_)),
             MateKind::Concentric => match (a.line(), b.line(), a.dot(), b.dot()) {
                 (Some(x), Some(y), ..) => {
@@ -934,9 +1015,34 @@ impl System<'_> {
                     _ => return,
                 });
             }
-            MateKind::Width => {
+            MateKind::Width | MateKind::Hinge => {
                 let more = t.more.map(|(c, d)| (c.placed(pa.unwrap_or(&still)), d.placed(pb.unwrap_or(&still))));
                 Tie { more, ..t.clone() }.residual(&a, &b, &mut Sum { v: out, l: self.l });
+            }
+            MateKind::Slot => {
+                // Both sides belong to the first component.
+                let more = t.more.map(|(c, d)| (c.placed(pa.unwrap_or(&still)), d.placed(pb.unwrap_or(&still))));
+                Tie { more, ..t.clone() }.residual(&a, &b, &mut Sum { v: out, l: self.l });
+            }
+            MateKind::Screw => {
+                t.residual(&a, &b, &mut Sum { v: out, l: self.l });
+                let Some((_, u)) = a.line() else { return };
+                let (pa, pb) = (pa.unwrap_or(&still), pb.unwrap_or(&still));
+                // How far it turned and moved along the axis, against the other.
+                let (now, then) = (pb.within(pa), t.from.1.within(&t.from.0));
+                let ul = pa.q.conjugate() * u;
+                let turn = turned(&now, &then, ul);
+                let along = (now.t - then.t).dot(ul);
+                let side = if t.flip { -1.0 } else { 1.0 };
+                out.push(along - side * t.value * turn / std::f64::consts::TAU);
+            }
+            MateKind::RackPinion => {
+                let (Some((_, w)), Some((_, v))) = (a.line(), b.line()) else { return };
+                let (pa, pb) = (pa.unwrap_or(&still), pb.unwrap_or(&still));
+                let travel = (pa.t - t.from.0.t).dot(w);
+                let turn = turned(pb, &t.from.1, v);
+                let side = if t.flip { -1.0 } else { 1.0 };
+                out.push(travel - side * t.value / 2.0 * turn);
             }
             _ => {
                 t.residual(&a, &b, &mut Sum { v: out, l: self.l });
@@ -1177,7 +1283,7 @@ fn driven<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull], drives: &'a 
 pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
     if pulls.is_empty() {
         // What points the opposite way gets a push: it has no way to choose.
-        for t in ties.iter().filter(|t| !matches!(t.kind, MateKind::Gear | MateKind::Cam)).flat_map(|t| [t.clone(), t.mirrored()]) {
+        for t in ties.iter().filter(|t| !matches!(t.kind, MateKind::Gear | MateKind::Cam | MateKind::RackPinion | MateKind::Slot)).flat_map(|t| [t.clone(), t.mirrored()]) {
             let Some(i) = t.b.filter(|i| !bodies[*i].fixed) else { continue };
             let ga = t.ga.placed(&t.a.map_or(Pose::default(), |a| bodies[a].pose));
             let gb = t.gb.placed(&bodies[i].pose);
@@ -1456,6 +1562,65 @@ mod tests {
         assert!((DVec2::from_angle(-2.0 * x) - DVec2::from_angle(y)).length() < 1e-3, "{x} {y}");
     }
 
+    /// A lead screw: turning it in a fixed nut moves it a pitch per turn.
+    #[test]
+    fn screw_rack_hinge_and_slot() {
+        let z = Geom::Line(DVec3::ZERO, DVec3::Z);
+        let fixed = Rigid { pose: Pose::default(), pivot: DVec3::ZERO, fixed: true };
+        let free = |t: DVec3| Rigid { pose: Pose { t, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed: false };
+        // Screw, pitch 2: three radians move it 2·3/2π along the axis.
+        let mut b = vec![fixed, free(DVec3::ZERO)];
+        let mut ties = vec![Tie { value: 2.0, ..tie(MateKind::Screw, z, z) }];
+        for k in 1..=30 {
+            ties[0].from = (b[0].pose, b[1].pose);
+            let a = k as f64 * 0.1;
+            let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 1, at: DVec3::X * 10.0, to, view: DVec3::Z, firm: false }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
+        }
+        let turn = { let x = b[1].pose.dir(DVec3::X); x.y.atan2(x.x) };
+        assert!((turn - 3.0).abs() < 0.05, "{turn}");
+        assert!((b[1].pose.t.z.abs() - 2.0 * turn / std::f64::consts::TAU).abs() < 1e-3, "{:?}", b[1].pose.t);
+        assert!(b[1].pose.t.truncate().length() < 1e-6);
+        // Rack and pinion, diameter 20: the rack runs 10 a radian.
+        let mut b = vec![free(DVec3::new(0.0, -10.0, 0.0)), free(DVec3::ZERO)];
+        let floor = Geom::Plane(DVec3::ZERO, DVec3::Z);
+        let on = |i: usize, kind: MateKind, ga: Geom, gb: Geom| Tie { a: None, b: Some(i), ..tie(kind, ga, gb) };
+        let mut ties = vec![
+            on(0, MateKind::Coincident, Geom::Plane(DVec3::new(0.0, -10.0, 0.0), DVec3::Y), Geom::Plane(DVec3::ZERO, DVec3::Y)),
+            on(0, MateKind::Coincident, floor, floor),
+            on(0, MateKind::Parallel, Geom::Line(DVec3::ZERO, DVec3::X), Geom::Line(DVec3::ZERO, DVec3::X)),
+            on(1, MateKind::Concentric, z, z),
+            on(1, MateKind::Coincident, floor, floor),
+            Tie { value: 20.0, ..tie(MateKind::RackPinion, Geom::Line(DVec3::ZERO, DVec3::X), z) },
+        ];
+        for k in 1..=10 {
+            ties[5].from = (b[0].pose, b[1].pose);
+            let a = k as f64 * 0.1;
+            let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 1, at: DVec3::X * 10.0, to, view: DVec3::ZERO, firm: false }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
+        }
+        let turn = { let x = b[1].pose.dir(DVec3::X); x.y.atan2(x.x) };
+        assert!((turn - 1.0).abs() < 0.05, "{turn}");
+        assert!((b[0].pose.t.x.abs() - 10.0 * turn).abs() < 1e-3, "{:?}", b[0].pose.t);
+        // A hinge: on the axis and against the face, yet free to swing.
+        let mut b = pair();
+        let ties = [Tie { more: Some((Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, -DVec3::Z))), ..tie(MateKind::Hinge, z, z) }];
+        held(&mut b, &ties);
+        let p = b[1].pose;
+        assert!(p.point(DVec3::ZERO).truncate().length() < 1e-6 && p.point(DVec3::ZERO).z.abs() < 1e-6, "{p:?}");
+        assert!(p.dir(DVec3::Z).dot(DVec3::Z).abs() > 1.0 - 1e-9);
+        assert_eq!(defined(&b, &ties), [true, false]);
+        // A pin in a slot 10 wide along X: across it, in the middle.
+        let mut b = pair();
+        let ties = [Tie { more: Some((Geom::Plane(DVec3::new(0.0, 5.0, 0.0), -DVec3::Y), z)), ..tie(MateKind::Slot, Geom::Plane(DVec3::new(0.0, -5.0, 0.0), DVec3::Y), z) }];
+        held(&mut b, &ties);
+        let p = b[1].pose;
+        assert!(p.point(DVec3::ZERO).y.abs() < 1e-6, "{p:?}");
+        assert!(p.dir(DVec3::Z).dot(DVec3::Y).abs() < 1e-6);
+    }
+
     /// An eccentric disc lifts a flat follower, and a roller.
     #[test]
     fn cam() {
@@ -1508,7 +1673,7 @@ mod tests {
         assert_eq!(a.comp_name(c), "Inner<1>");
         assert!(a.uses_file("/inner.mendyasm") && !a.uses_file("/p.mendy"));
         assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
-        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, hardware: None, dirty: true };
+        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, hardware: None, config: None, dirty: true };
         a.spread(&new);
         assert_eq!(a.slot(sub).unwrap().sub.as_ref().unwrap().parts[0].doc.name, "Q");
         // Mirrored, the part stays while its opposite is used.

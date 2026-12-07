@@ -301,12 +301,17 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                             dwg.set_tool(Tool::Holes);
                             ui.close();
                         }
+                        if !cad.out.members.is_empty() && crate::icons::menu_item(ui, "Weldment Cut List").clicked() {
+                            add_cut_list(dwg);
+                            ui.close();
+                        }
                         if crate::icons::menu_item(ui, "Revision Table").clicked() {
                             add_revisions(dwg);
                             ui.close();
                         }
-                        if crate::icons::menu_item(ui, "Bill of Bodies").clicked() {
-                            add_bodies(dwg, cad);
+                        let asm = crate::drawing::live_asm(cad).is_some();
+                        if crate::icons::menu_item(ui, if asm { "Bill of Materials" } else { "Bill of Bodies" }).clicked() {
+                            add_bodies(dwg, cad, true);
                             ui.close();
                         }
                     });
@@ -405,8 +410,16 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                     if picture_button(ui, "Revision\nTable", None, false, "Lists the revisions of the drawing.") {
                         add_revisions(dwg);
                     }
-                    if picture_button(ui, "Bill of\nBodies", Some(Tool::Holes), false, "Lists the bodies of the part, and numbers them in the selected view.") {
-                        add_bodies(dwg, cad);
+                    let asm = crate::drawing::live_asm(cad).is_some();
+                    let (label, tip) = if asm { ("Bill of\nMaterials", "Lists the parts of the assembly: item number, part number, description and quantity; and balloons them in the selected view.") } else { ("Bill of\nBodies", "Lists the bodies of the part, and numbers them in the selected view.") };
+                    if picture_button(ui, label, Some(Tool::Holes), false, tip) {
+                        add_bodies(dwg, cad, true);
+                    }
+                    if !cad.out.members.is_empty() && picture_button(ui, "Weldment\nCut List", Some(Tool::Holes), false, "The members of the weldment, grouped by profile and length.") {
+                        add_cut_list(dwg);
+                    }
+                    if picture_button(ui, "Auto\nBalloon", Some(Tool::Balloon), false, "Balloons every part in the selected view (or the last one), numbered as in the Bill of Materials.") {
+                        add_bodies(dwg, cad, false);
                     }
                 }
             });
@@ -666,6 +679,16 @@ fn add_sheet(dwg: &mut Dwg) {
     dwg.fit = true;
 }
 
+fn add_cut_list(dwg: &mut Dwg) {
+    if dwg.d.sheet().items.iter().any(|i| i.kind == Kind::CutList) {
+        return;
+    }
+    let size = dwg.d.sheet().paper.size();
+    // At the upper left, as the Bill of Materials, or under it.
+    let below = if dwg.d.sheet().items.iter().any(|i| i.kind == Kind::BodyTable) { 60.0 } else { 0.0 };
+    add(dwg, None, DVec2::new(14.0, size.y - 14.0 - below), Kind::CutList);
+}
+
 fn add_revisions(dwg: &mut Dwg) {
     let id = dwg.d.new_id();
     let size = dwg.d.sheet().paper.size();
@@ -682,19 +705,24 @@ fn add_revisions(dwg: &mut Dwg) {
 
 /// A table of the bodies, and balloons for them in the chosen view (or the
 /// last one, which usually is the isometric one).
-fn add_bodies(dwg: &mut Dwg, cad: &mut Cad) {
+pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let sheet = dwg.d.sheet().clone();
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
     let list = layout::bodies(&src);
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
     let size = sheet.paper.size();
-    if !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
+    if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
         add(dwg, None, DVec2::new(14.0, size.y - 14.0), Kind::BodyTable);
     }
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
+        // Auto Balloon: the numbers this view has already keep their balloons.
+        let had: Vec<String> = sheet.items.iter().filter(|i| i.view == Some(w.id)).filter_map(|i| if let Kind::Balloon { text, .. } = &i.kind { Some(text.clone()) } else { None }).collect();
         let k = sheet.scale_of(w);
         let middle = cad.out.bbox.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0);
         for (n, (b, _)) in list.into_iter().enumerate() {
+            if had.contains(&(n + 1).to_string()) {
+                continue;
+            }
             let c = cad.out.bodies[b].center;
             let q = w.flat(c + (c - middle) * w.explode);
             let away = (q - w.flat(middle)).normalize_or(DVec2::from_angle(0.8 + n as f64));
@@ -709,7 +737,7 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
     let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key } = i.kind { Some(key) } else { None }).collect();
     let mut new = vec![];
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
     for w in sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }) {
         for (key, pos) in layout::model_items(&src, &sheet, w) {
             if !used.contains(&key) {
@@ -1150,7 +1178,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::CutList => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -1659,7 +1687,7 @@ fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
 }
 
 fn is_table(k: &Kind) -> bool {
-    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable)
+    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::CutList)
 }
 
 /// Moves something, and the annotations that were chosen with it.
@@ -2258,7 +2286,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     };
     if let Some((view, pos, kind)) = coming {
         let mut laid = layout::Laid::default();
-        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, mass: 0.0, format: false };
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
         layout::item(&src, sheet, &Item { id: u32::MAX, view: Some(view), pos, kind }, &mut laid);
         for (_, prim) in &laid.prims {
             draw(p, prim, px, dwg.zoom, Some(blue.color));

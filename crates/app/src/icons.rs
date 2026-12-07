@@ -133,6 +133,23 @@ pub enum Icon {
     Options,
     Drawing,
     Body,
+    Config,
+    Table,
+    Props,
+    CoordSys,
+    SplitLine,
+    RefPoint,
+    Member,
+    TrimMember,
+    Gusset,
+    EndCap,
+    Sketch3d,
+    Boss,
+    SnapHook,
+    Vent,
+    Lip,
+    Zebra,
+    Curvature,
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -840,6 +857,112 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Folder => {
             poly(painter, r, &[(0.05, 0.25), (0.35, 0.25), (0.42, 0.35), (0.92, 0.35), (0.92, 0.82), (0.05, 0.82)], Color32::from_rgb(240, 210, 120), Stroke::new(1.0, Color32::from_rgb(150, 120, 40)));
         }
+        Icon::Zebra => {
+            painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.42, Color32::WHITE);
+            for i in 0..4 {
+                let y = 0.18 + i as f32 * 0.18;
+                painter.rect_filled(Rect::from_min_max(p(r, 0.12, y), p(r, 0.88, y + 0.08)), 0.0, Color32::from_rgb(30, 30, 36));
+            }
+            painter.circle_stroke(p(r, 0.5, 0.5), r.width() * 0.42, ink);
+        }
+        Icon::Curvature => {
+            let cols = [Color32::from_rgb(60, 90, 220), Color32::from_rgb(60, 180, 75), Color32::from_rgb(240, 200, 40), Color32::from_rgb(220, 60, 50)];
+            for (i, c) in cols.iter().enumerate() {
+                let x = 0.1 + i as f32 * 0.2;
+                painter.rect_filled(Rect::from_min_max(p(r, x, 0.55 - i as f32 * 0.1), p(r, x + 0.2, 0.9)), 0.0, *c);
+            }
+            painter.add(Shape::line((0..=10).map(|i| { let t = i as f32 / 10.0; p(r, 0.1 + 0.8 * t, 0.5 - 0.35 * t * t) }).collect(), ink));
+        }
+        Icon::Boss => {
+            poly(painter, r, &[(0.05, 0.75), (0.95, 0.75), (0.95, 0.92), (0.05, 0.92)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.32, 0.2), (0.68, 0.2), (0.68, 0.75), (0.32, 0.75)], YELLOW, ink);
+            poly(painter, r, &[(0.44, 0.2), (0.56, 0.2), (0.56, 0.55), (0.44, 0.55)], Color32::WHITE, ink);
+            poly(painter, r, &[(0.68, 0.45), (0.88, 0.75), (0.68, 0.75)], YELLOW, ink);
+            poly(painter, r, &[(0.32, 0.45), (0.12, 0.75), (0.32, 0.75)], YELLOW, ink);
+        }
+        Icon::SnapHook => {
+            poly(painter, r, &[(0.05, 0.8), (0.95, 0.8), (0.95, 0.94), (0.05, 0.94)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.4, 0.8), (0.55, 0.8), (0.55, 0.32), (0.75, 0.32), (0.55, 0.1), (0.4, 0.1)], YELLOW, ink);
+        }
+        Icon::Vent => {
+            painter.rect(Rect::from_min_max(p(r, 0.08, 0.12), p(r, 0.92, 0.88)), 2.0, Color32::from_rgb(190, 196, 206), ink, StrokeKind::Middle);
+            for i in 0..4 {
+                let y = 0.24 + i as f32 * 0.16;
+                painter.rect(Rect::from_min_max(p(r, 0.2, y), p(r, 0.8, y + 0.07)), 1.0, Color32::from_rgb(60, 66, 78), Stroke::NONE, StrokeKind::Middle);
+            }
+        }
+        Icon::Lip => {
+            poly(painter, r, &[(0.1, 0.9), (0.1, 0.35), (0.3, 0.35), (0.3, 0.9)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.22, 0.35), (0.3, 0.35), (0.3, 0.15), (0.22, 0.15)], YELLOW, ink);
+            poly(painter, r, &[(0.7, 0.9), (0.7, 0.42), (0.9, 0.42), (0.9, 0.9)], Color32::from_rgb(150, 158, 172), ink);
+            poly(painter, r, &[(0.7, 0.42), (0.79, 0.42), (0.79, 0.6), (0.7, 0.6)], Color32::WHITE, ink);
+        }
+        Icon::Sketch3d => {
+            // A sketch pencil over a line going into space.
+            painter.add(Shape::line(vec![p(r, 0.1, 0.85), p(r, 0.45, 0.65), p(r, 0.45, 0.3), p(r, 0.85, 0.12)], blue));
+            arrow(painter, r, (0.62, 0.9), (0.9, 0.9), RED, r.width() / 18.0);
+            arrow(painter, r, (0.62, 0.9), (0.62, 0.6), GREEN, r.width() / 18.0);
+            arrow(painter, r, (0.62, 0.9), (0.78, 0.74), BLUE, r.width() / 18.0);
+        }
+        Icon::Member => {
+            // Two square tubes meeting in a miter.
+            poly(painter, r, &[(0.08, 0.62), (0.62, 0.62), (0.78, 0.78), (0.08, 0.78)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.62, 0.62), (0.62, 0.08), (0.78, 0.08), (0.78, 0.78)], Color32::from_rgb(150, 158, 172), ink);
+            line(painter, r, (0.62, 0.62), (0.78, 0.78), Stroke::new(1.5, RED));
+        }
+        Icon::TrimMember => {
+            poly(painter, r, &[(0.08, 0.4), (0.7, 0.4), (0.7, 0.6), (0.08, 0.6)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.7, 0.4), (0.9, 0.4), (0.9, 0.6), (0.7, 0.6)], Color32::from_rgba_unmultiplied(190, 196, 206, 80), Stroke::new(1.0, Color32::GRAY));
+            line(painter, r, (0.7, 0.12), (0.7, 0.88), Stroke::new(2.0, BLUE));
+        }
+        Icon::Gusset => {
+            poly(painter, r, &[(0.1, 0.85), (0.9, 0.85), (0.9, 0.72), (0.1, 0.72)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.1, 0.72), (0.23, 0.72), (0.23, 0.08), (0.1, 0.08)], Color32::from_rgb(150, 158, 172), ink);
+            poly(painter, r, &[(0.23, 0.72), (0.72, 0.72), (0.23, 0.25)], YELLOW, ink);
+        }
+        Icon::EndCap => {
+            poly(painter, r, &[(0.08, 0.35), (0.6, 0.35), (0.6, 0.65), (0.08, 0.65)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.6, 0.25), (0.75, 0.25), (0.75, 0.75), (0.6, 0.75)], YELLOW, ink);
+        }
+        Icon::CoordSys => {
+            arrow(painter, r, (0.25, 0.75), (0.9, 0.75), RED, r.width() / 16.0);
+            arrow(painter, r, (0.25, 0.75), (0.25, 0.1), GREEN, r.width() / 16.0);
+            arrow(painter, r, (0.25, 0.75), (0.62, 0.42), BLUE, r.width() / 16.0);
+        }
+        Icon::SplitLine => {
+            block(painter, r, 0.1, 0.3, 0.55, 0.45, 0.22, BODY, BODY);
+            painter.add(Shape::line(vec![p(r, 0.2, 0.38), p(r, 0.42, 0.52), p(r, 0.62, 0.42)], Stroke::new(2.0, RED)));
+            line(painter, r, (0.42, 0.52), (0.42, 0.95), Stroke::new(1.5, RED));
+        }
+        Icon::RefPoint => {
+            let c = p(r, 0.5, 0.5);
+            let w = r.width() * 0.32;
+            painter.line_segment([c - vec2(w, 0.0), c + vec2(w, 0.0)], blue);
+            painter.line_segment([c - vec2(0.0, w), c + vec2(0.0, w)], blue);
+            painter.add(Shape::circle_filled(c, r.width() * 0.1, BLUE));
+        }
+        Icon::Config => {
+            // Two versions of one part.
+            cube(painter, r, (0.36, 0.4), 0.3, STEEL, ink);
+            cube(painter, r, (0.64, 0.64), 0.3, GOLD, ink);
+        }
+        Icon::Table => {
+            let t = Rect::from_min_max(p(r, 0.08, 0.15), p(r, 0.92, 0.85));
+            painter.rect(t, 1.0, Color32::WHITE, Stroke::new(1.0, INK), StrokeKind::Middle);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.15), p(r, 0.92, 0.33)), 0.0, Color32::from_rgb(120, 170, 225));
+            for y in [0.33, 0.51, 0.69] {
+                line(painter, r, (0.08, y), (0.92, y), Stroke::new(1.0, INK));
+            }
+            for x in [0.3, 0.62] {
+                line(painter, r, (x, 0.15), (x, 0.85), Stroke::new(1.0, INK));
+            }
+        }
+        Icon::Props => {
+            poly(painter, r, &[(0.18, 0.08), (0.65, 0.08), (0.82, 0.25), (0.82, 0.92), (0.18, 0.92)], Color32::WHITE, Stroke::new(1.0, INK));
+            for (i, y) in [0.35, 0.5, 0.65, 0.8].iter().enumerate() {
+                line(painter, r, (0.28, *y), (if i % 2 == 0 { 0.72 } else { 0.6 }, *y), Stroke::new(1.0, if i == 0 { BLUE } else { INK }));
+            }
+        }
         Icon::Material => {
             painter.rect(Rect::from_min_max(p(r, 0.15, 0.25), p(r, 0.85, 0.75)), 1.0, Color32::from_rgb(170, 175, 185), Stroke::new(1.0, INK), StrokeKind::Middle);
             for i in 0..4 {
@@ -930,6 +1053,19 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
         _ if has("decal") => Icon::Decal,
         _ if has("scene") => Icon::Scene,
         _ if has("render") || has("photo") => Icon::Render,
+        _ if has("configur") => Icon::Config,
+        _ if has("3d sketch") => Icon::Sketch3d,
+        _ if has("mounting boss") => Icon::Boss,
+        _ if has("snap hook") => Icon::SnapHook,
+        _ if t.starts_with("vent") => Icon::Vent,
+        _ if has("lip/groove") || has("fastening") => Icon::Lip,
+        _ if has("cut list") => Icon::Table,
+        _ if has("structural member") => Icon::Member,
+        _ if has("gusset") => Icon::Gusset,
+        _ if has("end cap") => Icon::EndCap,
+        _ if has("trim/extend") => Icon::TrimMember,
+        _ if has("design table") || has("bill of") || has("table") => Icon::Table,
+        _ if t.starts_with("properties") || t.starts_with("custom properties") => Icon::Props,
         _ if has("material") => Icon::Material,
         _ if has("equation") => Icon::Equation,
         _ if has("mass properties") => Icon::MassProps,

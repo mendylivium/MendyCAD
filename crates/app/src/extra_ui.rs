@@ -2,7 +2,7 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape};
+use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
@@ -21,12 +21,85 @@ pub fn axis_of(cad: &Cad, s: &Sel) -> Option<AxisRef> {
     }
 }
 
+/// The 3D Sketch's space plane (0 XY, 1 YZ, 2 ZX), through the last point,
+/// that clicks in empty space land on.
+pub static SPACE_PLANE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The next point of the 3D Sketch begins a new chain.
+pub static NEW_CHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A click while a 3D Sketch is open: a point there, on what is under the
+/// cursor, or on the space plane through the last point. True if used.
+pub fn sketch3d_click(cad: &mut Cad, vi: &crate::view::ViewInfo, cur: bevy::math::Vec2, hit: Option<Sel>) -> bool {
+    use std::sync::atomic::Ordering;
+    let Some(PmState { draft: FeatureKind::Extra(Extra::Sketch3d { pts, .. }), .. }) = cad.pm.as_ref() else { return false };
+    let last = pts.last().copied().unwrap_or(DVec3::ZERO);
+    let (o, d) = vi.ray(cur);
+    let (o, d) = (o.as_dvec3(), d.as_dvec3());
+    let at = match hit {
+        Some(Sel::Origin) => Some(DVec3::ZERO),
+        Some(Sel::Feature(id)) => cad.out.points.get(&id).copied().or_else(|| cad.out.triads.get(&id).map(|f| f.origin)),
+        Some(Sel::Edge(e)) => cad.out.edges.get(e).and_then(|e| crate::view::edge_spots(e).into_iter().map(|(_, p)| (p, vi.to_screen_d(p).distance(cur))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)),
+        Some(Sel::Face(_)) => crate::view::pick_face(cad, vi, cur).map(|(_, t)| o + d * t as f64),
+        _ => None,
+    };
+    let at = at.or_else(|| {
+        let n = match SPACE_PLANE.load(Ordering::Relaxed) {
+            1 => DVec3::X,
+            2 => DVec3::Y,
+            _ => DVec3::Z,
+        };
+        let den = d.dot(n);
+        (den.abs() > 1e-9).then(|| o + d * ((last - o).dot(n) / den))
+    });
+    let Some(at) = at else {
+        cad.set_status("The view looks along the space plane: change it (XY, YZ, ZX) in the PropertyManager.");
+        return true;
+    };
+    let Some(pm) = cad.pm.as_mut() else { return false };
+    if let FeatureKind::Extra(Extra::Sketch3d { pts, breaks, .. }) = &mut pm.draft {
+        if NEW_CHAIN.swap(false, Ordering::Relaxed) && !pts.is_empty() {
+            breaks.push(pts.len());
+        }
+        // Round off what a click on empty space gives.
+        let at = if hit.is_none() { (at * 100.0).round() / 100.0 } else { at };
+        pts.push(at);
+        pm.preview_dirty = true;
+    }
+    true
+}
+
+/// A pick as a point: the origin, a reference point, a vertex or the middle
+/// of an edge, or (`faces`) the middle of a face.
+pub fn point_of(cad: &Cad, s: &Sel, faces: bool) -> Option<PointRef> {
+    match s {
+        Sel::Origin => Some(PointRef::Origin),
+        Sel::Feature(id) if cad.out.points.contains_key(id) || cad.out.triads.contains_key(id) => Some(PointRef::Feature(*id)),
+        Sel::Edge(e) => cad.out.edges.get(*e).map(|e| PointRef::Edge(e.edge_ref(), cad.pick_vertex.unwrap_or(mendy_document::sketch::EdgeSpot::Mid))),
+        Sel::Face(f) if faces => cad.out.faces.get(*f).map(|f| PointRef::Face(f.face_ref())),
+        _ => None,
+    }
+}
+
+/// What a point reference is called in a selection box.
+fn point_name(cad: &Cad, p: &PointRef) -> String {
+    use mendy_document::sketch::EdgeSpot;
+    match p {
+        PointRef::Origin => "Origin".into(),
+        PointRef::At(v) => format!("({:.2}, {:.2}, {:.2})", v.x, v.y, v.z),
+        PointRef::Edge(_, EdgeSpot::Start | EdgeSpot::End) => "Vertex<1>".into(),
+        PointRef::Edge(_, EdgeSpot::Center) => "Center of Edge<1>".into(),
+        PointRef::Edge(..) => "Middle of Edge<1>".into(),
+        PointRef::Face(_) => "Center of Face<1>".into(),
+        PointRef::Feature(id) => cad.feature_name(*id),
+    }
+}
+
 /// Can the open command use one line of a sketch?
 pub fn wants_line(cad: &Cad) -> bool {
     cad.pm.as_ref().is_some_and(|p| match p.focus {
         PmFocus::Axis | PmFocus::Axis2 => true,
         PmFocus::Plane => matches!(p.draft, FeatureKind::RefPlane { .. }),
-        PmFocus::Extra(_) => matches!(p.draft, FeatureKind::Extra(Extra::Axis { .. } | Extra::PlaneAngle { .. } | Extra::PlaneNormal { .. })),
+        PmFocus::Extra(_) => matches!(p.draft, FeatureKind::Extra(Extra::Axis { .. } | Extra::PlaneAngle { .. } | Extra::PlaneNormal { .. } | Extra::CoordSys { .. })),
         _ => false,
     })
 }
@@ -90,7 +163,9 @@ pub fn plane_through_line(cad: &mut Cad, id: FeatureId, e: usize) -> bool {
 pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
     match k {
         FeatureKind::Extra(Extra::PlaneAngle { .. }) => slot == 0,
-        FeatureKind::Extra(Extra::PlaneMid { .. }) => true,
+        FeatureKind::Extra(Extra::PlaneMid { .. } | Extra::PlaneThrough { .. }) => true,
+        FeatureKind::Extra(Extra::Draft { .. }) => slot == 0,
+        FeatureKind::Extra(Extra::TrimExtend { .. }) => slot == 1,
         FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. }) => *sketch == NO_SKETCH,
         FeatureKind::Extra(Extra::Surf(s)) => match s.op.slots().get(slot as usize).map(|x| x.0) {
             Some(Pick::Plane) => true,
@@ -122,6 +197,8 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     let curve = feature.filter(|f| f.kind.is_curve()).map(|f| f.id).or(sketch);
     let solid = feature.filter(|f| f.kind.is_tool_feature()).map(|f| f.id);
     let face = if let Sel::Face(i) = s { cad.out.faces.get(i).cloned() } else { None };
+    let clicked = cad.pick_point;
+    let point = point_of(cad, &s, matches!(cad.pm.as_ref().map(|p| &p.draft), Some(FeatureKind::Extra(Extra::RefPoint { .. }))));
     // Without a sketch, a plane starts one.
     if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::Surf(x)), cmd, .. }) = &cad.pm {
         if let (SurfOp::Revolve, true, Some(p), cmd) = (x.op, x.sketches.is_empty(), plane, *cmd) {
@@ -243,7 +320,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::Curve { .. } | Extra::FlatPattern {} => false,
+        Extra::Curve { .. } | Extra::FlatPattern {} | Extra::Sketch3d { .. } => false,
         Extra::Surf(x) => {
             let slots = x.op.slots();
             let kind = slots.get(slot as usize).map(|s| s.0);
@@ -372,6 +449,122 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
+        Extra::MountingBoss { face: to, at, .. } | Extra::SnapHook { face: to, at, .. } | Extra::Vent { face: to, at, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                *to = Some(i.face_ref());
+                *at = clicked.unwrap_or(i.center);
+                true
+            }
+            None => false,
+        },
+        Extra::LipGroove { face: to, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                *to = Some(i.face_ref());
+                true
+            }
+            None => false,
+        },
+        Extra::Member { sketches, .. } => match sketch {
+            Some(id) => {
+                flip(sketches, id, |x| *x == id);
+                true
+            }
+            None => false,
+        },
+        Extra::TrimExtend { bodies, boundary } => match (slot, body.filter(|m| !m.surface), plane) {
+            (0, Some(m), _) => {
+                flip(bodies, m, |t| near(t, &m));
+                true
+            }
+            (1, _, Some(p)) | (0, None, Some(p)) => {
+                *boundary = Some(p);
+                true
+            }
+            _ => false,
+        },
+        Extra::Gusset { faces, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                let k = if slot == 0 { 0 } else { 1 };
+                faces[k] = Some(i.face_ref());
+                next = 1;
+                true
+            }
+            None => false,
+        },
+        Extra::EndCap { face: to, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                *to = Some(i.face_ref());
+                true
+            }
+            None => false,
+        },
+        Extra::Draft { neutral, faces, .. } => match (slot, plane, face.as_ref()) {
+            (0, Some(p), _) => {
+                *neutral = Some(p);
+                next = 1;
+                true
+            }
+            (_, _, Some(i)) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            _ => false,
+        },
+        Extra::SplitLine { sketch: to, faces } => match (sketch, face.as_ref()) {
+            (Some(id), _) => {
+                *to = id;
+                next = 1;
+                true
+            }
+            (None, Some(i)) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            _ => false,
+        },
+        Extra::RefPoint { at, .. } => match point {
+            Some(p) => {
+                *at = Some(p);
+                true
+            }
+            None => false,
+        },
+        Extra::PlaneThrough { refs, .. } => {
+            // A vertex clicked is a point; the rest of an edge is the edge.
+            let picked = match (s, point, plane) {
+                (Sel::Edge(_), Some(p @ PointRef::Edge(_, spot)), _) if spot != mendy_document::sketch::EdgeSpot::Mid => Some(GeoRef::Point(p)),
+                (Sel::Edge(_), _, _) => edge.map(GeoRef::Edge),
+                (_, Some(p), _) => Some(GeoRef::Point(p)),
+                (_, None, Some(p)) => Some(GeoRef::Plane(p)),
+                _ => None,
+            };
+            match picked {
+                Some(g) => {
+                    flip(refs, g, |x| *x == g);
+                    true
+                }
+                None => false,
+            }
+        }
+        Extra::CoordSys { origin, x, z, .. } => match (slot, point, axis) {
+            (0, Some(p), _) => {
+                *origin = Some(p);
+                next = 1;
+                true
+            }
+            (1, _, Some(a)) => {
+                *x = Some(a);
+                next = 2;
+                true
+            }
+            (2, _, Some(a)) => {
+                *z = Some(a);
+                true
+            }
+            _ => false,
+        },
         Extra::DeleteFace { faces, .. } => match face {
             Some(i) => {
                 let r = i.face_ref();
@@ -465,7 +658,38 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             *curve = NO_SKETCH;
             *line = None;
         }
-        Extra::Curve { .. } | Extra::FlatPattern {} => {}
+        Extra::Curve { .. } | Extra::FlatPattern {} | Extra::Sketch3d { .. } => {}
+        Extra::Draft { neutral, faces, .. } => {
+            if slot == 0 {
+                *neutral = None;
+            } else {
+                r.from(faces);
+            }
+        }
+        Extra::SplitLine { sketch, faces } => {
+            if slot == 0 {
+                *sketch = NO_SKETCH;
+            } else {
+                r.from(faces);
+            }
+        }
+        Extra::RefPoint { at, .. } => *at = None,
+        Extra::Member { sketches, .. } => r.from(sketches),
+        Extra::TrimExtend { bodies, boundary } => {
+            if slot == 0 {
+                r.from(bodies);
+            } else {
+                *boundary = None;
+            }
+        }
+        Extra::Gusset { faces, .. } => faces[if slot == 0 { 0 } else { 1 }] = None,
+        Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => *face = None,
+        Extra::PlaneThrough { refs, .. } => r.from(refs),
+        Extra::CoordSys { origin, x, z, .. } => match slot {
+            0 => *origin = None,
+            1 => *x = None,
+            _ => *z = None,
+        },
         Extra::Surf(x) => match x.op.slots().get(slot as usize).map(|s| s.0) {
             Some(Pick::Sketch | Pick::Sketches) => r.from(&mut x.sketches),
             Some(Pick::Path | Pick::Sketches2) => r.from(&mut x.sketches2),
@@ -531,6 +755,10 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
+        Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } if slot == 1 => face(faces.get(i)),
+        Extra::TrimExtend { bodies, .. } if slot == 0 => body(bodies.get(i)),
+        Extra::Gusset { faces, .. } => face(faces[if slot == 0 { 0 } else { 1 }].as_ref()),
+        Extra::EndCap { face: f, .. } | Extra::MountingBoss { face: f, .. } | Extra::SnapHook { face: f, .. } | Extra::Vent { face: f, .. } | Extra::LipGroove { face: f, .. } => face(f.as_ref()),
         Extra::Indent { target, .. } if slot == 0 => body(target.as_ref()),
         Extra::Indent { faces, .. } => face(faces.get(i)),
         Extra::Wrap { face: f, .. } if slot == 1 => face(f.as_ref()),
@@ -665,6 +893,124 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.radio_value(at_end, true, "At the end");
             });
         }
+        Extra::MountingBoss { face, at, diameter, height, hole, hole_depth, fins, fin_length, fin_height, fin_thickness } => {
+            group_opt(ui, "Position", |ui| {
+                boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the flat face where the boss stands");
+                xyz(ui, at);
+            });
+            group_opt(ui, "Boss", |ui| {
+                mm_field(ui, "Outer Diameter", diameter, 0.01);
+                mm_field(ui, "Height", height, 0.01);
+                mm_field(ui, "Hole Diameter", hole, 0.0);
+                mm_field(ui, "Hole Depth", hole_depth, 0.0);
+            });
+            group_opt(ui, "Fins", |ui| {
+                num_field(ui, "Number of Fins", fins, 1.0, 0.0..=16.0, "");
+                mm_field(ui, "Fin Length", fin_length, 0.0);
+                mm_field(ui, "Fin Height", fin_height, 0.0);
+                mm_field(ui, "Fin Thickness", fin_thickness, 0.0);
+            });
+        }
+        Extra::SnapHook { face, at, angle_deg, height, thickness, width, overhang, lip } => {
+            group_opt(ui, "Position", |ui| {
+                boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the flat face where the hook stands");
+                xyz(ui, at);
+                num_field(ui, "Hook Direction", angle_deg, 15.0, -360.0..=360.0, "°");
+            });
+            group_opt(ui, "Beam", |ui| {
+                mm_field(ui, "Height", height, 0.01);
+                mm_field(ui, "Thickness", thickness, 0.01);
+                mm_field(ui, "Width", width, 0.01);
+            });
+            group_opt(ui, "Hook", |ui| {
+                mm_field(ui, "Overhang", overhang, 0.0);
+                mm_field(ui, "Lip Height", lip, 0.01);
+            });
+        }
+        Extra::Vent { face, at, angle_deg, width, length, slot, rib, depth } => {
+            group_opt(ui, "Position", |ui| {
+                boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the flat face where the vent goes");
+                xyz(ui, at);
+                num_field(ui, "Angle", angle_deg, 15.0, -360.0..=360.0, "°");
+            });
+            group_opt(ui, "Slots", |ui| {
+                mm_field(ui, "Vent Width", width, 0.01);
+                mm_field(ui, "Slot Length", length, 0.01);
+                mm_field(ui, "Slot Width", slot, 0.01);
+                mm_field(ui, "Rib Width", rib, 0.0);
+                mm_field(ui, "Depth (0: through the wall)", depth, 0.0);
+            });
+        }
+        Extra::LipGroove { face, lip, height, width, clearance } => {
+            group_opt(ui, "Type", |ui| {
+                ui.radio_value(lip, true, "Lip");
+                ui.radio_value(lip, false, "Groove");
+            });
+            group_opt(ui, "Rim Face", |ui| boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the rim of the shelled part"));
+            group_opt(ui, "Parameters", |ui| {
+                mm_field(ui, "Height", height, 0.01);
+                mm_field(ui, "Width", width, 0.01);
+                if !*lip {
+                    mm_field(ui, "Clearance", clearance, 0.0);
+                }
+            });
+        }
+        Extra::Sketch3d { pts, breaks, closed, radius } => {
+            use std::sync::atomic::Ordering;
+            group_opt(ui, "Space Plane", |ui| {
+                ui.label(egui::RichText::new("Clicks on empty space land on this plane through the last point; on the model, at the vertex, edge or face clicked.").weak());
+                let mut p = SPACE_PLANE.load(Ordering::Relaxed);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut p, 0, "XY");
+                    ui.radio_value(&mut p, 1, "YZ");
+                    ui.radio_value(&mut p, 2, "ZX");
+                });
+                SPACE_PLANE.store(p, Ordering::Relaxed);
+            });
+            group_opt(ui, "Points (X, Y, Z)", |ui| {
+                let mut del = None;
+                let mut cut = None;
+                for (i, p) in pts.iter_mut().enumerate() {
+                    if breaks.contains(&i) {
+                        ui.label(egui::RichText::new("New chain").weak());
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut p.x).update_while_editing(false).speed(0.5).max_decimals(3));
+                        ui.add(egui::DragValue::new(&mut p.y).update_while_editing(false).speed(0.5).max_decimals(3));
+                        ui.add(egui::DragValue::new(&mut p.z).update_while_editing(false).speed(0.5).max_decimals(3));
+                        if ui.small_button("x").on_hover_text("Delete the point").clicked() {
+                            del = Some(i);
+                        }
+                        if i > 0 && !breaks.contains(&i) && ui.small_button("|").on_hover_text("A new chain starts here").clicked() {
+                            cut = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = del {
+                    pts.remove(i);
+                    breaks.retain(|b| *b != i);
+                    breaks.iter_mut().filter(|b| **b > i).for_each(|b| *b -= 1);
+                }
+                if let Some(i) = cut {
+                    breaks.push(i);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Add Point").clicked() {
+                        let p = pts.last().copied().unwrap_or(DVec3::ZERO) + DVec3::X * 10.0;
+                        pts.push(p);
+                    }
+                    let waiting = NEW_CHAIN.load(Ordering::Relaxed);
+                    if ui.add_enabled(!pts.is_empty() && !waiting, egui::Button::new("End Chain")).on_hover_text("The next point begins a new chain of lines").clicked() {
+                        NEW_CHAIN.store(true, Ordering::Relaxed);
+                    }
+                    if waiting {
+                        ui.label(egui::RichText::new("next click starts a chain").weak());
+                    }
+                });
+                ui.checkbox(closed, "Closed");
+                mm_field(ui, "Bend Radius", radius, 0.0);
+            });
+        }
         Extra::Curve { points, closed } => {
             group_opt(ui, "Points (X, Y, Z)", |ui| {
                 let mut del = None;
@@ -711,6 +1057,143 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     }
                 });
             }
+        }
+        Extra::Member { sketches, profile, corner, angle_deg, mirror } => {
+            use mendy_document::weld::Shape;
+            group_opt(ui, "Selections", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Standard");
+                    egui::ComboBox::from_id_salt("weld_standard").selected_text("ISO").width(150.0).show_ui(ui, |ui| {
+                        let _ = ui.selectable_label(true, "ISO");
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Type");
+                    egui::ComboBox::from_id_salt("weld_type").selected_text(profile.shape.label()).width(160.0).show_ui(ui, |ui| {
+                        for s in Shape::ALL {
+                            if ui.selectable_label(profile.shape == s, s.label()).clicked() && profile.shape != s {
+                                let mid = s.sizes().len() / 2;
+                                *profile = mendy_document::weld::Profile::new(s, s.sizes()[mid]);
+                            }
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Size");
+                    egui::ComboBox::from_id_salt("weld_size").selected_text(profile.size.clone()).width(160.0).height(360.0).show_ui(ui, |ui| {
+                        for z in profile.shape.sizes() {
+                            if ui.selectable_label(profile.size == z, z).clicked() {
+                                profile.size = z.to_string();
+                            }
+                        }
+                    });
+                });
+            });
+            group_opt(ui, "Groups (path segments)", |ui| {
+                let items: Vec<String> = sketches.iter().map(|id| cad.feature_name(*id)).collect();
+                boxed(ui, 0, &items, "Click sketches: a member goes along each of their lines");
+            });
+            group_opt(ui, "Corner Treatment", |ui| {
+                ui.radio_value(corner, mendy_document::extra::Corner::Miter, "End Miter");
+                ui.radio_value(corner, mendy_document::extra::Corner::Butt, "End Butt");
+                ui.radio_value(corner, mendy_document::extra::Corner::None, "None (meet at the lines)");
+            });
+            group_opt(ui, "Profile", |ui| {
+                num_field(ui, "Rotation Angle", angle_deg, 5.0, -360.0..=360.0, "°");
+                ui.checkbox(mirror, "Mirror Profile");
+            });
+        }
+        Extra::TrimExtend { bodies, boundary } => {
+            group_opt(ui, "Bodies to Be Trimmed", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click the members to trim or extend"));
+            group_opt(ui, "Trimming Boundary", |ui| boxed(ui, 1, &plane(boundary), "A plane or flat face: they are cut back to it, or run on to it"));
+        }
+        Extra::Gusset { faces, d1, d2, thickness } => {
+            group_opt(ui, "Supporting Faces", |ui| {
+                boxed(ui, 0, &faces[0].iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "A flat face");
+                boxed(ui, 1, &faces[1].iter().map(|_| "Face<2>".to_string()).collect::<Vec<_>>(), "The flat face it meets");
+            });
+            group_opt(ui, "Profile", |ui| {
+                mm_field(ui, "D1", d1, 0.01);
+                mm_field(ui, "D2", d2, 0.01);
+                mm_field(ui, "Gusset Thickness", thickness, 0.01);
+            });
+        }
+        Extra::EndCap { face, thickness, inset, inward } => {
+            group_opt(ui, "Parameters", |ui| {
+                boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "The end face of a tube");
+                ui.radio_value(inward, false, "Outward");
+                ui.radio_value(inward, true, "Inward");
+                mm_field(ui, "Thickness", thickness, 0.01);
+            });
+            group_opt(ui, "Offset", |ui| {
+                mm_field(ui, "Offset Value", inset, 0.0);
+            });
+        }
+        Extra::Draft { neutral, faces, angle_deg, reverse } => {
+            group_opt(ui, "Type of Draft: Neutral Plane", |ui| {
+                num_field(ui, "Draft Angle", angle_deg, 0.5, 0.01..=89.0, "°");
+            });
+            group_opt(ui, "Neutral Plane", |ui| {
+                boxed(ui, 0, &plane(neutral), "A plane or flat face: the faces turn about where they meet it");
+                ui.checkbox(reverse, "Reverse Direction");
+            });
+            group_opt(ui, "Faces to Draft", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 1, &items, "Click the faces to draft");
+            });
+        }
+        Extra::SplitLine { sketch, faces } => {
+            group_opt(ui, "Type of Split: Projection", |ui| {
+                boxed(ui, 0, &one(*sketch), "The sketch to project");
+            });
+            group_opt(ui, "Faces to Split", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 1, &items, "Click faces (none: every face it crosses)");
+            });
+        }
+        Extra::RefPoint { at, offset } => {
+            group_opt(ui, "Selections", |ui| {
+                boxed(ui, 0, &at.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "A vertex, an edge (its middle), a face (its center), or the origin");
+            });
+            group_opt(ui, "Offset", |ui| {
+                mm_field(ui, "X", &mut offset.x, -1e6);
+                mm_field(ui, "Y", &mut offset.y, -1e6);
+                mm_field(ui, "Z", &mut offset.z, -1e6);
+            });
+        }
+        Extra::PlaneThrough { refs, offset, flip } => {
+            group_opt(ui, "References", |ui| {
+                let items: Vec<String> = refs
+                    .iter()
+                    .map(|r| match r {
+                        GeoRef::Point(p) => point_name(cad, p),
+                        GeoRef::Edge(_) => "Edge<1>".into(),
+                        GeoRef::Plane(p) => plane(&Some(*p)).join(""),
+                    })
+                    .collect();
+                boxed(ui, 0, &items, "Three points; an edge and a point; two edges; a point and a plane; or an edge and a plane");
+                if let Err(e) = mendy_document::extra::plane_through_ready(refs) {
+                    ui.label(egui::RichText::new(e).weak());
+                }
+                if ui.small_button("Clear Selections").clicked() {
+                    refs.clear();
+                }
+            });
+            group_opt(ui, "Options", |ui| {
+                mm_field(ui, "Offset", offset, -1e6);
+                ui.checkbox(flip, "Flip");
+            });
+        }
+        Extra::CoordSys { origin, x, z, flip_x, flip_z } => {
+            group_opt(ui, "Origin", |ui| boxed(ui, 0, &origin.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "A vertex, an edge's middle, a point, or the origin"));
+            group_opt(ui, "X Axis", |ui| {
+                boxed(ui, 1, &axis(x), "An edge, axis or face (left empty: along X)");
+                ui.checkbox(flip_x, "Reverse X Axis Direction");
+            });
+            group_opt(ui, "Z Axis", |ui| {
+                boxed(ui, 2, &axis(z), "An edge, axis or face (left empty: along Z)");
+                ui.checkbox(flip_z, "Reverse Z Axis Direction");
+            });
         }
         Extra::DeleteFace { faces, patch } => {
             group_opt(ui, "Selections", |ui| {
@@ -1255,4 +1738,16 @@ pub fn points_opened(cad: &mut Cad, file: crate::platform::Opened) {
             pm.preview_dirty = true;
         }
     }
+}
+
+/// A place, as three numbers.
+fn xyz(ui: &mut egui::Ui, p: &mut DVec3) {
+    ui.horizontal(|ui| {
+        ui.label("X");
+        ui.add(egui::DragValue::new(&mut p.x).update_while_editing(false).speed(0.5).max_decimals(3));
+        ui.label("Y");
+        ui.add(egui::DragValue::new(&mut p.y).update_while_editing(false).speed(0.5).max_decimals(3));
+        ui.label("Z");
+        ui.add(egui::DragValue::new(&mut p.z).update_while_editing(false).speed(0.5).max_decimals(3));
+    });
 }

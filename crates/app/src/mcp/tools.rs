@@ -56,7 +56,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
     Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
-    Tool { name: "export", about: "Write a .step or .stl file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "export", about: "Write a .step, .stl, .obj or .3mf (3D printing) file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
     Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Points and entities are the numbers create_sketch returned in drawn (points, entities), or get_feature's; they may be written p3 (point 3), e2 (entity 2) and origin. Lengths in mm, angles in degrees.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":degrees}}"}}"#, need: &["sketch", "relations"], reads: false },
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
@@ -77,6 +77,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "edit_feature", about: "Change parameters of a feature: what is given replaces what get_feature shows, the rest stays.", args: r#"{"name":{"type":"string"},"changes":{"type":"object","description":"For example {\"Extrude\":{\"params\":{\"depth\":25}}}"}}"#, need: &["name", "changes"], reads: false },
     Tool { name: "list_equations", about: "The equations of the part (its Equations table): global variables with their expressions and values, the dimensions driven by an equation, and the equations that suppress features, with any errors.", args: NONE, need: &[], reads: true },
     Tool { name: "set_equations", about: "Add, change or remove global variables, and drive dimensions by equations, so the user can change the design from the Equations table. An expression uses numbers, + - * / ^, functions (sin, cos, sqrt, abs, min, max, round, iif...), other variables and dimensions in double quotes, like \"width\" / 2 or \"D1@Sketch1\" + 5. Lengths in mm, angles in degrees. Give dimensions of features too: D2@Boss-Extrude1.", args: r#"{"globals":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string","description":"Expression or number"},"text":{"type":"boolean","description":"A text variable (for text in sketches): value is a template"},"comment":{"type":"string"}},"required":["name","value"]}},"remove":{"type":"array","items":{"type":"string"},"description":"Global variables to delete"},"dimensions":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"Like D1@Sketch1"},"equation":{"type":"string","description":"Like \"width\" / 2; empty: the dimension is no longer driven"}},"required":["name","equation"]}}}"#, need: &[], reads: false },
+    Tool { name: "list_configurations", about: "The configurations of the part (ConfigurationManager) and its Design Table: which one is shown, what is configured (columns like D1@Boss-Extrude1, $STATE@Cut-Extrude1, a global variable, $MATERIAL) and the value of each in every configuration; and the custom properties (File > Properties).", args: NONE, need: &[], reads: true },
+    Tool { name: "set_configurations", about: "Make versions of the part (configurations, as in SolidWorks) and custom properties. In order: add configurations (copies of the shown one), configure columns (what differs between them), set values per configuration, set custom properties, delete, then show one. Not configured: the same in all. Values are numbers or expressions (\"2*W\", \"1 in\"); suppression is S or U. A dimension driven by an equation is not configured: configure its global variable.", args: r#"{"add":{"type":"array","items":{"type":"string"},"description":"New configuration names"},"configure":{"type":"array","items":{"type":"string"},"description":"Columns: D1@Boss-Extrude1, $STATE@Fillet1, a global variable's name, or $MATERIAL"},"unconfigure":{"type":"array","items":{"type":"string"},"description":"Columns to make the same in all again"},"values":{"type":"object","description":"{\"Long\": {\"D1@Boss-Extrude1\": \"80\", \"$STATE@Fillet1\": \"S\"}}"},"configuration_properties":{"type":"object","description":"{\"Long\": {\"description\": \"...\", \"part_number\": \"...\"}}: for the Bill of Materials"},"properties":{"type":"object","description":"Custom properties {\"Description\": \"...\", \"PartNo\": \"...\", \"Vendor\": \"...\"}; \"\" removes one"},"delete":{"type":"array","items":{"type":"string"}},"show":{"type":"string","description":"The configuration to show (make active)"}}"#, need: &[], reads: false },
     Tool { name: "set_dimension", about: "Change a dimension.", args: r#"{"name":{"type":"string","description":"Like D1@Sketch1"},"value":{"type":"number"}}"#, need: &["name", "value"], reads: false },
     Tool { name: "rename_feature", about: "Give a feature another name.", args: r#"{"name":{"type":"string"},"new_name":{"type":"string"}}"#, need: &["name", "new_name"], reads: false },
     Tool { name: "suppress_feature", about: "Leave a feature out of the model, or put it back.", args: r#"{"name":{"type":"string"},"suppressed":{"type":"boolean"}}"#, need: &["name", "suppressed"], reads: false },
@@ -89,14 +91,14 @@ const TOOLS: &[Tool] = &[
     Tool { name: "insert_hardware", about: "Put standard hardware (ISO metric or ANSI inch: screws, bolts, nuts, washers, dowel pins, ball bearings) into the open assembly, in a hole: sized for the hole, as long as the parts it holds need, and mated. kind: socket head cap screw (ISO 4762), button head screw (ISO 7380), countersunk screw (ISO 10642), hex bolt (ISO 4014), hex screw (ISO 4017), set screw (ISO 4026), hex nut (ISO 4032), nylon lock nut (ISO 10511), plain washer (ISO 7089), large washer (ISO 7093), dowel pin (ISO 8734), deep groove ball bearing (ISO 15: 608, 6201...). Inch kinds are the same names in ASME sizes (1/4-20, #10-24; pins 1/4; bearings R8).", args: r#"{"kind":{"type":"string"},"standard":{"type":"string","enum":["iso","ansi"],"description":"Metric or inch sizes; left out: whichever fits the hole"},"hole":{"type":"array","items":{"type":"number"},"description":"[x, y, z] on the face around the hole (the side it goes in from), or on the hole's wall"},"from":{"type":"array","items":{"type":"number"},"description":"With a point on the wall: the direction it goes in from, [x, y, z] (+Z if left out)"},"size":{"type":"string","description":"Like M5 or 1/4-20, 608 or R8 for a bearing; left out: from the hole"},"length":{"type":"number","description":"mm (\"1.25 in\" for inches); left out: from the hole"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"],"description":"Through holes: a nut where it comes out"}}"#, need: &["kind", "hole"], reads: false },
     Tool { name: "smart_fasteners", about: "Fill every free round hole of the assembly (or of the given components) with screws, as SolidWorks' Smart Fasteners: countersunk screws in countersinks, socket head cap screws in counterbores and blind holes, hex screws through plain holes, with washers and nuts as asked. Sized and mated.", args: r#"{"kind":{"type":"string","description":"One kind for all; left out: by the hole"},"standard":{"type":"string","enum":["iso","ansi"],"description":"Metric or inch sizes; left out: whichever fits each hole"},"components":{"type":"array","items":{"type":"string"}},"from":{"type":"array","items":{"type":"number"},"description":"The side screws go in from, [x, y, z] (+Z if left out)"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"]}}"#, need: &[], reads: false },
     Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
-    Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"}}"#, need: &["component"], reads: false },
-    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken.", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle"]},"a":{"type":"object"},"b":{"type":"object"},"value":{"type":"number","description":"distance in mm, angle in degrees"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"}}"#, need: &["kind", "a", "b"], reads: false },
+    Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"},"configuration":{"type":"string","description":"The configuration of its part it uses"}}"#, need: &["component"], reads: false },
+    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear, hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
-    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in.", args: r#"{"dimensions":{"type":"boolean"}}"#, need: &[], reads: false },
+    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in.", args: r#"{"dimensions":{"type":"boolean"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
     Tool { name: "back_to_model", about: "From the drawing to the part or assembly, or from a part that was opened in an assembly to that.", args: NONE, need: &[], reads: false },
 ];
 
@@ -221,9 +223,23 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::DeleteFace => "Delete faces, and patch the hole or leave a surface.",
             K::Surf(_) => "A surface feature.",
             K::Stock | K::Imported => "",
+            K::Draft => "Draft: taper faces by angle_deg about the neutral plane (\"front\", a plane's name, or {\"face\": [x,y,z]}), for molding; faces are points on them.",
+            K::SplitLine => "Split Line: divide faces where a sketch, projected along its normal, crosses them (faces: points; none = all it crosses).",
+            K::RefPoint => "A reference point: at {\"At\": [x,y,z]}, \"Origin\", or {\"Feature\": id}; plus offset [x,y,z].",
+            K::PlaneThrough => "A plane through refs: three {\"Point\":{\"At\":[x,y,z]}}; an {\"Edge\": [x,y,z]} and a point; two edges; a point and {\"Plane\": \"front\"} (parallel); or an edge and a plane (square to it).",
+            K::Member => "Weldments: structural members along every line of the sketches (frames, racks, tables): profile {\"shape\": \"SquareTube\"|\"RectTube\"|\"Pipe\"|\"Angle\"|\"Channel\"|\"Beam\"|\"FlatBar\"|\"RoundBar\", \"size\": \"40 x 40 x 3\" (or \"IPE 100\", \"UPN 80\", \"48.3 x 3.2\")}, corner Miter|Butt|None. A body each.",
+            K::TrimExtend => "Weldments: members (bodies) cut back to a plane or flat face (boundary), or run on to it.",
+            K::Gusset => "Weldments: a triangular plate between two flat faces that meet (faces: [point, point]), d1, d2, thickness.",
+            K::EndCap => "Weldments: a plate on the open end of a tube (face: a point on the end face), thickness, inset, inward.",
+            K::MountingBoss => "Plastic parts: a screw boss on a flat face (face: a point on it, at: [x,y,z] where it stands), diameter, height, hole, hole_depth, fins (count), fin_length, fin_height, fin_thickness.",
+            K::SnapHook => "Plastic parts: a snap hook beam on a flat face (face, at), angle_deg of the hook in the face, height, thickness, width, overhang, lip.",
+            K::Vent => "Plastic parts: parallel slots through a wall (face, at its middle), angle_deg, width (across all), length, slot, rib, depth (0: through that wall only).",
+            K::LipGroove => "Plastic parts: on the rim face of a shelled part (face: a point on the rim), a lip (lip: true) along its inner edge, or a groove (lip: false, clearance), height, width.",
+            K::Sketch3d => "A 3D sketch: lines through points in space (pts [[x,y,z],...]); a new chain begins at each index in breaks; radius rounds the corners. A path for sweeps (pipes) and for structural members.",
+            K::CoordSys => "A coordinate system: origin {\"At\": [x,y,z]}, x and z as axes (\"X\", an edge...). Sketches can go on it.",
         }
     };
-    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace];
+    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove];
     for k in kinds {
         v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
     }
@@ -330,7 +346,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if cad.needs_rebuild {
         commands::rebuild(cad, kernel);
     }
-    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "list_equations" | "set_equations" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
+    let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "list_equations" | "set_equations" | "list_configurations" | "set_configurations" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
     // The scene belongs to the assembly too.
     let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene"));
     if part_only && !scene_only && cad.in_assembly() {
@@ -351,6 +367,19 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "list_dimensions" => json!({ "dimensions": cad.doc.dims().iter().map(|d| json!({ "name": d.name, "value": round(d.value), "equation": cad.doc.link(d.key) })).collect::<Vec<_>>() }),
         "list_equations" => equations(cad),
+        "list_configurations" => configurations(cad),
+        "set_configurations" => {
+            let before = cad.out.errors.len();
+            let old = cad.doc.clone();
+            cad.checkpoint();
+            if let Err(e) = set_configurations(cad, a) {
+                cad.doc = old;
+                return Err(format!("Nothing was changed. {e}"));
+            }
+            let mut v = rebuilt(cad, kernel, before)?;
+            v["configurations"] = configurations(cad);
+            v
+        }
         "set_equations" => {
             let before = cad.out.errors.len();
             let old = cad.doc.clone();
@@ -522,14 +551,28 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "move_component" => {
             let id = component(cad, word(a, "component")?)?;
+            if let Some(c) = a["configuration"].as_str() {
+                let asm = cad.asm.as_mut().ok_or("No assembly is open.")?;
+                let mut test = asm.a.clone();
+                test.set_config(id, c)?;
+                asm.checkpoint();
+                asm.a = test;
+            }
             crate::assembly::place(cad, id, spot(a, "position")?, turn_of(a), a["fixed"].as_bool(), a["hidden"].as_bool(), a["flexible"].as_bool());
             commands::rebuild(cad, kernel);
             state(cad)
         }
         "add_mate" => {
-            let kind = MateKind::ALL.into_iter().find(|k| a["kind"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(k.label()))).ok_or("This kind of mate is not known.")?;
+            let plain = |s: &str| s.to_lowercase().replace(" and ", " ").replace([' ', '_', '-', '&'], "");
+            let kind = MateKind::ALL.into_iter().chain(MateKind::ADVANCED).find(|k| a["kind"].as_str().is_some_and(|s| plain(s) == plain(k.label()))).ok_or("This kind of mate is not known.")?;
             let (x, y) = (mate_part(cad, &a["a"])?, mate_part(cad, &a["b"])?);
-            let name = crate::assembly::add_mate(cad, kernel, kind, x, y, a["value"].as_f64(), a["align"].as_bool(), a["flip"].as_bool(), a["lock_rotation"].as_bool() == Some(true))?;
+            let mut more = vec![];
+            for key in ["c", "d"] {
+                if !a[key].is_null() {
+                    more.push(mate_part(cad, &a[key])?);
+                }
+            }
+            let name = crate::assembly::add_mate(cad, kernel, kind, x, y, &more, a["value"].as_f64(), a["align"].as_bool(), a["flip"].as_bool(), a["lock_rotation"].as_bool() == Some(true))?;
             let mut v = state(cad);
             v["created"] = json!(name);
             v
@@ -598,7 +641,9 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 return Err("There is no body to draw yet.".into());
             }
             let n = if a["dimensions"] == false || cad.in_assembly() { 0 } else { crate::drawing::put_dimensions(cad, kernel) };
-            json!({ "ok": true, "dimensions_added": n, "hint": "render_view shows the sheet." })
+            let bom = a["bill_of_materials"] == true && cad.in_drawing && crate::drawing::bill_of_materials(cad);
+            let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
+            json!({ "ok": true, "dimensions_added": n, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "hint": "render_view shows the sheet." })
         }
         "back_to_model" => {
             if cad.in_drawing {
@@ -851,7 +896,12 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
             "edges" if x.is_u64() => Some(json!(edge_at(cad, x)?)),
             "bodies" | "body" | "target" | "tools" if x.is_u64() => Some(body(x)?),
             "sketch" | "sketches" | "sketches2" | "profile" | "path" | "from" | "to" | "curve" | "features" if x.is_string() => Some(id(x)?),
-            "plane" | "base" if x.is_string() || x["face"].is_u64() || x["feature"].is_string() => Some(json!(plane(cad, x)?)),
+            "plane" | "base" | "neutral" | "boundary" | "Plane" if x.is_string() || x["face"].is_u64() || x["feature"].is_string() => Some(json!(plane(cad, x)?)),
+            // Coordinate System: "x", "y" or "z" is that axis; [x, y, z] an edge there.
+            "x" | "z" if x.as_str().is_some_and(|a| ["x", "y", "z"].contains(&a.to_lowercase().as_str())) => Some(json!({ "Std": x.as_str().unwrap().to_uppercase() })),
+            "x" | "z" if super::pick::point(x).is_some() => Some(json!({ "Edge": edge_at(cad, x)? })),
+            // Plane Through: {"Edge": [x, y, z]} is an edge at that point.
+            "Edge" if super::pick::point(x).is_some() => Some(json!(edge_at(cad, x)?)),
             _ => None,
         })
     };
@@ -1048,6 +1098,10 @@ fn state(cad: &Cad) -> Value {
         v["components"] = a.a.comps.iter().map(|c| json!({ "name": a.a.comp_name(c.id), "position": xyz(c.pose.t), "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "fully_defined": a.is_defined(c.id), "file": a.a.slot(c.part).and_then(|s| s.path.clone()) })).collect();
         v["mates"] = a.a.mates.iter().map(|m| json!({ "name": m.name, "kind": m.kind.label(), "value": m.kind.has_value().then_some(m.value), "error": a.error(m.id) })).collect();
     }
+    let cut = crate::weld_ui::cut_list(cad);
+    if !cut.is_empty() {
+        v["cut_list"] = cut.iter().enumerate().map(|(n, c)| json!({ "item": n + 1, "qty": c.qty(), "description": c.description, "length_mm": (c.length > 0.0).then_some(round(c.length)) })).collect();
+    }
     v
 }
 
@@ -1233,7 +1287,7 @@ fn save(cad: &mut Cad, a: Args) -> Result<Value> {
 }
 
 fn export(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
-    let to = path(a, &["step", "stp", "stl", "pdf", "dxf"])?;
+    let to = path(a, &["step", "stp", "stl", "obj", "3mf", "pdf", "dxf"])?;
     may_write(&to, None, a)?;
     match to.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase().as_str() {
         e @ ("pdf" | "dxf") => {
@@ -1251,7 +1305,9 @@ fn export(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
             if kernel.body().is_empty() {
                 return Err("There is no solid body to export.".into());
             }
-            if e == "stl" { kernel.export_stl(&to)? } else { kernel.export_step(&to)? }
+            let _ = e;
+            let f = commands::Format::of_path(&to).ok_or("Unknown file type.")?;
+            std::fs::write(&to, commands::export_bytes(cad, kernel, f)?).map_err(|e| e.to_string())?;
         }
     }
     Ok(json!({ "exported": to }))
@@ -1624,6 +1680,111 @@ fn equations(cad: &Cad) -> Value {
     let dims: Vec<Value> = doc.dims().iter().filter_map(|d| doc.link(d.key).map(|e| json!({ "name": d.name, "equation": e, "value": round(d.value) }))).collect();
     let suppress: Vec<Value> = doc.suppress.iter().filter_map(|l| doc.get(l.feature).map(|f| json!({ "feature": f.name, "equation": l.expr }))).collect();
     json!({ "globals": globals, "dimensions": dims, "suppress": suppress, "errors": cad.eq_errors })
+}
+
+/// The ConfigurationManager and Design Table, and custom properties.
+fn configurations(cad: &Cad) -> Value {
+    let d = &cad.doc;
+    let columns: Vec<String> = d.configs.items.iter().map(|i| d.item_label(i)).collect();
+    let rows: Vec<Value> = d
+        .configs
+        .list
+        .iter()
+        .map(|c| {
+            let values: serde_json::Map<String, Value> = columns.iter().cloned().zip(c.cells.iter().map(|v| json!(v))).collect();
+            json!({ "name": c.name, "description": c.description, "part_number": if c.part_number.is_empty() { d.name.clone() } else { c.part_number.clone() }, "values": values })
+        })
+        .collect();
+    let props: serde_json::Map<String, Value> = d.props.iter().map(|p| (p.name.clone(), json!(p.value))).collect();
+    json!({ "shown": d.config_name(), "columns": columns, "configurations": if rows.is_empty() { vec![json!({ "name": "Default" })] } else { rows }, "properties": props })
+}
+
+/// A column of the Design Table from its header.
+fn config_item(cad: &Cad, label: &str) -> Result<mendy_document::config::Item> {
+    use mendy_document::config::Item;
+    let l = label.trim().trim_matches('"');
+    if l.eq_ignore_ascii_case("$material") || l.eq_ignore_ascii_case("material") {
+        return Ok(Item::Material);
+    }
+    if let Some(f) = l.strip_prefix("$STATE@").or_else(|| l.strip_prefix("$state@")) {
+        let f = cad.doc.features.iter().find(|x| x.name.eq_ignore_ascii_case(f.trim())).ok_or_else(|| format!("There is no feature {f}."))?;
+        return Ok(Item::Suppress(f.id));
+    }
+    if l.contains('@') {
+        let d = cad.doc.dims().into_iter().find(|d| d.name.eq_ignore_ascii_case(l)).ok_or_else(|| format!("There is no dimension {l}. See list_dimensions."))?;
+        return Ok(Item::Dim(d.key));
+    }
+    if let Some(g) = cad.doc.globals.iter().find(|g| g.name.eq_ignore_ascii_case(l)) {
+        return Ok(Item::Var(g.name.clone()));
+    }
+    Err(format!("{l} is neither a dimension (D1@Feature), $STATE@Feature, $MATERIAL nor a global variable."))
+}
+
+fn set_configurations(cad: &mut Cad, a: Args) -> Result<()> {
+    let names = |k: &str| -> Vec<String> { a[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => if *b { "S" } else { "U" }.to_string(),
+        _ => String::new(),
+    };
+    for n in names("add") {
+        cad.doc.add_config(&n)?;
+    }
+    for c in names("configure") {
+        let item = config_item(cad, &c)?;
+        cad.doc.configure(item)?;
+    }
+    for c in names("unconfigure") {
+        let item = config_item(cad, &c)?;
+        let col = cad.doc.configured(&item).ok_or_else(|| format!("{c} is not configured."))?;
+        cad.doc.unconfigure(col);
+    }
+    let row_of = |cad: &Cad, n: &str| cad.doc.configs.list.iter().position(|c| c.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| format!("There is no configuration {n}. There are: {}.", cad.doc.config_names().join(", ")));
+    for (n, cells) in a["values"].as_object().into_iter().flatten() {
+        let row = row_of(cad, n)?;
+        for (col, v) in cells.as_object().ok_or("values: {configuration: {column: value}}.")? {
+            let item = config_item(cad, col)?;
+            let c = match cad.doc.configured(&item) {
+                Some(c) => c,
+                None => cad.doc.configure(item)?,
+            };
+            let errors = cad.doc.set_config_cell(row, c, &text(v));
+            if let Some(e) = errors.first() {
+                return Err(e.clone());
+            }
+        }
+    }
+    for (n, p) in a["configuration_properties"].as_object().into_iter().flatten() {
+        let row = row_of(cad, n)?;
+        let c = &mut cad.doc.configs.list[row];
+        if let Some(d) = p["description"].as_str() {
+            c.description = d.to_string();
+        }
+        if let Some(d) = p["part_number"].as_str() {
+            c.part_number = d.to_string();
+        }
+    }
+    for (n, v) in a["properties"].as_object().into_iter().flatten() {
+        cad.doc.set_prop(n, &text(v));
+    }
+    for n in names("delete") {
+        let row = row_of(cad, &n)?;
+        cad.doc.delete_config(row)?;
+    }
+    if let Some(n) = a["show"].as_str() {
+        let errors = cad.doc.activate_config_named(n)?;
+        if let Some(e) = errors.first() {
+            return Err(e.clone());
+        }
+    } else if !cad.doc.configs.is_empty() {
+        // The values of the one shown, as the table now says.
+        let errors = cad.doc.apply_config();
+        if let Some(e) = errors.first() {
+            return Err(e.clone());
+        }
+    }
+    Ok(())
 }
 
 fn set_equations(cad: &mut Cad, a: Args) -> Result<()> {

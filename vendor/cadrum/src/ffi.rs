@@ -185,6 +185,8 @@ mod ffi_bridge {
 		fn surf_untrim(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, holes_only: bool) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_pieces(shape: &TopoDS_Solid, tools: &CxxVector<TopoDS_Solid>) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn freeform(shape: &TopoDS_Solid, face: &CxxVector<TopoDS_Face>, bumps: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn draft_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn split_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, tool: &TopoDS_Solid) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_prism(shape: &TopoDS_Solid, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn points_on(shape: &TopoDS_Solid) -> Result<Vec<f64>>;
 		fn solid_valid(shape: &TopoDS_Solid) -> bool;

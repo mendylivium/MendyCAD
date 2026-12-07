@@ -121,6 +121,7 @@ pub fn ui_system(
     if cad.quit {
         exit.write(AppExit::Success);
     }
+    crate::platform::recover_window(&ctx, &mut cad);
     if cad.home {
         crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
         status_bar(&mut root, &mut cad);
@@ -236,6 +237,8 @@ pub fn ui_system(
     crate::repair_ui::window(&ctx, &mut cad);
     modify_box(&ctx, &mut cad, &vi);
     crate::equations_ui::equations_window(&ctx, &mut cad);
+    crate::config_ui::windows(&ctx, &mut cad);
+    crate::weld_ui::window(&ctx, &mut cad);
     context_menu(&ctx, &mut cad, &vi);
 
     titlebar::edges(&ctx, &mut bar);
@@ -308,6 +311,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         crate::platform::download_copy(cad);
                         ui.close();
                     }
+                    if crate::icons::menu_item_on(ui, !cad.in_assembly(), "Properties...").clicked() {
+                        cad.cfg.props = true;
+                        ui.close();
+                    }
                     ui.separator();
                     if crate::icons::menu_item(ui, "Make Drawing from Part").clicked() {
                         crate::drawing::make(cad);
@@ -332,6 +339,14 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                     if crate::icons::menu_item(ui, "Export STL...").clicked() {
                         commands::export(cad, kernel, false);
+                        ui.close();
+                    }
+                    if crate::icons::menu_item(ui, "Export 3MF (3D printing)...").clicked() {
+                        commands::export_as(cad, kernel, commands::Format::ThreeMf);
+                        ui.close();
+                    }
+                    if crate::icons::menu_item(ui, "Export OBJ...").clicked() {
+                        commands::export_as(cad, kernel, commands::Format::Obj);
                         ui.close();
                     }
                     if !crate::platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
@@ -411,6 +426,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Fillet...", CadCmd::Fillet);
                         cmd_item(ui, cad, "Chamfer...", CadCmd::Chamfer);
                         cmd_item(ui, cad, "Shell...", CadCmd::Shell);
+                        cmd_item(ui, cad, "Draft...", CadCmd::Extra(mendy_document::extra::ExtraKind::Draft));
                         cmd_item(ui, cad, "Split...", CadCmd::Split);
                         cmd_item(ui, cad, "Move/Copy Body...", CadCmd::CopyBody);
                         cmd_item(ui, cad, "Hole Wizard...", CadCmd::HoleWizard);
@@ -426,6 +442,12 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                             ui.close();
                         }
                         cmd_item(ui, cad, "Delete/Keep Body...", CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteBody));
+                    });
+                    ui.menu_button("       Fastening Feature", |ui| {
+                        cmd_item(ui, cad, "Mounting Boss...", CadCmd::Extra(mendy_document::extra::ExtraKind::MountingBoss));
+                        cmd_item(ui, cad, "Snap Hook...", CadCmd::Extra(mendy_document::extra::ExtraKind::SnapHook));
+                        cmd_item(ui, cad, "Vent...", CadCmd::Extra(mendy_document::extra::ExtraKind::Vent));
+                        cmd_item(ui, cad, "Lip/Groove...", CadCmd::Extra(mendy_document::extra::ExtraKind::LipGroove));
                     });
                     ui.menu_button("       Pattern/Mirror", |ui| {
                         cmd_item(ui, cad, "Mirror...", CadCmd::Mirror);
@@ -465,19 +487,24 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Helix/Spiral...", CadCmd::Helix);
                         cmd_item(ui, cad, "Tapered Helix / Spiral...", CadCmd::Extra(mendy_document::extra::ExtraKind::TaperHelix));
                         cmd_item(ui, cad, "Curve Through XYZ Points...", CadCmd::Extra(mendy_document::extra::ExtraKind::Curve));
+                        cmd_item(ui, cad, "Split Line...", CadCmd::Extra(mendy_document::extra::ExtraKind::SplitLine));
                     });
                     ui.menu_button("       Reference Geometry", |ui| {
                         cmd_item(ui, cad, "Plane...", CadCmd::RefPlane);
+                        cmd_item(ui, cad, "Plane Through Points or Edges...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneThrough));
                         cmd_item(ui, cad, "Plane at Angle...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneAngle));
                         cmd_item(ui, cad, "Mid Plane...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneMid));
                         cmd_item(ui, cad, "Plane Normal to Curve...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneNormal));
                         cmd_item(ui, cad, "Axis...", CadCmd::Extra(mendy_document::extra::ExtraKind::Axis));
+                        cmd_item(ui, cad, "Coordinate System...", CadCmd::Extra(mendy_document::extra::ExtraKind::CoordSys));
+                        cmd_item(ui, cad, "Point...", CadCmd::Extra(mendy_document::extra::ExtraKind::RefPoint));
                     });
                     ui.separator();
                     if crate::icons::menu_item(ui, "Sketch").clicked() {
                         sketch_button(cad);
                         ui.close();
                     }
+                    cmd_item(ui, cad, "3D Sketch", CadCmd::Extra(mendy_document::extra::ExtraKind::Sketch3d));
                 });
                 ui.menu_button("Tools", |ui| {
                     if crate::icons::menu_item(ui, "Hardware...").on_hover_text("Standard screws, nuts, washers, pins and bearings (ISO).").clicked() {
@@ -662,7 +689,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Sheet, "Sheet Metal"), (CmTab::Evaluate, "Evaluate"), (CmTab::Render, "Render Tools")] {
+            for (t, name) in [(CmTab::Features, "Features"), (CmTab::Sketch, "Sketch"), (CmTab::Surfaces, "Surfaces"), (CmTab::Sheet, "Sheet Metal"), (CmTab::Weldments, "Weldments"), (CmTab::Evaluate, "Evaluate"), (CmTab::Render, "Render Tools")] {
                 let sel = cad.cm_tab == t;
                 let txt = egui::RichText::new(name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
@@ -705,17 +732,22 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
             flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
             flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
+            flyout(ui, cad, "fasten", on, big, &[(Icon::Boss, "Mounting\nBoss", Act::Cmd(C::Extra(X::MountingBoss)), "Plastic parts: a boss for a screw, with a hole and fins, on a flat face."), (Icon::SnapHook, "Snap Hook", Act::Cmd(C::Extra(X::SnapHook)), "Plastic parts: a beam with a hook, to snap two parts together."), (Icon::Vent, "Vent", Act::Cmd(C::Extra(X::Vent)), "Plastic parts: rows of slots through a wall, for air."), (Icon::Lip, "Lip/Groove", Act::Cmd(C::Extra(X::LipGroove)), "Plastic parts: a lip along the rim of a shelled part, or the groove it fits in.")]);
+            flyout(ui, cad, "draft", on, big, &[(Icon::Draft, "Draft", Act::Cmd(C::Extra(X::Draft)), "Tapers faces by an angle from a neutral plane, so a part comes out of its mold.")]);
             flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
             ui.separator();
-            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross.")]);
-            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points.")]);
+            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Plane, "Plane Through\nReferences", Act::Cmd(C::Extra(X::PlaneThrough)), "A plane through three points, an edge and a point, two edges, or a point or edge and a plane."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
+            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two.")]);
             let _ = in_sketch;
         }
         CmTab::Sketch => {
             let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
             if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
                 sketch_button(cad);
+            }
+            if icon_button(ui, Icon::Sketch3d, big, Some("3D\nSketch"), false, cad.pm.is_none() && !in_sketch, "Lines in space, not on a plane: paths for sweeps, pipes and weldment frames.").clicked() {
+                commands::start_command(cad, CadCmd::Extra(mendy_document::extra::ExtraKind::Sketch3d));
             }
             if icon_button(ui, Icon::SmartDim, big, Some("Smart\nDimension"), tool == Some(SketchTool::SmartDim), in_sketch, "Creates a dimension for one or more selected entities.").clicked() {
                 set_tool(cad, SketchTool::SmartDim);
@@ -809,6 +841,26 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
                 cad.export_flat = true;
             }
         }
+        CmTab::Weldments => {
+            use mendy_document::extra::ExtraKind as X;
+            let on = cad.pm.is_none();
+            let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
+            if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Draw the frame with lines; members go along them.").clicked() {
+                sketch_button(cad);
+            }
+            ui.separator();
+            if icon_button(ui, Icon::Sketch3d, big, Some("3D\nSketch"), false, on && !in_sketch, "Lines in space for the frame, not on one plane.").clicked() {
+                commands::start_command(cad, CadCmd::Extra(X::Sketch3d));
+            }
+            flyout(ui, cad, "member", on, big, &[(Icon::Member, "Structural\nMember", Act::Cmd(CadCmd::Extra(X::Member)), "Tubes, pipes, angles, channels or beams along the lines of sketches, mitered or butted at the corners. One body each.")]);
+            flyout(ui, cad, "trim", on, big, &[(Icon::TrimMember, "Trim/Extend", Act::Cmd(CadCmd::Extra(X::TrimExtend)), "Cuts members back to a face or plane, or runs them on to it.")]);
+            flyout(ui, cad, "endcap", on, big, &[(Icon::EndCap, "End\nCap", Act::Cmd(CadCmd::Extra(X::EndCap)), "Closes the open end of a tube with a plate.")]);
+            flyout(ui, cad, "gusset", on, big, &[(Icon::Gusset, "Gusset", Act::Cmd(CadCmd::Extra(X::Gusset)), "A triangular plate where two flat faces meet.")]);
+            ui.separator();
+            if icon_button(ui, Icon::Table, big, Some("Cut\nList"), cad.cut_list_open, true, "The members, grouped by profile and length, with how many of each.").clicked() {
+                cad.cut_list_open = !cad.cut_list_open;
+            }
+        }
         CmTab::Render => crate::photo::ribbon(ui, cad, big),
         CmTab::Evaluate => {
             use crate::evaluate::Colors;
@@ -836,6 +888,12 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             }
             if b(ui, Icon::Shell, "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
                 cad.eval.toggle_colors(Colors::Thickness);
+            }
+            if b(ui, Icon::Zebra, "Zebra\nStripes", cad.eval.colors == Some(Colors::Zebra), "Stripes on the faces: they run on smoothly across smooth edges, and break where faces only touch.") {
+                cad.eval.toggle_colors(Colors::Zebra);
+            }
+            if b(ui, Icon::Curvature, "Curvature", cad.eval.colors == Some(Colors::Curvature), "Colors the faces by how curved they are.") {
+                cad.eval.toggle_colors(Colors::Curvature);
             }
             ui.separator();
             if b(ui, Icon::Perf, "Performance\nEvaluation", cad.eval.perf, "How long each feature takes to rebuild.") {
@@ -1105,12 +1163,17 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             cad.left_tree = false;
         }
         let show_pm = wanted && !cad.left_tree;
-        let display = !show_pm && cad.show_display;
+        let display = !show_pm && cad.show_display && !cad.cfg.tab;
+        let configs = !show_pm && cad.cfg.tab && !cad.in_assembly();
         // Manager tabs
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
         ui.painter().rect_filled(bar, 0.0, PANEL_BG);
-        for (i, (icon, tip, on)) in [(Icon::Part, "FeatureManager Design Tree", !show_pm && !display), (Icon::Relations, "PropertyManager", show_pm), (Icon::Appearance, "DisplayManager", display)].into_iter().enumerate() {
+        let tabs = [(Icon::Part, "FeatureManager Design Tree", !show_pm && !display && !configs), (Icon::Relations, "PropertyManager", show_pm), (Icon::Config, "ConfigurationManager", configs), (Icon::Appearance, "DisplayManager", display)];
+        let shown = if cad.in_assembly() { 3 } else { 4 };
+        for (i, (icon, tip, on)) in tabs.into_iter().enumerate().filter(|(i, _)| *i != 2 || shown == 4) {
+            let i = if i == 3 && shown == 3 { 2 } else { i };
+            let which = if shown == 3 && i == 2 { 3 } else { i };
             let r = ERect::from_min_size(bar.min + vec2(6.0 + i as f32 * 38.0, 2.0), vec2(36.0, 28.0));
             let resp = ui.interact(r, egui::Id::new(("manager_tab", i)), egui::Sense::click()).on_hover_text(tip);
             if on {
@@ -1121,18 +1184,21 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             paint(ui.painter(), ERect::from_center_size(r.center(), egui::Vec2::splat(18.0)), icon, i != 1 || wanted);
             if resp.clicked() && i != 1 {
-                if cad.look_edit.is_none() || i == 2 {
-                    cad.show_display = i == 2;
+                if cad.look_edit.is_none() || which == 3 {
+                    cad.show_display = which == 3;
                 }
+                cad.cfg.tab = which == 2;
                 cad.left_tree = wanted;
             } else if resp.clicked() && wanted {
                 cad.left_tree = false;
             }
         }
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, Color32::from_rgb(205, 208, 214)));
-        egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else if display { "display_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else if display { "display_scroll" } else if configs { "config_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
             if display {
                 crate::looks_ui::panel(ui, cad);
+            } else if configs {
+                crate::config_ui::manager(ui, cad);
             } else if !show_pm {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add_space(2.0);
@@ -1217,7 +1283,20 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Thread => Icon::Thread,
         X::SketchPattern | X::CurvePattern => Icon::LinearPattern,
         X::Axis => Icon::Axis,
-        X::PlaneAngle | X::PlaneMid | X::PlaneNormal => Icon::Plane,
+        X::PlaneAngle | X::PlaneMid | X::PlaneNormal | X::PlaneThrough => Icon::Plane,
+        X::Draft => Icon::Draft,
+        X::SplitLine => Icon::SplitLine,
+        X::RefPoint => Icon::RefPoint,
+        X::CoordSys => Icon::CoordSys,
+        X::Member => Icon::Member,
+        X::TrimExtend => Icon::TrimMember,
+        X::Gusset => Icon::Gusset,
+        X::EndCap => Icon::EndCap,
+        X::Sketch3d => Icon::Sketch3d,
+        X::MountingBoss => Icon::Boss,
+        X::SnapHook => Icon::SnapHook,
+        X::Vent => Icon::Vent,
+        X::LipGroove => Icon::Lip,
         X::Curve => Icon::Curve,
         X::TaperHelix => Icon::Helix,
         X::FillPattern => Icon::FillPattern,
@@ -1313,7 +1392,8 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
     let mut hover: Option<Sel> = None;
     let name = cad.doc.name.clone();
-    tree_row(ui, Icon::Part, &format!("{name}  (Default<<Default>_Display State 1>)"), 0.0, false, false, false, false);
+    let config = cad.doc.config_name().to_string();
+    tree_row(ui, Icon::Part, &format!("{name}  ({config}<<{config}>_Display State 1>)"), 0.0, false, false, false, false);
     tree_row(ui, Icon::Folder, "History", 14.0, false, false, true, false);
     tree_row(ui, Icon::Folder, "Annotations", 14.0, false, false, true, false);
     let material = cad.doc.material.clone();
@@ -1322,6 +1402,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     if !cad.out.bodies.is_empty() {
         body_folder(ui, cad, additive, &mut hover, false);
         body_folder(ui, cad, additive, &mut hover, true);
+        crate::weld_ui::tree(ui, cad);
     }
     for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
         let s = Sel::Plane(p);
@@ -1469,6 +1550,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 action = Some((f.id, "suppress"));
                 ui.close();
             }
+            let configured = cad.doc.configured(&mendy_document::config::Item::Suppress(f.id)).is_some();
+            if crate::icons::menu_item(ui, if configured { "Configure Feature (in the Design Table)" } else { "Configure Feature" }).clicked() {
+                action = Some((f.id, "configure"));
+                ui.close();
+            }
             if is_top && crate::icons::menu_item(ui, "Roll Back").clicked() {
                 action = Some((f.id, "rollback"));
                 ui.close();
@@ -1523,6 +1609,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
                 cad.needs_rebuild = true;
             }
+            "configure" => crate::config_ui::configure(cad, mendy_document::config::Item::Suppress(id)),
             "show_hide" => show_hide(cad, id),
             "replane" => commands::start_replane(cad, id),
             "rollback" => {

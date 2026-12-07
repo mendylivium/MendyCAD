@@ -69,7 +69,7 @@ pub fn sel_to_plane(cad: &Cad, s: &Sel) -> Option<PlaneRef> {
     match s {
         Sel::Plane(p) => Some(PlaneRef::Std(*p)),
         Sel::Face(f) => cad.out.faces.get(*f).filter(|f| f.planar).map(|f| PlaneRef::Face(f.face_ref())),
-        Sel::Feature(id) => cad.doc.get(*id)?.kind.is_plane().then_some(PlaneRef::Feature(*id)),
+        Sel::Feature(id) => (cad.doc.get(*id)?.kind.is_plane() || cad.out.triads.contains_key(id)).then_some(PlaneRef::Feature(*id)),
         _ => None,
     }
 }
@@ -1427,7 +1427,56 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     }
 }
 
+/// What File > Export writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Step,
+    Stl,
+    Obj,
+    ThreeMf,
+}
+
+impl Format {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Format::Step => "step",
+            Format::Stl => "stl",
+            Format::Obj => "obj",
+            Format::ThreeMf => "3mf",
+        }
+    }
+
+    pub fn of_path(p: &std::path::Path) -> Option<Format> {
+        match p.extension()?.to_str()?.to_lowercase().as_str() {
+            "step" | "stp" => Some(Format::Step),
+            "stl" => Some(Format::Stl),
+            "obj" => Some(Format::Obj),
+            "3mf" => Some(Format::ThreeMf),
+            _ => None,
+        }
+    }
+}
+
+/// The model written in one of the formats.
+pub fn export_bytes(cad: &Cad, kernel: &mendy_kernel::Kernel, f: Format) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![];
+    match f {
+        Format::Step => kernel.write_step(&mut bytes)?,
+        Format::Stl => kernel.write_stl(&mut bytes)?,
+        Format::Obj | Format::ThreeMf => {
+            let bodies = kernel.mesh_bodies(&|i| cad.body_name(i))?;
+            bytes = if f == Format::Obj { mendy_document::export::obj(&bodies).into_bytes() } else { mendy_document::export::three_mf(&bodies) };
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
+    export_as(cad, kernel, if step { Format::Step } else { Format::Stl });
+}
+
+pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
+    let step = format == Format::Step;
     if wait_for_build(cad) {
         return;
     }
@@ -1435,12 +1484,17 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
     }
-    let (name, ext) = if step { ("STEP AP214", "step") } else { ("STL", "stl") };
+    let _ = step;
+    let (name, ext) = match format {
+        Format::Step => ("STEP AP214", "step"),
+        Format::Stl => ("STL", "stl"),
+        Format::Obj => ("Wavefront OBJ", "obj"),
+        Format::ThreeMf => ("3MF (3D printing)", "3mf"),
+    };
     if platform::WEB {
         let file = format!("{}.{ext}", cad.doc.name);
-        let mut bytes = vec![];
-        match if step { kernel.0.write_step(&mut bytes) } else { kernel.0.write_stl(&mut bytes) } {
-            Ok(()) => {
+        match export_bytes(cad, &kernel.0, format) {
+            Ok(bytes) => {
                 platform::download(&file, &bytes);
                 cad.set_status(format!("Downloaded {file}"));
             }
@@ -1449,7 +1503,7 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
         return;
     }
     let Some(p) = platform::save_path(name, ext, &cad.doc.name) else { return };
-    let r = if step { kernel.0.export_step(&p) } else { kernel.0.export_stl(&p) };
+    let r = export_bytes(cad, &kernel.0, format).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string()));
     match r {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),

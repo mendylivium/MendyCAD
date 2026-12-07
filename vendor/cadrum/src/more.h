@@ -43,5 +43,9 @@ Bodies surf_plane(double ox, double oy, double oz, double nx, double ny, double 
 // 0 bend, 1 twist, 2 taper, 3 stretch. `n`: origin, x, z (nine numbers), then the planes
 // it happens between, the one that stays, and the amount.
 Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> n);
+// Draft: pull direction, a point and the normal of the neutral plane, the angle (radians).
+Bodies draft_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, rust::Slice<const double> n);
+// Split Line: the faces (all if none) divided where `tool` crosses them.
+Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, const TopoDS_Solid& tool);
 
 } // namespace cadrum
