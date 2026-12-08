@@ -43,8 +43,8 @@ pub fn set_mode(cad: &crate::state::Cad) {
 }
 
 /// Tools that only parts have, and only assemblies.
-const PART: &[&str] = &["create_sketch", "add_relations", "check_sketch", "repair_sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "hole", "linear_pattern", "circular_pattern", "mirror", "reference_plane", "add_feature", "edit_feature", "get_feature", "list_dimensions", "set_dimension", "rename_feature", "suppress_feature", "delete_feature", "set_appearance"];
-const ASSEMBLY: &[&str] = &["insert_component", "move_component", "add_mate", "delete_mate", "delete_component", "add_motor", "add_motion_key", "run_motion"];
+const PART: &[&str] = &["create_sketch", "add_relations", "check_sketch", "repair_sketch", "extrude", "revolve", "fillet", "chamfer", "shell", "hole", "linear_pattern", "circular_pattern", "mirror", "reference_plane", "add_feature", "edit_feature", "get_feature", "list_dimensions", "set_dimension", "rename_feature", "suppress_feature", "delete_feature", "set_appearance", "convert_mesh"];
+const ASSEMBLY: &[&str] = &["insert_component", "move_component", "add_mate", "delete_mate", "delete_component", "add_motor", "add_spring", "add_motion_key", "run_motion"];
 
 /// Is the tool of use with what is open now?
 pub fn useful(name: &str) -> bool {

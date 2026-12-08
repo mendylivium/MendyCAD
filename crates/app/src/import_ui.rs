@@ -29,10 +29,16 @@ pub fn open(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8
     match prepare(cad, name, path, bytes)? {
         Ready::Told(s) => Ok(s),
         Ready::Read(e, bytes) => {
-            let i = mendy_kernel::import::read(&e, &bytes)?;
+            let i = mendy_kernel::import::read_with(&e, &bytes, mesh_fit())?;
             Ok(adopt(cad, name, i))
         }
     }
+}
+
+/// Tools > Options > Import: surfaces recognized in meshes, within this.
+fn mesh_fit() -> Option<f64> {
+    let p = crate::prefs::get();
+    p.mesh_fit.then_some(p.mesh_tol)
 }
 
 /// What `open` finds before the slow part.
@@ -94,12 +100,15 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
         Err(e) => return tell(cad, Err(e)),
     };
     if crate::platform::WEB {
-        let r = mendy_kernel::import::read(&e, &bytes).map(|i| adopt(cad, name, i));
+        let r = mendy_kernel::import::read_with(&e, &bytes, mesh_fit()).map(|i| adopt(cad, name, i));
         return tell(cad, r);
     }
+    let fitting = mendy_document::import::MESHES.contains(&e.as_str()) && mesh_fit().is_some();
+    let watch = mendy_kernel::import::Watch::default();
+    let w = watch.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("import".into()).spawn(move || {
-        let _ = tx.send(mendy_kernel::import::read(&e, &bytes));
+        let _ = tx.send(mendy_kernel::import::read_watched(&e, &bytes, mesh_fit(), &w));
         crate::platform::wake();
     });
     if let Err(e) = spawned {
@@ -107,11 +116,12 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
     }
     READING.with(|r| *r.borrow_mut() = Some(Reading { name: name.to_string(), rx }));
     cad.home = false;
-    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: "Reading the file and making its faces into solids…".into(), opening: true, since: Some(bevy::platform::time::Instant::now()), ..Default::default() });
+    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: fitting.then_some(watch), ..Default::default() });
 }
 
 /// A file read on another thread: made into a part when it is done.
 pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
+    told_so_far(&mut cad);
     let Some(done) = READING.with(|r| {
         let mut r = r.borrow_mut();
         let reading = r.as_ref()?;
@@ -130,6 +140,10 @@ pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
     };
     let (name, res) = done;
     cad.loading = None;
+    if res.as_ref().is_err_and(|e| e == mendy_kernel::import::CANCELLED) {
+        cad.home = true;
+        return cad.set_status("Opening was cancelled.");
+    }
     let told = res.map(|i| adopt(&mut cad, &name, i));
     if told.is_err() {
         cad.home = true;
@@ -351,4 +365,199 @@ pub fn tell(cad: &mut Cad, r: Result<String, String>) {
             cad.set_status(e);
         }
     }
+}
+
+// ---- Tools > Convert Mesh ----
+
+/// The imported bodies of the part: what Convert Mesh works on.
+fn imported(cad: &Cad) -> Vec<(FeatureId, mendy_document::import::Blob)> {
+    cad.doc
+        .features
+        .iter()
+        .filter(|f| !f.suppressed)
+        .filter_map(|f| match &f.kind {
+            FeatureKind::Extra(Extra::Imported { data, .. }) => Some((f.id, data.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tools > Convert Mesh: its window, with the tolerance of the last time.
+pub fn start_convert(cad: &mut Cad) {
+    if cad.in_assembly() || imported(cad).is_empty() {
+        cad.set_status("Convert Mesh works on an imported body: open an STL, OBJ or 3MF file first (File > Open).");
+        return;
+    }
+    cad.convert_mesh = Some(crate::prefs::get().mesh_tol);
+}
+
+/// Each imported body converted, or why not.
+type Converted = Vec<(FeatureId, Result<(mendy_kernel::import::Imported, usize, Vec<String>), String>)>;
+
+thread_local! {
+    static CONVERTING: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Converted>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn convert_all(list: Vec<(FeatureId, mendy_document::import::Blob)>, tol: f64, w: &mendy_kernel::import::Watch) -> Converted {
+    let mut out = vec![];
+    for (id, data) in list {
+        let r = mendy_kernel::import::solids(&data).and_then(|s| mendy_kernel::import::convert_watched(&s, tol, w));
+        let stop = r.as_ref().is_err_and(|e| e == mendy_kernel::import::CANCELLED);
+        out.push((id, r));
+        if stop {
+            break;
+        }
+    }
+    out
+}
+
+/// How far the work being watched has got, in its window.
+fn told_so_far(cad: &mut Cad) {
+    let Some(l) = cad.loading.as_mut() else { return };
+    let Some(w) = &l.watch else { return };
+    let now = w.now();
+    if w.stopped() {
+        l.step = "Stopping…".into();
+    } else if !now.is_empty() && now != l.step {
+        l.step = now;
+    }
+}
+
+pub fn convert_window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(mut tol) = cad.convert_mesh else { return };
+    let (mut ok, mut cancel) = (false, false);
+    crate::prompt::modal(ctx, "convert_mesh", "Convert Mesh", 420.0, |ui| {
+        ui.add(egui::Label::new("Finds the planes, cylinders, cones, spheres and tori in the triangles of the imported bodies, and makes the bodies of those faces: holes become round, and faces can be selected, dimensioned and filleted.").wrap());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label("Tolerance");
+            ui.add(egui::DragValue::new(&mut tol).update_while_editing(false).range(0.001..=5.0).speed(0.005).suffix(" mm"))
+                .on_hover_text("How far the triangles may be from the surfaces found. Raise it for a coarse mesh.");
+        });
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(egui::RichText::new("A body that is open, or several bodies in one, is left as triangles.").weak()).wrap());
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            cancel = crate::prompt::button(ui, "Cancel", false);
+            ok = crate::prompt::button(ui, "OK", true);
+        });
+    });
+    cad.convert_mesh = Some(tol);
+    if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        cad.convert_mesh = None;
+    } else if ok || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        cad.convert_mesh = None;
+        let mut p = crate::prefs::get();
+        if p.mesh_tol != tol {
+            p.mesh_tol = tol;
+            let _ = crate::prefs::set(p);
+        }
+        run_convert(cad, tol);
+    }
+}
+
+/// Convert Mesh at once (AI tools): what it did, or why nothing.
+pub fn convert_now(cad: &mut Cad, tol: f64) -> Result<String, String> {
+    if !(tol.is_finite() && tol > 0.0) {
+        return Err("The tolerance must be a positive length in mm.".into());
+    }
+    let list = imported(cad);
+    if cad.in_assembly() || list.is_empty() {
+        return Err("There is no imported body in this part: open an STL, OBJ or 3MF file first.".into());
+    }
+    if converted(cad, convert_all(list, tol, &Default::default())) {
+        Ok(cad.status.clone())
+    } else {
+        cad.notice = None;
+        Err(cad.status.clone())
+    }
+}
+
+fn run_convert(cad: &mut Cad, tol: f64) {
+    let list = imported(cad);
+    if crate::platform::WEB {
+        let done = convert_all(list, tol, &Default::default());
+        converted(cad, done);
+        return;
+    }
+    let watch = mendy_kernel::import::Watch::default();
+    let w = watch.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("convert mesh".into()).spawn(move || {
+        let _ = tx.send(convert_all(list, tol, &w));
+        crate::platform::wake();
+    });
+    if let Err(e) = spawned {
+        return cad.set_status(e.to_string());
+    }
+    CONVERTING.with(|c| *c.borrow_mut() = Some(rx));
+    cad.loading = Some(crate::state::Loading { title: "Convert Mesh".into(), step: "Recognizing the surfaces in the triangles…".into(), since: Some(bevy::platform::time::Instant::now()), watch: Some(watch), ..Default::default() });
+}
+
+/// Convert Mesh done on another thread: its bodies put in the part.
+pub fn poll_convert(mut cad: bevy::prelude::ResMut<Cad>) {
+    told_so_far(&mut cad);
+    let Some(done) = CONVERTING.with(|c| {
+        let mut c = c.borrow_mut();
+        let r = match c.as_ref()?.try_recv() {
+            Ok(done) => Some(done),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(vec![]),
+        };
+        *c = None;
+        r
+    }) else {
+        return;
+    };
+    // Closing the window may have taken its window away already.
+    if cad.loading.as_ref().is_some_and(|l| l.watch.is_some()) {
+        cad.loading = None;
+    }
+    if done.iter().any(|d| d.1.as_ref().is_err_and(|e| e == mendy_kernel::import::CANCELLED)) {
+        return cad.set_status("Convert Mesh was cancelled. The bodies are as they were.");
+    }
+    converted(&mut cad, done);
+}
+
+/// The converted bodies put in the part; false when none could be.
+fn converted(cad: &mut Cad, done: Converted) -> bool {
+    let (mut bodies, mut fitted, mut faces, mut why) = (0, 0, 0, vec![]);
+    let changed: Vec<_> = done
+        .into_iter()
+        .filter_map(|(id, r)| match r {
+            Ok((i, n, w)) => {
+                bodies += i.bodies;
+                fitted += n;
+                faces += i.faces;
+                why.extend(w);
+                (n > 0).then_some((id, i.data))
+            }
+            Err(e) => {
+                why.push(e);
+                None
+            }
+        })
+        .collect();
+    if changed.is_empty() {
+        let text = format!("No body could be made of surfaces.\n\n{}", why.first().map_or("The conversion stopped.", String::as_str));
+        cad.notice = Some(Notice { title: "Convert Mesh".into(), text, convert: None });
+        cad.set_status(format!("Convert Mesh: no body could be made of surfaces. {}", why.first().map_or("", String::as_str)));
+        return false;
+    }
+    cad.checkpoint();
+    for (id, data) in changed {
+        if let Some(f) = cad.doc.get_mut(id)
+            && let FeatureKind::Extra(Extra::Imported { data: d, .. }) = &mut f.kind
+        {
+            *d = data;
+        }
+    }
+    cad.dirty_file = true;
+    cad.needs_rebuild = true;
+    let mut s = format!("Convert Mesh: {fitted} of {bodies} bod{} made of surfaces, {faces} faces.", if bodies == 1 { "y" } else { "ies" });
+    if let Some(w) = why.first() {
+        s += &format!(" The rest stay triangles: {w}");
+    }
+    cad.set_status(s);
+    true
 }

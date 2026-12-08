@@ -102,7 +102,7 @@ pub fn run() {
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
-        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll))
+        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll, import_ui::poll_convert))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(
@@ -124,6 +124,7 @@ pub fn run() {
                 recent::update,
                 scene::sync_meshes,
                 scene::sync_ghost,
+                scene::sync_springs,
                 scene::draw_scene,
                 body_color,
             )
@@ -385,7 +386,15 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
 }
 
 fn close_window(mut req: MessageReader<bevy::window::WindowCloseRequested>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
-    if req.read().count() > 0 && commands::confirm_discard(&mut cad, prompt::Next::Quit) {
+    if req.read().count() == 0 {
+        return;
+    }
+    // Work that can be stopped is stopped, so that what is asked is seen.
+    if let Some(w) = cad.loading.as_ref().and_then(|l| l.watch.clone()) {
+        w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        cad.loading = None;
+    }
+    if commands::confirm_discard(&mut cad, prompt::Next::Quit) {
         exit.write(AppExit::Success);
     }
 }

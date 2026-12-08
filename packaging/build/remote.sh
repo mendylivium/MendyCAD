@@ -55,9 +55,13 @@ if $setup && [ ${#steps[@]} -eq 0 ]; then
 fi
 
 echo "== Building: ${steps[*]:-linux windows web}"
-run "bash '$dir/packaging/build/build-all.sh' ${steps[*]:-}"
+# This build's own output folder there, taken away once it is here.
+out=out/$(date +%Y%m%d-%H%M%S)-$$
+run "cd '$dir' && DIST='$out' bash packaging/build/build-all.sh ${steps[*]:-}"
 
 echo "== Bringing back what was made"
+rm -rf dist
 mkdir -p dist
-run "tar -C '$dir/dist' -cf - ." | tar -xf - -C dist
+run "tar -C '$dir/$out' -cf - ." | tar -xf - -C dist
+run "rm -rf '$dir/$out'"
 ls -la dist

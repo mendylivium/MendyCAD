@@ -113,6 +113,13 @@ impl Solid {
 
 	/// A body made of triangles, whose flat parts become one face each. Open if the
 	/// triangles do not enclose a space. `points` are coordinates, three for each.
+	/// A solid from its boundary given as numbers: see make_brep_body in
+	/// surface.cpp for the layout of the edges and faces.
+	pub fn from_boundary(vertices: &[f64], edge_data: &[f64], edge_at: &[u32], face_data: &[f64], face_at: &[u32], tolerance: f64) -> Result<Vec<Solid>, Error> {
+		let made = ffi::make_brep_body(vertices, edge_data, edge_at, face_data, face_at, tolerance).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(Solid::from_ffi(&made, &Default::default(), &[]))
+	}
+
 	pub fn from_triangles(points: &[f64], triangles: &[u32]) -> Result<Vec<Solid>, Error> {
 		let made = ffi::make_mesh_body(points, triangles).map_err(|e| Error::Sew(e.what().into()))?;
 		Ok(Solid::from_ffi(&made, &Default::default(), &[]))

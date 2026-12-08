@@ -46,6 +46,9 @@ pub struct PlanesMesh;
 /// Components made transparent (Change Transparency), drawn see-through.
 #[derive(Component)]
 pub struct SeeThroughMesh;
+/// The springs of a motion study.
+#[derive(Component)]
+pub struct SpringMesh;
 
 #[derive(Resource, Default)]
 pub struct SceneCache {
@@ -89,6 +92,13 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         Transform::IDENTITY,
         SeeThroughMesh,
     ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.62, 0.64, 0.68), perceptual_roughness: 0.3, metallic: 0.6, reflectance: 0.5, double_sided: true, cull_mode: None, ..default() })),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        SpringMesh,
+    ));
     commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 380.0, ..default() });
 
     let (cfg, _) = store.config_mut::<DefaultGizmoConfigGroup>();
@@ -108,6 +118,21 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     cfg.line.width = 1.1;
     cfg.depth_bias = -0.99;
     cfg.line.style = GizmoLineStyle::Dashed { gap_scale: 3.0, line_scale: 6.0 };
+}
+
+/// The springs, made again when they changed.
+pub fn sync_springs(cad: Res<Cad>, mut seen: Local<u64>, mut q: Query<(&Mesh3d, &mut Visibility), With<SpringMesh>>, mut meshes: ResMut<Assets<Mesh>>) {
+    let Ok((h, mut vis)) = q.single_mut() else { return };
+    let want = if cad.springs.is_some() && cad.asm.is_some() && cad.sketch.is_none() { Visibility::Inherited } else { Visibility::Hidden };
+    if *vis != want {
+        *vis = want;
+    }
+    if *seen != cad.springs_version {
+        *seen = cad.springs_version;
+        if let (Some(mut m), Some(s)) = (meshes.get_mut(&h.0), &cad.springs) {
+            *m = non_empty(to_bevy_mesh(s, None, None));
+        }
+    }
 }
 
 /// wgpu dislikes zero-sized buffers: give empty meshes one degenerate triangle.

@@ -62,6 +62,12 @@ pub struct Prefs {
     pub paper: u8,
     pub text: f64,
     pub recent: u8,
+    // ---- import ----
+    /// STL, OBJ and 3MF: planes, cylinders, cones, spheres and tori found in
+    /// the triangles (Convert Mesh as the file is opened).
+    pub mesh_fit: bool,
+    /// How far (mm) the triangles may be from the surfaces found.
+    pub mesh_tol: f64,
 }
 
 pub const DEFAULT: Prefs = Prefs {
@@ -101,6 +107,8 @@ pub const DEFAULT: Prefs = Prefs {
     paper: 0,
     text: 3.0,
     recent: 24,
+    mesh_fit: false,
+    mesh_tol: 0.05,
 };
 
 impl Default for Prefs {
@@ -172,6 +180,7 @@ impl Prefs {
         self.units.decimals = self.units.decimals.min(8);
         self.units.angle_decimals = self.units.angle_decimals.min(8);
         self.recent = self.recent.clamp(5, 100);
+        self.mesh_tol = if self.mesh_tol.is_finite() { self.mesh_tol.clamp(0.001, 5.0) } else { 0.05 };
         self
     }
 

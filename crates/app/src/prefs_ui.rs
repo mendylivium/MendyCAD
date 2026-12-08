@@ -14,6 +14,7 @@ pub enum Page {
     View,
     Sketch,
     Drawings,
+    Import,
     NewDocuments,
     Ai,
     // ---- document ----
@@ -21,13 +22,14 @@ pub enum Page {
     Appearance,
 }
 
-const SYSTEM: [(Page, &str); 8] = [
+const SYSTEM: [(Page, &str); 9] = [
     (Page::General, "General"),
     (Page::Display, "Display"),
     (Page::Colors, "Colors"),
     (Page::View, "View"),
     (Page::Sketch, "Sketch"),
     (Page::Drawings, "Drawings"),
+    (Page::Import, "Import"),
     (Page::NewDocuments, "Default Units"),
     (Page::Ai, "AI"),
 ];
@@ -145,6 +147,7 @@ fn reset(d: &mut Draft) {
         Page::Sketch => (p.auto_relations, p.snap, p.normal_to, p.input_value) = (n.auto_relations, n.snap, n.normal_to, n.input_value),
         Page::Drawings => (p.third_angle, p.paper, p.text) = (n.third_angle, n.paper, n.text),
         Page::NewDocuments => p.units = n.units,
+        Page::Import => (p.mesh_fit, p.mesh_tol) = (n.mesh_fit, n.mesh_tol),
         _ => {}
     }
 }
@@ -369,6 +372,17 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
         Page::NewDocuments => {
             note(ui, "For new parts and assemblies. Those of the open document are in Document Properties.");
             units_page(ui, &mut p.units);
+        }
+        Page::Import => {
+            head(ui, "Mesh files (STL, OBJ, 3MF)");
+            ui.checkbox(&mut p.mesh_fit, "Recognize surfaces (planes, cylinders, cones, spheres, tori)").on_hover_text("As Tools > Convert Mesh: the body gets real round faces instead of many flat triangles. Slower to open.");
+            ui.add_enabled_ui(p.mesh_fit, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Tolerance");
+                    ui.add(egui::DragValue::new(&mut p.mesh_tol).update_while_editing(false).range(0.001..=5.0).speed(0.005).suffix(" mm"));
+                });
+            });
+            note(ui, "Without it, each triangle is a flat face. A body that cannot be recognized (open, or not one solid) is opened as triangles.");
         }
         Page::Ai => {
             head(ui, "AI");

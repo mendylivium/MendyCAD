@@ -9,6 +9,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <Precision.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -61,6 +62,17 @@
 #include <gp_XY.hxx>
 #include <gp_XYZ.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_Line.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_ToroidalSurface.hxx>
+#include <ShapeFix_Shell.hxx>
+#include <ShapeFix_Solid.hxx>
+#include <ShapeFix_Wire.hxx>
+#include <ElCLib.hxx>
+#include <NCollection_Array1.hxx>
 #include <algorithm>
 #include <map>
 #include <utility>
@@ -160,6 +172,165 @@ std::unique_ptr<std::vector<TopoDS_Solid>> make_mesh_body(rust::Slice<const doub
     } catch (const Standard_Failure&) {
     }
     if (out->empty()) out->push_back(rough);
+    return out;
+}
+
+// A solid from a boundary given as numbers (a fitted mesh's: mendy-meshfit).
+// vertices: x y z each. edges: from edge_at[i] in edge_data, kind (0 line,
+// 1 circle, 2 B-spline), start, end, then: a line's origin, direction and
+// length; a circle's centre, axis, reference direction and radius; a
+// B-spline's degree, pole and knot counts, poles and knots (each knot as
+// often as it counts). faces: from face_at[i] in face_data, kind (0 plane,
+// 1 cylinder, 2 cone, 3 sphere, 4 torus), same sense, origin, axis,
+// reference direction, two numbers (radius and half angle; major and minor
+// radius), the count of loops, and each loop as its count of edges and
+// (edge, forward) for each.
+std::unique_ptr<std::vector<TopoDS_Solid>> make_brep_body(rust::Slice<const double> vertices, rust::Slice<const double> edge_data, rust::Slice<const uint32_t> edge_at, rust::Slice<const double> face_data, rust::Slice<const uint32_t> face_at, double tolerance) {
+    BRep_Builder builder;
+    const double tol = std::max(tolerance, 1e-7);
+    auto pnt = [](const double* d) { return gp_Pnt(d[0], d[1], d[2]); };
+    auto dir = [](const double* d) { return gp_Dir(d[0], d[1], d[2]); };
+    std::vector<TopoDS_Vertex> verts(vertices.size() / 3);
+    for (size_t i = 0; i < verts.size(); ++i) builder.MakeVertex(verts[i], pnt(&vertices[3 * i]), tol);
+    std::vector<TopoDS_Edge> edges;
+    for (size_t i = 0; i < edge_at.size(); ++i) {
+        const double* d = &edge_data[edge_at[i]];
+        const int kind = int(d[0]);
+        const size_t a = size_t(d[1]), b = size_t(d[2]);
+        if (a >= verts.size() || b >= verts.size()) throw std::runtime_error("an edge names a vertex that is not there");
+        const TopoDS_Vertex& va = verts[a];
+        const TopoDS_Vertex& vb = verts[b];
+        Handle(Geom_Curve) curve;
+        double first = 0.0, last = 0.0;
+        if (kind == 0) {
+            curve = new Geom_Line(pnt(d + 3), dir(d + 6));
+            last = d[9];
+        } else if (kind == 1) {
+            gp_Circ c(gp_Ax2(pnt(d + 3), dir(d + 6), dir(d + 9)), d[12]);
+            curve = new Geom_Circle(c);
+            first = ElCLib::Parameter(c, BRep_Tool::Pnt(va));
+            last = a == b ? first + 2.0 * M_PI : ElCLib::Parameter(c, BRep_Tool::Pnt(vb));
+            while (last <= first + 1e-12) last += 2.0 * M_PI;
+        } else if (kind == 2) {
+            const int degree = int(d[3]);
+            const int np = int(d[4]), nk = int(d[5]);
+            if (np < 2 || nk < np + degree + 1) throw std::runtime_error("a B-spline edge is not whole");
+            NCollection_Array1<gp_Pnt> poles(1, np);
+            for (int k = 0; k < np; ++k) poles.SetValue(k + 1, pnt(d + 6 + 3 * k));
+            const double* knots = d + 6 + 3 * np;
+            std::vector<double> uk;
+            std::vector<int> mult;
+            for (int k = 0; k < nk; ++k) {
+                if (!uk.empty() && std::abs(knots[k] - uk.back()) < 1e-12) {
+                    ++mult.back();
+                } else {
+                    uk.push_back(knots[k]);
+                    mult.push_back(1);
+                }
+            }
+            NCollection_Array1<double> ku(1, int(uk.size()));
+            NCollection_Array1<int> km(1, int(uk.size()));
+            for (size_t k = 0; k < uk.size(); ++k) {
+                ku.SetValue(int(k) + 1, uk[k]);
+                km.SetValue(int(k) + 1, mult[k]);
+            }
+            Handle(Geom_BSplineCurve) bs = new Geom_BSplineCurve(poles, ku, km, degree);
+            curve = bs;
+            first = bs->FirstParameter();
+            last = bs->LastParameter();
+        } else {
+            throw std::runtime_error("an edge of an unknown kind");
+        }
+        BRepBuilderAPI_MakeEdge maker(curve, va, vb, first, last);
+        if (!maker.IsDone()) throw std::runtime_error("an edge could not be made");
+        edges.push_back(maker.Edge());
+    }
+    std::vector<TopoDS_Face> faces;
+    for (size_t i = 0; i < face_at.size(); ++i) {
+        const double* d = &face_data[face_at[i]];
+        const int kind = int(d[0]);
+        const bool same = d[1] > 0.5;
+        const gp_Ax3 frame(pnt(d + 2), dir(d + 5), dir(d + 8));
+        Handle(Geom_Surface) surface;
+        switch (kind) {
+            case 0: surface = new Geom_Plane(frame); break;
+            case 1: surface = new Geom_CylindricalSurface(frame, d[11]); break;
+            case 2: surface = new Geom_ConicalSurface(frame, d[12], d[11]); break;
+            case 3: surface = new Geom_SphericalSurface(frame, d[11]); break;
+            case 4: surface = new Geom_ToroidalSurface(frame, d[11], d[12]); break;
+            default: throw std::runtime_error("a face of an unknown kind");
+        }
+        const int loops = int(d[13]);
+        if (loops == 0) {
+            // A surface closed on itself all round: a sphere or a torus.
+            TopoDS_Face whole = BRepBuilderAPI_MakeFace(surface, Precision::Confusion()).Face();
+            if (!same) whole.Reverse();
+            faces.push_back(whole);
+            continue;
+        }
+        TopoDS_Face face;
+        builder.MakeFace(face, surface, tol);
+        // The loops run round the face as it faces out of the solid: a face
+        // against its surface's normal is turned before they go in.
+        if (!same) face.Orientation(TopAbs_REVERSED);
+        size_t at = 14;
+        for (int l = 0; l < loops; ++l) {
+            const int n = int(d[at++]);
+            TopoDS_Wire wire;
+            builder.MakeWire(wire);
+            for (int k = 0; k < n; ++k) {
+                const size_t e = size_t(d[at]);
+                const bool forward = d[at + 1] > 0.5;
+                at += 2;
+                if (e >= edges.size()) throw std::runtime_error("a face names an edge that is not there");
+                builder.Add(wire, edges[e].Oriented(forward ? TopAbs_FORWARD : TopAbs_REVERSED));
+            }
+            wire.Closed(true);
+            builder.Add(face, wire);
+        }
+        // The curves of its edges on its surface, a seam where a round
+        // surface closes, its loops the right way round.
+        ShapeFix_Face fix(face);
+        fix.SetPrecision(tol);
+        fix.Perform();
+        faces.push_back(fix.Face());
+    }
+    // Fixing a face may give it edges of its own: sewn back together where
+    // they meet. A lone face closed on itself is a shell already.
+    TopoDS_Shape sewn;
+    if (faces.size() == 1) {
+        TopoDS_Shell lone;
+        builder.MakeShell(lone);
+        builder.Add(lone, faces[0]);
+        sewn = lone;
+    } else {
+        BRepBuilderAPI_Sewing sew(std::max(10.0 * tol, 1e-4));
+        for (const TopoDS_Face& f : faces) sew.Add(f);
+        sew.Perform();
+        sewn = sew.SewedShape();
+    }
+    TopoDS_Compound shell;
+    builder.MakeCompound(shell);
+    ShapeFix_Shell fixShell;
+    fixShell.SetPrecision(tol);
+    for (TopExp_Explorer x(sewn, TopAbs_SHELL); x.More(); x.Next()) {
+        fixShell.Init(TopoDS::Shell(x.Current()));
+        fixShell.Perform();
+        for (TopExp_Explorer y(fixShell.Shape(), TopAbs_SHELL); y.More(); y.Next()) builder.Add(shell, y.Current());
+    }
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(shell, TopAbs_SHELL); x.More(); x.Next()) {
+        TopoDS_Solid solid = carry(TopoDS::Shell(x.Current()));
+        ShapeFix_Solid fixSolid(solid);
+        fixSolid.SetPrecision(tol);
+        fixSolid.Perform();
+        // Facets fitted to one plane, or one cylinder, are one face.
+        ShapeUpgrade_UnifySameDomain unify(fixSolid.Solid(), true, true, false);
+        unify.SetLinearTolerance(tol);
+        unify.Build();
+        for (TopExp_Explorer y(unify.Shape(), TopAbs_SOLID); y.More(); y.Next()) out->push_back(TopoDS::Solid(y.Current()));
+    }
+    if (out->empty()) throw std::runtime_error("no solid came of the faces");
     return out;
 }
 

@@ -395,6 +395,7 @@ enum RowOf {
     View,
     Explode,
     Motor(u32),
+    Spring(u32),
     Comp(u32),
     Place(u32),
     Look(u32),
@@ -429,6 +430,9 @@ enum Todo {
     EditMotor(u32),
     SuppressMotor(u32),
     DeleteMotor(u32),
+    EditSpring(u32),
+    SuppressSpring(u32),
+    DeleteSpring(u32),
     PlaceKey(RowOf, f64),
     Ask(Ask),
     Hide(u32, f64, bool),
@@ -540,6 +544,9 @@ fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
             if b(ui, Icon::Motor, pm, idle, "Motor: turns or moves a component.") {
                 start_motor(cad, None);
             }
+            if b(ui, Icon::Spring, false, idle, "Spring: a coil between two components, shorter and longer as they move.") {
+                super::spring::start(cad, None);
+            }
             if b(ui, Icon::Options, false, idle, "Motion Study Properties") {
                 if let Some(a) = &mut cad.asm {
                     let p = a.study().map(|s| (s.duration, s.fps));
@@ -609,6 +616,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
 
     let mut rows: Vec<RowOf> = vec![RowOf::Top, RowOf::View, RowOf::Explode];
     rows.extend(s.motors.iter().map(|m| RowOf::Motor(m.id)));
+    rows.extend(s.springs.iter().map(|m| RowOf::Spring(m.id)));
     for c in asm.a.comps.iter().filter(|c| !c.suppressed) {
         rows.push(RowOf::Comp(c.id));
         if asm.motion.ui.open.contains(&c.id) {
@@ -676,6 +684,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
             RowOf::View => (Icon::ViewCube, "Orientation and Camera Views".into(), 18.0),
             RowOf::Explode => (Icon::Explode, "Exploded View".into(), 18.0),
             RowOf::Motor(id) => (Icon::Motor, s.motors.iter().find(|m| m.id == *id).map_or(String::new(), |m| m.name.clone()), 18.0),
+            RowOf::Spring(id) => (Icon::Spring, s.springs.iter().find(|m| m.id == *id).map_or(String::new(), |m| m.name.clone()), 18.0),
             RowOf::Comp(c) => (Icon::Part, asm.a.comp_name(*c), 30.0),
             RowOf::Place(_) => (Icon::Move, "Move".into(), 48.0),
             RowOf::Look(_) => (Icon::Appearance, "Appearance".into(), 48.0),
@@ -692,7 +701,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
         if on || r.hovered() {
             pl.rect_filled(rl, 0.0, if on { Color32::from_rgb(204, 228, 247) } else { Color32::from_rgb(232, 241, 251) });
         }
-        let off = matches!(row, RowOf::Motor(id) if s.motors.iter().any(|m| m.id == *id && m.suppressed));
+        let off = matches!(row, RowOf::Motor(id) if s.motors.iter().any(|m| m.id == *id && m.suppressed)) || matches!(row, RowOf::Spring(id) if s.springs.iter().any(|m| m.id == *id && m.suppressed));
         paint(&pl, Rect::from_center_size(pos2(rl.left() + indent + 10.0, mid), vec2(16.0, 16.0)), icon, !off);
         pl.text(pos2(rl.left() + indent + 22.0, mid), Align2::LEFT_CENTER, &name, FontId::proportional(12.5), if off { Color32::GRAY } else { ink });
         if let RowOf::Comp(c) = row {
@@ -707,6 +716,9 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
         if r.double_clicked() && !locked {
             if let RowOf::Motor(id) = row {
                 todo = Some(Todo::EditMotor(*id));
+            }
+            if let RowOf::Spring(id) = row {
+                todo = Some(Todo::EditSpring(*id));
             }
         }
         if !locked {
@@ -906,6 +918,12 @@ fn row_menu(ui: &mut egui::Ui, asm: &Asm, s: &Study, row: RowOf, t: f64, todo: &
             item(ui, if off { "Unsuppress" } else { "Suppress" }, Todo::SuppressMotor(id));
             item(ui, "Delete", Todo::DeleteMotor(id));
         }
+        RowOf::Spring(id) => {
+            let off = s.springs.iter().any(|m| m.id == id && m.suppressed);
+            item(ui, "Edit Feature", Todo::EditSpring(id));
+            item(ui, if off { "Unsuppress" } else { "Suppress" }, Todo::SuppressSpring(id));
+            item(ui, "Delete", Todo::DeleteSpring(id));
+        }
         RowOf::View | RowOf::Place(_) => item(ui, "Place Key", Todo::PlaceKey(row, t)),
         RowOf::Explode => {
             if let Some(a) = ask(Target::Explode) {
@@ -975,6 +993,17 @@ fn act_on(cad: &mut Cad, t: Todo, additive: bool) {
         Todo::DeleteMotor(m) => edit(cad, |asm, _| {
             if let Some(s) = study_mut(asm) {
                 s.motors.retain(|x| x.id != m);
+            }
+        }),
+        Todo::EditSpring(m) => super::spring::start(cad, Some(m)),
+        Todo::SuppressSpring(m) => edit(cad, |asm, _| {
+            if let Some(m) = study_mut(asm).and_then(|s| s.springs.iter_mut().find(|x| x.id == m)) {
+                m.suppressed = !m.suppressed;
+            }
+        }),
+        Todo::DeleteSpring(m) => edit(cad, |asm, _| {
+            if let Some(s) = study_mut(asm) {
+                s.springs.retain(|x| x.id != m);
             }
         }),
         Todo::PlaceKey(r, t) => {

@@ -14,6 +14,7 @@ mod hardware;
 mod import;
 mod limits;
 mod loft_splines;
+mod mesh_fit;
 mod more_surfaces;
 mod move_face;
 mod plastic;

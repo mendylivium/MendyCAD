@@ -524,6 +524,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         crate::hardware::open(cad, false);
                         ui.close();
                     }
+                    if crate::icons::menu_item_on(ui, !cad.in_assembly(), "Convert Mesh...").on_hover_text("An imported STL, OBJ or 3MF body made of planes, cylinders, cones, spheres and tori instead of triangles.").clicked() {
+                        crate::import_ui::start_convert(cad);
+                        ui.close();
+                    }
                     ui.menu_button("       Sketch Entities", |ui| {
                         for t in [SketchTool::Line, SketchTool::Centerline, SketchTool::CornerRect, SketchTool::CenterRect, SketchTool::Circle, SketchTool::Arc, SketchTool::TangentArc, SketchTool::Point, SketchTool::Slot, SketchTool::Spline, SketchTool::Text] {
                             if crate::icons::menu_item_on(ui, cad.sketch.is_some(), t.label()).clicked() {
@@ -4407,6 +4411,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     }
     crate::prefs_ui::window(ctx, cad);
     crate::import_ui::window(ctx, cad);
+    crate::import_ui::convert_window(ctx, cad);
     crate::prompt::window(ctx, cad);
     loading_window(ctx, cad);
     crate::stored::window(ctx, cad);
@@ -4920,11 +4925,12 @@ fn loading_window(ctx: &egui::Context, cad: &mut Cad) {
             ui.add(egui::Label::new(egui::RichText::new(format!("Still working on it… {}", duration(s))).size(11.5).color(egui::Color32::from_gray(110))));
         }
         let slow = l.feature.filter(|_| l.taking().is_some());
-        if l.opening || slow.is_some() {
+        if l.opening || l.watch.is_some() || slow.is_some() {
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if l.opening {
-                    cancel = crate::prompt::button(ui, "Cancel", false);
+                if l.opening || l.watch.is_some() {
+                    let stopping = l.watch.as_ref().is_some_and(|w| w.stopped());
+                    ui.add_enabled_ui(!stopping, |ui| cancel = crate::prompt::button(ui, if stopping { "Stopping…" } else { "Cancel" }, false));
                 }
                 if let Some(id) = slow {
                     if crate::prompt::button(ui, "Stop Here", false) {
@@ -4940,6 +4946,13 @@ fn loading_window(ctx: &egui::Context, cad: &mut Cad) {
     if let Some((id, skip)) = interrupt {
         commands::interrupt_build(cad, id, skip);
         return;
+    }
+    if let (true, Some(w)) = (cancel, &l.watch) {
+        // It stops at its next step, and tells.
+        w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if !l.opening {
+            return;
+        }
     }
     if cancel {
         // Opening is given up: back to the document before, or the start page.

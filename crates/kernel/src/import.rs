@@ -3,6 +3,32 @@
 use cadrum::Solid;
 use mendy_document::import::{Blob, mesh};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A long reading or Convert Mesh, watched from another thread: told to
+/// stop, and telling how far it has got.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
+    pub stop: Arc<AtomicBool>,
+    pub told: Arc<Mutex<String>>,
+}
+
+/// What is returned when the watch said to stop.
+pub const CANCELLED: &str = "Cancelled.";
+
+impl Watch {
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+    fn tell(&self, s: String) {
+        *self.told.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+    /// How far it has got.
+    pub fn now(&self) -> String {
+        self.told.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 /// Faces and edges a body may have, so that it can still be worked with.
 pub const MOST: usize = 30_000;
@@ -15,6 +41,11 @@ pub struct Imported {
     pub faces: usize,
 }
 
+/// The solids kept in a document (for Convert Mesh).
+pub fn solids(data: &Blob) -> Result<Vec<Solid>, String> {
+    bodies(data)
+}
+
 /// What is kept in a document.
 pub(crate) fn bodies(data: &Blob) -> Result<Vec<Solid>, String> {
     let bytes = data.unpack()?;
@@ -23,6 +54,17 @@ pub(crate) fn bodies(data: &Blob) -> Result<Vec<Solid>, String> {
 
 /// Read a STEP, BREP, STL, OBJ or 3MF file.
 pub fn read(ext: &str, bytes: &[u8]) -> Result<Imported, String> {
+    read_with(ext, bytes, None)
+}
+
+/// The same; a mesh with `fit` (a tolerance, mm) has its planes, cylinders,
+/// cones, spheres and tori found again, and is made of those faces.
+pub fn read_with(ext: &str, bytes: &[u8], fit: Option<f64>) -> Result<Imported, String> {
+    read_watched(ext, bytes, fit, &Watch::default())
+}
+
+/// The same, watched.
+pub fn read_watched(ext: &str, bytes: &[u8], fit: Option<f64>, w: &Watch) -> Result<Imported, String> {
     let solids = match ext {
         "step" | "stp" => {
             if !bytes.iter().take(4096).copied().collect::<Vec<u8>>().windows(9).any(|w| w == b"ISO-10303") {
@@ -31,8 +73,13 @@ pub fn read(ext: &str, bytes: &[u8]) -> Result<Imported, String> {
             Solid::read_step(&mut &bytes[..]).map_err(|e| format!("This STEP file cannot be read ({e:?})."))?
         }
         "brep" | "brp" => Solid::read_brep(&mut &bytes[..]).map_err(|_| "This BREP file cannot be read. Only the binary kind can.".to_string())?,
-        _ => from_mesh(&mesh::read(ext, bytes)?)?,
+        _ => from_mesh(&mesh::read(ext, bytes)?, fit, w)?,
     };
+    pack(solids)
+}
+
+/// The solids of an import, kept as it keeps them.
+fn pack(solids: Vec<Solid>) -> Result<Imported, String> {
     if solids.is_empty() {
         return Err("There are no bodies in this file.".into());
     }
@@ -54,7 +101,7 @@ pub fn read(ext: &str, bytes: &[u8]) -> Result<Imported, String> {
     Ok(Imported { data: Blob::pack(&brep), color, bodies: solids.len(), surfaces, faces })
 }
 
-fn from_mesh(m: &mesh::Mesh) -> Result<Vec<Solid>, String> {
+fn from_mesh(m: &mesh::Mesh, fit: Option<f64>, w: &Watch) -> Result<Vec<Solid>, String> {
     if m.triangles.len() > 4 * MOST {
         return Err(format!("This mesh has {} triangles; up to {} can be opened. Reduce it first, for example in Blender or MeshLab.", m.triangles.len(), 4 * MOST));
     }
@@ -103,7 +150,14 @@ fn from_mesh(m: &mesh::Mesh) -> Result<Vec<Solid>, String> {
         return Err(format!("This mesh falls into {} pieces that are not joined. Repair it first, for example in Blender or MeshLab.", pieces.len()));
     }
     let mut out = vec![];
-    for p in pieces {
+    let n = pieces.len();
+    for (k, p) in pieces.into_iter().enumerate() {
+        if w.stopped() {
+            return Err(CANCELLED.into());
+        }
+        if fit.is_some() && n > 1 {
+            w.tell(format!("Body {} of {n}", k + 1));
+        }
         let mut new: HashMap<u32, u32> = HashMap::new();
         let (mut points, mut list) = (vec![], vec![]);
         for t in p {
@@ -115,7 +169,147 @@ fn from_mesh(m: &mesh::Mesh) -> Result<Vec<Solid>, String> {
                 }));
             }
         }
+        // Its own surfaces found again, if asked and they can be; else facets.
+        let pts: Vec<[f64; 3]> = points.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let tri: Vec<[u32; 3]> = list.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        match fit.map(|tol| fitted_watched(&pts, &tri, tol, w)) {
+            Some(Ok(s)) => {
+                out.extend(s);
+                continue;
+            }
+            Some(Err(e)) if e == CANCELLED => return Err(e),
+            _ => {}
+        }
         out.extend(Solid::from_triangles(&points, &list).map_err(|e| format!("This mesh cannot be made into a body ({e:?})."))?);
     }
     Ok(out)
+}
+
+/// Convert Mesh: the bodies of an import (or any solids) made again of
+/// planes, cylinders, cones, spheres and tori found in their triangles,
+/// within `tolerance` (mm). A body where that fails stays as it was; how
+/// many were fitted, and why each other one was not, are returned beside them.
+pub fn convert(solids: &[Solid], tolerance: f64) -> Result<(Imported, usize, Vec<String>), String> {
+    convert_watched(solids, tolerance, &Watch::default())
+}
+
+/// The same, watched: Err(CANCELLED) when it was told to stop.
+pub fn convert_watched(solids: &[Solid], tolerance: f64, w: &Watch) -> Result<(Imported, usize, Vec<String>), String> {
+    use cadrum::Tessellation;
+    let mut out = vec![];
+    let mut fit = 0;
+    let mut why = vec![];
+    for (k, s) in solids.iter().enumerate() {
+        if w.stopped() {
+            return Err(CANCELLED.into());
+        }
+        if solids.len() > 1 {
+            w.tell(format!("Body {} of {}", k + 1, solids.len()));
+        }
+        // Facets as they are: a flat face of the import is its triangles' face.
+        let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+        let pts: Vec<glam::DVec3> = mesh.vertices.iter().map(|p| glam::DVec3::new(p.x, p.y, p.z)).collect();
+        let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
+        let welded = mendy_document::export::MeshBody::welded("", &pts, &tris);
+        let pos: Vec<[f64; 3]> = welded.points.iter().map(|p| p.to_array()).collect();
+        let tri: Vec<[u32; 3]> = welded.triangles.iter().map(|t| t.map(|i| i as u32)).collect();
+        match fitted_watched(&pos, &tri, tolerance, w) {
+            Err(e) if e == CANCELLED => return Err(e),
+            Ok(made) => {
+                fit += 1;
+                out.extend(made);
+            }
+            Err(e) => {
+                why.push(e);
+                out.push(s.clone())
+            }
+        }
+    }
+    Ok((pack(out)?, fit, why))
+}
+
+/// A closed mesh made into one solid of the surfaces fitted to it
+/// (mendy-meshfit), checked: closed, sound, as large as the mesh.
+pub fn fitted(points: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64) -> Result<Vec<Solid>, String> {
+    fitted_watched(points, triangles, tolerance, &Watch::default())
+}
+
+/// The same, watched: Err(CANCELLED) when it was told to stop.
+pub fn fitted_watched(points: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f64, w: &Watch) -> Result<Vec<Solid>, String> {
+    let p = |i: u32| glam::DVec3::from_array(points[i as usize]);
+    let volume: f64 = triangles.iter().map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2])))).sum::<f64>() / 6.0;
+    // Facing out.
+    let tris: Vec<[u32; 3]> = if volume < 0.0 { triangles.iter().map(|t| [t[0], t[2], t[1]]).collect() } else { triangles.to_vec() };
+    use mendy_meshfit::watch::{Error, Stage, Watch as Fw};
+    // Before: which body, if there are several.
+    let body = w.now().split(" · ").next().filter(|b| b.starts_with("Body")).map(|b| format!("{b} · ")).unwrap_or_default();
+    let cancel = || w.stopped();
+    let progress = |s: Stage, done: usize, total: usize| {
+        let what = match s {
+            Stage::Painting => "Finding the faces",
+            Stage::Fitting => "Fitting surfaces",
+            Stage::Joining => "Joining faces",
+            Stage::Building => "Building the solid",
+        };
+        w.tell(format!("{body}{what}: {done} of {total}"));
+    };
+    let r = mendy_meshfit::reconstruct_watched(points, &tris, tolerance, &Fw::new(&cancel, &progress)).map_err(|e| match e {
+        Error::Cancelled => CANCELLED.to_string(),
+        Error::Refused(why) => why,
+    })?;
+    if w.stopped() {
+        return Err(CANCELLED.into());
+    }
+    let b = &r.brep;
+    let vertices: Vec<f64> = b.vertices.iter().flatten().copied().collect();
+    let (mut edge_data, mut edge_at) = (vec![], vec![]);
+    for e in &b.edges {
+        edge_at.push(edge_data.len() as u32);
+        use mendy_meshfit::brep::EdgeCurve;
+        match &e.curve {
+            EdgeCurve::Line { origin, dir, length } => {
+                edge_data.extend([0.0, e.start as f64, e.end as f64]);
+                edge_data.extend(origin.iter().chain(dir.iter()).copied());
+                edge_data.push(*length);
+            }
+            EdgeCurve::Circle { frame, radius } => {
+                edge_data.extend([1.0, e.start as f64, e.end as f64]);
+                edge_data.extend(frame.origin.iter().chain(frame.axis.iter()).chain(frame.ref_dir.iter()).copied());
+                edge_data.push(*radius);
+            }
+            EdgeCurve::BSpline { degree, control, knots } => {
+                edge_data.extend([2.0, e.start as f64, e.end as f64, *degree as f64, control.len() as f64, knots.len() as f64]);
+                edge_data.extend(control.iter().flatten().copied());
+                edge_data.extend(knots.iter().copied());
+            }
+        }
+    }
+    let (mut face_data, mut face_at) = (vec![], vec![]);
+    for f in &b.faces {
+        face_at.push(face_data.len() as u32);
+        use mendy_meshfit::brep::FaceSurface;
+        let (kind, frame, a, c) = match &f.surface {
+            FaceSurface::Plane { frame } => (0.0, frame, 0.0, 0.0),
+            FaceSurface::Cylinder { frame, radius } => (1.0, frame, *radius, 0.0),
+            FaceSurface::Cone { frame, radius, half_angle } => (2.0, frame, *radius, *half_angle),
+            FaceSurface::Sphere { frame, radius } => (3.0, frame, *radius, 0.0),
+            FaceSurface::Torus { frame, major, minor } => (4.0, frame, *major, *minor),
+        };
+        face_data.extend([kind, if f.same_sense { 1.0 } else { 0.0 }]);
+        face_data.extend(frame.origin.iter().chain(frame.axis.iter()).chain(frame.ref_dir.iter()).copied());
+        face_data.extend([a, c, f.loops.len() as f64]);
+        for l in &f.loops {
+            face_data.push(l.len() as f64);
+            for (e, forward) in l {
+                face_data.extend([*e as f64, if *forward { 1.0 } else { 0.0 }]);
+            }
+        }
+    }
+    let solids = Solid::from_boundary(&vertices, &edge_data, &edge_at, &face_data, &face_at, b.tolerance).map_err(|e| format!("The fitted faces do not make a solid ({e:?})."))?;
+    let made: f64 = solids.iter().map(|s| s.volume()).sum();
+    let closed = solids.iter().all(|s| s.is_closed());
+    if solids.is_empty() || !closed || (made - volume.abs()).abs() > 0.02 * volume.abs() {
+        return Err(format!("The fitted faces make {} solid(s) of {made:.1} mm³, not one closed solid of {:.1} mm³.", solids.len(), volume.abs()));
+    }
+    Ok(solids)
 }

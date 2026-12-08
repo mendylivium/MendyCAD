@@ -55,6 +55,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "check_interference", about: "Bodies or components that overlap.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
     Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "convert_mesh", about: "Convert Mesh: the imported STL, OBJ or 3MF bodies of the part made of planes, cylinders, cones, spheres and tori found in their triangles, so holes are round and faces can be picked by radius. A body that is open or not one solid stays triangles.", args: r#"{"tolerance":{"type":"number","description":"mm the triangles may be from the surfaces found; 0.05 if left out, more for a coarse mesh"}}"#, need: &[], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step, .stl, .obj or .3mf (3D printing) file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
@@ -94,6 +95,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "move_component", about: "Place a component, turn it, or fix or free it. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"},"configuration":{"type":"string","description":"The configuration of its part it uses"}}"#, need: &["component"], reads: false },
     Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear, hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
+    Tool { name: "add_spring", about: "Add a coil spring to the motion study of the open assembly, between a face, edge or vertex of one component and one of another (or of the assembly). It is drawn between them, shorter and longer as they move; run_motion tells its length and force at each time. The study is kinematic: the spring does not push. A round face or edge holds it at its middle.", args: r#"{"a":{"type":"object","description":"First end: {\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"b":{"type":"object","description":"Second end, on another component"},"diameter":{"type":"number","description":"Mean coil diameter, mm (20)"},"wire":{"type":"number","description":"Wire diameter, mm (2)"},"coils":{"type":"number","description":"Active coils (from the length if left out)"},"free_length":{"type":"number","description":"mm; as far apart as the ends are now if left out"},"stiffness":{"type":"number","description":"Spring rate, N/mm (1)"}}"#, need: &["a", "b"], reads: false },
     Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
@@ -357,7 +359,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if part_only && !scene_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
-    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
+    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
     let mut done = match tool {
@@ -438,6 +440,11 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             commands::rebuild(cad, kernel);
             state(cad)
+        }
+        "convert_mesh" => {
+            let told = crate::import_ui::convert_now(cad, a["tolerance"].as_f64().unwrap_or(0.05))?;
+            commands::rebuild(cad, kernel);
+            json!({ "converted": told })
         }
         "save_document" => save(cad, a)?,
         "export" => export(cad, kernel, a)?,
@@ -617,6 +624,19 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             commands::rebuild(cad, kernel);
             json!({ "ok": true, "created": name })
         }
+        "add_spring" => {
+            if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
+                crate::assembly::open_first_study(cad);
+            }
+            let end = |cad: &Cad, k: &str| crate::assembly::motor_ref(cad, &mate_part(cad, &a[k])?).ok_or_else(|| format!("{k}: no face, edge or vertex there."));
+            let (ea, eb) = (end(cad, "a")?, end(cad, "b")?);
+            let fresh = crate::assembly::new_spring();
+            let s = mendy_document::motion::Spring { a: ea, b: eb, diameter: or(a, "diameter", fresh.diameter)?, wire: or(a, "wire", fresh.wire)?, coils: or(a, "coils", 0.0)?, free_length: or(a, "free_length", 0.0)?, stiffness: or(a, "stiffness", fresh.stiffness)?, ..fresh };
+            let name = crate::assembly::add_spring(cad, s)?;
+            commands::rebuild(cad, kernel);
+            let now: Vec<Value> = crate::assembly::springs_now(cad).into_iter().map(|(n, l, f)| json!({ "name": n, "length": l, "force_n": f })).collect();
+            json!({ "ok": true, "created": name, "springs": now })
+        }
         "add_motion_key" => {
             // The study of an assembly just opened is not in front yet.
             if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
@@ -648,7 +668,21 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             commands::rebuild(cad, kernel);
             let r = crate::assembly::calculate_now(cad);
-            let times: Vec<Value> = a["times"].as_array().into_iter().flatten().filter_map(Value::as_f64).map(|t| json!({ "time": t, "components": crate::assembly::places_at(cad, t).into_iter().map(|(n, p)| json!({ "name": n, "position": xyz(p.t), "rotation": [p.q.x, p.q.y, p.q.z, p.q.w] })).collect::<Vec<_>>() })).collect();
+            let times: Vec<Value> = a["times"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .map(|t| {
+                    let mut at = json!({ "time": t, "components": crate::assembly::places_at(cad, t).into_iter().map(|(n, p)| json!({ "name": n, "position": xyz(p.t), "rotation": [p.q.x, p.q.y, p.q.z, p.q.w] })).collect::<Vec<_>>() });
+                    crate::assembly::show_time(cad, t);
+                    let springs = crate::assembly::springs_now(cad);
+                    if !springs.is_empty() {
+                        at["springs"] = springs.into_iter().map(|(n, l, f)| json!({ "name": n, "length": l, "force_n": f })).collect::<Vec<_>>().into();
+                    }
+                    at
+                })
+                .collect();
             crate::assembly::show_time(cad, or(a, "show_at", 0.0)?);
             json!({ "stopped": r.err(), "at": times })
         }

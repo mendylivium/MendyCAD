@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 mendy-document = { path = "../document" }
+mendy-meshfit = { path = "../meshfit" }
 cadrum = { path = "../../vendor/cadrum", default-features = false }
 glam.workspace = true
 serde_json.workspace = true

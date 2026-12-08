@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/document", "crates/kernel", "crates/photo", "crates/app"]
+members = ["crates/document", "crates/kernel", "crates/photo", "crates/app", "crates/meshfit"]
 exclude = ["vendor/cadrum", "web"]
 
 [workspace.package]
@@ -19,4 +19,7 @@ opt-level = 1
 opt-level = 3
 # The renderer is slow without it, and small to build.
 [profile.dev.package.mendy-photo]
+opt-level = 3
+# Convert Mesh: fitting surfaces is slow without it.
+[profile.dev.package.mendy-meshfit]
 opt-level = 3

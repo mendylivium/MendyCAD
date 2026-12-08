@@ -682,6 +682,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             Repeat::Mirror => ("Mirror Components", Icon::Mirror),
         },
         Draft::Motor(_) => ("Motor", Icon::Motor),
+        Draft::Spring(_) => ("Spring", Icon::Spring),
     };
     let (mut ok, mut no) = pm_header(ui, title, icon);
     if let Some(e) = &error {
@@ -691,6 +692,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         Draft::Mate(d) => mate_fields(ui, &asm, d, cad),
         Draft::Pattern(d) => pattern_fields(ui, &asm, d, cad),
         Draft::Motor(d) => super::motion_ui::motor_fields(ui, &asm, d, cad),
+        Draft::Spring(d) => super::spring::fields(ui, &asm, d, cad),
     };
     // Typing a number ends with Enter, too.
     let typing = ui.ctx().memory(|m| m.focused().is_some());

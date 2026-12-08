@@ -1166,6 +1166,32 @@ mod tests {
     }
 
     #[test]
+    fn an_stl_is_converted_to_round_faces() {
+        let dir = std::env::temp_dir().join(format!("mendy-mesh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("Block.stl").to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [40, 30, 10] }));
+        ai.ok("cylinder", json!({ "base": [20, 15, 10], "axis": "z", "diameter": 12, "height": 20 }));
+        let solid = ai.ok("mass_properties", json!({}))["volume_mm3"].as_f64().unwrap();
+        ai.ok("export", json!({ "path": stl, "overwrite": true }));
+        ai.ok("open_document", json!({ "path": stl, "discard_changes": true }));
+        // As triangles: no round face.
+        assert!(ai.ok("list_faces", json!({ "radius": 6 }))["faces"].as_array().unwrap().is_empty());
+        ai.fails("convert_mesh", json!({ "tolerance": -1 }));
+        let told = ai.ok("convert_mesh", json!({ "tolerance": 0.05 }));
+        assert!(told["converted"].as_str().unwrap_or_default().contains("1 of 1"), "{told}");
+        let round = ai.ok("list_faces", json!({ "radius": 6 }));
+        assert_eq!(round["faces"].as_array().unwrap().len(), 1, "{round}");
+        let all = ai.ok("list_faces", json!({}));
+        assert!(all["count"].as_u64().unwrap() <= 12, "{all}");
+        let v = ai.ok("mass_properties", json!({}))["volume_mm3"].as_f64().unwrap();
+        assert!((v - solid).abs() < 0.005 * solid, "{v} vs {solid}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn transparent_component_is_seen_and_clicked_through() {
         let dir = std::env::temp_dir().join(format!("mendy-see-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1381,6 +1407,47 @@ mod tests {
         let after = tip(&mut ai);
         let r = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1]).sqrt();
         assert!((r(before) - r(after)).abs() < 0.5 && (before[0] - after[0]).abs() > 30.0, "{before:?} {after:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_spring_is_compressed_as_a_motor_moves_its_end() {
+        let dir = std::env::temp_dir().join(format!("mendy-spring-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        for (name, size) in [("Base.mendy", [60, 20, 10]), ("Slider.mendy", [10, 20, 10])] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("box", json!({ "corner": [0, -10, 0], "size": size }));
+            ai.ok("save_document", json!({ "path": file(name), "overwrite": true }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Slider.mendy"), "position": [80, 0, 0] }));
+        // Ends: the base's right side (x 60) and the slider's left side (x 80).
+        ai.fails("add_spring", json!({ "a": { "face": [60, 0, 5] }, "b": { "face": [60, 0, 5] } }));
+        let made = ai.ok("add_spring", json!({ "a": { "face": [60, 0, 5] }, "b": { "face": [80, 0, 5] }, "diameter": 12, "wire": 1.5, "stiffness": 2 }));
+        assert_eq!(made["created"], "Spring1", "{made}");
+        let l0 = made["springs"][0]["length"].as_f64().unwrap();
+        assert!((l0 - 20.0).abs() < 1e-6 && made["springs"][0]["force_n"].as_f64().unwrap().abs() < 1e-6, "{made}");
+        // Its picture: a coil between them.
+        let mesh = ai.0.springs.clone().expect("a spring is drawn");
+        let xs: Vec<f32> = mesh.positions.iter().map(|p| p[0]).collect();
+        let (lo, hi) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
+        assert!((lo - 60.0).abs() < 0.1 && (hi - 80.0).abs() < 0.1, "{lo} {hi}");
+        // The motor pushes the slider 8 mm toward the base.
+        ai.ok("add_motor", json!({ "kind": "linear", "on": { "face": [80, 0, 5] }, "profile": "distance", "value": 8, "duration": 1 }));
+        let m = ai.ok("run_motion", json!({ "duration": 1, "fps": 10, "times": [0, 1], "show_at": 1 }));
+        assert!(m["stopped"].is_null(), "{m}");
+        let at = |i: usize| (m["at"][i]["springs"][0]["length"].as_f64().unwrap(), m["at"][i]["springs"][0]["force_n"].as_f64().unwrap());
+        let ((a, fa), (b, fb)) = (at(0), at(1));
+        assert!((a - 20.0).abs() < 1e-3 && fa.abs() < 1e-3, "{m}");
+        assert!(((a - b).abs() - 8.0).abs() < 0.01, "{m}");
+        assert!((fb - 2.0 * (20.0 - b)).abs() < 1e-6, "{m}");
+        // Shown at 1 s: the coil is as long as the spring is then.
+        let mesh = ai.0.springs.clone().unwrap();
+        let hi = mesh.positions.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+        assert!((hi as f64 - (60.0 + b)).abs() < 0.1, "{hi} {b}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

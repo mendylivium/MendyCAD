@@ -114,6 +114,86 @@ pub struct Motor {
     pub suppressed: bool,
 }
 
+/// A coil spring between two components, or a component and the assembly.
+/// The study is kinematic: the spring does not push. It is drawn between its
+/// ends and gets shorter and longer as they move, and its force is known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Spring {
+    pub id: u32,
+    pub name: String,
+    /// Its ends: a face, an edge or a vertex each; a round one holds it at
+    /// its middle.
+    pub a: MateRef,
+    pub b: MateRef,
+    /// Mean diameter of the coils, mm.
+    pub diameter: f64,
+    /// Diameter of the wire, mm.
+    pub wire: f64,
+    /// Turns between the closed end turns.
+    pub coils: f64,
+    /// Length without load, mm.
+    pub free_length: f64,
+    /// Spring rate, N/mm.
+    pub stiffness: f64,
+    #[serde(default)]
+    pub suppressed: bool,
+}
+
+/// Where a spring is held on a face, an edge or a vertex.
+pub fn end_of(g: &Geom) -> DVec3 {
+    match *g {
+        Geom::Point(p) | Geom::Line(p, _) | Geom::Plane(p, _) | Geom::Cylinder(p, ..) | Geom::Circle(p, ..) | Geom::Sphere(p, _) => p,
+        Geom::Frame(f) => f.t,
+    }
+}
+
+/// Turns at each end, closed (touching), on which it stands.
+pub const END_TURNS: f64 = 1.0;
+
+impl Spring {
+    /// Fully compressed: every turn touching.
+    pub fn solid_length(&self) -> f64 {
+        (self.coils + 2.0 * END_TURNS + 1.0) * self.wire
+    }
+
+    /// The force it pushes its ends apart with at this length, N (negative:
+    /// pulled together). Past solid it pushes as at solid.
+    pub fn force(&self, length: f64) -> f64 {
+        self.stiffness * (self.free_length - length.max(self.solid_length()))
+    }
+
+    /// The middle line of its wire from `p0` to `p1`, `per_turn` points a
+    /// turn: a closed turn at each end, the coils evenly between. Shorter
+    /// than solid it is solid, standing on `p0`.
+    pub fn path(&self, p0: DVec3, p1: DVec3, per_turn: usize) -> Vec<DVec3> {
+        let along = p1 - p0;
+        let z = along.normalize_or(DVec3::Z);
+        let x = z.any_orthonormal_vector();
+        let y = z.cross(x);
+        let (w, r) = (self.wire.max(1e-6), self.diameter.max(self.wire) / 2.0);
+        let ends = END_TURNS * w;
+        // What the coils rise in all, between the end turns.
+        let rise = (along.length() - w - 2.0 * ends).max(self.coils * w);
+        let turns = self.coils + 2.0 * END_TURNS;
+        let n = ((turns * per_turn.max(3) as f64).ceil() as usize).max(2);
+        (0..=n)
+            .map(|i| {
+                let k = turns * i as f64 / n as f64;
+                let h = w / 2.0
+                    + if k < END_TURNS {
+                        k * w
+                    } else if k < END_TURNS + self.coils {
+                        ends + (k - END_TURNS) / self.coils.max(1e-9) * rise
+                    } else {
+                        ends + rise + (k - END_TURNS - self.coils) * w
+                    };
+                let a = k * std::f64::consts::TAU;
+                p0 + z * h + (x * a.cos() + y * a.sin()) * r
+            })
+            .collect()
+    }
+}
+
 /// How a key is reached from the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ease {
@@ -196,6 +276,8 @@ pub struct Study {
     /// Pictures per second.
     pub fps: f64,
     pub motors: Vec<Motor>,
+    #[serde(default)]
+    pub springs: Vec<Spring>,
     pub keys: Vec<Key>,
     pub mode: Mode,
     /// View keys move the view.
@@ -204,7 +286,7 @@ pub struct Study {
 
 impl Study {
     pub fn new(id: u32, name: String) -> Study {
-        Study { id, name, duration: 5.0, fps: 30.0, motors: vec![], keys: vec![], mode: Mode::Once, views: true }
+        Study { id, name, duration: 5.0, fps: 30.0, motors: vec![], springs: vec![], keys: vec![], mode: Mode::Once, views: true }
     }
 
     pub fn frames(&self) -> usize {
@@ -257,6 +339,7 @@ impl Study {
         for m in &mut self.motors {
             m.relative = m.relative.filter(|c| comp(*c));
         }
+        self.springs.retain(|s| [s.a.comp, s.b.comp].into_iter().all(|c| c.is_none_or(comp)));
         self.keys.retain(|k| match k.on {
             Target::View | Target::Explode => true,
             Target::Place(c) | Target::Look(c) => comp(c),
@@ -555,5 +638,47 @@ impl Sim {
     /// Does everything hold as it is now?
     pub fn holds(&self) -> bool {
         errors(&self.bodies, &self.ties).iter().all(|e| *e < HOLDS)
+    }
+}
+
+#[cfg(test)]
+mod spring_tests {
+    use super::*;
+    use crate::assembly::Geo;
+
+    fn spring() -> Spring {
+        let end = MateRef { comp: None, geo: Geo::Origin };
+        Spring { id: 1, name: "Spring1".into(), a: end, b: end, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 60.0, stiffness: 1.5, suppressed: false }
+    }
+
+    #[test]
+    fn its_wire_runs_from_end_to_end_and_round_its_axis() {
+        let s = spring();
+        let (p0, p1) = (DVec3::new(5.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 60.0));
+        let path = s.path(p0, p1, 24);
+        // It stands on one end and touches the other.
+        assert!((path[0].z - 1.0).abs() < 1e-9 && (path.last().unwrap().z - 59.0).abs() < 1e-9, "{:?} {:?}", path[0], path.last());
+        // Every point is on the coil's radius.
+        assert!(path.iter().all(|p| ((p - DVec3::new(5.0, 0.0, p.z)).length() - 10.0).abs() < 1e-9));
+        // Turns: coils and the two closed ones.
+        assert_eq!(path.len(), 10 * 24 + 1);
+    }
+
+    #[test]
+    fn compressed_it_is_shorter_and_pushes() {
+        let s = spring();
+        let (a, b) = (DVec3::ZERO, DVec3::Z);
+        let free = s.path(a, b * 60.0, 24);
+        let short = s.path(a, b * 40.0, 24);
+        assert!((short.last().unwrap().z - 39.0).abs() < 1e-9);
+        // The closed ends keep their pitch; the coils between are closer.
+        assert!((free[24].z - short[24].z).abs() < 1e-9);
+        assert!(short[24 * 5].z < free[24 * 5].z);
+        assert!((s.force(40.0) - 30.0).abs() < 1e-9);
+        assert!((s.force(70.0) + 15.0).abs() < 1e-9);
+        // No shorter than solid: 11 wires.
+        let solid = s.path(a, b * 5.0, 24);
+        assert!((solid.last().unwrap().z - 21.0).abs() < 1e-9, "{}", solid.last().unwrap().z);
+        assert!((s.force(5.0) - s.force(22.0)).abs() < 1e-9);
     }
 }

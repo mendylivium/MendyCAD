@@ -37,5 +37,6 @@ std::unique_ptr<TopoDS_Solid> make_wrapped(double ox, double oy, double oz, doub
 
 // A body of triangles that share their points; flat parts become one face.
 std::unique_ptr<std::vector<TopoDS_Solid>> make_mesh_body(rust::Slice<const double> points, rust::Slice<const uint32_t> triangles);
+std::unique_ptr<std::vector<TopoDS_Solid>> make_brep_body(rust::Slice<const double> vertices, rust::Slice<const double> edge_data, rust::Slice<const uint32_t> edge_at, rust::Slice<const double> face_data, rust::Slice<const uint32_t> face_at, double tolerance);
 
 } // namespace cadrum

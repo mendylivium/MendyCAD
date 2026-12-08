@@ -51,6 +51,7 @@ pub enum Icon {
     Rotate,
     Scale,
     Helix,
+    Spring,
     Sweep,
     SweepCut,
     Loft,
@@ -569,6 +570,14 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Helix => {
             let pts: Vec<Pos2> = (0..=60).map(|i| { let t = i as f32 / 60.0; let a = t * 4.0 * std::f32::consts::TAU; p(r, 0.5 + 0.34 * a.cos(), 0.9 - 0.8 * t - 0.06 * a.sin()) }).collect();
             painter.add(Shape::line(pts, blue));
+        }
+        Icon::Spring => {
+            // A coil between two plates.
+            let plate = Stroke::new((r.width() / 10.0).max(1.5), ink.color);
+            painter.line_segment([p(r, 0.12, 0.1), p(r, 0.88, 0.1)], plate);
+            painter.line_segment([p(r, 0.12, 0.9), p(r, 0.88, 0.9)], plate);
+            let pts: Vec<Pos2> = (0..=48).map(|i| { let t = i as f32 / 48.0; let a = t * 5.0 * std::f32::consts::TAU; p(r, 0.5 + 0.3 * a.cos(), 0.16 + 0.68 * t) }).collect();
+            painter.add(Shape::line(pts, Stroke::new((r.width() / 12.0).max(1.4), Color32::from_rgb(70, 110, 170))));
         }
         Icon::Sweep | Icon::SweepCut => {
             let c = if icon == Icon::Sweep { YELLOW } else { BODY };

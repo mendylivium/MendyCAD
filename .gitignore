@@ -12,3 +12,4 @@ web/browser.log
 /pkg/
 /.env
 /.build.lock
+/out/

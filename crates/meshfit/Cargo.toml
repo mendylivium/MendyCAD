@@ -1,0 +1,15 @@
+[package]
+name = "mendy-meshfit"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+description = "Untessellator's geometry: a triangle mesh painted into faces, fitted planes, cylinders, cones, spheres and tori, and rebuilt as a solid's faces, edges and vertices"
+
+[dependencies]
+
+[features]
+# Upstream spreads its work over rayon with this; here it runs on one thread.
+parallel = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("parallel"))'] }

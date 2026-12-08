@@ -4163,8 +4163,13 @@ dependencies = [
  "cadrum",
  "glam 0.33.12",
  "mendy-document",
+ "mendy-meshfit",
  "serde_json",
 ]
+
+[[package]]
+name = "mendy-meshfit"
+version = "0.8.3"
 
 [[package]]
 name = "mendy-photo"

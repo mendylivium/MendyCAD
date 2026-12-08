@@ -5,6 +5,7 @@ pub mod pack;
 mod input;
 mod motion;
 mod motion_ui;
+mod spring;
 mod ui;
 mod video;
 
@@ -31,6 +32,8 @@ pub use motion::{add_key, add_motor, calculate_now, motor_ref, show_time};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::places_at;
 pub use motion_ui::{motion_panel, tabs};
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
+pub use spring::{add as add_spring, fresh as new_spring, state as springs_now};
 pub use video::record;
 
 /// Bring the first motion study to the front (automation).
@@ -106,6 +109,7 @@ enum Draft {
     Mate(MateDraft),
     Pattern(PatternDraft),
     Motor(motion_ui::MotorDraft),
+    Spring(spring::SpringDraft),
 }
 
 struct Pm {
@@ -908,6 +912,7 @@ impl Asm {
             }
             Draft::Pattern(_) => {}
             Draft::Motor(d) => pm.made = motion_ui::make_motor(self, d),
+            Draft::Spring(d) => pm.made = spring::make(self, d),
         }
         self.pm = Some(pm);
     }
@@ -1214,6 +1219,8 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         l.material = m;
     }
     cad.out_version += 1;
+    cad.springs = spring::mesh(asm);
+    cad.springs_version += 1;
     asm.spans = spans;
 }
 
@@ -1345,11 +1352,14 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
             }
             cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
         }
-        Draft::Motor(_) => {}
+        Draft::Motor(_) | Draft::Spring(_) => {}
     }
     asm.a = preview;
     if let Draft::Motor(d) = &mut pm.draft {
         motion_ui::pick_motor(asm, cad, d, s);
+    }
+    if let Draft::Spring(d) = &mut pm.draft {
+        spring::pick(asm, cad, d, s);
     }
     asm.pm = Some(pm);
     cad.needs_rebuild = true;

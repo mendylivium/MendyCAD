@@ -427,6 +427,9 @@ pub struct Loading {
     pub feature: Option<mendy_document::FeatureId>,
     /// The document was just opened: Cancel gives up opening it.
     pub opening: bool,
+    /// Work on another thread that Cancel stops (Convert Mesh, a mesh read
+    /// with its surfaces recognized): it tells how far it has got.
+    pub watch: Option<mendy_kernel::import::Watch>,
 }
 
 impl Loading {
@@ -474,6 +477,9 @@ pub struct Cad {
     /// Edges of the yellow preview, so its shape can be seen.
     pub preview_lines: Vec<Vec<DVec3>>,
     pub preview_version: u64,
+    /// The springs of the motion study, as they are drawn now.
+    pub springs: Option<RenderMesh>,
+    pub springs_version: u64,
     /// The sketch a feature command was started from: cancelling the
     /// command goes back into it, as in SolidWorks.
     pub pm_from_sketch: Option<FeatureId>,
@@ -560,6 +566,8 @@ pub struct Cad {
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
     pub notice: Option<crate::import_ui::Notice>,
+    /// Tools > Convert Mesh is open, with this tolerance (mm).
+    pub convert_mesh: Option<f64>,
     /// Sketch-space cursor position (status bar).
     pub cursor_sk: Option<DVec2>,
     pub rename: Option<(FeatureId, String)>,
@@ -700,6 +708,8 @@ impl Default for Cad {
             preview_tool: None,
             preview_lines: vec![],
             preview_version: 0,
+            springs: None,
+            springs_version: 0,
             pm_from_sketch: None,
             sketch: None,
             pm: None,
@@ -731,6 +741,7 @@ impl Default for Cad {
             donate_qr: false,
             options: None,
             notice: None,
+            convert_mesh: None,
             prompt: None,
             answers: vec![],
             pending: None,
