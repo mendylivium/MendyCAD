@@ -731,37 +731,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             }
             table(&mut p, i.pos, th * 0.85, &rows);
         }
-        Kind::BodyTable if !s.out.labels.is_empty() => {
-            let mut rows = vec![["ITEM NO.", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY."].map(String::from).to_vec()];
-            for (n, (b, count)) in bodies(s).into_iter().enumerate() {
-                let Some(l) = s.out.labels.get(b) else { continue };
-                let (number, description, material) = bom_row(s, l);
-                rows.push(vec![(n + 1).to_string(), number, description, material, count.to_string()]);
-            }
-            table(&mut p, i.pos, th * 0.85, &rows);
-        }
-        Kind::BodyTable => {
-            let mut rows = vec![["ITEM", "NAME", "QTY", "MATERIAL", "MASS (g)"].map(String::from).to_vec()];
-            let material = s.doc.material.clone().unwrap_or_default();
-            let density = mendy_document::extra::MATERIALS.iter().find(|m| m.0 == material).map_or(0.0, |m| m.1) * 1e-6;
-            for (n, (b, count)) in bodies(s).into_iter().enumerate() {
-                if let Some(l) = s.out.labels.get(b) {
-                    let name = l.name.rsplit_once('<').map_or(l.name.as_str(), |x| x.0).to_string();
-                    // A subassembly has bodies of several materials.
-                    let own: Vec<(&Option<String>, f64)> = s.out.labels.iter().zip(&s.out.bodies).filter(|(x, _)| x.comp == l.comp).map(|(x, b)| (&x.material, b.volume)).collect();
-                    let density = |m: &Option<String>| mendy_document::extra::MATERIALS.iter().find(|x| m.as_deref() == Some(x.0)).map_or(0.0, |x| x.1) * 1e-6;
-                    let material = if own.iter().all(|o| *o.0 == l.material) { l.material.clone().unwrap_or_default() } else { String::new() };
-                    let grams: f64 = own.iter().map(|(m, v)| density(m) * v).sum();
-                    let mass = if grams > 0.0 { fmt(grams * count as f64, 2) } else { "-".into() };
-                    rows.push(vec![(n + 1).to_string(), name, count.to_string(), material, mass]);
-                    continue;
-                }
-                let name = s.doc.get(s.out.bodies[b].feature).map_or(String::new(), |f| f.name.clone());
-                let mass = if density > 0.0 { fmt(s.out.bodies[b].volume * density * count as f64, 2) } else { "-".into() };
-                rows.push(vec![(n + 1).to_string(), name, count.to_string(), material.clone(), mass]);
-            }
-            table(&mut p, i.pos, th * 0.85, &rows);
-        }
+        Kind::BodyTable => table(&mut p, i.pos, th * 0.85, &body_rows(s)),
         Kind::Line { pts, style } => {
             let (width, dash) = match style {
                 LineStyle::Thin => (THIN, Dash::Solid),
@@ -1261,14 +1231,15 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<(DimKey, DVec2)> 
                 // On the nearer side of the view (the other may have a view
                 // beside it), unless that runs off the sheet's frame.
                 let paper = sheet.paper.size();
-                let on_sheet = |away: DVec2| {
-                    let p = w.to_sheet(base + away * (reach_of(away) + 30.0 / a.k), a.k);
-                    p.x > 15.0 && p.y > 15.0 && p.x < paper.x - 15.0 && p.y < paper.y - 15.0
+                let earlier = out.iter().filter(|(k, _): &&(DimKey, DVec2)| matches!(s.doc.get(k.feature).map(|f| &f.kind), Some(FeatureKind::Extrude { .. }))).count();
+                // How far inside the sheet's frame this lane of dimensions would stay.
+                let margin = |away: DVec2| {
+                    let p = w.to_sheet(base + away * (reach_of(away) + (20.0 + 9.0 * earlier as f64) / a.k), a.k);
+                    (p.x - 15.0).min(p.y - 15.0).min(paper.x - 15.0 - p.x).min(paper.y - 15.0 - p.y)
                 };
                 let near = if reach_of(side) < reach_of(-side) { side } else { -side };
-                let away = if on_sheet(near) || !on_sheet(-near) { near } else { -near };
+                let away = if margin(near) >= 0.0 || margin(near) >= margin(-near) { near } else { -near };
                 let reach = reach_of(away);
-                let earlier = out.iter().filter(|(k, _): &&(DimKey, DVec2)| matches!(s.doc.get(k.feature).map(|f| &f.kind), Some(FeatureKind::Extrude { .. }))).count();
                 let at = base + away * (reach + (12.0 + 9.0 * earlier as f64) / a.k);
                 let key = DimKey { feature: f.id, index: 1 };
                 if model_dim(s, &a, key, at).is_some() {
@@ -1294,7 +1265,26 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<(DimKey, DVec2)> 
             }
         }
     }
+    spread(&mut out, (shown.p.lo + shown.p.hi) / 2.0, a.k);
     out
+}
+
+/// Texts of dimensions put where another already is are moved on, away
+/// from the middle of the view, until they stand clear (a value is up to
+/// about 14 × 4.5 mm on the sheet).
+fn spread(out: &mut [(DimKey, DVec2)], middle: DVec2, k: f64) {
+    let (w, h) = (14.0 / k, 4.5 / k);
+    for i in 1..out.len() {
+        let mut p = out[i].1;
+        let dir = (p - middle).normalize_or(DVec2::Y);
+        for _ in 0..30 {
+            if !out[..i].iter().any(|(_, q)| (q.x - p.x).abs() < w && (q.y - p.y).abs() < h) {
+                break;
+            }
+            p += dir * (3.0 / k);
+        }
+        out[i].1 = p;
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1389,6 +1379,48 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
 }
 
 /// `at`: the upper left corner.
+/// The rows of the Bill of Materials (an assembly) or of the bodies (a part).
+pub fn body_rows(s: &Source) -> Vec<Vec<String>> {
+    if !s.out.labels.is_empty() {
+        let mut rows = vec![["ITEM NO.", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY."].map(String::from).to_vec()];
+        for (n, (b, count)) in bodies(s).into_iter().enumerate() {
+            let Some(l) = s.out.labels.get(b) else { continue };
+            let (number, description, material) = bom_row(s, l);
+            rows.push(vec![(n + 1).to_string(), number, description, material, count.to_string()]);
+        }
+        return rows;
+    }
+    {
+        let mut rows = vec![["ITEM", "NAME", "QTY", "MATERIAL", "MASS (g)"].map(String::from).to_vec()];
+        let material = s.doc.material.clone().unwrap_or_default();
+        let density = mendy_document::extra::MATERIALS.iter().find(|m| m.0 == material).map_or(0.0, |m| m.1) * 1e-6;
+        for (n, (b, count)) in bodies(s).into_iter().enumerate() {
+            if let Some(l) = s.out.labels.get(b) {
+                let name = l.name.rsplit_once('<').map_or(l.name.as_str(), |x| x.0).to_string();
+                // A subassembly has bodies of several materials.
+                let own: Vec<(&Option<String>, f64)> = s.out.labels.iter().zip(&s.out.bodies).filter(|(x, _)| x.comp == l.comp).map(|(x, b)| (&x.material, b.volume)).collect();
+                let density = |m: &Option<String>| mendy_document::extra::MATERIALS.iter().find(|x| m.as_deref() == Some(x.0)).map_or(0.0, |x| x.1) * 1e-6;
+                let material = if own.iter().all(|o| *o.0 == l.material) { l.material.clone().unwrap_or_default() } else { String::new() };
+                let grams: f64 = own.iter().map(|(m, v)| density(m) * v).sum();
+                let mass = if grams > 0.0 { fmt(grams * count as f64, 2) } else { "-".into() };
+                rows.push(vec![(n + 1).to_string(), name, count.to_string(), material, mass]);
+                continue;
+            }
+            let name = s.doc.get(s.out.bodies[b].feature).map_or(String::new(), |f| f.name.clone());
+            let mass = if density > 0.0 { fmt(s.out.bodies[b].volume * density * count as f64, 2) } else { "-".into() };
+            rows.push(vec![(n + 1).to_string(), name, count.to_string(), material.clone(), mass]);
+        }
+        rows
+    }
+}
+
+/// How large a table of these rows is, with text `h` high: width and height.
+pub fn table_extent(rows: &[Vec<String>], h: f64) -> DVec2 {
+    let n = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let wide: f64 = (0..n).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| text_width(t, h)).fold(h * 3.0, f64::max) + h * 1.4).sum();
+    v(wide, h * 2.0 * rows.len() as f64)
+}
+
 fn table(p: &mut Pen, at: DVec2, h: f64, rows: &[Vec<String>]) {
     let n = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     let wide: Vec<f64> = (0..n).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| text_width(t, h)).fold(h * 3.0, f64::max) + h * 1.4).collect();
@@ -1500,5 +1532,25 @@ fn weld(p: &mut Pen, k: Weld, m: DVec2, side: f64, th: f64) {
         }
         Weld::Plug => p.path(vec![q(-0.6, 0.0), q(-0.6, 0.6), q(0.6, 0.6), q(0.6, 0.0)], THIN, Dash::Solid),
         Weld::Spot => p.circle(q(0.0, 0.5), h * 0.45),
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+
+    #[test]
+    fn dimension_texts_do_not_lie_on_one_another() {
+        let key = |index| DimKey { feature: mendy_document::FeatureId(1), index };
+        let mut out = vec![(key(0), v(10.0, 10.0)), (key(1), v(11.0, 10.5)), (key(2), v(10.5, 9.8)), (key(3), v(-30.0, 0.0))];
+        spread(&mut out, v(0.0, 0.0), 1.0);
+        for i in 0..out.len() {
+            for j in 0..i {
+                let (p, q) = (out[i].1, out[j].1);
+                assert!((p.x - q.x).abs() >= 14.0 || (p.y - q.y).abs() >= 4.5, "{p} {q}");
+            }
+        }
+        // One that was clear stays where it was.
+        assert_eq!(out[3].1, v(-30.0, 0.0));
     }
 }

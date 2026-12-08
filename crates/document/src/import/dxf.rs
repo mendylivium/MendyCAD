@@ -476,6 +476,67 @@ fn draw(shapes: &[Shape]) -> (Sketch, usize, bool) {
     (s, count, fixed)
 }
 
+/// Save Sketch as DXF: the lines, circles and arcs of a sketch as they are,
+/// splines and ellipses as polylines, in millimetres. Construction geometry
+/// goes on a layer of its own; points and model references are left out.
+pub fn write(s: &Sketch) -> String {
+    let mut out = String::new();
+    let mut put = |code: i32, v: String| {
+        out += &format!("{code}\r\n{v}\r\n");
+    };
+    for (c, v) in [(0, "SECTION"), (2, "HEADER"), (9, "$INSUNITS"), (70, "4"), (0, "ENDSEC"), (0, "SECTION"), (2, "ENTITIES")] {
+        put(c, v.to_string());
+    }
+    let n = |v: f64| format!("{v:.6}");
+    let deg = |v: DVec2| v.y.atan2(v.x).to_degrees().rem_euclid(360.0);
+    for (e, x) in s.live_entities() {
+        if x.reference.is_some() || x.plane.is_some() {
+            continue;
+        }
+        let layer = if x.construction { "CONSTRUCTION" } else { "0" };
+        match x.kind {
+            EntityKind::Point { .. } => {}
+            EntityKind::Line { a, b } => {
+                let (a, b) = (s.p(a), s.p(b));
+                put(0, "LINE".into());
+                put(8, layer.into());
+                for (c, v) in [(10, a.x), (20, a.y), (30, 0.0), (11, b.x), (21, b.y), (31, 0.0)] {
+                    put(c, n(v));
+                }
+            }
+            EntityKind::Circle { center, radius } => {
+                let c = s.p(center);
+                put(0, "CIRCLE".into());
+                put(8, layer.into());
+                for (k, v) in [(10, c.x), (20, c.y), (30, 0.0), (40, radius)] {
+                    put(k, n(v));
+                }
+            }
+            EntityKind::Arc { center, start, end } => {
+                let c = s.p(center);
+                put(0, "ARC".into());
+                put(8, layer.into());
+                for (k, v) in [(10, c.x), (20, c.y), (30, 0.0), (40, s.p(start).distance(c)), (50, deg(s.p(start) - c)), (51, deg(s.p(end) - c))] {
+                    put(k, n(v));
+                }
+            }
+            EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => {
+                let pts = crate::sketch_ops::entity_samples(s, e);
+                for w in pts.windows(2) {
+                    put(0, "LINE".into());
+                    put(8, layer.into());
+                    for (c, v) in [(10, w[0].x), (20, w[0].y), (30, 0.0), (11, w[1].x), (21, w[1].y), (31, 0.0)] {
+                        put(c, n(v));
+                    }
+                }
+            }
+        }
+    }
+    put(0, "ENDSEC".into());
+    put(0, "EOF".into());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +583,20 @@ mod tests {
         assert!((area(&s) - want).abs() < 0.01 * want, "{} {want}", area(&s));
         let lo = made.iter().flat_map(|e| s.entity_points(*e)).map(|p| s.p(p)).fold(DVec2::splat(f64::MAX), DVec2::min);
         assert!((lo - DVec2::new(100.0, 50.0)).length() < 1e-6, "{lo}");
+        // Free to move: the sketch is under defined.
+        s.solve();
+        assert_eq!(s.state(), crate::sketch::DefinitionState::UnderDefined);
+    }
+
+    #[test]
+    fn written_and_read_back() {
+        // The slot and a circle, written out and read again: the same.
+        let r = read(&file(4, "", "0 LINE 10 0 20 0 11 20 21 0 0 LINE 10 20 20 10 11 0 21 10 0 ARC 10 20 20 5 40 5 50 270 51 90 0 ARC 10 0 20 5 40 5 50 90 51 270 0 CIRCLE 10 50 20 5 40 3")).unwrap();
+        let text = write(&r.sketch);
+        let back = read(text.as_bytes()).unwrap();
+        assert_eq!(back.count, 5);
+        assert!((area(&back.sketch) - area(&r.sketch)).abs() < 1e-6, "{} {}", area(&back.sketch), area(&r.sketch));
+        assert_eq!(crate::profile::regions(&back.sketch).len(), 2);
     }
 
     #[test]

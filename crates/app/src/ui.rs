@@ -190,7 +190,6 @@ pub fn ui_system(
     }
     if !compact {
         crate::hardware::pane(&mut root, &mut cad);
-        crate::task_pane::looks(&mut root, &mut cad);
     }
     if assembly {
         // The menus may have closed it.
@@ -231,6 +230,9 @@ pub fn ui_system(
     // thread while the model is built or previewed: they come back after.
     if !recording && !cad.lent {
         crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
+        if cad.intersect_now {
+            crate::picture_ui::intersection_curve(&mut cad, &kernel.0);
+        }
     }
     crate::extra_ui::dialogs(&ctx, &mut cad);
     crate::bodies::window(&ctx, &mut cad);
@@ -494,6 +496,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Tapered Helix / Spiral...", CadCmd::Extra(mendy_document::extra::ExtraKind::TaperHelix));
                         cmd_item(ui, cad, "Curve Through XYZ Points...", CadCmd::Extra(mendy_document::extra::ExtraKind::Curve));
                         cmd_item(ui, cad, "Split Line...", CadCmd::Extra(mendy_document::extra::ExtraKind::SplitLine));
+                        cmd_item(ui, cad, "Projected...", CadCmd::Extra(mendy_document::extra::ExtraKind::ProjectedCurve));
                     });
                     ui.menu_button("       Reference Geometry", |ui| {
                         cmd_item(ui, cad, "Plane...", CadCmd::RefPlane);
@@ -555,6 +558,14 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         }
                         if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Insert DXF...").on_hover_text("Adds the lines and curves of a DXF file to the open sketch.").clicked() {
                             crate::picture_ui::start_dxf(cad);
+                            ui.close();
+                        }
+                        if crate::icons::menu_item_on(ui, cad.sketch.is_some(), "Intersection Curve").on_hover_text("Sketch lines where the sketch plane cuts the model.").clicked() {
+                            cad.intersect_now = true;
+                            ui.close();
+                        }
+                        if crate::icons::menu_item(ui, "Save Sketch as DXF...").on_hover_text("The open or selected sketch, as a DXF file.").clicked() {
+                            crate::picture_ui::save_sketch_dxf(cad);
                             ui.close();
                         }
                     });
@@ -761,7 +772,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
             ui.separator();
             flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Plane, "Plane Through\nReferences", Act::Cmd(C::Extra(X::PlaneThrough)), "A plane through three points, an edge and a point, two edges, or a point or edge and a plane."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
-            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two.")]);
+            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Curve, "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
         CmTab::Sketch => {
@@ -902,6 +913,12 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             ui.separator();
             if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds bodies that overlap.") {
                 cad.eval.clash = !cad.eval.clash;
+            }
+            if b(ui, Icon::Measure, "Clearance\nVerification", cad.eval.clearance, "Finds bodies nearer to each other than a clearance.") {
+                cad.eval.clearance = !cad.eval.clearance;
+            }
+            if b(ui, Icon::Part, "Compare\nDocuments", cad.eval.compared.is_some(), "What this part has that another version of it has not, and the other way round.") {
+                crate::evaluate::start_compare(cad);
             }
             if b(ui, Icon::Check2, "Check", cad.eval.check, "Looks for problems in the geometry.") {
                 cad.eval.check = !cad.eval.check;
@@ -1309,6 +1326,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::PlaneAngle | X::PlaneMid | X::PlaneNormal | X::PlaneThrough => Icon::Plane,
         X::Draft => Icon::Draft,
         X::SplitLine => Icon::SplitLine,
+        X::ProjectedCurve => Icon::Curve,
         X::RefPoint => Icon::RefPoint,
         X::CoordSys => Icon::CoordSys,
         X::Member => Icon::Member,
@@ -3190,18 +3208,17 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
             }
             changed |= ui.checkbox(&mut cad.offset_chain, "Select chain").changed();
             ui.add_enabled(!cad.offset_silhouette, egui::Checkbox::new(&mut cad.offset_both, "Bi-directional"));
-            // Both sides of an open chain, closed at its ends.
-            if cad.offset_both && !cad.offset_silhouette {
-                ui.indent("offset_cap", |ui| {
-                    ui.checkbox(&mut cad.offset_cap, "Cap ends");
-                    ui.add_enabled_ui(cad.offset_cap, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut cad.offset_cap_arcs, true, "Arcs");
-                            ui.radio_value(&mut cad.offset_cap_arcs, false, "Lines");
-                        });
+            // An open chain closed at its ends: between the two offsets, or
+            // (one direction) between it and its offset.
+            ui.add_enabled_ui(!cad.offset_silhouette, |ui| {
+                ui.checkbox(&mut cad.offset_cap, "Cap ends").on_hover_text("Closes the ends of an open chain with arcs or lines, so it makes a closed profile.");
+                ui.add_enabled_ui(cad.offset_cap, |ui| {
+                    ui.indent("offset_cap", |ui| {
+                        ui.radio_value(&mut cad.offset_cap_arcs, true, "Arcs");
+                        ui.radio_value(&mut cad.offset_cap_arcs, false, "Lines");
                     });
                 });
-            }
+            });
             ui.checkbox(&mut cad.offset_silhouette, "Outer silhouette").on_hover_text("Only one outline around everything picked: no holes, and no lines where the offsets overlap. Good for the base of a keychain.");
             let hint = if cad.offset_silhouette { "Click all the letters or faces that it should go around." } else { if ts.offset_picks.is_empty() && !ts.offset_shapes.is_empty() { "Click more faces or text. Reverse goes inwards." } else { "Click beside the entities to choose the side." } };
             ui.label(egui::RichText::new(hint).weak());
@@ -3967,6 +3984,7 @@ fn relation_glyph(c: &Constraint) -> Option<&'static str> {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &mut Cad, vi: &ViewInfo, viz: &SnapViz, labels: &mut DimLabels) {
+    crate::extra_ui::sketch3d_overlay(painter, cad, vi);
     // Plane names
     let waiting = crate::scene::waiting_for_plane(cad);
     for (sel, f, ext) in visible_planes(cad, waiting) {
@@ -4924,9 +4942,11 @@ fn loading_window(ctx: &egui::Context, cad: &mut Cad) {
         return;
     }
     if cancel {
-        // Opening is given up: back to the start page.
-        commands::reset_doc(cad);
-        cad.home = true;
+        // Opening is given up: back to the document before, or the start page.
+        if !crate::tabs::close_front(cad) {
+            commands::reset_doc(cad);
+            cad.home = true;
+        }
         cad.set_status("Opening was cancelled.");
     }
 }

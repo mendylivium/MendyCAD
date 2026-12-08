@@ -39,6 +39,7 @@ mod repair_ui;
 mod scene;
 mod picture_ui;
 mod select;
+mod tabs;
 mod sketch_mode;
 mod task_pane;
 mod splash;
@@ -278,6 +279,11 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             if let Some(id) = cad.doc.features.iter().find(|f| f.name == name).map(|f| f.id) {
                 commands::edit_sketch(&mut cad, id);
             }
+            // Or a new sketch on a standard plane.
+            let std = [("Front Plane", mendy_document::StdPlane::Front), ("Top Plane", mendy_document::StdPlane::Top), ("Right Plane", mendy_document::StdPlane::Right)];
+            if let Some((_, p)) = std.iter().find(|x| x.0 == name) {
+                commands::start_sketch(&mut cad, mendy_document::PlaneRef::Std(*p), state::AfterSketch::None);
+            }
         }
         // A picture or a DXF file put into the open sketch, as if picked:
         // MENDY_PICTURE=<file>, MENDY_DXF=<file>.
@@ -286,6 +292,15 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 platform::deliver(platform::Opened { pick, name, path: Some(path), text: Ok(String::new()), bytes: None });
             }
+        }
+        // Intersection Curve in the open sketch: MENDY_INTERSECT=1.
+        if std::env::var("MENDY_INTERSECT").is_ok() {
+            cad.intersect_now = true;
+        }
+        // Clearance Verification shown: MENDY_CLEARANCE=<mm>.
+        if let Some(c) = std::env::var("MENDY_CLEARANCE").ok().and_then(|v| v.parse().ok()) {
+            cad.eval.clearance = true;
+            cad.eval.clearance_min = c;
         }
         // A feature opened for editing: MENDY_EDIT=<feature name>.
         if let Ok(name) = std::env::var("MENDY_EDIT") {
@@ -328,7 +343,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 title => {
                     use mendy_document::extra::ExtraKind as X;
                     use state::CadCmd as C;
-                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove, X::MoveFace].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
+                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove, X::MoveFace, X::ProjectedCurve].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
                     [C::RevolveBoss, C::RevolveCut, C::Chamfer, C::Shell, C::Split, C::CopyBody, C::Helix, C::SweepBoss, C::SweepCut, C::LoftBoss, C::LoftCut, C::HoleWizard, C::Mirror, C::LinearPattern, C::CircularPattern, C::RefPlane].into_iter().chain(extras).find(|c| c.title() == title)
                 }
             };

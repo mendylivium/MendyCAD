@@ -243,6 +243,18 @@ impl Constraint {
     }
 }
 
+/// One copy of a sketch pattern: where it is put (turned about the point
+/// `center` when there is one), the seed's points and the copy's, and the
+/// entities it is made of.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LinkedCopy {
+    pub place: crate::sketch_ops::Placement,
+    #[serde(default)]
+    pub center: Option<PointId>,
+    pub points: Vec<(PointId, PointId)>,
+    pub entities: Vec<EntityId>,
+}
+
 /// A picture on the sketch plane (Tools > Sketch Tools > Sketch Picture): a
 /// PNG, its lower left corner, size and turn in the sketch, and how much
 /// can be seen through it.
@@ -302,6 +314,9 @@ pub struct Sketch {
     /// Sketch Plane gives it another, instead of jumping to some other face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plane_lost: bool,
+    /// Copies made by sketch patterns, that follow their seeds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<LinkedCopy>,
     /// Sketch Picture: pictures on the sketch plane, to trace over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<SketchPicture>,
@@ -318,7 +333,7 @@ impl Default for Sketch {
 
 impl Sketch {
     pub fn new() -> Self {
-        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, pictures: vec![], report: SolveReport::default() };
+        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, linked: vec![], pictures: vec![], report: SolveReport::default() };
         s.points.push(SketchPoint { pos: DVec2::ZERO, fixed: true, deleted: false });
         s
     }
@@ -449,9 +464,11 @@ impl Sketch {
 
     /// Solve while softly pulling points towards targets (mouse drag).
     pub fn solve_with_drag(&mut self, drag: &[(PointId, DVec2)]) -> bool {
+        self.sync_linked();
         let report = solver::solve(self, drag);
         let ok = report.converged;
         self.report = report;
+        self.sync_linked();
         for i in 0..self.constraints.len() {
             if self.constraints[i].driven && !self.constraints[i].deleted {
                 if let Some(v) = self.measure(&self.constraints[i].kind) {
@@ -461,6 +478,31 @@ impl Sketch {
             }
         }
         ok
+    }
+
+    /// Pattern copies go where their seeds are now. A copy whose seed is
+    /// gone is let free; one that is deleted is forgotten.
+    pub fn sync_linked(&mut self) {
+        let mut links = std::mem::take(&mut self.linked);
+        links.retain(|l| l.entities.iter().any(|e| self.entities.get(*e).is_some_and(|x| !x.deleted)));
+        for l in &mut links {
+            let alive = |s: &Sketch, p: PointId| s.points.get(p).is_some_and(|x| !x.deleted);
+            let center = l.center.filter(|c| alive(self, *c)).map_or(l.place.center, |c| self.points[c].pos);
+            let place = crate::sketch_ops::Placement { center, ..l.place };
+            l.points.retain(|&(s, c)| {
+                if !alive(self, c) {
+                    return false;
+                }
+                if !alive(self, s) {
+                    self.points[c].fixed = false;
+                    return false;
+                }
+                self.points[c].pos = place.apply(self.points[s].pos);
+                true
+            });
+        }
+        links.retain(|l| !l.points.is_empty());
+        self.linked = links;
     }
 
     pub fn state(&self) -> DefinitionState {

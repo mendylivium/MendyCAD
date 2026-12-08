@@ -9,6 +9,7 @@
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
+#include <BRepProj_Projection.hxx>
 #include <gp_Pln.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -1470,6 +1471,47 @@ Bodies offset_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& f
         if (sound) return out;
     }
     throw std::runtime_error("the faces around cannot follow the moved faces");
+}
+
+} // namespace cadrum
+
+namespace cadrum {
+
+// Mendy CAD: Projected Curve. The edges, carried along `dir` (both ways),
+// where they meet the faces.
+std::unique_ptr<std::vector<TopoDS_Edge>> project_edges(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Face>& faces, double dx, double dy, double dz) {
+    if (faces.empty()) throw std::runtime_error("no face to project onto");
+    BRep_Builder b;
+    TopoDS_Compound onto;
+    b.MakeCompound(onto);
+    for (const TopoDS_Face& f : faces) b.Add(onto, f);
+    auto out = std::make_unique<std::vector<TopoDS_Edge>>();
+    const gp_Dir dir(dx, dy, dz);
+    for (const TopoDS_Edge& e : edges) {
+        BRepProj_Projection proj(e, onto, dir);
+        if (!proj.IsDone()) continue;
+        for (TopExp_Explorer x(proj.Shape(), TopAbs_EDGE); x.More(); x.Next()) out->push_back(TopoDS::Edge(x.Current()));
+    }
+    if (out->empty()) throw std::runtime_error("the sketch, carried along its normal, does not meet the faces");
+    return out;
+}
+
+} // namespace cadrum
+
+namespace cadrum {
+
+// Mendy CAD: Clearance Verification. The shortest distance between two
+// bodies, and the two points where it is (six numbers into `pts`).
+double solid_distance(const TopoDS_Solid& a, const TopoDS_Solid& b, rust::Slice<double> pts) {
+    BRepExtrema_DistShapeShape d(a, b);
+    d.Perform();
+    if (!d.IsDone() || d.NbSolution() < 1) throw std::runtime_error("the distance cannot be found");
+    const gp_Pnt p = d.PointOnShape1(1), q = d.PointOnShape2(1);
+    if (pts.size() >= 6) {
+        pts[0] = p.X(); pts[1] = p.Y(); pts[2] = p.Z();
+        pts[3] = q.X(); pts[4] = q.Y(); pts[5] = q.Z();
+    }
+    return d.Value();
 }
 
 } // namespace cadrum

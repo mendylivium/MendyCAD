@@ -43,6 +43,9 @@ pub struct PreviewMesh;
 pub struct HighlightMesh;
 #[derive(Component)]
 pub struct PlanesMesh;
+/// Components made transparent (Change Transparency), drawn see-through.
+#[derive(Component)]
+pub struct SeeThroughMesh;
 
 #[derive(Resource, Default)]
 pub struct SceneCache {
@@ -79,6 +82,12 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, depth_bias: 20.0, ..default() })),
         Transform::IDENTITY,
         PlanesMesh,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.45, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
+        Transform::IDENTITY,
+        SeeThroughMesh,
     ));
     commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 380.0, ..default() });
 
@@ -163,6 +172,7 @@ pub fn sync_meshes(
     mut preview: Query<(&Mesh3d, &mut Visibility), (With<PreviewMesh>, Without<BodyMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
     highlight: Query<&Mesh3d, (With<HighlightMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<PlanesMesh>)>,
     planes: Query<&Mesh3d, (With<PlanesMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>)>,
+    ghost: Query<&Mesh3d, (With<SeeThroughMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
 ) {
     if let Ok((h, mut vis)) = body.single_mut() {
         let version = cad.out_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64);
@@ -171,9 +181,10 @@ pub fn sync_meshes(
             if let Some(mut m) = meshes.get_mut(&h.0) {
                 // Leave out the triangles of hidden bodies.
                 let some = cad.looks.face.iter().enumerate().any(|f| *f.1 > 0 && crate::looks::covered(&cad, f.0));
-                let shown: Option<Vec<usize>> = (some || cad.hidden.contains(&true)).then(|| {
+                let see = cad.see_through.contains(&true);
+                let shown: Option<Vec<usize>> = (some || cad.hidden.contains(&true) || see).then(|| {
                     let faces = &cad.out.mesh.tri_face;
-                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid)) && !crate::looks::covered(&cad, faces[*t])).collect()
+                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid)) && !crate::looks::covered(&cad, faces[*t])).collect()
                 });
                 let colors = if cad.eval.tri_colors.is_empty() { &cad.tint } else { &cad.eval.tri_colors };
                 *m = non_empty(if let Some(s) = &cad.eval.section {
@@ -187,6 +198,19 @@ pub fn sync_meshes(
                 } else {
                     to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None)
                 });
+            }
+        // The transparent ones on their own, faint.
+        let see = cad.see_through.contains(&true);
+            if let Some(mut g) = ghost.single().ok().and_then(|g| meshes.get_mut(&g.0)) {
+                let faces = &cad.out.mesh.tri_face;
+                let tris: Vec<usize> = if see && cad.eval.section.is_none() { (0..faces.len()).filter(|t| cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_see_through(f.solid) && !cad.body_hidden(f.solid))).collect() } else { vec![] };
+                let tint = |t: usize| cad.tint.get(t).copied().unwrap_or([0.6, 0.6, 0.6, 1.0]);
+                let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| {
+                    let c = tint(*t);
+                    [[c[0], c[1], c[2], 0.15]; 3]
+                }).collect::<Vec<[f32; 4]>>());
+                *g = non_empty(mesh);
             }
         }
         let want = if matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some() { Visibility::Inherited } else { Visibility::Hidden };

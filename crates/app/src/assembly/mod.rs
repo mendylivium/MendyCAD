@@ -1174,6 +1174,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     let (mut face, mut edge, mut body) = (0, 0, 0);
     cad.tint.clear();
     cad.hidden.clear();
+    cad.see_through.clear();
     cad.hidden_elsewhere.clear();
     let mut items = vec![];
     let mut materials = vec![];
@@ -1196,6 +1197,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         cad.tint.extend(out.mesh.tri_face.iter().map(|f| out.faces.get(*f).and_then(|f| colors.get(f.solid)).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])));
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
         cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
+        cad.see_through.extend(std::iter::repeat_n(c.transparent, out.bodies.len()));
         let pose = Pose { t: c.pose.t + (*at - middle) * asm.visible_explode(), ..c.pose };
         let label = Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None };
         match asm.flexed(c.id) {
@@ -1434,6 +1436,8 @@ enum Do {
     EditHardware,
     /// Use the n-th configuration of its part.
     Config(usize),
+    /// Change Transparency (on and off).
+    Transparent,
     /// Replace Components.
     Replace,
 }
@@ -1450,6 +1454,11 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
     match what {
         Do::Open => open_comp(cad, comp, false),
         Do::Replace => pack::start_replace(cad, comp),
+        Do::Transparent => change(cad, |asm| {
+            if let Some(c) = asm.a.comp_mut(comp) {
+                c.transparent = !c.transparent;
+            }
+        }),
         Do::EditHardware => {
             cad.selection = vec![Sel::Comp(comp)];
             crate::hardware::open(cad, false);
@@ -1679,14 +1688,14 @@ fn install(cad: &mut Cad, a: Assembly, path: Option<PathBuf>) {
 }
 
 pub fn new_assembly(cad: &mut Cad) {
-    if commands::confirm_discard(cad, crate::prompt::Next::NewAssembly) {
+    if commands::may_open(cad, crate::prompt::Next::NewAssembly) {
         start_new(cad);
     }
 }
 
 /// Without asking about what is open.
 pub fn start_new(cad: &mut Cad) {
-    commands::reset_doc(cad);
+    commands::fresh_doc(cad);
     install(cad, Assembly { units: crate::prefs::get().units, ..Assembly::new("Assem1") }, None);
     cad.set_status("Insert Components brings in parts.");
 }
@@ -1714,7 +1723,9 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
     cad.selection.clear();
     start_mate(cad, None);
     with(cad, |asm, cad| {
-        if kind.takes_more() {
+        // The kind first, where it decides what may be picked (a cam's face
+        // is no geometry of its own).
+        if kind.takes_more() || kind == MateKind::Cam {
             if let Some(Draft::Mate(d)) = asm.pm.as_mut().map(|p| &mut p.draft) {
                 d.kind = kind;
                 d.chosen = true;
@@ -1781,7 +1792,7 @@ pub fn make_from_part(cad: &mut Cad) {
         return;
     }
     let (doc, path, dirty) = (cad.doc.clone(), cad.path.clone(), cad.dirty_file);
-    commands::reset_doc(cad);
+    commands::fresh_doc(cad);
     let mut a = Assembly::new("Assem1");
     let part = a.add_part(doc, path.map(|p| path_text(&p)));
     if let Some(s) = a.slot_mut(part) {
@@ -1853,7 +1864,7 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
 pub fn opened(cad: &mut Cad, file: platform::Opened) {
     match file.text.and_then(|s| Assembly::from_json(&s)) {
         Ok(mut a) => {
-            commands::reset_doc(cad);
+            commands::fresh_doc(cad);
             if let Some(n) = file.name.strip_suffix(&format!(".{EXT}")) {
                 a.name = n.to_string();
             }
@@ -1974,6 +1985,7 @@ fn clear_view(cad: &mut Cad) {
     cad.sketch = None;
     cad.preview_tool = None;
     cad.hidden.clear();
+    cad.see_through.clear();
     cad.hidden_elsewhere.clear();
     cad.tint.clear();
     cad.ghost = None;

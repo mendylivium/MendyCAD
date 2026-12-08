@@ -122,7 +122,8 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let m = &cad.out.mesh;
     let mut best: Option<(usize, f32)> = None;
     for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
-        if cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid)) {
+        // Hidden, or seen through: clicks go past it (Change Transparency).
+        if cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid)) {
             continue;
         }
         let v = |i: u32| Vec3::from(m.positions[i as usize]);
@@ -146,7 +147,7 @@ fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
 pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option<f32>) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (ei, e) in cad.out.edges.iter().enumerate() {
-        if cad.body_hidden(e.solid) {
+        if cad.body_hidden(e.solid) || cad.body_see_through(e.solid) {
             continue;
         }
         for w in e.points.windows(2) {

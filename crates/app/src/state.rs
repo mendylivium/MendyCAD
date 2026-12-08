@@ -540,12 +540,23 @@ pub struct Cad {
     /// The picture of the open sketch whose Sketch Picture is open.
     pub picture_edit: Option<usize>,
     pub picture_lock: bool,
+    /// Intersection Curve was asked for: done where the kernel is at hand.
+    pub intersect_now: bool,
     /// The name of the view being saved (View Orientation > New View).
     pub new_view: Option<String>,
+    /// The other documents that are open, and where the one in front goes
+    /// among them (see `tabs`).
+    pub tabs: Vec<Box<Cad>>,
+    pub tab_at: usize,
+    pub tab_id: u64,
+    pub tab_next: u64,
+    /// A tab was clicked: it comes to the front where the kernel is at hand.
+    pub tab_req: Option<usize>,
+    /// The kernel starts afresh: another document came to the front.
+    pub fresh_kernel: bool,
     /// The Selection Filter (F5).
     pub filter: crate::select::Filter,
-    /// Appearances, Scenes, and Decals open in the Task Pane at the right.
-    pub looks_pane: bool,
+    /// The DisplayManager's tab: Appearances, Decals, or Scene.
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
     pub notice: Option<crate::import_ui::Notice>,
@@ -621,6 +632,8 @@ pub struct Cad {
     pub split_edges: Vec<Vec<DVec3>>,
     /// Per body of `out`: is it hidden?
     pub hidden: Vec<bool>,
+    /// Bodies of transparent components (assemblies), seen through.
+    pub see_through: Vec<bool>,
     /// Hidden bodies that do not exist in the present view (rolled back).
     pub hidden_elsewhere: Vec<BodyMark>,
     /// Per body of `out`: which of `doc.body_names` it has.
@@ -733,10 +746,16 @@ impl Default for Cad {
             cfg: Default::default(),
             cut_list_open: false,
             filter: Default::default(),
+            tabs: vec![],
+            tab_at: 0,
+            tab_id: 0,
+            tab_next: 0,
+            tab_req: None,
+            fresh_kernel: false,
             new_view: None,
             picture_edit: None,
             picture_lock: true,
-            looks_pane: false,
+            intersect_now: false,
             display_tab: crate::looks_ui::Tab::Appearances,
             scene_drag: None,
             cursor_sk: None,
@@ -798,6 +817,7 @@ impl Default for Cad {
             split_pieces: vec![],
             split_edges: vec![],
             hidden: vec![],
+            see_through: vec![],
             hidden_elsewhere: vec![],
             body_named: vec![],
             body_rename: None,
@@ -929,6 +949,11 @@ impl Cad {
         self.hidden.get(body).copied().unwrap_or(false)
     }
 
+    /// Is the body of a transparent component (seen and clicked through)?
+    pub fn body_see_through(&self, body: usize) -> bool {
+        self.see_through.get(body).copied().unwrap_or(false)
+    }
+
     /// The body a mark stands for in the present view.
     pub fn find_body(&self, m: &BodyMark) -> Option<usize> {
         let b = &self.out.bodies;
@@ -961,6 +986,15 @@ impl Cad {
 
     /// Name shown for a body: the one it was given, or its last feature,
     /// numbered when shared.
+    /// In an assembly: are the two bodies of one component? (Their overlaps
+    /// and gaps are the part's own business, not the assembly's.)
+    pub fn one_component(&self, a: usize, b: usize) -> bool {
+        match (self.out.labels.get(a), self.out.labels.get(b)) {
+            (Some(x), Some(y)) => x.comp == y.comp,
+            _ => false,
+        }
+    }
+
     pub fn body_name(&self, body: usize) -> String {
         let Some(b) = self.out.bodies.get(body) else { return String::new() };
         if let Some(l) = self.out.labels.get(body) {

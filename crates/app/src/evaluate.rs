@@ -54,6 +54,13 @@ pub struct Eval {
     pub section: Option<Section>,
     pub clash: bool,
     clashes: Option<(u64, Result<Vec<Clash>, String>)>,
+    /// Clearance Verification: shown, the least clearance, and what was found.
+    pub clearance: bool,
+    pub clearance_min: f64,
+    gaps: Option<(u64, f64, Result<Vec<mendy_kernel::extra::Gap>, String>)>,
+    /// Compare Documents: the other part, before and after it is built.
+    pub compare_with: Option<(String, mendy_document::Document)>,
+    pub compared: Option<(String, Result<mendy_kernel::extra::Difference, String>)>,
     pub check: bool,
     checked: Option<(u64, Vec<String>)>,
     pub perf: bool,
@@ -84,6 +91,11 @@ impl Default for Eval {
             section: None,
             clash: false,
             clashes: None,
+            clearance: false,
+            clearance_min: 1.0,
+            gaps: None,
+            compare_with: None,
+            compared: None,
             check: false,
             checked: None,
             perf: false,
@@ -133,7 +145,8 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     let idle = !cad.asm.as_ref().is_some_and(|a| a.moving()) && cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
     if cad.eval.clash {
         if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) {
-            cad.eval.clashes = Some((cad.out_version, kernel.interference()));
+            let found = kernel.interference().map(|v| v.into_iter().filter(|c| !cad.one_component(c.a, c.b)).collect());
+            cad.eval.clashes = Some((cad.out_version, found));
         }
         let mut open = true;
         egui::Window::new("Interference Detection").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| match &cad.eval.clashes {
@@ -155,6 +168,21 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         });
         cad.eval.clash = open;
     }
+    if cad.eval.clearance {
+        clearance(ctx, cad, kernel, idle);
+    }
+    if let Some((name, doc)) = cad.eval.compare_with.take() {
+        // The other part is built by a kernel of its own.
+        let mut other = mendy_kernel::Kernel::new();
+        let out = other.rebuild(&doc, None);
+        let res = if out.errors.is_empty() || out.solid_count > 0 { kernel.compare(&other) } else { Err(format!("{name} could not be built.")) };
+        cad.set_status(match &res {
+            Ok(_) => format!("Compared with {name}"),
+            Err(e) => e.clone(),
+        });
+        cad.eval.compared = Some((name, res));
+    }
+    compare_window(ctx, cad);
     if cad.eval.check {
         if idle && cad.eval.checked.as_ref().is_none_or(|c| c.0 != cad.out_version) {
             cad.eval.checked = Some((cad.out_version, kernel.check()));
@@ -487,7 +515,8 @@ fn principal(mut m: [[f64; 3]; 3]) -> [f64; 3] {
 pub fn set_material(cad: &mut Cad, m: Option<usize>) {
     cad.checkpoint();
     cad.doc.material = m.map(|i| MATERIALS[i].0.to_string());
-    if let Some(i) = m {
+    // An appearance chosen for the part stays over the material's color.
+    if let (Some(i), None) = (m, &cad.doc.look) {
         cad.doc.color = MATERIALS[i].2;
     }
 }
@@ -791,5 +820,118 @@ mod tests {
         assert!(closest_on_tri(DVec3::new(-3.0, 4.0, 0.0), t).distance(DVec3::new(0.0, 4.0, 0.0)) < 1e-9);
         let s = [DVec3::ZERO, DVec3::X * 10.0, DVec3::X * 10.0];
         assert!(closest_on_tri(DVec3::new(4.0, 3.0, 0.0), s).distance(DVec3::X * 4.0) < 1e-9);
+    }
+}
+
+/// Clearance Verification: bodies (or components) nearer than the clearance asked for.
+fn clearance(ctx: &egui::Context, cad: &mut Cad, kernel: &mendy_kernel::Kernel, idle: bool) {
+    let min = cad.eval.clearance_min;
+    if idle && cad.eval.gaps.as_ref().is_none_or(|g| g.0 != cad.out_version || (g.1 - min).abs() > 1e-12) {
+        let found = kernel.clearances(min).map(|v| v.into_iter().filter(|g| !cad.one_component(g.a, g.b)).collect());
+        cad.eval.gaps = Some((cad.out_version, min, found));
+    }
+    let mut open = true;
+    let mut spot = None;
+    egui::Window::new("Clearance Verification").default_pos(egui::pos2(300.0, 230.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Minimum acceptable clearance:");
+            ui.add(egui::DragValue::new(&mut cad.eval.clearance_min).range(0.001..=1e5).speed(0.1).suffix(" mm"));
+        });
+        ui.separator();
+        match &cad.eval.gaps {
+            Some((_, _, Ok(v))) if v.is_empty() => {
+                ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "Every clearance is acceptable." });
+            }
+            Some((_, _, Ok(v))) => {
+                for (i, g) in v.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let text = if g.distance < 1e-6 { "touching or overlapping".to_string() } else { u().len(g.distance) };
+                        ui.label(egui::RichText::new(format!("Clearance{}:  {text}", i + 1)).color(Color32::from_rgb(190, 0, 0)));
+                        if ui.small_button("Zoom").clicked() {
+                            spot = Some(((g.from + g.to) / 2.0, (g.distance * 8.0).max(20.0)));
+                        }
+                    });
+                    ui.label(format!("    {}  with  {}", cad.body_name(g.a), cad.body_name(g.b)));
+                }
+            }
+            Some((_, _, Err(e))) => {
+                ui.label(e.as_str());
+            }
+            None => {
+                ui.label("Finish the current sketch or command first.");
+            }
+        }
+    });
+    if let Some((p, wide)) = spot {
+        cad.view_requests.push(crate::commands::ViewRequest::Spot(p, wide));
+    }
+    cad.eval.clearance = open;
+}
+
+/// Evaluate > Compare Documents: pick the other version of the part.
+pub fn start_compare(cad: &mut Cad) {
+    if cad.in_assembly() {
+        return cad.set_status("Compare works on parts.");
+    }
+    crate::platform::open(crate::platform::Pick::Compare);
+}
+
+pub fn compare_opened(cad: &mut Cad, f: crate::platform::Opened) {
+    match f.text.and_then(|t| mendy_document::Document::from_json(&t)) {
+        Ok(doc) => {
+            cad.eval.compare_with = Some((f.name, doc));
+            cad.set_status("Comparing...");
+        }
+        Err(e) => cad.set_status(format!("{}: {e}", f.name)),
+    }
+}
+
+fn compare_window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some((name, res)) = &cad.eval.compared else { return };
+    let mut open = true;
+    let mut spot = None;
+    egui::Window::new("Compare Documents").default_pos(egui::pos2(300.0, 230.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        ui.label(format!("This part ({}) with {name}", cad.doc.name));
+        ui.separator();
+        match res {
+            Ok(d) => {
+                egui::Grid::new("compare_volumes").show(ui, |ui| {
+                    ui.label("Volume, this part:");
+                    ui.label(u().volume(d.volumes.0));
+                    ui.end_row();
+                    ui.label(format!("Volume, {name}:"));
+                    ui.label(u().volume(d.volumes.1));
+                    ui.end_row();
+                });
+                if d.added.is_empty() && d.removed.is_empty() {
+                    ui.label(egui::RichText::new("The geometry is the same.").strong());
+                }
+                let mut list = |ui: &mut egui::Ui, title: &str, v: &[(f64, mendy_document::DVec3)], color: Color32| {
+                    if v.is_empty() {
+                        return;
+                    }
+                    ui.label(egui::RichText::new(format!("{title} ({}, {} in all)", v.len(), u().volume(v.iter().map(|x| x.0).sum()))).color(color).strong());
+                    for (i, (vol, c)) in v.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("    {}: {}", i + 1, u().volume(*vol)));
+                            if ui.small_button("Zoom").clicked() {
+                                spot = Some((*c, vol.cbrt() * 6.0));
+                            }
+                        });
+                    }
+                };
+                list(ui, "Only in this part", &d.added, Color32::from_rgb(0, 130, 0));
+                list(ui, &format!("Only in {name}"), &d.removed, Color32::from_rgb(190, 0, 0));
+            }
+            Err(e) => {
+                ui.label(e.as_str());
+            }
+        }
+    });
+    if let Some((p, wide)) = spot {
+        cad.view_requests.push(crate::commands::ViewRequest::Spot(p, wide));
+    }
+    if !open {
+        cad.eval.compared = None;
     }
 }

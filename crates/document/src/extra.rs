@@ -294,6 +294,7 @@ pub enum ExtraKind {
     Vent,
     LipGroove,
     MoveFace,
+    ProjectedCurve,
 }
 
 /// How Move Face moves the faces.
@@ -470,6 +471,8 @@ pub enum Extra {
     Draft { neutral: Option<PlaneRef>, faces: Vec<crate::document::FaceRef>, angle_deg: f64, reverse: bool },
     /// Split Line: faces divided where a sketch, projected along its normal, crosses them.
     SplitLine { sketch: FeatureId, faces: Vec<crate::document::FaceRef> },
+    /// Projected Curve: a sketch carried along its normal onto faces, as curves in space.
+    ProjectedCurve { sketch: FeatureId, faces: Vec<crate::document::FaceRef> },
     /// A reference point, moved by `offset` from where it is.
     RefPoint { at: Option<PointRef>, offset: DVec3 },
     /// A plane through points, edges and planes: three points; an edge and a
@@ -568,6 +571,7 @@ impl ExtraKind {
             ExtraKind::Imported => "Imported",
             ExtraKind::Draft => "Draft",
             ExtraKind::SplitLine => "Split Line",
+            ExtraKind::ProjectedCurve => "Projected Curve",
             ExtraKind::RefPoint => "Point",
             ExtraKind::PlaneThrough => "Plane Through References",
             ExtraKind::CoordSys => "Coordinate System",
@@ -620,6 +624,7 @@ impl ExtraKind {
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
             ExtraKind::Draft => Extra::Draft { neutral: None, faces: vec![], angle_deg: 1.0, reverse: false },
             ExtraKind::SplitLine => Extra::SplitLine { sketch: NONE, faces: vec![] },
+            ExtraKind::ProjectedCurve => Extra::ProjectedCurve { sketch: NONE, faces: vec![] },
             ExtraKind::RefPoint => Extra::RefPoint { at: None, offset: DVec3::ZERO },
             ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false },
             ExtraKind::CoordSys => Extra::CoordSys { origin: None, x: None, z: None, flip_x: false, flip_z: false },
@@ -673,6 +678,7 @@ impl Extra {
             Extra::Imported { .. } => ExtraKind::Imported,
             Extra::Draft { .. } => ExtraKind::Draft,
             Extra::SplitLine { .. } => ExtraKind::SplitLine,
+            Extra::ProjectedCurve { .. } => ExtraKind::ProjectedCurve,
             Extra::RefPoint { .. } => ExtraKind::RefPoint,
             Extra::PlaneThrough { .. } => ExtraKind::PlaneThrough,
             Extra::CoordSys { .. } => ExtraKind::CoordSys,
@@ -708,6 +714,7 @@ impl Extra {
             Extra::PlaneAngle { .. } | Extra::PlaneMid { .. } | Extra::PlaneNormal { .. } | Extra::PlaneThrough { .. } => "Plane",
             Extra::Curve { .. } => "Curve",
             Extra::SplitLine { .. } => "Split Line",
+            Extra::ProjectedCurve { .. } => "Curve",
             Extra::Sketch3d { .. } => "3DSketch",
             Extra::LipGroove { lip: true, .. } => "Lip",
             Extra::LipGroove { lip: false, .. } => "Groove",
@@ -721,7 +728,7 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::SplitLine { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::SplitLine { sketch, .. } | Extra::ProjectedCurve { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::Member { sketches, .. } => sketches.clone(),
             Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
@@ -789,7 +796,7 @@ impl Extra {
     }
 
     pub fn is_curve(&self) -> bool {
-        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. } | Extra::Sketch3d { .. })
+        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. } | Extra::Sketch3d { .. } | Extra::ProjectedCurve { .. })
     }
 
     /// Values equations can drive, with their names.
@@ -909,7 +916,7 @@ impl Extra {
 
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
-            Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } | Extra::SplitLine { faces, .. } => return faces.clone(),
+            Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } | Extra::SplitLine { faces, .. } | Extra::ProjectedCurve { faces, .. } => return faces.clone(),
             Extra::MoveFace { faces, axis, .. } => return faces.iter().copied().chain(if let Some(AxisRef::Face(f)) = axis { Some(*f) } else { None }).collect(),
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
             Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
@@ -970,6 +977,7 @@ impl Extra {
             Extra::Stock { .. } | Extra::Imported { .. } | Extra::FlatPattern {} => false,
             Extra::Draft { neutral, faces, .. } => neutral.is_none() || faces.is_empty(),
             Extra::SplitLine { sketch, .. } => *sketch == NONE,
+            Extra::ProjectedCurve { sketch, faces } => *sketch == NONE || faces.is_empty(),
             Extra::RefPoint { at, .. } => at.is_none(),
             Extra::PlaneThrough { refs, .. } => crate::extra::plane_through_ready(refs).is_err(),
             Extra::CoordSys { origin, .. } => origin.is_none(),

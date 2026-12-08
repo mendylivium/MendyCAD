@@ -609,7 +609,7 @@ fn fill(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(),
     }
     let world = |p: &DVec2| frame.x * p.x + frame.y * p.y;
     if !*create {
-        return pattern(state, features, |t| pts.iter().filter(|p| p.length() > 1e-9).map(|p| t.clone().translate(k(world(p)))).collect());
+        return pattern(doc, state, f.id, features, |t| pts.iter().filter(|p| p.length() > 1e-9).map(|p| t.clone().translate(k(world(p)))).collect());
     }
     let outer = match shape {
         SeedShape::Circle => vec![Seg::Circle { center: seed, radius: size / 2.0 }],

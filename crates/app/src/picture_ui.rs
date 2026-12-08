@@ -77,6 +77,8 @@ pub fn dxf_opened(cad: &mut Cad, f: Opened) {
     let mut made = vec![];
     crate::sketch_mode::run_op(cad, |s| {
         made = sketch_ops::insert_sketch(s, &r.sketch, &t);
+        // What it says of being defined is about the sketch with them in it.
+        s.solve();
         Ok(true)
     });
     // Selected, to be moved with Move Entities.
@@ -225,4 +227,81 @@ pub fn show_pictures(cad: Res<Cad>, mut commands: Commands, mut last: Local<Opti
     let used: Vec<Blob> = now.iter().map(|x| x.1.image.clone()).collect();
     cache.retain(|c| used.contains(&c.0));
     *last = Some(now);
+}
+
+/// Tools > Sketch Tools > Intersection Curve: sketch lines where the sketch
+/// plane cuts the model, fixed where they are.
+pub fn intersection_curve(cad: &mut Cad, kernel: &mendy_kernel::Kernel) {
+    cad.intersect_now = false;
+    let Some(frame) = cad.sketch.as_ref().map(|s| s.frame) else { return };
+    let curves = match kernel.plane_curves(&frame) {
+        Ok(c) => c,
+        Err(e) => return cad.set_status(e),
+    };
+    let mut made = vec![];
+    crate::sketch_mode::run_op(cad, |s| {
+        for c in &curves {
+            made.extend(add_fixed(s, c, &frame));
+        }
+        s.solve();
+        Ok(true)
+    });
+    cad.selection = made.iter().map(|e| Sel::SkEntity(*e)).collect();
+    cad.set_status(format!("Intersection Curve: {} lines and curves where the sketch plane cuts the model.", made.len()));
+}
+
+/// A curve of the model lying in the sketch plane, as fixed sketch geometry:
+/// a line, arc or circle when it is one, else a spline through it.
+fn add_fixed(s: &mut mendy_document::sketch::Sketch, pts: &[mendy_document::DVec3], frame: &mendy_document::Frame) -> Option<usize> {
+    use mendy_document::sketch::EntityKind;
+    use sketch_ops::Projected;
+    let fixed = |s: &mut mendy_document::sketch::Sketch, q: DVec2| {
+        let p = s.add_point(q);
+        s.points[p].fixed = true;
+        p
+    };
+    let kind = match sketch_ops::project_edge(pts, frame) {
+        Ok(Projected::Line(a, b)) => EntityKind::Line { a: fixed(s, a), b: fixed(s, b) },
+        Ok(Projected::Circle(c, r)) => EntityKind::Circle { center: fixed(s, c), radius: r },
+        Ok(Projected::Arc(c, a, b)) => EntityKind::Arc { center: fixed(s, c), start: fixed(s, a), end: fixed(s, b) },
+        Err(_) => {
+            let q: Vec<DVec2> = pts.iter().map(|p| frame.to_local(*p)).collect();
+            if q.len() < 2 {
+                return None;
+            }
+            let closed = q[0].distance(q[q.len() - 1]) < 1e-6;
+            let step = (q.len() / 24).max(1);
+            let mut keep: Vec<DVec2> = q.iter().step_by(step).copied().collect();
+            if closed {
+                keep.pop();
+            } else if keep.last() != q.last() {
+                keep.push(q[q.len() - 1]);
+            }
+            let ids = keep.into_iter().map(|p| fixed(s, p)).collect();
+            return Some(s.add_spline(ids, closed, false));
+        }
+    };
+    Some(s.add_entity(kind, false))
+}
+
+/// Save Sketch as DXF: the open sketch, or the one selected.
+pub fn save_sketch_dxf(cad: &mut Cad) {
+    let id = cad.sketch.as_ref().map(|s| s.feature).or_else(|| cad.selection.iter().find_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }));
+    let Some((name, sketch)) = id.and_then(|id| cad.doc.get(id)).and_then(|f| match &f.kind {
+        FeatureKind::Sketch { sketch, .. } => Some((f.name.clone(), sketch.clone())),
+        _ => None,
+    }) else {
+        return cad.set_status("Open a sketch, or select one in the FeatureManager.");
+    };
+    let text = dxf::write(&sketch);
+    let file = format!("{}_{}.dxf", cad.doc.name, name);
+    if platform::WEB {
+        platform::download(&file, text.as_bytes());
+        return cad.set_status(format!("Downloaded {file}"));
+    }
+    let Some(p) = platform::save_path("DXF", "dxf", &file) else { return };
+    match std::fs::write(&p, text) {
+        Ok(()) => cad.set_status(format!("Saved {}", p.display())),
+        Err(e) => cad.set_status(format!("Not saved: {e}")),
+    }
 }

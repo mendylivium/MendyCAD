@@ -590,6 +590,18 @@ mod tests {
     }
 
     #[test]
+    fn hardware_of_the_size_asked_for() {
+        let dir = std::env::temp_dir().join(format!("mendy-hw-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ai = Ai::new();
+        plates(&mut ai, &dir);
+        // The hole is for an M5; an M4 is asked for, its length found for it.
+        let r = ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18], "size": "M4" }));
+        assert!(r["added"][0].as_str().unwrap().contains("M4 x"), "{r}");
+        assert!(ai.fails("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18], "size": "M7" })).contains("not made in size M7"));
+    }
+
+    #[test]
     fn hardware_in_holes() {
         let dir = std::env::temp_dir().join(format!("mendy-hw-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1043,6 +1055,118 @@ mod tests {
         let sheet = &ai.0.drawing.as_ref().unwrap().d.sheets[0];
         assert!(sheet.items.iter().any(|i| i.kind == mendy_document::drawing::Kind::BodyTable));
         assert_eq!(sheet.items.iter().filter(|i| matches!(i.kind, mendy_document::drawing::Kind::Balloon { .. })).count(), 2);
+    }
+
+    #[test]
+    fn cam_mate_by_its_side_face() {
+        let dir = std::env::temp_dir().join(format!("mendy-cam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        // A cam: an egg of splines, its nose up, 19 from the axis.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        let pts: Vec<[f64; 2]> = (0..24).map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 24.0;
+            let r = 13.0 + 6.0 * (a - std::f64::consts::FRAC_PI_2).cos().max(0.0).powi(2);
+            [r * a.cos(), r * a.sin()]
+        }).collect();
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "spline", "points": pts, "closed": true }], "name": "Lobe" }));
+        ai.ok("extrude", json!({ "sketch": "Lobe", "depth": 10, "name": "Cam" }));
+        ai.ok("save_document", json!({ "path": file("Cam.mendy") }));
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [-5, 0, 0], "size": [10, 10, 10] }));
+        ai.ok("save_document", json!({ "path": file("Tappet.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Cam.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Tappet.mendy"), "position": [0, 40, 0] }));
+        // The tappet slides up and down only.
+        for p in ["front", "right"] {
+            ai.ok("add_mate", json!({ "kind": "coincident", "a": { "component": "Tappet<1>", "plane": p }, "b": { "plane": p } }));
+        }
+        let faces = ai.ok("list_faces", json!({}));
+        let all = faces["faces"].as_array().unwrap();
+        let side = all.iter().find(|f| f["component"] == "Cam<1>" && f["kind"] != "plane").unwrap();
+        let foot = all.iter().find(|f| f["component"] == "Tappet<1>" && f["kind"] == "plane" && f["normal"][1].as_f64().unwrap() < -0.5).unwrap();
+        let r = ai.ok("add_mate", json!({ "kind": "cam", "a": { "face": side["index"] }, "b": { "face": foot["index"] } }));
+        assert!(r["created"].as_str().unwrap().starts_with("Cam"), "{r}");
+        // The tappet came down onto the nose.
+        let s = ai.ok("get_state", json!({}));
+        let y = s["components"].as_array().unwrap().iter().find(|c| c["name"] == "Tappet<1>").unwrap()["position"][1].as_f64().unwrap();
+        assert!((y - 19.0).abs() < 0.2, "{y}");
+    }
+
+    #[test]
+    fn motion_study_of_an_assembly_opened_again() {
+        let dir = std::env::temp_dir().join(format!("mendy-study-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "axis": "z", "diameter": 20, "height": 5 }));
+        ai.ok("save_document", json!({ "path": file("Disc.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Disc.mendy"), "fixed": false }));
+        let faces = ai.ok("list_faces", json!({ "kind": "cylinder" }));
+        let rim = faces["faces"][0]["index"].clone();
+        ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": rim }, "value": 60 }));
+        ai.ok("run_motion", json!({ "duration": 1 }));
+        ai.ok("save_document", json!({ "path": file("Spin.mendyasm") }));
+        ai.ok("open_document", json!({ "path": file("Spin.mendyasm"), "discard_changes": true }));
+        // Its study is there to run, and a motor goes into it rather than a new one.
+        let r = ai.ok("run_motion", json!({ "times": [0.5] }));
+        assert!(r["stopped"].is_null(), "{r}");
+        ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": rim }, "value": 30 }));
+        assert_eq!(ai.0.asm.as_ref().unwrap().a.studies.len(), 1);
+    }
+
+    #[test]
+    fn material_keeps_the_appearance_chosen() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [10, 10, 10] }));
+        ai.ok("set_appearance", json!({ "appearance": "matte rubber" }));
+        let black = ai.0.doc.color;
+        ai.ok("set_appearance", json!({ "material": "Nylon" }));
+        assert_eq!(ai.0.doc.material.as_deref(), Some("Nylon"));
+        assert_eq!(ai.0.doc.color, black, "the rubber look stays");
+        // Without an appearance the material gives the color.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [10, 10, 10] }));
+        ai.ok("set_appearance", json!({ "material": "Copper" }));
+        assert_ne!(ai.0.doc.color, black);
+    }
+
+    #[test]
+    fn transparent_component_is_seen_and_clicked_through() {
+        let dir = std::env::temp_dir().join(format!("mendy-see-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [-20, -20, -20], "size": [40, 40, 40] }));
+        ai.ok("save_document", json!({ "path": file("Case.mendy") }));
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [-5, -5, -5], "size": [10, 10, 10] }));
+        ai.ok("save_document", json!({ "path": file("Core.mendy") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Case.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Core.mendy"), "position": [0, 0, 0] }));
+        assert!(!ai.0.see_through.contains(&true));
+        // Change Transparency on the case: its body is seen through, the core is not.
+        let case = ai.0.asm.as_ref().unwrap().a.comps[0].id;
+        ai.0.asm.as_mut().unwrap().a.comp_mut(case).unwrap().transparent = true;
+        ai.0.needs_rebuild = true;
+        crate::commands::rebuild(&mut ai.0, &mut ai.1);
+        let case_body = ai.0.out.labels.iter().position(|l| l.comp == case).unwrap();
+        assert!(ai.0.body_see_through(case_body));
+        assert_eq!(ai.0.see_through.iter().filter(|x| **x).count(), 1);
+        // Saved with it, and off again.
+        let json = ai.0.asm.as_ref().unwrap().a.to_json();
+        assert!(json.contains("\"transparent\": true"));
+        ai.0.asm.as_mut().unwrap().a.comp_mut(case).unwrap().transparent = false;
+        ai.0.needs_rebuild = true;
+        crate::commands::rebuild(&mut ai.0, &mut ai.1);
+        assert!(!ai.0.see_through.contains(&true));
     }
 
     #[test]

@@ -743,10 +743,77 @@ pub fn cap_ends(s: &mut Sketch, e: EntityId, allow: &dyn Fn(EntityId) -> bool, f
     }
 }
 
+/// Cap Ends of an offset to one side: each end of the open chain joined to
+/// the end of its offset (points made from `first` on), by a line or by a
+/// half circle bulging away from the chain.
+pub fn cap_one_side(s: &mut Sketch, e: EntityId, allow: &dyn Fn(EntityId) -> bool, first: usize, dist: f64, arcs: bool) {
+    use crate::sketch_ops::chain_in;
+    let (ch, closed) = chain_in(s, e, allow);
+    if closed {
+        return;
+    }
+    let ends = |i: EntityId| match s.entities[i].kind {
+        EntityKind::Line { a, b } => Some((a, b)),
+        EntityKind::Arc { start, end, .. } => Some((start, end)),
+        _ => None,
+    };
+    let mut count: Vec<(PointId, usize, EntityId)> = vec![];
+    for (i, _) in &ch {
+        let Some((a, b)) = ends(*i) else { return };
+        for p in [a, b] {
+            match count.iter_mut().find(|c| c.0 == p) {
+                Some(c) => c.1 += 1,
+                None => count.push((p, 1, *i)),
+            }
+        }
+    }
+    let tol = dist.max(1.0) * 1e-6;
+    for (p, _, at) in count.into_iter().filter(|c| c.1 == 1) {
+        let c = s.p(p);
+        let Some(q) = (first..s.points.len()).filter(|q| !s.points[*q].deleted && (s.p(*q).distance(c) - dist).abs() < tol).min_by(|x, y| s.p(*x).distance(c).total_cmp(&s.p(*y).distance(c))) else { continue };
+        if !arcs {
+            s.add_line(p, q, false);
+            continue;
+        }
+        // A half circle between the two ends, outwards: away from the chain.
+        let line = sample(s, at);
+        let next = if line[0].distance(c) < line[line.len() - 1].distance(c) { line[1] } else { line[line.len() - 2] };
+        let middle = (c + s.p(q)) / 2.0;
+        let center = s.add_point(middle);
+        let (va, vb) = (c - middle, s.p(q) - middle);
+        let mut turn = vb.y.atan2(vb.x) - va.y.atan2(va.x);
+        if turn <= 0.0 {
+            turn += std::f64::consts::TAU;
+        }
+        let mid = middle + DVec2::from_angle(turn / 2.0).rotate(va);
+        let (start, end) = if (mid - middle).dot(c - next) > 0.0 { (p, q) } else { (q, p) };
+        s.add_entity(EntityKind::Arc { center, start, end }, false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::text::SketchText;
+
+    /// A line offset to one side and capped: a closed outline (a slot with arcs).
+    #[test]
+    fn caps_on_one_side() {
+        for arcs in [true, false] {
+            let mut s = Sketch::new();
+            let (a, b) = (s.add_point(DVec2::new(0.0, 0.0)), s.add_point(DVec2::new(20.0, 0.0)));
+            let l = s.add_line(a, b, false);
+            let first = s.points.len();
+            let before = s.entities.len();
+            offset(&mut s, l, 4.0, DVec2::new(10.0, 1.0), &|_| true).unwrap();
+            cap_one_side(&mut s, l, &|i| i < before, first, 4.0, arcs);
+            let regions = crate::profile::regions(&s);
+            assert_eq!(regions.len(), 1, "closed (arcs: {arcs})");
+            let area = crate::profile::signed_area(&crate::profile::loop_polygon(&regions[0].outer)).abs();
+            let want = 80.0 + if arcs { std::f64::consts::PI * 4.0 } else { 0.0 };
+            assert!((area - want).abs() < 0.05 * want, "{area} {want}");
+        }
+    }
 
     /// An L, offset to both sides and closed at its two ends.
     #[test]

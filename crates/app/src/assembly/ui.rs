@@ -307,6 +307,9 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds components that overlap.") {
                     cad.eval.clash = !cad.eval.clash;
                 }
+                if b(ui, Icon::Measure, "Clearance\nVerification", cad.eval.clearance, "Finds components nearer to each other than a clearance.") {
+                    cad.eval.clearance = !cad.eval.clearance;
+                }
                 if evaluate {
                     if b(ui, Icon::Measure, "Measure", cad.eval.measure, "Distances, angles and sizes of what is selected.") {
                         cancel(cad);
@@ -646,6 +649,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (true, "Open", Do::Open),
         (own, if c.fixed { "Float" } else { "Fix" }, Do::Fix),
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
+        (true, if c.transparent { "Change Transparency (off)" } else { "Change Transparency" }, Do::Transparent),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
         (virt && !hw, "Rename Part (F2)", Do::Rename),

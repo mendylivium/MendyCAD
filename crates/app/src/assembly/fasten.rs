@@ -316,12 +316,24 @@ fn standing(at: DVec3, up: DVec3) -> Pose {
 }
 
 /// The pieces for a hole: `kind`, sized for it, with its stack.
-pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>) -> Result<Vec<Fit>, String> {
+/// `size`: the one asked for (like M8); else the one the hole is made for.
+pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>, size: Option<&str>) -> Result<Vec<Fit>, String> {
     let d = 2.0 * h.radius;
-    let (size, off) = Spec::size_for(kind, d, stack.standard, Some(h.bottom.is_some())).ok_or("No size fits this hole.")?;
-    if off > 0.06 * d + 0.2 {
-        return Err(format!("No {} fits a hole of {:.2} mm.", kind.label(), d));
-    }
+    let size = match size.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => {
+            if !kind.sizes().contains(&s) {
+                return Err(format!("{} is not made in size {s}. Sizes: {}.", kind.label(), kind.sizes().join(", ")));
+            }
+            s.to_string()
+        }
+        None => {
+            let (size, off) = Spec::size_for(kind, d, stack.standard, Some(h.bottom.is_some())).ok_or("No size fits this hole.")?;
+            if off > 0.06 * d + 0.2 {
+                return Err(format!("No {} fits a hole of {:.2} mm.", kind.label(), d));
+            }
+            size
+        }
+    };
     let mut out: Vec<Fit> = vec![];
     let cyl = |g: Geo| (MateKind::Concentric, g, Err(h.cyl));
     match kind.category() {
@@ -589,7 +601,7 @@ pub fn smart(cad: &mut Cad, kernel: &mut Kernel, kind: Option<Kind>, stack: &Sta
         let k = kind.unwrap_or_else(|| kind_for(h));
         // A head in a counterbore or a countersink needs no washer.
         let st = Stack { top_washer: stack.top_washer.filter(|_| !h.cbore && !h.csk), ..stack.clone() };
-        match fits(h, k, &st, None) {
+        match fits(h, k, &st, None, None) {
             Ok(list) => {
                 let base = all.len();
                 for mut f in list {

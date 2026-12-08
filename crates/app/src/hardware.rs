@@ -79,7 +79,6 @@ pub fn open(cad: &mut Cad, smart: bool) {
         set_standard(cad, if inch { Standard::Ansi } else { Standard::Iso });
     }
     cad.hw.open = true;
-    cad.looks_pane = false;
     cad.hw.smart_open |= smart;
 }
 
@@ -261,10 +260,10 @@ fn open_as_part(cad: &mut Cad) {
     let spec = chosen(&cad.hw);
     match spec.document() {
         Ok(mut doc) => {
-            if !crate::commands::confirm_discard(cad, crate::prompt::Next::NewPart) {
+            if !crate::commands::may_open(cad, crate::prompt::Next::NewPart) {
                 return;
             }
-            crate::commands::reset_doc(cad);
+            crate::commands::fresh_doc(cad);
             doc.units = crate::prefs::get().units;
             cad.doc = doc;
             cad.dirty_file = true;
@@ -447,7 +446,7 @@ pub fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel) {
         Job::Drop { kind, size, length, stack, face, at, eye } => {
             let bearing = kind == Kind::BallBearing;
             let made = match face.and_then(|face| fasten::hole_at(cad, face, at, eye, bearing)) {
-                Some(h) => fasten::fits(&h, kind, &stack, length).and_then(|mut fits| {
+                Some(h) => fasten::fits(&h, kind, &stack, length, None).and_then(|mut fits| {
                     if let Some(size) = &size {
                         for f in fits.iter_mut().filter(|f| f.spec.kind == kind) {
                             f.spec.size = size.clone();

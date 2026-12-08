@@ -47,6 +47,10 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
 Bodies draft_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, rust::Slice<const double> n);
 // Split Line: the faces (all if none) divided where `tool` crosses them.
 Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, const TopoDS_Solid& tool);
+// The shortest distance between two bodies; the points into `pts` (six numbers).
+double solid_distance(const TopoDS_Solid& a, const TopoDS_Solid& b, rust::Slice<double> pts);
+// Projected Curve: the edges carried along a direction onto the faces.
+std::unique_ptr<std::vector<TopoDS_Edge>> project_edges(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Face>& faces, double dx, double dy, double dz);
 // Move Face: the faces offset along their normals by `by`, the rest following.
 Bodies offset_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, double by);
 

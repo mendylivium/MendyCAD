@@ -247,6 +247,9 @@ pub struct Component {
     /// the id of that in the lower 16 bits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flex: Vec<(u64, Pose)>,
+    /// Change Transparency: seen through, to see what is inside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transparent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -465,7 +468,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![] });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false });
         id
     }
 

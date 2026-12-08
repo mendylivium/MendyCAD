@@ -24,13 +24,27 @@ const CAP: f64 = 0.729;
 pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
     // A part opened from an assembly: the way back.
     let parent = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
-    if cad.drawing.is_none() && parent.is_none() {
+    if cad.drawing.is_none() && parent.is_none() && cad.tabs.is_empty() {
         return;
     }
+    // The other open documents, before and after the one in front.
+    let others: Vec<(String, Icon)> = cad.tabs.iter().map(|t| crate::tabs::title(t)).collect();
+    let at = cad.tab_at.min(others.len());
     let mut names = vec![format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" })];
     names.extend(cad.drawing.as_ref().map(|dwg| format!("{} - Drawing{}", dwg.d.name, if dwg.dirty { " *" } else { "" })));
     egui::Panel::bottom("doc_tabs").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
         ui.horizontal(|ui| {
+            let other = |ui: &mut egui::Ui, k: usize, cad: &mut Cad| {
+                let (name, icon) = &others[k];
+                let j = if k < at { k } else { k + 1 };
+                let r = doc_tab(ui, *icon, false, name).on_hover_text("Click to bring it to the front (Ctrl+Tab: the next one)");
+                if r.clicked() {
+                    cad.tab_req = Some(j);
+                }
+            };
+            for k in 0..at {
+                other(ui, k, cad);
+            }
             if let Some(p) = &parent {
                 if doc_tab(ui, Icon::Assembly, false, &format!("< {p} - Assembly")).on_hover_text("Back to the assembly").clicked() {
                     crate::assembly::back(cad);
@@ -46,6 +60,9 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
                         cad.in_drawing = false;
                     }
                 }
+            }
+            for k in at..others.len() {
+                other(ui, k, cad);
             }
         });
     });
@@ -710,26 +727,114 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
     let list = layout::bodies(&src);
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
-    let size = sheet.paper.size();
     if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
-        add(dwg, None, DVec2::new(14.0, size.y - 14.0), Kind::BodyTable);
+        let at = table_place(dwg, &sheet, layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85));
+        add(dwg, None, at, Kind::BodyTable);
     }
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
         // Auto Balloon: the numbers this view has already keep their balloons.
         let had: Vec<String> = sheet.items.iter().filter(|i| i.view == Some(w.id)).filter_map(|i| if let Kind::Balloon { text, .. } = &i.kind { Some(text.clone()) } else { None }).collect();
         let k = sheet.scale_of(w);
         let middle = cad.out.bbox.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0);
+        // Around the view, as Auto Balloon lays them out: each in the
+        // direction of what it points at, spread so that none touch.
+        // The model's box as the view shows it.
+        let (blo, bhi) = cad.out.bbox.unwrap_or((middle - DVec3::splat(50.0), middle + DVec3::splat(50.0)));
+        let (mut lo, mut hi) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
+        for i in 0..8 {
+            let c = DVec3::new(if i & 1 == 0 { blo.x } else { bhi.x }, if i & 2 == 0 { blo.y } else { bhi.y }, if i & 4 == 0 { blo.z } else { bhi.z });
+            let q = w.flat(c + (c - middle) * w.explode);
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        let centre = (lo + hi) / 2.0;
+        // Just outside the view's box (an ellipse around it would cross less).
+        let ring = (hi - lo).max_element() / 2.0 + 14.0 / k;
+        let mut wanted: Vec<(usize, DVec2, f64)> = vec![];
         for (n, (b, _)) in list.into_iter().enumerate() {
             if had.contains(&(n + 1).to_string()) {
                 continue;
             }
             let c = cad.out.bodies[b].center;
             let q = w.flat(c + (c - middle) * w.explode);
-            let away = (q - w.flat(middle)).normalize_or(DVec2::from_angle(0.8 + n as f64));
-            add(dwg, Some(w.id), q + away * (22.0 / k), Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
+            let d = q - centre;
+            let angle = if d.length() > 1e-9 { d.y.atan2(d.x) } else { 0.8 + n as f64 };
+            wanted.push((n, q, angle));
+        }
+        // In order round the ring, each at least a balloon's width from the last.
+        wanted.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let step = (11.0 / k / ring).min(std::f64::consts::TAU / wanted.len().max(1) as f64);
+        let mut angles: Vec<f64> = wanted.iter().map(|x| x.2).collect();
+        for _ in 0..2000 {
+            let mut moved = false;
+            for i in 0..angles.len() {
+                let j = (i + 1) % angles.len();
+                if angles.len() < 2 {
+                    break;
+                }
+                let gap = (angles[j] - angles[i]).rem_euclid(std::f64::consts::TAU);
+                if gap < step {
+                    let push = (step - gap) / 2.0;
+                    angles[i] -= push;
+                    angles[j] += push;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        let paper = sheet.paper.size();
+        let inside = |p: DVec2| {
+            let s = w.to_sheet(p, k);
+            s.x > 16.0 && s.y > 16.0 && s.x < paper.x - 16.0 && s.y < paper.y - 16.0
+        };
+        // Where it lands at an angle: on the ring, or nearer where the sheet ends.
+        let land = |angle: f64| {
+            let dir = DVec2::from_angle(angle);
+            let mut r = ring;
+            while r > ring * 0.4 && !inside(centre + dir * r) {
+                r -= 2.0 / k;
+            }
+            centre + dir * r
+        };
+        let mut placed: Vec<DVec2> = vec![];
+        let apart = 10.0 / k;
+        for ((n, q, _), angle) in wanted.into_iter().zip(angles) {
+            // Turned a little either way, further each time, until clear of the others.
+            let spot = (0..72)
+                .map(|i| land(angle + 0.06 * ((i + 1) / 2) as f64 * if i % 2 == 0 { 1.0 } else { -1.0 }))
+                .find(|p| inside(*p) && placed.iter().all(|o| o.distance(*p) >= apart))
+                .unwrap_or_else(|| land(angle));
+            placed.push(spot);
+            add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
         }
     }
     dwg.sel.clear();
+}
+
+/// Where a table of this size goes: the upper left corner of the sheet, or
+/// another corner, whichever covers no view (the least of them, if all do).
+fn table_place(dwg: &Dwg, sheet: &Sheet, size: DVec2) -> DVec2 {
+    let paper = sheet.paper.size();
+    let m = 14.0;
+    // Upper left corners of the table.
+    let spots = [DVec2::new(m, paper.y - m), DVec2::new(paper.x - m - size.x, paper.y - m), DVec2::new(m, m + size.y), DVec2::new(paper.x - m - size.x, m + size.y + 60.0)];
+    let views: Vec<(DVec2, DVec2)> = sheet
+        .views
+        .iter()
+        .filter_map(|w| {
+            let shown = dwg.views.get(&w.id)?;
+            let k = sheet.scale_of(w);
+            let (a, b) = (w.to_sheet(shown.p.lo, k), w.to_sheet(shown.p.hi, k));
+            Some((a.min(b), a.max(b)))
+        })
+        .collect();
+    let covered = |at: DVec2| -> f64 {
+        let (lo, hi) = (DVec2::new(at.x, at.y - size.y), DVec2::new(at.x + size.x, at.y));
+        views.iter().map(|(a, b)| ((hi.x.min(b.x) - lo.x.max(a.x)).max(0.0)) * ((hi.y.min(b.y) - lo.y.max(a.y)).max(0.0))).sum()
+    };
+    spots.into_iter().min_by(|a, b| covered(*a).total_cmp(&covered(*b)).then(std::cmp::Ordering::Equal)).unwrap_or(spots[0])
 }
 
 pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {

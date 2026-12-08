@@ -235,12 +235,13 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::SnapHook => "Plastic parts: a snap hook beam on a flat face (face, at), angle_deg of the hook in the face, height, thickness, width, overhang, lip.",
             K::Vent => "Plastic parts: parallel slots through a wall (face, at its middle), angle_deg, width (across all), length, slot, rib, depth (0: through that wall only).",
             K::LipGroove => "Plastic parts: on the rim face of a shelled part (face: a point on the rim), a lip (lip: true) along its inner edge, or a groove (lip: false, clearance), height, width.",
+            K::ProjectedCurve => "Projected Curve: a sketch carried along its normal onto faces (points on them), as a 3D curve to sweep along (a groove or wire on a curved face).",
             K::MoveFace => "Move Face: faces of a solid (points on them) moved without a sketch. how \"Offset\" (distance along their normals; reverse), \"Translate\" (delta [x,y,z]; a hole or boss moves with its faces) or \"Rotate\" (axis, angle_deg). Offset a hole's face to make it smaller, a flat face to make the part thicker.",
             K::Sketch3d => "A 3D sketch: lines through points in space (pts [[x,y,z],...]); a new chain begins at each index in breaks; radius rounds the corners. A path for sweeps (pipes) and for structural members.",
             K::CoordSys => "A coordinate system: origin {\"At\": [x,y,z]}, x and z as axes (\"X\", an edge...). Sketches can go on it.",
         }
     };
-    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace];
+    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve];
     for k in kinds {
         v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
     }
@@ -404,7 +405,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "mass_properties" => mass(cad, kernel),
         "check_interference" => {
             let v = kernel.interference()?;
-            json!({ "overlaps": v.iter().map(|c| json!({ "a": cad.body_name(c.a), "b": cad.body_name(c.b), "volume_mm3": round(c.volume) })).collect::<Vec<_>>() })
+            json!({ "overlaps": v.iter().filter(|c| !cad.one_component(c.a, c.b)).map(|c| json!({ "a": cad.body_name(c.a), "b": cad.body_name(c.b), "volume_mm3": round(c.volume) })).collect::<Vec<_>>() })
         }
         "new_document" => {
             keep_work(cad, a)?;
@@ -594,6 +595,10 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             state(cad)
         }
         "add_motor" => {
+            // The study of an assembly just opened is not in front yet.
+            if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
+                crate::assembly::open_first_study(cad);
+            }
             use mendy_document::motion::{Motor, Profile};
             let rotary = word(a, "kind")? == "rotary";
             let on = crate::assembly::motor_ref(cad, &mate_part(cad, &a["on"])?).filter(|r| r.comp.is_some()).ok_or("The motor needs a face or an edge of a component.")?;
@@ -610,6 +615,10 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "ok": true, "created": name })
         }
         "add_motion_key" => {
+            // The study of an assembly just opened is not in front yet.
+            if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
+                crate::assembly::open_first_study(cad);
+            }
             use mendy_document::motion::{Target, Value as V};
             let t = number(a, "time")?.clamp(0.0, 3600.0);
             if let Some(n) = a["mate"].as_str() {
@@ -626,6 +635,10 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "ok": true })
         }
         "run_motion" => {
+            // The study of an assembly just opened is not in front yet.
+            if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
+                crate::assembly::open_first_study(cad);
+            }
             let now = cad.asm.as_ref().and_then(|x| x.study().map(|s| (s.duration, s.fps))).ok_or("There is no motion study in front. Use add_motor or add_motion_key first.")?;
             if !a["duration"].is_null() || !a["fps"].is_null() {
                 crate::assembly::set_study(cad, or(a, "duration", now.0)?, or(a, "fps", now.1)?);
@@ -2059,13 +2072,7 @@ fn hardware(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let eye = spot(a, "from")?.unwrap_or(DVec3::Z).normalize_or(DVec3::Z);
     let bearing = kind == mendy_document::hardware::Kind::BallBearing;
     let h = fasten::hole_at(cad, face, at, eye, bearing).ok_or("There is no round hole there. Give a point on the face around it or on its wall.")?;
-    let mut fits = fasten::fits(&h, kind, &stack_of(a)?, a["length"].as_f64())?;
-    if let Some(size) = a["size"].as_str() {
-        for f in fits.iter_mut().filter(|f| f.spec.kind == kind) {
-            f.spec.size = size.trim().to_string();
-            f.spec.valid()?;
-        }
-    }
+    let fits = fasten::fits(&h, kind, &stack_of(a)?, a["length"].as_f64(), a["size"].as_str())?;
     let names: Vec<String> = fits.iter().map(|f| f.spec.name()).collect();
     let made = fasten::put(cad, kernel, fits)?;
     let asm = cad.asm.as_ref().ok_or("No assembly is open.")?;

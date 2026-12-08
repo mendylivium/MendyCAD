@@ -384,6 +384,28 @@ impl Rig {
     r.vol(10. * (600. - 24. * 14.));
 }
 
+/// Cap Ends on one side: a line, offset 4 and closed with half circles,
+/// extrudes as a slot.
+#[test] fn offset_cap_ends_on_one_side() {
+    for (arcs, area) in [(true, 20. * 4. + std::f64::consts::PI * 4.), (false, 80.)] {
+        let mut r = Rig::new();
+        r.front_sketch();
+        r.tool(SketchTool::Line);
+        r.click(0., 0., 0.);
+        r.click(20., 0., 0.);
+        r.key(KeyCode::Escape);
+        r.tool(SketchTool::Offset);
+        r.cad().offset_dist = 4.;
+        r.cad().offset_cap = true;
+        r.cad().offset_cap_arcs = arcs;
+        r.click(10., 0., 0.);
+        r.click(10., 3., 0.);
+        r.key(KeyCode::Enter);
+        r.extrude();
+        r.vol(10. * area);
+    }
+}
+
 #[test] fn offset_of_several_chains_and_single_lines() {
     let mut r = Rig::new();
     r.front_sketch();
@@ -1698,6 +1720,22 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     // The seed and one copy: the second instance was skipped.
     let lines = r.cad().active_sketch().unwrap().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).count();
     assert!(lines >= 2);
+    // The copy follows the seed: moved up by 7, it is still 2 spacings along.
+    {
+        let s = r.cad().active_sketch_mut().unwrap();
+        assert_eq!(s.linked.len(), 1);
+        let (a, b) = s.line_points(l).unwrap();
+        s.points[a].pos.y += 7.0;
+        s.points[b].pos.y += 7.0;
+        s.solve();
+        let copy = s.linked[0].entities[0];
+        let (c, d) = s.line_points(copy).unwrap();
+        assert!((s.p(c).y - 7.0).abs() < 1e-9 && (s.p(d).y - 7.0).abs() < 1e-9, "{} {}", s.p(c), s.p(d));
+        assert!(s.p(c).x > s.p(a).x + 1.0, "the copy is along X");
+        s.points[a].pos.y -= 7.0;
+        s.points[b].pos.y -= 7.0;
+        s.solve();
+    }
     r.cad().selection = vec![Sel::SkEntity(l)];
     sketch_mode::start_xform(r.cad(), Xform::Circular);
     let w = draw(r.cad(), crate::ui::sketch_pm);
@@ -1921,6 +1959,11 @@ fn design_drawer_motion() {
     }
     // At 6 s they are all on their way back in.
     assert!(pos(2, "Drawer<1>") < closed + 300.0 - 1.0 && pos(2, "Drawer<1>") > closed, "{}", pos(2, "Drawer<1>"));
+    // Between two frames (30 a second): between where they are at those frames.
+    let run = step(&mut r, "run_motion", serde_json::json!({ "times": [1.0, 1.0 + 1.0 / 60.0, 1.0 + 1.0 / 30.0], "show_at": 0.0 }));
+    let pos = |k: usize| run["at"][k]["components"].as_array().unwrap().iter().find(|c| c["name"] == "Drawer<1>").map(|c| c["position"][2].as_f64().unwrap()).unwrap();
+    let (a, m, b) = (pos(0), pos(1), pos(2));
+    assert!(a < m && m < b && (m - (a + b) / 2.0).abs() < 0.2 * (b - a), "{a} {m} {b}");
     step(&mut r, "save_document", serde_json::json!({ "path": path("Drawer Cabinet Motion.mendyasm"), "overwrite": true }));
 }
 

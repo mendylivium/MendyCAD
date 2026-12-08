@@ -1469,7 +1469,11 @@ fn offset_into(cad: &Cad, sk: &Sketch, sess: &SketchSession, out: &mut Sketch) -
             }
             continue;
         }
+        let (first, mine) = (out.points.len(), out.entities.len());
         linked &= silhouette::offset(out, e, d, side, &allow)?;
+        if cad.offset_cap {
+            silhouette::cap_one_side(out, e, &|i| i < mine && allow(i), first, d, cad.offset_cap_arcs);
+        }
     }
     use silhouette::Side;
     for s in &shapes {
@@ -1774,12 +1778,18 @@ pub fn apply_xform(cad: &mut Cad, kind: Xform) {
         cad.set_status("There are no instances to make: add instances, or skip fewer.");
         return;
     }
+    // Pattern copies follow the seed (and the center point they turn about).
+    let center = if kind == Xform::Circular { cad.xform.center_point } else { None };
     let done = run_op(cad, |s| {
         if matches!(kind, Xform::Move | Xform::Rotate | Xform::Scale) {
             sketch_ops::transform(s, &list, &places[0])?;
         } else {
             for t in &places {
-                sketch_ops::duplicate(s, &list, t);
+                if matches!(kind, Xform::Linear | Xform::Circular) {
+                    sketch_ops::duplicate_linked(s, &list, t, center);
+                } else {
+                    sketch_ops::duplicate(s, &list, t);
+                }
             }
             s.solve();
         }

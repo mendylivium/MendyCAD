@@ -242,7 +242,8 @@ fn mesh_of(cad: &Cad, n: u16, texture: Option<&Texture>) -> Option<Mesh> {
             continue;
         }
         let info = &cad.out.faces[*f];
-        if cad.body_hidden(info.solid) {
+        // Hidden, or drawn see-through with the transparent components.
+        if cad.body_hidden(info.solid) || cad.body_see_through(info.solid) {
             continue;
         }
         let mut q = [DVec2::ZERO; 3];

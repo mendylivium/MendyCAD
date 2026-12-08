@@ -138,7 +138,7 @@ pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
 }
 
 fn fresh(cad: &mut Cad, name: &str) {
-    commands::reset_doc(cad);
+    commands::fresh_doc(cad);
     cad.doc = Document::new(&stem(name));
     let p = crate::prefs::get();
     (cad.doc.units, cad.doc.color) = (p.units, p.part);

@@ -308,3 +308,52 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     d.add_feature(copy(false, DVec3::ZERO));
     assert_eq!(Kernel::new().rebuild(&d, None).errors.len(), 1);
 }
+#[test] fn clearance_and_compare() {
+    // Two blocks 3 mm apart, a third far away.
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 10., 10.), 10., false);
+    boss(&mut d, rect(13., 0., 23., 10.), 10., false);
+    boss(&mut d, rect(100., 0., 110., 10.), 10., false);
+    let mut k = Kernel::new();
+    k.rebuild(&d, None);
+    let g = k.clearances(5.0).unwrap();
+    assert_eq!(g.len(), 1);
+    assert_eq!((g[0].a, g[0].b), (0, 1));
+    near(g[0].distance, 3.0, 1e-6);
+    near(g[0].to.x - g[0].from.x, 3.0, 1e-6);
+    assert!(k.clearances(2.0).unwrap().is_empty());
+    // A version with a hole and a longer second block.
+    let mut e = Document::new("t");
+    boss(&mut e, rect(0., 0., 10., 10.), 10., false);
+    boss(&mut e, rect(13., 0., 33., 10.), 10., false);
+    boss(&mut e, rect(100., 0., 110., 10.), 10., false);
+    let h = sk(&mut e, rect(102., 2., 104., 4.));
+    e.add_feature(FeatureKind::Extrude { sketch: h, cut: true, params: ExtrudeParams { reverse: true, end: EndCondition::ThroughAll, ..Default::default() } });
+    let mut other = Kernel::new();
+    other.rebuild(&e, None);
+    let diff = other.compare(&k).unwrap();
+    assert_eq!(diff.added.len(), 1);
+    near(diff.added[0].0, 1000., 1e-3);
+    near(diff.added[0].1.x, 28., 1e-6);
+    assert_eq!(diff.removed.len(), 1);
+    near(diff.removed[0].0, 40., 1e-3);
+}
+#[test] fn pattern_of_a_separate_body() {
+    // A block, and a pin of its own through it, repeated 4 times: 5 bodies.
+    let mut d = Document::new("t");
+    boss(&mut d, rect(0., 0., 40., 10.), 5., true);
+    let pin = boss(&mut d, rect(2., 4., 4., 6.), 10., false);
+    d.add_feature(FeatureKind::LinearPattern { features: vec![pin], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 8., count: 4, dir2: None, more: Default::default() });
+    let o = out(&d);
+    assert_eq!(o.solid_count, 5, "{:?}", o.bodies.len());
+}
+#[test] fn mirror_of_a_pattern_and_pattern_of_a_mirror() {
+    // A plate, a fin on its right half repeated 3 times, then mirrored to the left.
+    let mut d = Document::new("t");
+    boss(&mut d, rect(-50., 0., 50., 10.), 10., true);
+    let fin = boss(&mut d, rect(10., 10., 12., 20.), 10., true);
+    let pat = d.add_feature(FeatureKind::LinearPattern { features: vec![fin], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 3, dir2: None, more: Default::default() });
+    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right) });
+    let o = out(&d);
+    near(o.volume, 100. * 10. * 10. + 6. * 2. * 10. * 10., 1e-3);
+}

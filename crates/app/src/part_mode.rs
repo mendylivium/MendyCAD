@@ -235,6 +235,11 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         if keys.just_pressed(KeyCode::KeyN) {
             commands::new_doc(&mut cad);
         }
+        // The next open document (SolidWorks: Ctrl+Tab).
+        let n = crate::tabs::count(&cad);
+        if keys.just_pressed(KeyCode::Tab) && n > 1 {
+            cad.tab_req = Some((cad.tab_at + 1) % n);
+        }
         if keys.just_pressed(KeyCode::KeyB) || keys.just_pressed(KeyCode::KeyQ) {
             if keys.just_pressed(KeyCode::KeyQ) {
                 kernel.0 = mendy_kernel::Kernel::new();
@@ -270,6 +275,12 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     }
     if keys.just_pressed(KeyCode::KeyF) {
         cad.view_requests.push(ViewRequest::Fit);
+    }
+    // 3D Sketch: Tab turns the plane points land on (XY, YZ, ZX).
+    if keys.just_pressed(KeyCode::Tab) && cad.pm.as_ref().is_some_and(|p| matches!(p.draft, FeatureKind::Extra(mendy_document::extra::Extra::Sketch3d { .. }))) {
+        use std::sync::atomic::Ordering;
+        let p = &crate::extra_ui::SPACE_PLANE;
+        p.store((p.load(Ordering::Relaxed) + 1) % 3, Ordering::Relaxed);
     }
     // The Selection Filter: F5 shows it; X, E and V filter faces, edges and vertices.
     if keys.just_pressed(KeyCode::F5) {
@@ -413,11 +424,31 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
     }
 }
 
+/// The box around the bodies that are shown.
+fn shown_box(cad: &Cad) -> Option<(DVec3, DVec3)> {
+    let m = &cad.out.mesh;
+    let mut found: Option<(DVec3, DVec3)> = None;
+    for (t, tri) in m.indices.chunks(3).enumerate() {
+        let shown = m.tri_face.get(t).and_then(|f| cad.out.faces.get(*f)).is_some_and(|f| !cad.hidden.get(f.solid).copied().unwrap_or(false));
+        if !shown {
+            continue;
+        }
+        for i in tri {
+            let p = m.positions[*i as usize];
+            let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+            found = Some(found.map_or((p, p), |(a, b)| (a.min(p), b.max(p))));
+        }
+    }
+    found
+}
+
 fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     let mut any = false;
-    if let Some((a, b)) = cad.out.bbox {
+    // What is hidden is not fitted to (SolidWorks: Zoom to Fit).
+    let bbox = if cad.hidden.contains(&true) { shown_box(cad) } else { cad.out.bbox };
+    if let Some((a, b)) = bbox {
         lo = lo.min(a.as_vec3());
         hi = hi.max(b.as_vec3());
         any = true;

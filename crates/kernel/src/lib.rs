@@ -2168,10 +2168,18 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 sheet::meet(state, metal);
                 return Ok(());
             }
+            let mut made: Vec<Solid> = vec![];
+            let mut ops = vec![];
             for id in features {
                 let tool = state.tools.get(id).cloned().ok_or("feature to mirror has no geometry")?;
                 let m: Vec<Solid> = tool.solids.iter().map(|s| s.clone().mirror(o, nrm)).collect();
+                made.extend(m.iter().cloned());
+                ops.push(tool.op);
                 apply_to(state, &m, tool.op)?;
+            }
+            // Kept, to be mirrored or repeated in turn.
+            if let Some(op) = ops.first().copied().filter(|op| ops.iter().all(|x| x == op)) {
+                state.tools.insert(f.id, Rc::new(Tool { solids: made, op }));
             }
             Ok(())
         }
@@ -2199,7 +2207,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     offsets.push(v * spacing * i as f64 + v2 * s2 * j as f64);
                 }
             }
-            pattern(state, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
+            pattern(doc, state, f.id, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
             let (o, mut ax) = resolve_axis(doc, state, axis)?;
@@ -2214,22 +2222,39 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 total
             };
             let angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
-            pattern(state, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
+            pattern(doc, state, f.id, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
         }
     }
 }
 
-fn pattern(state: &mut State, features: &[FeatureId], instances: impl Fn(&Solid) -> Vec<Solid>) -> Result<(), String> {
+fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[FeatureId], instances: impl Fn(&Solid) -> Vec<Solid>) -> Result<(), String> {
     if features.is_empty() {
         return Err("Select features to pattern".into());
     }
+    // What the pattern made, so that it can be mirrored or repeated in turn.
+    let mut made: Option<Tool> = None;
     for id in features {
         let tool = state.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
         let mut all = vec![];
         for s in &tool.solids {
             all.extend(instances(s));
         }
+        let mut kept = Some(Tool { solids: all.clone(), op: tool.op });
+        match (&mut made, kept.take()) {
+            (Some(m), Some(t)) if m.op == t.op => m.solids.extend(t.solids),
+            (None, Some(t)) => made = Some(t),
+            // Adding and cutting both: it cannot be repeated as one.
+            _ => made = Some(Tool { solids: vec![], op: tool.op }),
+        }
+        // A feature that made a body of its own: so does each copy.
+        if tool.op == Op::Add && doc.get(*id).is_some_and(creates_body) {
+            state.body.extend(all);
+            continue;
+        }
         apply_to(state, &all, tool.op)?;
+    }
+    if let Some(m) = made.filter(|m| !m.solids.is_empty()) {
+        state.tools.insert(own, Rc::new(m));
     }
     Ok(())
 }

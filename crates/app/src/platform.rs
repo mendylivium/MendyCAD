@@ -27,6 +27,8 @@ pub enum Pick {
     Picture,
     /// Insert DXF into the open sketch.
     SketchDxf,
+    /// Compare Documents: the other version of the part.
+    Compare,
 }
 
 impl Pick {
@@ -40,6 +42,7 @@ impl Pick {
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
             Pick::Picture => ("Pictures", &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"]),
             Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
+            Pick::Compare => ("Mendy CAD Part", &["mendy"]),
         }
     }
 }
@@ -285,7 +288,7 @@ pub fn today() -> String {
 
 /// Hand opened files to whoever asked for them.
 pub fn receive(mut cad: ResMut<Cad>) {
-    UNSAVED.store(cad.dirty_file || cad.asm.as_ref().is_some_and(|a| a.unsaved()) || cad.drawing.as_ref().is_some_and(|d| d.dirty), Ordering::Relaxed);
+    UNSAVED.store(cad.dirty_file || cad.asm.as_ref().is_some_and(|a| a.unsaved()) || cad.drawing.as_ref().is_some_and(|d| d.dirty) || cad.tabs.iter().any(|t| crate::tabs::unsaved(t)), Ordering::Relaxed);
     crate::stored::receive(&mut cad);
     let files = std::mem::take(&mut *INBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for f in files {
@@ -298,6 +301,7 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Format => crate::drawing::format_opened(&mut cad, f),
             Pick::Picture => crate::picture_ui::picture_opened(&mut cad, f),
             Pick::SketchDxf => crate::picture_ui::dxf_opened(&mut cad, f),
+            Pick::Compare => crate::evaluate::compare_opened(&mut cad, f),
         }
     }
     if RECOVERED.swap(false, Ordering::Relaxed) {

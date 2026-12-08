@@ -147,7 +147,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 return Err("The sketch has no points.".into());
             }
             let n = fr.normal();
-            pattern(state, features, |t| {
+            pattern(doc, state, f.id, features, |t| {
                 // The seed's center, seen along the sketch normal.
                 let c = d(t.center());
                 pts.iter()
@@ -177,7 +177,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 pts[pts.len() - 1]
             };
             let moves: Vec<DVec3> = (1..n).map(|i| at(step * i as f64) - pts[0]).collect();
-            pattern(state, features, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
+            pattern(doc, state, f.id, features, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
         }
         Extra::Axis { along, planes } => {
             let axis = match (along, planes) {
@@ -294,6 +294,11 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::Gusset { faces, d1, d2, thickness } => crate::weld::gusset(state, faces, *d1, *d2, *thickness),
         Extra::EndCap { face, thickness, inset, inward } => crate::weld::end_cap(state, face, *thickness, *inset, *inward),
         Extra::SplitLine { sketch, faces } => split_line(doc, state, *sketch, faces),
+        Extra::ProjectedCurve { sketch, faces } => {
+            let made = projected_curve(doc, state, *sketch, faces)?;
+            state.paths.insert(f.id, made);
+            Ok(())
+        }
         Extra::RefPoint { at, offset } => {
             let p = resolve_point(state, at.as_ref().ok_or("Select where the point is: a vertex, edge, face, or the origin.")?)?;
             state.points.insert(f.id, p + *offset);
@@ -452,6 +457,30 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
 fn msg(e: impl std::fmt::Debug) -> String {
     let t = format!("{e:?}");
     t.split('"').nth(1).map_or(t.clone(), String::from)
+}
+
+/// Projected Curve: the lines of the sketch carried along its normal (both
+/// ways) onto the faces.
+fn projected_curve(doc: &Document, state: &State, sketch: FeatureId, faces: &[FaceRef]) -> Result<Vec<Edge>, String> {
+    let (s, frame) = get_sketch(doc, state, sketch)?;
+    let mut chains = profile::open_chains(s)?;
+    for r in profile::regions(s) {
+        chains.push(r.outer);
+        chains.extend(r.holes);
+    }
+    let edges: Vec<Edge> = chains.iter().flatten().map(|x| seg_edges(x, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
+    if edges.is_empty() {
+        return Err("The sketch has no lines to project.".into());
+    }
+    if faces.is_empty() {
+        return Err("Select the faces to project onto.".into());
+    }
+    let mut out = vec![];
+    for (i, ids) in face_ids(state, faces)? {
+        let body = state.all()[i];
+        out.extend(body.project_edges(&edges, &ids, k(frame.normal())).map_err(|e| msg(e))?);
+    }
+    Ok(out)
 }
 
 /// Split Line: the faces divided where the sketch, carried along its
@@ -763,6 +792,26 @@ pub struct BodyProps {
     pub inertia: [[f64; 3]; 3],
 }
 
+/// Two bodies nearer than the clearance asked for: how near, and where.
+#[derive(Clone, Debug)]
+pub struct Gap {
+    pub a: usize,
+    pub b: usize,
+    pub distance: f64,
+    pub from: DVec3,
+    pub to: DVec3,
+}
+
+/// What two versions of a part differ in.
+#[derive(Clone, Debug, Default)]
+pub struct Difference {
+    /// Material only this one has: volume and center of each piece.
+    pub added: Vec<(f64, DVec3)>,
+    /// Material only the other one has.
+    pub removed: Vec<(f64, DVec3)>,
+    pub volumes: (f64, f64),
+}
+
 #[derive(Clone, Debug)]
 pub struct Clash {
     pub a: usize,
@@ -810,6 +859,47 @@ impl Kernel {
             }
         }
         Ok(out)
+    }
+
+    /// Clearance Verification: pairs of bodies nearer to each other than
+    /// `min` (touching and overlapping ones too), the nearest first.
+    pub fn clearances(&self, min: f64) -> Result<Vec<Gap>, String> {
+        let v = &self.last.body;
+        let boxes: Vec<(DVec3, DVec3)> = v.iter().map(|s| {
+            let [p, q] = s.bounding_box();
+            (d(p), d(q))
+        }).collect();
+        let mut out = vec![];
+        for i in 0..v.len() {
+            for j in i + 1..v.len() {
+                let (a, b) = (boxes[i], boxes[j]);
+                // Boxes farther apart than `min` hold bodies farther apart.
+                let gap = (b.0 - a.1).max(a.0 - b.1).max(DVec3::ZERO).length();
+                if gap >= min {
+                    continue;
+                }
+                let (distance, from, to) = v[i].distance_to(&v[j]).map_err(|e| msg(e))?;
+                if distance < min - 1e-9 {
+                    out.push(Gap { a: i, b: j, distance, from: d(from), to: d(to) });
+                }
+            }
+        }
+        out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
+        Ok(out)
+    }
+
+    /// Compare: the material this model has that `other` has not, and the
+    /// other way round, as pieces (volume, center).
+    pub fn compare(&self, other: &Kernel) -> Result<Difference, String> {
+        let less = |a: &[Solid], b: &[Solid]| -> Result<Vec<(f64, DVec3)>, String> {
+            let mut x = a.to_vec();
+            if !b.is_empty() && !x.is_empty() {
+                apply_op(&mut x, b, Op::Cut)?;
+            }
+            Ok(x.iter().map(|s| s.volume_and_center()).map(|(v, c)| (v, d(c))).filter(|(v, _)| *v > 1e-6).collect())
+        };
+        let (a, b) = (&self.last.body, &other.last.body);
+        Ok(Difference { added: less(a, b)?, removed: less(b, a)?, volumes: (a.iter().map(|s| s.volume()).sum(), b.iter().map(|s| s.volume()).sum()) })
     }
 
     pub(crate) fn cut_bodies(&self, f: &Frame, hidden: &[bool]) -> Result<State, String> {
@@ -866,6 +956,25 @@ impl Kernel {
             }
         }
         Ok(State { body, ..Default::default() })
+    }
+
+    /// Intersection Curve: where the plane cuts the bodies, as polylines in space.
+    pub fn plane_curves(&self, f: &Frame) -> Result<Vec<Vec<DVec3>>, String> {
+        let n = f.normal();
+        let on = |p: &DVec3| (*p - f.origin).dot(n).abs() < 1e-5;
+        // What is left on one side; on a face that lies in the plane, the other side holds it.
+        let mut found: Vec<Vec<DVec3>> = vec![];
+        for side in [*f, Frame { origin: f.origin, x: f.x, y: -f.y }] {
+            let out = output(&self.cut_bodies(&side, &[])?);
+            found = out.edges.into_iter().filter(|e| e.fine.iter().all(on)).map(|e| e.fine).collect();
+            if !found.is_empty() {
+                break;
+            }
+        }
+        if found.is_empty() {
+            return Err("The sketch plane does not cut the model.".into());
+        }
+        Ok(found)
     }
 
     /// The model cut by a plane: what lies on its negative side.

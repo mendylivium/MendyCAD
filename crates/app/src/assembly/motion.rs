@@ -800,6 +800,15 @@ pub fn add_key(cad: &mut Cad, on: Target, t: f64, value: Value) {
 pub fn places_at(cad: &Cad, t: f64) -> Vec<(String, Pose)> {
     let Some(asm) = &cad.asm else { return vec![] };
     let (Some(s), Some(d)) = (asm.study(), &asm.motion.done) else { return vec![] };
-    let i = ((t / s.duration.max(1e-9) * s.frames() as f64).round() as usize).min(d.frames.len().max(1) - 1);
-    d.frames.get(i).into_iter().flatten().map(|(id, p, _)| (asm.a.comp_name(*id), *p)).collect()
+    // Between two frames: as far from the one as from the other.
+    let last = d.frames.len().max(1) - 1;
+    let at = (t / s.duration.max(1e-9) * s.frames() as f64).clamp(0.0, last as f64);
+    let (i, k) = (at.floor() as usize, at - at.floor());
+    let (Some(a), b) = (d.frames.get(i), d.frames.get((i + 1).min(last))) else { return vec![] };
+    a.iter()
+        .map(|(id, p, _)| {
+            let q = b.and_then(|b| b.iter().find(|x| x.0 == *id)).map_or(*p, |x| x.1);
+            (asm.a.comp_name(*id), Pose { t: p.t.lerp(q.t, k), q: p.q.slerp(q.q, k) })
+        })
+        .collect()
 }

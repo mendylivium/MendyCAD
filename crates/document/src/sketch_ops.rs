@@ -1225,7 +1225,7 @@ pub fn extend(s: &mut Sketch, e: EntityId, click: DVec2) -> Result<(), String> {
 // ---------------------------------------------------------------------
 
 /// Rotation, uniform scale and translation in the sketch.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     pub center: DVec2,
     pub angle: f64,
@@ -1242,6 +1242,23 @@ impl Placement {
 /// Add a free copy of `list`, placed by `t`. Round copies keep their size
 /// linked to the original unless they are scaled.
 pub fn duplicate(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Vec<EntityId> {
+    duplicate_mapped(s, list, t).0
+}
+
+/// A copy of a sketch pattern that follows its seed: its points are held
+/// where the placement puts the seed's (see [`Sketch::sync_linked`]).
+pub fn duplicate_linked(s: &mut Sketch, list: &[EntityId], t: &Placement, center: Option<PointId>) -> Vec<EntityId> {
+    let (made, map) = duplicate_mapped(s, list, t);
+    let mut points: Vec<(PointId, PointId)> = map.into_iter().collect();
+    points.sort_unstable();
+    for (_, c) in &points {
+        s.points[*c].fixed = true;
+    }
+    s.linked.push(crate::sketch::LinkedCopy { place: *t, center, points, entities: made.clone() });
+    made
+}
+
+fn duplicate_mapped(s: &mut Sketch, list: &[EntityId], t: &Placement) -> (Vec<EntityId>, std::collections::HashMap<PointId, PointId>) {
     let mut map: std::collections::HashMap<PointId, PointId> = Default::default();
     let mut made = vec![];
     for &e in list {
@@ -1270,7 +1287,7 @@ pub fn duplicate(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Vec<Entity
         }
         made.push(n);
     }
-    made
+    (made, map)
 }
 
 /// Insert DXF into a sketch: the lines and curves of `src` added

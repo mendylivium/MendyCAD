@@ -234,8 +234,9 @@ impl Dwg {
 
     fn mass(&mut self, cad: &Cad, kernel: &Kernel) -> f64 {
         if self.mass.is_none_or(|m| m.0 != cad.out_version) && !cad.needs_rebuild {
-            // Without a material there is no mass to show.
-            let known = (0..cad.out.bodies.len()).any(|b| cad.density(b).is_some());
+            // Without a material for every body there is no mass to show:
+            // the mass of some of them would pass for the whole.
+            let known = !cad.out.bodies.is_empty() && (0..cad.out.bodies.len()).all(|b| cad.out.bodies[b].surface || cad.density(b).is_some());
             let mass: f64 = if known { kernel.body_props().iter().enumerate().map(|(i, b)| b.volume * cad.density(i).unwrap_or(0.0)).sum() } else { 0.0 };
             self.mass = Some((cad.out_version, mass * 1e-6));
         }
@@ -346,6 +347,16 @@ pub fn isometric() -> (DVec3, DVec3) {
     (right, n.cross(right))
 }
 
+/// The largest usual scale at which the standard views fit on paper of this size.
+fn fit_scale(cad: &Cad, size: DVec2) -> f64 {
+    let (front, _) = extent(cad, DVec3::X, DVec3::Y);
+    let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
+    let (wide, high) = (front.x + top.y, front.y + top.y);
+    let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
+    // Room is left between the views for their dimensions.
+    SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k + 25.0 <= room_x && high * k + 15.0 <= room_y).unwrap_or(1.0 / 500.0)
+}
+
 /// Front, top and right views (and an isometric one), at a scale that fits.
 fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
     let third = dwg.d.sheet().third_angle;
@@ -354,8 +365,7 @@ fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
     let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
     let (wide, high) = (front.x + top.y, front.y + top.y);
     let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
-    // Room is left between the views for their dimensions.
-    let k = SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k + 25.0 <= room_x && high * k + 15.0 <= room_y).unwrap_or(1.0 / 500.0);
+    let k = fit_scale(cad, size);
     if let Some(s) = SCALES.iter().find(|s| (s.0 / s.1 - k).abs() < 1e-12) {
         dwg.d.sheet_mut().scale = *s;
     } else {
@@ -407,6 +417,18 @@ pub fn make(cad: &mut Cad) {
         let sheet = dwg.d.sheet_mut();
         sheet.third_angle = p.third_angle;
         sheet.paper = *Paper::ALL.get(p.paper as usize).unwrap_or(&Paper::A4);
+        // A large model on a small sheet comes out tiny: the next size up.
+        let bigger = match sheet.paper {
+            Paper::A4 => Some(Paper::A3),
+            Paper::Letter => Some(Paper::Tabloid),
+            _ => None,
+        };
+        if let Some(b) = bigger {
+            let (front, _) = extent(cad, DVec3::X, DVec3::Y);
+            if front.max_element() * fit_scale(cad, sheet.paper.size()) < 50.0 {
+                sheet.paper = b;
+            }
+        }
         dwg.d.sheet_mut().title.date = platform::today();
         standard_views(&mut dwg, cad, true);
         dwg.dirty = true;
@@ -434,7 +456,7 @@ fn leave_part(cad: &mut Cad) {
 pub fn opened(cad: &mut Cad, file: platform::Opened) {
     match file.text.and_then(|s| Drawing::unpack(&s)) {
         Ok((mut d, snapshot, assembly)) => {
-            commands::reset_doc(cad);
+            commands::fresh_doc(cad);
             if file.path.is_none() {
                 d.name = file.name.strip_suffix(&format!(".{EXT}")).unwrap_or(&file.name).to_string();
             }

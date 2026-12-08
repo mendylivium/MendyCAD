@@ -777,6 +777,20 @@ pub struct PreviewWait {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
+    // A tab was clicked: that document comes to the front, built afresh.
+    if let Some(j) = cad.tab_req.take() {
+        if cad.home || crate::tabs::keepable(&cad) {
+            crate::tabs::switch(&mut cad, j);
+        } else {
+            cad.set_status("Finish the current sketch or command first.");
+        }
+    }
+    if std::mem::take(&mut cad.fresh_kernel) && !cad.lent {
+        kernel.0 = mendy_kernel::Kernel::new();
+        if let Some(a) = &mut cad.asm {
+            a.forget_shapes();
+        }
+    }
     // A build or a preview on the thread: hear from it. Nothing else uses
     // the kernel meanwhile.
     let (mut busy, mut took) = (false, None);
@@ -1287,7 +1301,15 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
 /// this is done again once the question is answered.
 pub fn confirm_discard(cad: &mut Cad, next: crate::prompt::Next) -> bool {
     cad.pending = Some(next.clone());
-    let free = may_discard(cad, next);
+    let mut free = may_discard(cad, next.clone());
+    // Quitting: the other open documents with changes are asked about too.
+    if next == crate::prompt::Next::Quit {
+        let mut seen = vec![];
+        while free && crate::tabs::next_unsaved(cad, &mut seen) {
+            cad.pending = Some(next.clone());
+            free = may_discard(cad, next.clone());
+        }
+    }
     cad.pending = None;
     free
 }
@@ -1318,27 +1340,43 @@ fn may_discard(cad: &mut Cad, next: crate::prompt::Next) -> bool {
 }
 
 pub fn new_doc(cad: &mut Cad) {
-    if confirm_discard(cad, crate::prompt::Next::NewPart) {
-        reset_doc(cad);
+    if may_open(cad, crate::prompt::Next::NewPart) {
+        fresh_doc(cad);
     }
 }
 
 /// Back to the start page.
 pub fn close_doc(cad: &mut Cad) {
-    if confirm_discard(cad, crate::prompt::Next::Close) {
+    if confirm_discard(cad, crate::prompt::Next::Close) && !crate::tabs::close_front(cad) {
         reset_doc(cad);
         cad.home = true;
     }
 }
 
+/// Another document comes to the front: the one there stays open as a tab
+/// when it can, else it is replaced.
+pub fn fresh_doc(cad: &mut Cad) {
+    if crate::tabs::keep_front(cad) {
+        cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
+    } else {
+        reset_doc(cad);
+    }
+}
+
+/// May another document be opened? Yes when the one in front can stay open
+/// beside it; else only once its changes are seen to.
+pub fn may_open(cad: &mut Cad, next: crate::prompt::Next) -> bool {
+    crate::tabs::keepable(cad) || confirm_discard(cad, next)
+}
+
 pub fn reset_doc(cad: &mut Cad) {
-    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, ..Cad::default() };
+    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, tabs: std::mem::take(&mut cad.tabs), tab_at: cad.tab_at, tab_id: cad.tab_id, tab_next: cad.tab_next, ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
 }
 
 pub fn open_doc(cad: &mut Cad) {
-    if confirm_discard(cad, crate::prompt::Next::Open) {
+    if may_open(cad, crate::prompt::Next::Open) {
         platform::open(platform::Pick::Part);
     }
 }
@@ -1368,7 +1406,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
     match file.text.and_then(|s| Document::from_json(&s)) {
         Ok(mut doc) => {
             crate::bodies::refresh(&mut doc, file.path.as_deref().and_then(|p| p.parent()), 0);
-            reset_doc(cad);
+            fresh_doc(cad);
             if file.path.is_none() {
                 // It will be saved under the name it has in the browser.
                 doc.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();

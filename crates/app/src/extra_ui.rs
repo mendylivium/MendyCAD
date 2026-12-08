@@ -31,41 +31,157 @@ pub static NEW_CHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// cursor, or on the space plane through the last point. True if used.
 pub fn sketch3d_click(cad: &mut Cad, vi: &crate::view::ViewInfo, cur: bevy::math::Vec2, hit: Option<Sel>) -> bool {
     use std::sync::atomic::Ordering;
-    let Some(PmState { draft: FeatureKind::Extra(Extra::Sketch3d { pts, .. }), .. }) = cad.pm.as_ref() else { return false };
+    let Some(PmState { draft: FeatureKind::Extra(Extra::Sketch3d { pts, breaks, .. }), .. }) = cad.pm.as_ref() else { return false };
+    // A click on the last point again ends the chain (SolidWorks: double-click).
+    let chain_start = breaks.iter().copied().filter(|b| *b <= pts.len()).max().unwrap_or(0);
+    if let Some(last) = pts.last().filter(|_| pts.len() > chain_start && !NEW_CHAIN.load(Ordering::Relaxed)) {
+        if vi.to_screen_d(*last).distance(cur) < 7.0 {
+            NEW_CHAIN.store(true, Ordering::Relaxed);
+            cad.set_status("Chain ended. Click to start another, or OK.");
+            return true;
+        }
+    }
+    let Some(t) = sketch3d_target(cad, vi, cur, hit) else {
+        cad.set_status("The view looks along the space plane: press Tab to change it (XY, YZ, ZX).");
+        return true;
+    };
+    let Some(pm) = cad.pm.as_mut() else { return false };
+    if let FeatureKind::Extra(Extra::Sketch3d { pts, breaks, closed, .. }) = &mut pm.draft {
+        let fresh = NEW_CHAIN.swap(false, Ordering::Relaxed);
+        if fresh && !pts.is_empty() {
+            breaks.push(pts.len());
+        }
+        // Back to where the chain started: it is closed.
+        let start = breaks.iter().copied().filter(|b| *b <= pts.len()).max().unwrap_or(0);
+        if !fresh && pts.len() > start + 2 && t.at.distance(pts[start]) < 1e-9 && breaks.is_empty() {
+            *closed = true;
+            NEW_CHAIN.store(true, Ordering::Relaxed);
+        } else {
+            pts.push(t.at);
+        }
+        pm.preview_dirty = true;
+    }
+    true
+}
+
+/// Where a click of the 3D sketch would put the next point, and how it got
+/// there: along an axis from the last point, onto one of the sketch's own
+/// points, onto the model, or on the space plane through the last point.
+pub struct Target3d {
+    pub at: DVec3,
+    /// 0, 1, 2: it runs along X, Y or Z from the last point.
+    pub along: Option<usize>,
+    pub onto_point: bool,
+}
+
+pub fn sketch3d_target(cad: &Cad, vi: &crate::view::ViewInfo, cur: bevy::math::Vec2, hit: Option<Sel>) -> Option<Target3d> {
+    use std::sync::atomic::Ordering;
+    let Some(PmState { draft: FeatureKind::Extra(Extra::Sketch3d { pts, .. }), .. }) = cad.pm.as_ref() else { return None };
+    let fresh = NEW_CHAIN.load(Ordering::Relaxed) || pts.is_empty();
     let last = pts.last().copied().unwrap_or(DVec3::ZERO);
+    // Its own points first.
+    if let Some(p) = pts.iter().copied().filter(|p| vi.to_screen_d(*p).distance(cur) < 9.0).min_by(|a, b| vi.to_screen_d(*a).distance(cur).total_cmp(&vi.to_screen_d(*b).distance(cur))) {
+        return Some(Target3d { at: p, along: None, onto_point: true });
+    }
     let (o, d) = vi.ray(cur);
     let (o, d) = (o.as_dvec3(), d.as_dvec3());
-    let at = match hit {
+    let model = match hit {
         Some(Sel::Origin) => Some(DVec3::ZERO),
         Some(Sel::Feature(id)) => cad.out.points.get(&id).copied().or_else(|| cad.out.triads.get(&id).map(|f| f.origin)),
         Some(Sel::Edge(e)) => cad.out.edges.get(e).and_then(|e| crate::view::edge_spots(e).into_iter().map(|(_, p)| (p, vi.to_screen_d(p).distance(cur))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)),
         Some(Sel::Face(_)) => crate::view::pick_face(cad, vi, cur).map(|(_, t)| o + d * t as f64),
         _ => None,
     };
-    let at = at.or_else(|| {
-        let n = match SPACE_PLANE.load(Ordering::Relaxed) {
-            1 => DVec3::X,
-            2 => DVec3::Y,
-            _ => DVec3::Z,
-        };
-        let den = d.dot(n);
-        (den.abs() > 1e-9).then(|| o + d * ((last - o).dot(n) / den))
-    });
-    let Some(at) = at else {
-        cad.set_status("The view looks along the space plane: change it (XY, YZ, ZX) in the PropertyManager.");
-        return true;
-    };
-    let Some(pm) = cad.pm.as_mut() else { return false };
-    if let FeatureKind::Extra(Extra::Sketch3d { pts, breaks, .. }) = &mut pm.draft {
-        if NEW_CHAIN.swap(false, Ordering::Relaxed) && !pts.is_empty() {
-            breaks.push(pts.len());
-        }
-        // Round off what a click on empty space gives.
-        let at = if hit.is_none() { (at * 100.0).round() / 100.0 } else { at };
-        pts.push(at);
-        pm.preview_dirty = true;
+    if let Some(at) = model {
+        return Some(Target3d { at, along: None, onto_point: true });
     }
-    true
+    let n = match SPACE_PLANE.load(Ordering::Relaxed) {
+        1 => DVec3::X,
+        2 => DVec3::Y,
+        _ => DVec3::Z,
+    };
+    let den = d.dot(n);
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let at = o + d * ((last - o).dot(n) / den);
+    let at = (at * 100.0).round() / 100.0;
+    if fresh {
+        return Some(Target3d { at, along: None, onto_point: false });
+    }
+    // Along an axis when the line is nearly so (as SolidWorks infers it).
+    let delta = at - last;
+    let len = delta.length();
+    if len > 1e-9 {
+        for (k, axis) in [DVec3::X, DVec3::Y, DVec3::Z].into_iter().enumerate() {
+            let along = delta.dot(axis);
+            if (delta - axis * along).length() < 0.1 * len {
+                return Some(Target3d { at: last + axis * ((along * 100.0).round() / 100.0), along: Some(k), onto_point: false });
+            }
+        }
+    }
+    Some(Target3d { at, along: None, onto_point: false })
+}
+
+/// The 3D sketch as it is drawn: its points, the line to the mouse, the
+/// space handle at the last point, and what the line snaps to.
+pub fn sketch3d_overlay(painter: &egui::Painter, cad: &Cad, vi: &crate::view::ViewInfo) {
+    use std::sync::atomic::Ordering;
+    let Some(PmState { draft: FeatureKind::Extra(Extra::Sketch3d { pts, breaks, closed, .. }), .. }) = cad.pm.as_ref() else { return };
+    let to = |p: DVec3| {
+        let q = vi.to_screen_d(p);
+        egui::pos2(q.x, q.y)
+    };
+    let ink = egui::Color32::from_rgb(30, 70, 160);
+    // The lines themselves (the preview shows them rounded and swept).
+    for (i, w) in pts.windows(2).enumerate() {
+        if !breaks.contains(&(i + 1)) {
+            painter.line_segment([to(w[0]), to(w[1])], egui::Stroke::new(1.6, ink));
+        }
+    }
+    if *closed && pts.len() > 2 {
+        painter.line_segment([to(pts[pts.len() - 1]), to(pts[0])], egui::Stroke::new(1.6, ink));
+    }
+    for p in pts {
+        painter.circle_filled(to(*p), 3.2, ink);
+    }
+    let fresh = NEW_CHAIN.load(Ordering::Relaxed) || pts.is_empty();
+    let last = pts.last().copied().unwrap_or(DVec3::ZERO);
+    // The space handle: the plane new points land on, at the last point.
+    let plane = SPACE_PLANE.load(Ordering::Relaxed);
+    let (u, v, name) = match plane {
+        1 => (DVec3::Y, DVec3::Z, "YZ"),
+        2 => (DVec3::Z, DVec3::X, "ZX"),
+        _ => (DVec3::X, DVec3::Y, "XY"),
+    };
+    let size = vi.scale as f64 * 34.0;
+    let corners = [last, last + u * size, last + (u + v) * size, last + v * size].map(to);
+    painter.add(egui::Shape::convex_polygon(corners.to_vec(), egui::Color32::from_rgba_unmultiplied(70, 130, 220, 40), egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 130, 220))));
+    let axis_color = |k: usize| [egui::Color32::from_rgb(220, 40, 40), egui::Color32::from_rgb(30, 160, 60), egui::Color32::from_rgb(40, 80, 230)][k];
+    for (k, a) in [DVec3::X, DVec3::Y, DVec3::Z].into_iter().enumerate() {
+        painter.line_segment([to(last), to(last + a * size * 1.3)], egui::Stroke::new(1.4, axis_color(k)));
+    }
+    painter.text(to(last + (u + v) * size) + egui::vec2(4.0, -4.0), egui::Align2::LEFT_BOTTOM, format!("{name}  (Tab)"), egui::FontId::proportional(11.0), egui::Color32::from_rgb(40, 70, 130));
+    // The line to the mouse.
+    let Some(cur) = vi.cursor.filter(|_| vi.over_viewport) else { return };
+    let Some(t) = sketch3d_target(cad, vi, cur, cad.hover) else { return };
+    let end = to(t.at);
+    if t.onto_point {
+        painter.circle_stroke(end, 6.0, egui::Stroke::new(1.6, egui::Color32::from_rgb(230, 130, 0)));
+    }
+    if fresh {
+        painter.circle_filled(end, 3.0, egui::Color32::from_rgb(230, 130, 0));
+        return;
+    }
+    let color = t.along.map_or(egui::Color32::from_rgb(230, 130, 0), axis_color);
+    painter.line_segment([to(last), end], egui::Stroke::new(2.0, color));
+    painter.circle_filled(end, 3.0, color);
+    let dlt = t.at - last;
+    let label = match t.along {
+        Some(k) => format!("Along {}   {}", ["X", "Y", "Z"][k], crate::units::len(dlt.length())),
+        None => format!("{}   dX {:.2}  dY {:.2}  dZ {:.2}", crate::units::len(dlt.length()), dlt.x, dlt.y, dlt.z),
+    };
+    painter.text(end + egui::vec2(12.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), color);
 }
 
 /// A pick as a point: the origin, a reference point, a vertex or the middle
@@ -511,7 +627,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::SplitLine { sketch: to, faces } => match (sketch, face.as_ref()) {
+        Extra::SplitLine { sketch: to, faces } | Extra::ProjectedCurve { sketch: to, faces } => match (sketch, face.as_ref()) {
             (Some(id), _) => {
                 *to = id;
                 next = 1;
@@ -678,7 +794,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 r.from(faces);
             }
         }
-        Extra::SplitLine { sketch, faces } => {
+        Extra::SplitLine { sketch, faces } | Extra::ProjectedCurve { sketch, faces } => {
             if slot == 0 {
                 *sketch = NO_SKETCH;
             } else {
@@ -775,7 +891,7 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
         Extra::MoveFace { faces, .. } if slot == 0 => face(faces.get(i)),
-        Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } if slot == 1 => face(faces.get(i)),
+        Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } | Extra::ProjectedCurve { faces, .. } if slot == 1 => face(faces.get(i)),
         Extra::TrimExtend { bodies, .. } if slot == 0 => body(bodies.get(i)),
         Extra::Gusset { faces, .. } => face(faces[if slot == 0 { 0 } else { 1 }].as_ref()),
         Extra::EndCap { face: f, .. } | Extra::MountingBoss { face: f, .. } | Extra::SnapHook { face: f, .. } | Extra::Vent { face: f, .. } | Extra::LipGroove { face: f, .. } => face(f.as_ref()),
@@ -978,7 +1094,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         Extra::Sketch3d { pts, breaks, closed, radius } => {
             use std::sync::atomic::Ordering;
             group_opt(ui, "Space Plane", |ui| {
-                ui.label(egui::RichText::new("Clicks on empty space land on this plane through the last point; on the model, at the vertex, edge or face clicked.").weak());
+                ui.label(egui::RichText::new("Click to place points: a line follows the mouse, red, green or blue when it runs along X, Y or Z. Click the last point again to end the chain, or the first one to close it. Tab changes the plane points land on in empty space; on the model they go on the vertex, edge or face clicked.").weak());
                 let mut p = SPACE_PLANE.load(Ordering::Relaxed);
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut p, 0, "XY");
@@ -1169,6 +1285,15 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Faces to Split", |ui| {
                 let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
                 boxed(ui, 1, &items, "Click faces (none: every face it crosses)");
+            });
+        }
+        Extra::ProjectedCurve { sketch, faces } => {
+            group_opt(ui, "Projection Type: Sketch on faces", |ui| {
+                boxed(ui, 0, &one(*sketch), "The sketch to project");
+            });
+            group_opt(ui, "Faces to Project On", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 1, &items, "Click the faces");
             });
         }
         Extra::RefPoint { at, offset } => {

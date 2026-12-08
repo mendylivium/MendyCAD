@@ -127,3 +127,33 @@ fn move_face_explains_what_it_cannot_do() {
 }
 
 
+
+#[test]
+fn projected_curve_and_plane_curves() {
+    // A circle on the Front plane, carried up onto the top face (z = 10).
+    let mut d = block(false);
+    let mut s = Sketch::new();
+    let c = s.add_point(v(20., 10.));
+    s.add_entity(EntityKind::Circle { center: c, radius: 5. }, false);
+    let sk = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+    let id = d.add_feature(FeatureKind::Extra(Extra::ProjectedCurve { sketch: sk, faces: vec![top()] }));
+    let o = out(&d);
+    let curves = &o.curves[&id];
+    assert!(!curves.is_empty());
+    let pts: Vec<DVec3> = curves.iter().flatten().copied().collect();
+    assert!(pts.iter().all(|p| (p.z - 10.0).abs() < 1e-6), "{pts:?}");
+    let len: f64 = curves.iter().map(|c| c.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).sum();
+    near(len, 2.0 * PI * 5.0, 0.2);
+    // The plane z = 5 cuts the block in a 40 × 20 rectangle.
+    let mut k = Kernel::new();
+    assert!(k.rebuild(&block(false), None).errors.is_empty());
+    let f = Frame { origin: p(0., 0., 5.), x: DVec3::X, y: DVec3::Y };
+    let cut = k.plane_curves(&f).unwrap();
+    let len: f64 = cut.iter().map(|c| c.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).sum();
+    near(len, 120.0, 1e-6);
+    // The plane of the top face: its outline.
+    let f = Frame { origin: p(0., 0., 10.), x: DVec3::X, y: DVec3::Y };
+    let cut = k.plane_curves(&f).unwrap();
+    let len: f64 = cut.iter().map(|c| c.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).sum();
+    near(len, 120.0, 1e-6);
+}

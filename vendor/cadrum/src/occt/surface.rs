@@ -217,6 +217,17 @@ impl Solid {
 	pub fn split_faces(&self, faces: &[u64], tool: &Solid) -> Result<Vec<Solid>, Error> {
 		solids(ffi::split_faces(self.inner(), &self.pick_faces(faces), tool.inner()))
 	}
+	/// The shortest distance to another body, and the points on each where it is.
+	pub fn distance_to(&self, other: &Solid) -> Result<(f64, DVec3, DVec3), Error> {
+		let mut p = [0.0; 6];
+		let d = ffi::solid_distance(self.inner(), other.inner(), &mut p).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok((d, DVec3::new(p[0], p[1], p[2]), DVec3::new(p[3], p[4], p[5])))
+	}
+	/// Projected Curve: the edges carried along `dir` onto the faces of this body.
+	pub fn project_edges<'a>(&self, edges: impl IntoIterator<Item = &'a Edge>, faces: &[u64], dir: DVec3) -> Result<Vec<Edge>, Error> {
+		let made = ffi::project_edges(&edge_vec(edges), &self.pick_faces(faces), dir.x, dir.y, dir.z).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok(made.iter().map(|e| Edge { inner: ffi::clone_edge_handle(e) }).collect())
+	}
 	/// Move Face (Offset): the faces moved along their normals by `by`, the faces
 	/// around them following.
 	pub fn offset_faces(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
