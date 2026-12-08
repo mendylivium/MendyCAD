@@ -1072,7 +1072,10 @@ impl System<'_> {
             MateKind::Gear => {
                 let (Some((_, u)), Some((_, v))) = (a.line(), b.line()) else { return };
                 // Both counted about the same direction, if there is one.
-                let v = if u.dot(v) < 0.0 { -v } else { v };
+                // Axes across each other (bevel and worm gears) have none:
+                // the sign of a dot product near zero would flip from one
+                // step to the next and the mate would jump.
+                let v = if u.dot(v) < -0.5 { -v } else { v };
                 let (x, y) = (turned(pa.unwrap_or(&still), &t.from.0, u), turned(pb.unwrap_or(&still), &t.from.1, v));
                 let side = if t.flip { -1.0 } else { 1.0 };
                 out.push((x * t.teeth.0 + side * y * t.teeth.1) / t.teeth.0.max(t.teeth.1).max(1e-9) * self.l);
@@ -1345,6 +1348,11 @@ fn system<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull]) -> System<'a
 }
 
 fn driven<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull], drives: &'a [Drive]) -> System<'a> {
+    driven_with(bodies, ties, pulls, drives, reach(bodies, ties))
+}
+
+/// The same, with the length turns count as given (that of the whole assembly).
+fn driven_with<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull], drives: &'a [Drive], l: f64) -> System<'a> {
     let mut n = 0;
     let slot = (0..bodies.len())
         .map(|i| {
@@ -1355,7 +1363,91 @@ fn driven<'a>(bodies: &[Rigid], ties: &'a [Tie], pulls: &'a [Pull], drives: &'a 
             })
         })
         .collect();
-    System { ties, pulls, drives, start: bodies.to_vec(), l: reach(bodies, ties), slot, n }
+    System { ties, pulls, drives, start: bodies.to_vec(), l, slot, n }
+}
+
+/// What moves together: the bodies that mates, pulls and motors join,
+/// fixed ones apart. For each group, its ties, pulls and drives.
+type Group = (Vec<Tie>, Vec<Pull>, Vec<Drive>);
+
+fn groups(bodies: &[Rigid], ties: &[Tie], pulls: &[Pull], drives: &[Drive]) -> Vec<Group> {
+    let mut up: Vec<usize> = (0..bodies.len()).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let free = |i: &usize| !bodies[*i].fixed;
+    let join = |up: &mut Vec<usize>, list: &[Option<usize>]| {
+        let mut ends = list.iter().flatten().copied().filter(free);
+        if let Some(first) = ends.next() {
+            for e in ends {
+                let (a, b) = (root(up, first), root(up, e));
+                up[a] = b;
+            }
+        }
+    };
+    for t in ties {
+        join(&mut up, &[t.a, t.b]);
+    }
+    for d in drives {
+        join(&mut up, &[Some(d.body), d.relative]);
+    }
+    let mut by: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut out: Vec<Group> = vec![];
+    let mut slot = |up: &mut Vec<usize>, list: &[Option<usize>]| -> Option<usize> {
+        let i = list.iter().flatten().copied().find(free)?;
+        let r = root(up, i);
+        let next = out.len();
+        let k = *by.entry(r).or_insert(next);
+        if k == out.len() {
+            out.push((vec![], vec![], vec![]));
+        }
+        Some(k)
+    };
+    let mut place = vec![];
+    for t in ties {
+        place.push(slot(&mut up, &[t.a, t.b]));
+    }
+    let pulled: Vec<Option<usize>> = pulls.iter().map(|p| slot(&mut up, &[Some(p.body)])).collect();
+    let drove: Vec<Option<usize>> = drives.iter().map(|d| slot(&mut up, &[Some(d.body), d.relative])).collect();
+    for (t, k) in ties.iter().zip(place) {
+        if let Some(k) = k {
+            out[k].0.push(t.clone());
+        }
+    }
+    for (p, k) in pulls.iter().zip(pulled) {
+        if let Some(k) = k {
+            out[k].1.push(*p);
+        }
+    }
+    for (d, k) in drives.iter().zip(drove) {
+        if let Some(k) = k {
+            out[k].2.push(*d);
+        }
+    }
+    out
+}
+
+/// Under this (mm, or mm of turn at the reach), a group with nothing
+/// pulling or driving it already holds and is left as it is: a part far
+/// away is not solved again for each mate added.
+const SETTLED: f64 = 1e-7;
+
+/// Solve each group of what moves together on its own: a small system
+/// solves faster and more surely than all of them in one, and a group
+/// that already holds costs nothing.
+fn run_groups(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull], drives: &[Drive]) {
+    let l = reach(bodies, ties);
+    for (t, p, d) in groups(bodies, ties, pulls, drives) {
+        let s = driven_with(bodies, &t, &p, &d, l);
+        if p.is_empty() && d.is_empty() && errors(bodies, &t).iter().all(|e| *e < SETTLED) {
+            continue;
+        }
+        s.run(bodies);
+    }
 }
 
 /// Move the bodies so that the mates hold; returns the error left in each.
@@ -1382,11 +1474,11 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
                 bodies[i].pose = bodies[i].pose.moved(p, turn, DVec3::ZERO);
             }
         }
-        system(bodies, ties, &[]).run(bodies);
+        run_groups(bodies, ties, &[], &[]);
     } else {
         // Follow the mouse as far as the mates let it, then hold them exactly.
-        system(bodies, ties, pulls).run(bodies);
-        system(bodies, ties, &[]).run(bodies);
+        run_groups(bodies, ties, pulls, &[]);
+        run_groups(bodies, ties, &[], &[]);
     }
     errors(bodies, ties)
 }
@@ -1395,10 +1487,10 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
 /// first of the ties, or of the drives after them, that does not hold.
 pub fn follow(bodies: &mut [Rigid], ties: &[Tie], drives: &[Drive], pulls: &[Pull]) -> Option<usize> {
     if !pulls.is_empty() {
-        driven(bodies, ties, pulls, drives).run(bodies);
+        run_groups(bodies, ties, pulls, drives);
     }
+    run_groups(bodies, ties, &[], drives);
     let s = driven(bodies, ties, &[], drives);
-    s.run(bodies);
     let mut left = errors(bodies, ties);
     for d in drives {
         let mut r = vec![];
@@ -1422,7 +1514,47 @@ pub fn errors(bodies: &[Rigid], ties: &[Tie]) -> Vec<f64> {
 
 /// Which bodies cannot move at all.
 pub fn defined(bodies: &[Rigid], ties: &[Tie]) -> Vec<bool> {
-    let s = system(bodies, ties, &[]);
+    // Group by group: the work grows with the cube of the unknowns. A group
+    // as it was the last time (the same mates, the bodies where they were)
+    // has the answer it had.
+    thread_local! {
+        static KNOWN: std::cell::RefCell<Vec<(u64, Vec<(usize, bool)>)>> = const { std::cell::RefCell::new(vec![]) };
+    }
+    let l = reach(bodies, ties);
+    let mut out: Vec<bool> = bodies.iter().map(|b| b.fixed).collect();
+    for (t, _, _) in groups(bodies, ties, &[], &[]) {
+        let s = driven_with(bodies, &t, &[], &[], l);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{t:?}").hash(&mut h);
+            for (i, b) in bodies.iter().enumerate().filter(|(i, _)| s.slot[*i].is_some()) {
+                i.hash(&mut h);
+                for x in b.pose.t.to_array().into_iter().chain(b.pose.q.to_array()) {
+                    ((x * 1e6).round() as i64).hash(&mut h);
+                }
+            }
+            h.finish()
+        };
+        let known = KNOWN.with_borrow(|k| k.iter().find(|x| x.0 == key).map(|x| x.1.clone()));
+        let found = known.unwrap_or_else(|| {
+            let set: Vec<(usize, bool)> = defined_in(&s, bodies).into_iter().enumerate().filter(|(i, _)| s.slot[*i].is_some()).collect();
+            KNOWN.with_borrow_mut(|k| {
+                k.push((key, set.clone()));
+                if k.len() > 64 {
+                    k.remove(0);
+                }
+            });
+            set
+        });
+        for (i, set) in found {
+            out[i] = set;
+        }
+    }
+    out
+}
+
+fn defined_in(s: &System, bodies: &[Rigid]) -> Vec<bool> {
     let n = s.n;
     let mut rows: Vec<Vec<f64>> = vec![];
     for (r, cols) in s.rows(bodies) {
@@ -1639,6 +1771,37 @@ mod tests {
         let (x, y) = (at(0).y.atan2(at(0).x), at(1).y.atan2(at(1).x));
         assert!((x - 3.0).abs() < 0.05, "{x}");
         assert!((DVec2::from_angle(-2.0 * x) - DVec2::from_angle(y)).length() < 1e-3, "{x} {y}");
+    }
+
+    /// A bevel pair: axes across each other. The ratio holds all the way
+    /// round, without jumps.
+    #[test]
+    fn crossed_gears() {
+        let wheel = |t: DVec3| Rigid { pose: Pose { t, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed: false };
+        let at = DVec3::new(30.0, 0.0, 20.0);
+        let mut b = vec![wheel(DVec3::ZERO), wheel(at)];
+        let on = |i: usize, kind: MateKind, gb: Geom, ga: Geom| Tie { a: None, b: Some(i), ..tie(kind, ga, gb) };
+        let ties0 = vec![
+            on(0, MateKind::Concentric, Geom::Line(DVec3::ZERO, DVec3::Z), Geom::Line(DVec3::ZERO, DVec3::Z)),
+            on(0, MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z)),
+            on(1, MateKind::Concentric, Geom::Line(DVec3::ZERO, DVec3::X), Geom::Line(at, DVec3::X)),
+            on(1, MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::X), Geom::Plane(at, DVec3::X)),
+        ];
+        let mut ties = ties0.clone();
+        ties.push(Tie { teeth: (20.0, 10.0), ..tie(MateKind::Gear, Geom::Line(DVec3::ZERO, DVec3::Z), Geom::Line(DVec3::ZERO, DVec3::X)) });
+        let gear = ties.len() - 1;
+        let mut total = 0.0;
+        for k in 1..=30 {
+            // As a motion study does: counted from where the last step left them.
+            ties[gear].from = (b[0].pose, b[1].pose);
+            let a = k as f64 * 0.1;
+            let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 0, at: DVec3::X * 10.0, to, view: DVec3::ZERO, firm: false }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
+            total += turned(&b[1].pose, &ties[gear].from.1, DVec3::X);
+            // Twice as far round, about its own axis.
+            assert!((total.abs() - 2.0 * a).abs() < 1e-3, "{k}: {total}");
+        }
     }
 
     /// Replace Components: one of two, then all of them.

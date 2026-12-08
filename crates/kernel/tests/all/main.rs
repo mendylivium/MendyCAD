@@ -1,0 +1,28 @@
+//! All the tests of the kernel, in one program: each file was a program of
+//! its own, and linking OCCT 25 times took most of the time of a test run.
+
+mod advanced;
+mod assembly;
+mod complete;
+mod copy_slot_spline;
+mod drawing;
+mod equations_text;
+mod features;
+mod features_with_text;
+mod flex;
+mod hardware;
+mod import;
+mod limits;
+mod loft_splines;
+mod more_surfaces;
+mod move_face;
+mod plastic;
+mod profile_files;
+mod reference;
+mod sheet;
+mod speed;
+mod split;
+mod surface_features;
+mod surfaces;
+mod weld;
+mod wrap_text;

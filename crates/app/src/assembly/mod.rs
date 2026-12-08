@@ -1141,8 +1141,12 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         show(asm, cad);
         for c in asm.a.comps.iter().filter(|c| !c.suppressed) {
             if let Some((c, shape, _)) = asm.flexed(c.id) {
+                // Once, like the parts above: building them again for each
+                // change took most of a minute with an engine inside.
                 for (i, k) in shape.kids.iter().enumerate() {
-                    kernel.assembly_group(kid_key(c.part, i), &k.leaves);
+                    if !kernel.has_assembly_part(kid_key(c.part, i)) {
+                        kernel.assembly_group(kid_key(c.part, i), &k.leaves);
+                    }
                 }
             }
         }

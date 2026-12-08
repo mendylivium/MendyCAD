@@ -405,13 +405,15 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
                 cam.animate_to(t, rot, s);
             }
             ViewRequest::Fit => {
-                let rot = cam.rot;
+                // As the view turns to, if it is turning: a request before
+                // this one may have turned it in the same frame.
+                let rot = cam.anim.as_ref().map_or(cam.rot, |a| a.to.1);
                 if let Some((t, s)) = scene_fit(&cad, rot, layout.viewport.size()) {
                     cam.animate_to(t, rot, s);
                 }
             }
             ViewRequest::Spot(p, wide) => {
-                let (rot, size) = (cam.rot, layout.viewport.size().min_element().max(1.0));
+                let (rot, size) = (cam.anim.as_ref().map_or(cam.rot, |a| a.to.1), layout.viewport.size().min_element().max(1.0));
                 cam.animate_to(p.as_vec3(), rot, wide as f32 / size);
             }
             ViewRequest::Saved(t, r, s) => cam.animate_to(t, r, s),

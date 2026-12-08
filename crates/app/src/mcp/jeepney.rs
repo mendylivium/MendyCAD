@@ -411,7 +411,7 @@ fn crankshaft(ai: &mut Ai) {
         let weight: Vec<[f64; 2]> = (0..=24).map(|k| {
             let a = (away - 60.0 + 120.0 * k as f64 / 24.0f64).to_radians();
             [88.0 * a.cos(), 88.0 * a.sin()]
-        }).chain([[24.0, -8.0 * t], [-24.0, -8.0 * t]]).collect();
+        }).chain([[24.0 * t, -8.0 * t], [-24.0 * t, -8.0 * t]]).collect();
         for (side, z0) in [("front", z - 35.0), ("rear", z + 17.0)] {
             slab(ai, &format!("Web {n} {side}"), z0, 18.0, closed(&web), false);
             slab(ai, &format!("Counterweight {n} {side}"), z0, 18.0, closed(&weight), false);

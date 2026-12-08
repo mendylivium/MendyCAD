@@ -1417,6 +1417,18 @@ fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String>
 }
 
 /// Walls along the contours (and open chains) of a sketch.
+/// A contour that crosses itself makes no sound solid: say where.
+fn crosses_itself(regions: &[Region]) -> Result<(), String> {
+    for r in regions {
+        for l in std::iter::once(&r.outer).chain(r.holes.iter()) {
+            if let Some(p) = profile::crossing(&profile::loop_polygon(l)) {
+                return Err(format!("A contour of the sketch crosses itself at ({:.2}, {:.2}). Draw it so that its lines do not cross.", p.x, p.y));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn thin_regions(s: &Sketch, regions: Vec<Region>, t: &Thin) -> Result<Vec<Region>, String> {
     let (lo, hi) = if t.mid_plane {
         (-t.thickness / 2.0, t.thickness / 2.0)
@@ -1680,6 +1692,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if regions.is_empty() {
                 return Err("The sketch has no closed contours. Turn on Thin Feature to extrude an open one.".into());
             }
+            crosses_itself(&regions)?;
             let n = frame.normal();
             let base_dir = if *cut { -n } else { n };
             let dir = if params.reverse { -base_dir } else { base_dir };
@@ -1800,6 +1813,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if regions.is_empty() {
                 return Err(open_ends_message(s));
             }
+            crosses_itself(&regions)?;
             // Direction 2 adds an angle the other way, so it starts back by it.
             let back = if *mid_plane { 0.0 } else { more.angle2_deg.unwrap_or(0.0).max(0.0).to_radians() };
             let mut ang = (angle_deg.to_radians() + back).clamp(1e-4, std::f64::consts::TAU);

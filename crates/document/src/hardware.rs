@@ -651,7 +651,9 @@ impl Spec {
                     // The nylon ring on top, in its cap.
                     let top = m.nut[2];
                     let r = 0.46 * s;
-                    let e = (top - h).min(0.15 * s);
+                    // No deeper than the cap is thick: it would cut back
+                    // across the hole (M10 did).
+                    let e = (top - h).min(0.15 * s).min((r - d / 2.0) * 0.8);
                     b.revolve(&[(h, d / 2.0), (h, r), (top - e, r), (top, r - e), (top, d / 2.0)], false);
                     b.look(zinc(), Some((h / 2.0, d / 2.0)), m.pitch);
                     b.paint_face(FaceRef { point: DVec3::new(0.0, 0.0, top), normal: DVec3::Z, radius: 0.0 }, nylon());

@@ -360,6 +360,8 @@ mod jeepney;
 #[cfg(test)]
 mod jeepney_asm;
 #[cfg(test)]
+mod jeepney_chassis;
+#[cfg(test)]
 mod showcase;
 
 #[cfg(test)]
@@ -1332,6 +1334,53 @@ mod tests {
         ai.ok("move_component", json!({ "component": name, "flexible": false }));
         let z = ai.ok("get_state", json!({}));
         assert!(z["mates"].to_string().contains("cannot hold"), "{}", z["mates"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A motor on a part inside a flexible subassembly turns it.
+    #[test]
+    fn motor_inside_a_flexible_subassembly() {
+        let dir = std::env::temp_dir().join(format!("mendy-flexmotor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        for n in ["A", "B"] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-5, -5], "width": 60, "height": 10 }, { "type": "circle", "center": [0, 0], "diameter": 4 }] }));
+            ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5 }));
+            ai.ok("save_document", json!({ "path": file(&format!("{n}.mendy")) }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [0, 0, 5] }));
+        let face = |ai: &mut Ai, want: &dyn Fn(&Value) -> bool| ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().iter().find(|f| want(f)).unwrap()["index"].clone();
+        let hole = |c: &'static str| move |f: &Value| f["component"] == c && f["kind"] == "cylinder";
+        let side = |c: &'static str, z: f64| move |f: &Value| f["component"] == c && f["normal"][2].as_f64().is_some_and(|n| (n - z).abs() < 1e-6);
+        let (a, b) = (face(&mut ai, &hole("A<1>")), face(&mut ai, &hole("B<1>")));
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": a }, "b": { "face": b } }));
+        let (a, b) = (face(&mut ai, &side("A<1>", 1.0)), face(&mut ai, &side("B<1>", -1.0)));
+        ai.ok("add_mate", json!({ "kind": "coincident", "a": { "face": a }, "b": { "face": b } }));
+        ai.ok("save_document", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        let s = ai.ok("get_state", json!({}));
+        ai.ok("move_component", json!({ "component": s["components"][0]["name"], "flexible": true }));
+        // The upper arm's long side, before and after a quarter turn.
+        // The far end of the upper arm, wherever it is.
+        let tip = |ai: &mut Ai| -> [f64; 3] {
+            let f = ai.ok("list_faces", json!({ "kind": "plane" }));
+            let r = |c: &Value| c[0].as_f64().unwrap().hypot(c[1].as_f64().unwrap());
+            let c = &f["faces"].as_array().unwrap().iter().filter(|f| f["center"][2].as_f64().unwrap() > 5.0 && f["area"].as_f64().unwrap() < 60.0).max_by(|a, b| r(&a["center"]).total_cmp(&r(&b["center"]))).unwrap()["center"];
+            [0, 1, 2].map(|i| c[i].as_f64().unwrap())
+        };
+        let before = tip(&mut ai);
+        let pin = face(&mut ai, &|f: &Value| f["kind"] == "cylinder" && f["center"][2].as_f64().unwrap() > 5.0);
+        ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": pin }, "profile": "distance", "value": 90, "duration": 1 }));
+        let m = ai.ok("run_motion", json!({ "duration": 1, "fps": 10, "show_at": 1 }));
+        assert!(m["stopped"].is_null(), "{m}");
+        let after = tip(&mut ai);
+        let r = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        assert!((r(before) - r(after)).abs() < 0.5 && (before[0] - after[0]).abs() > 30.0, "{before:?} {after:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

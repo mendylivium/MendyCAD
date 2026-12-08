@@ -206,6 +206,17 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 /// `MENDY_VIEW=iso|iso_front|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
+/// The view films and pictures are taken from: isometric, or with
+/// MENDY_VIEW=iso_front from the other end and side (+X, +Y, −Z).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn film_view() -> commands::ViewRequest {
+    if std::env::var("MENDY_VIEW").is_ok_and(|v| v == "iso_front") {
+        let (x, y) = (bevy::math::DVec3::new(1.0, 0.0, 1.0).normalize(), bevy::math::DVec3::new(-1.0, 2.0, 1.0).normalize());
+        return commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y });
+    }
+    commands::ViewRequest::Std(camera::StdView::Isometric)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Local<Option<f64>>, mut recorded: Local<(u8, f64)>, mut zoomed: Local<u32>, mut drawn: Local<bool>, time: Res<Time>, mut cad: ResMut<state::Cad>, mut exit: MessageWriter<AppExit>) {
     #[cfg(target_arch = "wasm32")]
@@ -219,8 +230,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             *zoomed += 1;
             // Isometric from the other end and side (+X, +Y, −Z), once the model is there.
             if std::env::var("MENDY_VIEW").is_ok_and(|v| v == "iso_front") {
-                let (x, y) = (bevy::math::DVec3::new(-1.0, 0.0, -1.0).normalize(), bevy::math::DVec3::new(-1.0, 2.0, 1.0).normalize());
-                cad.view_requests.push(commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y }));
+                cad.view_requests.push(film_view());
             }
             cad.view_requests.push(commands::ViewRequest::Spot((lo + hi) / 2.0, lo.distance(hi) / k));
         }
@@ -241,7 +251,11 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             assembly::open_first_study(&mut cad);
         } else if step == 1 && t > at + 2.0 && ready {
             *recorded = (2, t);
-            cad.view_requests.push(commands::ViewRequest::Std(camera::StdView::Isometric));
+            cad.view_requests.push(film_view());
+            // Nearer than fitted, if asked.
+            if let (Some(k), Some((lo, hi))) = (std::env::var("MENDY_ZOOM").ok().and_then(|v| v.parse::<f64>().ok()).filter(|k| *k > 0.0), cad.out.bbox) {
+                cad.view_requests.push(commands::ViewRequest::Spot((lo + hi) / 2.0, lo.distance(hi) / k));
+            }
         } else if step == 2 && t > at + 2.0 && ready {
             *recorded = (3, t);
             assembly::record_video(&mut cad, path.into());

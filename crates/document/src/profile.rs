@@ -117,6 +117,41 @@ pub fn point_in_poly(p: DVec2, poly: &[DVec2]) -> bool {
     inside
 }
 
+/// Where a closed polygon crosses itself, if it does: two of its sides that
+/// do not follow each other cross (touching does not count).
+pub fn crossing(poly: &[DVec2]) -> Option<DVec2> {
+    let n = poly.len();
+    if n < 4 {
+        return None;
+    }
+    let size = poly.iter().fold(0.0f64, |m, p| m.max(p.abs().max_element())).max(1.0);
+    let eps = 1e-9 * size * size;
+    let side = |a: DVec2, b: DVec2, c: DVec2| (b - a).perp_dot(c - a);
+    // Sides sorted by their lowest x, so that only those that overlap in x are compared.
+    let mut order: Vec<usize> = (0..n).collect();
+    let lo = |i: usize| poly[i].x.min(poly[(i + 1) % n].x);
+    let hi = |i: usize| poly[i].x.max(poly[(i + 1) % n].x);
+    order.sort_by(|a, b| lo(*a).total_cmp(&lo(*b)));
+    for (k, &i) in order.iter().enumerate() {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        for &j in &order[k + 1..] {
+            if lo(j) > hi(i) {
+                break;
+            }
+            if j == (i + 1) % n || i == (j + 1) % n {
+                continue;
+            }
+            let (c, d) = (poly[j], poly[(j + 1) % n]);
+            let (d1, d2, d3, d4) = (side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b));
+            if ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps)) {
+                let t = d3 / (d3 - d4);
+                return Some(a + (b - a) * t);
+            }
+        }
+    }
+    None
+}
+
 /// Polygonal approximation of a loop (for containment tests and previews).
 pub fn loop_polygon(l: &Loop) -> Vec<DVec2> {
     let mut out = vec![];
@@ -648,6 +683,25 @@ pub fn ribbon(chain: &Loop, a: f64, b: f64) -> Result<Loop, String> {
     out.extend(back);
     out.push(Seg::Line(last, home));
     Ok(out)
+}
+
+#[cfg(test)]
+mod crossing_tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_that_crosses_itself_is_found() {
+        let p = |x: f64, y: f64| DVec2::new(x, y);
+        // The drum of a hub drawn with one side across another.
+        let bad = [p(740.0, 60.0), p(740.0, 160.0), p(830.0, 160.0), p(830.0, 30.0), p(846.0, 30.0), p(846.0, 100.0), p(835.0, 100.0), p(835.0, 145.0), p(750.0, 145.0), p(750.0, 60.0)];
+        let at = crossing(&bad).expect("it crosses");
+        assert!((at - p(830.0, 145.0)).length() < 1e-6, "{at}");
+        let good = [p(740.0, 60.0), p(740.0, 160.0), p(836.0, 160.0), p(836.0, 100.0), p(846.0, 100.0), p(846.0, 30.0), p(826.0, 30.0), p(826.0, 145.0), p(750.0, 145.0), p(750.0, 60.0)];
+        assert!(crossing(&good).is_none());
+        // Touching at a corner is not crossing.
+        let touch = [p(0.0, 0.0), p(2.0, 0.0), p(1.0, 1.0), p(2.0, 2.0), p(0.0, 2.0), p(1.0, 1.0)];
+        assert!(crossing(&touch).is_none());
+    }
 }
 
 #[cfg(test)]
