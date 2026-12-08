@@ -1,5 +1,6 @@
 //! Drawings: the document that is open, its views, files and printing.
 
+pub mod ai;
 mod format;
 pub mod layout;
 mod ui;
@@ -501,8 +502,10 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
 }
 
 /// A Bill of Materials (or of bodies) and balloons on the sheet in front.
-pub fn bill_of_materials(cad: &mut Cad) -> bool {
+pub fn bill_of_materials(cad: &mut Cad, kernel: &Kernel) -> bool {
     let Some(mut dwg) = cad.drawing.take() else { return false };
+    // The table goes where no view is: the views must be worked out first.
+    dwg.refresh(cad, kernel);
     ui::add_bodies(&mut dwg, cad, true);
     cad.drawing = Some(dwg);
     true

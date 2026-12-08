@@ -356,6 +356,10 @@ fn finish(mut exit: MessageReader<AppExit>) {
 }
 
 #[cfg(test)]
+mod jeepney;
+#[cfg(test)]
+mod jeepney_asm;
+#[cfg(test)]
 mod showcase;
 
 #[cfg(test)]
@@ -1134,6 +1138,29 @@ mod tests {
         ai.ok("box", json!({ "corner": [0, 0, 0], "size": [10, 10, 10] }));
         ai.ok("set_appearance", json!({ "material": "Copper" }));
         assert_ne!(ai.0.doc.color, black);
+    }
+
+    #[test]
+    fn faces_of_big_parts_are_found_by_radius_and_place() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        // A ring of 100 teeth: more faces than one answer lists.
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "axis": "z", "diameter": 100, "height": 10 }));
+        ai.ok("box", json!({ "corner": [49, -1, 0], "size": [6, 2, 10], "name": "Tooth" }));
+        ai.ok("circular_pattern", json!({ "features": ["Tooth"], "axis": "z", "count": 100 }));
+        // Two pins on one axis, far apart: the second comes after the first 400.
+        ai.ok("cylinder", json!({ "base": [0, 30, 10], "axis": "z", "diameter": 12, "height": 20 }));
+        ai.ok("cylinder", json!({ "base": [0, 30, 40], "axis": "z", "diameter": 8, "height": 20 }));
+        ai.ok("cylinder", json!({ "base": [0, 30, 60], "axis": "z", "diameter": 12, "height": 20 }));
+        let all = ai.ok("list_faces", json!({}));
+        assert!(all["count"].as_u64().unwrap() > 400, "{}", all["count"]);
+        assert!(all["note"].as_str().unwrap().contains("radius"));
+        let pins = ai.ok("list_faces", json!({ "radius": 6 }));
+        let z: Vec<f64> = pins["faces"].as_array().unwrap().iter().map(|f| f["center"][2].as_f64().unwrap()).collect();
+        assert_eq!(z.len(), 2, "{pins}");
+        assert!(z.iter().any(|z| (z - 70.0).abs() < 0.1), "{z:?}");
+        let near = ai.ok("list_faces", json!({ "radius": 6, "near": [0, 30, 75] }));
+        assert!((near["faces"][0]["center"][2].as_f64().unwrap() - 70.0).abs() < 0.1, "{near}");
     }
 
     #[test]

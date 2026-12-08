@@ -11,39 +11,39 @@ use serde_json::{Value, json};
 use super::perform;
 use crate::state::Cad;
 
-struct Ai(Cad, mendy_kernel::Kernel, std::path::PathBuf);
+pub(super) struct Ai(pub(super) Cad, pub(super) mendy_kernel::Kernel, pub(super) std::path::PathBuf);
 
 impl Ai {
     #[track_caller]
-    fn ok(&mut self, tool: &str, args: Value) -> Value {
+    pub(super) fn ok(&mut self, tool: &str, args: Value) -> Value {
         let v = perform(&mut self.0, &mut self.1, tool, &args);
         assert!(v.get("isError").is_none(), "{tool} {args}: {v}");
         serde_json::from_str(v["content"][0]["text"].as_str().unwrap_or_default()).unwrap_or(Value::Null)
     }
-    fn part(&mut self) {
+    pub(super) fn part(&mut self) {
         self.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
     }
-    fn file(&self, name: &str) -> String {
+    pub(super) fn file(&self, name: &str) -> String {
         self.2.join(name).to_string_lossy().into_owned()
     }
-    fn save(&mut self, name: &str) {
+    pub(super) fn save(&mut self, name: &str) {
         let f = self.file(name);
         self.ok("save_document", json!({ "path": f, "overwrite": true }));
     }
 
-    fn faces(&mut self) -> Vec<Value> {
+    pub(super) fn faces(&mut self) -> Vec<Value> {
         self.ok("list_faces", json!({}))["faces"].as_array().cloned().unwrap_or_default()
     }
     /// The faces for which `pick` says yes.
-    fn faces_where(&mut self, pick: impl Fn(&Value) -> bool) -> Vec<u64> {
+    pub(super) fn faces_where(&mut self, pick: impl Fn(&Value) -> bool) -> Vec<u64> {
         self.faces().iter().filter(|f| pick(f)).filter_map(|f| f["index"].as_u64()).collect()
     }
     /// The planar face whose normal is `n` and center is furthest along it.
-    fn top(&mut self, n: [f64; 3]) -> Value {
+    pub(super) fn top(&mut self, n: [f64; 3]) -> Value {
         let dot = |v: &Value, n: [f64; 3]| (0..3).map(|i| v[i].as_f64().unwrap_or(0.0) * n[i]).sum::<f64>();
         self.faces().into_iter().filter(|f| f["kind"] == "plane" && dot(&f["normal"], n) > 0.999).max_by(|a, b| dot(&a["center"], n).total_cmp(&dot(&b["center"], n))).unwrap()
     }
-    fn look(&mut self, appearance: &str, faces: Vec<u64>) {
+    pub(super) fn look(&mut self, appearance: &str, faces: Vec<u64>) {
         if faces.is_empty() {
             self.ok("set_appearance", json!({ "appearance": appearance }));
         } else {
@@ -52,24 +52,24 @@ impl Ai {
     }
 }
 
-fn v3(v: &Value) -> [f64; 3] {
+pub(super) fn v3(v: &Value) -> [f64; 3] {
     [0, 1, 2].map(|i| v[i].as_f64().unwrap_or(0.0))
 }
 
 /// Where a world point is in the sketch of a planar face, and the angle of
 /// the world's X axis there.
-fn on_face(face: &Value, p: [f64; 3]) -> ([f64; 2], f64) {
+pub(super) fn on_face(face: &Value, p: [f64; 3]) -> ([f64; 2], f64) {
     let (o, x, y) = (v3(&face["sketch_origin"]), v3(&face["sketch_x"]), v3(&face["sketch_y"]));
     let d = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     ([dot(d, x), dot(d, y)], dot([1.0, 0.0, 0.0], y).atan2(dot([1.0, 0.0, 0.0], x)).to_degrees())
 }
 
-fn circle(c: [f64; 2], d: f64) -> Value {
+pub(super) fn circle(c: [f64; 2], d: f64) -> Value {
     json!({ "type": "circle", "center": c, "diameter": d })
 }
 
-fn closed(points: &[[f64; 2]]) -> Value {
+pub(super) fn closed(points: &[[f64; 2]]) -> Value {
     json!({ "type": "polyline", "points": points, "closed": true })
 }
 
@@ -857,7 +857,7 @@ const NOSE_IN: f64 = 135.0;
 const NOSE_EX: f64 = 45.0;
 
 /// Points around the convex hull of circles (center, radius).
-fn hull(circles: &[([f64; 2], f64)]) -> Vec<[f64; 2]> {
+pub(super) fn hull(circles: &[([f64; 2], f64)]) -> Vec<[f64; 2]> {
     let mut pts: Vec<[f64; 2]> = vec![];
     for (c, r) in circles {
         for i in 0..72 {
@@ -888,12 +888,12 @@ fn hull(circles: &[([f64; 2], f64)]) -> Vec<[f64; 2]> {
 }
 
 /// A box between two corners.
-fn block_between(ai: &mut Ai, name: &str, lo: [f64; 3], hi: [f64; 3], cut: bool) {
+pub(super) fn block_between(ai: &mut Ai, name: &str, lo: [f64; 3], hi: [f64; 3], cut: bool) {
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     ai.ok("box", json!({ "corner": lo, "size": size, "cut": cut, "name": name }));
 }
 
-fn cyl(ai: &mut Ai, name: &str, base: [f64; 3], axis: &str, d: f64, h: f64, cut: bool) {
+pub(super) fn cyl(ai: &mut Ai, name: &str, base: [f64; 3], axis: &str, d: f64, h: f64, cut: bool) {
     ai.ok("cylinder", json!({ "base": base, "axis": axis, "diameter": d, "height": h, "cut": cut, "name": name }));
 }
 

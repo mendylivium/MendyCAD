@@ -203,7 +203,7 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 }
 
 /// Test hooks: `MENDY_OPEN=<file.mendy>` loads a part at startup,
-/// `MENDY_VIEW=iso|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
+/// `MENDY_VIEW=iso|iso_front|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
 #[allow(clippy::too_many_arguments)]
@@ -217,6 +217,11 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let (true, Some((lo, hi))) = (ready && *zoomed < 2, cad.out.bbox) {
             // Twice: once more after the view has turned to MENDY_VIEW.
             *zoomed += 1;
+            // Isometric from the other end and side (+X, +Y, −Z), once the model is there.
+            if std::env::var("MENDY_VIEW").is_ok_and(|v| v == "iso_front") {
+                let (x, y) = (bevy::math::DVec3::new(-1.0, 0.0, -1.0).normalize(), bevy::math::DVec3::new(-1.0, 2.0, 1.0).normalize());
+                cad.view_requests.push(commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y }));
+            }
             cad.view_requests.push(commands::ViewRequest::Spot((lo + hi) / 2.0, lo.distance(hi) / k));
         }
     }

@@ -144,6 +144,18 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
   - dowel pin (ISO 8734)
   - deep groove ball bearing (608, 6201...)
 
+## Drawings
+
+`make_drawing` (paper A4 to A0) puts the standard views of the part or assembly on a sheet; `dimensions: true` adds the part's dimensions, `bill_of_materials: true` a table and balloons for an assembly. Then build the sheets like a draftsman:
+
+- `drawing_sheet {new: true, name, paper, scale: [1, 5], title_block: {title, number, material, drawn}}` adds a sheet and makes it the one in front; `clear: true` empties it.
+- `drawing_view {kind, at: [x, y]}`: `at` is the middle of the view on the paper, in mm from the lower left corner (A3 is 420 x 297, A2 594 x 420, A1 841 x 594). Model views: front, top, right, left, back, bottom, isometric, exploded.
+- A section: `{kind: "section", parent: "Drawing View1", through: [x, y, z], cut: "vertical", at}` cuts the model along a line of the parent through that point, seen from the side `at` is on.
+- A detail: `{kind: "detail", parent, center: [x, y, z], radius, at}`, twice the parent's scale unless `scale`.
+- `drawing_note {text, at, size}` for notes. The reply of each names the view; give those names as `parent`.
+
+Leave room: the title block takes the lower right corner (about 180 x 60 mm), tables and balloons go round the views.
+
 ## Worked example: a plate with four counterbored holes that follows its variables
 
 One batch, in an empty part:

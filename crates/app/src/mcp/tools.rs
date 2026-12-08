@@ -47,7 +47,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "guide", about: "How to model with these tools: the workflow, plane axes, picking faces and edges by a point, variables and expressions, shapes without a sketch, sketches, features, a worked example, traps and what to do about errors. Read it once per chat, before building anything more than one simple shape.", args: NONE, need: &[], reads: true },
     Tool { name: "get_state", about: "The open document: features with their errors, bodies, components and mates, whether it is saved, and what the user has selected.", args: NONE, need: &[], reads: true },
     Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
-    Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]}}"#, need: &[], reads: true },
+    Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]},"radius":{"type":"number","description":"Only round faces of this radius"},"near":{"type":"array","items":{"type":"number"},"description":"[x, y, z]: nearest first"}}"#, need: &[], reads: true },
     Tool { name: "list_edges", about: "The edges of the model: index, kind (line, circle, curve), ends, middle, length, body.", args: r#"{"body":{"type":"integer"},"face":{"type":"integer","description":"Only the edges around this face"},"component":{"type":"string","description":"In an assembly: only those of this component"},"kind":{"type":"string","enum":["line","circle","curve"]}}"#, need: &[], reads: true },
     Tool { name: "get_feature", about: "All parameters of a feature, as they can be given to edit_feature. For a sketch: its points, entities and relations with their numbers.", args: FEATURE, need: &["name"], reads: true },
     Tool { name: "list_dimensions", about: "All dimensions of the part, like D1@Sketch1, with their values.", args: NONE, need: &[], reads: true },
@@ -98,7 +98,10 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
-    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in.", args: r#"{"dimensions":{"type":"boolean"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
+    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in, in all views of the sheet in front. More sheets and views: drawing_sheet, drawing_view.", args: r#"{"dimensions":{"type":"boolean"},"paper":{"type":"string","description":"A new drawing on this paper: A4, A3, A2, A1, A0"},"dimension_views":{"type":"array","items":{"type":"string"},"description":"Only these views get dimensions (names from drawing_view)"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
+    Tool { name: "drawing_sheet", about: "In the drawing in front: add a sheet (new: true), go to one (name), or change the one in front: paper, scale [paper, model], title block fields; clear: true takes its views away.", args: r#"{"new":{"type":"boolean"},"name":{"type":"string"},"paper":{"type":"string","enum":["A4","A3","A2","A1","A0","A (ANSI)","B (ANSI)"]},"scale":{"type":"array","items":{"type":"number"}},"clear":{"type":"boolean"},"title_block":{"type":"object","description":"title, number, company, revision, drawn, checked, material, finish, notes"}}"#, need: &[], reads: false },
+    Tool { name: "drawing_view", about: "Add a view to the sheet in front, its middle at at [x, y] (mm from the lower left corner of the paper). kind: front, top, right, left, back, bottom, isometric, exploded (explode: how far apart, 1 = as much again), section (parent view, through [x, y, z] of the model, cut vertical or horizontal in the parent; it is seen from the side of at), detail (parent view, center [x, y, z], radius in model mm; twice the parent's scale unless scale). scale [paper, model]; style: hidden_removed, hidden_visible, wireframe, shaded_edges, shaded.", args: r#"{"kind":{"type":"string","enum":["front","top","right","left","back","bottom","isometric","exploded","section","detail"]},"at":{"type":"array","items":{"type":"number"}},"parent":{"type":"string"},"through":{"type":"array","items":{"type":"number"}},"cut":{"type":"string","enum":["vertical","horizontal"]},"center":{"type":"array","items":{"type":"number"}},"radius":{"type":"number"},"scale":{"type":"array","items":{"type":"number"}},"explode":{"type":"number"},"style":{"type":"string"},"label":{"type":"string"},"right":{"type":"array","items":{"type":"number"},"description":"Model views: the model direction to the right in the view, with up, instead of kind's"},"up":{"type":"array","items":{"type":"number"}}}"#, need: &["kind", "at"], reads: false },
+    Tool { name: "drawing_note", about: "A note on the sheet in front, at [x, y] mm from its lower left corner; size: letter height in mm.", args: r#"{"text":{"type":"string"},"at":{"type":"array","items":{"type":"number"}},"size":{"type":"number"}}"#, need: &["text", "at"], reads: false },
     Tool { name: "back_to_model", about: "From the drawing to the part or assembly, or from a part that was opened in an assembly to that.", args: NONE, need: &[], reads: false },
 ];
 
@@ -650,15 +653,26 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "stopped": r.err(), "at": times })
         }
         "make_drawing" => {
+            let fresh = cad.drawing.is_none();
             crate::drawing::make(cad);
             if !cad.in_drawing {
                 return Err("There is no body to draw yet.".into());
             }
+            if let (true, Some(p)) = (fresh, a["paper"].as_str()) {
+                crate::drawing::ai::restandard(cad, p)?;
+            }
+            if let Some(list) = a["dimension_views"].as_array() {
+                let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+                crate::drawing::ai::choose_views(cad, &names)?;
+            }
             let n = if a["dimensions"] == false || cad.in_assembly() { 0 } else { crate::drawing::put_dimensions(cad, kernel) };
-            let bom = a["bill_of_materials"] == true && cad.in_drawing && crate::drawing::bill_of_materials(cad);
+            let bom = a["bill_of_materials"] == true && cad.in_drawing && crate::drawing::bill_of_materials(cad, kernel);
             let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
-            json!({ "ok": true, "dimensions_added": n, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "hint": "render_view shows the sheet." })
+            json!({ "ok": true, "dimensions_added": n, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
         }
+        "drawing_sheet" => crate::drawing::ai::sheet(cad, a)?,
+        "drawing_view" => crate::drawing::ai::view(cad, a)?,
+        "drawing_note" => crate::drawing::ai::note(cad, a)?,
         "back_to_model" => {
             if cad.in_drawing {
                 cad.in_drawing = false;
@@ -1179,7 +1193,8 @@ fn face(cad: &Cad, i: usize, f: &mendy_kernel::FaceInfo) -> Value {
 
 fn faces(cad: &Cad, a: Args) -> Value {
     let only = a["body"].as_u64().map(|b| b as usize);
-    let list: Vec<Value> = cad
+    let radius = a["radius"].as_f64();
+    let mut list: Vec<Value> = cad
         .out
         .faces
         .iter()
@@ -1187,7 +1202,13 @@ fn faces(cad: &Cad, a: Args) -> Value {
         .filter(|(_, f)| only.is_none_or(|b| f.solid == b) && of_component(cad, a, f.solid))
         .map(|(i, f)| face(cad, i, f))
         .filter(|v| a["kind"].as_str().is_none_or(|k| v["kind"] == k))
+        .filter(|v| radius.is_none_or(|r| v["radius"].as_f64().is_some_and(|x| (x - r).abs() <= 0.01_f64.max(r * 1e-6))))
         .collect();
+    // Nearest first: big parts have more faces than are listed.
+    if let Some(p) = super::pick::point(&a["near"]) {
+        let d = |v: &Value| super::pick::point(&v["center"]).map_or(f64::INFINITY, |c| c.distance(p));
+        list.sort_by(|x, y| d(x).total_cmp(&d(y)));
+    }
     cut(list, "faces")
 }
 
@@ -1197,7 +1218,7 @@ fn cut(mut list: Vec<Value>, name: &str) -> Value {
     list.truncate(400);
     let mut v = json!({ "count": all });
     if all > list.len() {
-        v["note"] = "Only the first 400 are listed. Ask for those of one body or component, or of one kind.".into();
+        v["note"] = format!("Only {} of {all} are listed. Narrow it: body, component, kind, radius, or near [x, y, z] (nearest first).", list.len()).into();
     }
     v[name] = list.into();
     v
