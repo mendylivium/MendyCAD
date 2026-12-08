@@ -32,22 +32,64 @@ export const shots = [
 ]
 
 export const areas = [
-  ['Sketch', 'Lines, arcs, rectangles, slots, polygons, ellipses, splines, text; fillets and chamfers; five ways to trim, offset, mirror, linear and circular patterns, repair; relations and driving dimensions; other sketches and model edges to convert and snap to'],
-  ['Features', 'Extrude, revolve, sweep, loft; fillet with several sizes or a variable size, chamfer by distances or angle, shell, rib, thread, wrap, indent, flex, Hole Wizard with standard sizes; draft and thin walls'],
+  ['Sketch', 'Lines, arcs, rectangles, slots, polygons, ellipses, splines, text; fillets and chamfers; five ways to trim, offset with capped ends, mirror, linear and circular patterns that stay linked to the first; relations and driving dimensions; pictures and DXF files to trace; save a sketch as DXF'],
+  ['3D sketch', 'Lines drawn in space, snapped along X, Y and Z, onto the sketch and the model; paths for sweeps and weldments. Intersection and projected curves'],
+  ['Features', 'Extrude, revolve, sweep, loft; fillet with several sizes or a variable size, chamfer by distances or angle, shell, rib, thread, wrap, indent, flex, draft, split line, move face; Hole Wizard with standard sizes; reference planes, axes, points and coordinate systems'],
+  ['Plastic parts', 'Mounting bosses, snap hooks, vents, lip and groove'],
   ['Sheet metal', 'Base flange, rolled sheets, lofted bends, edge and miter flanges, hems, jogs, louvers, beads and own forming tools, K-factor; flatten, and the flat pattern as DXF with its bend lines'],
+  ['Weldments', 'Structural members from standard tubes, pipes, angles, channels and beams along a sketch; trim and extend, gussets, end caps; a cut list'],
   ['Surfaces', 'Extruded, revolved, swept, lofted, boundary, filled, offset and ruled surfaces, Freeform; knit, trim, extend, thicken, cut with surface, replace face'],
   ['Patterns', 'Linear, circular, curve driven, sketch driven, fill, mirror'],
   ['Bodies', 'Multibody parts: split, combine, move or copy, delete or keep, Feature Scope, Save Bodies'],
-  ['Equations', 'Global variables, text variables, equations that drive dimensions'],
-  ['Assemblies', 'Standard mates, distance and angle with limits, width, gear, cam; component patterns, rigid and flexible subassemblies, exploded view, interference detection'],
+  ['Design tables', 'Global variables, equations in any field, configurations with their own sizes, suppressed features and materials, custom properties'],
+  ['Assemblies', 'Standard mates, distance and angle with limits, width, gear, cam, screw, rack and pinion, hinge, slot; component patterns, rigid and flexible subassemblies, exploded view; replace components, Pack and Go; make a component see-through to look inside'],
+  ['Hardware', 'Screws, nuts, washers, pins and bearings in ISO and inch sizes. Drag one onto a hole and it takes the size and length, or let Smart Fasteners fill every hole'],
   ['Motion', 'Motion studies with key points and motors along the mates; play them, or save them as MP4, GIF or pictures'],
-  ['Drawings', 'Projected, section, detail, broken-out and cropped views; notes, balloons, tolerances, weld symbols; bill of materials and hole tables'],
-  ['Evaluate', 'Measure, mass properties, section view, geometry check, draft and thickness analysis'],
+  ['Drawings', 'Projected, section, detail, broken-out and cropped views; notes, balloons, tolerances, weld symbols; bill of materials, cut lists and hole tables'],
+  ['Evaluate', 'Measure, mass properties, section view, interference and clearance checks, compare two parts, geometry check, draft and thickness analysis, zebra stripes and curvature'],
   ['Appearance', 'Appearances, decals and scenes; shaded, hidden lines removed or visible, wireframe'],
+  ['Render', 'Photo-real pictures of parts and assemblies, traced on your own computer and denoised, with shadows and reflections on the floor; saved as PNG'],
+  ['Working', 'Several documents open in tabs, named views, a selection filter, loops and tangent chains in one pick; unsaved work is kept and offered again after a crash'],
   ['Units', 'MMGS, CGS, MKS, IPS or custom for each document; type 1in, 3/8" or 2.5cm anywhere'],
   ['AI', 'A chat that builds in the open model, through Claude Code, Codex, Gemini CLI or another agent you have, your own API key, or a local model. Each step shows as it is done, every answer can be undone, chats are kept, and another assistant takes over if one fails. A built-in MCP server for other AI programs, off until you allow it'],
   ['Open', 'STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch'],
-  ['Save', 'Parts, assemblies and drawings; STEP and STL; PDF and DXF of drawings; videos of motion studies'],
+  ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; PDF and DXF of drawings; videos of motion studies; renders as PNG'],
+]
+
+// Whole projects made in the program, from the first sketch to the drawing.
+export const projects = [
+  {
+    id: 'engine',
+    kind: 'Assembly, motion and drawing',
+    title: 'Single-cylinder four-stroke engine',
+    text: 'A 163 cc air-cooled engine: a finned block and head, a piston with its rings and pin, a connecting rod with a bolted cap, a crankshaft with counterweights, an overhead camshaft turned at half speed by a timing belt, two valves, a spring, a spark plug and a flywheel. The block and head are made see-through to show the parts moving inside, then hidden.',
+    facts: [
+      ['Size', '68 mm bore, 45 mm stroke'],
+      ['Parts', '17 parts with materials, 35 mates, standard M8 screws, bolts and nuts'],
+      ['Used', 'Revolve, fins by pattern, gear and cam mates, Hardware, motion study, render, A3 drawing with a bill of materials'],
+    ],
+    label: 'A single-cylinder engine turning: first with its block and head see-through, then without them',
+    shots: [
+      { id: 'engine-render', alt: 'A render of the single-cylinder engine in aluminum, with its timing belt and flywheel', title: 'Render', w: 1600, h: 900 },
+      { id: 'engine-drawing', alt: 'An A3 drawing of the engine with three views, a bill of materials and balloons', title: 'Drawing', w: 1600, h: 1000 },
+    ],
+  },
+  {
+    id: 'drone',
+    kind: 'Parts, assembly and render',
+    title: '5-inch FPV quad drone',
+    text: 'A racing quad with carbon plates and arms, four 2306 motors, three-blade propellers lofted through airfoil sections, a flight stack, a camera, an antenna and a 6S battery held by a strap. Each part was modelled through the same tools the AI assistant uses, put together with mates, checked for interference, spun up in a motion study and rendered.',
+    facts: [
+      ['Size', '226 mm from motor to motor'],
+      ['Parts', '11 parts, 23 components, no interference'],
+      ['Used', 'Lofts through splines, text on faces, patterns, mates, motion study, render'],
+    ],
+    label: 'The quad drone being put together, its propellers turning, and a render of it',
+    shots: [
+      { id: 'drone-render', alt: 'A render of the quad drone with red propellers and blue motors', title: 'Render', w: 1600, h: 1000 },
+      { id: 'drone-app', alt: 'The quad drone assembly and its feature tree in Mendy CAD', title: 'In the program', w: 1600, h: 1000 },
+    ],
+  },
 ]
 
 export const keys = [

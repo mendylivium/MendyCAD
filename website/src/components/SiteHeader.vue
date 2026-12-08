@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { KOFI, REPO } from '../data'
 import CupIcon from './CupIcon.vue'
 
-const links = [['Showcase', '#showcase'], ['Gallery', '#gallery'], ['Features', '#features'], ['Controls', '#controls']]
+const links = [['Showcase', '#showcase'], ['Projects', '#projects'], ['Gallery', '#gallery'], ['Features', '#features'], ['Controls', '#controls']]
 const dark = ref(false)
 onMounted(() => {
   const set = document.documentElement.dataset.theme

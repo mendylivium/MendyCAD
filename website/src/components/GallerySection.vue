@@ -17,7 +17,7 @@ function key(e) {
 </script>
 
 <template>
-  <section id="gallery" class="border-y border-base-300 bg-base-200">
+  <section id="gallery" class="border-b border-base-300">
     <div class="wrap py-14 lg:py-20">
       <h2 class="h2">What it looks like</h2>
       <div class="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
