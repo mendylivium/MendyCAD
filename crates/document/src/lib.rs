@@ -13,6 +13,7 @@ pub mod import;
 pub mod looks;
 pub mod motion;
 pub mod plot;
+pub mod print;
 pub mod profile;
 pub mod repair;
 pub mod shapes;

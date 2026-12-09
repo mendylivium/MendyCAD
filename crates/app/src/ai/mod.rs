@@ -51,7 +51,7 @@ pub fn useful(name: &str) -> bool {
     let m = MODE.load(std::sync::atomic::Ordering::Relaxed);
     let (part, asm) = (PART.contains(&name), ASSEMBLY.contains(&name));
     match m {
-        0 => !part && !asm && !matches!(name, "back_to_model" | "make_drawing" | "check_interference"),
+        0 => !part && !asm && !matches!(name, "back_to_model" | "make_drawing" | "check_interference" | "slice_for_printing"),
         1 => !asm && name != "back_to_model",
         2 => !part && name != "back_to_model",
         _ => !asm && name != "make_drawing",

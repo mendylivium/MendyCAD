@@ -32,6 +32,14 @@ pub mod looks_ui;
 pub mod photo;
 pub mod prefs;
 mod prompt;
+// The 3D Printing workspace runs OrcaSlicer, a program of its own: not in the
+// browser, and left out of a build without the `printing` feature. Then a
+// small stand-in saves a 3MF for the user's slicer instead.
+#[cfg(all(feature = "printing", not(target_arch = "wasm32")))]
+pub mod print;
+#[cfg(not(all(feature = "printing", not(target_arch = "wasm32"))))]
+#[path = "print_off.rs"]
+pub mod print;
 pub mod prefs_ui;
 pub mod units;
 mod recent;
@@ -91,6 +99,7 @@ pub fn run() {
         .init_gizmo_group::<scene::Dashed>()
         .init_gizmo_group::<scene::Behind>()
         .init_gizmo_group::<scene::BehindDashed>()
+        .init_gizmo_group::<print::PrintGizmos>()
         .insert_non_send(KernelRes(mendy_kernel::Kernel::new()))
         .init_resource::<state::Cad>()
         .init_resource::<ui::UiLayout>()
@@ -103,7 +112,7 @@ pub fn run() {
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
         .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll, import_ui::poll_convert))
-        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene))
+        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(
             Update,
@@ -130,6 +139,7 @@ pub fn run() {
             )
                 .chain(),
         )
+        .add_systems(Update, (print::enter_system, print::sync, print::draw).chain().after(scene::draw_scene))
         .add_systems(Update, (debug_automation, close_window, platform::keep_work))
         .add_plugins((desktop_only, splash::plugin))
         .run();
@@ -353,6 +363,10 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
         if let Ok(t) = std::env::var("MENDY_AI_TEXT") {
             cad.ai_open = true;
             cad.ai_text = t;
+        }
+        // The 3D Printing workspace with all the parts on the plate: MENDY_PRINT=1.
+        if std::env::var("MENDY_PRINT").is_ok() {
+            crate::print::request(&mut cad, vec![]);
         }
         if let Ok(c) = std::env::var("MENDY_CMD") {
             let cmd = match c.as_str() {

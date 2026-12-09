@@ -152,6 +152,19 @@ pub enum Icon {
     Lip,
     Zebra,
     Curvature,
+    Printer,
+    Slice,
+    Prepare,
+    PrintPreview,
+    Arrange,
+    Orient,
+    LayFlat,
+    Gcode,
+    AddPart,
+    Center,
+    Filament,
+    PrintSettings,
+    Bed,
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -879,6 +892,113 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             }
             painter.circle_stroke(p(r, 0.5, 0.5), r.width() * 0.42, ink);
         }
+        Icon::Printer => {
+            // A printer's frame, the gantry and its nozzle over a part.
+            let f = if enabled { Color32::from_rgb(70, 76, 88) } else { Color32::GRAY };
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.06), p(r, 0.17, 0.94)), 1.0, f);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.83, 0.06), p(r, 0.92, 0.94)), 1.0, f);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.06), p(r, 0.92, 0.14)), 1.0, f);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.08, 0.26), p(r, 0.92, 0.32)), 0.0, f);
+            poly(painter, r, &[(0.4, 0.24), (0.6, 0.24), (0.6, 0.42), (0.4, 0.42)], Color32::from_rgb(0, 150, 136), ink);
+            poly(painter, r, &[(0.45, 0.42), (0.55, 0.42), (0.5, 0.5)], YELLOW, ink);
+            painter.rect_filled(Rect::from_min_max(p(r, 0.12, 0.84), p(r, 0.88, 0.92)), 0.0, BODY_DARK);
+            for i in 0..4 {
+                let y = 0.8 - i as f32 * 0.07;
+                painter.rect_filled(Rect::from_min_max(p(r, 0.36, y - 0.06), p(r, 0.64, y)), 0.0, if i % 2 == 0 { Color32::from_rgb(250, 140, 50) } else { Color32::from_rgb(230, 110, 30) });
+            }
+        }
+        Icon::Slice => {
+            // A part cut in layers, the knife across it.
+            for i in 0..5 {
+                let y = 0.86 - i as f32 * 0.14;
+                let c = if i % 2 == 0 { Color32::from_rgb(250, 150, 60) } else { Color32::from_rgb(232, 118, 34) };
+                poly(painter, r, &[(0.16, y - 0.11), (0.74, y - 0.11), (0.84, y - 0.05), (0.84, y), (0.26, y), (0.16, y - 0.05)], c, Stroke::new(0.8, INK));
+            }
+            arrow(painter, r, (0.02, 0.3), (0.98, 0.3), Color32::from_rgb(0, 150, 136), r.width() / 12.0);
+        }
+        Icon::Prepare => {
+            // The bed in perspective, a part on it.
+            poly(painter, r, &[(0.22, 0.55), (0.98, 0.55), (0.78, 0.9), (0.02, 0.9)], Color32::from_rgb(70, 76, 88), ink);
+            for i in 1..4 {
+                let t = i as f32 / 4.0;
+                line(painter, r, (0.22 + 0.76 * t, 0.55), (0.02 + 0.76 * t, 0.9), Stroke::new(0.7, Color32::from_rgb(130, 136, 148)));
+            }
+            cube(painter, r, (0.5, 0.56), 0.3, AZURE, ink);
+        }
+        Icon::PrintPreview => {
+            // Toolpath layers in their colors.
+            let cols = [Color32::from_rgb(230, 70, 40), Color32::from_rgb(250, 160, 40), Color32::from_rgb(70, 170, 70), Color32::from_rgb(60, 130, 230), Color32::from_rgb(250, 160, 40)];
+            for (i, c) in cols.iter().enumerate() {
+                let y = 0.86 - i as f32 * 0.15;
+                painter.add(Shape::line(vec![p(r, 0.12, y), p(r, 0.88, y)], Stroke::new(r.height() * 0.09, *c)));
+            }
+            painter.add(Shape::line(vec![p(r, 0.12, 0.2), p(r, 0.12, 0.9)], Stroke::new(r.height() * 0.04, Color32::from_rgb(70, 76, 88))));
+        }
+        Icon::Arrange => {
+            poly(painter, r, &[(0.05, 0.05), (0.95, 0.05), (0.95, 0.95), (0.05, 0.95)], Color32::from_rgb(232, 235, 240), ink);
+            for (x, y) in [(0.14, 0.14), (0.54, 0.14), (0.14, 0.54), (0.54, 0.54)] {
+                painter.rect(Rect::from_min_max(p(r, x, y), p(r, x + 0.32, y + 0.32)), 2.0, Color32::from_rgb(250, 150, 60), Stroke::new(0.8, INK), StrokeKind::Inside);
+            }
+        }
+        Icon::Orient => {
+            cube(painter, r, (0.46, 0.55), 0.3, GOLD, ink);
+            let c = p(r, 0.5, 0.5);
+            let k = r.width() * 0.42;
+            painter.add(Shape::line((0..=12).map(|i| { let a = -0.4 + i as f32 * 0.17; c + vec2(a.cos(), a.sin()) * k }).collect(), blue));
+            let at = |a: f32| (0.5 + 0.42 * a.cos(), 0.5 + 0.42 * a.sin());
+            arrow(painter, r, at(1.45), at(1.75), BLUE, r.width() / 14.0);
+        }
+        Icon::LayFlat => {
+            painter.rect_filled(Rect::from_min_max(p(r, 0.04, 0.84), p(r, 0.96, 0.94)), 0.0, Color32::from_rgb(70, 76, 88));
+            poly(painter, r, &[(0.3, 0.84), (0.7, 0.84), (0.7, 0.56), (0.3, 0.56)], BODY, ink);
+            poly(painter, r, &[(0.3, 0.84), (0.7, 0.84), (0.7, 0.78), (0.3, 0.78)], Color32::from_rgb(250, 150, 60), Stroke::NONE);
+            arrow(painter, r, (0.5, 0.06), (0.5, 0.48), BLUE, r.width() / 12.0);
+        }
+        Icon::Gcode => {
+            poly(painter, r, &[(0.16, 0.06), (0.62, 0.06), (0.84, 0.28), (0.84, 0.94), (0.16, 0.94)], Color32::WHITE, ink);
+            line(painter, r, (0.62, 0.06), (0.62, 0.28), ink);
+            line(painter, r, (0.62, 0.28), (0.84, 0.28), ink);
+            painter.text(p(r, 0.5, 0.62), egui::Align2::CENTER_CENTER, "G", egui::FontId::proportional(r.height() * 0.5), if enabled { Color32::from_rgb(0, 150, 136) } else { Color32::GRAY });
+        }
+        Icon::AddPart => {
+            cube(painter, r, (0.42, 0.6), 0.3, AZURE, ink);
+            painter.circle_filled(p(r, 0.76, 0.26), r.width() * 0.2, GREEN);
+            line(painter, r, (0.66, 0.26), (0.86, 0.26), Stroke::new(r.width() / 12.0, Color32::WHITE));
+            line(painter, r, (0.76, 0.16), (0.76, 0.36), Stroke::new(r.width() / 12.0, Color32::WHITE));
+        }
+        Icon::Center => {
+            poly(painter, r, &[(0.05, 0.05), (0.95, 0.05), (0.95, 0.95), (0.05, 0.95)], Color32::from_rgb(232, 235, 240), ink);
+            line(painter, r, (0.5, 0.08), (0.5, 0.92), Stroke::new(0.8, RED));
+            line(painter, r, (0.08, 0.5), (0.92, 0.5), Stroke::new(0.8, RED));
+            painter.rect(Rect::from_min_max(p(r, 0.32, 0.32), p(r, 0.68, 0.68)), 2.0, Color32::from_rgb(250, 150, 60), Stroke::new(0.8, INK), StrokeKind::Inside);
+        }
+        Icon::Filament => {
+            let c = p(r, 0.5, 0.5);
+            painter.circle(c, r.width() * 0.44, Color32::from_rgb(250, 150, 60), ink);
+            for k in [0.36, 0.28] {
+                painter.circle_stroke(c, r.width() * k, Stroke::new(0.8, Color32::from_rgb(200, 100, 20)));
+            }
+            painter.circle(c, r.width() * 0.16, Color32::from_rgb(232, 235, 240), ink);
+            painter.circle_filled(c, r.width() * 0.06, INK);
+        }
+        Icon::Bed => {
+            // A build plate seen at a slant: its textured top and thick edge.
+            poly(painter, r, &[(0.22, 0.34), (0.94, 0.34), (0.78, 0.66), (0.06, 0.66)], Color32::from_rgb(52, 56, 64), ink);
+            poly(painter, r, &[(0.06, 0.66), (0.78, 0.66), (0.78, 0.78), (0.06, 0.78)], Color32::from_rgb(120, 126, 138), ink);
+            poly(painter, r, &[(0.78, 0.66), (0.94, 0.34), (0.94, 0.46), (0.78, 0.78)], Color32::from_rgb(96, 102, 114), ink);
+            for k in 0..3 {
+                let t = 0.3 + k as f32 * 0.2;
+                line(painter, r, (0.22 + (0.06 - 0.22) * 0.5 + t * 0.6, 0.42), (0.18 + t * 0.6, 0.58), Stroke::new(0.8, Color32::from_rgb(150, 156, 170)));
+            }
+        }
+        Icon::PrintSettings => {
+            for i in 0..3 {
+                let y = 0.22 + i as f32 * 0.28;
+                line(painter, r, (0.08, y), (0.92, y), ink);
+                let x = [0.3, 0.68, 0.45][i];
+                painter.circle(p(r, x, y), r.width() * 0.09, Color32::from_rgb(0, 150, 136), ink);
+            }
+        }
         Icon::Curvature => {
             let cols = [Color32::from_rgb(60, 90, 220), Color32::from_rgb(60, 180, 75), Color32::from_rgb(240, 200, 40), Color32::from_rgb(220, 60, 50)];
             for (i, c) in cols.iter().enumerate() {
@@ -1041,6 +1161,7 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
     let t = t.as_str();
     let has = |w: &str| t.contains(w);
     Some(match t {
+        _ if has("3d printing") || has("post process") => Icon::Printer,
         _ if t.starts_with("new part") => Icon::Part,
         _ if t.starts_with("new assembly") => Icon::Assembly,
         _ if t.starts_with("new drawing") || has("make drawing") || t == "standard 3 view" => Icon::Drawing,

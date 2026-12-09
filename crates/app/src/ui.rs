@@ -162,6 +162,48 @@ pub fn ui_system(
         }
         return Ok(());
     }
+    if crate::print::printing(&cad) {
+        // The app's own bars, as when editing a part in place: only the
+        // CommandManager's tab and the panel at the left are the workspace's.
+        if cad.in_assembly() {
+            crate::assembly::menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
+        } else {
+            menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
+        }
+        crate::print::ui::ribbon(&mut root, &mut cad);
+        status_bar(&mut root, &mut cad);
+        crate::drawing::document_tabs(&mut root, &mut cad);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::ai::panel(&mut root, &mut cad);
+        let (vp, keys) = crate::print::ui::workspace(&mut root, &mut cad, &vi);
+        if crate::prefs::get().triad {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
+            triad(&painter, vp, &vi);
+        }
+        popups(&ctx, &mut cad, &vi);
+        layout.viewport = to_rect(vp);
+        labels.0.clear();
+        titlebar::edges(&ctx, &mut bar);
+        quit |= window.finish(bar);
+        let pos = ctx.pointer_latest_pos();
+        let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
+        layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
+        layout.keyboard_free = !keys && !ctx.egui_wants_keyboard_input() && cad.prompt.is_none();
+        if buttons.just_pressed(MouseButton::Middle) {
+            layout.mid_drag_started_in_vp = !layout.pointer_over_ui;
+        }
+        if !buttons.pressed(MouseButton::Middle) {
+            layout.mid_drag_started_in_vp = false;
+        }
+        if let Some(g) = touch.gesture.as_mut().filter(|g| g.over_ui.is_none()) {
+            let p = to_pos(g.start);
+            g.over_ui = Some(!vp.contains(p) || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background));
+        }
+        if quit && commands::confirm_discard(&mut cad, crate::prompt::Next::Quit) {
+            exit.write(AppExit::Success);
+        }
+        return Ok(());
+    }
     let assembly = cad.in_assembly();
     let recording = cad.asm.as_ref().is_some_and(|a| a.locked());
     let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
@@ -361,11 +403,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                 });
                 ui.menu_button("Edit", |ui| {
-                    if crate::icons::menu_item_on(ui, !cad.undo.is_empty(), "Undo   Ctrl+Z").clicked() {
+                    if crate::icons::menu_item_on(ui, cad.print_history().map_or(!cad.undo.is_empty(), |h| h.0), "Undo   Ctrl+Z").clicked() {
                         cad.undo();
                         ui.close();
                     }
-                    if crate::icons::menu_item_on(ui, !cad.redo.is_empty(), "Redo   Ctrl+Y").clicked() {
+                    if crate::icons::menu_item_on(ui, cad.print_history().map_or(!cad.redo.is_empty(), |h| h.1), "Redo   Ctrl+Y").clicked() {
                         cad.redo();
                         ui.close();
                     }
@@ -528,6 +570,12 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         crate::import_ui::start_convert(cad);
                         ui.close();
                     }
+                    ui.menu_button("       Post Process", |ui| {
+                        if crate::icons::menu_item(ui, "3D Printing...").on_hover_text("Lay the bodies on a printer's bed and slice them with OrcaSlicer.").clicked() {
+                            crate::print::request(cad, vec![]);
+                            ui.close();
+                        }
+                    });
                     ui.menu_button("       Sketch Entities", |ui| {
                         for t in [SketchTool::Line, SketchTool::Centerline, SketchTool::CornerRect, SketchTool::CenterRect, SketchTool::Circle, SketchTool::Arc, SketchTool::TangentArc, SketchTool::Point, SketchTool::Slot, SketchTool::Spline, SketchTool::Text] {
                             if crate::icons::menu_item_on(ui, cad.sketch.is_some(), t.label()).clicked() {
@@ -627,10 +675,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             if q(ui, Icon::Save, "Save (Ctrl+S)") {
                 commands::save_doc(cad, false);
             }
-            if icon_button(ui, Icon::Undo, 18.0, None, false, !cad.undo.is_empty(), "Undo (Ctrl+Z)").clicked() {
+            let (back, forth) = cad.print_history().unwrap_or((!cad.undo.is_empty(), !cad.redo.is_empty()));
+            if icon_button(ui, Icon::Undo, 18.0, None, false, back, "Undo (Ctrl+Z)").clicked() {
                 cad.undo();
             }
-            if icon_button(ui, Icon::Redo, 18.0, None, false, !cad.redo.is_empty(), "Redo (Ctrl+Y)").clicked() {
+            if icon_button(ui, Icon::Redo, 18.0, None, false, forth, "Redo (Ctrl+Y)").clicked() {
                 cad.redo();
             }
             if q(ui, Icon::Rebuild, "Rebuild (Ctrl+B)") {
@@ -739,6 +788,27 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     cad.cm_tab = t;
                 }
             }
+        });
+    });
+}
+
+/// A CommandManager with one tab of its own, as in a workspace such as 3D
+/// Printing: the same frame, buttons and tab as the part's.
+pub fn command_manager_one(ui: &mut egui::Ui, tab: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Panel::top("cmdmgr").frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| {
+        let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll_one").auto_shrink([false, true]);
+        scroll.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(68.0);
+                add(ui);
+            })
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let txt = egui::RichText::new(tab).size(12.5).color(ACCENT);
+            let resp = ui.add(egui::Button::new(txt).fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(200, 200, 205))).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
+            let r = resp.rect;
+            ui.painter().line_segment([r.left_top() + vec2(1.0, 0.5), r.right_top() + vec2(-1.0, 0.5)], Stroke::new(2.0, ACCENT));
         });
     });
 }
@@ -1126,7 +1196,9 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     ui.separator();
                 }
-                if let Some(s) = &cad.sketch {
+                if crate::print::printing(cad) {
+                    crate::print::ui::status_right(ui, cad);
+                } else if let Some(s) = &cad.sketch {
                     ui.label(egui::RichText::new(format!("Editing {}", cad.feature_name(s.feature))).size(12.0));
                     ui.separator();
                     if let Some(sk) = cad.active_sketch() {
@@ -1154,6 +1226,9 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
 }
 
 fn hint(cad: &Cad) -> String {
+    if let Some(h) = crate::print::ui::hint(cad) {
+        return h;
+    }
     if let Some(s) = &cad.sketch {
         return match s.tool {
             SketchTool::Line | SketchTool::Centerline => "Click to start, click to continue the chain. Press A (or return to the start point) for a tangent arc. Double-click or Esc to end.".into(),
@@ -1810,6 +1885,66 @@ pub fn begin_comment(cad: &mut Cad, s: Sel, p: egui::Pos2) {
     let _ = (cad, s, p);
 }
 
+/// Post Process ▸ 3D Printing (CNC to come) for some bodies. A submenu in
+/// a menu and in the viewport's right-click popup alike. True once chosen.
+pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
+    let mut chosen = false;
+    post_process_submenu(ui, |ui| {
+        if crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked() {
+            let s = crate::print::sources_of(cad, bodies);
+            crate::print::request(cad, s);
+            chosen = true;
+            ui.close();
+        }
+    });
+    chosen
+}
+
+/// "Post Process ▸" drawn like the other rows of a menu, with its arrow,
+/// in an egui menu and in the viewport's right-click popup alike.
+pub fn post_process_submenu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{SubMenuButton, is_in_menu};
+    // As the other rows: no frame, as wide as the rows above it.
+    let wide = ui.min_rect().width().max(150.0);
+    let label = "        Post Process";
+    let icon = |ui: &egui::Ui, r: ERect| crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(16.0, 16.0)), Icon::Printer, true);
+    if is_in_menu(ui) {
+        egui::containers::menu::menu_style(ui.style_mut());
+        let button = egui::Button::new(label).right_text(SubMenuButton::RIGHT_ARROW).min_size(vec2(wide, 22.0));
+        let (r, _) = SubMenuButton::from_button(button).ui(ui, add);
+        icon(ui, r.rect);
+        return;
+    }
+    // A popup of our own (not an egui menu): the submenu opens on hover and
+    // stays while the mouse goes over to it.
+    let id = ui.id().with("post_process_sub");
+    let (rect, resp) = ui.allocate_exact_size(vec2(wide, 22.0), egui::Sense::click());
+    let last: Option<ERect> = ui.data(|d| d.get_temp(id));
+    let ptr = ui.ctx().pointer_hover_pos();
+    let bridge = last.map(|l| ERect::from_min_max(rect.min, pos2(l.left() + 2.0, rect.max.y)));
+    let open = resp.hovered() || ptr.is_some_and(|p| last.is_some_and(|l| l.contains(p)) || bridge.is_some_and(|b| b.contains(p)));
+    let vis = ui.visuals().clone();
+    if open {
+        ui.painter().rect_filled(rect, 3.0, vis.widgets.hovered.weak_bg_fill);
+    }
+    let ink = vis.widgets.inactive.fg_stroke.color;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, label.trim(), font.clone(), ink);
+    ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, SubMenuButton::RIGHT_ARROW, font, ink);
+    icon(ui, rect);
+    if !open {
+        ui.data_mut(|d| d.remove::<ERect>(id));
+        return;
+    }
+    let area = egui::Area::new(id.with("area")).order(egui::Order::Foreground).fixed_pos(pos2(rect.right() + 6.0, rect.top() - 6.0)).show(ui.ctx(), |ui| {
+        egui::Frame::menu(ui.style()).show(ui, |ui| {
+            ui.set_min_width(140.0);
+            add(ui);
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(id, area.response.rect));
+}
+
 fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
     let hidden = cad.hidden.clone();
     let was = move |i: usize| hidden.get(i).copied().unwrap_or(false);
@@ -1842,8 +1977,11 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
         ui.close();
     }
     if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Save Body as Part...").clicked() {
-        crate::bodies::start(cad, Some(group));
+        crate::bodies::start(cad, Some(group.clone()));
         ui.close();
+    }
+    if cad.out.bodies.get(body).is_some_and(|b| !b.surface) {
+        post_process_menu(ui, cad, &group);
     }
     if cad.hidden.contains(&true) && crate::icons::menu_item(ui, "Show All Bodies").clicked() {
         cad.set_hidden(|_| false);
@@ -1920,13 +2058,23 @@ pub fn pm_header(ui: &mut egui::Ui, title: &str, icon: Icon) -> (bool, bool) {
 
 /// A SolidWorks-style group box: a full-width title bar that folds.
 pub fn group_opt(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    group_icon(ui, title, None, add);
+}
+
+/// A folding group with an icon before its title.
+pub fn group_icon(ui: &mut egui::Ui, title: &str, icon: Option<Icon>, add: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new(("pm_group", title.to_string()));
     let mut open = ui.ctx().data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(true);
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 23.0), egui::Sense::click());
     let fill = if resp.hovered() { Color32::from_rgb(205, 219, 238) } else { Color32::from_rgb(217, 226, 240) };
     ui.painter().rect_filled(rect, 0.0, fill);
-    bold(&ui.painter_at(rect), pos2(rect.left() + 10.0, rect.center().y), title, 12.5, Color32::from_rgb(20, 45, 95));
+    let mut x = rect.left() + 10.0;
+    if let Some(icon) = icon {
+        crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), icon, true);
+        x += 22.0;
+    }
+    bold(&ui.painter_at(rect), pos2(x, rect.center().y), title, 12.5, Color32::from_rgb(20, 45, 95));
     // Chevron at the right
     let c = pos2(rect.right() - 14.0, rect.center().y);
     let k = if open { -1.0 } else { 1.0 };
@@ -1964,10 +2112,10 @@ fn field_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// Drop-down list filling the rest of the row.
-fn combo(ui: &mut egui::Ui, id: &str, text: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub fn combo(ui: &mut egui::Ui, id: &str, text: &str, add: impl FnOnce(&mut egui::Ui)) {
     let w = (ui.available_width() - 2.0).max(60.0);
     ui.spacing_mut().interact_size.y = 22.0;
-    egui::ComboBox::from_id_salt(id.to_string()).width(w).selected_text(text.to_string()).show_ui(ui, add);
+    egui::ComboBox::from_id_salt(id.to_string()).width(w).truncate().selected_text(text.to_string()).show_ui(ui, add);
 }
 
 /// Group box switched on and off by a checkbox in its title bar.
@@ -2204,6 +2352,22 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
             let (r, _) = ui.allocate_exact_size(vec2(text.clamp(84.0, (ui.available_width() - 80.0).max(84.0)), 22.0), egui::Sense::hover());
             ui.painter_at(r).text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
         }
+        spin_box_of(ui, id, v, place, speed, None, range, unit)
+    })
+    .inner
+}
+
+/// The number box of num_field alone (white, with up/down arrows), as wide
+/// as the room left in the row. `step`: what an arrow adds (else from the
+/// speed). A unit of "mm" is a length, shown in the document's units.
+#[allow(clippy::too_many_arguments)]
+pub fn spin_box(ui: &mut egui::Ui, id: egui::Id, v: &mut f64, place: usize, speed: f64, step: Option<f64>, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
+    spin_box_of(ui, id, v, place, speed, step, range, unit)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spin_box_of(ui: &mut egui::Ui, id: egui::Id, v: &mut f64, place: usize, speed: f64, step: Option<f64>, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
+    {
         let w = ui.available_width().max(60.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::hover());
         let fill = if ui.is_enabled() { Color32::WHITE } else { Color32::from_rgb(240, 240, 242) };
@@ -2274,19 +2438,22 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
             let (c, k) = (r.center(), sign as f32);
             ui.painter().add(egui::Shape::convex_polygon(vec![c + vec2(-3.5, 1.8 * k), c + vec2(3.5, 1.8 * k), c + vec2(0.0, -2.2 * k)], Color32::from_rgb(80, 90, 110), Stroke::NONE));
             if resp.clicked() {
+                let snap = step.is_some();
                 let step = match u.length {
+                    _ if snap => step.unwrap_or(1.0),
                     _ if !length => (speed * 2.0).max(1.0),
                     crate::units::Length::Inch | crate::units::Length::Foot => 2.54,
                     crate::units::Length::Micrometer => 0.01,
                     _ => (speed * 2.0).max(1.0),
                 };
-                *v = (*v + sign * step).clamp(*range.start(), *range.end());
+                // On the step, not off it by what was typed.
+                let next = if snap { ((*v / step) + sign).round() * step } else { *v + sign * step };
+                *v = next.clamp(*range.start(), *range.end());
                 changed = true;
             }
         }
         changed
-    })
-    .inner
+    }
 }
 
 fn count_field(ui: &mut egui::Ui, label: &str, n: &mut u32) {
@@ -4692,6 +4859,7 @@ fn named_views(ui: &mut egui::Ui, cad: &mut Cad, vi: &ViewInfo) {
 fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some((at, hit)) = cad.context_menu else { return };
     let mut close = false;
+    let mut chose_print = false;
     let resp = egui::Area::new("ctxmenu".into()).fixed_pos(to_pos(at)).order(egui::Order::Foreground).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(160.0);
@@ -4726,6 +4894,10 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     if item(ui, "Shell (remove this face)") {
                         cad.selection = vec![Sel::Face(f)];
                         commands::start_command(cad, CadCmd::Shell);
+                    }
+                    if let Some(b) = cad.out.faces.get(f).map(|x| x.solid).filter(|b| cad.out.bodies.get(*b).is_some_and(|x| !x.surface)) {
+                        ui.separator();
+                        chose_print = post_process_menu(ui, cad, &[b]);
                     }
                 }
                 Some(Sel::Edge(e)) => {
@@ -4849,8 +5021,10 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             }
         });
     });
-    let clicked_outside = ctx.input(|i| i.pointer.primary_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !resp.response.rect.contains(p));
-    if close || clicked_outside {
+    // A press in its submenu (another popup) is not outside.
+    let in_submenu = |p: egui::Pos2| ctx.layer_id_at(p).is_some_and(|l| l != resp.response.layer_id && l.order == egui::Order::Foreground);
+    let clicked_outside = ctx.input(|i| i.pointer.primary_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !resp.response.rect.contains(p) && !in_submenu(p));
+    if close || chose_print || clicked_outside {
         cad.context_menu = None;
     }
 }

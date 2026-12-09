@@ -15,6 +15,7 @@ pub enum Page {
     Sketch,
     Drawings,
     Import,
+    Printing,
     NewDocuments,
     Ai,
     // ---- document ----
@@ -22,7 +23,7 @@ pub enum Page {
     Appearance,
 }
 
-const SYSTEM: [(Page, &str); 9] = [
+const SYSTEM: [(Page, &str); 10] = [
     (Page::General, "General"),
     (Page::Display, "Display"),
     (Page::Colors, "Colors"),
@@ -30,6 +31,7 @@ const SYSTEM: [(Page, &str); 9] = [
     (Page::Sketch, "Sketch"),
     (Page::Drawings, "Drawings"),
     (Page::Import, "Import"),
+    (Page::Printing, "3D Printing"),
     (Page::NewDocuments, "Default Units"),
     (Page::Ai, "AI"),
 ];
@@ -383,6 +385,10 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
                 });
             });
             note(ui, "Without it, each triangle is a flat face. A body that cannot be recognized (open, or not one solid) is opened as triangles.");
+        }
+        Page::Printing => {
+            head(ui, "3D Printing");
+            crate::print::ui::options_page(ui);
         }
         Page::Ai => {
             head(ui, "AI");

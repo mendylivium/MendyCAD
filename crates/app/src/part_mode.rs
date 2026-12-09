@@ -13,7 +13,7 @@ use crate::view::{ViewInfo, pick_part};
 pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
     // Components are dragged as well as selected (see `assembly`).
     let assembly = cad.in_assembly();
-    if cad.sketch.is_some() || (assembly && !cad.eval.measure) {
+    if cad.sketch.is_some() || (assembly && !cad.eval.measure) || crate::print::printing(&cad) {
         return;
     }
     // An appearance dragged from the library or waiting for where it goes.
@@ -198,7 +198,7 @@ pub struct LastFrameKeys;
 #[allow(clippy::too_many_arguments)]
 pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>, vi: Res<ViewInfo>, mut kernel: NonSendMut<KernelRes>) {
     // Drawings have their own; nothing while the model is built elsewhere.
-    if !layout.keyboard_free || cad.in_drawing || cad.lent {
+    if !layout.keyboard_free || cad.in_drawing || cad.lent || crate::print::printing(&cad) {
         return;
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);

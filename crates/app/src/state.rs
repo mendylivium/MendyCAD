@@ -672,6 +672,10 @@ pub struct Cad {
     pub in_drawing: bool,
     /// The assembly that is open; a part of it may be in front.
     pub asm: Option<Box<crate::assembly::Asm>>,
+    /// The 3D Printing workspace, open or kept for the next time.
+    pub print: Option<Box<crate::print::PrintWs>>,
+    /// Post Process ▸ 3D Printing asked for: what goes on the plate.
+    pub print_req: Option<Vec<mendy_document::print::Source>>,
     /// One color per triangle (assemblies).
     pub tint: Vec<[f32; 4]>,
     /// A part on its way into the assembly, and its file.
@@ -847,6 +851,8 @@ impl Default for Cad {
             drawing: None,
             in_drawing: false,
             asm: None,
+            print: None,
+            print_req: None,
             tint: vec![],
             insert_next: None,
             repair: None,
@@ -913,7 +919,16 @@ impl Cad {
         self.needs_rebuild = true;
     }
 
+    /// While printing, Undo and Redo are the plate's: whether each can go.
+    pub fn print_history(&self) -> Option<(bool, bool)> {
+        self.print.as_ref().filter(|w| w.open).map(|w| (!w.undo.is_empty(), !w.redo.is_empty()))
+    }
+
     pub fn undo(&mut self) {
+        if let Some(w) = self.print.as_mut().filter(|w| w.open) {
+            w.undo(true);
+            return;
+        }
         if self.in_assembly() {
             self.step_assembly(true);
             return;
@@ -925,6 +940,10 @@ impl Cad {
     }
 
     pub fn redo(&mut self) {
+        if let Some(w) = self.print.as_mut().filter(|w| w.open) {
+            w.undo(false);
+            return;
+        }
         if self.in_assembly() {
             self.step_assembly(false);
             return;

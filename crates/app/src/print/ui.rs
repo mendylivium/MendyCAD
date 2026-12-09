@@ -1,0 +1,1603 @@
+//! The workspace's panels, in the app's own frame: the CommandManager's
+//! "3D Printing" tab, the presets and settings where the PropertyManager
+//! goes, and over the plate the preview's legend and sliders.
+
+use bevy::math::Vec2;
+use bevy_egui::egui::{self, Color32, Pos2, Rect, RichText, Stroke, pos2, vec2};
+use mendy_document::print as doc;
+use mendy_document::print::gcode::Feature;
+use mendy_document::print::presets::{Kind, Origin, number_of};
+use mendy_document::print::settings::{self, Setting, Tab, Ui as Widget};
+use mendy_document::{DQuat, DVec3};
+
+use super::slicer::{self, Found};
+use super::{After, ColorBy, Drag, PrintWs, Stage};
+use crate::icons::{Icon, icon_button};
+use crate::state::Cad;
+
+const SIDE: Color32 = Color32::from_rgb(250, 250, 251);
+const LINE: Color32 = Color32::from_rgb(205, 208, 214);
+const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
+const CHANGED: Color32 = Color32::from_rgb(214, 110, 0);
+const WARN: Color32 = Color32::from_rgb(200, 40, 30);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    None,
+    Leave,
+    Slice,
+    ExportGcode,
+    Export3mf,
+    Options,
+}
+
+/// Text for a number, without needless zeros.
+fn num(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.into() }
+}
+
+/// The panel at the left and what goes over the plate. Gives the rect of the
+/// 3D view, and whether the arrow keys are taken (by the preview's sliders).
+pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo) -> (Rect, bool) {
+    let ctx = root.ctx().clone();
+    // A command of the model (from the menus) goes back to the model.
+    if cad.pm.is_some() || cad.sketch.is_some() {
+        super::leave(cad);
+        return (root.available_rect_before_wrap(), false);
+    }
+    let Some(mut ws) = cad.print.take() else { return (root.available_rect_before_wrap(), false) };
+    poll(&mut ws, cad);
+    let leave = side_panel(root, &mut ws, cad);
+    let vp = root.available_rect_before_wrap();
+    if ws.fit && vp.width() > 10.0 {
+        ws.fit = false;
+        let (t, r, s) = super::bed_view(&ws, Vec2::new(vp.width(), vp.height()));
+        cad.view_requests.push(crate::commands::ViewRequest::Saved(t, r, s));
+    }
+    let mut keys = false;
+    let mut act = Act::None;
+    match ws.stage {
+        Stage::Prepare => {
+            mouse(&ctx, vp, &mut ws, cad, vi);
+            item_menu(&ctx, &mut ws);
+            prepare_keys(&ctx, &mut ws);
+        }
+        Stage::Preview => {
+            if ws.sliced.is_some() {
+                legend(&ctx, vp, &mut ws);
+                layer_slider(&ctx, vp, &mut ws);
+                move_slider(&ctx, vp, &mut ws);
+                keys = preview_keys(&ctx, &mut ws);
+            } else {
+                egui::Area::new("print_unsliced".into()).fixed_pos(vp.center() - vec2(150.0, 20.0)).order(egui::Order::Foreground).show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Not sliced yet.");
+                            if icon_button(ui, Icon::Slice, 22.0, Some("Slice Plate"), false, ws.job.is_none(), "Turns the plate into G-code with OrcaSlicer.").clicked() {
+                                act = Act::Slice;
+                            }
+                        });
+                    });
+                });
+            }
+        }
+    }
+    heads_up(&ctx, vp, &mut ws, cad);
+    editor(&ctx, vp, &mut ws, cad);
+    missing(&ctx, &mut ws);
+    progress(&ctx, &mut ws);
+    if act == Act::Slice {
+        slice(&mut ws, cad, After::Nothing);
+    }
+    cad.print = Some(ws);
+    super::keep_in_document(cad);
+    if leave {
+        super::leave(cad);
+    }
+    (vp, keys)
+}
+
+/// The CommandManager while printing: one tab, "3D Printing", whose buttons
+/// look and work as the Features tab's do.
+pub fn ribbon(root: &mut egui::Ui, cad: &mut Cad) {
+    let Some(mut ws) = cad.print.take() else { return };
+    let mut act = Act::None;
+    crate::ui::command_manager_one(root, "3D Printing", |ui| buttons(ui, &mut ws, &mut act));
+    match act {
+        Act::Slice => slice(&mut ws, cad, After::Nothing),
+        Act::ExportGcode => export_gcode(&mut ws, cad),
+        Act::Export3mf => export_3mf(&mut ws, cad),
+        _ => {}
+    }
+    cad.print = Some(ws);
+    match act {
+        Act::Leave => super::leave(cad),
+        Act::Options => crate::prefs_ui::open(cad, crate::prefs_ui::Page::Printing),
+        _ => {}
+    }
+}
+
+fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
+    let big = 30.0;
+    let free = ws.job.is_none();
+    let any = !ws.selected.is_empty();
+    let parts = !ws.plate.items.is_empty();
+    let ids = ws.selected.clone();
+    let b = |ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: bool, tip: &str| icon_button(ui, icon, big, Some(label), on, enabled, tip).clicked();
+    if b(ui, Icon::Part, "Back to\nModel", false, true, "Closes 3D Printing. The plate is kept in the document.") {
+        *act = Act::Leave;
+    }
+    ui.separator();
+    if b(ui, Icon::Prepare, "Prepare", ws.stage == Stage::Prepare, true, "Places the parts on the printer's bed.") {
+        ws.stage = Stage::Prepare;
+    }
+    if b(ui, Icon::PrintPreview, "Preview", ws.stage == Stage::Preview, true, "Shows the toolpaths of the sliced plate, layer by layer.") {
+        ws.stage = Stage::Preview;
+    }
+    ui.separator();
+    if b(ui, Icon::Slice, "Slice\nPlate", false, free && parts, "Turns the plate into G-code with OrcaSlicer.") {
+        *act = Act::Slice;
+    }
+    if b(ui, Icon::Gcode, "Export\nG-code", false, free && parts, "Saves the G-code for the printer (its SD card, or to send to it).") {
+        *act = Act::ExportGcode;
+    }
+    if b(ui, Icon::Save, "Export\n3MF Project", false, free && parts, "Saves the plate with its settings, to open in OrcaSlicer.") {
+        *act = Act::Export3mf;
+    }
+    ui.separator();
+    // The parts of the model not on the plate yet.
+    let off: Vec<(mendy_document::print::Source, String)> = ws.sources.iter().filter(|s| !ws.plate.items.iter().any(|i| i.source == s.0)).cloned().collect();
+    let r = icon_button(ui, Icon::AddPart, big, Some("Add\nPart"), false, true, "Puts another part of the model on the plate.");
+    egui::Popup::menu(&r).show(|ui| {
+        if off.is_empty() {
+            ui.label(RichText::new("All are on the plate; use Copy for more.").weak());
+        }
+        for (s, n) in &off {
+            if crate::icons::menu_row(ui, Some(Icon::Part), true, n).clicked() {
+                ws.keep();
+                ws.add(std::slice::from_ref(s));
+                ws.stage = Stage::Prepare;
+                ui.close();
+            }
+        }
+    });
+    if b(ui, Icon::Arrange, "Arrange", false, parts, "Places the parts side by side in the middle of the bed.") {
+        ws.keep();
+        ws.arrange(None);
+        ws.stage = Stage::Prepare;
+    }
+    if b(ui, Icon::Center, "Center", false, any, "Moves the selected parts to the middle of the bed.") {
+        ws.keep();
+        ws.center(&ids);
+    }
+    if b(ui, Icon::Orient, "Auto\nOrient", false, any, "Turns the selected parts onto the flat side they stand on best.") {
+        ws.keep();
+        for id in &ids {
+            ws.orient(*id);
+        }
+    }
+    if b(ui, Icon::LayFlat, "Lay on\nFace", ws.lay_face, any, "Click a face of a part: the part turns so that the face lies on the bed.") {
+        ws.lay_face = !ws.lay_face;
+        ws.stage = Stage::Prepare;
+    }
+    if b(ui, Icon::CopyBody, "Copy", false, any, "Adds copies of the selected parts to the plate.") {
+        ws.keep();
+        ws.copy(&ids);
+    }
+    if b(ui, Icon::DeleteBody, "Remove", false, any, "Takes the selected parts off the plate (Delete). The model keeps them.") {
+        ws.keep();
+        ws.delete(&ids);
+    }
+    ui.separator();
+    for (kind, icon, label) in [(Kind::Machine, Icon::Printer, "Printer\nSettings"), (Kind::Filament, Icon::Filament, "Filament\nSettings"), (Kind::Process, Icon::PrintSettings, "Process\nSettings")] {
+        if b(ui, icon, label, ws.editor == Some(kind), true, &format!("All the {} settings: change them, and save them as a preset of your own.", kind.title().to_lowercase())) {
+            open_editor(ws, kind);
+        }
+    }
+    if b(ui, Icon::Options, "Slicer\nOptions", false, true, "Where OrcaSlicer is, and the presets.") {
+        *act = Act::Options;
+    }
+}
+
+fn open_editor(ws: &mut PrintWs, kind: Kind) {
+    ws.editor = Some(kind);
+    ws.save_name = ws.preset(kind).map(|p| p.name.clone()).unwrap_or_default();
+    if kind == Kind::Process && !Tab::PROCESS.contains(&ws.tab) {
+        ws.tab = Tab::Quality;
+    }
+}
+
+/// The view's little toolbar at the top of the plate, as over the model.
+fn heads_up(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad) {
+    if vp.width() < 250.0 {
+        return;
+    }
+    egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 60.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
+        egui::Frame::new().fill(Color32::from_rgba_unmultiplied(250, 250, 252, 225)).corner_radius(4).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, Icon::Fit, 20.0, None, false, true, "Zoom to Fit: the whole bed (F)").clicked() {
+                    ws.fit = true;
+                }
+                if icon_button(ui, Icon::PrevView, 20.0, None, false, true, "Previous View").clicked() {
+                    cad.view_requests.push(crate::commands::ViewRequest::Previous);
+                }
+                ui.separator();
+                if icon_button(ui, Icon::ViewCube, 20.0, None, cad.orientation_popup, true, "View Orientation (Space)").clicked() {
+                    cad.orientation_popup = !cad.orientation_popup;
+                }
+                let r = icon_button(ui, Icon::Display, 20.0, None, false, true, "Display Style");
+                egui::Popup::menu(&r).show(|ui| {
+                    ui.checkbox(&mut cad.perspective, "Perspective");
+                });
+            });
+        });
+    });
+}
+
+/// The status bar's words while printing (None: not printing).
+pub fn hint(cad: &Cad) -> Option<String> {
+    let ws = cad.print.as_ref().filter(|w| w.open)?;
+    Some(
+        match ws.stage {
+            Stage::Prepare if ws.lay_face => "Click the face to lay on the bed.",
+            Stage::Prepare => "Click a part to select it, drag it to move it; right-click for more.",
+            Stage::Preview => "Up/Down: layers; Left/Right: the moves of the top layer.",
+        }
+        .into(),
+    )
+}
+
+/// The right of the status bar while printing: which OrcaSlicer is used.
+pub fn status_right(ui: &mut egui::Ui, cad: &mut Cad) {
+    match slicer::found() {
+        Found::Yes(s) => {
+            ui.label(RichText::new(format!("{} ({})", s.version, s.how)).size(12.0)).on_hover_text(s.program.display().to_string());
+        }
+        Found::Looking => {
+            ui.label(RichText::new("Looking for OrcaSlicer...").size(12.0));
+        }
+        Found::No => {
+            if ui.link(RichText::new("OrcaSlicer not found - set up").size(12.0).color(WARN)).clicked() {
+                if let Some(w) = cad.print.as_mut() {
+                    w.missing = true;
+                }
+            }
+        }
+    }
+    ui.separator();
+    ui.label(RichText::new(format!("3D Printing {}", name_of(cad))).size(12.0));
+}
+
+/// What the slicing thread made, once it is done.
+fn poll(ws: &mut PrintWs, cad: &mut Cad) {
+    let Some(r) = ws.job.as_ref().and_then(|j| j.done()) else { return };
+    let took = ws.job.as_ref().map_or(0.0, |j| j.since.elapsed().as_secs_f64());
+    ws.job = None;
+    match r {
+        Ok(s) => {
+            if let Some(p) = &s.project {
+                cad.status = format!("Saved {}.", p.display());
+            }
+            if s.gcode.is_some() {
+                let stats = s.stats.clone().unwrap_or_default();
+                cad.status = format!("Sliced in {took:.1} s: {}, {:.1} g of filament.", stats.time_text(), stats.grams);
+                let gcode = s.gcode.clone();
+                ws.take(s);
+                if let (After::SaveGcode(to), Some(from)) = (std::mem::replace(&mut ws.after, After::Nothing), gcode) {
+                    save_gcode(&from, &to, cad);
+                }
+            }
+        }
+        Err(e) if e == slicer::CANCELLED => {
+            ws.after = After::Nothing;
+            cad.status = "Slicing was cancelled.".into();
+        }
+        Err(e) => {
+            ws.after = After::Nothing;
+            cad.notice = Some(crate::import_ui::Notice { title: "The plate could not be sliced".into(), text: e, convert: None });
+        }
+    }
+}
+
+fn save_gcode(from: &std::path::Path, to: &std::path::Path, cad: &mut Cad) {
+    match std::fs::copy(from, to) {
+        Ok(_) => cad.status = format!("Saved {}.", to.display()),
+        Err(e) => cad.notice = Some(crate::import_ui::Notice { title: "G-code".into(), text: format!("Cannot save {}: {e}", to.display()), convert: None }),
+    }
+}
+
+fn name_of(cad: &Cad) -> String {
+    if cad.in_assembly() { cad.asm.as_ref().map(|a| a.a.name.clone()).unwrap_or_default() } else { cad.doc.name.clone() }
+}
+
+/// Starts slicing, or says why it cannot.
+fn slice(ws: &mut PrintWs, cad: &mut Cad, after: After) {
+    if ws.job.is_some() {
+        return;
+    }
+    if ws.plate.items.is_empty() {
+        cad.status = "There is nothing on the plate.".into();
+        return;
+    }
+    if let Some(i) = ws.plate.items.iter().find(|i| ws.off_bed(i)) {
+        cad.notice = Some(crate::import_ui::Notice { title: "Off the bed".into(), text: format!("{} is not all on the bed (it is red). Move it, turn it, make it smaller, or click Arrange.", i.name), convert: None });
+        return;
+    }
+    match slicer::found() {
+        Found::Yes(s) => {
+            ws.after = after;
+            let input = ws.input(true, None);
+            ws.job = Some(slicer::start(s, input));
+        }
+        Found::No => ws.missing = true,
+        Found::Looking => cad.status = "Still looking for OrcaSlicer; try again in a moment.".into(),
+    }
+}
+
+fn export_gcode(ws: &mut PrintWs, cad: &mut Cad) {
+    let name = name_of(cad);
+    if matches!(slicer::found(), Found::No) {
+        ws.missing = true;
+        return;
+    }
+    let Some(to) = crate::platform::save_path("G-code", "gcode", &name) else { return };
+    let fresh = ws.sliced.as_ref().and_then(|s| s.gcode.clone()).filter(|_| !ws.stale());
+    match fresh {
+        Some(from) => save_gcode(&from, &to, cad),
+        None => slice(ws, cad, After::SaveGcode(to)),
+    }
+}
+
+/// The plate as a 3MF project: OrcaSlicer's (with the settings) when it is
+/// here, else the parts alone.
+fn export_3mf(ws: &mut PrintWs, cad: &mut Cad) {
+    let name = name_of(cad);
+    let Some(to) = crate::platform::save_path("3MF project", "3mf", &name) else { return };
+    if let Found::Yes(s) = slicer::found() {
+        if ws.job.is_none() {
+            let input = ws.input(false, Some(to));
+            ws.job = Some(slicer::start(s, input));
+        }
+        return;
+    }
+    let (_, origin) = ws.bed();
+    let bodies: Vec<mendy_document::export::MeshBody> = ws
+        .plate
+        .items
+        .iter()
+        .filter_map(|i| {
+            let m = ws.mesh(i)?.placed(i);
+            let points = m.points.iter().map(|p| mendy_document::print::to_bed(*p) + DVec3::new(origin[0], origin[1], 0.0)).collect();
+            Some(mendy_document::export::MeshBody { name: i.name.clone(), points, triangles: m.triangles })
+        })
+        .collect();
+    match std::fs::write(&to, mendy_document::export::three_mf(&bodies)) {
+        Ok(_) => cad.status = format!("Saved {} (the parts as they lie on the plate).", to.display()),
+        Err(e) => cad.status = format!("Cannot save {}: {e}", to.display()),
+    }
+}
+
+/// Where the PropertyManager goes: the presets, the parts on the plate and
+/// the settings, in its folding groups. True: OK or Cancel was clicked.
+fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
+    let mut leave = false;
+    egui::Panel::left("leftpanel").resizable(true).default_size(300.0).min_size(240.0).max_size(560.0).frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
+        let (ok, cancel) = crate::ui::pm_header(ui, "3D Printing", Icon::Printer);
+        leave = ok || cancel;
+        egui::ScrollArea::vertical().id_salt("print_side_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            for kind in [Kind::Machine, Kind::Filament, Kind::Process] {
+                let icon = match kind {
+                    Kind::Machine => Icon::Printer,
+                    Kind::Filament => Icon::Filament,
+                    Kind::Process => Icon::PrintSettings,
+                };
+                crate::ui::group_icon(ui, kind.title(), Some(icon), |ui| {
+                    if kind == Kind::Filament {
+                        filaments(ui, ws);
+                        return;
+                    }
+                    // From the right, so that nothing pushes the panel wider.
+                    from_right(ui, |ui| {
+                        if icon_button(ui, Icon::Options, 18.0, None, ws.editor == Some(kind), true, &format!("{} settings: change them, save them as a preset of your own", kind.title())).clicked() {
+                            open_editor(ws, kind);
+                        }
+                        preset_combo(ui, ws, kind, 0, ui.available_width());
+                    });
+                    if kind == Kind::Machine {
+                        if let Some(s) = settings::find("curr_bed_type") {
+                            row(ui, ws, s, "printer", Some(Icon::Bed));
+                        }
+                    }
+                });
+            }
+            crate::ui::group_icon(ui, "Parts on the Plate", Some(Icon::Part), |ui| objects(ui, ws, cad));
+            crate::ui::group_icon(ui, "Settings", Some(Icon::Options), |ui| {
+                from_right(ui, |ui| {
+                    ui.checkbox(&mut ws.advanced, "Advanced");
+                    ui.add(egui::TextEdit::singleline(&mut ws.search).hint_text("Search settings").desired_width(ui.available_width()));
+                });
+                if !ws.search.trim().is_empty() {
+                    let found = settings::search(&ws.search);
+                    if found.is_empty() {
+                        ui.label(RichText::new("Nothing found.").weak());
+                    }
+                    for s in found {
+                        row(ui, ws, s, "search", None);
+                    }
+                    return;
+                }
+                tab_buttons(ui, &Tab::PROCESS, &mut ws.tab);
+                if !Tab::PROCESS.contains(&ws.tab) {
+                    ws.tab = Tab::Quality;
+                }
+                tab_rows(ui, ws, ws.tab, ws.advanced, "panel");
+            });
+        });
+    });
+    leave
+}
+
+/// A row of one line laid from the right: what is added last gets the
+/// room left, so nothing pushes the panel wider.
+fn from_right<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), ROW), egui::Layout::right_to_left(egui::Align::Center), add).inner
+}
+
+/// The filaments, as OrcaSlicer lists them: a numbered color (click it to
+/// change it), the preset, and the settings of the first or a × to take one
+/// away; then a button to add one (an AMS holds four).
+fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
+    let n = ws.filament_count();
+    let mut remove = None;
+    for i in 0..n {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            colour_button(ui, ws, i);
+            from_right(ui, |ui| {
+            if i == 0 {
+                let tip = if n > 1 { "Filament settings: change them, save them as a preset of your own. They are the first filament's; the others print with their presets." } else { "Filament settings: change them, save them as a preset of your own" };
+                if icon_button(ui, Icon::Options, 18.0, None, ws.editor == Some(Kind::Filament), true, tip).clicked() {
+                    open_editor(ws, Kind::Filament);
+                }
+            } else {
+                let r = ui.add_sized([22.0, ROW], egui::Button::new(RichText::new("×").size(15.0).color(Color32::from_rgb(120, 126, 138))).frame(false));
+                if r.on_hover_text(format!("Take filament {} away: its parts get filament 1", i + 1)).clicked() {
+                    remove = Some(i);
+                }
+            }
+            preset_combo(ui, ws, Kind::Filament, i, ui.available_width());
+            });
+        });
+    }
+    if let Some(i) = remove {
+        ws.keep();
+        ws.plate.remove_filament(i);
+        ws.touch();
+    }
+    let can = n < doc::MAX_FILAMENTS;
+    let r = ui.add_enabled(can, egui::Button::new(RichText::new("+  Add Filament").size(12.0)).min_size(vec2(0.0, ROW)));
+    if r.on_hover_text("Another filament: another color of the AMS, or one put in by hand at a color change").clicked() {
+        ws.keep();
+        ws.plate.add_filament();
+        ws.touch();
+    }
+    if n > 1 {
+        ui.add(egui::Label::new(RichText::new("Select parts and press 1–9 to print them with that filament.").size(11.0).color(Color32::from_rgb(110, 116, 128))).wrap());
+    }
+}
+
+/// A filament's color with its number on it; a click opens the color picker.
+fn colour_button(ui: &mut egui::Ui, ws: &mut PrintWs, i: usize) -> egui::Response {
+    // In sRGB, as the colors are kept ("#RRGGBB").
+    let c = ws.colour(i);
+    let mut b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().interact_size = vec2(26.0, ROW);
+        egui::color_picker::color_edit_button_srgb(ui, &mut b)
+    }).inner;
+    let c = b.map(|v| v as f32 / 255.0);
+    if r.changed() {
+        ws.set_colour(i, c);
+        ws.touch();
+    }
+    ui.painter().rect_stroke(r.rect, 2.0, Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+    number_on(ui.painter(), r.rect, i, c);
+    r.on_hover_text(format!("Filament {}: click to change its color", i + 1))
+}
+
+/// The number of a filament on its color, in black or white to be read.
+fn number_on(painter: &egui::Painter, rect: Rect, i: usize, c: [f32; 3]) {
+    let light = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 0.55;
+    let ink = if light { Color32::from_rgb(20, 20, 24) } else { Color32::WHITE };
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(11.5), ink);
+}
+
+/// A filament's color as a small numbered square.
+fn swatch(ui: &mut egui::Ui, at: Rect, ws: &PrintWs, i: usize) {
+    let c = ws.colour(i);
+    ui.painter().rect(at, 2.0, rgb(c), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+    number_on(ui.painter(), at, i, c);
+}
+
+fn rgb(c: [f32; 3]) -> Color32 {
+    Color32::from_rgb((c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
+}
+
+/// The tabs of the settings: one row of buttons as wide as each other.
+fn tab_buttons(ui: &mut egui::Ui, tabs: &[Tab], now: &mut Tab) {
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().button_padding = vec2(1.0, 1.0);
+        let w = ((ui.available_width() - 2.0 * (tabs.len() as f32 - 1.0)) / tabs.len() as f32).floor().max(36.0);
+        for t in tabs {
+            let on = *now == *t;
+            let text = RichText::new(t.name()).size(11.5).color(if on { Color32::WHITE } else { Color32::from_rgb(40, 44, 52) });
+            let b = egui::Button::new(text).fill(if on { ACCENT } else { Color32::from_rgb(232, 235, 240) }).stroke(Stroke::new(1.0, if on { ACCENT } else { LINE })).corner_radius(3.0);
+            if ui.add_sized([w, 24.0], b).clicked() {
+                *now = *t;
+            }
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// The settings of a tab, under their group's name.
+fn tab_rows(ui: &mut egui::Ui, ws: &mut PrintWs, tab: Tab, advanced: bool, place: &'static str) {
+    let mut group = "";
+    for s in settings::of_tab(tab, advanced) {
+        if s.group != group {
+            group = s.group;
+            ui.add_space(6.0);
+            ui.label(RichText::new(group).color(Color32::from_rgb(20, 45, 95)).strong().size(12.5));
+            ui.add_space(1.0);
+        }
+        row(ui, ws, s, place, None);
+    }
+}
+
+/// Height of a row of the panel, as the PropertyManager's fields.
+const ROW: f32 = 22.0;
+/// Room kept at the right of each row for the arrow back to the preset.
+const RESET: f32 = 22.0;
+
+/// A row of the panel: the name in a column at the left (as wide in every
+/// row, so the fields line up), the field filling the rest.
+fn field_row<R>(ui: &mut egui::Ui, label: RichText, icon: Option<Icon>, tip: &str, field: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let lw = (ui.available_width() * 0.46).clamp(80.0, 180.0);
+        let (mut r, resp) = ui.allocate_exact_size(vec2(lw, ROW), egui::Sense::hover());
+        // An icon before the name, as in OrcaSlicer's panel.
+        if let Some(icon) = icon {
+            crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), icon, true);
+            r.min.x += 22.0;
+        }
+        let mut name = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        name.add(egui::Label::new(label.size(12.5)).truncate().selectable(false));
+        if !tip.is_empty() {
+            resp.on_hover_text(tip);
+        }
+        field(ui)
+    })
+    .inner
+}
+
+/// The room for a field: the row's rest, less the reset arrow's.
+fn field_box<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let w = (ui.available_width() - RESET).max(60.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, ROW), egui::Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.spacing_mut().interact_size.y = ROW;
+    add(&mut child)
+}
+
+/// A step that reads well (1, 2 or 5 times a power of ten) near `x`.
+fn nice_step(x: f64) -> f64 {
+    if !(x > 0.0) {
+        return 1.0;
+    }
+    let p = 10f64.powf(x.log10().floor());
+    let m = x / p;
+    p * if m < 1.5 { 1.0 } else if m < 3.5 { 2.0 } else if m < 7.5 { 5.0 } else { 10.0 }
+}
+
+/// The PropertyManager's number box (with its arrows) for a value of the
+/// printing. Lengths stay in mm: printers work in mm, whatever the model.
+fn spin(ui: &mut egui::Ui, key: impl std::hash::Hash + std::fmt::Debug, v: &mut f64, step: f64, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
+    use std::hash::{Hash, Hasher};
+    // The key says where it is too: a setting can be in more than one place
+    // (the Printer group and the Others tab, the panel and the window), and
+    // the Ui of a group has the id of the next one's.
+    let id = egui::Id::new(("print_spin", key));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    // "mm" would be shown in the document's units.
+    let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+    crate::ui::spin_box(ui, id, v, h.finish() as usize, step / 2.0, Some(step), range, &unit)
+}
+
+/// One setting: its name (orange when changed), its value, and the arrow
+/// back to the preset's value.
+fn row(ui: &mut egui::Ui, ws: &mut PrintWs, s: &Setting, place: &'static str, icon: Option<Icon>) {
+    let now = ws.value(s.key);
+    let changed = ws.plate.changes.contains_key(s.key);
+    let base = ws.base(s.key);
+    let mut new: Option<String> = None;
+    let tip = if s.tip.is_empty() { s.key.to_string() } else { format!("{}\n\n{}", s.tip, s.key) };
+    let label = RichText::new(s.label).color(if changed { CHANGED } else { Color32::from_rgb(30, 32, 36) });
+    let reset = |ui: &mut egui::Ui, new: &mut Option<String>| {
+        if changed {
+            let r = ui.add_sized([RESET - 4.0, ROW], egui::Button::new(RichText::new("↺").size(14.0).color(CHANGED)).frame(false));
+            if r.on_hover_text(format!("Back to the preset's value: {}", settings::shown(s, &base))).clicked() {
+                *new = Some(base.clone());
+            }
+        }
+    };
+    if let Widget::Code = s.ui {
+        // G-code: the name above, the text the whole width below.
+        field_row(ui, label, icon, &tip, |ui| reset(ui, &mut new));
+        let id = egui::Id::new(("print_code", place, s.key));
+        let mut text: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| now.clone());
+        let r = ui.add(egui::TextEdit::multiline(&mut text).code_editor().desired_rows(5).desired_width(f32::INFINITY));
+        if r.changed() {
+            ui.data_mut(|d| d.insert_temp(id, text.clone()));
+        }
+        if r.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+            if text != now {
+                new = Some(text);
+            }
+        }
+    } else {
+        field_row(ui, label, icon, &tip, |ui| {
+            field_box(ui, |ui| match s.ui {
+                Widget::Number { unit, min, max } => {
+                    // A width as a share of the nozzle ("105%"), in mm.
+                    let nozzle = number_of(&ws.value("nozzle_diameter")).filter(|d| *d > 0.0).unwrap_or(0.4);
+                    let v = match now.trim().strip_suffix('%') {
+                        Some(p) if unit == "mm" => p.trim().parse::<f64>().ok().map(|p| (p / 100.0 * nozzle * 1000.0).round() / 1000.0),
+                        _ => number_of(&now),
+                    };
+                    match v {
+                        // Not set: OrcaSlicer's own value, or (a width, or 0 where
+                        // 0 cannot be) one it works out from the nozzle.
+                        None | Some(0.0) if v.is_none() || min > 0.0 => {
+                            let auto = v.is_some() || s.key.contains("line_width");
+                            let (word, tip) = if auto { ("Auto", "OrcaSlicer works it out (from the nozzle). Click to set it yourself.") } else { ("Default", "Not in the preset: OrcaSlicer uses its own value. Click to set it yourself.") };
+                            let r = ui.add_sized(ui.available_size(), egui::Button::new(RichText::new(word).color(Color32::from_rgb(110, 116, 128))).fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(160, 168, 180))).corner_radius(0.0));
+                            if r.on_hover_text(tip).clicked() {
+                                let start = if s.key.contains("line_width") { (nozzle * 1.05 * 100.0).round() / 100.0 } else { min };
+                                new = Some(num(start.clamp(min, max)));
+                            }
+                        }
+                        v => {
+                            let mut v = v.unwrap_or(0.0).clamp(min, max);
+                            if spin(ui, (place, s.key), &mut v, nice_step((max - min) / 100.0), min..=max, unit) {
+                                new = Some(num(v));
+                            }
+                        }
+                    }
+                }
+                Widget::Count { min, max } => {
+                    let mut v = number_of(&now).unwrap_or(min as f64).round();
+                    if spin(ui, (place, s.key), &mut v, 1.0, min as f64..=max as f64, "") {
+                        new = Some((v.round() as i64).to_string());
+                    }
+                }
+                Widget::Percent => {
+                    let mut v = number_of(&now).unwrap_or(0.0);
+                    if spin(ui, (place, s.key), &mut v, 5.0, 0.0..=100.0, "%") {
+                        new = Some(format!("{}%", num(v)));
+                    }
+                }
+                Widget::Bool => {
+                    let mut b = now == "1" || now == "true";
+                    if ui.checkbox(&mut b, "").changed() {
+                        new = Some(if b { "1" } else { "0" }.into());
+                    }
+                }
+                Widget::Choice(list) => {
+                    let text = if now.is_empty() { list.first().map_or("", |c| c.1).to_string() } else { settings::shown(s, &now) };
+                    crate::ui::combo(ui, &format!("print_choice_{place}_{}", s.key), &text, |ui| {
+                        for (k, l) in list {
+                            if ui.selectable_label(now == *k, *l).clicked() {
+                                new = Some(k.to_string());
+                            }
+                        }
+                    });
+                }
+                Widget::Bed => {
+                    let ([mut w, mut d, _], _) = ws.bed();
+                    // Two boxes, the × and two gaps fill the row, no more.
+                    let gap = ui.spacing().item_spacing.x;
+                    let half = ((ui.available_width() - 10.0 - 2.0 * gap) / 2.0).max(40.0);
+                    let a = ui.allocate_ui(vec2(half, ROW), |ui| spin(ui, (place, "bed_w"), &mut w, 10.0, 10.0..=2000.0, "mm")).inner;
+                    ui.add_sized([10.0, ROW], egui::Label::new("×"));
+                    let b = ui.allocate_ui(vec2(half, ROW), |ui| spin(ui, (place, "bed_d"), &mut d, 10.0, 10.0..=2000.0, "mm")).inner;
+                    if a || b {
+                        let (w, d) = (num(w), num(d));
+                        new = Some(format!("0x0,{w}x0,{w}x{d},0x{d}"));
+                    }
+                }
+                Widget::Code => {}
+            });
+            reset(ui, &mut new);
+        });
+    }
+    if let Some(v) = new {
+        ws.keep();
+        ws.set(s.key, v);
+        if matches!(s.key, "printable_area" | "printable_height") {
+            ws.touch();
+            ws.fit = true;
+        }
+    }
+}
+
+/// The presets of a kind that go with the printer, under where they come from.
+fn preset_combo(ui: &mut egui::Ui, ws: &mut PrintWs, kind: Kind, slot: usize, width: f32) {
+    let now = if kind == Kind::Filament { ws.filament_preset(slot) } else { ws.preset(kind) }.map(|p| p.name.clone()).unwrap_or_else(|| "(none)".into());
+    let machine = ws.preset(Kind::Machine).cloned();
+    let filter = ws.filter.to_lowercase();
+    let mut list: Vec<(String, String)> = ws
+        .lib
+        .of(kind)
+        .filter(|p| machine.as_ref().is_none_or(|m| p.fits(m)))
+        .filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter))
+        .map(|p| {
+            let head = match p.origin {
+                Origin::Own => "My presets".to_string(),
+                Origin::OrcaUser => "OrcaSlicer user presets".to_string(),
+                Origin::Mendy => "Generic".to_string(),
+                Origin::System => p.maker(),
+            };
+            (head, p.name.clone())
+        })
+        .collect();
+    let rank = |h: &str| match h {
+        "My presets" => 0,
+        "OrcaSlicer user presets" => 1,
+        "Generic" => 2,
+        _ => 3,
+    };
+    list.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0)));
+    list.dedup();
+    let changed = slot == 0 && ws.plate.changes.keys().any(|k| settings::find(k).is_some_and(|s| s.kind == kind));
+    let shown = if changed { format!("{now} *") } else { now.clone() };
+    let mut pick: Option<String> = None;
+    egui::ComboBox::from_id_salt(("print_preset", kind as u8, slot)).width(width).height(440.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut ws.filter).hint_text("Search presets").desired_width(f32::INFINITY));
+        let mut head = String::new();
+        for (h, name) in &list {
+            if *h != head {
+                head = h.clone();
+                ui.label(RichText::new(h).weak().size(11.5));
+            }
+            if ui.selectable_label(*name == now, name).clicked() {
+                pick = Some(name.clone());
+            }
+        }
+    });
+    if let Some(n) = pick {
+        ws.filter.clear();
+        if kind == Kind::Filament && slot > 0 {
+            ws.keep();
+            if let Some(f) = ws.plate.more_filaments.get_mut(slot - 1) {
+                *f = n;
+            }
+            ws.touch();
+        } else {
+            choose(ws, kind, &n);
+        }
+    }
+}
+
+/// Another preset; the changes made to the one before are dropped.
+fn choose(ws: &mut PrintWs, kind: Kind, name: &str) {
+    ws.keep();
+    ws.plate.changes.retain(|k, _| settings::find(k).is_none_or(|s| s.kind != kind));
+    match kind {
+        Kind::Machine => ws.plate.printer = name.into(),
+        Kind::Filament => ws.plate.filament = name.into(),
+        Kind::Process => ws.plate.process = name.into(),
+    }
+    if kind == Kind::Machine {
+        let m = ws.preset(Kind::Machine).cloned();
+        for k in [Kind::Filament, Kind::Process] {
+            // The printer's own choice, as OrcaSlicer does: in place of one
+            // that does not fit, or of Mendy's generic one.
+            let default = m.as_ref().and_then(|m| m.get(if k == Kind::Filament { "default_filament_profile" } else { "default_print_profile" })).unwrap_or_default();
+            let own_default = ws.lib.find(k, &default).zip(m.as_ref()).is_some_and(|(p, m)| p.fits(m));
+            let generic = ws.preset(k).zip(m.as_ref()).is_some_and(|(p, m)| generic_for(p, m));
+            if ws.preset(k).zip(m.as_ref()).is_none_or(|(p, m)| !p.fits(m)) || (generic && own_default) {
+                if let Some(p) = ws.lib.pick(k, &default, m.as_ref()) {
+                    let n = p.name.clone();
+                    match k {
+                        Kind::Filament => ws.plate.filament = n,
+                        _ => ws.plate.process = n,
+                    }
+                }
+            }
+        }
+        // The other filaments too, as the first when theirs do not fit or
+        // are Mendy's generic ones.
+        let first = ws.plate.filament.clone();
+        for f in ws.plate.more_filaments.iter_mut() {
+            if ws.lib.find(Kind::Filament, f).zip(m.as_ref()).is_none_or(|(p, m)| !p.fits(m) || generic_for(p, m)) {
+                *f = first.clone();
+            }
+        }
+        ws.fit = true;
+    }
+    ws.touch();
+}
+
+/// A preset not made for this printer as such: Mendy's own, another maker's,
+/// or a maker's "Generic ..." one. A new printer brings its own in place of it.
+fn generic_for(p: &mendy_document::print::presets::Preset, m: &mendy_document::print::presets::Preset) -> bool {
+    p.origin == Origin::Mendy || (p.origin == Origin::System && p.vendor != m.vendor) || p.name.starts_with("Generic ")
+}
+
+fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
+    let ctrl = ui.input(|i| i.modifiers.command);
+    let items: Vec<(u32, String, bool)> = ws.plate.items.iter().map(|i| (i.id, i.name.clone(), ws.off_bed(i))).collect();
+    for (id, name, off) in &items {
+        let picked = ws.selected.contains(id);
+        // A row as in the FeatureManager tree: the whole width, an icon.
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click());
+        if picked {
+            ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(204, 228, 247));
+        } else if r.hovered() {
+            ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(229, 241, 251));
+        }
+        crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), Icon::Part, true);
+        if ws.filament_count() > 1 {
+            let f = ws.plate.item(*id).map_or(0, |i| i.filament);
+            swatch(ui, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(18.0, 16.0)), ws, f);
+        }
+        let ink = if *off { WARN } else { Color32::from_rgb(30, 32, 36) };
+        let text = if *off { format!("{name}   (off the bed)") } else { name.clone() };
+        ui.painter_at(rect).text(pos2(rect.left() + 26.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), ink);
+        if r.clicked() {
+            if ctrl {
+                if picked {
+                    ws.selected.retain(|x| x != id);
+                } else {
+                    ws.selected.push(*id);
+                }
+            } else {
+                ws.selected = vec![*id];
+            }
+            ws.version += 1;
+        }
+        r.context_menu(|ui| {
+            if !ws.selected.contains(id) {
+                ws.selected = vec![*id];
+                ws.version += 1;
+            }
+            item_actions(ui, ws);
+        });
+    }
+    if items.is_empty() {
+        ui.label(RichText::new("Nothing on the plate. Add Part puts one on it.").weak());
+    }
+    if ws.selected.is_empty() {
+        return;
+    }
+    // Where the picked ones are, how they are turned and how large.
+    let ids = ws.selected.clone();
+    let mut all: Option<(DVec3, DVec3)> = None;
+    for i in ws.plate.items.iter().filter(|i| ids.contains(&i.id)) {
+        if let Some((a, b)) = ws.bounds(i) {
+            all = Some(all.map_or((a, b), |(x, y)| (x.min(a), y.max(b))));
+        }
+    }
+    let Some((a, b)) = all else { return };
+    ui.add_space(6.0);
+    let mid = (a + b) / 2.0;
+    let (mut x, mut y) = (mid.x, -mid.z);
+    let dim = |t: &str| RichText::new(t).color(Color32::from_rgb(30, 32, 36));
+    let cx = field_row(ui, dim("Position X"), None, "Where the middle of the selected parts is on the bed", |ui| field_box(ui, |ui| spin(ui, "pos_x", &mut x, 1.0, -10000.0..=10000.0, "mm")));
+    let cy = field_row(ui, dim("Position Y"), None, "Where the middle of the selected parts is on the bed", |ui| field_box(ui, |ui| spin(ui, "pos_y", &mut y, 1.0, -10000.0..=10000.0, "mm")));
+    if cx || cy {
+        ws.keep();
+        let shift = DVec3::new(x - mid.x, 0.0, -y - mid.z);
+        for i in ws.plate.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+            i.pose.t += shift;
+        }
+        ws.touch();
+    }
+    let n = ws.filament_count();
+    if n > 1 {
+        let first = ws.plate.item(ids[0]).map_or(0, |i| i.filament);
+        let same = ids.iter().all(|id| ws.plate.item(*id).is_none_or(|i| i.filament == first));
+        let mut pick = None;
+        field_row(ui, dim("Filament"), None, "Which filament prints the selected parts (keys 1–9)", |ui| {
+            field_box(ui, |ui| {
+                let text = if same { format!("{}  {}", first + 1, ws.plate.filaments()[first]) } else { "(several)".into() };
+                crate::ui::combo(ui, "print_item_filament", &text, |ui| {
+                    for (k, name) in ws.plate.filaments().iter().enumerate() {
+                        let r = ui.selectable_label(same && k == first, format!("      {}  {name}", k + 1));
+                        swatch(ui, Rect::from_center_size(pos2(r.rect.left() + 11.0, r.rect.center().y), vec2(16.0, 14.0)), ws, k);
+                        if r.clicked() {
+                            pick = Some(k);
+                        }
+                    }
+                });
+            })
+        });
+        if let Some(k) = pick {
+            ws.set_filament(&ids, k);
+        }
+    }
+    if ids.len() == 1 {
+        let mut sc = ws.plate.item(ids[0]).map_or(1.0, |i| i.scale) * 100.0;
+        if field_row(ui, dim("Scale"), None, "As large as the model: 100 %", |ui| field_box(ui, |ui| spin(ui, "scale", &mut sc, 5.0, 1.0..=10000.0, "%"))) {
+            ws.keep();
+            ws.scale(ids[0], sc / 100.0);
+        }
+    }
+    field_row(ui, dim("Turn 90°"), None, "About the bed's X, Y (toward the back) or Z (up) axis", |ui| {
+        field_box(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let w = (ui.available_width() - 4.0) / 3.0;
+            // Axes of the bed: X, Y (toward the back), Z (up).
+            for (label, axis) in [("X", DVec3::X), ("Y", DVec3::NEG_Z), ("Z", DVec3::Y)] {
+                if ui.add_sized([w, ROW], egui::Button::new(format!("↻ {label}"))).on_hover_text(format!("About the bed's {label} axis")).clicked() {
+                    ws.keep();
+                    for id in &ids {
+                        ws.turn(*id, DQuat::from_axis_angle(axis, std::f64::consts::FRAC_PI_2));
+                    }
+                }
+            }
+        })
+    });
+    let size = b - a;
+    let mm = |v: f64| num((v * 10.0).round() / 10.0);
+    field_row(ui, dim("Size"), None, "Of the selected parts, as they lie: X × Y × Z", |ui| {
+        ui.add(egui::Label::new(RichText::new(format!("{} × {} × {} mm", mm(size.x), mm(size.z), mm(size.y))).color(Color32::from_rgb(90, 96, 108))).truncate());
+    });
+    let _ = cad;
+}
+
+/// Delete, Copy, Auto-orient, Center: for the picked items.
+fn item_actions(ui: &mut egui::Ui, ws: &mut PrintWs) {
+    let ids = ws.selected.clone();
+    if crate::icons::menu_item(ui, "Delete").clicked() {
+        ws.keep();
+        ws.delete(&ids);
+        ui.close();
+    }
+    if crate::icons::menu_item(ui, "Copy").clicked() {
+        ws.keep();
+        ws.copy(&ids);
+        ui.close();
+    }
+    if crate::icons::menu_item(ui, "Auto-orient").clicked() {
+        ws.keep();
+        for id in &ids {
+            ws.orient(*id);
+        }
+        ui.close();
+    }
+    if crate::icons::menu_item(ui, "Lay on Face").clicked() {
+        ws.lay_face = true;
+        ui.close();
+    }
+    if crate::icons::menu_item(ui, "Center").clicked() {
+        ws.keep();
+        ws.center(&ids);
+        ui.close();
+    }
+    let names = ws.plate.filaments();
+    if names.len() > 1 {
+        ui.separator();
+        for (k, name) in names.iter().enumerate() {
+            let r = ui.button(format!("      Filament {}: {name}", k + 1));
+            swatch(ui, Rect::from_center_size(pos2(r.rect.left() + 13.0, r.rect.center().y), vec2(16.0, 14.0)), ws, k);
+            if r.clicked() {
+                ws.set_filament(&ids, k);
+                ui.close();
+            }
+        }
+    }
+}
+
+/// Picking, dragging and laying faces down with the mouse.
+fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &crate::view::ViewInfo) {
+    let (pos, pressed, down, released, secondary, ctrl) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.secondary_clicked(), i.modifiers.command || i.modifiers.shift));
+    if released || !down {
+        ws.drag = None;
+    }
+    let Some(p) = pos else { return };
+    let over_ui = ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background);
+    if !vp.contains(p) || over_ui || ws.job.is_some() || cad.prompt.is_some() || cad.notice.is_some() {
+        if let Some(d) = ws.drag.as_mut() {
+            d.moved |= false;
+        }
+        return;
+    }
+    let s = Vec2::new(p.x, p.y);
+    if ws.lay_face {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        if pressed {
+            if let Some((id, _, n)) = super::pick(ws, vi, s) {
+                ws.keep();
+                ws.turn(id, mendy_document::print::lay_flat(n));
+            }
+            ws.lay_face = false;
+        }
+        return;
+    }
+    if pressed {
+        ws.menu = None;
+        match super::pick(ws, vi, s) {
+            Some((id, at, _)) => {
+                if ctrl {
+                    if ws.selected.contains(&id) {
+                        ws.selected.retain(|x| *x != id);
+                    } else {
+                        ws.selected.push(id);
+                    }
+                } else if !ws.selected.contains(&id) {
+                    ws.selected = vec![id];
+                }
+                ws.version += 1;
+                if ws.selected.contains(&id) {
+                    ws.drag = Some(Drag { from: at, height: at.y, moved: false });
+                }
+            }
+            None => {
+                if !ctrl && !ws.selected.is_empty() {
+                    ws.selected.clear();
+                    ws.version += 1;
+                }
+            }
+        }
+    }
+    if down {
+        if let Some(d) = ws.drag.clone() {
+            if let Some(q) = super::on_level(vi, s, d.height) {
+                let delta = DVec3::new(q.x - d.from.x, 0.0, q.z - d.from.z);
+                if delta.length() > 1e-6 {
+                    if !d.moved {
+                        ws.keep();
+                    }
+                    let ids = ws.selected.clone();
+                    for i in ws.plate.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+                        i.pose.t += delta;
+                    }
+                    ws.drag = Some(Drag { from: q, height: d.height, moved: true });
+                    ws.touch();
+                }
+            }
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+    if secondary {
+        let hit = super::pick(ws, vi, s).map(|h| h.0);
+        if let Some(id) = hit {
+            if !ws.selected.contains(&id) {
+                ws.selected = vec![id];
+                ws.version += 1;
+            }
+        }
+        ws.menu = Some((p, hit));
+    }
+}
+
+/// The right-click menu of the plate.
+fn item_menu(ctx: &egui::Context, ws: &mut PrintWs) {
+    let Some((at, hit)) = ws.menu else { return };
+    let mut close = false;
+    let r = egui::Area::new("print_menu".into()).fixed_pos(at).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(150.0);
+            if hit.is_some() {
+                let before = ws.plate.clone();
+                let lay = ws.lay_face;
+                item_actions(ui, ws);
+                close = ws.plate != before || ws.lay_face != lay;
+            } else {
+                if crate::icons::menu_item(ui, "Arrange").clicked() {
+                    ws.keep();
+                    ws.arrange(None);
+                    close = true;
+                }
+                if crate::icons::menu_item(ui, "Select All   Ctrl+A").clicked() {
+                    ws.selected = ws.plate.items.iter().map(|i| i.id).collect();
+                    ws.version += 1;
+                    close = true;
+                }
+            }
+        });
+    });
+    let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && !ctx.pointer_latest_pos().is_some_and(|p| r.response.rect.contains(p));
+    if close || clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ws.menu = None;
+    }
+}
+
+fn prepare_keys(ctx: &egui::Context, ws: &mut PrintWs) {
+    if ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let (del, undo, redo, all, esc) = ctx.input(|i| {
+        let c = i.modifiers.command;
+        (i.key_pressed(egui::Key::Delete), c && i.key_pressed(egui::Key::Z), c && i.key_pressed(egui::Key::Y), c && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape))
+    });
+    if del && !ws.selected.is_empty() {
+        let ids = ws.selected.clone();
+        ws.keep();
+        ws.delete(&ids);
+    }
+    if undo {
+        ws.undo(true);
+    }
+    if redo {
+        ws.undo(false);
+    }
+    if all {
+        ws.selected = ws.plate.items.iter().map(|i| i.id).collect();
+        ws.version += 1;
+    }
+    // 1 to 9: the filament of the selected parts, as in OrcaSlicer.
+    if ws.filament_count() > 1 && !ws.selected.is_empty() {
+        const KEYS: [egui::Key; 9] = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
+        if let Some(k) = ctx.input(|i| if i.modifiers.any() { None } else { KEYS.iter().position(|k| i.key_pressed(*k)) }) {
+            let ids = ws.selected.clone();
+            ws.set_filament(&ids, k);
+        }
+    }
+    if esc {
+        ws.lay_face = false;
+        if !ws.selected.is_empty() {
+            ws.selected.clear();
+            ws.version += 1;
+        }
+    }
+}
+
+fn preview_keys(ctx: &egui::Context, ws: &mut PrintWs) -> bool {
+    if ctx.egui_wants_keyboard_input() {
+        return false;
+    }
+    let n = ws.sliced.as_ref().map_or(0, |s| s.path.layers.len());
+    if n == 0 {
+        return false;
+    }
+    let (up, down, left, right, shift) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.modifiers.shift));
+    if up || down {
+        let step = |v: usize| if up { (v + 1).min(n - 1) } else { v.saturating_sub(1) };
+        if shift {
+            ws.layers.0 = step(ws.layers.0).min(ws.layers.1);
+        } else {
+            ws.layers.1 = step(ws.layers.1).max(ws.layers.0);
+            ws.moves = usize::MAX;
+        }
+    }
+    if left || right {
+        let count = ws.layer_moves(ws.layers.1).len();
+        let k = ws.moves.min(count);
+        let k = if right { (k + 1).min(count) } else { k.saturating_sub(1) };
+        ws.moves = if k >= count { usize::MAX } else { k };
+    }
+    true
+}
+
+/// The colors of the toolpaths and what the print takes.
+fn legend(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
+    let stale = ws.stale();
+    egui::Area::new("print_legend".into()).fixed_pos(vp.min + vec2(10.0, 10.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            ui.set_max_width(250.0);
+            ui.horizontal(|ui| {
+                ui.label("Color by");
+                egui::ComboBox::from_id_salt("print_color_by").selected_text(ws.color_by.name()).show_ui(ui, |ui| {
+                    for c in ColorBy::ALL {
+                        ui.selectable_value(&mut ws.color_by, c, c.name());
+                    }
+                });
+            });
+            let Some(s) = ws.sliced.as_ref() else { return };
+            let stats = s.stats.clone().unwrap_or_default();
+            let features = s.features.clone();
+            let range = s.ranges.get(ws.color_by.index()).copied().unwrap_or((0.0, 1.0));
+            ui.add_space(4.0);
+            if ws.color_by == ColorBy::Feature {
+                let total: f64 = stats.features.iter().map(|f| f.1).sum::<f64>().max(1e-9);
+                for f in features.iter().copied().filter(|f| *f != Feature::Travel) {
+                    ui.horizontal(|ui| {
+                        let mut shown = !ws.hidden.contains(&f);
+                        if ui.checkbox(&mut shown, "").changed() {
+                            if shown {
+                                ws.hidden.remove(&f);
+                            } else {
+                                ws.hidden.insert(f);
+                            }
+                        }
+                        let c = f.color();
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 2.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8));
+                        ui.label(f.name());
+                        let share = stats.features.iter().filter(|x| mendy_document::print::gcode::Feature::of(&x.0) == f).map(|x| x.1).sum::<f64>() / total;
+                        if share > 0.0 {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{:.0}%", share * 100.0)).weak());
+                            });
+                        }
+                    });
+                }
+            } else if ws.color_by == ColorBy::Filament {
+                let names = ws.plate.filaments();
+                for (k, c) in s.colours.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect(r, 2.0, rgb(*c), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+                        number_on(ui.painter(), r, k, *c);
+                        // The grams at the right first, the name cut to what is left.
+                        let grams = stats.filaments.get(k).map(|(g, _)| format!("{g:.1} g")).unwrap_or_default();
+                        let name = names.get(k).cloned().unwrap_or_default();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(grams).weak());
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(name.clone()).truncate()).on_hover_text(name);
+                            });
+                        });
+                    });
+                }
+            } else {
+                let (r, _) = ui.allocate_exact_size(vec2(220.0, 12.0), egui::Sense::hover());
+                let n = 32;
+                for k in 0..n {
+                    let c = super::ramp(k as f32 / (n - 1) as f32);
+                    let x0 = r.left() + r.width() * k as f32 / n as f32;
+                    let x1 = r.left() + r.width() * (k + 1) as f32 / n as f32;
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x0, r.top()), pos2(x1 + 0.5, r.bottom())), 0.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8));
+                }
+                ui.horizontal(|ui| {
+                    let unit = ws.color_by.unit();
+                    ui.label(format!("{} {unit}", num(range.0 as f64)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(format!("{} {unit}", num(range.1 as f64)));
+                    });
+                });
+            }
+            ui.checkbox(&mut ws.travel, "Travel (top layer)");
+            ui.separator();
+            egui::Grid::new("print_stats").num_columns(2).spacing([14.0, 2.0]).show(ui, |ui| {
+                ui.label("Time");
+                ui.label(RichText::new(stats.time_text()).strong());
+                ui.end_row();
+                ui.label("Filament");
+                ui.label(format!("{:.1} g, {:.2} m", stats.grams, stats.length / 1000.0));
+                ui.end_row();
+                if stats.changes > 0 {
+                    ui.label("Color changes");
+                    ui.label(format!("{}", stats.changes));
+                    ui.end_row();
+                }
+                if stats.cost > 0.0 {
+                    ui.label("Cost");
+                    ui.label(format!("{:.2}", stats.cost));
+                    ui.end_row();
+                }
+                ui.label("Layers");
+                ui.label(format!("{}", s.path.layers.len()));
+                ui.end_row();
+            });
+            if stale {
+                ui.add_space(4.0);
+                ui.label(RichText::new("The plate or settings changed since: slice again.").color(CHANGED));
+            }
+        });
+    });
+}
+
+/// The layers shown: a slider with two handles at the right of the view.
+fn layer_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
+    let Some(s) = ws.sliced.as_ref() else { return };
+    let n = s.path.layers.len();
+    if n == 0 {
+        return;
+    }
+    let zs: Vec<f32> = s.path.layers.iter().map(|l| l.z).collect();
+    let r = Rect::from_min_max(pos2(vp.right() - 70.0, vp.top() + 40.0), pos2(vp.right() - 12.0, vp.bottom() - 70.0));
+    if r.height() < 60.0 {
+        return;
+    }
+    egui::Area::new("print_layers".into()).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(r.size(), egui::Sense::click_and_drag());
+        let x = rect.right() - 14.0;
+        let (top, bottom) = (rect.top() + 10.0, rect.bottom() - 10.0);
+        let y_of = |l: usize| bottom - (bottom - top) * if n > 1 { l as f32 / (n - 1) as f32 } else { 1.0 };
+        let l_of = |y: f32| (((bottom - y) / (bottom - top)).clamp(0.0, 1.0) * (n - 1) as f32).round() as usize;
+        let p = ui.painter();
+        p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(4.0, Color32::from_rgb(200, 203, 208)));
+        let (lo, hi) = ws.layers;
+        p.line_segment([pos2(x, y_of(lo)), pos2(x, y_of(hi))], Stroke::new(4.0, ACCENT));
+        for (l, big) in [(lo, false), (hi, true)] {
+            let y = y_of(l);
+            p.circle(pos2(x, y), if big { 7.0 } else { 6.0 }, Color32::WHITE, Stroke::new(2.0, ACCENT));
+            let text = format!("{}\n{:.2}", l + 1, zs.get(l).copied().unwrap_or(0.0));
+            let g = p.layout(text, egui::FontId::proportional(11.0), Color32::from_rgb(40, 40, 40), 60.0);
+            let at = pos2(x - 12.0 - g.size().x, y - g.size().y / 2.0);
+            p.rect_filled(Rect::from_min_size(at - vec2(3.0, 1.0), g.size() + vec2(6.0, 2.0)), 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 220));
+            p.galley(at, g, Color32::BLACK);
+        }
+        let id = ui.id().with("which");
+        if let Some(q) = resp.interact_pointer_pos() {
+            let l = l_of(q.y);
+            let which: bool = if resp.drag_started() || resp.clicked() {
+                // The nearer handle; the top one when they meet.
+                let w = (l as i64 - hi as i64).abs() <= (l as i64 - lo as i64).abs();
+                ui.data_mut(|d| d.insert_temp(id, w));
+                w
+            } else {
+                ui.data(|d| d.get_temp(id)).unwrap_or(true)
+            };
+            if which {
+                ws.layers.1 = l.max(ws.layers.0);
+                ws.moves = usize::MAX;
+            } else {
+                ws.layers.0 = l.min(ws.layers.1);
+            }
+        }
+        if resp.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel.abs() > 0.5 {
+                let h = ws.layers.1 as i64 + if wheel > 0.0 { 1 } else { -1 };
+                ws.layers.1 = (h.clamp(0, n as i64 - 1) as usize).max(ws.layers.0);
+                ws.moves = usize::MAX;
+            }
+        }
+    });
+}
+
+/// The moves of the top layer shown: a slider under the view.
+fn move_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
+    let count = ws.layer_moves(ws.layers.1).len();
+    if count == 0 {
+        return;
+    }
+    let w = (vp.width() - 260.0).clamp(200.0, 640.0);
+    egui::Area::new("print_moves".into()).fixed_pos(pos2(vp.center().x - w / 2.0, vp.bottom() - 44.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut k = ws.moves.min(count);
+                ui.spacing_mut().slider_width = w - 120.0;
+                if ui.add(egui::Slider::new(&mut k, 0..=count).show_value(false)).changed() {
+                    ws.moves = if k >= count { usize::MAX } else { k };
+                }
+                ui.label(RichText::new(format!("{k} / {count}")).monospace().size(11.0));
+            });
+        });
+    });
+}
+
+/// The ⚙ window of a preset: all its settings, and saving it as one's own.
+fn editor(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad) {
+    let Some(kind) = ws.editor else { return };
+    // Esc closes it, as the other windows (not while typing in it).
+    let mut open = !(ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input());
+    let preset = ws.preset(kind).cloned();
+    egui::Window::new(format!("{} settings", kind.title())).id(egui::Id::new("print_editor")).open(&mut open).default_width(460.0).default_pos(pos2(vp.right() - 480.0, vp.top() + 44.0)).constrain_to(vp).resizable(true).collapsible(false).show(ctx, |ui| {
+        if let Some(p) = &preset {
+            let from = match p.origin {
+                Origin::Mendy => "carried by Mendy CAD",
+                Origin::System => "from OrcaSlicer (maker's)",
+                Origin::OrcaUser => "from OrcaSlicer (yours)",
+                Origin::Own => "yours",
+            };
+            ui.label(RichText::new(format!("{}  ({from})", p.name)).strong());
+        }
+        let tabs: Vec<Tab> = match kind {
+            Kind::Machine => vec![Tab::Printer],
+            Kind::Filament => vec![Tab::Filament],
+            Kind::Process => Tab::PROCESS.to_vec(),
+        };
+        if tabs.len() > 1 {
+            tab_buttons(ui, &tabs, &mut ws.tab);
+        }
+        let tab = if tabs.contains(&ws.tab) { ws.tab } else { tabs[0] };
+        egui::ScrollArea::vertical().id_salt("print_editor_scroll").max_height(440.0).show(ui, |ui| {
+            tab_rows(ui, ws, tab, true, "editor");
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Save as");
+            ui.add(egui::TextEdit::singleline(&mut ws.save_name).desired_width(200.0));
+            let name = ws.save_name.trim().to_string();
+            let taken = ws.lib.find(kind, &name).is_some_and(|p| p.origin != Origin::Own);
+            let can = !name.is_empty() && !taken;
+            let r = ui.add_enabled(can, egui::Button::new("Save")).on_hover_text("A preset of your own, with the changes in it");
+            if taken {
+                ui.label(RichText::new("That name is taken").color(WARN).size(11.0));
+            }
+            if r.clicked() {
+                save_preset(ws, cad, kind, &name);
+            }
+        });
+        if preset.as_ref().is_some_and(|p| p.origin == Origin::Own) && ui.button("Delete this preset").clicked() {
+            let name = preset.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+            ws.lib.delete(kind, &name);
+            let m = ws.preset(Kind::Machine).cloned();
+            if let Some(p) = ws.lib.pick(kind, "", if kind == Kind::Machine { None } else { m.as_ref() }) {
+                let n = p.name.clone();
+                choose(ws, kind, &n);
+            }
+            cad.status = format!("Deleted the preset {name}.");
+        }
+    });
+    if !open {
+        ws.editor = None;
+    }
+}
+
+fn save_preset(ws: &mut PrintWs, cad: &mut Cad, kind: Kind, name: &str) {
+    let Some(dir) = slicer::own_presets() else {
+        cad.status = "There is no folder for presets here.".into();
+        return;
+    };
+    let Some(mut p) = ws.preset(kind).cloned() else { return };
+    p.name = name.to_string();
+    let changes: std::collections::BTreeMap<String, String> = ws.plate.changes.iter().filter(|(k, _)| settings::find(k).is_some_and(|s| s.kind == kind)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    match ws.lib.save(&dir, p, &changes) {
+        Ok(()) => {
+            ws.keep();
+            ws.plate.changes.retain(|k, _| !changes.contains_key(k));
+            match kind {
+                Kind::Machine => ws.plate.printer = name.into(),
+                Kind::Filament => ws.plate.filament = name.into(),
+                Kind::Process => ws.plate.process = name.into(),
+            }
+            ws.touch();
+            cad.status = format!("Saved the preset {name}.");
+        }
+        Err(e) => cad.status = format!("Cannot save the preset: {e}"),
+    }
+}
+
+/// OrcaSlicer is not here: where to get it, and how to show it to us.
+fn missing(ctx: &egui::Context, ws: &mut PrintWs) {
+    if !ws.missing {
+        return;
+    }
+    let mut close = false;
+    egui::Window::new("OrcaSlicer is needed to slice").id(egui::Id::new("print_missing")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label("Slicing turns the plate into G-code for the printer. Mendy CAD uses OrcaSlicer for it: a free slicer (AGPL-3.0) that is installed on its own. Prepare, the settings and Export 3MF work without it.");
+        ui.add_space(6.0);
+        let steps = if cfg!(windows) {
+            "1. Download the Windows installer (OrcaSlicer_Windows_Installer_....exe) and run it.\n2. Click Check Again."
+        } else if cfg!(target_os = "macos") {
+            "1. Download the macOS .dmg and drag OrcaSlicer to Applications.\n2. Click Check Again."
+        } else {
+            "1. Download the AppImage (OrcaSlicer_Linux_AppImage_....AppImage).\n2. Put it in ~/Applications (or leave it in Downloads) and allow it to run: right-click > Properties > Executable, or chmod +x.\n3. Click Check Again. The Flatpak from Flathub is found too."
+        };
+        ui.label(steps);
+        ui.add_space(6.0);
+        match slicer::found() {
+            Found::Yes(s) => {
+                ui.label(RichText::new(format!("Found {} ({}).", s.version, s.how)).color(ACCENT).strong());
+            }
+            Found::Looking => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Looking...");
+                });
+            }
+            Found::No => {
+                ui.label(RichText::new("Not found yet.").color(WARN));
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Download").on_hover_text(slicer::DOWNLOAD).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(slicer::DOWNLOAD));
+            }
+            if ui.button("Check Again").clicked() {
+                slicer::look_again();
+            }
+            if ui.button("Browse...").on_hover_text("Choose the OrcaSlicer program (or AppImage) yourself").clicked() {
+                if let Some(p) = browse() {
+                    let mut c = slicer::chosen();
+                    c.slicer = Some(p);
+                    slicer::set_chosen(&c);
+                    slicer::look_again();
+                }
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || matches!(slicer::found(), Found::Yes(_)) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ws.missing = false;
+    }
+}
+
+/// The slicer program, chosen by the user.
+pub fn browse() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return rfd::FileDialog::new().set_title("The OrcaSlicer program").pick_file();
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
+/// While it slices: what it is doing, and Cancel.
+fn progress(ctx: &egui::Context, ws: &mut PrintWs) {
+    let Some(j) = &ws.job else { return };
+    let mut cancel = false;
+    egui::Window::new(j.what).id(egui::Id::new("print_progress")).collapsible(false).resizable(false).title_bar(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_min_width(300.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new(j.what).strong());
+        });
+        ui.label(format!("{}...   {:.0} s", j.told(), j.since.elapsed().as_secs_f64()));
+        ui.add_space(4.0);
+        if ui.button("Cancel").clicked() {
+            cancel = true;
+        }
+    });
+    if cancel {
+        j.cancel();
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+}
+
+/// Options ▸ 3D Printing: which slicer is used.
+pub fn options_page(ui: &mut egui::Ui) {
+    ui.label(RichText::new("Slicer").strong());
+    match slicer::found() {
+        Found::Yes(s) => {
+            ui.label(format!("{} ({})", s.version, s.how));
+            ui.label(RichText::new(s.program.display().to_string()).weak().size(11.0));
+        }
+        Found::Looking => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Looking for OrcaSlicer...");
+            });
+        }
+        Found::No => {
+            ui.label(RichText::new("OrcaSlicer was not found.").color(WARN));
+        }
+    }
+    let c = slicer::chosen();
+    ui.horizontal(|ui| {
+        ui.label("Program");
+        let shown = c.slicer.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "Found by itself".into());
+        ui.label(RichText::new(shown).monospace().size(11.0));
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Browse...").clicked() {
+            if let Some(p) = browse() {
+                let mut c = slicer::chosen();
+                c.slicer = Some(p);
+                slicer::set_chosen(&c);
+                slicer::look_again();
+            }
+        }
+        if c.slicer.is_some() && ui.button("Find by itself").clicked() {
+            let mut c = slicer::chosen();
+            c.slicer = None;
+            slicer::set_chosen(&c);
+            slicer::look_again();
+        }
+        if ui.button("Check Again").clicked() {
+            slicer::look_again();
+        }
+        if ui.button("Download OrcaSlicer").clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(slicer::DOWNLOAD));
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new("OrcaSlicer (AGPL-3.0) is a program of its own; Mendy CAD runs it to slice, and reads its presets from its settings folder.").weak().size(11.5));
+    let _ = Pos2::ZERO;
+}

@@ -1,0 +1,456 @@
+//! 3D printing (Post Process): what is on the build plate of a part or an
+//! assembly, the presets it is printed with, and what the slicer made.
+//!
+//! The slicer itself is OrcaSlicer, run as a program of its own (its command
+//! line): the presets here use its names for every setting, and its G-code
+//! and statistics are read back for the preview.
+//!
+//! The plate lies in the model's space, its top at y = 0: a point of the bed
+//! (x, y, z up) is (x, z, -y) in the model, so what is up in the model is up
+//! on the printer and its front faces the front of the printer.
+
+pub mod gcode;
+pub mod opc;
+pub mod presets;
+pub mod settings;
+
+use std::collections::BTreeMap;
+
+use glam::{DQuat, DVec3};
+use serde::{Deserialize, Serialize};
+
+use crate::assembly::Pose;
+
+/// What is printed, where, and with which presets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plate {
+    /// Names of the presets chosen (printer, filament, process).
+    pub printer: String,
+    pub filament: String,
+    pub process: String,
+    /// Settings changed from the presets: OrcaSlicer's key, and its value
+    /// as text ("0.2", "15%", "1").
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, String>,
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub next_id: u32,
+    /// Filaments after the first (an AMS, or colors changed by hand):
+    /// names of their presets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_filaments: Vec<String>,
+    /// The color of each filament ("#RRGGBB"), the first one's first; empty
+    /// or missing: the preset's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colours: Vec<String>,
+}
+
+/// One object on the plate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: u32,
+    pub name: String,
+    pub source: Source,
+    /// From where it is in the model to where it is on the plate: turned
+    /// about the model's origin, then moved.
+    pub pose: Pose,
+    #[serde(default = "one")]
+    pub scale: f64,
+    /// Which filament it is printed with: 0 is the first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub filament: usize,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Most filaments a plate may have (four AMS units of four).
+pub const MAX_FILAMENTS: usize = 16;
+
+/// Colors given to filaments whose preset has none, as Orca does.
+pub const PALETTE: [&str; 8] = ["#F2F2F2", "#2E2E2E", "#E83A3A", "#2F7BE8", "#F5C518", "#2EAD5B", "#F08A24", "#9B5DE5"];
+
+/// "#RRGGBB" (or "RRGGBB") as sRGB 0..1.
+pub fn rgb_of(hex: &str) -> Option<[f32; 3]> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() < 6 || !h.is_char_boundary(6) {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+/// sRGB 0..1 as "#RRGGBB".
+pub fn hex_of(c: [f32; 3]) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02X}{:02X}{:02X}", b(c[0]), b(c[1]), b(c[2]))
+}
+
+/// What an item is made of.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Source {
+    /// A body of the part, by its number.
+    Body(usize),
+    /// A component of the assembly: all of its bodies.
+    Component(u32),
+}
+
+impl Plate {
+    pub fn new_id(&mut self) -> u32 {
+        self.next_id = self.next_id.max(self.items.iter().map(|i| i.id).max().unwrap_or(0)) + 1;
+        self.next_id
+    }
+
+    pub fn item(&self, id: u32) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id)
+    }
+
+    pub fn item_mut(&mut self, id: u32) -> Option<&mut Item> {
+        self.items.iter_mut().find(|i| i.id == id)
+    }
+
+    /// The presets of all filaments, the first one's first.
+    pub fn filaments(&self) -> Vec<String> {
+        std::iter::once(self.filament.clone()).chain(self.more_filaments.iter().cloned()).collect()
+    }
+
+    /// Adds a filament (the preset of the last one, the next color).
+    pub fn add_filament(&mut self) -> bool {
+        let all = self.filaments();
+        if all.len() >= MAX_FILAMENTS {
+            return false;
+        }
+        self.more_filaments.push(all.last().cloned().unwrap_or_default());
+        let n = all.len();
+        if self.colours.len() > n {
+            self.colours.truncate(n);
+        }
+        self.colours.resize(n, String::new());
+        self.colours.push(PALETTE[n % PALETTE.len()].into());
+        true
+    }
+
+    /// Takes a filament away (not the first): what was printed with it gets
+    /// the first, and those after it move up one.
+    pub fn remove_filament(&mut self, n: usize) -> bool {
+        if n == 0 || n > self.more_filaments.len() {
+            return false;
+        }
+        self.more_filaments.remove(n - 1);
+        if n < self.colours.len() {
+            self.colours.remove(n);
+        }
+        for i in &mut self.items {
+            if i.filament == n {
+                i.filament = 0;
+            } else if i.filament > n {
+                i.filament -= 1;
+            }
+        }
+        true
+    }
+}
+
+/// A point of the model's space on the bed (x, y, z up).
+pub fn to_bed(p: DVec3) -> DVec3 {
+    DVec3::new(p.x, -p.z, p.y)
+}
+
+/// A point of the bed in the model's space.
+pub fn from_bed(p: DVec3) -> DVec3 {
+    DVec3::new(p.x, p.z, -p.y)
+}
+
+/// Where a model point of an item is on the plate (in the model's space).
+pub fn placed(item: &Item, p: DVec3) -> DVec3 {
+    item.pose.point(p * item.scale)
+}
+
+/// A mesh: points and triangles.
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub points: Vec<DVec3>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+impl Mesh {
+    /// Lowest and highest corner.
+    pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
+        let first = *self.points.first()?;
+        Some(self.points.iter().fold((first, first), |(a, b), p| (a.min(*p), b.max(*p))))
+    }
+
+    /// Its points moved as the item is.
+    pub fn placed(&self, item: &Item) -> Mesh {
+        Mesh { points: self.points.iter().map(|p| placed(item, *p)).collect(), triangles: self.triangles.clone() }
+    }
+
+    /// Binary STL, in the bed's axes.
+    pub fn stl_on_bed(&self) -> Vec<u8> {
+        let mut b = vec![0u8; 80];
+        b.extend((self.triangles.len() as u32).to_le_bytes());
+        for t in &self.triangles {
+            let p = t.map(|i| to_bed(self.points[i]));
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            for v in std::iter::once(n).chain(p) {
+                for c in v.to_array() {
+                    b.extend((c as f32).to_le_bytes());
+                }
+            }
+            b.extend([0, 0]);
+        }
+        b
+    }
+}
+
+/// The turn that lays a face, whose outward normal (in the model's space,
+/// as the item is now) is `n`, flat on the bed.
+pub fn lay_flat(n: DVec3) -> DQuat {
+    DQuat::from_rotation_arc(n.normalize_or(DVec3::NEG_Y), DVec3::NEG_Y)
+}
+
+/// The item turned by `q` about its middle, and set down on the bed where
+/// its middle was. `mesh` is the item's own (unplaced) mesh.
+pub fn turn(item: &mut Item, mesh: &Mesh, q: DQuat) {
+    let Some((a, b)) = mesh.placed(item).bounds() else { return };
+    let mid = (a + b) / 2.0;
+    item.pose = Pose { t: q * (item.pose.t - mid) + mid, q: (q * item.pose.q).normalize() };
+    drop_to_bed(item, mesh);
+}
+
+/// Moved up or down so that it stands on the bed.
+pub fn drop_to_bed(item: &mut Item, mesh: &Mesh) {
+    if let Some((a, _)) = mesh.placed(item).bounds() {
+        item.pose.t.y -= a.y;
+    }
+}
+
+/// The flat side it stands best on: of the faces of its convex outline,
+/// the one with the most area below which nothing is, as the outward
+/// normal (in the model's space, as the item is now).
+pub fn best_face_down(item: &Item, mesh: &Mesh) -> Option<DVec3> {
+    let m = mesh.placed(item);
+    let (lo, hi) = m.bounds()?;
+    let size = (hi - lo).length().max(1e-9);
+    // Facets grouped by their direction.
+    let mut groups: Vec<(DVec3, f64, f64)> = vec![];
+    for t in &m.triangles {
+        let p = t.map(|i| m.points[i]);
+        let c = (p[1] - p[0]).cross(p[2] - p[0]);
+        let area = c.length() / 2.0;
+        if area < 1e-12 {
+            continue;
+        }
+        let n = c.normalize();
+        let d = n.dot(p[0]);
+        match groups.iter_mut().find(|g| g.0.dot(n) > 0.9998 && (g.2 - d).abs() < 1e-3 * size) {
+            Some(g) => g.1 += area,
+            None => groups.push((n, area, d)),
+        }
+    }
+    // A face it can stand on has every point behind it.
+    let support = |n: DVec3, d: f64| m.points.iter().all(|p| n.dot(*p) <= d + 1e-4 * size);
+    groups.sort_by(|a, b| b.1.total_cmp(&a.1));
+    groups.into_iter().find(|g| support(g.0, g.2)).map(|g| g.0)
+}
+
+/// Items placed side by side on a bed of this size (mm), from its front left
+/// corner, each with its outline (lowest and highest model corner).
+pub fn arrange(items: &mut [(&mut Item, (DVec3, DVec3))], bed: (f64, f64), gap: f64) {
+    // Largest first, in rows from the front.
+    items.sort_by(|a, b| {
+        let s = |x: &(DVec3, DVec3)| (x.1.x - x.0.x) * (x.1.z - x.0.z);
+        s(&b.1).total_cmp(&s(&a.1))
+    });
+    let (mut x, mut y, mut row) = (gap, gap, 0.0f64);
+    for (item, (lo, hi)) in items.iter_mut() {
+        let (w, d) = (hi.x - lo.x, hi.z - lo.z);
+        if x + w > bed.0 - gap && x > gap {
+            x = gap;
+            y += row + gap;
+            row = 0.0;
+        }
+        // On the bed: (x, y) is its front left corner.
+        let want = DVec3::new(x, 0.0, -y);
+        let now = DVec3::new(lo.x, lo.y, hi.z);
+        item.pose.t += want - now;
+        x += w + gap;
+        row = row.max(d);
+    }
+}
+
+/// How long a print takes and what it uses (OrcaSlicer's statistics).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub seconds: f64,
+    pub grams: f64,
+    /// Filament, mm.
+    pub length: f64,
+    pub cost: f64,
+    pub layers: usize,
+    /// Time and grams of each kind of line ("Outer wall"...).
+    pub features: Vec<(String, f64, f64)>,
+    /// Grams and mm of each filament, the first one's first.
+    pub filaments: Vec<(f64, f64)>,
+    /// Times the filament is changed.
+    pub changes: usize,
+}
+
+impl Stats {
+    /// From `plate_N.statistics.json`.
+    pub fn read(text: &str) -> Option<Stats> {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let s = &v["summary"];
+        let f = |x: &serde_json::Value| x.as_f64().unwrap_or(0.0);
+        let mut features: Vec<(String, f64, f64)> = s["features"].as_object().map(|o| o.iter().map(|(k, x)| (k.clone(), f(&x["time"]), f(&x["weight"]))).collect()).unwrap_or_default();
+        features.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let length: f64 = s["filaments"].as_array().map(|a| a.iter().map(|x| f(&x["length"])).sum()).unwrap_or(0.0);
+        // By their number (from 1); one not used may be missing.
+        let mut filaments: Vec<(f64, f64)> = vec![];
+        for (k, x) in s["filaments"].as_array().into_iter().flatten().enumerate() {
+            let id = x["id"].as_u64().map_or(k, |i| (i as usize).saturating_sub(1)).min(MAX_FILAMENTS * 4);
+            if filaments.len() <= id {
+                filaments.resize(id + 1, (0.0, 0.0));
+            }
+            filaments[id] = (f(&x["weight"]), f(&x["length"]));
+        }
+        let changes = s["filament_changes"].as_u64().unwrap_or(0) as usize;
+        Some(Stats { seconds: f(&s["time"]), grams: f(&s["weight"]), length, cost: f(&s["filament_cost"]), layers: s["layer_count"].as_u64().unwrap_or(0) as usize, features, filaments, changes })
+    }
+
+    /// "1 h 42 min", "12 min", "45 s".
+    pub fn time_text(&self) -> String {
+        let s = self.seconds.round() as u64;
+        match (s / 3600, (s % 3600) / 60) {
+            (0, 0) => format!("{s} s"),
+            (0, m) => format!("{m} min"),
+            (h, m) => format!("{h} h {m} min"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cube(size: f64) -> Mesh {
+        let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z) * size;
+        let points = vec![p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.), p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)];
+        let triangles = vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3]];
+        Mesh { points, triangles }
+    }
+
+    fn item() -> Item {
+        Item { id: 1, name: "Cube".into(), source: Source::Body(0), pose: Pose::default(), scale: 1.0, filament: 0 }
+    }
+
+    #[test]
+    fn the_bed_is_under_the_model() {
+        // Up in the model is up on the printer; the front is the front.
+        assert_eq!(to_bed(DVec3::Y), DVec3::Z);
+        assert_eq!(to_bed(DVec3::Z), DVec3::NEG_Y);
+        let p = DVec3::new(1.0, 2.0, 3.0);
+        assert_eq!(from_bed(to_bed(p)), p);
+    }
+
+    #[test]
+    fn a_turned_item_stands_on_the_bed() {
+        let mesh = cube(10.0);
+        let mut it = item();
+        it.pose.t = DVec3::new(50.0, 7.0, -50.0);
+        turn(&mut it, &mesh, DQuat::from_rotation_x(0.5));
+        let (lo, hi) = mesh.placed(&it).bounds().unwrap();
+        assert!(lo.y.abs() < 1e-9, "{lo}");
+        // About its middle: still where it was.
+        assert!(((lo.x + hi.x) / 2.0 - 55.0).abs() < 1e-9);
+        // Laid on its +X side.
+        let mut it = item();
+        turn(&mut it, &mesh, lay_flat(DVec3::X));
+        let (lo, hi) = mesh.placed(&it).bounds().unwrap();
+        assert!(lo.y.abs() < 1e-9 && (hi.y - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn it_stands_on_its_largest_flat_side() {
+        // A flat plate standing on its edge lies down.
+        let mut m = cube(1.0);
+        m.points.iter_mut().for_each(|p| *p *= DVec3::new(40.0, 30.0, 4.0));
+        let it = item();
+        let n = best_face_down(&it, &m).unwrap();
+        assert!(n.z.abs() > 0.999, "{n}");
+    }
+
+    #[test]
+    fn items_are_arranged_apart_on_the_bed() {
+        let mesh = cube(30.0);
+        let mut a = item();
+        let mut b = Item { id: 2, ..item() };
+        let bounds = mesh.bounds().unwrap();
+        let mut list = vec![(&mut a, bounds), (&mut b, bounds)];
+        arrange(&mut list, (220.0, 220.0), 5.0);
+        let (la, ha) = mesh.placed(&a).bounds().unwrap();
+        let (lb, _) = mesh.placed(&b).bounds().unwrap();
+        // Side by side, on the bed (x from 0, y from 0 toward the back).
+        assert!(la.x >= 0.0 && lb.x >= ha.x + 4.9, "{la} {ha} {lb}");
+        assert!(to_bed(la).y >= -1e-9 && to_bed(DVec3::new(0.0, 0.0, la.z)).y <= 220.0);
+    }
+
+    #[test]
+    fn an_stl_on_the_bed_has_z_up() {
+        let mut it = item();
+        it.pose.t = DVec3::new(10.0, 0.0, -20.0);
+        let bytes = cube(10.0).placed(&it).stl_on_bed();
+        assert_eq!(bytes.len(), 84 + 12 * 50);
+        let f = |o: usize| f32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        // Every corner of the first triangle: x 10..20, y (back) 20..30, z 0..10.
+        for k in 0..3 {
+            let (x, y, z) = (f(84 + 12 + k * 12), f(84 + 16 + k * 12), f(84 + 20 + k * 12));
+            assert!((10.0..=20.0).contains(&x) && (10.0..=30.0).contains(&y) && (0.0..=10.0).contains(&z), "{x} {y} {z}");
+        }
+    }
+
+    #[test]
+    fn statistics_are_read() {
+        let s = Stats::read(r#"{"summary":{"time":6125.4,"weight":23.4,"filament_cost":0.5,"layer_count":214,"filaments":[{"length":7800.0}],"features":{"Outer wall":{"time":300,"weight":2.0},"Sparse infill":{"time":900,"weight":8.0}}}}"#).unwrap();
+        assert_eq!((s.layers, s.length), (214, 7800.0));
+        assert_eq!(s.features[0].0, "Sparse infill");
+        assert_eq!(s.time_text(), "1 h 42 min");
+    }
+
+    #[test]
+    fn filaments_are_counted_by_their_number() {
+        let s = Stats::read(r#"{"summary":{"time":60,"weight":7.3,"filament_changes":100,"filaments":[{"id":1,"length":1219.4,"weight":3.65},{"id":3,"length":1212.2,"weight":3.63}]}}"#).unwrap();
+        assert_eq!(s.changes, 100);
+        assert_eq!(s.filaments, vec![(3.65, 1219.4), (0.0, 0.0), (3.63, 1212.2)]);
+    }
+
+    #[test]
+    fn filaments_are_added_and_taken_away() {
+        let mut p = Plate { filament: "Generic PLA".into(), items: vec![item()], ..Default::default() };
+        assert!(p.add_filament());
+        assert!(p.add_filament());
+        assert_eq!(p.filaments(), vec!["Generic PLA"; 3]);
+        assert_eq!(p.colours, vec!["", PALETTE[1], PALETTE[2]]);
+        p.colours[1] = "#000000".into();
+        p.items[0].filament = 2;
+        assert!(p.remove_filament(1));
+        assert_eq!((p.filaments().len(), p.items[0].filament), (2, 1));
+        assert_eq!(p.colours, vec!["", PALETTE[2]]);
+        assert!(p.remove_filament(1));
+        assert_eq!(p.items[0].filament, 0);
+        assert!(!p.remove_filament(1));
+        assert!(!p.remove_filament(0));
+        for _ in 0..40 {
+            p.add_filament();
+        }
+        assert_eq!(p.filaments().len(), MAX_FILAMENTS);
+        assert_eq!(rgb_of("#FF8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!(hex_of([1.0, 0.5, 0.0]), "#FF8000");
+        assert_eq!(rgb_of("#FFF"), None);
+    }
+}

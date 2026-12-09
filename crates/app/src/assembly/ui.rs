@@ -46,7 +46,7 @@ pub fn bars(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Ti
     command_manager(root, cad);
 }
 
-fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut TitleBar, quit: &mut bool) {
+pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut TitleBar, quit: &mut bool) {
     egui::Panel::top("asm_menubar").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
         if cad.asm.as_ref().is_some_and(|a| a.locked()) {
             ui.disable();
@@ -189,6 +189,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     if item(ui, "Mass Properties...") {
                         cad.mass_props = true;
                     }
+                    if !platform::WEB && item(ui, "Post Process: 3D Printing...") {
+                        crate::print::request(cad, vec![]);
+                    }
                     if !platform::WEB && item(ui, "AI Assistant") {
                         cad.ai_open = true;
                         cad.ai_focus = true;
@@ -220,7 +223,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             if q(ui, Icon::Save, true, "Save (Ctrl+S)") {
                 commands::save_doc(cad, false);
             }
-            let (back, forth) = cad.asm.as_ref().map_or((false, false), |a| (a.can_undo(), a.can_redo()));
+            let (back, forth) = cad.print_history().unwrap_or_else(|| cad.asm.as_ref().map_or((false, false), |a| (a.can_undo(), a.can_redo())));
             if q(ui, Icon::Undo, back, "Undo (Ctrl+Z)") {
                 cad.undo();
             }
@@ -664,6 +667,12 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
             ui.close();
         }
     }
+    crate::ui::post_process_submenu(ui, |ui| {
+        if crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked() {
+            out = Some(Do::Print);
+            ui.close();
+        }
+    });
     out
 }
 

@@ -7,6 +7,12 @@ edition.workspace = true
 [lib]
 name = "mendy_app"
 
+[features]
+default = ["printing"]
+# Post Process > 3D Printing with OrcaSlicer. Without it (and in the browser)
+# that command saves a 3MF for the user's slicer.
+printing = []
+
 [dependencies]
 mendy-document = { path = "../document" }
 mendy-kernel = { path = "../kernel" }

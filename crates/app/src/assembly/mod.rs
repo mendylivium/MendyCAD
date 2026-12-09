@@ -53,7 +53,7 @@ pub fn record_video(cad: &mut Cad, path: std::path::PathBuf) {
     video::ask(cad, video::Wish { format, fps: 30.0, from: 0.0, to: 3600.0, scale: 1.0, path });
 }
 use motion::After;
-pub use ui::{bars, overlays, panel};
+pub use ui::{bars, menu_bar, overlays, panel};
 
 /// What the Mate command is making.
 #[derive(Clone, Debug)]
@@ -1454,6 +1454,8 @@ enum Do {
     Transparent,
     /// Replace Components.
     Replace,
+    /// Post Process ▸ 3D Printing.
+    Print,
 }
 
 /// The configurations a component may use, and the one it uses.
@@ -1494,6 +1496,7 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }
         Do::SaveExternal => save_external(cad, comp),
+        Do::Print => crate::print::request(cad, vec![mendy_document::print::Source::Component(comp)]),
         Do::Config(n) => {
             let Some(asm) = cad.asm.as_ref() else { return };
             let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };

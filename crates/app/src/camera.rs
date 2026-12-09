@@ -117,7 +117,9 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
     commands.entity(cam).with_children(|c| {
-        c.spawn((DirectionalLight { illuminance: 3600.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.3, 0.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
+        // Lights the 3D Printing workspace's layer too.
+        let both = bevy::camera::visibility::RenderLayers::from_layers(&[0, crate::print::LAYER]);
+        c.spawn((DirectionalLight { illuminance: 3600.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.3, 0.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y), both.clone()));
         // Background gradient quad, kept just in front of the far plane.
         let mut m = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-0.5f32, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]]);
@@ -133,6 +135,7 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             Transform::from_xyz(0.0, 0.0, -BACKOFF * 1.99),
             Background,
             bevy::light::NotShadowCaster,
+            both,
         ));
     });
 }
@@ -186,9 +189,10 @@ pub fn navigate(
 
     let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
-    let pivot = match cad.out.bbox {
-        Some((lo, hi)) => ((lo + hi) * 0.5).as_vec3(),
-        None => Vec3::ZERO,
+    let pivot = match (crate::print::pivot(&cad), cad.out.bbox) {
+        (Some(p), _) => p,
+        (None, Some((lo, hi))) => ((lo + hi) * 0.5).as_vec3(),
+        (None, None) => Vec3::ZERO,
     };
 
     let mid = buttons.pressed(MouseButton::Middle) && (layout.mid_drag_started_in_vp || over_vp);

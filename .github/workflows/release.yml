@@ -12,7 +12,26 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: "true"   # mas maliit na binary
 
 jobs:
+  # The release, as a draft until all the files are on it.
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" --title "Mendy CAD $GITHUB_REF_NAME" --generate-notes
+
   build:
+    needs: draft
+    # Also when there is no tag (Run workflow): then draft is skipped.
+    if: ${{ !failure() && !cancelled() }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -74,11 +93,24 @@ jobs:
           & $nsis -V2 "-DVERSION=$version" "-DSOURCE=$pkg" "-DOUT=$PWD\dist\mendy-cad-${{ matrix.name }}-setup.exe" packaging\windows\mendy-cad.nsi
           if ($LASTEXITCODE) { throw 'makensis failed.' }
 
-      - uses: actions/upload-artifact@v4
+      # Straight onto the release: no artifact, so nothing fills the
+      # storage of Actions (0.5 GB).
+      - name: Upload to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+      # Run by hand (no tag): the files are kept a day, to download them.
+      - if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
           path: dist/*
+          retention-days: 1
 
+  # All the files are there: the release comes out.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
@@ -86,11 +118,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Create release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Mendy CAD $GITHUB_REF_NAME" --generate-notes
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --repo "$GITHUB_REPOSITORY"

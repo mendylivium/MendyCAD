@@ -1192,6 +1192,77 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "printing")]
+    fn a_part_is_laid_on_the_bed_for_printing() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [40, 30, 10] }));
+        let presets = ai.ok("slice_for_printing", json!({ "list_presets": true }));
+        assert!(presets["filaments"].as_array().unwrap().iter().any(|f| f == "Generic PLA"), "{presets}");
+        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
+        let ws = ai.0.print.as_mut().unwrap();
+        assert_eq!(ws.plate.items.len(), 1);
+        let item = ws.plate.items[0].clone();
+        assert!(!ws.off_bed(&item));
+        let (lo, hi) = ws.bounds(&item).unwrap();
+        // On the bed, in its middle.
+        assert!(lo.y.abs() < 1e-6, "{lo}");
+        let ([w, d, _], _) = ws.bed();
+        assert!(((lo.x + hi.x) / 2.0 - w / 2.0).abs() < 1e-6 && ((lo.z + hi.z) / 2.0 + d / 2.0).abs() < 1e-6, "{lo} {hi}");
+        // Laid on its largest side: 40 x 30 down, 10 high.
+        ws.orient(item.id);
+        let (lo, hi) = ws.bounds(ws.plate.item(item.id).unwrap()).unwrap();
+        assert!(lo.y.abs() < 1e-6 && (hi.y - lo.y - 10.0).abs() < 1e-6, "{lo} {hi}");
+        // Turned on its side and back down.
+        ws.turn(item.id, mendy_document::DQuat::from_axis_angle(mendy_document::DVec3::X, std::f64::consts::FRAC_PI_2));
+        let (lo, hi) = ws.bounds(ws.plate.item(item.id).unwrap()).unwrap();
+        let h = hi.y - lo.y;
+        assert!(lo.y.abs() < 1e-6 && ((h - 30.0).abs() < 1e-6 || (h - 40.0).abs() < 1e-6), "{lo} {hi}");
+        ws.copy(&[item.id]);
+        assert_eq!(ws.plate.items.len(), 2);
+        assert!(ws.plate.items.iter().all(|i| !ws.off_bed(i)));
+        ws.set("layer_height", "0.28".into());
+        let json: Value = serde_json::from_str(&ws.json(mendy_document::print::presets::Kind::Process)).unwrap();
+        assert_eq!(json["layer_height"], "0.28");
+        let stl = ws.stls();
+        assert_eq!(stl.len(), 2);
+        crate::print::keep_in_document(&mut ai.0);
+        assert_eq!(ai.0.doc.plate.as_ref().unwrap().items.len(), 2);
+        crate::print::leave(&mut ai.0);
+        assert!(!crate::print::printing(&ai.0));
+        // The plate goes with the file.
+        let text = serde_json::to_string(&ai.0.doc).unwrap();
+        let back: mendy_document::Document = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.plate.unwrap().changes.get("layer_height").map(String::as_str), Some("0.28"));
+    }
+
+    /// With OrcaSlicer installed: cargo test -p mendy-cad slices_a_box_with_orca -- --ignored
+    #[test]
+    #[ignore]
+    fn slices_a_box_with_orca() {
+        let dir = std::env::temp_dir().join(format!("mendy-slice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = dir.join("Box.gcode").to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [20, 20, 10] }));
+        ai.fails("slice_for_printing", json!({ "settings": { "no_such_setting": "1" } }));
+        let r = ai.ok("slice_for_printing", json!({ "settings": { "layer_height": "0.25", "sparse_infill_density": "10%" }, "path": g }));
+        eprintln!("{r}");
+        assert_eq!(r["layers"].as_u64(), Some(80), "{r}");
+        assert!(r["seconds"].as_f64().unwrap() > 60.0, "{r}");
+        assert!(r["filament_g"].as_f64().unwrap() > 1.0, "{r}");
+        let text = std::fs::read_to_string(&g).unwrap();
+        let path = mendy_document::print::gcode::read(&text);
+        assert_eq!(path.layers.len(), 80);
+        // In the middle of the 220 mm bed.
+        let xs: Vec<f32> = path.moves.iter().filter(|m| m.feature == mendy_document::print::gcode::Feature::OuterWall).map(|m| m.to[0]).collect();
+        let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert!((lo - 100.0).abs() < 1.0 && (hi - 120.0).abs() < 1.0, "{lo} {hi}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn transparent_component_is_seen_and_clicked_through() {
         let dir = std::env::temp_dir().join(format!("mendy-see-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
