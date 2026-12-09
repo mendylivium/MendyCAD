@@ -256,7 +256,9 @@ pub fn parse(all: &[u8]) -> Result<Cache, String> {
             if !setting_id.is_empty() {
                 values.insert("setting_id".into(), s(setting_id));
             }
-            if !filament_id.is_empty() {
+            // The preset's own filament_id ("GFA00", as a Bambu AMS names
+            // it) is among its settings; the entry's is OrcaSlicer's.
+            if !filament_id.is_empty() && !values.contains_key("filament_id") {
                 values.insert("filament_id".into(), s(filament_id));
             }
             entries.push(Entry { kind, name, values });

@@ -90,6 +90,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     }
     heads_up(&ctx, vp, &mut ws, cad);
     editor(&ctx, vp, &mut ws, cad);
+    poll_reading(&mut ws, cad);
     send_window(&ctx, &mut ws, cad);
     missing(&ctx, &mut ws);
     progress(&ctx, &mut ws);
@@ -368,9 +369,10 @@ fn send_now(ws: &mut PrintWs, cad: &mut Cad, i: usize) {
     let fresh = ws.sliced.as_ref().filter(|_| !stale).and_then(|s| if c.kind.wants_3mf() { s.gcode_3mf.clone() } else { s.gcode.clone() });
     match fresh {
         Some(file) => {
+            let mapping = ws.ams_mapping();
             let w = ws.send.get_or_insert_with(send::SendUi::new);
             w.said = None;
-            w.job = Some(send::start(c.clone(), file, send::file_name(&name_of(cad), c.kind), w.saved.options));
+            w.job = Some(send::start(c.clone(), file, send::file_name(&name_of(cad), c.kind), w.saved.options, mapping));
             cad.status = format!("Sending to {}...", c.name);
         }
         None => slice(ws, cad, After::Send(i)),
@@ -391,6 +393,16 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
     }
     let busy = w.job.is_some() || ws.job.is_some();
     let (mut open, mut go, mut close) = (true, false, false);
+    // The filaments and where each is in the printer, for the AMS rows.
+    let mapping = ws.ams_mapping();
+    let rows: Vec<(Color32, String, i32)> = (0..ws.filament_count())
+        .map(|i| (rgb(ws.colour(i)), ws.plate.filaments().get(i).cloned().unwrap_or_default(), mapping[i]))
+        .collect();
+    let mut slots: Vec<(i32, String)> = ws.trays.iter().map(|t| (t.slot, format!("{}  {}", slot_short(t.slot), if t.brand.is_empty() { &t.kind } else { &t.brand }))).collect();
+    if slots.is_empty() {
+        slots = (0..16).map(|k| (k, slot_short(k))).chain(std::iter::once((254, "Ext".to_string()))).collect();
+    }
+    let mut remap: Option<(usize, i32)> = None;
     egui::Window::new("Send to Printer").id(egui::Id::new("print_send")).open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - vec2(190.0, 200.0)).show(ctx, |ui| {
         ui.set_width(380.0);
         let w = ws.send.as_mut().unwrap();
@@ -420,9 +432,41 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
                             ui.checkbox(&mut o.bed_leveling, "Bed leveling");
                             ui.checkbox(&mut o.flow_cali, "Flow calibration");
                             ui.checkbox(&mut o.timelapse, "Timelapse");
-                            ui.checkbox(&mut o.use_ams, "Use AMS").on_hover_text("The first filament from the AMS's first slot; off: the external spool.");
+                            ui.checkbox(&mut o.use_ams, "Use AMS").on_hover_text("Each filament from its AMS slot below; off: the external spool.");
                         });
                     });
+                    if o.use_ams {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new("AMS slots").strong().size(12.0));
+                        egui::Grid::new("print_send_ams").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
+                            for (i, (colour, preset, slot)) in rows.iter().enumerate() {
+                                let (r, painter) = ui.allocate_painter(vec2(22.0, 18.0), egui::Sense::hover());
+                                painter.rect(r.rect, 2.0, *colour, Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+                                let c = colour.to_array().map(|v| v as f32 / 255.0);
+                                number_on(&painter, r.rect, i, [c[0], c[1], c[2]]);
+                                ui.allocate_ui_with_layout(vec2(170.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.set_min_width(170.0);
+                                    ui.add(egui::Label::new(RichText::new(preset).size(12.0)).truncate());
+                                });
+                                let now = slots.iter().find(|s| s.0 == *slot).map(|s| s.1.clone()).unwrap_or_else(|| slot_short(*slot));
+                                egui::ComboBox::from_id_salt(("print_send_slot", i)).width(140.0).truncate().selected_text(now).show_ui(ui, |ui| {
+                                    for (k, name) in &slots {
+                                        if ui.selectable_label(k == slot, name).clicked() {
+                                            remap = Some((i, *k));
+                                        }
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                        let ext = rows.iter().any(|r| r.2 >= 254);
+                        if ext && rows.iter().any(|r| r.2 < 254) {
+                            ui.label(RichText::new("The external spool cannot be used with AMS slots in one print.").color(WARN).size(11.0));
+                        }
+                        if ws.trays.is_empty() {
+                            ui.label(RichText::new("Sync from Printer (Filaments) reads what is loaded in each slot.").weak().size(10.5));
+                        }
+                    }
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -550,6 +594,16 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
             send::save(&w.saved);
         }
     });
+    if let Some((i, slot)) = remap {
+        let n = ws.filament_count();
+        if ws.plate.ams.len() < n {
+            let have = ws.ams_mapping();
+            ws.plate.ams = have;
+        }
+        ws.plate.ams[i] = slot;
+        // Where a filament comes from is not sliced: kept, not sliced again.
+        ws.dirty = true;
+    }
     if go {
         if let Some(w) = ws.send.as_ref() {
             send::save(&w.saved);
@@ -686,6 +740,9 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             colour_button(ui, ws, i);
+            if let Some(slot) = ws.plate.ams_slot(i) {
+                slot_tag(ui, slot);
+            }
             from_right(ui, |ui| {
             if i == 0 {
                 let tip = if n > 1 { "Filament settings: change them, save them as a preset of your own. They are the first filament's; the others print with their presets." } else { "Filament settings: change them, save them as a preset of your own" };
@@ -708,14 +765,74 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
         ws.touch();
     }
     let can = n < doc::MAX_FILAMENTS;
-    let r = ui.add_enabled(can, egui::Button::new(RichText::new("+  Add Filament").size(12.0)).min_size(vec2(0.0, ROW)));
-    if r.on_hover_text("Another filament: another color of the AMS, or one put in by hand at a color change").clicked() {
-        ws.keep();
-        ws.plate.add_filament();
-        ws.touch();
-    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let r = ui.add_enabled(can, egui::Button::new(RichText::new("+  Add Filament").size(12.0)).min_size(vec2(0.0, ROW)));
+        if r.on_hover_text("Another filament: another color of the AMS, or one put in by hand at a color change").clicked() {
+            ws.keep();
+            ws.plate.add_filament();
+            ws.touch();
+        }
+        let printer = super::send::bambu();
+        let reading = ws.reading.is_some();
+        let label = if reading { "Reading the AMS..." } else { "⟳  Sync from Printer" };
+        let tip = match &printer {
+            Some(c) => format!("The filaments loaded in {} (its AMS and external spool): their presets, colors and slots.", c.name),
+            None => "Reads the filaments loaded in a Bambu Lab printer's AMS. Add the printer first (Send to Printer).".into(),
+        };
+        let r = ui.add_enabled(!reading, egui::Button::new(RichText::new(label).size(12.0)).min_size(vec2(0.0, ROW)));
+        if r.on_hover_text(tip).clicked() {
+            match printer {
+                Some(c) => ws.reading = Some(super::send::read_loaded(c)),
+                // No printer yet: the window where one is added.
+                None => ws.send = Some(super::send::SendUi::new()),
+            }
+        }
+        if reading {
+            ui.spinner();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    });
     if n > 1 {
         ui.add(egui::Label::new(RichText::new("Select parts and press 1–9 to print them with that filament.").size(11.0).color(Color32::from_rgb(110, 116, 128))).wrap());
+    }
+}
+
+/// Where a filament is in the printer: "A1" (AMS 1, slot 1), "Ext".
+fn slot_short(slot: i32) -> String {
+    match slot {
+        254 | 255 => "Ext".into(),
+        s if (0..16).contains(&s) => format!("{}{}", (b'A' + (s / 4) as u8) as char, s % 4 + 1),
+        s if (16..24).contains(&s) => format!("HT{}", s - 15),
+        _ => "?".into(),
+    }
+}
+
+fn slot_tag(ui: &mut egui::Ui, slot: i32) {
+    let r = ui.add_sized([24.0, ROW], egui::Label::new(RichText::new(slot_short(slot)).size(11.0).color(Color32::from_rgb(90, 96, 108))));
+    r.on_hover_text(format!("In the printer: {}", super::send::slot_name(slot)));
+}
+
+/// Sync from Printer, once the printer has answered.
+fn poll_reading(ws: &mut PrintWs, cad: &mut Cad) {
+    let Some(r) = ws.reading.as_ref().and_then(|r| r.done().map(|d| (d, r.from.clone()))) else { return };
+    ws.reading = None;
+    match r {
+        (Ok(trays), from) if trays.is_empty() => cad.status = format!("{from} has no filament loaded."),
+        (Ok(trays), from) => {
+            let n = ws.load_trays(&trays);
+            let in_ams = trays.iter().any(|t| t.slot < 254);
+            let mut s = super::send::saved();
+            if s.options.use_ams != in_ams {
+                s.options.use_ams = in_ams;
+                super::send::save(&s);
+                if let Some(w) = ws.send.as_mut() {
+                    w.saved.options.use_ams = in_ams;
+                }
+            }
+            cad.status = format!("{n} filament{} from {from}: {}.", if n == 1 { "" } else { "s" }, trays.iter().map(|t| format!("{} {}", slot_short(t.slot), t.kind)).collect::<Vec<_>>().join(", "));
+        }
+        (Err(e), from) => cad.notice = Some(crate::import_ui::Notice { title: format!("Filaments of {from}"), text: e, convert: None }),
     }
 }
 

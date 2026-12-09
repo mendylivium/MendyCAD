@@ -146,6 +146,9 @@ pub struct PrintWs {
     pub missing: bool,
     /// The Send to Printer window, while it is open.
     pub send: Option<send::SendUi>,
+    /// Sync from Printer: the spools being read, and the last ones read.
+    pub reading: Option<send::Reading>,
+    pub trays: Vec<send::Tray>,
     pub drag: Option<Drag>,
     pub menu: Option<(bevy_egui::egui::Pos2, Option<u32>)>,
     pub undo: Vec<Plate>,
@@ -245,6 +248,27 @@ impl PrintWs {
     pub fn touch(&mut self) {
         self.version += 1;
         self.dirty = true;
+    }
+
+    /// The filaments loaded in the printer put on the plate: each spool's
+    /// preset (by its id, else the generic one of its type), color and slot.
+    pub fn load_trays(&mut self, trays: &[send::Tray]) -> usize {
+        let Some(machine) = self.preset(Kind::Machine).cloned() else { return 0 };
+        let fallback = self.plate.filament.clone();
+        let loaded: Vec<(String, String, i32)> = trays.iter().map(|t| (self.lib.filament_for(&machine, &t.id, &t.kind).map(|p| p.name.clone()).unwrap_or_else(|| fallback.clone()), t.colour.clone(), t.slot)).collect();
+        if loaded.is_empty() {
+            return 0;
+        }
+        self.keep();
+        self.plate.set_loaded(&loaded);
+        self.trays = trays.to_vec();
+        self.touch();
+        loaded.len()
+    }
+
+    /// The AMS slot each filament prints from: as read, else in order.
+    pub fn ams_mapping(&self) -> Vec<i32> {
+        (0..self.filament_count()).map(|i| self.plate.ams_slot(i).unwrap_or(i as i32)).collect()
     }
 
     /// Prints the parts with a filament (0: the first).
@@ -717,6 +741,8 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         save_name: String::new(),
         missing: false,
         send: None,
+        reading: None,
+        trays: vec![],
         drag: None,
         menu: None,
         undo: vec![],

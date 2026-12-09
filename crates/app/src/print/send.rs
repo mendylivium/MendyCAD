@@ -117,11 +117,23 @@ fn saved_file() -> Option<PathBuf> {
     Some(crate::recent::dir()?.join("printers.json"))
 }
 
+/// Read once, then kept: the panel asks every frame.
+static SAVED: Mutex<Option<Saved>> = Mutex::new(None);
+
 pub fn saved() -> Saved {
-    saved_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let mut kept = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+    kept.get_or_insert_with(|| saved_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()).clone()
+}
+
+/// The Bambu Lab printer filaments are read from: the one chosen last
+/// when it is one, else the first.
+pub fn bambu() -> Option<Connection> {
+    let s = saved();
+    s.printers.get(s.last).filter(|c| c.kind == Kind::Bambu).or_else(|| s.printers.iter().find(|c| c.kind == Kind::Bambu)).cloned()
 }
 
 pub fn save(s: &Saved) {
+    *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
     if let Some(f) = saved_file() {
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -158,6 +170,122 @@ impl SendUi {
     }
 }
 
+/// A spool in a Bambu Lab printer: in an AMS or on the back (external).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tray {
+    /// unit * 4 + tray; 254 the external spool.
+    pub slot: i32,
+    /// "PLA", "PETG-CF"...
+    pub kind: String,
+    /// Bambu Lab's filament id ("GFA00"), when the spool says it.
+    pub id: String,
+    /// "PLA Basic", when known.
+    pub brand: String,
+    /// "#RRGGBB".
+    pub colour: String,
+}
+
+impl Tray {
+    /// "AMS 1 slot 2" as on the printer (A2), or "External spool".
+    pub fn place(&self) -> String {
+        slot_name(self.slot)
+    }
+}
+
+pub fn slot_name(slot: i32) -> String {
+    match slot {
+        254 | 255 => "External spool".into(),
+        s if (0..16).contains(&s) => format!("AMS {} slot {}  ({}{})", s / 4 + 1, s % 4 + 1, (b'A' + (s / 4) as u8) as char, s % 4 + 1),
+        s if (16..24).contains(&s) => format!("AMS HT {}", s - 15),
+        _ => "Not set".into(),
+    }
+}
+
+/// The spools a printer's report names, AMS first.
+pub fn trays_of(report: &serde_json::Value) -> Vec<Tray> {
+    let p = &report["print"];
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let tray = |slot: i32, t: &serde_json::Value| -> Option<Tray> {
+        let kind = text(&t["tray_type"]);
+        if kind.is_empty() || kind == "Empty" {
+            return None;
+        }
+        let c = text(&t["tray_color"]);
+        let colour = if c.len() >= 6 && c[..6].chars().all(|x| x.is_ascii_hexdigit()) { format!("#{}", &c[..6].to_uppercase()) } else { "#808080".into() };
+        Some(Tray { slot, kind, id: text(&t["tray_info_idx"]), brand: text(&t["tray_sub_brands"]), colour })
+    };
+    let mut out = vec![];
+    for unit in p["ams"]["ams"].as_array().into_iter().flatten() {
+        let u: i32 = text(&unit["id"]).parse().unwrap_or(0);
+        for t in unit["tray"].as_array().into_iter().flatten() {
+            let k: i32 = text(&t["id"]).parse().unwrap_or(0);
+            // AMS HT units are 128 on; their one slot is 16 on.
+            let slot = if u >= 128 { 16 + (u - 128) } else { u * 4 + k };
+            out.extend(tray(slot, t));
+        }
+    }
+    if let Some(t) = p.get("vt_tray") {
+        out.extend(tray(254, t));
+    }
+    out
+}
+
+/// Asks a Bambu Lab printer which spools it has.
+fn read_trays(c: &Connection) -> Result<Vec<Tray>, String> {
+    if let Some(m) = c.missing() {
+        return Err(format!("Enter {m} of {}.", c.name));
+    }
+    let mut s = mqtt_connect(c)?;
+    let serial = c.serial.trim();
+    s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
+    let ask = serde_json::json!({"pushing": {"sequence_id": "0", "command": "pushall"}}).to_string();
+    s.write_all(&mqtt_publish_packet(&format!("device/{serial}/request"), ask.as_bytes())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
+    s.sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let mut found = None;
+    while std::time::Instant::now() < until {
+        let Ok((head, rest)) = mqtt_read(&mut s) else { continue };
+        if head >> 4 != 3 || rest.len() < 2 {
+            continue;
+        }
+        let t = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(rest.get(2 + t..).unwrap_or_default()) else { continue };
+        // The whole status, not one of the small updates.
+        if v["print"].get("ams").is_some() || v["print"].get("vt_tray").is_some() {
+            found = Some(trays_of(&v));
+            break;
+        }
+    }
+    let _ = s.write_all(&[0xE0, 0x00]);
+    let _ = s.flush();
+    found.ok_or_else(|| "The printer did not say what is loaded. Try again in a moment.".into())
+}
+
+pub struct Reading {
+    rx: Mutex<Receiver<Result<Vec<Tray>, String>>>,
+    pub from: String,
+}
+
+impl Reading {
+    pub fn done(&self) -> Option<Result<Vec<Tray>, String>> {
+        self.rx.lock().ok()?.try_recv().ok()
+    }
+}
+
+/// Reads the spools of a Bambu Lab printer on a thread.
+pub fn read_loaded(c: Connection) -> Reading {
+    let (tx, rx) = channel();
+    let from = c.name.clone();
+    let _ = std::thread::Builder::new().name("read ams".into()).spawn(move || {
+        let _ = tx.send(read_trays(&c));
+    });
+    Reading { rx: Mutex::new(rx), from }
+}
+
 // ---- running on a thread ----
 
 pub struct Sending {
@@ -192,8 +320,9 @@ fn spawn(what: &'static str, work: impl FnOnce(&dyn Fn(&str)) -> Result<String, 
 }
 
 /// Sends a file to a printer, and starts it if asked.
-pub fn start(c: Connection, file: PathBuf, name: String, o: Options) -> Sending {
-    spawn("Sending to the printer", move |tell| send(&c, &file, &name, o, tell))
+/// `mapping`: the AMS slot of each filament (Bambu Lab, with Use AMS).
+pub fn start(c: Connection, file: PathBuf, name: String, o: Options, mapping: Vec<i32>) -> Sending {
+    spawn("Sending to the printer", move |tell| send(&c, &file, &name, o, &mapping, tell))
 }
 
 /// Asks the printer whether it answers, with these settings.
@@ -201,7 +330,7 @@ pub fn test(c: Connection) -> Sending {
     spawn("Connecting", move |tell| check(&c, tell))
 }
 
-pub fn send(c: &Connection, file: &Path, name: &str, o: Options, tell: &dyn Fn(&str)) -> Result<String, String> {
+pub fn send(c: &Connection, file: &Path, name: &str, o: Options, mapping: &[i32], tell: &dyn Fn(&str)) -> Result<String, String> {
     if let Some(m) = c.missing() {
         return Err(format!("Enter {m} of {}.", c.name));
     }
@@ -214,7 +343,7 @@ pub fn send(c: &Connection, file: &Path, name: &str, o: Options, tell: &dyn Fn(&
                 return Ok(format!("{name} is on {}'s storage.", c.name));
             }
             tell("Starting the print");
-            let said = mqtt_print(c, name, o)?;
+            let said = mqtt_print(c, name, o, mapping)?;
             Ok(said.unwrap_or_else(|| format!("{name} was sent to {}, and it was asked to print.", c.name)))
         }
         Kind::Moonraker => {
@@ -578,7 +707,7 @@ fn mqtt_connect(c: &Connection) -> Result<Tls, String> {
 }
 
 /// The message that prints a `.gcode.3mf` on the printer's storage.
-pub fn print_message(c: &Connection, name: &str, o: Options) -> serde_json::Value {
+pub fn print_message(c: &Connection, name: &str, o: Options, mapping: &[i32]) -> serde_json::Value {
     let url = if c.newer { format!("ftp:///{name}") } else { format!("file:///sdcard/{name}") };
     let title = name.trim_end_matches(".gcode.3mf");
     serde_json::json!({ "print": {
@@ -597,16 +726,16 @@ pub fn print_message(c: &Connection, name: &str, o: Options) -> serde_json::Valu
         "vibration_cali": false,
         "layer_inspect": false,
         "use_ams": o.use_ams,
-        "ams_mapping": [0],
+        "ams_mapping": if o.use_ams && !mapping.is_empty() { mapping.to_vec() } else { vec![0] },
     }})
 }
 
 /// Starts the print; what the printer answered to it, when it did.
-fn mqtt_print(c: &Connection, name: &str, o: Options) -> Result<Option<String>, String> {
+fn mqtt_print(c: &Connection, name: &str, o: Options, mapping: &[i32]) -> Result<Option<String>, String> {
     let mut s = mqtt_connect(c)?;
     let serial = c.serial.trim();
     s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
-    let msg = print_message(c, name, o).to_string();
+    let msg = print_message(c, name, o, mapping).to_string();
     s.write_all(&mqtt_publish_packet(&format!("device/{serial}/request"), msg.as_bytes())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
     // Its answer to the command, for a few seconds.
     s.sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
@@ -656,13 +785,36 @@ mod tests {
     #[test]
     fn a_bambu_print_message_names_its_file() {
         let mut c = Connection { name: "P1S".into(), serial: "01P".into(), ..Default::default() };
-        let m = print_message(&c, "Part.gcode.3mf", Options::default());
+        let m = print_message(&c, "Part.gcode.3mf", Options::default(), &[]);
         assert_eq!(m["print"]["url"], "file:///sdcard/Part.gcode.3mf");
         assert_eq!(m["print"]["param"], "Metadata/plate_1.gcode");
         assert_eq!(m["print"]["subtask_name"], "Part");
         assert_eq!(m["print"]["bed_leveling"], true);
         c.newer = true;
-        assert_eq!(print_message(&c, "Part.gcode.3mf", Options::default())["print"]["url"], "ftp:///Part.gcode.3mf");
+        assert_eq!(print_message(&c, "Part.gcode.3mf", Options::default(), &[])["print"]["url"], "ftp:///Part.gcode.3mf");
+    }
+
+    #[test]
+    fn the_spools_of_an_ams_are_read() {
+        let report = serde_json::json!({"print": {
+            "ams": {"ams": [
+                {"id": "0", "tray": [
+                    {"id": "0", "tray_type": "PLA", "tray_info_idx": "GFA00", "tray_sub_brands": "PLA Basic", "tray_color": "FFFF00FF"},
+                    {"id": "1"},
+                    {"id": "2", "tray_type": "PETG", "tray_info_idx": "GFG99", "tray_color": "0A2989FF"},
+                    {"id": "3", "tray_type": ""}]},
+                {"id": "1", "tray": [{"id": "1", "tray_type": "ABS", "tray_color": "000000FF"}]}]},
+            "vt_tray": {"id": "254", "tray_type": "TPU", "tray_info_idx": "GFU99", "tray_color": "FF0000FF"}}});
+        let t = trays_of(&report);
+        let got: Vec<(i32, &str, &str)> = t.iter().map(|t| (t.slot, t.kind.as_str(), t.colour.as_str())).collect();
+        assert_eq!(got, vec![(0, "PLA", "#FFFF00"), (2, "PETG", "#0A2989"), (5, "ABS", "#000000"), (254, "TPU", "#FF0000")]);
+        assert_eq!(t[0].id, "GFA00");
+        assert_eq!(t[2].place(), "AMS 2 slot 2  (B2)");
+        assert_eq!(t[3].place(), "External spool");
+        // The slots go into the print message, with Use AMS.
+        let c = Connection::default();
+        let o = Options { use_ams: true, ..Default::default() };
+        assert_eq!(print_message(&c, "a.gcode.3mf", o, &[2, 0])["print"]["ams_mapping"], serde_json::json!([2, 0]));
     }
 
     #[test]
@@ -684,10 +836,13 @@ mod tests {
         let file = dir.join("p.gcode.3mf");
         std::fs::write(&file, vec![7u8; 300_000]).unwrap();
         let mut c = Connection { name: "P1S".into(), kind: Kind::Bambu, host: "127.0.0.1".into(), serial: "01P00TEST".into(), code: "12345678".into(), ..Default::default() };
-        let said = send(&c, &file, "Bracket.gcode.3mf", Options::default(), &|_| {}).unwrap();
+        let trays = read_trays(&c).unwrap();
+        assert_eq!(trays.iter().map(|t| (t.slot, t.kind.as_str(), t.colour.as_str())).collect::<Vec<_>>(), [(0, "PLA", "#F4EE2A"), (1, "PETG", "#0A2989")]);
+        let o = Options { use_ams: true, ..Options::default() };
+        let said = send(&c, &file, "Bracket.gcode.3mf", o, &[1, 0], &|_| {}).unwrap();
         assert!(said.contains("printing"), "{said}");
         c.code = "wrong".into();
-        let e = send(&c, &file, "Bracket.gcode.3mf", Options::default(), &|_| {}).unwrap_err();
+        let e = send(&c, &file, "Bracket.gcode.3mf", Options::default(), &[], &|_| {}).unwrap_err();
         assert!(e.contains("access code"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -726,7 +881,7 @@ mod tests {
         let file = dir.join("a.gcode");
         std::fs::write(&file, "G28\nG1 X10\n").unwrap();
         let c = Connection { name: "Neptune 4 Max".into(), kind: Kind::Moonraker, host: addr, ..Default::default() };
-        let said = send(&c, &file, "Bracket.gcode", Options::default(), &|_| {}).unwrap();
+        let said = send(&c, &file, "Bracket.gcode", Options::default(), &[], &|_| {}).unwrap();
         assert!(said.contains("printing"), "{said}");
         let got = h.join().unwrap();
         assert!(got.starts_with("POST /server/files/upload "), "{got}");
@@ -743,7 +898,7 @@ mod tests {
         let file = dir.join("a.gcode");
         std::fs::write(&file, "G28\n").unwrap();
         let c = Connection { name: "Ender".into(), kind: Kind::OctoPrint, host: addr, code: "wrong".into(), ..Default::default() };
-        let e = send(&c, &file, "a.gcode", Options::default(), &|_| {}).unwrap_err();
+        let e = send(&c, &file, "a.gcode", Options::default(), &[], &|_| {}).unwrap_err();
         assert!(e.contains("API key"), "{e}");
         let got = h.join().unwrap();
         assert!(got.starts_with("POST /api/files/local ") && got.to_lowercase().contains("x-api-key: wrong"), "{got}");

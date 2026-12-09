@@ -43,6 +43,10 @@ pub struct Plate {
     /// or missing: the preset's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colours: Vec<String>,
+    /// Bambu Lab: the AMS slot of each filament (unit * 4 + tray, 254 the
+    /// external spool, -1 not known), as read from the printer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ams: Vec<i32>,
 }
 
 /// One object on the plate.
@@ -119,6 +123,28 @@ impl Plate {
         std::iter::once(self.filament.clone()).chain(self.more_filaments.iter().cloned()).collect()
     }
 
+    /// The AMS slot of a filament, when it is known.
+    pub fn ams_slot(&self, i: usize) -> Option<i32> {
+        self.ams.get(i).copied().filter(|s| *s >= 0)
+    }
+
+    /// The filaments loaded in the printer: (preset, "#RRGGBB", slot) for
+    /// each. Parts on a filament no longer there go to the first.
+    pub fn set_loaded(&mut self, loaded: &[(String, String, i32)]) -> bool {
+        let Some(first) = loaded.first() else { return false };
+        let loaded = &loaded[..loaded.len().min(MAX_FILAMENTS)];
+        self.filament = first.0.clone();
+        self.more_filaments = loaded[1..].iter().map(|l| l.0.clone()).collect();
+        self.colours = loaded.iter().map(|l| l.1.clone()).collect();
+        self.ams = loaded.iter().map(|l| l.2).collect();
+        for i in &mut self.items {
+            if i.filament >= loaded.len() {
+                i.filament = 0;
+            }
+        }
+        true
+    }
+
     /// Adds a filament (the preset of the last one, the next color).
     pub fn add_filament(&mut self) -> bool {
         let all = self.filaments();
@@ -127,6 +153,10 @@ impl Plate {
         }
         self.more_filaments.push(all.last().cloned().unwrap_or_default());
         let n = all.len();
+        if !self.ams.is_empty() {
+            self.ams.resize(n, -1);
+            self.ams.push(-1);
+        }
         if self.colours.len() > n {
             self.colours.truncate(n);
         }
@@ -144,6 +174,9 @@ impl Plate {
         self.more_filaments.remove(n - 1);
         if n < self.colours.len() {
             self.colours.remove(n);
+        }
+        if n < self.ams.len() {
+            self.ams.remove(n);
         }
         for i in &mut self.items {
             if i.filament == n {

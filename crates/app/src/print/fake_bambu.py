@@ -4,7 +4,8 @@
 
 FTPS (implicit TLS) refuses a data channel that does not reuse the control
 channel's TLS session, as the printers' FTP server does. MQTT takes user
-bblp with the access code 12345678 and answers a project_file command.
+bblp with the access code 12345678, answers a project_file command and,
+to pushall, a report with two spools in the AMS.
 """
 import json
 import os
@@ -138,7 +139,12 @@ def mqtt_client(raw):
             n = struct.unpack(">H", rest[:2])[0]
             req_topic, msg = rest[2:2 + n].decode(), json.loads(rest[2 + n:])
             log("MQTT", req_topic, json.dumps(msg))
-            answer = {"print": {"command": msg["print"]["command"], "result": "success", "sequence_id": "0"}}
+            if "pushing" in msg:
+                # The full status, with two spools in the AMS and none outside.
+                tray = lambda i, kind, idx, colour: {"id": str(i), "tray_type": kind, "tray_info_idx": idx, "tray_sub_brands": kind + " Basic", "tray_color": colour}
+                answer = {"print": {"command": "push_status", "ams": {"ams": [{"id": "0", "tray": [tray(0, "PLA", "GFA00", "F4EE2AFF"), tray(1, "PETG", "GFG00", "0A2989FF"), {"id": "2"}, {"id": "3"}]}]}, "vt_tray": {"id": "254", "tray_type": ""}}}
+            else:
+                answer = {"print": {"command": msg["print"]["command"], "result": "success", "sequence_id": "0"}}
             body = json.dumps(answer).encode()
             t = topic.encode()
             s.sendall(packet(0x30, struct.pack(">H", len(t)) + t + body))

@@ -129,6 +129,18 @@ impl Preset {
         self.origin != Origin::System || machine.vendor == self.vendor || self.vendor == LIBRARY
     }
 
+    /// The id a Bambu Lab AMS gives this filament ("GFA00"): its
+    /// filament_id, or (as OrcaSlicer 2.5 gives its own filament ids) the
+    /// one in its setting id ("GFSA00_04" is GFA00's).
+    pub fn bambu_filament_id(&self) -> Option<String> {
+        if let Some(id) = self.get("filament_id").filter(|i| i.starts_with("GF") && i.len() == 5) {
+            return Some(id);
+        }
+        let s = self.get("setting_id")?;
+        let code = s.strip_prefix("GFS")?.get(..3)?;
+        Some(format!("GF{code}"))
+    }
+
     /// Who made it, as shown over the presets in a list.
     pub fn maker(&self) -> String {
         match self.vendor.as_str() {
@@ -492,6 +504,30 @@ impl Library {
         self.presets.iter().filter(move |p| p.kind == kind)
     }
 
+    /// The filament preset for what a Bambu Lab printer says is loaded: its
+    /// filament id ("GFA00", Bambu PLA Basic) for this printer, else the
+    /// generic one of its type ("PLA", "PETG-CF"), else any of that type.
+    pub fn filament_for(&self, machine: &Preset, id: &str, kind: &str) -> Option<&Preset> {
+        let fitting: Vec<&Preset> = self.of(Kind::Filament).filter(|p| p.fits(machine)).collect();
+        // Of several, the printer maker's own first (made for this printer).
+        fn best<'a>(v: Vec<&'a Preset>, machine: &Preset) -> Option<&'a Preset> {
+            v.iter().find(|p| p.vendor == machine.vendor && p.origin == Origin::System).or_else(|| v.first()).copied()
+        }
+        let id = id.trim();
+        if !id.is_empty() {
+            if let Some(p) = best(fitting.iter().copied().filter(|p| p.bambu_filament_id().as_deref() == Some(id)).collect(), machine) {
+                return Some(p);
+            }
+        }
+        let kind = kind.trim().to_uppercase();
+        if kind.is_empty() {
+            return None;
+        }
+        let of_kind = |p: &&Preset| p.get("filament_type").is_some_and(|t| t.to_uppercase() == kind);
+        let generic: Vec<&Preset> = fitting.iter().copied().filter(of_kind).filter(|p| p.name.starts_with("Generic ")).collect();
+        best(generic, machine).or_else(|| best(fitting.iter().copied().filter(of_kind).collect(), machine))
+    }
+
     /// By name; the user's own first, then the latest read.
     pub fn find(&self, kind: Kind, name: &str) -> Option<&Preset> {
         self.presets.iter().rev().find(|p| p.kind == kind && p.name == name)
@@ -615,6 +651,25 @@ mod orca {
     }
 
     #[test]
+    fn a_loaded_filament_finds_its_preset() {
+        let p = |kind: Kind, name: &str, vendor: &str, origin: Origin, v: serde_json::Value| Preset { kind, name: name.into(), vendor: vendor.into(), origin, values: v.as_object().unwrap().clone(), file: None };
+        let p1s = p(Kind::Machine, "Bambu Lab P1S 0.4 nozzle", "BBL", Origin::System, serde_json::json!({}));
+        let lib = Library {
+            presets: vec![
+                p(Kind::Filament, "Bambu PLA Basic @BBL X1C", "BBL", Origin::System, serde_json::json!({"filament_id": "GFA00", "filament_type": ["PLA"], "compatible_printers": ["Bambu Lab X1 Carbon 0.4 nozzle"]})),
+                p(Kind::Filament, "Bambu PLA Basic @BBL P1S", "BBL", Origin::System, serde_json::json!({"filament_id": "OFoiVqVM", "setting_id": "GFSA00_05", "filament_type": ["PLA"], "compatible_printers": ["Bambu Lab P1S 0.4 nozzle"]})),
+                p(Kind::Filament, "Generic PETG @BBL P1S", "BBL", Origin::System, serde_json::json!({"filament_id": "GFG99", "filament_type": ["PETG"], "compatible_printers": ["Bambu Lab P1S 0.4 nozzle"]})),
+                p(Kind::Filament, "Generic PLA", "Generic", Origin::Mendy, serde_json::json!({"filament_type": ["PLA"]})),
+            ],
+        };
+        assert_eq!(lib.filament_for(&p1s, "GFA00", "PLA").unwrap().name, "Bambu PLA Basic @BBL P1S");
+        // A maker's filament not known here: the generic one of its type.
+        assert_eq!(lib.filament_for(&p1s, "GFL04", "PETG").unwrap().name, "Generic PETG @BBL P1S");
+        assert_eq!(lib.filament_for(&p1s, "", "pla").unwrap().name, "Generic PLA");
+        assert!(lib.filament_for(&p1s, "", "").is_none());
+    }
+
+    #[test]
     fn makers_presets_are_read_from_their_cache() {
         let dir = std::env::temp_dir().join(format!("mendy-opc-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("system")).unwrap();
@@ -656,5 +711,12 @@ mod orca {
             println!("{key}: {want:?} found {} fits {:?} origin {:?}", found.is_some(), found.map(|f| f.fits(m)), found.map(|f| f.origin));
             assert!(found.is_some_and(|f| f.fits(m)), "{key}");
         }
+        // What an AMS says it holds.
+        for (id, kind) in [("GFA00", "PLA"), ("GFG00", "PETG"), ("GFL99", "PLA"), ("GFB99", "ABS"), ("", "TPU")] {
+            let f = lib.filament_for(m, id, kind);
+            println!("{id} {kind}: {:?}", f.map(|f| &f.name));
+            assert!(f.is_some(), "{id} {kind}");
+        }
+        assert!(lib.filament_for(m, "GFA00", "PLA").unwrap().name.starts_with("Bambu PLA Basic"));
     }
 }
