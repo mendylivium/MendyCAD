@@ -141,3 +141,24 @@ fn convert_mesh_stops_when_told() {
     assert_eq!(n, 1);
     assert!(w.now().starts_with("Building the solid"), "{}", w.now());
 }
+
+/// How long each way of turning an STL into surfaces takes:
+/// MENDY_TIME_STL=file.stl cargo test -p mendy-kernel --test all mesh_fit::time -- --ignored --nocapture
+#[test]
+#[ignore]
+fn time_an_stl() {
+    let Ok(path) = std::env::var("MENDY_TIME_STL") else { return };
+    let bytes = std::fs::read(path).unwrap();
+    let t = std::time::Instant::now();
+    let plain = mendy_kernel::import::read("stl", &bytes).unwrap();
+    println!("read as facets: {:.2?} ({} faces)", t.elapsed(), plain.faces);
+    let t = std::time::Instant::now();
+    let fitted = mendy_kernel::import::read_with("stl", &bytes, Some(0.05)).unwrap();
+    println!("read with surfaces: {:.2?} ({} faces)", t.elapsed(), fitted.faces);
+    let t = std::time::Instant::now();
+    let solids = mendy_kernel::import::solids(&plain.data).unwrap();
+    println!("  solids of the facets: {:.2?}", t.elapsed());
+    let t = std::time::Instant::now();
+    let (made, n, why) = mendy_kernel::import::convert(&solids, 0.05).unwrap();
+    println!("convert: {:.2?} ({} faces, {n} fitted, {why:?})", t.elapsed(), made.faces);
+}
