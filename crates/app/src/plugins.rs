@@ -541,7 +541,14 @@ fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
         return;
     }
     let args = if step["args"].is_null() { serde_json::json!({}) } else { step["args"].clone() };
+    // Plugins run only in the desktop program, as do the commands they use.
+    #[cfg(not(target_arch = "wasm32"))]
     let v = crate::mcp::perform(cad, &mut kernel.0, tool, &args);
+    #[cfg(target_arch = "wasm32")]
+    let v = {
+        let _ = (&kernel, &args);
+        serde_json::json!({ "isError": true, "content": [{ "type": "text", "text": "not in the browser" }] })
+    };
     if v.get("isError").is_some() {
         let why = v["content"][0]["text"].as_str().unwrap_or("it failed").to_string();
         finish(Err(fail(why)));
