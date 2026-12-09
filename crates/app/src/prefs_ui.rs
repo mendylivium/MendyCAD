@@ -16,6 +16,7 @@ pub enum Page {
     Drawings,
     Import,
     Printing,
+    Plugins,
     NewDocuments,
     Ai,
     // ---- document ----
@@ -23,7 +24,7 @@ pub enum Page {
     Appearance,
 }
 
-const SYSTEM: [(Page, &str); 10] = [
+const SYSTEM: [(Page, &str); 11] = [
     (Page::General, "General"),
     (Page::Display, "Display"),
     (Page::Colors, "Colors"),
@@ -32,6 +33,7 @@ const SYSTEM: [(Page, &str); 10] = [
     (Page::Drawings, "Drawings"),
     (Page::Import, "Import"),
     (Page::Printing, "3D Printing"),
+    (Page::Plugins, "Plugins"),
     (Page::NewDocuments, "Default Units"),
     (Page::Ai, "AI"),
 ];
@@ -92,7 +94,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            if !in_doc && d.page != Page::Ai && ui.button("Reset...").on_hover_text("This page as it was when Mendy CAD was new").clicked() {
+            if !in_doc && !matches!(d.page, Page::Ai | Page::Plugins) && ui.button("Reset...").on_hover_text("This page as it was when Mendy CAD was new").clicked() {
                 reset(&mut d);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -389,6 +391,10 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
         Page::Printing => {
             head(ui, "3D Printing");
             crate::print::ui::options_page(ui);
+        }
+        Page::Plugins => {
+            head(ui, "Plugins");
+            crate::plugins::options_page(ui);
         }
         Page::Ai => {
             head(ui, "AI");

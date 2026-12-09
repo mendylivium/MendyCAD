@@ -46,6 +46,7 @@ mod recent;
 mod repair_ui;
 mod scene;
 mod picture_ui;
+mod plugins;
 mod select;
 mod tabs;
 mod sketch_mode;
@@ -111,7 +112,7 @@ pub fn run() {
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
-        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll, import_ui::poll_convert))
+        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(

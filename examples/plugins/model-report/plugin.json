@@ -1,0 +1,15 @@
+{
+  "name": "Model Report",
+  "version": "1.0",
+  "about": "An example plugin: size, volume and area of the model, read from an STL.",
+  "run": ["python3", "report.py"],
+  "commands": [
+    {
+      "id": "report",
+      "title": "Model Report",
+      "menu": "Tools",
+      "format": "stl",
+      "about": "Writes the size, volume and surface area of the model to a text file."
+    }
+  ]
+}

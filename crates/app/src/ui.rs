@@ -575,7 +575,13 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                             crate::print::request(cad, vec![]);
                             ui.close();
                         }
+                        crate::plugins::menu_items(ui, true);
                     });
+                    if crate::plugins::has_items(false) {
+                        ui.menu_button("       Plugins", |ui| {
+                            crate::plugins::menu_items(ui, false);
+                        });
+                    }
                     ui.menu_button("       Sketch Entities", |ui| {
                         for t in [SketchTool::Line, SketchTool::Centerline, SketchTool::CornerRect, SketchTool::CenterRect, SketchTool::Circle, SketchTool::Arc, SketchTool::TangentArc, SketchTool::Point, SketchTool::Slot, SketchTool::Spline, SketchTool::Text] {
                             if crate::icons::menu_item_on(ui, cad.sketch.is_some(), t.label()).clicked() {
@@ -1896,6 +1902,7 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
             chosen = true;
             ui.close();
         }
+        chosen |= crate::plugins::menu_items(ui, true);
     });
     chosen
 }
@@ -4579,6 +4586,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::prefs_ui::window(ctx, cad);
     crate::import_ui::window(ctx, cad);
     crate::import_ui::convert_window(ctx, cad);
+    crate::plugins::window(ctx, cad);
     crate::prompt::window(ctx, cad);
     loading_window(ctx, cad);
     crate::stored::window(ctx, cad);
