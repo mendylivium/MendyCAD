@@ -273,6 +273,7 @@ pub fn apply(
         cad.needs_rebuild = true;
     }
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
+    gizmos.config_mut::<crate::print::PrintEdges>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
     gizmos.config_mut::<crate::scene::Behind>().0.line.width = p.sketch_width * 0.7;

@@ -7,7 +7,7 @@ use super::*;
 use crate::camera::StdView;
 use crate::commands::KernelRes;
 use crate::evaluate::Colors;
-use crate::icons::{Icon, icon_button};
+use crate::icons::{Badge, Icon, icon_button};
 use crate::state::DisplayStyle;
 use crate::titlebar::{self, TitleBar};
 use crate::ui::{Removed, group_opt, num_field, pm_header, sel_list, tree_row, triangle};
@@ -268,10 +268,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if b(ui, Icon::Part, "New\nPart", false, "Makes a part that is kept in the assembly, and opens it.") {
                         new_part(cad);
                     }
-                    if b(ui, Icon::Thread, "Hardware", cad.hw.open, "Standard screws, nuts, washers, pins and bearings (ISO): drag them onto holes.") {
+                    if b(ui, Icon::Badged(&Icon::Thread, Badge::Plus), "Hardware", cad.hw.open, "Standard screws, nuts, washers, pins and bearings (ISO): drag them onto holes.") {
                         if cad.hw.open { cad.hw.open = false } else { crate::hardware::open(cad, false) }
                     }
-                    if b(ui, Icon::Hole, "Smart\nFasteners", false, "Puts screws, washers and nuts in the holes of the assembly, sized and mated.") {
+                    if b(ui, Icon::Badged(&Icon::Hole, Badge::Auto), "Smart\nFasteners", false, "Puts screws, washers and nuts in the holes of the assembly, sized and mated.") {
                         crate::hardware::open(cad, true);
                     }
                     ui.separator();
@@ -285,7 +285,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if b(ui, Icon::CircularPattern, "Circular\nPattern", circular, "Repeats components about an axis.") {
                         if circular { cancel(cad) } else { start_pattern(cad, Repeat::Circular, None) }
                     }
-                    if b(ui, Icon::Mirror, "Mirror\nComponents", mirror, "Repeats components on the other side of a plane.") {
+                    if b(ui, Icon::Badged(&Icon::Mirror, Badge::Part), "Mirror\nComponents", mirror, "Repeats components on the other side of a plane.") {
                         if mirror { cancel(cad) } else { start_pattern(cad, Repeat::Mirror, None) }
                     }
                     ui.separator();
@@ -307,10 +307,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     ui.separator();
                 }
-                if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds components that overlap.") {
+                if b(ui, Icon::Badged(&Icon::Combine, Badge::Search), "Interference\nDetection", cad.eval.clash, "Finds components that overlap.") {
                     cad.eval.clash = !cad.eval.clash;
                 }
-                if b(ui, Icon::Measure, "Clearance\nVerification", cad.eval.clearance, "Finds components nearer to each other than a clearance.") {
+                if b(ui, Icon::Badged(&Icon::Measure, Badge::Search), "Clearance\nVerification", cad.eval.clearance, "Finds components nearer to each other than a clearance.") {
                     cad.eval.clearance = !cad.eval.clearance;
                 }
                 if evaluate {
@@ -325,7 +325,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if b(ui, Icon::Section, "Section\nView", cad.eval.section.is_some(), "Cuts the display of the model with a plane.") {
                         cad.eval.toggle_section();
                     }
-                    if b(ui, Icon::Shell, "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
+                    if b(ui, Icon::Badged(&Icon::Shell, Badge::Search), "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
                         cad.eval.toggle_colors(Colors::Thickness);
                     }
                 }

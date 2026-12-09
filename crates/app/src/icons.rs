@@ -165,6 +165,164 @@ pub enum Icon {
     Filament,
     PrintSettings,
     Bed,
+    /// Another icon with a small sign at its lower right, so that two
+    /// commands that would look alike can be told apart (Printer with a
+    /// cog is Printer Settings, with an arrow it is Send to Printer).
+    Badged(&'static Icon, Badge),
+}
+
+/// The small sign of a badged icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    /// Settings, options.
+    Cog,
+    /// Sends something away.
+    Send,
+    /// The surface version of a solid feature.
+    Surface,
+    /// The sketch version of a feature.
+    Sketch,
+    /// Looks at the model: analyses and checks.
+    Search,
+    /// Done for you.
+    Auto,
+    Plus,
+    Minus,
+    Eye,
+    /// Repairs.
+    Wrench,
+    /// Repeats.
+    Pattern,
+    /// Halfway between two.
+    Mid,
+    /// Carried onto faces.
+    Down,
+    /// A component of an assembly.
+    Part,
+    /// A letter or two.
+    Text(&'static str),
+}
+
+/// Draws `badge` over the lower right of an icon drawn in `rect`.
+pub fn paint_badge(painter: &egui::Painter, rect: Rect, badge: Badge, enabled: bool) {
+    let d = rect.width() * 0.5;
+    let b = Rect::from_min_size(pos2(rect.right() - d, rect.bottom() - d), vec2(d, d));
+    let c = b.center();
+    let k = d / 2.0;
+    let grey = |col: Color32| if enabled { col } else { Color32::GRAY };
+    let w = (d / 9.0).max(1.0);
+    // A white disc keeps the sign apart from the icon behind it.
+    let disc = |fill: Color32| {
+        painter.circle(c, k, grey(fill), Stroke::new((d / 14.0).max(0.8), Color32::WHITE));
+    };
+    let white = Stroke::new(w, Color32::WHITE);
+    match badge {
+        Badge::Cog => {
+            // Eight teeth around a wheel, edged in white.
+            let col = grey(Color32::from_rgb(96, 104, 118));
+            let tooth = |i: usize| -> Vec<Pos2> {
+                let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                let (u, v) = (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()));
+                let (h, r0, r1) = (k * 0.2, k * 0.5, k * 0.98);
+                vec![c + u * r0 - v * h, c + u * r1 - v * h, c + u * r1 + v * h, c + u * r0 + v * h]
+            };
+            let edge = Stroke::new((d / 12.0).max(1.0), Color32::WHITE);
+            for i in 0..8 {
+                painter.add(Shape::convex_polygon(tooth(i), col, edge));
+            }
+            painter.circle(c, k * 0.7, col, edge);
+            for i in 0..8 {
+                painter.add(Shape::convex_polygon(tooth(i), col, Stroke::NONE));
+            }
+            painter.circle_filled(c, k * 0.7 - edge.width, col);
+            painter.circle_filled(c, k * 0.28, Color32::WHITE);
+        }
+        Badge::Send => {
+            disc(GREEN);
+            painter.line_segment([c + vec2(-k * 0.5, 0.0), c + vec2(k * 0.45, 0.0)], white);
+            painter.add(Shape::line(vec![c + vec2(0.05, -k * 0.45), c + vec2(k * 0.5, 0.0), c + vec2(0.05, k * 0.45)], white));
+        }
+        Badge::Surface => {
+            // A thin curved sheet.
+            let pts: Vec<Pos2> = (0..=10).map(|i| { let t = i as f32 / 10.0; c + vec2(-k * 0.95 + 1.9 * k * t, k * 0.45 - (t * std::f32::consts::PI).sin() * k * 0.75) }).collect();
+            painter.add(Shape::line(pts.clone(), Stroke::new(k * 0.75, Color32::WHITE)));
+            painter.add(Shape::line(pts.clone(), Stroke::new(k * 0.5, grey(Color32::from_rgb(20, 110, 170)))));
+            painter.add(Shape::line(pts, Stroke::new(k * 0.28, grey(Color32::from_rgb(130, 210, 240)))));
+        }
+        Badge::Sketch => {
+            // A pencil.
+            let dir = vec2(1.0, -1.0).normalized();
+            let n = vec2(-dir.y, dir.x) * k * 0.3;
+            let tip = c + vec2(-k * 0.8, k * 0.8);
+            let back = tip + dir * k * 1.9;
+            let lead = tip + dir * k * 0.55;
+            painter.add(Shape::convex_polygon(vec![lead + n, back + n, back - n, lead - n], grey(YELLOW), Stroke::new(w * 0.7, grey(INK))));
+            painter.add(Shape::convex_polygon(vec![tip, lead + n, lead - n], grey(Color32::from_rgb(240, 210, 170)), Stroke::new(w * 0.7, grey(INK))));
+            painter.line_segment([tip + vec2(-k * 0.1, 0.0), tip + vec2(k * 0.9, 0.0)], Stroke::new(w, grey(BLUE)));
+        }
+        Badge::Search => {
+            let o = c + vec2(-k * 0.2, -k * 0.2);
+            painter.line_segment([o + vec2(k * 0.4, k * 0.4), c + vec2(k * 0.95, k * 0.95)], Stroke::new(w * 2.2, grey(INK)));
+            painter.circle(o, k * 0.62, Color32::from_rgb(220, 238, 252), Stroke::new(w * 1.4, grey(INK)));
+        }
+        Badge::Auto => {
+            disc(Color32::from_rgb(240, 170, 20));
+            painter.add(Shape::line(vec![c + vec2(k * 0.2, -k * 0.65), c + vec2(-k * 0.3, k * 0.08), c + vec2(k * 0.25, k * 0.0), c + vec2(-k * 0.2, k * 0.65)], white));
+        }
+        Badge::Plus | Badge::Minus => {
+            disc(if badge == Badge::Plus { GREEN } else { RED });
+            painter.line_segment([c - vec2(k * 0.55, 0.0), c + vec2(k * 0.55, 0.0)], Stroke::new(w * 1.4, Color32::WHITE));
+            if badge == Badge::Plus {
+                painter.line_segment([c - vec2(0.0, k * 0.55), c + vec2(0.0, k * 0.55)], Stroke::new(w * 1.4, Color32::WHITE));
+            }
+        }
+        Badge::Eye => {
+            disc(Color32::WHITE);
+            let lid: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0 * std::f32::consts::TAU;
+                    c + vec2(t.cos() * k * 0.85, t.sin() * k * 0.45)
+                })
+                .collect();
+            painter.add(Shape::closed_line(lid, Stroke::new(w, grey(INK))));
+            painter.circle_filled(c, k * 0.28, grey(BLUE));
+        }
+        Badge::Wrench => {
+            let col = grey(Color32::from_rgb(96, 104, 118));
+            let a = c + vec2(-k * 0.7, k * 0.7);
+            let e = c + vec2(k * 0.35, -k * 0.35);
+            painter.line_segment([a, e], Stroke::new(w * 3.0, Color32::WHITE));
+            painter.line_segment([a, e], Stroke::new(w * 1.8, col));
+            painter.circle(e, k * 0.45, col, Stroke::new(w * 0.6, Color32::WHITE));
+            painter.circle_filled(e + vec2(k * 0.22, -k * 0.22), k * 0.24, Color32::WHITE);
+        }
+        Badge::Pattern => {
+            disc(Color32::WHITE);
+            for (x, y) in [(-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)] {
+                painter.circle_filled(c + vec2(x * k, y * k), k * 0.22, grey(Color32::from_rgb(250, 150, 60)));
+            }
+        }
+        Badge::Mid => {
+            disc(Color32::WHITE);
+            for y in [-0.5, 0.5] {
+                painter.line_segment([c + vec2(-k * 0.7, y * k), c + vec2(k * 0.7, y * k)], Stroke::new(w, grey(INK)));
+            }
+            painter.line_segment([c + vec2(-k * 0.7, 0.0), c + vec2(k * 0.7, 0.0)], Stroke::new(w * 1.3, grey(BLUE)));
+        }
+        Badge::Down => {
+            disc(BLUE);
+            painter.line_segment([c + vec2(0.0, -k * 0.55), c + vec2(0.0, k * 0.4)], white);
+            painter.add(Shape::line(vec![c + vec2(-k * 0.42, k * 0.02), c + vec2(0.0, k * 0.5), c + vec2(k * 0.42, k * 0.02)], white));
+        }
+        Badge::Part => {
+            painter.circle_filled(c, k, Color32::WHITE);
+            cube(painter, b, (0.5, 0.55), 0.38, AZURE, Stroke::new(w * 0.8, grey(INK)));
+        }
+        Badge::Text(t) => {
+            disc(BLUE);
+            painter.text(c, egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(k * 1.5), Color32::WHITE);
+        }
+    }
 }
 
 const INK: Color32 = Color32::from_rgb(40, 44, 52);
@@ -229,6 +387,10 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
     let ink = Stroke::new((r.width() / 18.0).max(1.0), if enabled { INK } else { Color32::GRAY });
     let blue = Stroke::new((r.width() / 14.0).max(1.2), if enabled { BLUE } else { Color32::GRAY });
     match icon {
+        Icon::Badged(base, badge) => {
+            paint(painter, rect, *base, enabled);
+            paint_badge(painter, rect, badge, enabled);
+        }
         Icon::Extrude => {
             block(painter, r, 0.1, 0.35, 0.55, 0.4, 0.22, YELLOW, BODY);
             arrow(painter, r, (0.48, 0.42), (0.48, 0.02), INK, r.width() / 16.0);

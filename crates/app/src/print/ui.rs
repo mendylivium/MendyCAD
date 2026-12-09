@@ -12,7 +12,7 @@ use mendy_document::{DQuat, DVec3};
 
 use super::slicer::{self, Found};
 use super::{After, ColorBy, Drag, PrintWs, Stage};
-use crate::icons::{Icon, icon_button};
+use crate::icons::{Badge, Icon, icon_button};
 use crate::state::Cad;
 
 const SIDE: Color32 = Color32::from_rgb(250, 250, 251);
@@ -159,7 +159,7 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
     if b(ui, Icon::Save, "Export\n3MF Project", false, free && parts, "Saves the plate with its settings, to open in OrcaSlicer.") {
         *act = Act::Export3mf;
     }
-    if b(ui, Icon::Printer, "Send to\nPrinter", ws.send.is_some(), parts, "Sends the sliced plate to a printer on the network and starts it: Bambu Lab (LAN Only mode), Klipper (Moonraker) or OctoPrint.") {
+    if b(ui, Icon::Badged(&Icon::Printer, Badge::Send), "Send to\nPrinter", ws.send.is_some(), parts, "Sends the sliced plate to a printer on the network and starts it: Bambu Lab (LAN Only mode), Klipper (Moonraker) or OctoPrint.") {
         *act = Act::SendWindow;
     }
     ui.separator();
@@ -207,12 +207,12 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
         ws.delete(&ids);
     }
     ui.separator();
-    for (kind, icon, label) in [(Kind::Machine, Icon::Printer, "Printer\nSettings"), (Kind::Filament, Icon::Filament, "Filament\nSettings"), (Kind::Process, Icon::PrintSettings, "Process\nSettings")] {
+    for (kind, icon, label) in [(Kind::Machine, kind_icon(Kind::Machine), "Printer\nSettings"), (Kind::Filament, kind_icon(Kind::Filament), "Filament\nSettings"), (Kind::Process, kind_icon(Kind::Process), "Process\nSettings")] {
         if b(ui, icon, label, ws.editor == Some(kind), true, &format!("All the {} settings: change them, and save them as a preset of your own.", kind.title().to_lowercase())) {
             open_editor(ws, kind);
         }
     }
-    if b(ui, Icon::Options, "Slicer\nOptions", false, true, "Where OrcaSlicer is, and the presets.") {
+    if b(ui, Icon::Badged(&Icon::Slice, Badge::Cog), "Slicer\nOptions", false, true, "Where OrcaSlicer is, and the presets.") {
         *act = Act::Options;
     }
 }
@@ -246,6 +246,11 @@ fn heads_up(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad) {
                 }
                 let r = icon_button(ui, Icon::Display, 20.0, None, false, true, "Display Style");
                 egui::Popup::menu(&r).show(|ui| {
+                    // The model's: what is chosen here is chosen there.
+                    for (d, t) in crate::state::DisplayStyle::ALL {
+                        ui.radio_value(&mut cad.display, d, t);
+                    }
+                    ui.separator();
                     ui.checkbox(&mut cad.perspective, "Perspective");
                 });
             });
@@ -795,6 +800,65 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
     });
     if n > 1 {
         ui.add(egui::Label::new(RichText::new("Select parts and press 1–9 to print them with that filament.").size(11.0).color(Color32::from_rgb(110, 116, 128))).wrap());
+    }
+    look_colors(ui, ws);
+}
+
+/// The colors of the model's appearances (Appearances in the model), each
+/// with the filament it is printed with: a part of several colors is
+/// printed so, as its faces are colored.
+fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
+    let colors = ws.look_colors();
+    if colors.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Colors of the model").strong().size(12.0)).on_hover_text("The colors of the appearances on the faces and bodies of the model (Appearances). Each is printed with the filament beside it; one with none, with the part's filament.");
+    let n = ws.filament_count();
+    let names = ws.plate.filaments();
+    let swatches: Vec<[f32; 3]> = (0..n).map(|i| ws.colour(i)).collect();
+    let mut change: Option<([u8; 3], Option<usize>)> = None;
+    for c in &colors {
+        let now = ws.look_filament(*c);
+        let chosen = ws.plate.looks.contains_key(&format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+        ui.horizontal(|ui| {
+            let (r, painter) = ui.allocate_painter(vec2(26.0, ROW), egui::Sense::hover());
+            painter.rect(r.rect.shrink2(vec2(1.0, 3.0)), 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+            r.on_hover_text(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+            let text = match now {
+                Some(f) => format!("{}  {}", f + 1, names.get(f).cloned().unwrap_or_default()),
+                None => "The part's filament".into(),
+            };
+            egui::ComboBox::from_id_salt(("print_look", *c)).width(ui.available_width() - 4.0).truncate().selected_text(text).show_ui(ui, |ui| {
+                if ui.selectable_label(now.is_none(), "The part's filament").clicked() {
+                    change = Some((*c, None));
+                }
+                for f in 0..n {
+                    let r = ui.horizontal(|ui| {
+                        let (b, painter) = ui.allocate_painter(vec2(18.0, 16.0), egui::Sense::hover());
+                        painter.rect_filled(b.rect, 2.0, rgb(swatches[f]));
+                        number_on(&painter, b.rect, f, swatches[f]);
+                        ui.selectable_label(now == Some(f), names.get(f).cloned().unwrap_or_default())
+                    });
+                    if r.inner.clicked() {
+                        change = Some((*c, Some(f)));
+                    }
+                }
+            });
+            if !chosen && now.is_some() {
+                ui.label(RichText::new("~").weak()).on_hover_text("Taken by its color: the filament nearest to it.");
+            }
+        });
+    }
+    if let Some((c, f)) = change {
+        ws.set_look_filament(c, f);
+    }
+    let missing = colors.iter().filter(|c| ws.look_filament(**c).is_none()).count();
+    if missing > 0 && n < doc::MAX_FILAMENTS {
+        let r = ui.add(egui::Button::new(RichText::new(format!("+  Add Filaments for {missing} Color{}", if missing == 1 { "" } else { "s" })).size(12.0)).min_size(vec2(0.0, ROW)));
+        if r.on_hover_text("A filament of each color that has none yet (the preset of the last filament, in that color).").clicked() {
+            ws.add_look_filaments();
+        }
     }
 }
 
@@ -2046,4 +2110,13 @@ pub fn options_page(ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.label(RichText::new("OrcaSlicer (AGPL-3.0) is a program of its own; Mendy CAD runs it to slice, and reads its presets from its settings folder.").weak().size(11.5));
     let _ = Pos2::ZERO;
+}
+
+/// The icon of a Settings button: the kind's own picture with a cog.
+fn kind_icon(kind: Kind) -> Icon {
+    match kind {
+        Kind::Machine => Icon::Badged(&Icon::Printer, Badge::Cog),
+        Kind::Filament => Icon::Badged(&Icon::Filament, Badge::Cog),
+        Kind::Process => Icon::Badged(&Icon::PrintSettings, Badge::Cog),
+    }
 }

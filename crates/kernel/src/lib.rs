@@ -647,12 +647,21 @@ impl Kernel {
 
     /// The solid bodies as closed meshes, for OBJ and 3MF, named as given.
     pub fn mesh_bodies(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<mendy_document::export::MeshBody>, String> {
+        Ok(self.mesh_bodies_faces(name)?.into_iter().map(|b| b.0).collect())
+    }
+
+    /// The same, with the face each triangle is of: its number in the
+    /// body's faces, in their order.
+    pub fn mesh_bodies_faces(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<(mendy_document::export::MeshBody, Vec<u32>)>, String> {
         let mut out = vec![];
         for (i, s) in self.last.body.iter().enumerate() {
             let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
             let pts: Vec<DVec3> = mesh.vertices.iter().map(|p| d(*p)).collect();
             let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
-            out.push(mendy_document::export::MeshBody::welded(&name(i), &pts, &tris));
+            let number: HashMap<u64, u32> = s.iter_face().enumerate().map(|(k, f)| (f.id(), k as u32)).collect();
+            let (body, kept) = mendy_document::export::MeshBody::welded_kept(&name(i), &pts, &tris);
+            let faces = kept.iter().map(|&t| mesh.face_ids.get(t).and_then(|id| number.get(id)).copied().unwrap_or(u32::MAX)).collect();
+            out.push((body, faces));
         }
         if out.is_empty() {
             return Err("There is no solid body to write.".into());

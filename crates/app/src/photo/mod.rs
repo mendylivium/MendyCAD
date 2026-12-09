@@ -326,17 +326,17 @@ impl Job {
 
 /// Render Tools in the CommandManager.
 pub fn ribbon(ui: &mut egui::Ui, cad: &mut Cad, big: f32) {
-    use crate::icons::{Icon, icon_button};
+    use crate::icons::{Badge, Icon, icon_button};
     let busy = cad.photo.job.as_ref().is_some_and(|j| !j.done());
     if icon_button(ui, Icon::Render, big, Some("Final\nRender"), cad.photo.open && busy, true, "Renders a realistic picture of the model, with its appearances and scene.").clicked() {
         cad.photo.open = true;
         cad.photo.start = Some(false);
     }
-    if icon_button(ui, Icon::Render, big, Some("Preview\nRender"), false, true, "A quick, rough render, to see the lighting and appearances.").clicked() {
+    if icon_button(ui, Icon::Badged(&Icon::Render, Badge::Eye), big, Some("Preview\nRender"), false, true, "A quick, rough render, to see the lighting and appearances.").clicked() {
         cad.photo.open = true;
         cad.photo.start = Some(true);
     }
-    if icon_button(ui, Icon::Options, big, Some("Render\nOptions"), false, true, "Size, quality, floor and denoising of the render.").clicked() {
+    if icon_button(ui, Icon::Badged(&Icon::Render, Badge::Cog), big, Some("Render\nOptions"), false, true, "Size, quality, floor and denoising of the render.").clicked() {
         cad.photo.open = true;
     }
     ui.separator();

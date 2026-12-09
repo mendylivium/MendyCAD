@@ -47,6 +47,11 @@ pub struct Plate {
     /// external spool, -1 not known), as read from the printer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ams: Vec<i32>,
+    /// The filament each color of the model's appearances is printed with
+    /// ("#RRGGBB" to 0 the first). A color not here takes the filament of
+    /// its color, if there is one; else the part's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<String, usize>,
 }
 
 /// One object on the plate.
@@ -142,6 +147,7 @@ impl Plate {
                 i.filament = 0;
             }
         }
+        self.looks.retain(|_, f| *f < loaded.len());
         true
     }
 
@@ -185,6 +191,8 @@ impl Plate {
                 i.filament -= 1;
             }
         }
+        // Colors of the filament taken away are printed with the part's.
+        self.looks = std::mem::take(&mut self.looks).into_iter().filter(|(_, f)| *f != n).map(|(c, f)| (c, if f > n { f - 1 } else { f })).collect();
         true
     }
 }
@@ -209,6 +217,15 @@ pub fn placed(item: &Item, p: DVec3) -> DVec3 {
 pub struct Mesh {
     pub points: Vec<DVec3>,
     pub triangles: Vec<[usize; 3]>,
+    /// The color of the appearance each triangle has in the model (sRGB),
+    /// None where it has none (empty: none at all).
+    pub looks: Vec<Option<[u8; 3]>>,
+    /// The edges of the model's faces (where two faces meet), as points.
+    pub edges: Vec<[usize; 2]>,
+    /// Inside a curved face, where two triangles meet: [point, point,
+    /// triangle, triangle]. The outline of a round face is where one of
+    /// them faces the eye and the other does not.
+    pub folds: Vec<[usize; 4]>,
 }
 
 impl Mesh {
@@ -220,7 +237,30 @@ impl Mesh {
 
     /// Its points moved as the item is.
     pub fn placed(&self, item: &Item) -> Mesh {
-        Mesh { points: self.points.iter().map(|p| placed(item, *p)).collect(), triangles: self.triangles.clone() }
+        Mesh { points: self.points.iter().map(|p| placed(item, *p)).collect(), triangles: self.triangles.clone(), looks: self.looks.clone(), edges: self.edges.clone(), folds: self.folds.clone() }
+    }
+
+    /// The colors of appearances on it, each once.
+    pub fn look_colors(&self) -> Vec<[u8; 3]> {
+        let mut v: Vec<[u8; 3]> = self.looks.iter().flatten().copied().collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// The filament of each triangle (0 the first): that of its appearance's
+    /// color (`of`), else the item's.
+    pub fn filaments(&self, item: &Item, of: &dyn Fn([u8; 3]) -> Option<usize>) -> Vec<usize> {
+        (0..self.triangles.len()).map(|t| self.looks.get(t).copied().flatten().and_then(of).unwrap_or(item.filament)).collect()
+    }
+
+    /// A 3MF of the item in the bed's axes, each triangle painted with its
+    /// filament (`filaments`, as `filaments` gives them), as OrcaSlicer reads
+    /// a part of several colors.
+    pub fn three_mf_on_bed(&self, item: &Item, filaments: &[usize]) -> Vec<u8> {
+        let body = crate::export::MeshBody { name: item.name.clone(), points: self.points.iter().map(|p| to_bed(*p)).collect(), triangles: self.triangles.clone() };
+        let paint: Vec<u8> = filaments.iter().map(|f| (f + 1).min(255) as u8).collect();
+        crate::export::three_mf_painted(&[body], &[paint])
     }
 
     /// Binary STL, in the bed's axes.
@@ -422,7 +462,7 @@ mod tests {
         let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z) * size;
         let points = vec![p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.), p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)];
         let triangles = vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3]];
-        Mesh { points, triangles }
+        Mesh { points, triangles, looks: vec![], edges: vec![], folds: vec![] }
     }
 
     fn item() -> Item {
@@ -463,6 +503,29 @@ mod tests {
         let it = item();
         let n = best_face_down(&it, &m).unwrap();
         assert!(n.z.abs() > 0.999, "{n}");
+    }
+
+    #[test]
+    fn appearance_colors_go_to_the_slicer_as_paint_colors() {
+        assert_eq!([0, 1, 2, 3, 4, 18].map(crate::export::paint_code), ["", "4", "8", "0C", "1C", "FC"]);
+        let mut it = item();
+        it.filament = 1;
+        let mut m = cube(10.0);
+        // The top red, one side blue; red is printed with the third filament.
+        m.looks = vec![None, None, Some([255, 0, 0]), Some([255, 0, 0]), Some([0, 0, 255]), Some([0, 0, 255]), None, None, None, None, None, None];
+        assert_eq!(m.look_colors(), [[0, 0, 255], [255, 0, 0]]);
+        let of = |c: [u8; 3]| (c == [255, 0, 0]).then_some(2);
+        let f = m.filaments(&it, &of);
+        assert_eq!(f, [1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
+        let zip = m.three_mf_on_bed(&it, &f);
+        let text = crate::import::zip::files(&zip, ".model").unwrap().into_iter().flat_map(|f| f.1).collect::<Vec<u8>>();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(text.matches("paint_color=\"0C\"").count(), 2, "{text}");
+        assert_eq!(text.matches("paint_color=\"8\"").count(), 10);
+        // Taking filament 3 away: its color goes back to the part's.
+        let mut plate = Plate { items: vec![it], more_filaments: vec!["A".into(), "B".into()], looks: [("#FF0000".to_string(), 2)].into(), ..Default::default() };
+        assert!(plate.remove_filament(2));
+        assert!(plate.looks.is_empty());
     }
 
     #[test]

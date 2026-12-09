@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use mendy_document::print::gcode::{Feature, Move};
 use mendy_document::print::presets::{Kind, Library, Preset};
 use mendy_document::print::{self as doc, Item, Plate, Source};
+use crate::state::DisplayStyle;
 use mendy_document::{DQuat, DVec3};
 
 use crate::commands::KernelRes;
@@ -474,20 +475,86 @@ impl PrintWs {
         self.plate.items.iter().filter(|i| self.mesh(i).is_some()).map(|i| if i.filament < n { i.filament } else { 0 }).collect()
     }
 
-    /// Each item as a binary STL in the bed's axes, with the bed's corner.
+    /// The filament a color of the model's appearances is printed with: the
+    /// one chosen for it, else a filament of that color (near enough).
+    pub fn look_filament(&self, c: [u8; 3]) -> Option<usize> {
+        let n = self.filament_count();
+        if let Some(f) = self.plate.looks.get(&hex(c)) {
+            return (*f < n).then_some(*f);
+        }
+        let gap = |f: usize| {
+            let k = self.colour(f);
+            (0..3).map(|j| (k[j] * 255.0 - c[j] as f32).powi(2)).sum::<f32>().sqrt()
+        };
+        (0..n).map(|f| (f, gap(f))).filter(|x| x.1 < 60.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    }
+
+    /// The filament of each triangle of an item: its appearance's, else the item's.
+    pub fn triangle_filaments(&self, item: &Item) -> Vec<usize> {
+        self.mesh(item).map(|m| m.filaments(item, &|c| self.look_filament(c))).unwrap_or_default()
+    }
+
+    /// The colors of the appearances of the parts on the plate, each once.
+    pub fn look_colors(&self) -> Vec<[u8; 3]> {
+        let mut v: Vec<[u8; 3]> = self.plate.items.iter().filter_map(|i| self.mesh(i)).flat_map(|m| m.look_colors()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Prints a color of the appearances with filament `f` (None: as it
+    /// would be by itself).
+    pub fn set_look_filament(&mut self, c: [u8; 3], f: Option<usize>) {
+        self.keep();
+        match f {
+            Some(f) => self.plate.looks.insert(hex(c), f),
+            None => self.plate.looks.remove(&hex(c)),
+        };
+        self.touch();
+    }
+
+    /// A filament for each color of the appearances that has none, of that color.
+    pub fn add_look_filaments(&mut self) -> usize {
+        let missing: Vec<[u8; 3]> = self.look_colors().into_iter().filter(|c| self.look_filament(*c).is_none()).collect();
+        if missing.is_empty() {
+            return 0;
+        }
+        self.keep();
+        let mut added = 0;
+        for c in missing {
+            if !self.plate.add_filament() {
+                break;
+            }
+            let f = self.filament_count() - 1;
+            self.plate.colours[f] = hex(c);
+            self.plate.looks.insert(hex(c), f);
+            added += 1;
+        }
+        self.touch();
+        added
+    }
+
+    /// Each item as a binary STL in the bed's axes, with the bed's corner;
+    /// when some part is of several filaments (its appearances), every part
+    /// as a 3MF with the filament of each triangle (a zip: it starts "PK",
+    /// where an STL here starts with 80 zeros), as OrcaSlicer takes no
+    /// filament per file with a 3MF among them.
     pub fn stls(&self) -> Vec<(String, Vec<u8>)> {
         let (_, origin) = self.bed();
+        let filaments: Vec<Vec<usize>> = self.plate.items.iter().map(|i| self.triangle_filaments(i)).collect();
+        let several = self.plate.items.iter().zip(&filaments).any(|(i, f)| f.iter().any(|f| *f != i.filament));
         self.plate
             .items
             .iter()
-            .filter_map(|i| {
+            .zip(&filaments)
+            .filter_map(|(i, f)| {
                 let mut m = self.mesh(i)?.placed(i);
                 // In the slicer's numbers: the printable area may not start at 0.
                 for p in &mut m.points {
                     p.x += origin[0];
                     p.z -= origin[1];
                 }
-                Some((i.name.clone(), m.stl_on_bed()))
+                Some((i.name.clone(), if several { m.three_mf_on_bed(i, f) } else { m.stl_on_bed() }))
             })
             .collect()
     }
@@ -669,11 +736,20 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     if cad.home || cad.in_drawing || cad.sketch.is_some() {
         return Err("Open a part or an assembly first.".into());
     }
-    let bodies = kernel.mesh_bodies(&|i| cad.body_name(i)).map_err(|_| "There is no solid body to print.".to_string())?;
+    let bodies = kernel.mesh_bodies_faces(&|i| cad.body_name(i)).map_err(|_| "There is no solid body to print.".to_string())?;
+    // The appearance of each face, as the model shows it: its color goes to
+    // the slicer as the filament of that color.
+    crate::looks::resolve(cad);
+    let first_face = |body: usize| cad.out.faces.iter().position(|f| f.solid == body);
+    let look_of = |body: usize, face: u32| -> Option<[u8; 3]> {
+        let at = first_face(body)? + face as usize;
+        (cad.out.faces.get(at)?.solid == body).then_some(())?;
+        cad.looks.of(at).map(|a| a.color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+    };
     let assembly = cad.in_assembly();
     let mut meshes: HashMap<Source, doc::Mesh> = HashMap::new();
     let mut sources: Vec<(Source, String)> = vec![];
-    for (i, b) in bodies.iter().enumerate() {
+    for (i, (b, faces)) in bodies.iter().enumerate() {
         if cad.out.bodies.get(i).is_some_and(|x| x.surface) || b.triangles.is_empty() {
             continue;
         }
@@ -685,6 +761,15 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         let base = m.points.len();
         m.points.extend(b.points.iter().copied());
         m.triangles.extend(b.triangles.iter().map(|t| t.map(|k| k + base)));
+        let tri0 = m.triangles.len() - b.triangles.len();
+        let (edges, folds) = face_lines(&b.points, &b.triangles, faces);
+        m.edges.extend(edges.into_iter().map(|e| e.map(|k| k + base)));
+        m.folds.extend(folds.into_iter().map(|[p, q, s, t]| [p + base, q + base, s + tri0, t + tri0]));
+        let looks: Vec<Option<[u8; 3]>> = faces.iter().map(|f| look_of(i, *f)).collect();
+        if looks.iter().any(Option::is_some) || !m.looks.is_empty() {
+            m.looks.resize(m.triangles.len() - looks.len(), None);
+            m.looks.extend(looks);
+        }
         if !sources.iter().any(|x| x.0 == s) {
             sources.push((s, name));
         }
@@ -853,10 +938,59 @@ pub fn bed_v(p: [f32; 3]) -> Vec3 {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct PrintGizmos;
 
+/// The edges of the parts on the plate, as the model's (Display Style).
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct PrintEdges;
+
+/// Edges seen through what is in front of them (Hidden Lines Visible, Wireframe).
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct PrintHidden;
+
 pub fn setup(mut store: ResMut<GizmoConfigStore>) {
     let (cfg, _) = store.config_mut::<PrintGizmos>();
     cfg.render_layers = RenderLayers::layer(LAYER);
     cfg.line.width = 1.2;
+    let (cfg, _) = store.config_mut::<PrintEdges>();
+    cfg.render_layers = RenderLayers::layer(LAYER);
+    cfg.line.width = 1.4;
+    cfg.depth_bias = -0.0002;
+    let (cfg, _) = store.config_mut::<PrintHidden>();
+    cfg.render_layers = RenderLayers::layer(LAYER);
+    cfg.line.width = 1.2;
+    cfg.depth_bias = -1.0;
+}
+
+/// The lines of a body's triangles, `faces` saying the face of each: where
+/// two faces meet or a face ends (its edges), and where two triangles of a
+/// curved face meet (its folds, [point, point, triangle, triangle]).
+fn face_lines(points: &[DVec3], triangles: &[[usize; 3]], faces: &[u32]) -> (Vec<[usize; 2]>, Vec<[usize; 4]>) {
+    let mut by_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (t, tri) in triangles.iter().enumerate() {
+        for j in 0..3 {
+            let (a, b) = (tri[j], tri[(j + 1) % 3]);
+            by_edge.entry((a.min(b), a.max(b))).or_default().push(t);
+        }
+    }
+    let face = |t: usize| faces.get(t).copied().unwrap_or(u32::MAX);
+    let normal = |t: usize| {
+        let p = triangles[t].map(|i| points[i]);
+        (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero()
+    };
+    let (mut edges, mut folds) = (vec![], vec![]);
+    for ((a, b), ts) in by_edge {
+        match ts[..] {
+            [s, t] if face(s) == face(t) => {
+                // Flat across it: never an outline.
+                if normal(s).dot(normal(t)) < 0.99999 {
+                    folds.push([a, b, s, t]);
+                }
+            }
+            _ => edges.push([a, b]),
+        }
+    }
+    edges.sort();
+    folds.sort();
+    (edges, folds)
 }
 
 #[derive(Component)]
@@ -891,7 +1025,9 @@ fn linear(c: [f32; 3], a: f32) -> [f32; 4] {
     [l.red, l.green, l.blue, a]
 }
 
-fn plate_mesh(ws: &PrintWs) -> Mesh {
+fn plate_mesh(ws: &PrintWs, display: DisplayStyle) -> Mesh {
+    // Hidden Lines: faces white under their edges, as the model's.
+    let plain = matches!(display, DisplayStyle::HiddenRemoved | DisplayStyle::HiddenVisible);
     let look = crate::prefs::get();
     let (mut pos, mut nor, mut col) = (vec![], vec![], vec![]);
     for item in &ws.plate.items {
@@ -907,9 +1043,18 @@ fn plate_mesh(ws: &PrintWs) -> Mesh {
             look.part
         };
         let c = linear(c, 1.0);
-        for t in &m.triangles {
+        // A face with an appearance: the color of the filament it is printed
+        // with; the rest as parts look in Mendy.
+        let by_look: HashMap<[u8; 3], [f32; 4]> = m.look_colors().into_iter().filter_map(|k| Some((k, linear(ws.colour(ws.look_filament(k)?), 1.0)))).collect();
+        let off = ws.off_bed(item);
+        for (k, t) in m.triangles.iter().enumerate() {
             let p = t.map(|i| to_v(m.points[i]));
             let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+            let c = match m.looks.get(k).copied().flatten().and_then(|l| by_look.get(&l)) {
+                _ if plain && !off => [1.0; 4],
+                Some(l) if !off => *l,
+                _ => c,
+            };
             for v in p {
                 pos.push(v.to_array());
                 nor.push(n.to_array());
@@ -1077,16 +1222,16 @@ pub fn sync(
     // The parts.
     let showing_parts = ws.stage == Stage::Prepare || ws.sliced.is_none();
     // Lay on Face shows the parts in their own color, under its sides.
-    let plate_key = ws.version * 2 + ws.lay_face as u64;
+    let plate_key = (ws.version * 2 + ws.lay_face as u64) * 8 + cad.display as u64;
     match plate.single_mut() {
         Ok((_, h, mut vis)) => {
             if seen.plate != plate_key {
                 seen.plate = plate_key;
                 if let Some(mut x) = meshes.get_mut(&h.0) {
-                    *x = plate_mesh(ws);
+                    *x = plate_mesh(ws, cad.display);
                 }
             }
-            let want = if showing_parts { Visibility::Inherited } else { Visibility::Hidden };
+            let want = if showing_parts && cad.display != DisplayStyle::Wireframe { Visibility::Inherited } else { Visibility::Hidden };
             if *vis != want {
                 *vis = want;
             }
@@ -1094,7 +1239,7 @@ pub fn sync(
         Err(_) => {
             seen.plate = plate_key;
             commands.spawn((
-                Mesh3d(meshes.add(plate_mesh(ws))),
+                Mesh3d(meshes.add(plate_mesh(ws, cad.display))),
                 MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.5, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
                 Transform::IDENTITY,
                 layer.clone(),
@@ -1152,8 +1297,38 @@ pub fn sync(
 }
 
 /// The bed's grid and edges, outlines of what is picked, the nozzle.
-pub fn draw(cad: Res<Cad>, mut g: Gizmos<PrintGizmos>) {
+pub fn draw(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, mut g: Gizmos<PrintGizmos>, mut edges: Gizmos<PrintEdges>, mut hidden: Gizmos<PrintHidden>) {
     let Some(ws) = cad.print.as_ref().filter(|w| w.open) else { return };
+    // The parts' edges, as the model's Display Style shows them.
+    if (ws.stage == Stage::Prepare || ws.sliced.is_none()) && cad.display != DisplayStyle::Shaded {
+        // Over the dark bed a wireframe is drawn light.
+        let c = if cad.display == DisplayStyle::Wireframe { Color::srgb(0.86, 0.88, 0.92) } else { crate::prefs::edge() };
+        let eye = vi.eye.map(|e| vi.target - vi.forward() * e);
+        for item in &ws.plate.items {
+            let Some(m) = ws.mesh(item) else { continue };
+            let at = |k: usize| to_v(doc::placed(item, m.points[k]));
+            // The outlines of round faces as they are seen now.
+            let facing = |t: usize, on: Vec3| {
+                let p = m.triangles[t].map(|i| at(i));
+                let n = (p[1] - p[0]).cross(p[2] - p[0]);
+                n.dot(eye.map_or(vi.forward(), |e| on - e)) < 0.0
+            };
+            let outline = m.folds.iter().filter_map(|f| {
+                let (a, b) = (at(f[0]), at(f[1]));
+                (facing(f[2], a) != facing(f[3], a)).then_some([a, b])
+            });
+            for [a, b] in m.edges.iter().map(|e| e.map(at)).chain(outline) {
+                match cad.display {
+                    DisplayStyle::Wireframe => hidden.line(a, b, c),
+                    DisplayStyle::HiddenVisible => {
+                        hidden.line(a, b, c.with_alpha(0.3));
+                        edges.line(a, b, c);
+                    }
+                    _ => edges.line(a, b, c),
+                }
+            }
+        }
+    }
     let ([w, d, h], _) = ws.bed();
     let (w, d, h) = (w as f32, d as f32, h as f32);
     let y = -0.04;
@@ -1324,4 +1499,9 @@ mod tests {
         assert!(!super::is_purchased(&[p("Vendor", "Xunlong")]));
         assert!(!super::is_purchased(&[]));
     }
+}
+
+/// "#RRGGBB".
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }

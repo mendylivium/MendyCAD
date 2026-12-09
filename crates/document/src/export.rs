@@ -17,6 +17,12 @@ impl MeshBody {
     /// Points that are the same (to a micrometre) made one, and triangles
     /// that lose an edge by it left out.
     pub fn welded(name: &str, points: &[DVec3], triangles: &[[usize; 3]]) -> MeshBody {
+        Self::welded_kept(name, points, triangles).0
+    }
+
+    /// The same, with which of `triangles` each one kept is.
+    pub fn welded_kept(name: &str, points: &[DVec3], triangles: &[[usize; 3]]) -> (MeshBody, Vec<usize>) {
+        let mut kept = Vec::with_capacity(triangles.len());
         let mut index: HashMap<[i64; 3], usize> = HashMap::new();
         let mut out = MeshBody { name: name.to_string(), ..Default::default() };
         let mut map = Vec::with_capacity(points.len());
@@ -28,13 +34,14 @@ impl MeshBody {
             });
             map.push(i);
         }
-        for t in triangles {
+        for (k, t) in triangles.iter().enumerate() {
             let t = t.map(|i| map[i]);
             if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
                 out.triangles.push(t);
+                kept.push(k);
             }
         }
-        out
+        (out, kept)
     }
 }
 
@@ -67,6 +74,25 @@ fn xml(t: &str) -> String {
 
 /// A 3MF package: the bodies as objects of one build, in millimetres.
 pub fn three_mf(bodies: &[MeshBody]) -> Vec<u8> {
+    three_mf_painted(bodies, &[])
+}
+
+/// How a 3MF from OrcaSlicer or Bambu Studio says which filament prints a
+/// triangle (`paint_color`): 1 is "4", 2 "8", 3 "0C", 4 "1C" and so on; 0
+/// (the object's own filament) is no attribute. A whole triangle is a leaf of
+/// their triangle selector: two bits of no split, then the state in two bits,
+/// or 0b11 and four bits of the state less 3; in hex digits, last first.
+pub fn paint_code(filament: u8) -> String {
+    match filament {
+        0 => String::new(),
+        1 | 2 => (4 * filament).to_string(),
+        n => format!("{:X}C", (n - 3).min(15)),
+    }
+}
+
+/// A 3MF package whose triangles may be painted: `paint[b][t]` is the
+/// filament (1 the first, 0 the object's own) of triangle `t` of body `b`.
+pub fn three_mf_painted(bodies: &[MeshBody], paint: &[Vec<u8>]) -> Vec<u8> {
     let mut model = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <metadata name=\"Application\">Mendy CAD</metadata>\n <resources>\n");
     for (i, b) in bodies.iter().enumerate() {
         model += &format!("  <object id=\"{}\" name=\"{}\" type=\"model\">\n   <mesh>\n    <vertices>\n", i + 1, xml(&b.name));
@@ -74,8 +100,11 @@ pub fn three_mf(bodies: &[MeshBody]) -> Vec<u8> {
             model += &format!("     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n", num(p.x), num(p.y), num(p.z));
         }
         model += "    </vertices>\n    <triangles>\n";
-        for t in &b.triangles {
-            model += &format!("     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n", t[0], t[1], t[2]);
+        let states = paint.get(i);
+        for (k, t) in b.triangles.iter().enumerate() {
+            let code = paint_code(states.and_then(|s| s.get(k)).copied().unwrap_or(0));
+            let attr = if code.is_empty() { String::new() } else { format!(" paint_color=\"{code}\"") };
+            model += &format!("     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"{attr}/>\n", t[0], t[1], t[2]);
         }
         model += "    </triangles>\n   </mesh>\n  </object>\n";
     }

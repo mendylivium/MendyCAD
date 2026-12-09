@@ -397,7 +397,8 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     let mut files = vec![];
     for (i, (name, stl)) in input.stls.iter().enumerate() {
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() || "-_".contains(c) { c } else { '_' }).collect();
-        let f = format!("{:02}_{safe}.stl", i + 1);
+        // A painted part comes as a 3MF (a zip), the rest as STL.
+        let f = format!("{:02}_{safe}.{}", i + 1, if stl.starts_with(b"PK") { "3mf" } else { "stl" });
         write(&f, stl)?;
         files.push(dir.join(f));
     }
@@ -413,7 +414,8 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     c.args(["--arrange", "0"]);
     c.arg("--load-settings").arg(format!("{};{}", dir.join("machine.json").display(), dir.join("process.json").display()));
     c.arg("--load-filaments").arg(filaments.join(";"));
-    if filaments.len() > 1 {
+    // A 3MF says the filament of each of its triangles itself.
+    if filaments.len() > 1 && !input.stls.iter().any(|s| s.1.starts_with(b"PK")) {
         let ids: Vec<String> = input.filament_ids.iter().map(|i| (i + 1).min(filaments.len()).to_string()).collect();
         c.arg("--load-filament-ids").arg(ids.join(","));
     }

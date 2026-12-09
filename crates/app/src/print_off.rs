@@ -62,6 +62,12 @@ pub fn pivot(_cad: &Cad) -> Option<Vec3> {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct PrintGizmos;
 
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct PrintEdges;
+
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct PrintHidden;
+
 pub fn setup() {}
 
 /// Saves the 3MF for a slicer of the user's.

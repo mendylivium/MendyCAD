@@ -10,7 +10,7 @@ use mendy_document::*;
 
 use crate::camera::StdView;
 use crate::commands::{self, KernelRes, NO_SKETCH, ViewRequest};
-use crate::icons::{Icon, icon_button, paint};
+use crate::icons::{Badge, Icon, icon_button, paint};
 use crate::scene::{dim_geometry, fmt_mm};
 use crate::sketch_mode::{self, DimLabels, SnapViz, AutoRel};
 use crate::state::*;
@@ -846,7 +846,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles.")]);
             ui.separator();
             flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
-            flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Curve, "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Point, "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
+            flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Badged(&Icon::Curve, Badge::Pattern), "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Badged(&Icon::Point, Badge::Pattern), "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
             flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
             flyout(ui, cad, "fasten", on, big, &[(Icon::Boss, "Mounting\nBoss", Act::Cmd(C::Extra(X::MountingBoss)), "Plastic parts: a boss for a screw, with a hole and fins, on a flat face."), (Icon::SnapHook, "Snap Hook", Act::Cmd(C::Extra(X::SnapHook)), "Plastic parts: a beam with a hook, to snap two parts together."), (Icon::Vent, "Vent", Act::Cmd(C::Extra(X::Vent)), "Plastic parts: rows of slots through a wall, for air."), (Icon::Lip, "Lip/Groove", Act::Cmd(C::Extra(X::LipGroove)), "Plastic parts: a lip along the rim of a shelled part, or the groove it fits in.")]);
             flyout(ui, cad, "draft", on, big, &[(Icon::Draft, "Draft", Act::Cmd(C::Extra(X::Draft)), "Tapers faces by an angle from a neutral plane, so a part comes out of its mold.")]);
@@ -854,7 +854,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
             ui.separator();
             flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Plane, "Plane Through\nReferences", Act::Cmd(C::Extra(X::PlaneThrough)), "A plane through three points, an edge and a point, two edges, or a point or edge and a plane."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
-            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Helix, "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Curve, "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
+            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
         CmTab::Sketch => {
@@ -896,24 +896,24 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "arc", on, sz, &[(Icon::Arc, "Centerpoint\nArc", Act::Tool(T::Arc), "Click the center, the start, then the end."), (Icon::TangentArc, "Tangent\nArc", Act::Tool(T::TangentArc), "Click the end of a line or arc, then the end of the new arc."), (Icon::Arc3, "3 Point\nArc", Act::Tool(T::Shape(S::Arc3)), S::Arc3.hint())]);
             flyout(ui, cad, "ellipse", on, sz, &[(Icon::Ellipse, "Ellipse", Act::Tool(T::Shape(S::Ellipse)), S::Ellipse.hint())]);
             flyout(ui, cad, "polygon", on, sz, &[(Icon::Polygon, "Polygon", Act::Tool(T::Shape(S::Polygon)), S::Polygon.hint())]);
-            flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Curve, "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x).")]);
+            flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Badged(&Icon::Curve, Badge::Text("f")), "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x).")]);
             flyout(ui, cad, "point", on, sz, &[(Icon::Point, "Point", Act::Tool(T::Point), "Sketches a point."), (Icon::Text, "Text", Act::Tool(T::Text), "Sketches text that can be extruded or cut. Supports variables.")]);
             ui.separator();
-            flyout(ui, cad, "skfillet", on, sz, &[(Icon::SkFillet, "Sketch\nFillet", Act::Tool(T::Fillet), "Rounds the corner of two lines."), (Icon::Chamfer, "Sketch\nChamfer", Act::Tool(T::Chamfer), "Bevels the corner of two lines.")]);
-            flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Split, "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there.")]);
+            flyout(ui, cad, "skfillet", on, sz, &[(Icon::SkFillet, "Sketch\nFillet", Act::Tool(T::Fillet), "Rounds the corner of two lines."), (Icon::Badged(&Icon::Chamfer, Badge::Sketch), "Sketch\nChamfer", Act::Tool(T::Chamfer), "Bevels the corner of two lines.")]);
+            flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Badged(&Icon::Split, Badge::Sketch), "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there.")]);
             flyout(ui, cad, "convert", on, sz, &[(Icon::Convert, "Convert\nEntities", Act::Tool(T::Convert), "Projects model edges onto the sketch plane.")]);
             flyout(ui, cad, "offset", on, sz, &[(Icon::Offset, "Offset\nEntities", Act::Tool(T::Offset), "Offsets a chain of entities.")]);
-            flyout(ui, cad, "mirror", on, sz, &[(Icon::Mirror, "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::LinearPattern, "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::CircularPattern, "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
-            flyout(ui, cad, "move", on, sz, &[(Icon::Move, "Move\nEntities", Act::Xf(Xform::Move), "Moves entities."), (Icon::CopyBody, "Copy\nEntities", Act::Xf(Xform::Copy), "Copies entities."), (Icon::Rotate, "Rotate\nEntities", Act::Xf(Xform::Rotate), "Rotates entities."), (Icon::Scale, "Scale\nEntities", Act::Xf(Xform::Scale), "Scales entities.")]);
+            flyout(ui, cad, "mirror", on, sz, &[(Icon::Badged(&Icon::Mirror, Badge::Sketch), "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::Badged(&Icon::LinearPattern, Badge::Sketch), "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::Badged(&Icon::CircularPattern, Badge::Sketch), "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
+            flyout(ui, cad, "move", on, sz, &[(Icon::Badged(&Icon::Move, Badge::Sketch), "Move\nEntities", Act::Xf(Xform::Move), "Moves entities."), (Icon::Badged(&Icon::CopyBody, Badge::Sketch), "Copy\nEntities", Act::Xf(Xform::Copy), "Copies entities."), (Icon::Rotate, "Rotate\nEntities", Act::Xf(Xform::Rotate), "Rotates entities."), (Icon::Badged(&Icon::Scale, Badge::Sketch), "Scale\nEntities", Act::Xf(Xform::Scale), "Scales entities.")]);
             ui.separator();
             if icon_button(ui, Icon::Construction, big * 0.8, Some("Construction\nGeometry"), false, in_sketch && !cad.selection.is_empty(), "Toggles selected entities between sketch and construction geometry.").clicked() {
                 toggle_construction(cad);
             }
             flyout(ui, cad, "relations", on, sz, &[
                 (Icon::Relations, "Display/Delete\nRelations", Act::Relations, "Lists the relations of the sketch."),
-                (Icon::Eye, "Show/Hide\nRelations", Act::ShowRelations, "Shows or hides the relation symbols."),
-                (Icon::SmartDim, "Fully Define\nSketch", Act::FullyDefine, "Adds the relations and dimensions that are missing."),
-                (Icon::Check2, "Repair\nSketch", Act::Repair, "Finds gaps, small, overlapping and crossing entities, shows them one by one, and closes them."),
+                (Icon::Badged(&Icon::Relations, Badge::Eye), "Show/Hide\nRelations", Act::ShowRelations, "Shows or hides the relation symbols."),
+                (Icon::Badged(&Icon::SmartDim, Badge::Auto), "Fully Define\nSketch", Act::FullyDefine, "Adds the relations and dimensions that are missing."),
+                (Icon::Badged(&Icon::Check2, Badge::Wrench), "Repair\nSketch", Act::Repair, "Finds gaps, small, overlapping and crossing entities, shows them one by one, and closes them."),
             ]);
         }
         CmTab::Surfaces => {
@@ -922,18 +922,18 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             use mendy_document::extra::SurfOp as S;
             let a = |o: S| Act::Cmd(CadCmd::Extra(X::Surf(o)));
             flyout(ui, cad, "surf", on, big, &[(Icon::SurfExtrude, "Extruded\nSurface", Act::Cmd(CadCmd::Extra(X::SurfaceExtrude)), "Extrudes an open or closed sketch into a surface.")]);
-            flyout(ui, cad, "surf_rev", on, big, &[(Icon::Revolve, "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
-            flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Sweep, "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
-            flyout(ui, cad, "surf_loft", on, big, &[(Icon::Loft, "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
+            flyout(ui, cad, "surf_rev", on, big, &[(Icon::Badged(&Icon::Revolve, Badge::Surface), "Revolved\nSurface", a(S::Revolve), "Revolves a sketch about its centerline into a surface.")]);
+            flyout(ui, cad, "surf_sweep", on, big, &[(Icon::Badged(&Icon::Sweep, Badge::Surface), "Swept\nSurface", a(S::Sweep), "Sweeps a sketch along a path.")]);
+            flyout(ui, cad, "surf_loft", on, big, &[(Icon::Badged(&Icon::Loft, Badge::Surface), "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
             flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::Freeform, "Freeform", a(S::Freeform), "Pushes a face out, or in, at points of it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
-            flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::SurfOffset, "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
+            flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::Badged(&Icon::SurfOffset, Badge::Mid), "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
             flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
             ui.separator();
             flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::MoveFace, "Move\nFace", Act::Cmd(CadCmd::Extra(X::MoveFace)), "Offsets, translates or rotates faces of a solid, without a sketch."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
-            flyout(ui, cad, "surf_ext", on, big, &[(Icon::Extend, "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
-            flyout(ui, cad, "surf_trim", on, big, &[(Icon::Trim, "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
+            flyout(ui, cad, "surf_ext", on, big, &[(Icon::Badged(&Icon::Extend, Badge::Surface), "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
+            flyout(ui, cad, "surf_trim", on, big, &[(Icon::Badged(&Icon::Trim, Badge::Surface), "Trim\nSurface", a(S::Trim), "Cuts surfaces off at a surface, a plane or a sketch."), (Icon::SurfUntrim, "Untrim\nSurface", a(S::Untrim), "Closes the holes of a surface, or undoes all that was trimmed.")]);
             flyout(ui, cad, "surf_knit", on, big, &[(Icon::Knit, "Knit\nSurface", a(S::Knit), "Joins surfaces into one, or into a solid.")]);
-            flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface."), (Icon::Thicken, "Thickened\nCut", a(S::ThickenCut), "Cuts solids with a thickened surface.")]);
+            flyout(ui, cad, "thicken", on, big, &[(Icon::Thicken, "Thicken", Act::Cmd(CadCmd::Extra(X::Thicken)), "Makes a solid from a surface."), (Icon::Badged(&Icon::Thicken, Badge::Minus), "Thickened\nCut", a(S::ThickenCut), "Cuts solids with a thickened surface.")]);
             flyout(ui, cad, "surf_cut", on, big, &[(Icon::SurfCut, "Cut With\nSurface", a(S::CutWith), "Cuts solids off at a surface or a plane.")]);
             ui.separator();
             flyout(ui, cad, "delbody", on, big, &[(Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(CadCmd::Extra(X::DeleteBody)), "Deletes solid or surface bodies.")]);
@@ -993,10 +993,10 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
                 cad.eval.toggle_section();
             }
             ui.separator();
-            if b(ui, Icon::Combine, "Interference\nDetection", cad.eval.clash, "Finds bodies that overlap.") {
+            if b(ui, Icon::Badged(&Icon::Combine, Badge::Search), "Interference\nDetection", cad.eval.clash, "Finds bodies that overlap.") {
                 cad.eval.clash = !cad.eval.clash;
             }
-            if b(ui, Icon::Measure, "Clearance\nVerification", cad.eval.clearance, "Finds bodies nearer to each other than a clearance.") {
+            if b(ui, Icon::Badged(&Icon::Measure, Badge::Search), "Clearance\nVerification", cad.eval.clearance, "Finds bodies nearer to each other than a clearance.") {
                 cad.eval.clearance = !cad.eval.clearance;
             }
             if b(ui, Icon::Part, "Compare\nDocuments", cad.eval.compared.is_some(), "What this part has that another version of it has not, and the other way round.") {
@@ -1005,10 +1005,10 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             if b(ui, Icon::Check2, "Check", cad.eval.check, "Looks for problems in the geometry.") {
                 cad.eval.check = !cad.eval.check;
             }
-            if b(ui, Icon::Draft, "Draft\nAnalysis", cad.eval.colors == Some(Colors::Draft), "Colors the faces by their draft.") {
+            if b(ui, Icon::Badged(&Icon::Draft, Badge::Search), "Draft\nAnalysis", cad.eval.colors == Some(Colors::Draft), "Colors the faces by their draft.") {
                 cad.eval.toggle_colors(Colors::Draft);
             }
-            if b(ui, Icon::Shell, "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
+            if b(ui, Icon::Badged(&Icon::Shell, Badge::Search), "Thickness\nAnalysis", cad.eval.colors == Some(Colors::Thickness), "Colors the places that are too thin.") {
                 cad.eval.toggle_colors(Colors::Thickness);
             }
             if b(ui, Icon::Zebra, "Zebra\nStripes", cad.eval.colors == Some(Colors::Zebra), "Stripes on the faces: they run on smoothly across smooth edges, and break where faces only touch.") {

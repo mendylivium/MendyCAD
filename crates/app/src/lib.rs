@@ -101,6 +101,8 @@ pub fn run() {
         .init_gizmo_group::<scene::Behind>()
         .init_gizmo_group::<scene::BehindDashed>()
         .init_gizmo_group::<print::PrintGizmos>()
+        .init_gizmo_group::<print::PrintEdges>()
+        .init_gizmo_group::<print::PrintHidden>()
         .insert_non_send(KernelRes(mendy_kernel::Kernel::new()))
         .init_resource::<state::Cad>()
         .init_resource::<ui::UiLayout>()

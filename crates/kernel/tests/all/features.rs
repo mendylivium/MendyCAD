@@ -293,3 +293,24 @@ fn ring() -> Sketch {
     d.add_feature(FeatureKind::Extrude { sketch: pin, cut: false, params: ExtrudeParams { depth: 2., ..Default::default() } });
     vol(&d, before.volume + PI * 9. * 2.);
 }
+
+/// 3D Printing takes each face's appearance: each triangle knows its face, the faces
+/// numbered in the body's order (a block's six, a hole's wall a seventh).
+#[test]
+fn each_triangle_knows_its_face() {
+    let (mut d, _) = block();
+    cut_hole(&mut d, 0.0, 0.0, 3.0);
+    let mut k = Kernel::new();
+    let o = k.rebuild(&d, None);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    let bodies = k.mesh_bodies_faces(&|_| "b".into()).unwrap();
+    let (mesh, faces) = &bodies[0];
+    assert_eq!(mesh.triangles.len(), faces.len());
+    let mut seen: Vec<u32> = faces.clone();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, (0..7).collect::<Vec<u32>>());
+    // The top's triangles (z = 10) are all of one face.
+    let top: Vec<u32> = mesh.triangles.iter().zip(faces).filter(|(t, _)| t.iter().all(|&i| (mesh.points[i].z - 10.0).abs() < 1e-6)).map(|x| *x.1).collect();
+    assert!(!top.is_empty() && top.iter().all(|f| *f == top[0]));
+}
