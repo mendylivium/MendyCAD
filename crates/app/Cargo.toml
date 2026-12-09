@@ -11,7 +11,7 @@ name = "mendy_app"
 default = ["printing"]
 # Post Process > 3D Printing with OrcaSlicer. Without it (and in the browser)
 # that command saves a 3MF for the user's slicer.
-printing = []
+printing = ["dep:rustls"]
 
 [dependencies]
 mendy-document = { path = "../document" }
@@ -32,6 +32,8 @@ rfd = "0.18"
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 # The AI assistant talks to the provider the user chose.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Send to Printer: Bambu Lab printers on the local network (FTPS, MQTT).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # Only for the window icon; the version must be the one Bevy uses.
 winit = { version = "0.30", default-features = false }
 

@@ -292,6 +292,9 @@ pub struct Input {
     pub colours: Vec<[f32; 3]>,
     /// Slice; else only write the 3MF project.
     pub slice: bool,
+    /// Also OrcaSlicer's sliced project (`.gcode.3mf`), as Bambu Lab
+    /// printers take it.
+    pub gcode_3mf: bool,
     /// Where the 3MF project goes, if wanted.
     pub project: Option<PathBuf>,
     /// The printable area's corner, to take off the G-code again.
@@ -305,6 +308,8 @@ pub struct Input {
 pub struct Sliced {
     pub key: u64,
     pub gcode: Option<PathBuf>,
+    /// The sliced project (`.gcode.3mf`), when it was asked for.
+    pub gcode_3mf: Option<PathBuf>,
     pub path: gcode::Toolpath,
     pub stats: Option<Stats>,
     pub project: Option<PathBuf>,
@@ -413,7 +418,7 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
         c.arg("--load-filament-ids").arg(ids.join(","));
     }
     c.arg("--outputdir").arg(&out);
-    if input.project.is_some() {
+    if input.project.is_some() || input.slice && input.gcode_3mf {
         c.args(["--export-3mf", "project.3mf"]);
     }
     c.args(&files);
@@ -476,7 +481,7 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     };
     if !input.slice {
         let _ = std::fs::remove_dir_all(&dir);
-        return Ok(Sliced { key: input.key, gcode: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone() });
+        return Ok(Sliced { key: input.key, gcode: None, gcode_3mf: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone() });
     }
     tell("Reading the G-code");
     let g = out.join("plate_1.gcode");
@@ -494,7 +499,8 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     let stats = std::fs::read_to_string(out.join("plate_1.statistics.json")).ok().and_then(|t| Stats::read(&t));
     let features = path.features();
     let ranges = super::ColorBy::ALL.iter().map(|c| path.range(|m| c.of(m))).collect();
-    Ok(Sliced { key: input.key, gcode: Some(g), path, stats, project, features, ranges, colours: input.colours.clone() })
+    let gcode_3mf = Some(out.join("project.3mf")).filter(|p| input.gcode_3mf && p.is_file());
+    Ok(Sliced { key: input.key, gcode: Some(g), gcode_3mf, path, stats, project, features, ranges, colours: input.colours.clone() })
 }
 
 /// A short word on what the slicer is doing, from its notes.

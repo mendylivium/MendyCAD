@@ -28,6 +28,7 @@ enum Act {
     Slice,
     ExportGcode,
     Export3mf,
+    SendWindow,
     Options,
 }
 
@@ -89,6 +90,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     }
     heads_up(&ctx, vp, &mut ws, cad);
     editor(&ctx, vp, &mut ws, cad);
+    send_window(&ctx, &mut ws, cad);
     missing(&ctx, &mut ws);
     progress(&ctx, &mut ws);
     if act == Act::Slice {
@@ -112,6 +114,7 @@ pub fn ribbon(root: &mut egui::Ui, cad: &mut Cad) {
         Act::Slice => slice(&mut ws, cad, After::Nothing),
         Act::ExportGcode => export_gcode(&mut ws, cad),
         Act::Export3mf => export_3mf(&mut ws, cad),
+        Act::SendWindow => ws.send = if ws.send.is_some() { None } else { Some(super::send::SendUi::new()) },
         _ => {}
     }
     cad.print = Some(ws);
@@ -154,6 +157,9 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
     }
     if b(ui, Icon::Save, "Export\n3MF Project", false, free && parts, "Saves the plate with its settings, to open in OrcaSlicer.") {
         *act = Act::Export3mf;
+    }
+    if b(ui, Icon::Printer, "Send to\nPrinter", ws.send.is_some(), parts, "Sends the sliced plate to a printer on the network and starts it: Bambu Lab (LAN Only mode), Klipper (Moonraker) or OctoPrint.") {
+        *act = Act::SendWindow;
     }
     ui.separator();
     // The parts of the model not on the plate yet.
@@ -295,8 +301,10 @@ fn poll(ws: &mut PrintWs, cad: &mut Cad) {
                 cad.status = format!("Sliced in {took:.1} s: {}, {:.1} g of filament.", stats.time_text(), stats.grams);
                 let gcode = s.gcode.clone();
                 ws.take(s);
-                if let (After::SaveGcode(to), Some(from)) = (std::mem::replace(&mut ws.after, After::Nothing), gcode) {
-                    save_gcode(&from, &to, cad);
+                match (std::mem::replace(&mut ws.after, After::Nothing), gcode) {
+                    (After::SaveGcode(to), Some(from)) => save_gcode(&from, &to, cad),
+                    (After::Send(i), Some(_)) => send_now(ws, cad, i),
+                    _ => {}
                 }
             }
         }
@@ -343,6 +351,219 @@ fn slice(ws: &mut PrintWs, cad: &mut Cad, after: After) {
         }
         Found::No => ws.missing = true,
         Found::Looking => cad.status = "Still looking for OrcaSlicer; try again in a moment.".into(),
+    }
+}
+
+/// Sends the sliced plate to the printer saved at `i`, slicing it first
+/// when what was sliced is not what is on the plate.
+fn send_now(ws: &mut PrintWs, cad: &mut Cad, i: usize) {
+    use super::send;
+    let stale = ws.stale();
+    let w = ws.send.get_or_insert_with(send::SendUi::new);
+    let Some(c) = w.saved.printers.get(i).cloned() else { return };
+    if let Some(m) = c.missing() {
+        w.said = Some(Err(format!("Enter {m} of {} (Edit).", c.name)));
+        return;
+    }
+    let fresh = ws.sliced.as_ref().filter(|_| !stale).and_then(|s| if c.kind.wants_3mf() { s.gcode_3mf.clone() } else { s.gcode.clone() });
+    match fresh {
+        Some(file) => {
+            let w = ws.send.get_or_insert_with(send::SendUi::new);
+            w.said = None;
+            w.job = Some(send::start(c.clone(), file, send::file_name(&name_of(cad), c.kind), w.saved.options));
+            cad.status = format!("Sending to {}...", c.name);
+        }
+        None => slice(ws, cad, After::Send(i)),
+    }
+}
+
+/// Send to Printer: which printer, how to start it, and the printers saved.
+fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
+    use super::send::{self, Kind};
+    let Some(w) = ws.send.as_mut() else { return };
+    if let Some(r) = w.job.as_ref().and_then(|j| j.done()) {
+        w.job = None;
+        cad.status = match &r {
+            Ok(t) => t.clone(),
+            Err(e) => e.lines().next().unwrap_or_default().to_string(),
+        };
+        w.said = Some(r);
+    }
+    let busy = w.job.is_some() || ws.job.is_some();
+    let (mut open, mut go, mut close) = (true, false, false);
+    egui::Window::new("Send to Printer").id(egui::Id::new("print_send")).open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - vec2(190.0, 200.0)).show(ctx, |ui| {
+        ui.set_width(380.0);
+        let w = ws.send.as_mut().unwrap();
+        if w.saved.printers.is_empty() && w.edit.is_none() {
+            ui.label("No printer yet. Add a Bambu Lab printer in LAN Only mode, a Klipper printer (Neptune 4, Ender-3 V3 KE) or one run by OctoPrint.");
+        }
+        if !w.saved.printers.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label("Printer");
+                let now = w.chosen().map(|c| c.name.clone()).unwrap_or_default();
+                egui::ComboBox::from_id_salt("print_send_printer").width(200.0).truncate().selected_text(now).show_ui(ui, |ui| {
+                    for (k, c) in w.saved.printers.iter().enumerate() {
+                        ui.selectable_value(&mut w.saved.last, k, format!("{}   ({})", c.name, c.kind.name()));
+                    }
+                });
+                if ui.add_enabled(w.edit.is_none(), egui::Button::new("Edit")).clicked() {
+                    w.edit = w.chosen().cloned().map(|c| (Some(w.saved.last), c));
+                }
+            });
+            if let Some(c) = w.chosen().cloned() {
+                ui.label(RichText::new(format!("{} at {}", c.kind.name(), c.host)).weak().size(11.0));
+                let o = &mut w.saved.options;
+                ui.checkbox(&mut o.start, "Start printing").on_hover_text("Off: the file is only put on the printer.");
+                if c.kind == Kind::Bambu {
+                    ui.add_enabled_ui(o.start, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut o.bed_leveling, "Bed leveling");
+                            ui.checkbox(&mut o.flow_cali, "Flow calibration");
+                            ui.checkbox(&mut o.timelapse, "Timelapse");
+                            ui.checkbox(&mut o.use_ams, "Use AMS").on_hover_text("The first filament from the AMS's first slot; off: the external spool.");
+                        });
+                    });
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let label = if ws.sliced.is_some() { "Send" } else { "Slice and Send" };
+                    if ui.add_enabled(!busy && w.edit.is_none(), egui::Button::new(RichText::new(label).strong())).clicked() {
+                        go = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            }
+        }
+        if let Some(j) = &w.job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{}: {}", j.what, j.told()));
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else if ws.job.is_some() && matches!(ws.after, After::Send(_)) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Slicing first...");
+            });
+        }
+        match &w.said {
+            Some(Ok(t)) => {
+                ui.label(RichText::new(t).color(ACCENT));
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(WARN));
+            }
+            None => {}
+        }
+        ui.separator();
+        let (mut save, mut test, mut delete, mut cancel) = (None, None, None, false);
+        match w.edit.as_mut() {
+            None => {
+                if ui.button("+  Add Printer").clicked() {
+                    w.edit = Some((None, send::Connection { name: format!("Printer {}", w.saved.printers.len() + 1), ..Default::default() }));
+                }
+            }
+            Some((at, c)) => {
+                ui.label(RichText::new(if at.is_some() { "Printer" } else { "New printer" }).strong());
+                egui::Grid::new("print_send_edit").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(240.0));
+                    ui.end_row();
+                    ui.label("Kind");
+                    egui::ComboBox::from_id_salt("print_send_kind").width(240.0).selected_text(c.kind.name()).show_ui(ui, |ui| {
+                        for k in Kind::ALL {
+                            ui.selectable_value(&mut c.kind, k, k.name());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("IP address");
+                    ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("192.168.1.50").desired_width(240.0));
+                    ui.end_row();
+                    if c.kind != Kind::Bambu {
+                        ui.label("Port");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut c.port).range(0..=65535));
+                            ui.label(RichText::new(if c.kind == Kind::Moonraker { "0: 7125" } else { "0: 80" }).weak());
+                        });
+                        ui.end_row();
+                    }
+                    if c.kind == Kind::Bambu {
+                        ui.label("Serial number");
+                        ui.add(egui::TextEdit::singleline(&mut c.serial).hint_text("01P00A...").desired_width(240.0));
+                        ui.end_row();
+                    }
+                    ui.label(if c.kind == Kind::Bambu { "Access code" } else { "API key" });
+                    ui.add(egui::TextEdit::singleline(&mut c.code).password(true).hint_text(if c.kind == Kind::Moonraker { "Only when it asks for one" } else { "" }).desired_width(240.0));
+                    ui.end_row();
+                    if c.kind == Kind::Bambu {
+                        ui.label("");
+                        ui.checkbox(&mut c.newer, "P2S, H2D, H2S or newer");
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(c.kind.about()).weak().size(11.0));
+                let free = w.job.is_none();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(free, egui::Button::new("Test Connection")).clicked() {
+                        test = Some(c.clone());
+                    }
+                    if ui.add_enabled(!c.name.trim().is_empty(), egui::Button::new("Save")).clicked() {
+                        save = Some(Some((*at, c.clone())));
+                    }
+                    if let Some(k) = *at {
+                        if ui.button("Delete").clicked() {
+                            delete = Some(k);
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+                ui.label(RichText::new("The access code or API key is kept on this computer, in Mendy CAD's settings.").weak().size(10.0));
+            }
+        }
+        if let Some(c) = test {
+            w.said = None;
+            w.job = Some(send::test(c));
+        }
+        if cancel {
+            w.edit = None;
+        }
+        if let Some(k) = delete {
+            w.saved.printers.remove(k);
+            w.saved.last = w.saved.last.min(w.saved.printers.len().saturating_sub(1));
+            save = Some(None);
+        }
+        if let Some(what) = save {
+            if let Some((at, c)) = what {
+                match at {
+                    Some(k) if k < w.saved.printers.len() => w.saved.printers[k] = c,
+                    _ => {
+                        w.saved.printers.push(c);
+                        w.saved.last = w.saved.printers.len() - 1;
+                    }
+                }
+            }
+            w.edit = None;
+            send::save(&w.saved);
+        }
+    });
+    if go {
+        if let Some(w) = ws.send.as_ref() {
+            send::save(&w.saved);
+            let i = w.saved.last;
+            send_now(ws, cad, i);
+        }
+    }
+    if !open || close {
+        if let Some(w) = ws.send.as_ref() {
+            send::save(&w.saved);
+        }
+        if ws.send.as_ref().is_none_or(|w| w.job.is_none()) {
+            ws.send = None;
+        }
     }
 }
 

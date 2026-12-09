@@ -6,6 +6,7 @@
 //! that layer only while it is open, so the model and its lines step aside
 //! without each system being told.
 
+pub mod send;
 pub mod slicer;
 pub mod ui;
 
@@ -93,6 +94,8 @@ impl ColorBy {
 pub enum After {
     Nothing,
     SaveGcode(std::path::PathBuf),
+    /// Send to Printer: to the printer saved at this place.
+    Send(usize),
 }
 
 /// Moving parts with the mouse.
@@ -141,6 +144,8 @@ pub struct PrintWs {
     pub editor: Option<Kind>,
     pub save_name: String,
     pub missing: bool,
+    /// The Send to Printer window, while it is open.
+    pub send: Option<send::SendUi>,
     pub drag: Option<Drag>,
     pub menu: Option<(bevy_egui::egui::Pos2, Option<u32>)>,
     pub undo: Vec<Plate>,
@@ -507,6 +512,7 @@ impl PrintWs {
             filament_ids: self.filament_ids(),
             colours: (0..n).map(|i| self.colour(i)).collect(),
             slice,
+            gcode_3mf: matches!(self.after, After::Send(i) if send::saved().printers.get(i).is_some_and(|c| c.kind.wants_3mf())),
             project,
             origin,
             key,
@@ -710,6 +716,7 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         editor: None,
         save_name: String::new(),
         missing: false,
+        send: None,
         drag: None,
         menu: None,
         undo: vec![],

@@ -4139,6 +4139,7 @@ dependencies = [
  "mendy-photo",
  "miniz_oxide 0.8.9",
  "rfd",
+ "rustls",
  "serde",
  "serde_json",
  "ureq",
