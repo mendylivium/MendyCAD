@@ -1493,6 +1493,7 @@ fn missing(ctx: &egui::Context, ws: &mut PrintWs) {
             }
             Found::No => {
                 ui.label(RichText::new("Not found yet.").color(WARN));
+                not_it(ui);
             }
         }
         ui.add_space(6.0);
@@ -1521,9 +1522,22 @@ fn missing(ctx: &egui::Context, ws: &mut PrintWs) {
     }
 }
 
+/// Why the program the user chose was not taken.
+fn not_it(ui: &mut egui::Ui) {
+    let Some(p) = slicer::chosen().slicer else { return };
+    let why = if cfg!(windows) {
+        format!("{} is not OrcaSlicer. Choose orca-slicer.exe in the folder OrcaSlicer was installed in (as C:\\Program Files\\OrcaSlicer), next to OrcaSlicer.dll.", p.display())
+    } else {
+        format!("{} did not answer as OrcaSlicer. Choose the OrcaSlicer program or AppImage, and allow it to run.", p.display())
+    };
+    ui.label(RichText::new(why).size(11.0).color(WARN));
+}
+
 /// The slicer program, chosen by the user.
 pub fn browse() -> Option<std::path::PathBuf> {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(windows, not(target_arch = "wasm32")))]
+    return rfd::FileDialog::new().set_title("The OrcaSlicer program").add_filter("OrcaSlicer", &["exe"]).set_directory(std::env::var_os("ProgramFiles").unwrap_or_default()).pick_file();
+    #[cfg(not(any(windows, target_arch = "wasm32")))]
     return rfd::FileDialog::new().set_title("The OrcaSlicer program").pick_file();
     #[cfg(target_arch = "wasm32")]
     None
@@ -1567,6 +1581,7 @@ pub fn options_page(ui: &mut egui::Ui) {
         }
         Found::No => {
             ui.label(RichText::new("OrcaSlicer was not found.").color(WARN));
+            not_it(ui);
         }
     }
     let c = slicer::chosen();

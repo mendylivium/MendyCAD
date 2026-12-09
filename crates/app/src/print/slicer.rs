@@ -135,6 +135,12 @@ pub fn own_presets() -> Option<PathBuf> {
 /// Runs it with `--help`: OrcaSlicer's first line names it and its version.
 pub fn check(program: &Path, before: &[String], how: &'static str) -> Option<Slicer> {
     let s = Slicer { program: program.to_path_buf(), before: before.to_vec(), version: String::new(), how };
+    // On Windows `--help` writes to a console of its own (it attaches or
+    // opens one), never to the pipe: OrcaSlicer is known by its DLL there,
+    // and its version read from the program's file.
+    if cfg!(windows) || program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        return windows_program(program).map(|version| Slicer { version, ..s });
+    }
     let mut c = s.command(&std::env::temp_dir());
     c.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().ok()?;
@@ -155,6 +161,44 @@ pub fn check(program: &Path, before: &[String], how: &'static str) -> Option<Sli
         return None;
     }
     Some(Slicer { version: first.trim_end_matches(':').to_string(), ..s })
+}
+
+/// OrcaSlicer on Windows: its program, given or the one in a given folder,
+/// with OrcaSlicer.dll beside it; its version from the program's file.
+fn windows_program(program: &Path) -> Option<String> {
+    let dir = program.parent()?;
+    let has_dll = std::fs::read_dir(dir).ok()?.flatten().any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("OrcaSlicer.dll"));
+    if !has_dll {
+        return None;
+    }
+    let version = std::fs::read(program).ok().and_then(|b| file_version(&b));
+    Some(version.map_or_else(|| "OrcaSlicer".to_string(), |v| format!("OrcaSlicer-{v}")))
+}
+
+/// The FILEVERSION of a Windows program (its VS_FIXEDFILEINFO), as "2.3.1".
+pub fn file_version(bytes: &[u8]) -> Option<String> {
+    const SIGNATURE: [u8; 4] = 0xFEEF_04BDu32.to_le_bytes();
+    let at = bytes.windows(4).position(|w| w == SIGNATURE)?;
+    let word = |i: usize| bytes.get(at + i..at + i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (ms, ls) = (word(8)?, word(12)?);
+    let mut parts = vec![ms >> 16, ms & 0xffff, ls >> 16];
+    if ls & 0xffff != 0 {
+        parts.push(ls & 0xffff);
+    }
+    Some(parts.iter().map(u32::to_string).collect::<Vec<_>>().join("."))
+}
+
+/// What the user chose: the program, or a folder (or shortcut target's
+/// folder) that holds it.
+fn chosen_program(p: &Path) -> PathBuf {
+    if p.is_dir() {
+        for name in ["orca-slicer.exe", "OrcaSlicer.exe", "orca-slicer", "OrcaSlicer"] {
+            if p.join(name).is_file() {
+                return p.join(name);
+            }
+        }
+    }
+    p.to_path_buf()
 }
 
 fn on_path(names: &[&str]) -> Vec<PathBuf> {
@@ -186,7 +230,7 @@ pub fn find_now() -> Option<Slicer> {
     if crate::platform::WEB {
         return None;
     }
-    if let Some(p) = chosen().slicer {
+    if let Some(p) = chosen().slicer.map(|p| chosen_program(&p)) {
         let how = if p.to_string_lossy().to_lowercase().ends_with(".appimage") { "AppImage" } else { "Program" };
         if let Some(s) = check(&p, &[], how) {
             return Some(s);
@@ -467,6 +511,40 @@ fn step_of(note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program file with a VS_FIXEDFILEINFO of version 2.3.1.0.
+    fn exe_of_version() -> Vec<u8> {
+        let mut b = b"MZ....some code....".to_vec();
+        b.extend(0xFEEF_04BDu32.to_le_bytes());
+        b.extend(0x0001_0000u32.to_le_bytes());
+        b.extend(((2u32 << 16) | 3).to_le_bytes());
+        b.extend((1u32 << 16).to_le_bytes());
+        b.extend([0u8; 40]);
+        b
+    }
+
+    #[test]
+    fn the_version_of_a_windows_program_is_read_from_its_file() {
+        assert_eq!(file_version(&exe_of_version()).as_deref(), Some("2.3.1"));
+        assert_eq!(file_version(b"MZ no version here"), None);
+    }
+
+    #[test]
+    fn orca_on_windows_is_known_by_its_dll_not_by_its_help() {
+        let dir = std::env::temp_dir().join(format!("mendy-orca-win-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("orca-slicer.exe");
+        std::fs::write(&exe, exe_of_version()).unwrap();
+        // Without its DLL it is some other program.
+        assert!(check(&exe, &[], "Program").is_none());
+        std::fs::write(dir.join("OrcaSlicer.dll"), b"MZ").unwrap();
+        let s = check(&exe, &[], "Program").unwrap();
+        assert_eq!(s.version, "OrcaSlicer-2.3.1");
+        // The folder chosen instead of the program.
+        assert_eq!(chosen_program(&dir), exe);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_program_that_is_not_orca_is_not_taken() {
