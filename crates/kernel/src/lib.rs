@@ -273,6 +273,10 @@ pub struct Kernel {
     last: State,
     /// Parts of the open assembly.
     assembled: HashMap<u32, assembly::Built>,
+    /// Whole parts built for assemblies, by the hash of all their features,
+    /// so that each is built once however many assemblies, subassemblies and
+    /// groups ask for it (the feature cache keeps only the last few parts).
+    part_states: HashMap<u64, (u64, State)>,
     times: HashMap<FeatureId, f64>,
     /// Mass properties of `last`, once they were asked for.
     props: std::cell::RefCell<Option<Vec<extra::BodyProps>>>,

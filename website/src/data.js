@@ -59,6 +59,22 @@ export const areas = [
 // Whole projects made in the program, from the first sketch to the drawing.
 export const projects = [
   {
+    id: 'jeepney-engine',
+    kind: 'Assembly, motion and drawing',
+    title: 'Jeepney diesel engine',
+    text: 'A four-cylinder direct-injection diesel of our own design, sized like the second-hand truck engines that power most Philippine jeepneys. A crankshaft with its rods and pistons, a camshaft in the block driven by gears, tappets, pushrods and rockers that open the valves in the firing order 1-3-4-2, an in-line injection pump with its lines and injectors, both manifolds, the oil pan and filter, and a belt that turns the water pump, the fan and the alternator. The block and head are see-through to show the valve train moving.',
+    facts: [
+      ['Size', '102 mm bore, 100 mm stroke, 3,268 cc'],
+      ['Parts', '50 parts, 160 components, 202 mates'],
+      ['Used', 'Cam and gear mates, patterns, sweeps, Hardware, motion study, A1 drawing with sections and a bill of materials'],
+    ],
+    label: 'A four-cylinder jeepney diesel engine turning, its block and head see-through: pistons, crankshaft, gears and valves moving',
+    shots: [
+      { id: 'jeepney-drawing', alt: 'An A1 general arrangement drawing of the jeepney engine with four views, a bill of materials and balloons', title: 'Drawing', w: 1600, h: 968 },
+      { id: 'jeepney-app', alt: 'The jeepney diesel engine assembly and its feature tree in Mendy CAD', title: 'In the program', w: 1600, h: 968 },
+    ],
+  },
+  {
     id: 'engine',
     kind: 'Assembly, motion and drawing',
     title: 'Single-cylinder four-stroke engine',

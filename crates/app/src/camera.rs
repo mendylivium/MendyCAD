@@ -39,7 +39,10 @@ impl CadCamera {
     }
 
     pub fn animate_to(&mut self, target: Vec3, rot: Quat, scale: f32) {
-        self.previous.push((self.target, self.rot, self.scale));
+        // Previous View goes back to a view that was reached, not to one
+        // halfway through a turn.
+        let was = self.anim.map_or((self.target, self.rot, self.scale), |a| a.to);
+        self.previous.push(was);
         if self.previous.len() > 20 {
             self.previous.remove(0);
         }
@@ -250,19 +253,22 @@ pub fn navigate(
     // Alt+Left / Alt+Right turn the model clockwise / counterclockwise.
     if layout.keyboard_free && cad.sketch.as_ref().is_none_or(|s| s.modify.is_none()) {
         let step = if shift { std::f32::consts::FRAC_PI_2 } else { 15f32.to_radians() };
-        let up = cam.rot * Vec3::Y;
-        let right = cam.rot * Vec3::X;
-        let toward_eye = -cam.forward();
+        // A key pressed while the view still turns goes on from where that
+        // turn ends, so quick presses add up and lose nothing.
+        let (base_t, base_q, base_s) = cam.anim.map_or((cam.target, cam.rot, cam.scale), |a| a.to);
+        let up = base_q * Vec3::Y;
+        let right = base_q * Vec3::X;
+        let toward_eye = base_q * Vec3::Z;
         let pressed = |k| keys.just_pressed(k);
         let (l, rt, u, d) = (pressed(KeyCode::ArrowLeft), pressed(KeyCode::ArrowRight), pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
         if ctrl && !alt && (l || rt) {
             let fine = 10f32.to_radians();
             let r = Quat::from_axis_angle(up, if l { -fine } else { fine });
-            let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
+            let (t, q, s) = (pivot + r * (base_t - pivot), (r * base_q).normalize(), base_s);
             cam.animate_to(t, q, s);
         } else if ctrl {
             // A tenth of the view each time; the model goes the way of the arrow.
-            let size = layout.viewport.size().max(Vec2::ONE) * cam.scale * 0.1;
+            let size = layout.viewport.size().max(Vec2::ONE) * base_s * 0.1;
             let mut shift_by = Vec3::ZERO;
             if u {
                 shift_by -= up * size.y;
@@ -271,7 +277,7 @@ pub fn navigate(
                 shift_by += up * size.y;
             }
             if shift_by != Vec3::ZERO {
-                let (t, q, s) = (cam.target + shift_by, cam.rot, cam.scale);
+                let (t, q, s) = (base_t + shift_by, base_q, base_s);
                 cam.animate_to(t, q, s);
             }
         } else {
@@ -299,7 +305,7 @@ pub fn navigate(
                 }
             }
             if let Some(r) = r {
-                let (t, q, s) = (pivot + r * (cam.target - pivot), (r * cam.rot).normalize(), cam.scale);
+                let (t, q, s) = (pivot + r * (base_t - pivot), (r * base_q).normalize(), base_s);
                 cam.animate_to(t, q, s);
             }
         }

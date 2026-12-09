@@ -30,7 +30,7 @@ fn at(s: &Solid, p: &Pose) -> Solid {
 impl Kernel {
     /// The solids of a part, or of its opposite hand (mirrored about x = 0).
     fn part_state(&mut self, doc: &Document, flip: bool) -> State {
-        let mut state = self.build(doc, &hashes(doc, doc.active_len()));
+        let mut state = self.whole_part(doc);
         state.surf.clear();
         state.surf_info.clear();
         // Bodies hidden in the part do not show in the assembly either.
@@ -42,6 +42,30 @@ impl Kernel {
         if flip {
             state.body = state.body.iter().map(|s| s.clone().mirror(cadrum::DVec3::ZERO, cadrum::DVec3::X)).collect();
             state.info.iter_mut().for_each(|i| i.center.x = -i.center.x);
+        }
+        state
+    }
+
+    /// A part with all its features, built once while it stays the same.
+    fn whole_part(&mut self, doc: &Document) -> State {
+        let h = hashes(doc, doc.active_len());
+        let Some(&key) = h.last() else { return self.build(doc, &h) };
+        self.clock += 1;
+        let clock = self.clock;
+        if let Some(e) = self.part_states.get_mut(&key) {
+            e.0 = clock;
+            return e.1.share();
+        }
+        let state = self.build(doc, &h);
+        self.part_states.insert(key, (clock, state.share()));
+        // Forget the parts not asked for longest.
+        const ROOM: usize = 400;
+        if self.part_states.len() > ROOM {
+            let mut age: Vec<(u64, u64)> = self.part_states.iter().map(|(h, e)| (e.0, *h)).collect();
+            age.sort_unstable();
+            for (_, h) in &age[..age.len() - ROOM] {
+                self.part_states.remove(h);
+            }
         }
         state
     }

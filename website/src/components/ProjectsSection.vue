@@ -16,7 +16,7 @@ async function open(s) {
   <section id="projects" class="border-y border-base-300 bg-base-200">
     <div class="wrap py-14 lg:py-20">
       <h2 class="h2">Made in Mendy CAD</h2>
-      <p class="mt-3 max-w-[62ch] text-lg">Two whole projects, from the first sketch to the drawing. Every part keeps its feature tree, so any size can still change.</p>
+      <p class="mt-3 max-w-[62ch] text-lg">Whole projects, from the first sketch to the drawing. Every part keeps its feature tree, so any size can still change.</p>
       <article v-for="(p, i) in projects" :key="p.id" class="mt-12 grid items-start gap-6 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-10">
         <ClipVideo :id="`project-${p.id}`" :label="p.label" :class="{ 'lg:order-last': i % 2 }" />
         <div class="min-w-0">

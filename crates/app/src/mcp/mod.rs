@@ -362,6 +362,8 @@ mod jeepney_asm;
 #[cfg(test)]
 mod jeepney_chassis;
 #[cfg(test)]
+mod jeepney_body;
+#[cfg(test)]
 mod showcase;
 
 #[cfg(test)]
