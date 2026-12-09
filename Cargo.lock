@@ -4148,12 +4148,13 @@ dependencies = [
 
 [[package]]
 name = "mendy-cad"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "bevy",
  "bevy_egui",
  "glam 0.33.12",
  "mendy-document",
+ "mendy-gear-generator",
  "mendy-kernel",
  "mendy-photo",
  "miniz_oxide 0.8.9",
@@ -4167,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "glam 0.33.12",
  "miniz_oxide 0.8.9",
@@ -4177,8 +4178,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mendy-gear-generator"
+version = "0.8.7"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "mendy-kernel"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "cadrum",
  "glam 0.33.12",
@@ -4189,14 +4197,14 @@ dependencies = [
 
 [[package]]
 name = "mendy-meshfit"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "mendy-photo"
-version = "0.8.6"
+version = "0.8.7"
 dependencies = [
  "glam 0.33.12",
  "mendy-document",

@@ -54,7 +54,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release --locked -p mendy-cad
+        run: cargo build --release --locked -p mendy-cad -p mendy-gear-generator
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -62,6 +62,8 @@ jobs:
           mkdir -p dist pkg/mendy-cad
           cp target/release/mendy-cad pkg/mendy-cad/
           cp -r packaging/linux/install.sh packaging/linux/icons pkg/mendy-cad/
+          mkdir -p pkg/mendy-cad/plugins/gear-generator
+          cp target/release/gear-generator plugins/gear-generator/plugin.json pkg/mendy-cad/plugins/gear-generator/
           tar -C pkg -czf dist/mendy-cad-${{ matrix.name }}.tar.gz mendy-cad
 
       - name: Package (Windows)
@@ -69,7 +71,11 @@ jobs:
         shell: pwsh
         run: |
           mkdir dist
-          Compress-Archive target/release/mendy-cad.exe dist/mendy-cad-${{ matrix.name }}.zip
+          $zip = Join-Path $PWD 'zip'
+          New-Item -ItemType Directory -Force -Path "$zip\plugins\gear-generator" | Out-Null
+          Copy-Item target/release/mendy-cad.exe $zip
+          Copy-Item target/release/gear-generator.exe, plugins/gear-generator/plugin.json "$zip\plugins\gear-generator"
+          Compress-Archive -Path "$zip\*" -DestinationPath dist/mendy-cad-${{ matrix.name }}.zip
 
       - name: Installer (Windows)
         if: runner.os == 'Windows'
@@ -83,6 +89,8 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
           if (-not $crt) { throw 'The Visual C++ runtime was not found.' }
+          New-Item -ItemType Directory -Force -Path "$pkg\plugins\gear-generator" | Out-Null
+          Copy-Item target/release/gear-generator.exe, plugins/gear-generator/plugin.json "$pkg\plugins\gear-generator"
           foreach ($n in 'msvcp140', 'msvcp140_1', 'msvcp140_2', 'vcruntime140', 'vcruntime140_1') { Copy-Item -Path "$($crt.FullName)\$n.dll" -Destination $pkg }
           Get-ChildItem $pkg | Format-Table Name, Length
           if (-not (Test-Path (Join-Path $pkg 'mendy-cad.exe'))) { throw "mendy-cad.exe is not in $pkg." }

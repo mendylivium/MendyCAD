@@ -99,6 +99,11 @@ Section "${APP}" Main
   ; The Visual C++ runtime, so that nothing else must be installed.
   File /nonfatal "${SOURCE}\*.dll"
   File "/oname=LICENSE.txt" "..\..\LICENSE.txt"
+  ; The plugins that come with it.
+  RMDir /r "$INSTDIR\plugins"
+  SetOutPath "$INSTDIR\plugins"
+  File /nonfatal /r "${SOURCE}\plugins\*.*"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\mendy-cad.exe"
 
@@ -138,6 +143,7 @@ Section "Uninstall"
   Delete "$INSTDIR\vccorlib140.dll"
   Delete "$INSTDIR\vcruntime140*.dll"
   Delete "$INSTDIR\uninstall.exe"
+  RMDir /r "$INSTDIR\plugins"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"

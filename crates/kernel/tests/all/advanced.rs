@@ -116,7 +116,8 @@ fn vol(d: &Document, want: f64, tol: f64) {
     d.add_feature(FeatureKind::Sweep { profile: p, path: h, cut: false });
     let o = Kernel::new().rebuild(&d, None);
     assert!(o.errors.is_empty(), "{:?}", o.errors);
-    assert_eq!(o.curves[&h].len(), 1);
+    // One edge a turn: one long edge is approximated too loosely for booleans.
+    assert_eq!(o.curves[&h].len(), 3);
     let length = 3. * ((40. * PI).powi(2) + 100.).sqrt();
     assert!((o.volume - 4. * PI * length).abs() < 0.03 * o.volume, "{} vs {}", o.volume, 4. * PI * length);
 }

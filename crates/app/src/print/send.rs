@@ -39,7 +39,7 @@ impl Kind {
 
     pub fn about(self) -> &'static str {
         match self {
-            Kind::Bambu => "X1, P1, A1, P2S, H2D... On the printer: Settings > WLAN > LAN Only Mode and Developer Mode on. The access code and serial number are shown there too.",
+            Kind::Bambu => "X1, P1, A1, P2S, H2D... On the printer: Settings > WLAN > LAN Only Mode and Developer Mode on. The access code is shown there too; the serial number is read from the printer.",
             Kind::Moonraker => "Elegoo Neptune 4 / Pro / Max, Creality Ender-3 V3 KE, K1, Sovol, Voron: printers with Klipper, Fluidd or Mainsail. Port 7125 unless set otherwise.",
             Kind::OctoPrint => "A printer (as an Ender-3 on Marlin) run by OctoPrint. The API key is in OctoPrint: Settings > Application Keys.",
         }
@@ -61,7 +61,8 @@ pub struct Connection {
     pub host: String,
     /// 0: the usual one.
     pub port: u16,
-    /// Bambu: the serial number (for its MQTT topics).
+    /// Bambu: the serial number (for its MQTT topics); empty: read from the
+    /// printer's certificate.
     pub serial: String,
     /// Bambu: the access code; Moonraker or OctoPrint: the API key.
     pub code: String,
@@ -81,7 +82,6 @@ impl Connection {
         }
         match self.kind {
             Kind::Bambu if self.code.trim().is_empty() => Some("the access code"),
-            Kind::Bambu if self.serial.trim().is_empty() => Some("the serial number"),
             Kind::OctoPrint if self.code.trim().is_empty() => Some("the API key"),
             _ => None,
         }
@@ -239,8 +239,7 @@ fn read_trays(c: &Connection) -> Result<Vec<Tray>, String> {
     if let Some(m) = c.missing() {
         return Err(format!("Enter {m} of {}.", c.name));
     }
-    let mut s = mqtt_connect(c)?;
-    let serial = c.serial.trim();
+    let (mut s, serial) = mqtt_connect(c)?;
     s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
     let ask = serde_json::json!({"pushing": {"sequence_id": "0", "command": "pushall"}}).to_string();
     s.write_all(&mqtt_publish_packet(&format!("device/{serial}/request"), ask.as_bytes())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
@@ -377,10 +376,10 @@ fn check(c: &Connection, tell: &dyn Fn(&str)) -> Result<String, String> {
     match c.kind {
         Kind::Bambu => {
             tell("Connecting to the printer");
-            let mut s = mqtt_connect(c)?;
+            let (mut s, serial) = mqtt_connect(c)?;
             let _ = s.write_all(&[0xE0, 0x00]);
             let _ = s.flush();
-            Ok("The printer answered: the access code is right.".into())
+            Ok(format!("The printer answered: the access code is right. Serial number {serial}."))
         }
         Kind::Moonraker => {
             let text = get(&format!("{}/printer/info", base(c, 7125)), c)?;
@@ -473,21 +472,34 @@ fn post_file(url: &str, c: &Connection, fields: &[(&str, String)], name: &str, b
 // ---- TLS for Bambu ----
 
 /// Bambu printers have certificates of their own maker, not of a known
-/// one: on the local network, the access code is what is checked.
+/// one: on the local network, the access code is what is checked. Some are
+/// X.509 version 1, which the signature check cannot read; as the
+/// certificate is not trusted anyway, such a signature is taken as it is.
+/// The certificate's common name is the printer's serial number: kept.
 #[derive(Debug)]
-struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
+struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>, Arc<std::sync::Mutex<Option<String>>>);
+
+impl AnyCertificate {
+    fn checked(r: Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error>) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        match r {
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::Other(_) | rustls::CertificateError::BadEncoding)) => Ok(rustls::client::danger::HandshakeSignatureValid::assertion()),
+            r => r,
+        }
+    }
+}
 
 impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
-    fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(&self, cert: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        *self.1.lock().unwrap() = common_name(cert);
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        Self::checked(rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms))
     }
 
     fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        Self::checked(rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms))
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -498,14 +510,38 @@ impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
 /// One TLS setup for both FTP channels: the data channel must resume the
 /// control channel's session, as the printer's FTP server asks.
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    Ok(tls_config_seen()?.0)
+}
+
+/// The setup, and where the common name of the printer's certificate is put.
+fn tls_config_seen() -> Result<(Arc<rustls::ClientConfig>, Arc<std::sync::Mutex<Option<String>>>), String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let seen = Arc::new(std::sync::Mutex::new(None));
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+        .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider, seen.clone())))
         .with_no_client_auth();
-    Ok(Arc::new(config))
+    Ok((Arc::new(config), seen))
+}
+
+/// The common name of a certificate's subject (the last one in it; the
+/// issuer's comes first), when it is short text.
+pub fn common_name(der: &[u8]) -> Option<String> {
+    const CN: [u8; 5] = [0x06, 0x03, 0x55, 0x04, 0x03];
+    let at = der.windows(5).rposition(|w| w == CN)? + 5;
+    let (tag, len) = (*der.get(at)?, *der.get(at + 1)? as usize);
+    if !matches!(tag, 0x0c | 0x13 | 0x16) || len >= 0x80 {
+        return None;
+    }
+    let text = std::str::from_utf8(der.get(at + 2..at + 2 + len)?).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A serial number as Bambu Lab's: letters and digits only.
+fn serial_like(s: &str) -> bool {
+    s.len() >= 8 && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
@@ -691,8 +727,15 @@ fn mqtt_read(s: &mut Tls) -> std::io::Result<(u8, Vec<u8>)> {
     Ok((head[0], rest))
 }
 
-fn mqtt_connect(c: &Connection) -> Result<Tls, String> {
-    let mut s = tls(&tls_config()?, c.host.trim(), bambu_ports().1)?;
+/// Connected and logged in; with the serial number given, or else the one
+/// in the printer's certificate.
+fn mqtt_connect(c: &Connection) -> Result<(Tls, String), String> {
+    let (config, seen) = tls_config_seen()?;
+    let mut s = tls(&config, c.host.trim(), bambu_ports().1)?;
+    let serial = match c.serial.trim() {
+        "" => seen.lock().unwrap().clone().filter(|n| serial_like(n)).ok_or("The printer's serial number could not be read from it: enter it (Settings > Device on the printer).")?,
+        given => given.to_string(),
+    };
     let id = format!("mendy-cad-{}", std::process::id());
     s.write_all(&mqtt_connect_packet(&id, "bblp", c.code.trim())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
     let (head, rest) = mqtt_read(&mut s).map_err(|e| format!("The printer did not answer on MQTT ({e}). Is Developer Mode on?"))?;
@@ -700,7 +743,7 @@ fn mqtt_connect(c: &Connection) -> Result<Tls, String> {
         return Err("The printer answered MQTT with something unexpected.".into());
     }
     match rest[1] {
-        0 => Ok(s),
+        0 => Ok((s, serial)),
         4 | 5 => Err("The printer refused the access code. It is on the printer's screen: Settings > WLAN.".into()),
         n => Err(format!("The printer refused the connection ({n}).")),
     }
@@ -732,8 +775,7 @@ pub fn print_message(c: &Connection, name: &str, o: Options, mapping: &[i32]) ->
 
 /// Starts the print; what the printer answered to it, when it did.
 fn mqtt_print(c: &Connection, name: &str, o: Options, mapping: &[i32]) -> Result<Option<String>, String> {
-    let mut s = mqtt_connect(c)?;
-    let serial = c.serial.trim();
+    let (mut s, serial) = mqtt_connect(c)?;
     s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
     let msg = print_message(c, name, o, mapping).to_string();
     s.write_all(&mqtt_publish_packet(&format!("device/{serial}/request"), msg.as_bytes())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
@@ -780,6 +822,16 @@ mod tests {
         let p = mqtt_publish_packet("t", &[b'x'; 300]);
         assert_eq!(&p[..3], &[0x30, (303 % 128) as u8 | 0x80, (303 / 128) as u8]);
         assert_eq!(p.len(), 3 + 303);
+    }
+
+    #[test]
+    fn the_serial_number_is_the_common_name() {
+        // The subject's name comes after the issuer's.
+        let name = |n: &[u8]| [&[0x31, n.len() as u8 + 9, 0x30, n.len() as u8 + 7, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, n.len() as u8][..], n].concat();
+        let der = [&[0x30, 0x00][..], &name(b"BBL Device CA"), &[0x05, 0x00], &name(b"01P00A123456789")].concat();
+        assert_eq!(common_name(&der).as_deref(), Some("01P00A123456789"));
+        assert!(serial_like("01P00A123456789") && !serial_like("BBL Device CA"));
+        assert_eq!(common_name(&[1, 2, 3]), None);
     }
 
     #[test]
@@ -835,7 +887,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("p.gcode.3mf");
         std::fs::write(&file, vec![7u8; 300_000]).unwrap();
-        let mut c = Connection { name: "P1S".into(), kind: Kind::Bambu, host: "127.0.0.1".into(), serial: "01P00TEST".into(), code: "12345678".into(), ..Default::default() };
+        let mut c = Connection { name: "P1S".into(), kind: Kind::Bambu, host: "127.0.0.1".into(), code: "12345678".into(), ..Default::default() };
+        // No serial number given: the one in the printer's certificate.
+        assert_eq!(mqtt_connect(&c).unwrap().1, "01P00TEST");
         let trays = read_trays(&c).unwrap();
         assert_eq!(trays.iter().map(|t| (t.slot, t.kind.as_str(), t.colour.as_str())).collect::<Vec<_>>(), [(0, "PLA", "#F4EE2A"), (1, "PETG", "#0A2989")]);
         let o = Options { use_ams: true, ..Options::default() };

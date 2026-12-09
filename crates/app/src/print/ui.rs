@@ -540,7 +540,7 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
                     }
                     if c.kind == Kind::Bambu {
                         ui.label("Serial number");
-                        ui.add(egui::TextEdit::singleline(&mut c.serial).hint_text("01P00A...").desired_width(240.0));
+                        ui.add(egui::TextEdit::singleline(&mut c.serial).hint_text("Read from the printer").desired_width(240.0)).on_hover_text("Left empty, it is read from the printer's certificate. On the printer: Settings > Device.");
                         ui.end_row();
                     }
                     ui.label(if c.kind == Kind::Bambu { "Access code" } else { "API key" });

@@ -1229,6 +1229,26 @@ fn region_edges(r: &Region, frame: &Frame, offset: DVec3) -> Result<Vec<Edge>, S
     Ok(v)
 }
 
+/// A helix from `o` along `axis`, starting towards `x`: one edge a turn.
+/// Each is its own exact curve; one long edge is approximated loosely, and
+/// a solid swept along it then fails in booleans.
+pub(crate) fn helix_edges(radius: f64, pitch: f64, revolutions: f64, axis: DVec3, x: DVec3, o: DVec3) -> Result<Vec<Edge>, String> {
+    let whole = revolutions.floor() as usize;
+    let rest = revolutions - whole as f64;
+    let mut v = vec![];
+    let turn = if whole > 0 { Some(Edge::helix(radius, pitch, pitch, k(axis), k(x)).map_err(|e| format!("{e:?}"))?) } else { None };
+    for i in 0..whole {
+        v.push(turn.as_ref().unwrap().clone().translate(k(o + axis * (pitch * i as f64))));
+    }
+    if rest > 1e-6 {
+        v.push(Edge::helix(radius, pitch, pitch * rest, k(axis), k(x)).map_err(|e| format!("{e:?}"))?.translate(k(o + axis * (pitch * whole as f64))));
+    }
+    if v.is_empty() {
+        return Err("Pitch and revolutions must be greater than zero.".into());
+    }
+    Ok(v)
+}
+
 fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
     if solids.len() <= 1 {
         return Ok(solids);
@@ -2005,12 +2025,12 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             let t = start_deg.to_radians();
             let x = frame.x * t.cos() + frame.y * t.sin();
             let o = frame.to_world(center);
-            let mut e = Edge::helix(radius, *pitch, *pitch * *revolutions, k(axis), k(x)).map_err(|e| format!("{e:?}"))?.translate(k(o));
+            let mut e = helix_edges(radius, *pitch, *revolutions, axis, x, o)?;
             // OpenCascade's helix is right-handed (counter-clockwise going up).
             if *clockwise {
-                e = e.mirror(k(o), k(axis.cross(x)));
+                e = e.into_iter().map(|e| e.mirror(k(o), k(axis.cross(x)))).collect();
             }
-            state.paths.insert(f.id, vec![e]);
+            state.paths.insert(f.id, e);
             Ok(())
         }
         FeatureKind::Sweep { profile: prof, path, cut } => {
@@ -2021,7 +2041,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             let (spine, up) = sweep_path(doc, state, *path, near)?;
             let one = |l: &profile::Loop| -> Result<Solid, String> {
                 let edges: Vec<Edge> = l.iter().map(|s| seg_edges(s, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
-                Solid::sweep(&edges, &spine, ProfileOrient::Up(k(up))).map_err(|e| format!("The profile could not be swept along the path: {e:?}"))
+                let orient = if up.length() < 1e-9 { ProfileOrient::Torsion } else { ProfileOrient::Up(k(up)) };
+                Solid::sweep(&edges, &spine, orient).map_err(|e| format!("The profile could not be swept along the path: {e:?}"))
             };
             let mut tool = vec![];
             for r in &regions {

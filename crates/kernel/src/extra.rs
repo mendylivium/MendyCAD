@@ -763,16 +763,16 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
         return Err("The pitch does not suit this diameter.".into());
     }
     let start = o - axis * pitch;
-    let mut spine = Edge::helix(r, pitch, length + pitch, k(axis), k(x)).map_err(|e| format!("{e:?}"))?.translate(k(start));
+    let mut spine = crate::helix_edges(r, pitch, (length + pitch) / pitch, axis, x, start)?;
     if left {
-        spine = spine.mirror(k(start), k(axis.cross(x)));
+        spine = spine.into_iter().map(|e| e.mirror(k(start), k(axis.cross(x)))).collect();
     }
     let s = if shaft { 1.0 } else { -1.0 };
     let c = start + x * r;
     let (open, w) = (pitch * 0.1, pitch * 0.46);
     let corner = [c + x * (s * open) + axis * w, c - x * (s * depth), c + x * (s * open) - axis * w];
     let prof: Vec<Edge> = (0..3).map(|i| Edge::line(k(corner[i]), k(corner[(i + 1) % 3])).map_err(|e| format!("{e:?}"))).collect::<Result<_, _>>()?;
-    let cut = Solid::sweep(&prof, &[spine], ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
+    let cut = Solid::sweep(&prof, &spine, ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
     let tool = vec![cut];
     apply_to(state, &tool, Op::Cut)?;
     state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));

@@ -8,6 +8,8 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$HOME/.local/bin/mendy-cad
+# The plugins that come with it (Gear Generator), where it looks for them.
+plugins=$HOME/.local/lib/mendy-cad/plugins
 entry=$data/applications/mendy-cad.desktop
 sizes="16 24 32 48 64 128 256 512"
 
@@ -18,6 +20,7 @@ refresh() {
 
 if [ "${1:-}" = "--remove" ]; then
     rm -f "$bin" "$entry"
+    rm -rf "$plugins"
     for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/mendy-cad.png"; done
     refresh
     echo "Mendy CAD was removed."
@@ -32,6 +35,11 @@ else
     mkdir -p "$(dirname "$bin")"
     install -m 755 "$here/mendy-cad" "$bin"
     program=$bin
+    if [ -d "$here/plugins" ]; then
+        rm -rf "$plugins"
+        mkdir -p "$plugins"
+        cp -R "$here/plugins/." "$plugins/"
+    fi
 fi
 
 mkdir -p "$data/applications"

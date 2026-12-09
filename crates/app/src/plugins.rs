@@ -16,6 +16,11 @@
 //! `{"progress": 0.4, "message": "..."}` while it works, then
 //! `{"ok": true, "message": "...", "files": ["..."]}` or `{"error": "..."}`.
 //! Other lines are kept as its log. Nothing runs in the browser.
+//!
+//! A command with `inputs` first asks for them in a dialog and sends them as
+//! `"inputs": {id: value}`. An answer with `"part": {"name", "steps": [{"tool",
+//! "args"}]}` makes a new part from Mendy's modelling commands (as the AI
+//! uses them), one step a frame, in a tab of its own.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -56,6 +61,50 @@ pub struct PluginCommand {
     pub format: String,
     #[serde(default)]
     pub about: String,
+    /// Asked for in a dialog before the program runs.
+    #[serde(default)]
+    pub inputs: Vec<Input>,
+}
+
+/// A value a command asks for.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Input {
+    pub id: String,
+    pub label: String,
+    /// "number" (the default), "integer", "choice" or "bool".
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub default: serde_json::Value,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// Shown after a number, like "mm" or "°".
+    #[serde(default)]
+    pub unit: String,
+    /// The choices of a "choice".
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub about: String,
+    /// Shown only while each named input has one of these values.
+    #[serde(default)]
+    pub show: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl Input {
+    fn first(&self) -> serde_json::Value {
+        match self.kind.as_str() {
+            "choice" => self.default.as_str().filter(|d| self.options.iter().any(|o| o == d)).or(self.options.first().map(String::as_str)).unwrap_or_default().into(),
+            "bool" => self.default.as_bool().unwrap_or(false).into(),
+            "integer" => (self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).round() as i64).into(),
+            _ => self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).into(),
+        }
+    }
+
+    /// Whether it is asked for, with these values.
+    pub fn shown(&self, values: &serde_json::Map<String, serde_json::Value>) -> bool {
+        self.show.iter().all(|(k, allowed)| values.get(k).and_then(|v| v.as_str()).is_some_and(|v| allowed.iter().any(|a| a == v)))
+    }
 }
 
 impl PluginCommand {
@@ -97,13 +146,38 @@ struct Found {
 
 thread_local! {
     static FOUND: RefCell<Found> = RefCell::default();
-    static ASKED: RefCell<Option<(usize, usize)>> = const { RefCell::new(None) };
+    static ASKED: RefCell<Option<(usize, usize, Option<serde_json::Map<String, serde_json::Value>>)>> = const { RefCell::new(None) };
+    static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
+    /// The values last given to each command, by plugin and command.
+    static GIVEN: RefCell<std::collections::HashMap<(String, String), serde_json::Map<String, serde_json::Value>>> = RefCell::default();
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
 }
 
 /// Where plugins are put.
 pub fn folder() -> Option<PathBuf> {
     Some(crate::recent::dir()?.join("plugins"))
+}
+
+/// The folders read: the user's, those that came with Mendy (next to the
+/// program) and those named by MENDY_PLUGINS.
+fn folders() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = folder().into_iter().collect();
+    if let Some(bin) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        v.push(bin.join("plugins"));
+        // Linux, installed in ~/.local/bin by install.sh.
+        v.push(bin.join("../lib/mendy-cad/plugins"));
+    }
+    if let Some(more) = std::env::var_os("MENDY_PLUGINS") {
+        v.extend(std::env::split_paths(&more));
+    }
+    let mut seen = vec![];
+    v.retain(|d| {
+        let key = d.canonicalize().unwrap_or_else(|_| d.clone());
+        let new = !seen.contains(&key);
+        seen.push(key);
+        new
+    });
+    v
 }
 
 /// The plugins in a folder, sorted by name, and the folders that are not.
@@ -138,9 +212,18 @@ fn with_found<R>(f: impl FnOnce(&Found) -> R) -> R {
         let mut found = found.borrow_mut();
         if !found.read {
             found.read = true;
-            if let Some(dir) = folder() {
-                (found.plugins, found.broken) = read_folder(&dir);
+            (found.plugins, found.broken) = (vec![], vec![]);
+            for dir in folders() {
+                let (p, b) = read_folder(&dir);
+                // One of the user's comes before one of the same name that came with Mendy.
+                for p in p {
+                    if !found.plugins.iter().any(|q| q.manifest.name == p.manifest.name) {
+                        found.plugins.push(p);
+                    }
+                }
+                found.broken.extend(b);
             }
+            found.plugins.sort_by_key(|p| p.manifest.name.to_lowercase());
         }
         f(&found)
     })
@@ -165,7 +248,7 @@ pub fn menu_items(ui: &mut egui::Ui, post_process: bool) -> bool {
             }
             let tip = if cmd.about.is_empty() { format!("Plugin: {}", plugin.manifest.name) } else { format!("{}\nPlugin: {}", cmd.about, plugin.manifest.name) };
             if crate::icons::menu_item_on(ui, !busy(), &cmd.title).on_hover_text(tip).clicked() {
-                ASKED.with(|a| *a.borrow_mut() = Some((p, c)));
+                ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
                 chosen = true;
                 ui.close();
             }
@@ -194,6 +277,8 @@ pub struct Said {
 pub struct Done {
     pub message: String,
     pub files: Vec<PathBuf>,
+    /// A part to make: its name and steps.
+    pub part: Option<serde_json::Value>,
 }
 
 impl Said {
@@ -220,7 +305,8 @@ impl Said {
         }
         if o.get("ok").and_then(|v| v.as_bool()) == Some(true) {
             let files = o.get("files").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str()).map(|f| work.join(f)).collect()).unwrap_or_default();
-            self.done = Some(Ok(Done { message: self.message.clone(), files }));
+            let part = o.get("part").filter(|p| p.is_object()).cloned();
+            self.done = Some(Ok(Done { message: self.message.clone(), files, part }));
         }
     }
 
@@ -235,7 +321,7 @@ impl Said {
         }
         let tail = self.log.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join("\n");
         self.done = Some(match status {
-            Ok(s) if s.success() => Ok(Done { message: if self.message.is_empty() { "Done.".into() } else { self.message.clone() }, files: vec![] }),
+            Ok(s) if s.success() => Ok(Done { message: if self.message.is_empty() { "Done.".into() } else { self.message.clone() }, files: vec![], part: None }),
             Ok(s) => Err(format!("The program ended with {s}.{}", if tail.is_empty() { String::new() } else { format!("\n\n{tail}") })),
             Err(e) => Err(e),
         });
@@ -264,10 +350,17 @@ impl Running {
     }
 }
 
-/// The program of a plugin: a relative one found in its folder first.
+/// The program of a plugin: a relative one found in its folder first (on
+/// Windows also with .exe after it).
 fn program(plugin: &Plugin) -> PathBuf {
     let p = PathBuf::from(&plugin.manifest.run[0]);
     let own = plugin.dir.join(&p);
+    if cfg!(windows) && p.extension().is_none() {
+        let exe = own.with_extension("exe");
+        if exe.is_file() {
+            return exe;
+        }
+    }
     if p.is_relative() && p.components().count() > 1 || own.is_file() { own } else { p }
 }
 
@@ -318,10 +411,40 @@ struct Job {
     title: String,
     run: Running,
     work: PathBuf,
+    /// The steps of the part it answered, while they are being made.
+    making: Option<Making>,
 }
 
+struct Making {
+    name: String,
+    steps: Vec<serde_json::Value>,
+    next: usize,
+    /// None while it goes on.
+    end: Option<Result<(), String>>,
+}
+
+/// The inputs of a command, being asked for.
+struct Dialog {
+    plugin: usize,
+    command: usize,
+    values: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What a plugin may do to make a part: modelling, not files or documents.
+const PART_TOOLS: &[&str] = &[
+    "create_sketch", "add_relations", "extrude", "box", "cylinder", "revolve", "fillet", "chamfer", "shell", "hole", "linear_pattern", "circular_pattern", "mirror", "reference_plane", "add_feature", "edit_feature", "set_equations", "set_dimension", "rename_feature", "suppress_feature", "show_feature", "set_appearance",
+];
+
+/// A plugin is running, or its part is being made. One that has answered
+/// may still show its answer: another command then takes its place.
 pub fn busy() -> bool {
-    JOB.with(|j| j.borrow().is_some())
+    JOB.with(|j| {
+        j.borrow().as_ref().is_some_and(|j| match &j.run.said().done {
+            None => true,
+            Some(Ok(d)) => d.part.is_some() && j.making.as_ref().is_none_or(|m| m.end.is_none()),
+            Some(Err(_)) => false,
+        })
+    })
 }
 
 /// A new folder for the files of one run.
@@ -337,21 +460,101 @@ fn file_name(name: &str) -> String {
     if n.trim().is_empty() { "Model".into() } else { n }
 }
 
-/// A chosen command: the model is written and the plugin started.
-pub fn system(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
-    let Some((p, c)) = ASKED.with(|a| a.borrow_mut().take()) else {
+/// A chosen command: its inputs are asked for, the model is written and the
+/// plugin started; a part it answers is made a step at a time.
+pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+    make_part(&mut cad, &mut kernel);
+    let Some((p, c, inputs)) = ASKED.with(|a| a.borrow_mut().take()) else {
         return;
     };
     let Some(plugin) = plugins().get(p).cloned() else {
         return;
     };
-    let cmd = plugin.manifest.commands[c].clone();
-    if let Err(e) = run(&mut cad, &kernel, &plugin, &cmd) {
+    let Some(cmd) = plugin.manifest.commands.get(c).cloned() else {
+        return;
+    };
+    if inputs.is_none() && !cmd.inputs.is_empty() {
+        if !busy() {
+            let mut values = GIVEN.with(|g| g.borrow().get(&(plugin.manifest.name.clone(), cmd.id.clone())).cloned()).unwrap_or_default();
+            for i in &cmd.inputs {
+                values.entry(i.id.clone()).or_insert_with(|| i.first());
+            }
+            DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { plugin: p, command: c, values }));
+        }
+        return;
+    }
+    if let Err(e) = run(&mut cad, &kernel, &plugin, &cmd, inputs) {
         cad.notice = Some(crate::import_ui::Notice { title: cmd.title.clone(), text: e, convert: None });
     }
 }
 
-fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand) -> Result<(), String> {
+/// The next step of a part a plugin answered: the first opens a new part.
+fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
+    let part = JOB.with(|j| {
+        let mut j = j.borrow_mut();
+        let job = j.as_mut()?;
+        if job.making.is_none() {
+            let Some(Ok(done)) = &job.run.said().done else { return None };
+            let part = done.part.as_ref()?;
+            let name = part["name"].as_str().unwrap_or("Part").to_string();
+            let steps = part["steps"].as_array().cloned().unwrap_or_default();
+            job.making = Some(Making { name, steps, next: 0, end: None });
+        }
+        let m = job.making.as_ref()?;
+        if m.end.is_some() {
+            return None;
+        }
+        Some((m.name.clone(), m.steps.get(m.next).cloned(), m.next))
+    });
+    let Some((name, step, at)) = part else {
+        return;
+    };
+    if cad.lent || cad.loading.is_some() {
+        return;
+    }
+    let finish = |end: Result<(), String>| {
+        JOB.with(|j| {
+            if let Some(m) = j.borrow_mut().as_mut().and_then(|j| j.making.as_mut()) {
+                m.end = Some(end);
+            }
+        })
+    };
+    if at == 0 {
+        if cad.home {
+            crate::commands::reset_doc(cad);
+        } else if !crate::tabs::keep_front(cad) {
+            finish(Err("Finish the current sketch or command first, then run it again.".into()));
+            return;
+        }
+        cad.doc.name = name;
+        cad.view_requests.push(crate::commands::ViewRequest::Std(crate::camera::StdView::Trimetric));
+    }
+    let Some(step) = step else {
+        cad.view_requests.push(crate::commands::ViewRequest::Fit);
+        finish(Ok(()));
+        return;
+    };
+    let tool = step["tool"].as_str().unwrap_or_default();
+    let fail = |why: String| format!("Step {} ({}) could not be made: {why}", at + 1, if tool.is_empty() { "no tool" } else { tool });
+    if !PART_TOOLS.contains(&tool) {
+        finish(Err(fail("a plugin may not use this command.".into())));
+        return;
+    }
+    let args = if step["args"].is_null() { serde_json::json!({}) } else { step["args"].clone() };
+    let v = crate::mcp::perform(cad, &mut kernel.0, tool, &args);
+    if v.get("isError").is_some() {
+        let why = v["content"][0]["text"].as_str().unwrap_or("it failed").to_string();
+        finish(Err(fail(why)));
+        return;
+    }
+    JOB.with(|j| {
+        if let Some(m) = j.borrow_mut().as_mut().and_then(|j| j.making.as_mut()) {
+            m.next += 1;
+        }
+    });
+}
+
+fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, inputs: Option<serde_json::Map<String, serde_json::Value>>) -> Result<(), String> {
     if busy() || crate::commands::wait_for_build(cad) {
         return Ok(());
     }
@@ -380,17 +583,36 @@ fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand) 
         "plugin_dir": plugin.dir,
         "mendy_version": env!("CARGO_PKG_VERSION"),
     });
+    let mut request = request;
+    if let Some(i) = inputs {
+        request["inputs"] = serde_json::Value::Object(i);
+    }
     let run = start(plugin, &request, &work)?;
-    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None }));
     cad.set_status(format!("{}: running {}...", cmd.title, plugin.manifest.name));
     Ok(())
 }
 
 /// The window of a running plugin, and of its answer.
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {
-    let Some((title, said, work)) = JOB.with(|j| j.borrow().as_ref().map(|j| (j.title.clone(), j.run.said(), j.work.clone()))) else {
+    dialog(ctx);
+    let Some((title, mut said, work, making)) = JOB.with(|j| j.borrow().as_ref().map(|j| (j.title.clone(), j.run.said(), j.work.clone(), j.making.as_ref().map(|m| (m.next, m.steps.len(), m.end.clone()))))) else {
         return;
     };
+    // A part is made after the program has answered.
+    let part = said.done.as_ref().is_some_and(|d| d.as_ref().is_ok_and(|d| d.part.is_some()));
+    if part {
+        match &making {
+            None | Some((_, _, None)) => {
+                let (at, of) = making.map_or((0, 1), |m| (m.0, m.1.max(1)));
+                said.done = None;
+                said.message = format!("Making the part: step {} of {of}", (at + 1).min(of));
+                said.progress = Some(at as f32 / of as f32);
+            }
+            Some((_, _, Some(Err(e)))) => said.done = Some(Err(e.clone())),
+            Some((_, _, Some(Ok(())))) => {}
+        }
+    }
     let mut close = false;
     egui::Window::new(&title).id(egui::Id::new("plugin_job")).collapsible(false).resizable(false).default_width(340.0).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         ui.set_width(340.0);
@@ -407,8 +629,13 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
                 ui.add_space(4.0);
                 if ui.button("Cancel").clicked() {
                     JOB.with(|j| {
-                        if let Some(j) = j.borrow().as_ref() {
+                        let mut j = j.borrow_mut();
+                        if let Some(j) = j.as_mut() {
                             j.run.cancel();
+                            // What is made of the part stays, as far as it got.
+                            if let Some(m) = j.making.as_mut() {
+                                m.end = Some(Err("Cancelled.".into()));
+                            }
                         }
                     });
                 }
@@ -463,6 +690,95 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     }
 }
 
+/// The dialog of a command's inputs.
+fn dialog(ctx: &egui::Context) {
+    let Some((p, c)) = DIALOG.with(|d| d.borrow().as_ref().map(|d| (d.plugin, d.command))) else {
+        return;
+    };
+    let Some(plugin) = plugins().get(p).cloned() else {
+        DIALOG.with(|d| *d.borrow_mut() = None);
+        return;
+    };
+    let Some(cmd) = plugin.manifest.commands.get(c).cloned() else {
+        DIALOG.with(|d| *d.borrow_mut() = None);
+        return;
+    };
+    let (mut ok, mut cancel) = (false, false);
+    DIALOG.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some(d) = d.as_mut() else { return };
+        let mut open = true;
+        egui::Window::new(&cmd.title).id(egui::Id::new("plugin_inputs")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            if !cmd.about.is_empty() {
+                ui.label(egui::RichText::new(&cmd.about).weak());
+                ui.add_space(4.0);
+            }
+            egui::Grid::new("plugin_inputs_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                for i in &cmd.inputs {
+                    if !i.shown(&d.values) {
+                        continue;
+                    }
+                    let label = ui.label(&i.label);
+                    if !i.about.is_empty() {
+                        label.on_hover_text(&i.about);
+                    }
+                    let v = d.values.entry(i.id.clone()).or_insert_with(|| i.first());
+                    let (lo, hi) = (i.min.unwrap_or(f64::MIN), i.max.unwrap_or(f64::MAX));
+                    let r = match i.kind.as_str() {
+                        "choice" => {
+                            let mut now = v.as_str().unwrap_or_default().to_string();
+                            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(170.0).show_ui(ui, |ui| {
+                                for o in &i.options {
+                                    ui.selectable_value(&mut now, o.clone(), o);
+                                }
+                            });
+                            *v = now.into();
+                            r.response
+                        }
+                        "bool" => {
+                            let mut b = v.as_bool().unwrap_or(false);
+                            let r = ui.checkbox(&mut b, "");
+                            *v = b.into();
+                            r
+                        }
+                        "integer" => {
+                            let mut n = v.as_f64().unwrap_or(0.0).round() as i64;
+                            let r = ui.add(egui::DragValue::new(&mut n).range(lo.max(i64::MIN as f64) as i64..=hi.min(i64::MAX as f64) as i64).suffix(if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) }));
+                            *v = n.into();
+                            r
+                        }
+                        _ => {
+                            let mut n = v.as_f64().unwrap_or(0.0);
+                            let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(0.1).max_decimals(4).suffix(if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) }));
+                            *v = n.into();
+                            r
+                        }
+                    };
+                    if !i.about.is_empty() {
+                        r.on_hover_text(&i.about);
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ok = ui.button("OK").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        cancel |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    });
+    if ok || cancel {
+        let d = DIALOG.with(|d| d.borrow_mut().take());
+        if let (true, Some(d)) = (ok, d) {
+            // Only what is asked for with these values is sent.
+            let sent: serde_json::Map<String, serde_json::Value> = d.values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| &i.id == *k && i.shown(&d.values))).map(|(k, v)| (k.clone(), v.clone())).collect();
+            GIVEN.with(|g| g.borrow_mut().insert((plugin.manifest.name.clone(), cmd.id.clone()), d.values));
+            ASKED.with(|a| *a.borrow_mut() = Some((p, c, Some(sent))));
+        }
+    }
+}
+
 /// Opens a file or folder in the program the system has for it.
 pub fn open(path: &Path) {
     #[cfg(target_os = "windows")]
@@ -479,6 +795,7 @@ pub fn options_page(ui: &mut egui::Ui) {
         ui.label("Plugins run only in the desktop program.");
         return;
     };
+    let more: Vec<PathBuf> = folders().into_iter().filter(|d| *d != dir && d.is_dir()).collect();
     let (plugins, broken) = with_found(|f| (f.plugins.clone(), f.broken.clone()));
     ui.horizontal(|ui| {
         ui.label("Folder");
@@ -493,6 +810,9 @@ pub fn options_page(ui: &mut egui::Ui) {
             reload();
         }
     });
+    for d in &more {
+        ui.label(egui::RichText::new(format!("Also: {}", d.display())).monospace().size(11.0).weak());
+    }
     ui.add_space(6.0);
     if plugins.is_empty() && broken.is_empty() {
         ui.label(egui::RichText::new("No plugins. Put each plugin in a folder of its own here, with its plugin.json.").weak());
@@ -567,6 +887,58 @@ mod tests {
         assert_eq!(e.done, Some(Err("No bodies".into())));
     }
 
+    #[test]
+    fn inputs_are_shown_by_the_choices_made() {
+        let i: Input = serde_json::from_value(serde_json::json!({"id":"helix","label":"Helix angle","default":20,"unit":"°","show":{"type":["Helical","Herringbone"]}})).unwrap();
+        let mut v = serde_json::Map::new();
+        v.insert("type".into(), "Spur".into());
+        assert!(!i.shown(&v));
+        v.insert("type".into(), "Helical".into());
+        assert!(i.shown(&v));
+        assert_eq!(i.first(), serde_json::json!(20.0));
+        let c: Input = serde_json::from_value(serde_json::json!({"id":"type","label":"Type","kind":"choice","options":["Spur","Worm"],"default":"Nope"})).unwrap();
+        assert_eq!(c.first(), "Spur");
+        let mut s = Said::default();
+        s.line(r#"{"ok":true,"message":"Gear","part":{"name":"G","steps":[]}}"#, Path::new("/w"));
+        assert_eq!(s.done.unwrap().unwrap().part.unwrap()["name"], "G");
+    }
+
+    /// Every kind of gear of the Gear Generator plugin is made by its steps.
+    #[test]
+    fn gear_generator_makes_every_kind() {
+        let only = std::env::var("MENDY_GEAR").ok();
+        for (_, label) in mendy_gear_generator::Kind::ALL {
+            if only.as_deref().is_some_and(|o| !label.to_lowercase().contains(&o.to_lowercase())) {
+                continue;
+            }
+            let t = std::time::Instant::now();
+            let a = mendy_gear_generator::answer(&serde_json::json!({ "inputs": { "type": label, "module": 2, "teeth": 18, "face_width": 16, "bore": 8 } }));
+            assert_eq!(a["ok"], true, "{label}: {a}");
+            let mut cad = Cad { home: false, ..Cad::default() };
+            let mut k = mendy_kernel::Kernel::new();
+            for (n, st) in a["part"]["steps"].as_array().unwrap().iter().enumerate() {
+                let tool = st["tool"].as_str().unwrap();
+                assert!(PART_TOOLS.contains(&tool), "{tool}");
+                let v = crate::mcp::perform(&mut cad, &mut k, tool, &st["args"]);
+                assert!(v.get("isError").is_none(), "{label}, step {} {tool}: {v}", n + 1);
+                if std::env::var("MENDY_GEAR_TRACE").is_ok() {
+                    let m = crate::mcp::perform(&mut cad, &mut k, "mass_properties", &serde_json::json!({}));
+                    let m: serde_json::Value = serde_json::from_str(m["content"][0]["text"].as_str().unwrap_or("null")).unwrap_or_default();
+                    eprintln!("  {} {tool}: volume {} bodies {} box {}", n + 1, m["volume_mm3"], m["bodies"], m["bounding_box"]);
+                }
+            }
+            let m = crate::mcp::perform(&mut cad, &mut k, "mass_properties", &serde_json::json!({}));
+            let m: serde_json::Value = serde_json::from_str(m["content"][0]["text"].as_str().unwrap()).unwrap();
+            let vol = m["volume_mm3"].as_f64().unwrap_or(0.0);
+            eprintln!("{label}: {} mm³ in {:.1} s, {}", vol.round(), t.elapsed().as_secs_f64(), a["message"]);
+            assert!(vol > 100.0, "{label}: {m}");
+            if let Ok(dir) = std::env::var("MENDY_GEAR_SAVE") {
+                let path = format!("{dir}/{}.mendy", a["part"]["name"].as_str().unwrap());
+                crate::mcp::perform(&mut cad, &mut k, "save_document", &serde_json::json!({ "path": path }));
+            }
+        }
+    }
+
     #[cfg(unix)]
     fn wait(r: &Running) -> Said {
         for _ in 0..500 {
@@ -618,3 +990,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p.dir);
     }
 }
+
