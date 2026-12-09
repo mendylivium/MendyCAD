@@ -79,6 +79,10 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             ui.allocate_ui_with_layout(vec2(150.0, h), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                 ui.set_min_height(h);
                 for (p, t) in if in_doc { &DOCUMENT[..] } else { &SYSTEM[..] } {
+                    // Neither prints nor runs plugins in the browser.
+                    if crate::platform::WEB && matches!(p, Page::Printing | Page::Plugins) {
+                        continue;
+                    }
                     if ui.selectable_label(d.page == *p, *t).clicked() {
                         d.page = *p;
                     }

@@ -60,6 +60,9 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     let mut act = Act::None;
     match ws.stage {
         Stage::Prepare => {
+            if ws.lay_face {
+                draw_stand(&ctx, vp, &mut ws, vi);
+            }
             mouse(&ctx, vp, &mut ws, cad, vi);
             item_menu(&ctx, &mut ws);
             prepare_keys(&ctx, &mut ws);
@@ -71,7 +74,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
                 move_slider(&ctx, vp, &mut ws);
                 keys = preview_keys(&ctx, &mut ws);
             } else {
-                egui::Area::new("print_unsliced".into()).fixed_pos(vp.center() - vec2(150.0, 20.0)).order(egui::Order::Foreground).show(&ctx, |ui| {
+                egui::Area::new("print_unsliced".into()).fixed_pos(vp.center() - vec2(150.0, 20.0)).order(egui::Order::Background).show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Not sliced yet.");
@@ -134,7 +137,13 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
         ws.stage = Stage::Prepare;
     }
     if b(ui, Icon::PrintPreview, "Preview", ws.stage == Stage::Preview, true, "Shows the toolpaths of the sliced plate, layer by layer.") {
-        ws.stage = Stage::Preview;
+        // As OrcaSlicer: a plate changed since it was sliced is sliced
+        // again (and not while a part is off the bed), never shown old.
+        if ws.stage != Stage::Preview && free && parts && (ws.sliced.is_none() || ws.stale()) {
+            *act = Act::Slice;
+        } else {
+            ws.stage = Stage::Preview;
+        }
     }
     ui.separator();
     if b(ui, Icon::Slice, "Slice\nPlate", false, free && parts, "Turns the plate into G-code with OrcaSlicer.") {
@@ -1007,6 +1016,88 @@ fn item_actions(ui: &mut egui::Ui, ws: &mut PrintWs) {
     }
 }
 
+/// Panels over the viewport that stay under the windows (in the
+/// background layer) and still take the mouse.
+pub const OVERLAYS: [&str; 4] = ["print_legend", "print_layers", "print_moves", "print_unsliced"];
+
+/// Lay on Face: the sides each part (the selected ones, or all) can stand on.
+fn stand_faces(ws: &mut PrintWs) {
+    if ws.stand.as_ref().is_some_and(|s| s.0 == ws.version) {
+        return;
+    }
+    let mut all = vec![];
+    for item in &ws.plate.items {
+        if !ws.selected.is_empty() && !ws.selected.contains(&item.id) {
+            continue;
+        }
+        if let Some(m) = ws.mesh(item) {
+            all.extend(doc::standing_faces(item, m, 40).into_iter().map(|f| (item.id, f)));
+        }
+    }
+    ws.stand = Some((ws.version, all));
+}
+
+/// The sides that face the eye, far ones first: (item, normal, triangles on
+/// the screen, depth). A side facing the eye has all of its part behind it,
+/// so its own part never hides it.
+fn stand_shown(ws: &PrintWs, vi: &crate::view::ViewInfo) -> Vec<(u32, DVec3, Vec<[Pos2; 3]>, f32)> {
+    let Some((_, faces)) = &ws.stand else { return vec![] };
+    let mut v: Vec<_> = faces
+        .iter()
+        .filter_map(|(id, f)| {
+            let t = &f.triangles[0];
+            let c = ((t[0] + t[1] + t[2]) / 3.0).as_vec3();
+            let look = match vi.eye {
+                Some(e) => c - (vi.target - vi.forward() * e),
+                None => vi.forward(),
+            };
+            if f.normal.as_vec3().dot(look) >= -1e-4 * look.length() {
+                return None;
+            }
+            let on = |p: DVec3| {
+                let q = vi.to_screen_d(p);
+                pos2(q.x, q.y)
+            };
+            Some((*id, f.normal, f.triangles.iter().map(|t| t.map(on)).collect(), vi.depth(c)))
+        })
+        .collect();
+    v.sort_by(|a, b| b.3.total_cmp(&a.3));
+    v
+}
+
+fn inside(p: Pos2, t: &[Pos2; 3]) -> bool {
+    let side = |a: Pos2, b: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let (d0, d1, d2) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
+    !((d0 < 0.0 || d1 < 0.0 || d2 < 0.0) && (d0 > 0.0 || d1 > 0.0 || d2 > 0.0))
+}
+
+/// The nearest side shown under the mouse: (item, normal).
+fn stand_hit(ws: &PrintWs, vi: &crate::view::ViewInfo, s: Vec2) -> Option<(u32, DVec3)> {
+    let p = pos2(s.x, s.y);
+    stand_shown(ws, vi).into_iter().rev().find(|f| f.2.iter().any(|t| inside(p, t))).map(|f| (f.0, f.1))
+}
+
+/// The sides drawn over the parts, as OrcaSlicer's Lay on Face shows them;
+/// the one under the mouse stands out.
+fn draw_stand(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, vi: &crate::view::ViewInfo) {
+    stand_faces(ws);
+    let shown = stand_shown(ws, vi);
+    let hover = ctx.pointer_latest_pos().filter(|p| vp.contains(*p) && ctx.layer_id_at(*p).is_none_or(|l| !crate::ui::is_ui_layer(l))).and_then(|p| shown.iter().rposition(|f| f.2.iter().any(|t| inside(p, t))));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("print_stand"))).with_clip_rect(vp);
+    for (k, (_, _, tris, _)) in shown.iter().enumerate() {
+        let colour = if Some(k) == hover { Color32::from_rgba_unmultiplied(255, 140, 30, 150) } else { Color32::from_rgba_unmultiplied(70, 150, 255, 110) };
+        let mut mesh = egui::Mesh::default();
+        for t in tris {
+            let i = mesh.vertices.len() as u32;
+            for p in t {
+                mesh.colored_vertex(*p, colour);
+            }
+            mesh.add_triangle(i, i + 1, i + 2);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// Picking, dragging and laying faces down with the mouse.
 fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &crate::view::ViewInfo) {
     let (pos, pressed, down, released, secondary, ctrl) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.secondary_clicked(), i.modifiers.command || i.modifiers.shift));
@@ -1014,7 +1105,7 @@ fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &cr
         ws.drag = None;
     }
     let Some(p) = pos else { return };
-    let over_ui = ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background);
+    let over_ui = ctx.layer_id_at(p).is_some_and(crate::ui::is_ui_layer);
     if !vp.contains(p) || over_ui || ws.job.is_some() || cad.prompt.is_some() || cad.notice.is_some() {
         if let Some(d) = ws.drag.as_mut() {
             d.moved |= false;
@@ -1025,7 +1116,9 @@ fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &cr
     if ws.lay_face {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         if pressed {
-            if let Some((id, _, n)) = super::pick(ws, vi, s) {
+            // A side shown, else the face clicked.
+            let hit = stand_hit(ws, vi, s).or_else(|| super::pick(ws, vi, s).map(|(id, _, n)| (id, n)));
+            if let Some((id, n)) = hit {
                 ws.keep();
                 ws.turn(id, mendy_document::print::lay_flat(n));
             }
@@ -1192,7 +1285,7 @@ fn preview_keys(ctx: &egui::Context, ws: &mut PrintWs) -> bool {
 /// The colors of the toolpaths and what the print takes.
 fn legend(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
     let stale = ws.stale();
-    egui::Area::new("print_legend".into()).fixed_pos(vp.min + vec2(10.0, 10.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("print_legend".into()).fixed_pos(vp.min + vec2(10.0, 10.0)).order(egui::Order::Background).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
             ui.set_max_width(250.0);
             ui.horizontal(|ui| {
@@ -1310,7 +1403,7 @@ fn layer_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
     if r.height() < 60.0 {
         return;
     }
-    egui::Area::new("print_layers".into()).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("print_layers".into()).fixed_pos(r.min).order(egui::Order::Background).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(r.size(), egui::Sense::click_and_drag());
         let x = rect.right() - 14.0;
         let (top, bottom) = (rect.top() + 10.0, rect.bottom() - 10.0);
@@ -1365,7 +1458,7 @@ fn move_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
         return;
     }
     let w = (vp.width() - 260.0).clamp(200.0, 640.0);
-    egui::Area::new("print_moves".into()).fixed_pos(pos2(vp.center().x - w / 2.0, vp.bottom() - 44.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("print_moves".into()).fixed_pos(pos2(vp.center().x - w / 2.0, vp.bottom() - 44.0)).order(egui::Order::Background).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut k = ws.moves.min(count);

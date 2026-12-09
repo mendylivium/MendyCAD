@@ -186,7 +186,7 @@ pub fn ui_system(
         titlebar::edges(&ctx, &mut bar);
         quit |= window.finish(bar);
         let pos = ctx.pointer_latest_pos();
-        let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
+        let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(is_ui_layer);
         layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
         layout.keyboard_free = !keys && !ctx.egui_wants_keyboard_input() && cad.prompt.is_none();
         if buttons.just_pressed(MouseButton::Middle) {
@@ -300,7 +300,7 @@ pub fn ui_system(
 
     // ---- input routing ----
     let pos = ctx.pointer_latest_pos();
-    let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order != egui::Order::Background);
+    let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(is_ui_layer);
     layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || cad.donate || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
     layout.keyboard_free = !ctx.egui_wants_keyboard_input() && cad.prompt.is_none() && !cad.donate;
     if buttons.just_pressed(MouseButton::Middle) {
@@ -570,13 +570,15 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         crate::import_ui::start_convert(cad);
                         ui.close();
                     }
-                    ui.menu_button("       Post Process", |ui| {
-                        if crate::icons::menu_item(ui, "3D Printing...").on_hover_text("Lay the bodies on a printer's bed and slice them with OrcaSlicer.").clicked() {
-                            crate::print::request(cad, vec![]);
-                            ui.close();
-                        }
-                        crate::plugins::menu_items(ui, true);
-                    });
+                    if !crate::platform::WEB {
+                        ui.menu_button("       Post Process", |ui| {
+                            if crate::icons::menu_item(ui, "3D Printing...").on_hover_text("Lay the bodies on a printer's bed and slice them with OrcaSlicer.").clicked() {
+                                crate::print::request(cad, vec![]);
+                                ui.close();
+                            }
+                            crate::plugins::menu_items(ui, true);
+                        });
+                    }
                     if crate::plugins::has_items(false) {
                         ui.menu_button("       Plugins", |ui| {
                             crate::plugins::menu_items(ui, false);
@@ -1894,6 +1896,10 @@ pub fn begin_comment(cad: &mut Cad, s: Sel, p: egui::Pos2) {
 /// Post Process ▸ 3D Printing (CNC to come) for some bodies. A submenu in
 /// a menu and in the viewport's right-click popup alike. True once chosen.
 pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
+    // Not in the browser: File > Export > 3MF is there for a slicer.
+    if crate::platform::WEB {
+        return false;
+    }
     let mut chosen = false;
     post_process_submenu(ui, |ui| {
         if crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked() {
@@ -1905,6 +1911,12 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
         chosen |= crate::plugins::menu_items(ui, true);
     });
     chosen
+}
+
+/// Whether a layer under the mouse is the user interface rather than the
+/// viewport: any but the background, and the panels kept in it.
+pub fn is_ui_layer(l: egui::LayerId) -> bool {
+    l.order != egui::Order::Background || crate::print::ui::OVERLAYS.iter().any(|n| l.id == egui::Id::new(*n))
 }
 
 /// "Post Process ▸" drawn like the other rows of a menu, with its arrow,
@@ -4904,7 +4916,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                         commands::start_command(cad, CadCmd::Shell);
                     }
                     if let Some(b) = cad.out.faces.get(f).map(|x| x.solid).filter(|b| cad.out.bodies.get(*b).is_some_and(|x| !x.surface)) {
-                        ui.separator();
+                        if !crate::platform::WEB {
+                            ui.separator();
+                        }
                         chose_print = post_process_menu(ui, cad, &[b]);
                     }
                 }

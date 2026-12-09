@@ -121,6 +121,8 @@ pub struct PrintWs {
     pub filter: String,
     pub selected: Vec<u32>,
     pub lay_face: bool,
+    /// Lay on Face: the sides each part can stand on, for the plate's version.
+    pub stand: Option<(u64, Vec<(u32, doc::StandFace)>)>,
     pub job: Option<slicer::Job>,
     pub after: After,
     pub sliced: Option<slicer::Sliced>,
@@ -694,6 +696,7 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         filter: String::new(),
         selected: vec![],
         lay_face: false,
+        stand: None,
         job: None,
         after: After::Nothing,
         sliced: None,
@@ -848,8 +851,6 @@ pub struct Seen {
     style: Option<(ColorBy, usize)>,
 }
 
-const PART: [f32; 3] = [0.96, 0.62, 0.22];
-const PICKED: [f32; 3] = [0.35, 0.62, 1.0];
 const OFF: [f32; 3] = [0.92, 0.22, 0.2];
 
 fn linear(c: [f32; 3], a: f32) -> [f32; 4] {
@@ -858,22 +859,19 @@ fn linear(c: [f32; 3], a: f32) -> [f32; 4] {
 }
 
 fn plate_mesh(ws: &PrintWs) -> Mesh {
+    let look = crate::prefs::get();
     let (mut pos, mut nor, mut col) = (vec![], vec![], vec![]);
     for item in &ws.plate.items {
         let Some(m) = ws.mesh(item) else { continue };
         let m = m.placed(item);
-        // Off the bed it is red even when picked (its box shows it is picked).
-        // With more than one filament, each part has its filament's color.
-        let own = (ws.filament_count() > 1).then(|| ws.colour(item.filament));
+        // As parts look in Mendy: its part color, the selection color when
+        // picked, red off the bed (even when picked: its box shows that).
         let c = if ws.off_bed(item) {
             OFF
-        } else if ws.selected.contains(&item.id) {
-            match own {
-                Some(f) => [(f[0] + PICKED[0]) / 2.0, (f[1] + PICKED[1]) / 2.0, (f[2] + PICKED[2]) / 2.0],
-                None => PICKED,
-            }
+        } else if ws.selected.contains(&item.id) && !ws.lay_face {
+            look.select
         } else {
-            own.unwrap_or(PART)
+            look.part
         };
         let c = linear(c, 1.0);
         for t in &m.triangles {
@@ -1045,10 +1043,12 @@ pub fn sync(
     }
     // The parts.
     let showing_parts = ws.stage == Stage::Prepare || ws.sliced.is_none();
+    // Lay on Face shows the parts in their own color, under its sides.
+    let plate_key = ws.version * 2 + ws.lay_face as u64;
     match plate.single_mut() {
         Ok((_, h, mut vis)) => {
-            if seen.plate != ws.version {
-                seen.plate = ws.version;
+            if seen.plate != plate_key {
+                seen.plate = plate_key;
                 if let Some(mut x) = meshes.get_mut(&h.0) {
                     *x = plate_mesh(ws);
                 }
@@ -1059,7 +1059,7 @@ pub fn sync(
             }
         }
         Err(_) => {
-            seen.plate = ws.version;
+            seen.plate = plate_key;
             commands.spawn((
                 Mesh3d(meshes.add(plate_mesh(ws))),
                 MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.5, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),

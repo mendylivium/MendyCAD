@@ -259,6 +259,53 @@ pub fn best_face_down(item: &Item, mesh: &Mesh) -> Option<DVec3> {
     groups.into_iter().find(|g| support(g.0, g.2)).map(|g| g.0)
 }
 
+/// A flat side a part can stand on, as Lay on Face shows it.
+#[derive(Clone, Debug)]
+pub struct StandFace {
+    /// Outward normal, in the bed's space as the item is now.
+    pub normal: DVec3,
+    pub area: f64,
+    /// Its triangles, in the bed's space.
+    pub triangles: Vec<[DVec3; 3]>,
+}
+
+/// The flat sides a part can stand on: planes of its facets that have the
+/// whole part behind them, the largest first (at most `most`).
+pub fn standing_faces(item: &Item, mesh: &Mesh, most: usize) -> Vec<StandFace> {
+    let m = mesh.placed(item);
+    let Some((lo, hi)) = m.bounds() else { return vec![] };
+    let size = (hi - lo).length().max(1e-9);
+    // Facets of one plane: CAD planes give the same normal to all of
+    // their triangles, so rounded numbers find them.
+    let mut groups: std::collections::HashMap<[i64; 4], StandFace> = std::collections::HashMap::new();
+    for t in &m.triangles {
+        let p = t.map(|i| m.points[i]);
+        let c = (p[1] - p[0]).cross(p[2] - p[0]);
+        let area = c.length() / 2.0;
+        if area < 1e-12 {
+            continue;
+        }
+        let n = c.normalize();
+        let d = n.dot(p[0]);
+        let key = [(n.x * 2e3).round() as i64, (n.y * 2e3).round() as i64, (n.z * 2e3).round() as i64, (d / (1e-3 * size)).round() as i64];
+        let g = groups.entry(key).or_insert_with(|| StandFace { normal: n, area: 0.0, triangles: vec![] });
+        g.area += area;
+        g.triangles.push(p);
+    }
+    let mut groups: Vec<StandFace> = groups.into_values().collect();
+    groups.sort_by(|a, b| b.area.total_cmp(&a.area));
+    // A side it can stand on has every point behind it. The largest
+    // planes are asked, enough to find the ones that matter.
+    let stands = |g: &StandFace| {
+        let d = g.normal.dot(g.triangles[0][0]);
+        m.points.iter().all(|p| g.normal.dot(*p) <= d + 1e-4 * size)
+    };
+    let found: Vec<StandFace> = groups.into_iter().take(400).filter(stands).collect();
+    let Some(largest) = found.first().map(|f| f.area) else { return vec![] };
+    // Thin strips of a curved side are not sides to stand on.
+    found.into_iter().filter(|f| f.area >= largest * 0.01).take(most).collect()
+}
+
 /// Items placed side by side on a bed of this size (mm), from its front left
 /// corner, each with its outline (lowest and highest model corner).
 pub fn arrange(items: &mut [(&mut Item, (DVec3, DVec3))], bed: (f64, f64), gap: f64) {
@@ -383,6 +430,27 @@ mod tests {
         let it = item();
         let n = best_face_down(&it, &m).unwrap();
         assert!(n.z.abs() > 0.999, "{n}");
+    }
+
+    #[test]
+    fn the_sides_a_part_can_stand_on_are_found() {
+        // A cube: six sides, two triangles each.
+        let faces = standing_faces(&item(), &cube(10.0), 40);
+        assert_eq!(faces.len(), 6);
+        assert!(faces.iter().all(|f| (f.area - 100.0).abs() < 1e-9 && f.triangles.len() == 2));
+        // An L made of two boxes: its outer sides are sides to stand on.
+        let mut l = cube(1.0);
+        l.points.iter_mut().for_each(|p| *p *= DVec3::new(30.0, 5.0, 10.0));
+        let mut up = cube(1.0);
+        up.points.iter_mut().for_each(|p| *p = *p * DVec3::new(5.0, 20.0, 10.0));
+        let k = l.points.len();
+        l.points.extend(up.points);
+        l.triangles.extend(up.triangles.iter().map(|t| t.map(|i| i + k)));
+        let faces = standing_faces(&item(), &l, 40);
+        let has = |n: DVec3| faces.iter().any(|f| f.normal.dot(n) > 0.999);
+        assert!(has(DVec3::NEG_Y) && has(DVec3::NEG_X) && has(DVec3::X) && has(DVec3::Z) && has(DVec3::NEG_Z));
+        // The top of the long arm has the upright above it: not a side.
+        assert!(!faces.iter().any(|f| f.normal.dot(DVec3::Y) > 0.999 && f.triangles[0][0].y < 6.0));
     }
 
     #[test]

@@ -98,6 +98,8 @@ pub mod slicer {
 pub mod ui {
     use super::*;
 
+    pub const OVERLAYS: [&str; 0] = [];
+
     pub fn ribbon(_root: &mut egui::Ui, _cad: &mut Cad) {}
 
     pub fn workspace(root: &mut egui::Ui, _cad: &mut Cad, _vi: &crate::view::ViewInfo) -> (egui::Rect, bool) {
