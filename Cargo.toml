@@ -4,7 +4,7 @@ members = ["crates/document", "crates/kernel", "crates/photo", "crates/app", "cr
 exclude = ["vendor/cadrum", "web"]
 
 [workspace.package]
-version = "0.8.7"
+version = "0.8.8"
 edition = "2024"
 
 [workspace.dependencies]

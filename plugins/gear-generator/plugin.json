@@ -1,8 +1,10 @@
 {
   "name": "Gear Generator",
-  "version": "1.0",
+  "version": "1.1",
   "about": "Spur, helical, herringbone, internal, rack, straight bevel, worm and worm wheel gears, made as parts with their features (involute teeth).",
-  "run": ["gear-generator"],
+  "run": [
+    "gear-generator"
+  ],
   "commands": [
     {
       "id": "gear",
@@ -10,42 +12,287 @@
       "menu": "Tools",
       "about": "Make a gear as a new part: choose its type, module and number of teeth.",
       "inputs": [
-        { "id": "type", "label": "Type", "kind": "choice", "default": "Spur",
-          "options": ["Spur", "Helical", "Herringbone", "Internal (Ring)", "Rack", "Straight Bevel", "Worm", "Worm Wheel"] },
-        { "id": "module", "label": "Module", "default": 2, "min": 0.05, "max": 100, "unit": "mm",
-          "about": "The size of the teeth: the pitch diameter divided by the number of teeth. Gears that mesh have the same module." },
-        { "id": "teeth", "label": "Teeth", "kind": "integer", "default": 20, "min": 1, "max": 400,
-          "show": { "type": ["Spur", "Helical", "Herringbone", "Internal (Ring)", "Rack", "Straight Bevel", "Worm Wheel"] } },
-        { "id": "pressure_angle", "label": "Pressure angle", "default": 20, "min": 10, "max": 35, "unit": "°" },
-        { "id": "face_width", "label": "Face width", "default": 20, "min": 0.1, "unit": "mm",
-          "show": { "type": ["Spur", "Helical", "Herringbone", "Internal (Ring)", "Rack", "Straight Bevel", "Worm Wheel"] } },
-        { "id": "helix_angle", "label": "Helix angle", "default": 20, "min": 1, "max": 45, "unit": "°",
-          "show": { "type": ["Helical", "Herringbone"] } },
-        { "id": "hand", "label": "Hand", "kind": "choice", "default": "Right", "options": ["Right", "Left"],
-          "show": { "type": ["Helical", "Herringbone", "Worm", "Worm Wheel"] } },
-        { "id": "profile_shift", "label": "Profile shift", "default": 0, "min": -0.8, "max": 1,
+        {
+          "id": "type",
+          "label": "Gear type",
+          "kind": "choice",
+          "default": "Spur",
+          "options": [
+            "Spur",
+            "Helical",
+            "Herringbone",
+            "Internal (Ring)",
+            "Rack",
+            "Straight Bevel",
+            "Worm",
+            "Worm Wheel"
+          ],
+          "style": "tiles",
+          "option_icons": {
+            "Spur": "icons/spur.png",
+            "Helical": "icons/helical.png",
+            "Herringbone": "icons/herringbone.png",
+            "Internal (Ring)": "icons/internal.png",
+            "Rack": "icons/rack.png",
+            "Straight Bevel": "icons/bevel.png",
+            "Worm": "icons/worm.png",
+            "Worm Wheel": "icons/worm-wheel.png"
+          }
+        },
+        {
+          "id": "g_teeth",
+          "kind": "group",
+          "label": "Teeth",
+          "icon": "teeth",
+          "about": "Size and shape of the teeth."
+        },
+        {
+          "id": "module",
+          "label": "Module",
+          "default": 2,
+          "min": 0.05,
+          "max": 100,
+          "unit": "mm",
+          "about": "The size of the teeth: the pitch diameter divided by the number of teeth. Gears that mesh have the same module.",
+          "icon": "size"
+        },
+        {
+          "id": "teeth",
+          "label": "Teeth",
+          "kind": "integer",
+          "default": 20,
+          "min": 1,
+          "max": 400,
+          "show": {
+            "type": [
+              "Spur",
+              "Helical",
+              "Herringbone",
+              "Internal (Ring)",
+              "Rack",
+              "Straight Bevel",
+              "Worm Wheel"
+            ]
+          },
+          "icon": "teeth"
+        },
+        {
+          "id": "pressure_angle",
+          "label": "Pressure angle",
+          "default": 20,
+          "min": 10,
+          "max": 35,
+          "unit": "°",
+          "icon": "angle"
+        },
+        {
+          "id": "profile_shift",
+          "label": "Profile shift",
+          "default": 0,
+          "min": -0.8,
+          "max": 1,
           "about": "In modules. A positive shift makes stronger teeth, and lets a pinion of few teeth do without undercut.",
-          "show": { "type": ["Spur", "Helical", "Herringbone"] } },
-        { "id": "mate_teeth", "label": "Mating gear's teeth", "kind": "integer", "default": 20, "min": 6, "max": 400,
-          "about": "The bevel gear it meshes with, at 90°: this sets the pitch cone.",
-          "show": { "type": ["Straight Bevel"] } },
-        { "id": "starts", "label": "Starts", "kind": "integer", "default": 1, "min": 1, "max": 6,
-          "about": "Threads of the worm. The wheel turns one tooth for each start, each turn of the worm.",
-          "show": { "type": ["Worm", "Worm Wheel"] } },
-        { "id": "worm_diameter", "label": "Worm pitch diameter", "default": 20, "min": 1, "unit": "mm",
-          "show": { "type": ["Worm", "Worm Wheel"] } },
-        { "id": "worm_length", "label": "Worm length", "default": 60, "min": 1, "unit": "mm",
-          "show": { "type": ["Worm"] } },
-        { "id": "rim", "label": "Rim thickness", "default": 0, "min": 0, "unit": "mm",
+          "show": {
+            "type": [
+              "Spur",
+              "Helical",
+              "Herringbone"
+            ]
+          }
+        },
+        {
+          "id": "g_body",
+          "kind": "group",
+          "label": "Body",
+          "icon": "extrude",
+          "about": "How thick it is, and its twist."
+        },
+        {
+          "id": "face_width",
+          "label": "Face width",
+          "default": 20,
+          "min": 0.1,
+          "unit": "mm",
+          "show": {
+            "type": [
+              "Spur",
+              "Helical",
+              "Herringbone",
+              "Internal (Ring)",
+              "Rack",
+              "Straight Bevel",
+              "Worm Wheel"
+            ]
+          },
+          "icon": "extrude"
+        },
+        {
+          "id": "helix_angle",
+          "label": "Helix angle",
+          "default": 20,
+          "min": 1,
+          "max": 45,
+          "unit": "°",
+          "show": {
+            "type": [
+              "Helical",
+              "Herringbone"
+            ]
+          },
+          "icon": "helix"
+        },
+        {
+          "id": "hand",
+          "label": "Hand",
+          "kind": "choice",
+          "default": "Right",
+          "options": [
+            "Right",
+            "Left"
+          ],
+          "show": {
+            "type": [
+              "Helical",
+              "Herringbone",
+              "Worm",
+              "Worm Wheel"
+            ]
+          }
+        },
+        {
+          "id": "rim",
+          "label": "Rim thickness",
+          "default": 0,
+          "min": 0,
+          "unit": "mm",
           "about": "Outside the roots of the teeth; 0 for 2.5 modules.",
-          "show": { "type": ["Internal (Ring)"] } },
-        { "id": "backing", "label": "Backing", "default": 0, "min": 0, "unit": "mm",
+          "show": {
+            "type": [
+              "Internal (Ring)"
+            ]
+          }
+        },
+        {
+          "id": "backing",
+          "label": "Backing",
+          "default": 0,
+          "min": 0,
+          "unit": "mm",
           "about": "Under the roots of the teeth; 0 for 2 modules.",
-          "show": { "type": ["Rack"] } },
-        { "id": "bore", "label": "Bore", "default": 10, "min": 0, "unit": "mm",
+          "show": {
+            "type": [
+              "Rack"
+            ]
+          }
+        },
+        {
+          "id": "g_mate",
+          "kind": "group",
+          "label": "Mating",
+          "icon": "gear",
+          "about": "The gear or worm it meshes with.",
+          "show": {
+            "type": [
+              "Straight Bevel",
+              "Worm",
+              "Worm Wheel"
+            ]
+          }
+        },
+        {
+          "id": "mate_teeth",
+          "label": "Mating gear's teeth",
+          "kind": "integer",
+          "default": 20,
+          "min": 6,
+          "max": 400,
+          "about": "The bevel gear it meshes with, at 90°: this sets the pitch cone.",
+          "show": {
+            "type": [
+              "Straight Bevel"
+            ]
+          }
+        },
+        {
+          "id": "starts",
+          "label": "Starts",
+          "kind": "integer",
+          "default": 1,
+          "min": 1,
+          "max": 6,
+          "about": "Threads of the worm. The wheel turns one tooth for each start, each turn of the worm.",
+          "show": {
+            "type": [
+              "Worm",
+              "Worm Wheel"
+            ]
+          },
+          "icon": "thread"
+        },
+        {
+          "id": "worm_diameter",
+          "label": "Worm pitch diameter",
+          "default": 20,
+          "min": 1,
+          "unit": "mm",
+          "show": {
+            "type": [
+              "Worm",
+              "Worm Wheel"
+            ]
+          }
+        },
+        {
+          "id": "worm_length",
+          "label": "Worm length",
+          "default": 60,
+          "min": 1,
+          "unit": "mm",
+          "show": {
+            "type": [
+              "Worm"
+            ]
+          }
+        },
+        {
+          "id": "g_shaft",
+          "kind": "group",
+          "label": "Shaft",
+          "icon": "hole",
+          "show": {
+            "type": [
+              "Spur",
+              "Helical",
+              "Herringbone",
+              "Straight Bevel",
+              "Worm",
+              "Worm Wheel"
+            ]
+          }
+        },
+        {
+          "id": "bore",
+          "label": "Bore",
+          "default": 10,
+          "min": 0,
+          "unit": "mm",
           "about": "The hole for the shaft; 0 for none.",
-          "show": { "type": ["Spur", "Helical", "Herringbone", "Straight Bevel", "Worm", "Worm Wheel"] } }
-      ]
+          "show": {
+            "type": [
+              "Spur",
+              "Helical",
+              "Herringbone",
+              "Straight Bevel",
+              "Worm",
+              "Worm Wheel"
+            ]
+          },
+          "icon": "hole"
+        }
+      ],
+      "icon": "icons/gear-generator.png"
     }
-  ]
+  ],
+  "author": "Mendy CAD",
+  "icon": "icons/gear-generator.png"
 }

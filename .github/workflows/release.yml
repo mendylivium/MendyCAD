@@ -64,6 +64,8 @@ jobs:
           cp -r packaging/linux/install.sh packaging/linux/icons pkg/mendy-cad/
           mkdir -p pkg/mendy-cad/plugins/gear-generator
           cp target/release/gear-generator plugins/gear-generator/plugin.json pkg/mendy-cad/plugins/gear-generator/
+          mkdir -p pkg/mendy-cad/plugins/gear-generator/icons
+          cp plugins/gear-generator/icons/*.png pkg/mendy-cad/plugins/gear-generator/icons/
           tar -C pkg -czf dist/mendy-cad-${{ matrix.name }}.tar.gz mendy-cad
 
       - name: Package (Windows)
@@ -75,6 +77,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$zip\plugins\gear-generator" | Out-Null
           Copy-Item target/release/mendy-cad.exe $zip
           Copy-Item target/release/gear-generator.exe, plugins/gear-generator/plugin.json "$zip\plugins\gear-generator"
+          New-Item -ItemType Directory -Force -Path "$zip\plugins\gear-generator\icons" | Out-Null
+          Copy-Item plugins/gear-generator/icons/*.png "$zip\plugins\gear-generator\icons"
           Compress-Archive -Path "$zip\*" -DestinationPath dist/mendy-cad-${{ matrix.name }}.zip
 
       - name: Installer (Windows)
@@ -91,6 +95,8 @@ jobs:
           if (-not $crt) { throw 'The Visual C++ runtime was not found.' }
           New-Item -ItemType Directory -Force -Path "$pkg\plugins\gear-generator" | Out-Null
           Copy-Item target/release/gear-generator.exe, plugins/gear-generator/plugin.json "$pkg\plugins\gear-generator"
+          New-Item -ItemType Directory -Force -Path "$pkg\plugins\gear-generator\icons" | Out-Null
+          Copy-Item plugins/gear-generator/icons/*.png "$pkg\plugins\gear-generator\icons"
           foreach ($n in 'msvcp140', 'msvcp140_1', 'msvcp140_2', 'vcruntime140', 'vcruntime140_1') { Copy-Item -Path "$($crt.FullName)\$n.dll" -Destination $pkg }
           Get-ChildItem $pkg | Format-Table Name, Length
           if (-not (Test-Path (Join-Path $pkg 'mendy-cad.exe'))) { throw "mendy-cad.exe is not in $pkg." }

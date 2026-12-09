@@ -32,6 +32,8 @@ rfd = "0.18"
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 # The AI assistant talks to the provider the user chose.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Plugins from the catalog: the download is the one it lists.
+sha2 = "0.11"
 # Send to Printer: Bambu Lab printers on the local network (FTPS, MQTT).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # Only for the window icon; the version must be the one Bevy uses.

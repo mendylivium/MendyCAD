@@ -47,6 +47,8 @@ mod repair_ui;
 mod scene;
 mod picture_ui;
 mod plugins;
+#[cfg(not(target_arch = "wasm32"))]
+mod plugin_store;
 mod select;
 mod tabs;
 mod sketch_mode;

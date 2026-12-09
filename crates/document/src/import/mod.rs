@@ -2,7 +2,7 @@
 
 pub mod dxf;
 pub mod mesh;
-pub(crate) mod zip;
+pub mod zip;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

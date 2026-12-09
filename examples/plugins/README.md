@@ -18,9 +18,20 @@ the program (on Linux, after `install.sh`, in `~/.local/lib/mendy-cad/plugins/`)
 More folders can be named in the `MENDY_PLUGINS` environment variable. A
 plugin of yours with the same name comes first.
 
-**Tools ▸ Options ▸ Plugins** shows the folder, opens it, lists the plugins
-found and says why a folder could not be read. Press **Reload** after adding
-one.
+**Tools ▸ Options ▸ Plugins** has two tabs:
+
+- **Installed** shows the folder and can open it. It lists the plugins found,
+  removes the ones you installed, and says why a folder could not be read.
+  Press **Reload** after adding a plugin by hand.
+- **Available** lists the plugins in the catalog of the
+  [mendycad-plugins](https://github.com/mendylivium/mendycad-plugins)
+  repository, with a search box. **Install** downloads the ZIP for your system,
+  checks its SHA-256 checksum, and unpacks it into your plugin folder.
+  **Update** appears when the catalog has a newer version.
+
+**Install from File…** installs a plugin from its ZIP. The ZIP holds the
+`plugin.json`, either at its top or in one folder. Set `MENDY_PLUGIN_INDEX` to
+the URL or path of another `index.json` to use a catalog of your own.
 
 ## plugin.json
 
@@ -28,6 +39,8 @@ one.
 {
   "name": "Model Report",
   "version": "1.0",
+  "author": "You",
+  "icon": "icons/report.png",
   "about": "What the plugin does.",
   "run": ["python3", "report.py"],
   "commands": [
@@ -44,6 +57,12 @@ one.
   Anything else puts it in **Tools ▸ Plugins**.
 - `format`: how the model is given to the plugin: `3mf`, `stl`, `step`, `obj`,
   or empty for no file. Sizes are in millimetres.
+- `icon`, for the plugin or for a command: a PNG in the plugin's folder (about
+  128 × 128, transparent), or the name of one of Mendy's icons: `text`,
+  `font`, `circle`, `hole`, `keyring`, `border`, `offset`, `color`, `gear`,
+  `size`, `helix`, `thread`, `extrude`, `height`, `sketch`, `part`, `plate`,
+  `rect`, `teeth`, `pattern`, `angle`, `rotate`, `print` and `filament`. It is
+  shown in the menu and at the top of the dialog.
 
 ## What the plugin is sent
 
@@ -52,7 +71,7 @@ One line of JSON on its standard input:
 ```json
 { "command": "report", "input": "/tmp/mendy-plugins/…/Part1.stl", "format": "stl",
   "units": "mm", "document": "Part1", "work_dir": "/tmp/mendy-plugins/…",
-  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.8.7", "inputs": { … } }
+  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.8.8", "inputs": { … } }
 ```
 
 ## What the plugin answers
@@ -81,9 +100,26 @@ and remembers them while Mendy is open:
 ]
 ```
 
-`kind` is `number` (the default), `integer`, `choice` or `bool`. `show` asks
-for an input only while the named choices have one of the values given. The
-request then has `"inputs": {"type": "Helical", "teeth": 20, "helix_angle": 20}`.
+`kind` is one of:
+
+- `number` (the default) or `integer`: `min`, `max`, `step` and `unit` can be given.
+- `choice`, from `options`. With `"style": "tiles"` the options are shown as
+  cards to click, each with its picture from `option_icons`
+  (`{"Spur": "icons/spur.png"}`; a PNG or one of Mendy's icon names).
+- `bool`.
+- `text`. With `"multiline": true` it is a box of several lines.
+- `file`: a path with a **Browse…** button. `filters` gives the extensions,
+  for example `["ttf", "otf"]`.
+- `color`: `"#rrggbb"`, picked with a color button.
+- `group`: a heading over the inputs after it, up to the next group. It has an
+  `icon` and `about`, folds, and starts folded with `"closed": true`. It sends
+  no value.
+
+Any input can have an `icon`, shown before its label. `show` asks for an input
+(or a group) only while the named inputs have one of the values given: strings
+for a choice, `true` or `false` for a bool. The request then has
+`"inputs": {"type": "Helical", "teeth": 20, "helix_angle": 20}`.
+The Gear Generator's `plugin.json` (`plugins/gear-generator/`) uses most of these.
 
 ## Making a part
 

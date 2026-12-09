@@ -35,7 +35,7 @@ use serde::Deserialize;
 use crate::commands::{Format, KernelRes};
 use crate::state::Cad;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Manifest {
     pub name: String,
     #[serde(default)]
@@ -45,6 +45,14 @@ pub struct Manifest {
     /// The program and its arguments; a relative program is first looked
     /// for in the plugin's folder.
     pub run: Vec<String>,
+    /// A picture (PNG in its folder) for its menu items and dialogs.
+    #[serde(default)]
+    pub icon: String,
+    /// Who made it, and where it is from.
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub homepage: String,
     #[serde(default)]
     pub commands: Vec<PluginCommand>,
 }
@@ -64,31 +72,61 @@ pub struct PluginCommand {
     /// Asked for in a dialog before the program runs.
     #[serde(default)]
     pub inputs: Vec<Input>,
+    /// A picture of its own (PNG in the plugin's folder, or a name of one of
+    /// Mendy's icons); else the plugin's.
+    #[serde(default)]
+    pub icon: String,
 }
 
-/// A value a command asks for.
-#[derive(Clone, Debug, Deserialize)]
+/// A value a command asks for, or a heading over the ones after it.
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Input {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub label: String,
-    /// "number" (the default), "integer", "choice" or "bool".
+    /// "number" (the default), "integer", "choice", "bool", "text", "file",
+    /// "color" (#rrggbb), or "group": a heading that can be folded, over the
+    /// inputs up to the next one.
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
     pub default: serde_json::Value,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Step of a number's arrows and dragging.
+    pub step: Option<f64>,
     /// Shown after a number, like "mm" or "°".
     #[serde(default)]
     pub unit: String,
     /// The choices of a "choice".
     #[serde(default)]
     pub options: Vec<String>,
+    /// "tiles": a choice shown as pictures (option_icons) to click.
+    #[serde(default)]
+    pub style: String,
+    /// A picture for each choice: PNG in the plugin's folder.
+    #[serde(default)]
+    pub option_icons: std::collections::BTreeMap<String, String>,
+    /// A group's (or a field's) icon: PNG in the plugin's folder, or one of
+    /// Mendy's own by name (text, circle, ring, border, color, font, gear...).
+    #[serde(default)]
+    pub icon: String,
+    /// A group starts folded.
+    #[serde(default)]
+    pub closed: bool,
+    /// A text of several lines.
+    #[serde(default)]
+    pub multiline: bool,
+    /// A file's kinds, like ["ttf", "otf"].
+    #[serde(default)]
+    pub filters: Vec<String>,
     #[serde(default)]
     pub about: String,
-    /// Shown only while each named input has one of these values.
+    /// Shown only while each named input has one of these values ("true"
+    /// or "false" for a bool).
     #[serde(default)]
-    pub show: std::collections::BTreeMap<String, Vec<String>>,
+    pub show: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
 }
 
 impl Input {
@@ -97,14 +135,97 @@ impl Input {
             "choice" => self.default.as_str().filter(|d| self.options.iter().any(|o| o == d)).or(self.options.first().map(String::as_str)).unwrap_or_default().into(),
             "bool" => self.default.as_bool().unwrap_or(false).into(),
             "integer" => (self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).round() as i64).into(),
+            "text" | "file" => self.default.as_str().unwrap_or_default().into(),
+            "color" => self.default.as_str().filter(|c| color_of(c).is_some()).unwrap_or("#808080").into(),
+            "group" => serde_json::Value::Null,
             _ => self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).into(),
         }
     }
 
+    fn group(&self) -> bool {
+        self.kind == "group"
+    }
+
     /// Whether it is asked for, with these values.
     pub fn shown(&self, values: &serde_json::Map<String, serde_json::Value>) -> bool {
-        self.show.iter().all(|(k, allowed)| values.get(k).and_then(|v| v.as_str()).is_some_and(|v| allowed.iter().any(|a| a == v)))
+        self.show.iter().all(|(k, allowed)| {
+            let v = match values.get(k) {
+                Some(serde_json::Value::String(s)) => s.clone(),
+                Some(serde_json::Value::Bool(b)) => b.to_string(),
+                _ => return false,
+            };
+            allowed.iter().any(|a| match a {
+                serde_json::Value::String(a) => *a == v,
+                serde_json::Value::Bool(a) => a.to_string() == v,
+                _ => false,
+            })
+        })
     }
+}
+
+/// #rrggbb as a colour.
+fn color_of(s: &str) -> Option<egui::Color32> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some(egui::Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+/// One of Mendy's icons, by a name a plugin may give.
+fn builtin_icon(name: &str) -> Option<crate::icons::Icon> {
+    use crate::icons::Icon;
+    Some(match name.to_lowercase().as_str() {
+        "text" | "font" | "letters" => Icon::Text,
+        "circle" | "ring" | "keyring" | "hole" => Icon::Circle,
+        "border" | "offset" | "outline" => Icon::Offset,
+        "color" | "colors" | "appearance" => Icon::Appearance,
+        "gear" | "options" | "settings" => Icon::Options,
+        "size" | "measure" | "dimensions" => Icon::SmartDim,
+        "helix" => Icon::Helix,
+        "thread" | "worm" => Icon::Thread,
+        "extrude" | "height" => Icon::Extrude,
+        "sketch" => Icon::Sketch,
+        "part" => Icon::Part,
+        "rect" | "plate" | "base" => Icon::Rect,
+        "pattern" | "teeth" => Icon::CircularPattern,
+        "angle" | "rotate" => Icon::Rotate,
+        "print" | "printer" => Icon::Printer,
+        "filament" => Icon::Filament,
+        _ => return None,
+    })
+}
+
+/// A plugin's picture or one of Mendy's icons, drawn in `rect`.
+fn draw_icon(ui: &egui::Ui, dir: &Path, name: &str, rect: egui::Rect) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if let Some(i) = builtin_icon(name) {
+        crate::icons::paint(ui.painter(), rect, i, true);
+        return true;
+    }
+    match picture(ui.ctx(), dir, name) {
+        Some(t) => {
+            egui::Image::new(&t).paint_at(ui, rect);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A PNG of a plugin, made a texture once.
+fn picture(ctx: &egui::Context, dir: &Path, name: &str) -> Option<egui::TextureHandle> {
+    let path = dir.join(name);
+    let key = path.to_string_lossy().to_string();
+    let id = egui::Id::new(("plugin_picture", &key));
+    if let Some(t) = ctx.data_mut(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
+    }
+    let t = std::fs::read(&path).ok().and_then(|b| crate::home::picture(ctx, &key, &b));
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
 }
 
 impl PluginCommand {
@@ -247,7 +368,20 @@ pub fn menu_items(ui: &mut egui::Ui, post_process: bool) -> bool {
                 continue;
             }
             let tip = if cmd.about.is_empty() { format!("Plugin: {}", plugin.manifest.name) } else { format!("{}\nPlugin: {}", cmd.about, plugin.manifest.name) };
-            if crate::icons::menu_item_on(ui, !busy(), &cmd.title).on_hover_text(tip).clicked() {
+            let icon = if cmd.icon.is_empty() { plugin.manifest.icon.clone() } else { cmd.icon.clone() };
+            let builtin = builtin_icon(&icon);
+            let texture = if builtin.is_none() && !icon.is_empty() { picture(ui.ctx(), &plugin.dir, &icon) } else { None };
+            let on = !busy();
+            let row = crate::icons::menu_row_with(ui, on, &cmd.title, |p, r| {
+                if let Some(i) = builtin {
+                    crate::icons::paint(p, r, i, on);
+                } else if let Some(t) = &texture {
+                    p.image(t.id(), r.expand(1.0), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), if on { egui::Color32::WHITE } else { egui::Color32::from_white_alpha(110) });
+                } else {
+                    crate::icons::paint(p, r, crate::icons::Icon::Options, on);
+                }
+            });
+            if row.on_hover_text(tip).clicked() {
                 ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
                 chosen = true;
                 ui.close();
@@ -476,7 +610,7 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     if inputs.is_none() && !cmd.inputs.is_empty() {
         if !busy() {
             let mut values = GIVEN.with(|g| g.borrow().get(&(plugin.manifest.name.clone(), cmd.id.clone())).cloned()).unwrap_or_default();
-            for i in &cmd.inputs {
+            for i in cmd.inputs.iter().filter(|i| !i.group()) {
                 values.entry(i.id.clone()).or_insert_with(|| i.first());
             }
             DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { plugin: p, command: c, values }));
@@ -697,7 +831,8 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     }
 }
 
-/// The dialog of a command's inputs.
+/// The dialog of a command's inputs: a heading with the plugin's picture,
+/// choices as pictures, groups that fold, and the values with their units.
 fn dialog(ctx: &egui::Context) {
     let Some((p, c)) = DIALOG.with(|d| d.borrow().as_ref().map(|d| (d.plugin, d.command))) else {
         return;
@@ -710,78 +845,267 @@ fn dialog(ctx: &egui::Context) {
         DIALOG.with(|d| *d.borrow_mut() = None);
         return;
     };
-    let (mut ok, mut cancel) = (false, false);
+    let dir = plugin.dir.clone();
+    let (mut ok, mut cancel, mut reset) = (false, false, false);
     DIALOG.with(|d| {
         let mut d = d.borrow_mut();
         let Some(d) = d.as_mut() else { return };
         let mut open = true;
-        egui::Window::new(&cmd.title).id(egui::Id::new("plugin_inputs")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            if !cmd.about.is_empty() {
-                ui.label(egui::RichText::new(&cmd.about).weak());
-                ui.add_space(4.0);
-            }
-            egui::Grid::new("plugin_inputs_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                for i in &cmd.inputs {
-                    if !i.shown(&d.values) {
-                        continue;
-                    }
-                    let label = ui.label(&i.label);
-                    if !i.about.is_empty() {
-                        label.on_hover_text(&i.about);
-                    }
-                    let v = d.values.entry(i.id.clone()).or_insert_with(|| i.first());
-                    let (lo, hi) = (i.min.unwrap_or(f64::MIN), i.max.unwrap_or(f64::MAX));
-                    let r = match i.kind.as_str() {
-                        "choice" => {
-                            let mut now = v.as_str().unwrap_or_default().to_string();
-                            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(170.0).show_ui(ui, |ui| {
-                                for o in &i.options {
-                                    ui.selectable_value(&mut now, o.clone(), o);
-                                }
-                            });
-                            *v = now.into();
-                            r.response
-                        }
-                        "bool" => {
-                            let mut b = v.as_bool().unwrap_or(false);
-                            let r = ui.checkbox(&mut b, "");
-                            *v = b.into();
-                            r
-                        }
-                        "integer" => {
-                            let mut n = v.as_f64().unwrap_or(0.0).round() as i64;
-                            let r = ui.add(egui::DragValue::new(&mut n).range(lo.max(i64::MIN as f64) as i64..=hi.min(i64::MAX as f64) as i64).suffix(if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) }));
-                            *v = n.into();
-                            r
-                        }
-                        _ => {
-                            let mut n = v.as_f64().unwrap_or(0.0);
-                            let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(0.1).max_decimals(4).suffix(if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) }));
-                            *v = n.into();
-                            r
-                        }
-                    };
-                    if !i.about.is_empty() {
-                        r.on_hover_text(&i.about);
-                    }
-                    ui.end_row();
-                }
+        egui::Window::new(egui::RichText::new(&cmd.title).strong())
+            .id(egui::Id::new(("plugin_inputs", p, c)))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.content_rect().center() - egui::vec2(230.0, 300.0))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                heading(ui, &dir, &plugin, &cmd);
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 260.0).max(240.0)).auto_shrink([false, true]).show(ui, |ui| {
+                    fields(ui, &dir, &cmd.inputs, &mut d.values);
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    reset = ui.button("Reset").on_hover_text("Back to the plugin's values").clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cancel = ui.button("Cancel").clicked();
+                        let make = egui::Button::new(egui::RichText::new("  OK  ").strong()).fill(ui.visuals().selection.bg_fill);
+                        ok = ui.add(make).clicked();
+                    });
+                });
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ok = ui.button("OK").clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
-        });
         cancel |= !open || ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if reset {
+            d.values = cmd.inputs.iter().filter(|i| !i.group()).map(|i| (i.id.clone(), i.first())).collect();
+        }
     });
     if ok || cancel {
         let d = DIALOG.with(|d| d.borrow_mut().take());
         if let (true, Some(d)) = (ok, d) {
             // Only what is asked for with these values is sent.
-            let sent: serde_json::Map<String, serde_json::Value> = d.values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| &i.id == *k && i.shown(&d.values))).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let sent: serde_json::Map<String, serde_json::Value> = d.values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| &i.id == *k && !i.group() && i.shown(&d.values))).map(|(k, v)| (k.clone(), v.clone())).collect();
             GIVEN.with(|g| g.borrow_mut().insert((plugin.manifest.name.clone(), cmd.id.clone()), d.values));
             ASKED.with(|a| *a.borrow_mut() = Some((p, c, Some(sent))));
+        }
+    }
+}
+
+/// The plugin's picture, the command's name and what it does.
+fn heading(ui: &mut egui::Ui, dir: &Path, plugin: &Plugin, cmd: &PluginCommand) {
+    ui.horizontal(|ui| {
+        let icon = if cmd.icon.is_empty() { &plugin.manifest.icon } else { &cmd.icon };
+        let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+        if !draw_icon(ui, dir, icon, r) {
+            crate::icons::paint(ui.painter(), r.shrink(6.0), crate::icons::Icon::Options, true);
+        }
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(&cmd.title).size(17.0).strong());
+            let by = if plugin.manifest.author.is_empty() { plugin.manifest.name.clone() } else { format!("{} · {}", plugin.manifest.name, plugin.manifest.author) };
+            ui.label(egui::RichText::new(by).weak().size(11.0));
+        });
+    });
+    if !cmd.about.is_empty() {
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(&cmd.about).weak());
+    }
+}
+
+/// The inputs, a group at a time.
+fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &mut serde_json::Map<String, serde_json::Value>) {
+    // Inputs before the first group, then each group with its own.
+    let mut runs: Vec<(Option<&Input>, Vec<&Input>)> = vec![(None, vec![])];
+    for i in inputs {
+        if i.group() {
+            runs.push((Some(i), vec![]));
+        } else {
+            runs.last_mut().unwrap().1.push(i);
+        }
+    }
+    for (n, (group, items)) in runs.iter().enumerate() {
+        if group.is_some_and(|g| !g.shown(values)) || items.iter().all(|i| !i.shown(values)) {
+            continue;
+        }
+        match group {
+            None => {
+                rows(ui, dir, ("plugin_rows", n), items, values);
+            }
+            Some(g) => {
+                let id = ui.make_persistent_id(("plugin_group", &g.label, n));
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !g.closed)
+                    .show_header(ui, |ui| {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                        draw_icon(ui, dir, &g.icon, r);
+                        let l = ui.label(egui::RichText::new(&g.label).strong());
+                        if !g.about.is_empty() {
+                            l.on_hover_text(&g.about);
+                        }
+                    })
+                    .body(|ui| rows(ui, dir, ("plugin_rows", n), items, values));
+            }
+        }
+        ui.add_space(2.0);
+    }
+}
+
+/// Some inputs: choices shown as pictures across, the rest in label and value rows.
+fn rows(ui: &mut egui::Ui, dir: &Path, salt: (&str, usize), items: &[&Input], values: &mut serde_json::Map<String, serde_json::Value>) {
+    let mut grid: Vec<&Input> = vec![];
+    let flush = |ui: &mut egui::Ui, grid: &mut Vec<&Input>, values: &mut serde_json::Map<String, serde_json::Value>, k: usize| {
+        if grid.is_empty() {
+            return;
+        }
+        egui::Grid::new((salt, k)).num_columns(2).spacing([12.0, 6.0]).min_col_width(130.0).show(ui, |ui| {
+            for i in grid.drain(..) {
+                let l = ui.horizontal(|ui| {
+                    if !i.icon.is_empty() {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        draw_icon(ui, dir, &i.icon, r);
+                    }
+                    ui.label(&i.label)
+                });
+                if !i.about.is_empty() {
+                    l.inner.on_hover_text(&i.about);
+                }
+                let r = field(ui, i, values);
+                if !i.about.is_empty() {
+                    r.on_hover_text(&i.about);
+                }
+                ui.end_row();
+            }
+        });
+    };
+    for (k, i) in items.iter().enumerate() {
+        if !i.shown(values) {
+            continue;
+        }
+        if i.kind == "choice" && i.style == "tiles" {
+            flush(ui, &mut grid, values, k);
+            tiles(ui, dir, i, values);
+        } else if i.kind == "text" && i.multiline {
+            flush(ui, &mut grid, values, k);
+            ui.label(&i.label);
+            let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
+            let mut t = v.as_str().unwrap_or_default().to_string();
+            let r = ui.add(egui::TextEdit::multiline(&mut t).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+            if !i.about.is_empty() {
+                r.on_hover_text(&i.about);
+            }
+            *v = t.into();
+            ui.add_space(4.0);
+        } else {
+            grid.push(i);
+        }
+    }
+    flush(ui, &mut grid, values, items.len());
+}
+
+/// A choice as pictures to click, its name under each.
+fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<String, serde_json::Value>) {
+    let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
+    let now = v.as_str().unwrap_or_default().to_string();
+    if !i.label.is_empty() {
+        ui.label(egui::RichText::new(&i.label).strong());
+    }
+    let size = egui::vec2(104.0, 96.0);
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for o in &i.options {
+            let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let vis = ui.visuals();
+            let on = *o == now;
+            let fill = if on { vis.selection.bg_fill.gamma_multiply(0.35) } else if resp.hovered() { vis.widgets.hovered.weak_bg_fill } else { vis.extreme_bg_color };
+            let stroke = if on { egui::Stroke::new(2.0, vis.selection.bg_fill) } else { egui::Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color) };
+            ui.painter().rect(r, 6.0, fill, stroke, egui::StrokeKind::Inside);
+            let pic = egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 38.0), egui::vec2(64.0, 64.0));
+            if let Some(name) = i.option_icons.get(o) {
+                draw_icon(ui, dir, name, pic);
+            }
+            let ink = if on { vis.strong_text_color() } else { vis.text_color() };
+            ui.painter().text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, o, egui::FontId::proportional(12.0), ink);
+            if resp.clicked() {
+                chosen = Some(o.clone());
+            }
+        }
+    });
+    if let Some(o) = chosen {
+        *v = o.into();
+    }
+    ui.add_space(6.0);
+}
+
+/// The value of one input.
+fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serde_json::Value>) -> egui::Response {
+    let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
+    let (lo, hi) = (i.min.unwrap_or(f64::MIN), i.max.unwrap_or(f64::MAX));
+    let unit = if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) };
+    match i.kind.as_str() {
+        "choice" => {
+            let mut now = v.as_str().unwrap_or_default().to_string();
+            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(200.0).show_ui(ui, |ui| {
+                for o in &i.options {
+                    ui.selectable_value(&mut now, o.clone(), o);
+                }
+            });
+            *v = now.into();
+            r.response
+        }
+        "bool" => {
+            let mut b = v.as_bool().unwrap_or(false);
+            let r = ui.checkbox(&mut b, "");
+            *v = b.into();
+            r
+        }
+        "integer" => {
+            let mut n = v.as_f64().unwrap_or(0.0).round() as i64;
+            let r = ui.add(egui::DragValue::new(&mut n).range(lo.max(-1e15) as i64..=hi.min(1e15) as i64).speed(0.2).suffix(unit));
+            *v = n.into();
+            r
+        }
+        "text" => {
+            let mut t = v.as_str().unwrap_or_default().to_string();
+            let r = ui.add(egui::TextEdit::singleline(&mut t).desired_width(200.0));
+            *v = t.into();
+            r
+        }
+        "color" => {
+            let mut c = v.as_str().and_then(color_of).unwrap_or(egui::Color32::GRAY);
+            let r = ui.horizontal(|ui| {
+                let r = egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
+                ui.label(egui::RichText::new(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())).monospace().weak());
+                r
+            });
+            *v = format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()).into();
+            r.inner
+        }
+        "file" => {
+            let now = v.as_str().unwrap_or_default().to_string();
+            let r = ui.horizontal(|ui| {
+                let name = Path::new(&now).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "None".into());
+                let r = ui.add(egui::Label::new(egui::RichText::new(name).monospace()).truncate()).on_hover_text(&now);
+                #[cfg(not(target_arch = "wasm32"))]
+                if ui.button("Browse…").clicked() {
+                    let mut pick = rfd::FileDialog::new();
+                    if !i.filters.is_empty() {
+                        pick = pick.add_filter(&i.label, &i.filters);
+                    }
+                    if let Some(f) = pick.pick_file() {
+                        *v = f.to_string_lossy().to_string().into();
+                    }
+                }
+                if !now.is_empty() && ui.small_button("✕").on_hover_text("None").clicked() {
+                    *v = "".into();
+                }
+                r
+            });
+            r.inner
+        }
+        _ => {
+            let mut n = v.as_f64().unwrap_or(0.0);
+            let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.1)).max_decimals(4).suffix(unit));
+            *v = n.into();
+            r
         }
     }
 }
@@ -798,12 +1122,18 @@ pub fn open(path: &Path) {
 
 /// Options ▸ Plugins.
 pub fn options_page(ui: &mut egui::Ui) {
-    let Some(dir) = folder() else {
+    if folder().is_none() {
         ui.label("Plugins run only in the desktop program.");
         return;
-    };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::plugin_store::page(ui);
+}
+
+/// Where the plugins are, with buttons to open the folder and read it again.
+pub fn installed_header(ui: &mut egui::Ui) {
+    let Some(dir) = folder() else { return };
     let more: Vec<PathBuf> = folders().into_iter().filter(|d| *d != dir && d.is_dir()).collect();
-    let (plugins, broken) = with_found(|f| (f.plugins.clone(), f.broken.clone()));
     ui.horizontal(|ui| {
         ui.label("Folder");
         ui.label(egui::RichText::new(dir.display().to_string()).monospace().size(11.0));
@@ -821,27 +1151,21 @@ pub fn options_page(ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(format!("Also: {}", d.display())).monospace().size(11.0).weak());
     }
     ui.add_space(6.0);
-    if plugins.is_empty() && broken.is_empty() {
-        ui.label(egui::RichText::new("No plugins. Put each plugin in a folder of its own here, with its plugin.json.").weak());
-    }
-    for p in &plugins {
-        let m = &p.manifest;
-        ui.label(egui::RichText::new(if m.version.is_empty() { m.name.clone() } else { format!("{}  {}", m.name, m.version) }).strong());
-        if !m.about.is_empty() {
-            ui.label(&m.about);
-        }
-        for c in &m.commands {
-            let menu = if c.post_process() { "Post Process" } else { "Tools > Plugins" };
-            ui.label(egui::RichText::new(format!("•  {}   ({menu})", c.title)).weak());
-        }
-        ui.add_space(4.0);
-    }
+}
+
+/// The plugin folders that could not be read, and why.
+pub fn broken_list(ui: &mut egui::Ui) {
+    let broken = with_found(|f| f.broken.clone());
     for b in &broken {
         let name = b.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         ui.label(egui::RichText::new(format!("{name}: {}", b.why)).color(egui::Color32::from_rgb(220, 70, 60)));
     }
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("A plugin is a program of its own. Mendy writes the model to a file, starts the program with a line of JSON and shows what it answers. Only add plugins you trust.").weak().size(11.0));
+}
+
+/// A plugin's own picture in `rect`, if it has one.
+pub fn draw_plugin_icon(ui: &egui::Ui, plugin: &Plugin, rect: egui::Rect) -> bool {
+    let icon = if plugin.manifest.icon.is_empty() { plugin.manifest.commands.iter().map(|c| c.icon.clone()).find(|i| !i.is_empty()).unwrap_or_default() } else { plugin.manifest.icon.clone() };
+    draw_icon(ui, &plugin.dir, &icon, rect)
 }
 
 #[cfg(test)]
@@ -946,6 +1270,35 @@ mod tests {
         }
     }
 
+    /// MENDY_PLUGIN_ANSWER: a plugin's answer saved to a file (as from the
+    /// Keychain Generator), made into its part.
+    #[test]
+    fn a_saved_answer_makes_its_part() {
+        let Ok(file) = std::env::var("MENDY_PLUGIN_ANSWER") else { return };
+        let a: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = mendy_kernel::Kernel::new();
+        let t = std::time::Instant::now();
+        for (n, st) in a["part"]["steps"].as_array().unwrap().iter().enumerate() {
+            let tool = st["tool"].as_str().unwrap();
+            assert!(PART_TOOLS.contains(&tool), "{tool}");
+            let v = crate::mcp::perform(&mut cad, &mut k, tool, &st["args"]);
+            assert!(v.get("isError").is_none(), "step {} {tool}: {v}", n + 1);
+            eprintln!("  {} {tool} {:.1} s", n + 1, t.elapsed().as_secs_f64());
+        }
+        let m = crate::mcp::perform(&mut cad, &mut k, "mass_properties", &serde_json::json!({}));
+        let m: serde_json::Value = serde_json::from_str(m["content"][0]["text"].as_str().unwrap()).unwrap();
+        eprintln!("{}: {m}", a["message"]);
+        let bodies = m["bodies"].as_u64().unwrap_or(0);
+        if let Ok(want) = std::env::var("MENDY_PLUGIN_BODIES") {
+            assert_eq!(bodies, want.parse::<u64>().unwrap(), "{m}");
+        }
+        if let Ok(dir) = std::env::var("MENDY_PLUGIN_SAVE") {
+            let path = format!("{dir}/{}.mendy", a["part"]["name"].as_str().unwrap());
+            crate::mcp::perform(&mut cad, &mut k, "save_document", &serde_json::json!({ "path": path }));
+        }
+    }
+
     #[cfg(unix)]
     fn wait(r: &Running) -> Said {
         for _ in 0..500 {
@@ -962,7 +1315,7 @@ mod tests {
     fn script(name: &str, body: &str) -> Plugin {
         let dir = temp(name);
         std::fs::write(dir.join("run.sh"), body).unwrap();
-        Plugin { dir, manifest: Manifest { name: name.into(), version: String::new(), about: String::new(), run: vec!["sh".into(), "run.sh".into()], commands: vec![] } }
+        Plugin { dir, manifest: Manifest { name: name.into(), version: String::new(), about: String::new(), run: vec!["sh".into(), "run.sh".into()], commands: vec![], ..Default::default() } }
     }
 
     #[cfg(unix)]
