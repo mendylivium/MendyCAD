@@ -2,10 +2,18 @@
 name = "mendy-cad"
 version.workspace = true
 edition.workspace = true
+# `cargo run` starts Mendy CAD; the Gear Generator below is built with it.
+default-run = "mendy-cad"
 
 # The program is a library too, for the browser version in web/.
 [lib]
 name = "mendy_app"
+
+# The Gear Generator plugin's program, built beside Mendy CAD so that
+# `cargo run` has it (its code is in plugins/gear-generator).
+[[bin]]
+name = "gear-generator"
+path = "../../plugins/gear-generator/src/main.rs"
 
 [features]
 default = ["printing"]
@@ -32,6 +40,8 @@ rfd = "0.18"
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 # The AI assistant talks to the provider the user chose.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The Gear Generator plugin (its program, and the tests that make its gears).
+mendy-gear-generator = { path = "../../plugins/gear-generator" }
 # Plugins from the catalog: the download is the one it lists.
 sha2 = "0.11"
 # Send to Printer: Bambu Lab printers on the local network (FTPS, MQTT).
@@ -45,6 +55,3 @@ winit = { version = "0.30", default-features = false }
 bevy = { version = "0.20", default-features = false, features = ["default_app", "std", "bevy_winit", "bevy_window", "webgl2", "bevy_camera", "bevy_color", "bevy_image", "bevy_mesh", "bevy_core_pipeline", "bevy_pbr", "bevy_gizmos_render", "png", "mouse", "keyboard", "touch", "gestures"] }
 bevy_egui = { version = "0.43", default-features = false, features = ["default_fonts", "render", "manage_clipboard", "open_url"] }
 
-[dev-dependencies]
-# Its gears are made through the same commands in the tests.
-mendy-gear-generator = { path = "../../plugins/gear-generator" }

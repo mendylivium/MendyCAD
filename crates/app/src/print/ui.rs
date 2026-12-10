@@ -1404,6 +1404,20 @@ fn item_actions(ui: &mut egui::Ui, ws: &mut PrintWs) {
         ws.center(&ids);
         ui.close();
     }
+    let is = |w: &PrintWs, whole: bool| w.plate.items.iter().any(|i| ids.contains(&i.id) && (i.source == mendy_document::print::Source::Part) == whole);
+    if ws.can_split() {
+        ui.separator();
+        if is(ws, true) && crate::icons::menu_item(ui, "Split to Bodies").on_hover_text("Each body of the part apart, standing on the bed.").clicked() {
+            ws.keep();
+            ws.split(&ids);
+            ui.close();
+        }
+        if is(ws, false) && crate::icons::menu_row(ui, Some(Icon::Part), true, "Join into Whole Part").on_hover_text("The bodies together again, as they are in the model.").clicked() {
+            ws.keep();
+            ws.whole();
+            ui.close();
+        }
+    }
     let names = ws.plate.filaments();
     if names.len() > 1 {
         ui.separator();

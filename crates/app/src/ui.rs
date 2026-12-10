@@ -572,8 +572,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                     if !crate::platform::WEB {
                         ui.menu_button("       Post Process", |ui| {
-                            if crate::icons::menu_item(ui, "3D Printing...").on_hover_text("Lay the bodies on a printer's bed and slice them with OrcaSlicer.").clicked() {
-                                crate::print::request(cad, vec![]);
+                            let bodies = selected_solids(cad);
+                            if print_items(ui, cad, &bodies) {
                                 ui.close();
                             }
                             crate::plugins::menu_items(ui, true);
@@ -1893,6 +1893,41 @@ pub fn begin_comment(cad: &mut Cad, s: Sel, p: egui::Pos2) {
     let _ = (cad, s, p);
 }
 
+/// The solid bodies selected, or with a face or edge selected.
+pub fn selected_solids(cad: &Cad) -> Vec<usize> {
+    let mut v: Vec<usize> = cad.selection.iter().filter_map(|s| cad.body_of(s)).filter(|b| cad.out.bodies.get(*b).is_some_and(|x| !x.surface)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// 3D Printing in a menu. A part of several bodies asks what is printed:
+/// the whole part, or only `bodies`. True once chosen.
+fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
+    let several = !cad.in_assembly() && cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
+    if !several {
+        let r = crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked();
+        if r {
+            let s = crate::print::sources_of(cad, bodies);
+            crate::print::request(cad, s);
+        }
+        return r;
+    }
+    let icon = Some(crate::icons::Icon::Printer);
+    if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Part").on_hover_text("All the bodies together, placed as they are in the model.").clicked() {
+        crate::print::request(cad, vec![mendy_document::print::Source::Part]);
+        return true;
+    }
+    let label = if bodies.len() > 1 { format!("3D Printing: Selected Bodies ({})", bodies.len()) } else { "3D Printing: Selected Body".into() };
+    let tip = if bodies.is_empty() { "Select a body first." } else { "Only what is selected, each body standing on the bed by itself." };
+    if crate::icons::menu_row(ui, icon, !bodies.is_empty(), &label).on_hover_text(tip).clicked() {
+        let s = crate::print::sources_of(cad, bodies);
+        crate::print::request(cad, s);
+        return true;
+    }
+    false
+}
+
 /// Post Process ▸ 3D Printing (CNC to come) for some bodies. A submenu in
 /// a menu and in the viewport's right-click popup alike. True once chosen.
 pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
@@ -1902,9 +1937,7 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
     }
     let mut chosen = false;
     post_process_submenu(ui, |ui| {
-        if crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked() {
-            let s = crate::print::sources_of(cad, bodies);
-            crate::print::request(cad, s);
+        if print_items(ui, cad, bodies) {
             chosen = true;
             ui.close();
         }
@@ -4919,7 +4952,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                         if !crate::platform::WEB {
                             ui.separator();
                         }
-                        chose_print = post_process_menu(ui, cad, &[b]);
+                        // What is selected, when it is one of them.
+                        let picked = selected_solids(cad);
+                        chose_print = post_process_menu(ui, cad, if picked.contains(&b) { &picked } else { std::slice::from_ref(&b) });
                     }
                 }
                 Some(Sel::Edge(e)) => {

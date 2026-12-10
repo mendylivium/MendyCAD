@@ -1238,6 +1238,87 @@ mod tests {
         assert_eq!(back.plate.unwrap().changes.get("layer_height").map(String::as_str), Some("0.28"));
     }
 
+    /// A red base of 40 x 20 x 3 with two round "letters" 2 high on it, bodies of their own.
+    #[cfg(feature = "printing")]
+    fn base_and_letters(ai: &mut Ai) {
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "polyline", "points": [[0, 0], [40, 0], [40, 20], [0, 20]], "closed": true }], "name": "Base Sketch" }));
+        ai.ok("extrude", json!({ "sketch": "Base Sketch", "depth": 3, "name": "Base" }));
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "circle", "center": [10, 10], "diameter": 8 }, { "type": "circle", "center": [30, 10], "diameter": 8 }], "name": "Text Sketch" }));
+        ai.ok("extrude", json!({ "sketch": "Text Sketch", "depth": 2, "start_offset": 3, "merge": false, "name": "Text" }));
+        ai.ok("set_appearance", json!({ "color": [1, 0, 0], "body": 0 }));
+    }
+
+    /// A part of several bodies (a keychain: a base and its letters) is
+    /// printed whole, or only the bodies asked for.
+    #[test]
+    #[cfg(feature = "printing")]
+    fn a_part_of_several_bodies_is_printed_whole_or_by_body() {
+        use mendy_document::print::Source;
+        let mut ai = Ai::new();
+        base_and_letters(&mut ai);
+        let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
+        // The old way: a plate of loose bodies.
+        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(0), Source::Body(1), Source::Body(2)]).unwrap();
+        assert_eq!(items(&ai).len(), 3);
+        crate::print::leave(&mut ai.0);
+        // Whole: one item, the letters still on the base; Undo gives the bodies back.
+        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Part]).unwrap();
+        assert_eq!(items(&ai), [Source::Part]);
+        let ws = ai.0.print.as_mut().unwrap();
+        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
+        assert!((hi - lo - mendy_document::DVec3::new(40.0, 5.0, 20.0)).length() < 1e-6 && lo.y.abs() < 1e-6, "{lo} {hi}");
+        assert_eq!(ws.look_colors(), [[255, 0, 0]]);
+        assert_eq!(ws.stls().len(), 1);
+        ws.undo(true);
+        assert_eq!(ws.plate.items.len(), 3);
+        // Split and joined in the workspace.
+        ws.whole();
+        assert_eq!(ws.plate.items.len(), 1);
+        let id = ws.plate.items[0].id;
+        ws.split(&[id]);
+        assert_eq!(ws.plate.items.len(), 3);
+        assert!(ws.plate.items.iter().all(|i| ws.bounds(i).unwrap().0.y.abs() < 1e-6 && !ws.off_bed(i)));
+        // Only a body.
+        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(1)]).unwrap();
+        assert_eq!(items(&ai), [Source::Body(1)]);
+        crate::print::leave(&mut ai.0);
+        // Nothing said and no plate yet: the whole part.
+        ai.0.print = None;
+        ai.0.doc.plate = None;
+        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
+        assert_eq!(items(&ai), [Source::Part]);
+    }
+
+    /// With OrcaSlicer installed, as slices_a_box_with_orca.
+    #[test]
+    #[ignore]
+    #[cfg(feature = "printing")]
+    fn slices_a_whole_part_in_two_filaments_with_orca() {
+        let g = std::env::temp_dir().join(format!("mendy-whole-{}.gcode", std::process::id()));
+        let mut ai = Ai::new();
+        base_and_letters(&mut ai);
+        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
+        let ws = ai.0.print.as_mut().unwrap();
+        ws.set_colour(0, [1.0, 1.0, 1.0]);
+        assert_eq!(ws.add_look_filaments(), 1);
+        let r = ai.ok("slice_for_printing", json!({ "settings": { "layer_height": "0.2", "initial_layer_print_height": "0.2" }, "path": g.to_string_lossy() }));
+        eprintln!("{r}");
+        assert_eq!(r["objects"].as_array().unwrap().len(), 1);
+        assert_eq!(r["layers"].as_u64(), Some(25), "{r}");
+        let path = mendy_document::print::gcode::read(&std::fs::read_to_string(&g).unwrap());
+        use mendy_document::print::gcode::Feature;
+        // The base of the red filament, the letters on it of the white one.
+        let wide = |l: usize, tool: u32| {
+            let x = &path.layers[l];
+            let xs: Vec<f32> = path.moves[x.start..x.end].iter().filter(|m| m.feature == Feature::OuterWall && m.tool as u32 == tool).map(|m| m.to[0]).collect();
+            xs.iter().fold(f32::MIN, |a, b| a.max(*b)) - xs.iter().fold(f32::MAX, |a, b| a.min(*b))
+        };
+        assert!((wide(5, 1) - 40.0).abs() < 1.0, "{}", wide(5, 1));
+        assert!((wide(20, 0) - 28.0).abs() < 1.0, "{}", wide(20, 0));
+        let _ = std::fs::remove_file(&g);
+    }
+
     /// With OrcaSlicer installed: cargo test -p mendy-cad slices_a_box_with_orca -- --ignored
     #[test]
     #[ignore]

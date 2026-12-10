@@ -288,6 +288,10 @@ fn folders() -> Vec<PathBuf> {
         // Linux, installed in ~/.local/bin by install.sh.
         v.push(bin.join("../lib/mendy-cad/plugins"));
     }
+    // `cargo run`: the plugins in the source (their programs are beside Mendy).
+    if cfg!(debug_assertions) {
+        v.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"));
+    }
     if let Some(more) = std::env::var_os("MENDY_PLUGINS") {
         v.extend(std::env::split_paths(&more));
     }
@@ -495,7 +499,21 @@ fn program(plugin: &Plugin) -> PathBuf {
             return exe;
         }
     }
-    if p.is_relative() && p.components().count() > 1 || own.is_file() { own } else { p }
+    if p.is_relative() && p.components().count() > 1 || own.is_file() {
+        return own;
+    }
+    // Beside Mendy itself, as `cargo run` builds the Gear Generator.
+    if p.components().count() == 1 {
+        if let Some(bin) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            let near = bin.join(&p);
+            for f in [near.with_extension("exe"), near] {
+                if f.is_file() && (cfg!(windows) || f.extension().is_none()) {
+                    return f;
+                }
+            }
+        }
+    }
+    p
 }
 
 /// Starts the program of a plugin with a request; the work goes on a thread.

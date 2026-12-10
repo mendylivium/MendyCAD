@@ -3,13 +3,11 @@ name = "mendy-gear-generator"
 version.workspace = true
 edition.workspace = true
 description = "Gear Generator: a plugin of Mendy CAD that makes gears as parts with their features"
+# Its program (src/main.rs) is built by the mendy-cad package, as gear-generator.
+autobins = false
 
 [lib]
 path = "src/lib.rs"
-
-[[bin]]
-name = "gear-generator"
-path = "src/main.rs"
 
 [dependencies]
 serde_json = { workspace = true }

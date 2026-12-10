@@ -410,6 +410,46 @@ impl PrintWs {
         }
     }
 
+    /// A part of several bodies: it can be printed whole or body by body.
+    pub fn can_split(&self) -> bool {
+        self.meshes.contains_key(&Source::Part)
+    }
+
+    /// The bodies of a whole part as items of their own, turned and as large
+    /// as it was, each standing on the bed.
+    pub fn split(&mut self, ids: &[u32]) {
+        let bodies: Vec<(Source, String)> = self.sources.iter().filter(|s| matches!(s.0, Source::Body(_))).cloned().collect();
+        let wholes: Vec<Item> = self.plate.items.iter().filter(|i| ids.contains(&i.id) && i.source == Source::Part).cloned().collect();
+        if wholes.is_empty() {
+            return;
+        }
+        self.plate.items.retain(|i| !wholes.iter().any(|w| w.id == i.id));
+        let mut new = vec![];
+        for w in &wholes {
+            for (s, name) in &bodies {
+                let Some(mesh) = self.meshes.get(s) else { continue };
+                let mut item = Item { id: self.plate.new_id(), name: name.clone(), source: s.clone(), ..w.clone() };
+                doc::drop_to_bed(&mut item, mesh);
+                new.push(item.id);
+                self.plate.items.push(item);
+            }
+        }
+        self.arrange(None);
+        self.selected = new;
+    }
+
+    /// The whole part in place of its bodies.
+    pub fn whole(&mut self) {
+        if !self.can_split() {
+            return;
+        }
+        self.plate.items.retain(|i| !matches!(i.source, Source::Body(_)));
+        if !self.plate.items.iter().any(|i| i.source == Source::Part) {
+            self.add(&[Source::Part]);
+        }
+        self.touch();
+    }
+
     /// The JSON of a preset with the changes, for the slicer.
     pub fn json(&self, kind: Kind) -> String {
         let p = self.preset(kind).cloned().unwrap_or_else(|| Preset::new(kind, "Mendy", "Generic", &[]));
@@ -653,8 +693,9 @@ pub fn printing(cad: &Cad) -> bool {
     cad.print.as_ref().is_some_and(|p| p.open)
 }
 
-/// Post Process ▸ 3D Printing: these go on the plate (none: all, if the
-/// plate is empty).
+/// Post Process ▸ 3D Printing: these go on the plate (none: the whole
+/// model, if the plate is empty). In a part they are all that is on it: the
+/// whole part, or only some of its bodies.
 pub fn request(cad: &mut Cad, sources: Vec<Source>) {
     cad.print_req = Some(sources);
     cad.context_menu = None;
@@ -757,18 +798,21 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
             Some(l) if assembly => (Source::Component(l.comp), cad.asm.as_ref().and_then(|a| a.a.comp(l.comp).map(|_| a.a.comp_name(l.comp))).unwrap_or_else(|| l.name.clone())),
             _ => (Source::Body(i), b.name.clone()),
         };
-        let m = meshes.entry(s.clone()).or_default();
-        let base = m.points.len();
-        m.points.extend(b.points.iter().copied());
-        m.triangles.extend(b.triangles.iter().map(|t| t.map(|k| k + base)));
-        let tri0 = m.triangles.len() - b.triangles.len();
         let (edges, folds) = face_lines(&b.points, &b.triangles, faces);
-        m.edges.extend(edges.into_iter().map(|e| e.map(|k| k + base)));
-        m.folds.extend(folds.into_iter().map(|[p, q, s, t]| [p + base, q + base, s + tri0, t + tri0]));
         let looks: Vec<Option<[u8; 3]>> = faces.iter().map(|f| look_of(i, *f)).collect();
-        if looks.iter().any(Option::is_some) || !m.looks.is_empty() {
-            m.looks.resize(m.triangles.len() - looks.len(), None);
-            m.looks.extend(looks);
+        // A part is there as a whole too, its bodies where they are.
+        for to in std::iter::once(s.clone()).chain((!assembly).then_some(Source::Part)) {
+            let m = meshes.entry(to).or_default();
+            let base = m.points.len();
+            m.points.extend(b.points.iter().copied());
+            m.triangles.extend(b.triangles.iter().map(|t| t.map(|k| k + base)));
+            let tri0 = m.triangles.len() - b.triangles.len();
+            m.edges.extend(edges.iter().map(|e| e.map(|k| k + base)));
+            m.folds.extend(folds.iter().map(|&[p, q, s, t]| [p + base, q + base, s + tri0, t + tri0]));
+            if looks.iter().any(Option::is_some) || !m.looks.is_empty() {
+                m.looks.resize(m.triangles.len() - looks.len(), None);
+                m.looks.extend(looks.iter().copied());
+            }
         }
         if !sources.iter().any(|x| x.0 == s) {
             sources.push((s, name));
@@ -776,6 +820,13 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     }
     if sources.is_empty() {
         return Err("There is no solid body to print.".into());
+    }
+    // With one body the part is that body.
+    let only = (!assembly && sources.len() == 1).then(|| sources[0].0.clone());
+    if only.is_some() {
+        meshes.remove(&Source::Part);
+    } else if !assembly {
+        sources.insert(0, (Source::Part, cad.doc.name.clone()));
     }
     let own = slicer::own_presets();
     let lib = Library::load(own.as_deref());
@@ -793,6 +844,12 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     let m = lib.find(Kind::Machine, &plate.printer).cloned();
     plate.filament = pick(Kind::Filament, &plate.filament, &chosen.filament, "Generic PLA", m.as_ref());
     plate.process = pick(Kind::Process, &plate.process, &chosen.process, "0.20mm Standard @Generic", m.as_ref());
+    let mut want = want;
+    if let Some(b) = &only {
+        for s in plate.items.iter_mut().map(|i| &mut i.source).chain(want.iter_mut()).filter(|s| **s == Source::Part) {
+            *s = b.clone();
+        }
+    }
     // Gone from the model: gone from the plate.
     plate.items.retain(|i| meshes.contains_key(&i.source));
     let key = owner(cad);
@@ -848,11 +905,21 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
             ws.sliced = Some(s);
         }
     }
+    // The whole part or some bodies asked for: only these are printed (Undo
+    // puts the others back).
+    if !assembly && !want.is_empty() && ws.plate.items.iter().any(|i| !want.contains(&i.source)) {
+        ws.keep();
+        ws.plate.items.retain(|i| want.contains(&i.source));
+        ws.touch();
+    }
     let missing: Vec<Source> = want.iter().filter(|s| !ws.plate.items.iter().any(|i| i.source == **s)).cloned().collect();
     if ws.plate.items.is_empty() && missing.is_empty() {
         // Screws, nuts and bought parts are not printed; Add Part still
-        // puts them on.
-        let all: Vec<Source> = ws.sources.iter().map(|s| s.0.clone()).filter(|s| !bought(cad, s)).collect();
+        // puts them on. A part goes on whole.
+        let all: Vec<Source> = match ws.meshes.contains_key(&Source::Part) {
+            true => vec![Source::Part],
+            false => ws.sources.iter().map(|s| s.0.clone()).filter(|s| !bought(cad, s)).collect(),
+        };
         let all = if all.is_empty() { ws.sources.iter().map(|s| s.0.clone()).collect() } else { all };
         ws.add(&all);
     } else if !missing.is_empty() {

@@ -103,6 +103,8 @@ pub fn hex_of(c: [f32; 3]) -> String {
 /// What an item is made of.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Source {
+    /// The whole part: its bodies together, where they are in the model.
+    Part,
     /// A body of the part, by its number.
     Body(usize),
     /// A component of the assembly: all of its bodies.

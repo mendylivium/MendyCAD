@@ -2,9 +2,11 @@
 resolver = "3"
 members = ["crates/document", "crates/kernel", "crates/photo", "crates/app", "crates/meshfit", "plugins/gear-generator"]
 exclude = ["vendor/cadrum", "web"]
+# `cargo run` and `cargo build` at the top: Mendy CAD (with the Gear Generator).
+default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.8.8"
+version = "0.8.9"
 edition = "2024"
 
 [workspace.dependencies]
