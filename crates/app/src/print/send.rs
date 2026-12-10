@@ -61,8 +61,9 @@ pub struct Connection {
     pub host: String,
     /// 0: the usual one.
     pub port: u16,
-    /// Bambu: the serial number (for its MQTT topics); empty: read from the
-    /// printer's certificate.
+    /// Bambu: the serial number (for its MQTT topics). It is read from the
+    /// printer's certificate; this one (from older versions, where it could
+    /// be entered) only when that has none.
     pub serial: String,
     /// Bambu: the access code; Moonraker or OctoPrint: the API key.
     pub code: String,
@@ -125,11 +126,20 @@ pub fn saved() -> Saved {
     kept.get_or_insert_with(|| saved_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()).clone()
 }
 
-/// The Bambu Lab printer filaments are read from: the one chosen last
-/// when it is one, else the first.
-pub fn bambu() -> Option<Connection> {
+/// The printer chosen (Device in the panel, or in Send to Printer): the one
+/// filaments are read from and plates are sent to.
+pub fn device() -> Option<Connection> {
     let s = saved();
-    s.printers.get(s.last).filter(|c| c.kind == Kind::Bambu).or_else(|| s.printers.iter().find(|c| c.kind == Kind::Bambu)).cloned()
+    s.printers.get(s.last).cloned()
+}
+
+/// Chooses the printer saved at `k`, and keeps the choice.
+pub fn choose(k: usize) {
+    let mut s = saved();
+    if k < s.printers.len() && s.last != k {
+        s.last = k;
+        save(&s);
+    }
 }
 
 pub fn save(s: &Saved) {
@@ -149,20 +159,75 @@ pub fn file_name(name: &str, kind: Kind) -> String {
     if kind.wants_3mf() { format!("{n}.gcode.3mf") } else { format!("{n}.gcode") }
 }
 
+/// Keeps a printer: at its place, or added (and chosen). Its place.
+pub fn keep_printer(at: Option<usize>, c: Connection) -> usize {
+    let mut s = saved();
+    let k = match at {
+        Some(k) if k < s.printers.len() => {
+            s.printers[k] = c;
+            k
+        }
+        _ => {
+            s.printers.push(c);
+            s.last = s.printers.len() - 1;
+            s.last
+        }
+    };
+    save(&s);
+    k
+}
+
+/// Forgets the printer at `k`.
+pub fn delete_printer(k: usize) {
+    let mut s = saved();
+    if k < s.printers.len() {
+        s.printers.remove(k);
+        if s.last >= k && s.last > 0 {
+            s.last -= 1;
+        }
+        s.last = s.last.min(s.printers.len().saturating_sub(1));
+        save(&s);
+    }
+}
+
 /// The Send to Printer window.
 pub struct SendUi {
     pub saved: Saved,
-    /// A printer being added (None) or changed (its place), and its fields.
-    pub edit: Option<(Option<usize>, Connection)>,
     pub job: Option<Sending>,
     pub said: Option<Result<String, String>>,
 }
 
+/// The Printer window (Device): a printer's state, and its settings to
+/// change; or a printer being added.
+pub struct DeviceUi {
+    /// Its place among the printers saved; None: a new one.
+    pub at: Option<usize>,
+    pub c: Connection,
+    /// Test Connection.
+    pub job: Option<Sending>,
+    pub said: Option<Result<String, String>>,
+}
+
+impl DeviceUi {
+    pub fn new_printer() -> DeviceUi {
+        let n = saved().printers.len();
+        let name = if n == 0 { "My printer".to_string() } else { format!("Printer {}", n + 1) };
+        DeviceUi { at: None, c: Connection { name, ..Default::default() }, job: None, said: None }
+    }
+
+    /// The printer chosen; a new one when there is none.
+    pub fn chosen() -> DeviceUi {
+        let s = saved();
+        match s.printers.get(s.last) {
+            Some(c) => DeviceUi { at: Some(s.last), c: c.clone(), job: None, said: None },
+            None => DeviceUi::new_printer(),
+        }
+    }
+}
+
 impl SendUi {
     pub fn new() -> SendUi {
-        let saved = saved();
-        let edit = saved.printers.is_empty().then(|| (None, Connection { name: "My printer".into(), ..Default::default() }));
-        SendUi { saved, edit, job: None, said: None }
+        SendUi { saved: saved(), job: None, said: None }
     }
 
     pub fn chosen(&self) -> Option<&Connection> {
@@ -283,6 +348,343 @@ pub fn read_loaded(c: Connection) -> Reading {
         let _ = tx.send(read_trays(&c));
     });
     Reading { rx: Mutex::new(rx), from }
+}
+
+// ---- what the printer is doing ----
+
+/// What a printer is doing, as it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Unknown,
+    Idle,
+    Preparing,
+    Printing,
+    Paused,
+    Finished,
+    Failed,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Unknown => "Connecting...",
+            State::Idle => "Idle",
+            State::Preparing => "Preparing",
+            State::Printing => "Printing",
+            State::Paused => "Paused",
+            State::Finished => "Finished",
+            State::Failed => "Failed",
+        }
+    }
+
+    /// A print is on it (also paused or warming up).
+    pub fn busy(self) -> bool {
+        matches!(self, State::Preparing | State::Printing | State::Paused)
+    }
+}
+
+/// A printer's state: what it prints, how far, and its temperatures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub state: State,
+    /// The file printed (or printed last).
+    pub file: String,
+    /// 0 to 100.
+    pub percent: Option<f32>,
+    /// Minutes left.
+    pub left: Option<u32>,
+    /// Layer, of layers.
+    pub layer: Option<(u32, u32)>,
+    /// Now and wanted, °C.
+    pub nozzle: Option<(f32, f32)>,
+    pub bed: Option<(f32, f32)>,
+}
+
+impl Status {
+    /// One line: "Printing 45%, 1 h 20 min left".
+    pub fn short(&self) -> String {
+        let mut t = self.state.name().to_string();
+        if self.state.busy() {
+            if let Some(p) = self.percent {
+                t += &format!(" {p:.0}%");
+            }
+            if let Some(m) = self.left.filter(|m| *m > 0) {
+                t += &format!(", {} left", minutes(m));
+            }
+        }
+        t
+    }
+}
+
+/// "1 h 20 min", "35 min".
+pub fn minutes(m: u32) -> String {
+    if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+fn number(v: &serde_json::Value) -> Option<f64> {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// A Bambu Lab printer's state from its report (the whole one, with the
+/// small updates merged in).
+pub fn status_of_bambu(report: &serde_json::Value) -> Status {
+    let p = &report["print"];
+    let state = match p["gcode_state"].as_str().unwrap_or("") {
+        "IDLE" => State::Idle,
+        "PREPARE" | "SLICING" | "INIT" => State::Preparing,
+        "RUNNING" => State::Printing,
+        "PAUSE" => State::Paused,
+        "FINISH" => State::Finished,
+        "FAILED" => State::Failed,
+        _ => State::Unknown,
+    };
+    let pair = |a: &str, b: &str| Some((number(&p[a])? as f32, number(&p[b]).unwrap_or(0.0) as f32));
+    let file = p["subtask_name"].as_str().filter(|s| !s.is_empty()).or_else(|| p["gcode_file"].as_str()).unwrap_or("").to_string();
+    let layer = match (number(&p["layer_num"]), number(&p["total_layer_num"])) {
+        (Some(a), Some(b)) if b > 0.0 => Some((a as u32, b as u32)),
+        _ => None,
+    };
+    Status {
+        state,
+        file,
+        percent: number(&p["mc_percent"]).map(|v| v as f32),
+        left: number(&p["mc_remaining_time"]).map(|v| v.max(0.0) as u32),
+        layer,
+        nozzle: pair("nozzle_temper", "nozzle_target_temper"),
+        bed: pair("bed_temper", "bed_target_temper"),
+    }
+}
+
+/// Puts a small update of a report into the whole one.
+pub fn merge(into: &mut serde_json::Value, from: &serde_json::Value) {
+    match (into, from) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                match a.get_mut(k) {
+                    Some(old) if old.is_object() && v.is_object() => merge(old, v),
+                    _ => {
+                        a.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (a, b) => *a = b.clone(),
+    }
+}
+
+/// A Klipper printer's state from Moonraker's `printer/objects/query`.
+pub fn status_of_moonraker(v: &serde_json::Value) -> Status {
+    let st = &v["result"]["status"];
+    let ps = &st["print_stats"];
+    let state = match ps["state"].as_str().unwrap_or("") {
+        "standby" => State::Idle,
+        "printing" => State::Printing,
+        "paused" => State::Paused,
+        "complete" => State::Finished,
+        "cancelled" | "error" => State::Failed,
+        _ => State::Unknown,
+    };
+    let progress = number(&st["display_status"]["progress"]).filter(|p| *p > 0.0).or_else(|| number(&st["virtual_sdcard"]["progress"]));
+    let took = number(&ps["print_duration"]).unwrap_or(0.0);
+    let left = progress.filter(|p| *p > 0.01 && took > 0.0).map(|p| ((took / p - took) / 60.0).max(0.0).round() as u32);
+    let layer = match (number(&ps["info"]["current_layer"]), number(&ps["info"]["total_layer"])) {
+        (Some(a), Some(b)) if b > 0.0 => Some((a as u32, b as u32)),
+        _ => None,
+    };
+    let pair = |o: &serde_json::Value| Some((number(&o["temperature"])? as f32, number(&o["target"]).unwrap_or(0.0) as f32));
+    Status {
+        state,
+        file: ps["filename"].as_str().unwrap_or("").to_string(),
+        percent: progress.map(|p| (p * 100.0) as f32),
+        left: if state.busy() { left } else { None },
+        layer,
+        nozzle: pair(&st["extruder"]),
+        bed: pair(&st["heater_bed"]),
+    }
+}
+
+/// An OctoPrint printer's state from `api/job` and `api/printer`.
+pub fn status_of_octoprint(job: &serde_json::Value, printer: &serde_json::Value) -> Status {
+    let s = job["state"].as_str().unwrap_or("");
+    let state = if s.starts_with("Printing") || s == "Finishing" {
+        State::Printing
+    } else if s.starts_with("Paus") {
+        State::Paused
+    } else if s.starts_with("Operational") || s.starts_with("Ready") {
+        State::Idle
+    } else if s.starts_with("Error") || s.starts_with("Offline") || s == "Cancelling" {
+        State::Failed
+    } else {
+        State::Unknown
+    };
+    let t = &printer["temperature"];
+    let pair = |o: &serde_json::Value| Some((number(&o["actual"])? as f32, number(&o["target"]).unwrap_or(0.0) as f32));
+    Status {
+        state,
+        file: job["job"]["file"]["name"].as_str().unwrap_or("").to_string(),
+        percent: number(&job["progress"]["completion"]).map(|v| v as f32),
+        left: number(&job["progress"]["printTimeLeft"]).map(|v| (v / 60.0).round() as u32),
+        layer: None,
+        nozzle: pair(&t["tool0"]),
+        bed: pair(&t["bed"]),
+    }
+}
+
+/// A printer watched on a thread while this lives: its state, as it
+/// changes. Bambu Lab keeps one MQTT connection; the others are asked
+/// every few seconds.
+pub struct Watch {
+    pub of: Connection,
+    now: Arc<Mutex<Option<Result<Status, String>>>>,
+    /// Bambu Lab: the spools loaded, as the printer says (again when they change).
+    trays: Arc<Mutex<Option<Vec<Tray>>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Watch {
+    /// None until the printer has answered.
+    pub fn now(&self) -> Option<Result<Status, String>> {
+        self.now.lock().ok()?.clone()
+    }
+
+    /// The spools loaded, once a Bambu Lab printer has said.
+    pub fn trays(&self) -> Option<Vec<Tray>> {
+        self.trays.lock().ok()?.clone()
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn watch(c: Connection) -> Watch {
+    let now = Arc::new(Mutex::new(None));
+    let trays = Arc::new(Mutex::new(None));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (n, tr, st, conn) = (now.clone(), trays.clone(), stop.clone(), c.clone());
+    let _ = std::thread::Builder::new().name("watch printer".into()).spawn(move || {
+        let set = |r: Result<Status, String>| {
+            if let Ok(mut x) = n.lock() {
+                *x = Some(r);
+            }
+        };
+        let set_trays = |t: Vec<Tray>| {
+            if let Ok(mut x) = tr.lock() {
+                *x = Some(t);
+            }
+        };
+        let stopped = || st.load(std::sync::atomic::Ordering::Relaxed);
+        // Sleeps, but not past a stop.
+        let wait = |secs: u64| {
+            for _ in 0..secs * 10 {
+                if stopped() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        while !stopped() {
+            if let Some(m) = conn.missing() {
+                set(Err(format!("Enter {m} of {}.", conn.name)));
+                return;
+            }
+            match conn.kind {
+                Kind::Bambu => {
+                    if let Err(e) = watch_bambu(&conn, &set, &set_trays, &stopped) {
+                        set(Err(e));
+                    }
+                    wait(10);
+                }
+                Kind::Moonraker => {
+                    let url = format!("{}/printer/objects/query?print_stats&display_status&virtual_sdcard&extruder&heater_bed", base(&conn, 7125));
+                    set(get(&url, &conn).map(|t| status_of_moonraker(&serde_json::from_str(&t).unwrap_or_default())));
+                    wait(3);
+                }
+                Kind::OctoPrint => {
+                    let b = base(&conn, 80);
+                    let job = get(&format!("{b}/api/job"), &conn);
+                    // 409 while no printer is connected to OctoPrint: no temperatures.
+                    let printer = get(&format!("{b}/api/printer"), &conn).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                    set(job.map(|t| status_of_octoprint(&serde_json::from_str(&t).unwrap_or_default(), &printer)));
+                    wait(3);
+                }
+            }
+        }
+    });
+    Watch { of: c, now, trays, stop }
+}
+
+/// One MQTT connection to a Bambu Lab printer: the whole report once, then
+/// its updates, until stopped or the connection is lost.
+fn watch_bambu(c: &Connection, set: &dyn Fn(Result<Status, String>), set_trays: &dyn Fn(Vec<Tray>), stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    let (mut s, serial) = mqtt_connect(c)?;
+    s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
+    let ask = serde_json::json!({"pushing": {"sequence_id": "0", "command": "pushall"}}).to_string();
+    s.write_all(&mqtt_publish_packet(&format!("device/{serial}/request"), ask.as_bytes())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
+    let mut whole = serde_json::json!({});
+    let mut ping = std::time::Instant::now();
+    let lost = |e: std::io::Error| format!("The connection to {} was lost ({e}).", c.name);
+    while !stopped() {
+        if ping.elapsed() > Duration::from_secs(30) {
+            // Keeps the connection (its keep-alive is 60 s).
+            s.write_all(&[0xC0, 0x00]).and_then(|_| s.flush()).map_err(lost)?;
+            ping = std::time::Instant::now();
+        }
+        // Waits a little for a packet to start, so that a stop is seen;
+        // the rest of it is read with more time.
+        s.sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
+        let mut head = [0u8; 1];
+        match s.read(&mut head) {
+            Ok(0) => return Err(format!("{} closed the connection.", c.name)),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(e) => return Err(lost(e)),
+        }
+        s.sock.set_read_timeout(Some(Duration::from_secs(15))).ok();
+        let rest = mqtt_rest(&mut s).map_err(lost)?;
+        if head[0] >> 4 != 3 || rest.len() < 2 {
+            continue;
+        }
+        let t = u16::from_be_bytes([rest[0], rest[1]]) as usize;
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(rest.get(2 + t..).unwrap_or_default()) else { continue };
+        if v.get("print").is_none() {
+            continue;
+        }
+        merge(&mut whole, &v);
+        if v["print"].get("ams").is_some() || v["print"].get("vt_tray").is_some() {
+            set_trays(trays_of(&whole));
+        }
+        if whole["print"].get("gcode_state").is_some() {
+            set(Ok(status_of_bambu(&whole)));
+        }
+    }
+    let _ = s.write_all(&[0xE0, 0x00]);
+    let _ = s.flush();
+    Ok(())
+}
+
+/// The rest of an MQTT packet once its first byte is read.
+fn mqtt_rest(s: &mut Tls) -> std::io::Result<Vec<u8>> {
+    let (mut n, mut shift) = (0usize, 0);
+    loop {
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b)?;
+        n |= ((b[0] & 0x7f) as usize) << shift;
+        shift += 7;
+        if b[0] & 0x80 == 0 || shift > 21 {
+            break;
+        }
+    }
+    let mut rest = vec![0u8; n];
+    s.read_exact(&mut rest)?;
+    Ok(rest)
 }
 
 // ---- running on a thread ----
@@ -712,30 +1114,17 @@ fn mqtt_subscribe_packet(topic: &str) -> Vec<u8> {
 fn mqtt_read(s: &mut Tls) -> std::io::Result<(u8, Vec<u8>)> {
     let mut head = [0u8; 1];
     s.read_exact(&mut head)?;
-    let (mut n, mut shift) = (0usize, 0);
-    loop {
-        let mut b = [0u8; 1];
-        s.read_exact(&mut b)?;
-        n |= ((b[0] & 0x7f) as usize) << shift;
-        shift += 7;
-        if b[0] & 0x80 == 0 || shift > 21 {
-            break;
-        }
-    }
-    let mut rest = vec![0u8; n];
-    s.read_exact(&mut rest)?;
-    Ok((head[0], rest))
+    Ok((head[0], mqtt_rest(s)?))
 }
 
-/// Connected and logged in; with the serial number given, or else the one
-/// in the printer's certificate.
+/// Connected and logged in; with the serial number in the printer's
+/// certificate, or else the one kept.
 fn mqtt_connect(c: &Connection) -> Result<(Tls, String), String> {
     let (config, seen) = tls_config_seen()?;
     let mut s = tls(&config, c.host.trim(), bambu_ports().1)?;
-    let serial = match c.serial.trim() {
-        "" => seen.lock().unwrap().clone().filter(|n| serial_like(n)).ok_or("The printer's serial number could not be read from it: enter it (Settings > Device on the printer).")?,
-        given => given.to_string(),
-    };
+    let read = seen.lock().unwrap().clone().filter(|n| serial_like(n));
+    let kept = Some(c.serial.trim().to_string()).filter(|n| !n.is_empty());
+    let serial = read.or(kept).ok_or("The printer's serial number could not be read from its certificate. Is it a Bambu Lab printer in LAN Only mode?")?;
     let id = format!("mendy-cad-{}", std::process::id());
     s.write_all(&mqtt_connect_packet(&id, "bblp", c.code.trim())).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
     let (head, rest) = mqtt_read(&mut s).map_err(|e| format!("The printer did not answer on MQTT ({e}). Is Developer Mode on?"))?;
@@ -822,6 +1211,22 @@ mod tests {
         let p = mqtt_publish_packet("t", &[b'x'; 300]);
         assert_eq!(&p[..3], &[0x30, (303 % 128) as u8 | 0x80, (303 / 128) as u8]);
         assert_eq!(p.len(), 3 + 303);
+    }
+
+    #[test]
+    fn what_a_printer_is_doing_is_read() {
+        let mut whole = serde_json::json!({"print": {"gcode_state": "RUNNING", "mc_percent": 45, "mc_remaining_time": 80, "subtask_name": "Keychain", "layer_num": 12, "total_layer_num": 40, "nozzle_temper": 219.5, "nozzle_target_temper": 220, "bed_temper": 55.0, "bed_target_temper": 55}});
+        merge(&mut whole, &serde_json::json!({"print": {"mc_percent": 46, "command": "push_status"}}));
+        let s = status_of_bambu(&whole);
+        assert_eq!((s.state, s.percent, s.left, s.layer, s.file.as_str()), (State::Printing, Some(46.0), Some(80), Some((12, 40)), "Keychain"));
+        assert_eq!(s.nozzle, Some((219.5, 220.0)));
+        assert_eq!(s.short(), "Printing 46%, 1 h 20 min left");
+        assert_eq!(status_of_bambu(&serde_json::json!({"print": {"gcode_state": "IDLE"}})).short(), "Idle");
+        let k = serde_json::json!({"result": {"status": {"print_stats": {"state": "printing", "filename": "a.gcode", "print_duration": 600.0, "info": {"current_layer": 3, "total_layer": 30}}, "display_status": {"progress": 0.25}, "extruder": {"temperature": 210.0, "target": 210.0}, "heater_bed": {"temperature": 60.0, "target": 60.0}}}});
+        let s = status_of_moonraker(&k);
+        assert_eq!((s.state, s.percent, s.left, s.layer), (State::Printing, Some(25.0), Some(30), Some((3, 30))));
+        let o = status_of_octoprint(&serde_json::json!({"state": "Printing", "job": {"file": {"name": "b.gcode"}}, "progress": {"completion": 10.0, "printTimeLeft": 3600}}), &serde_json::json!({"temperature": {"tool0": {"actual": 200, "target": 205}}}));
+        assert_eq!((o.state, o.left, o.nozzle, o.bed), (State::Printing, Some(60), Some((200.0, 205.0)), None));
     }
 
     #[test]

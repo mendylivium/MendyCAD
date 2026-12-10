@@ -1127,7 +1127,7 @@ pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool, worker
 
 pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     with(cad, |asm, cad| {
-        asm.build(kernel, 0);
+        let mut built = asm.build(kernel, 0);
         for s in &asm.a.parts {
             if let Some(x) = asm.shapes.get(&s.id).filter(|_| !kernel.has_assembly_part(s.id)) {
                 kernel.assembly_group(s.id, &x.leaves);
@@ -1139,7 +1139,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         }
         asm.preview();
         // Opposite-hand parts that the preview has just made.
-        asm.build(kernel, 0);
+        built.extend(asm.build(kernel, 0));
         asm.solve(None);
         motion::refresh(asm);
         asm.motion.sync = false;
@@ -1148,8 +1148,10 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             if let Some((c, shape, _)) = asm.flexed(c.id) {
                 // Once, like the parts above: building them again for each
                 // change took most of a minute with an engine inside.
+                // Again when the subassembly was built again (a part of it
+                // changed, or another assembly had the same keys).
                 for (i, k) in shape.kids.iter().enumerate() {
-                    if !kernel.has_assembly_part(kid_key(c.part, i)) {
+                    if built.contains(&c.part) || !kernel.has_assembly_part(kid_key(c.part, i)) {
                         kernel.assembly_group(kid_key(c.part, i), &k.leaves);
                     }
                 }

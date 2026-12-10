@@ -71,7 +71,7 @@ One line of JSON on its standard input:
 ```json
 { "command": "report", "input": "/tmp/mendy-plugins/…/Part1.stl", "format": "stl",
   "units": "mm", "document": "Part1", "work_dir": "/tmp/mendy-plugins/…",
-  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.8.9", "inputs": { … } }
+  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.9.0", "inputs": { … } }
 ```
 
 ## What the plugin answers

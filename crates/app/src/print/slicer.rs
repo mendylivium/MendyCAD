@@ -142,6 +142,8 @@ pub fn check(program: &Path, before: &[String], how: &'static str) -> Option<Sli
         return windows_program(program).map(|version| Slicer { version, ..s });
     }
     let mut c = s.command(&std::env::temp_dir());
+    // OrcaSlicer leaves a result.json where it runs: not in the user's folder.
+    c.current_dir(std::env::temp_dir());
     c.arg("--help").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().ok()?;
     let mut out = child.stdout.take()?;
@@ -345,6 +347,14 @@ impl Job {
 
     pub fn told(&self) -> String {
         self.told.lock().map(|t| t.clone()).unwrap_or_default()
+    }
+}
+
+/// A slice nobody waits for any more (the document closed, Mendy quits)
+/// stops, and OrcaSlicer with it.
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 

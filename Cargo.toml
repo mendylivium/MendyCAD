@@ -6,7 +6,7 @@ exclude = ["vendor/cadrum", "web"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.8.9"
+version = "0.9.0"
 edition = "2024"
 
 [workspace.dependencies]

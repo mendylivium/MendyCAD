@@ -92,6 +92,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     editor(&ctx, vp, &mut ws, cad);
     poll_reading(&mut ws, cad);
     send_window(&ctx, &mut ws, cad);
+    device_window(&ctx, &mut ws, cad);
     missing(&ctx, &mut ws);
     progress(&ctx, &mut ws);
     if act == Act::Slice {
@@ -403,28 +404,28 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
     let rows: Vec<(Color32, String, i32)> = (0..ws.filament_count())
         .map(|i| (rgb(ws.colour(i)), ws.plate.filaments().get(i).cloned().unwrap_or_default(), mapping[i]))
         .collect();
-    let mut slots: Vec<(i32, String)> = ws.trays.iter().map(|t| (t.slot, format!("{}  {}", slot_short(t.slot), if t.brand.is_empty() { &t.kind } else { &t.brand }))).collect();
-    if slots.is_empty() {
-        slots = (0..16).map(|k| (k, slot_short(k))).chain(std::iter::once((254, "Ext".to_string()))).collect();
-    }
-    let mut remap: Option<(usize, i32)> = None;
+    // The Printer window: the one chosen (Some), or a new one (None).
+    let mut device: Option<Option<usize>> = None;
+    let editing = ws.device.is_some();
     egui::Window::new("Send to Printer").id(egui::Id::new("print_send")).open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - vec2(190.0, 200.0)).show(ctx, |ui| {
         ui.set_width(380.0);
         let w = ws.send.as_mut().unwrap();
-        if w.saved.printers.is_empty() && w.edit.is_none() {
+        if w.saved.printers.is_empty() {
             ui.label("No printer yet. Add a Bambu Lab printer in LAN Only mode, a Klipper printer (Neptune 4, Ender-3 V3 KE) or one run by OctoPrint.");
         }
         if !w.saved.printers.is_empty() {
             ui.horizontal(|ui| {
                 ui.label("Printer");
                 let now = w.chosen().map(|c| c.name.clone()).unwrap_or_default();
+                let was = w.saved.last;
                 egui::ComboBox::from_id_salt("print_send_printer").width(200.0).truncate().selected_text(now).show_ui(ui, |ui| {
                     for (k, c) in w.saved.printers.iter().enumerate() {
-                        ui.selectable_value(&mut w.saved.last, k, format!("{}   ({})", c.name, c.kind.name()));
+                        ui.selectable_value(&mut w.saved.last, k, device_text(c));
                     }
                 });
-                if ui.add_enabled(w.edit.is_none(), egui::Button::new("Edit")).clicked() {
-                    w.edit = w.chosen().cloned().map(|c| (Some(w.saved.last), c));
+                // The same printer in the panel (Device) at once.
+                if w.saved.last != was {
+                    send::choose(w.saved.last);
                 }
             });
             if let Some(c) = w.chosen().cloned() {
@@ -441,42 +442,18 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
                         });
                     });
                     if o.use_ams {
-                        ui.add_space(2.0);
-                        ui.label(RichText::new("AMS slots").strong().size(12.0));
-                        egui::Grid::new("print_send_ams").num_columns(3).spacing([8.0, 3.0]).show(ui, |ui| {
-                            for (i, (colour, preset, slot)) in rows.iter().enumerate() {
-                                let (r, painter) = ui.allocate_painter(vec2(22.0, 18.0), egui::Sense::hover());
-                                painter.rect(r.rect, 2.0, *colour, Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
-                                let c = colour.to_array().map(|v| v as f32 / 255.0);
-                                number_on(&painter, r.rect, i, [c[0], c[1], c[2]]);
-                                ui.allocate_ui_with_layout(vec2(170.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.set_min_width(170.0);
-                                    ui.add(egui::Label::new(RichText::new(preset).size(12.0)).truncate());
-                                });
-                                let now = slots.iter().find(|s| s.0 == *slot).map(|s| s.1.clone()).unwrap_or_else(|| slot_short(*slot));
-                                egui::ComboBox::from_id_salt(("print_send_slot", i)).width(140.0).truncate().selected_text(now).show_ui(ui, |ui| {
-                                    for (k, name) in &slots {
-                                        if ui.selectable_label(k == slot, name).clicked() {
-                                            remap = Some((i, *k));
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                        let ext = rows.iter().any(|r| r.2 >= 254);
-                        if ext && rows.iter().any(|r| r.2 < 254) {
+                        // Where each filament comes from: Filament in the panel.
+                        let line = rows.iter().enumerate().map(|(i, r)| format!("{} {}", i + 1, slot_short(r.2))).collect::<Vec<_>>().join(",  ");
+                        ui.label(RichText::new(format!("AMS: {line}")).size(11.5)).on_hover_text("The slot of each filament is chosen under Filament, in the panel (the tag beside its color).");
+                        if rows.iter().any(|r| r.2 >= 254) && rows.iter().any(|r| r.2 < 254) {
                             ui.label(RichText::new("The external spool cannot be used with AMS slots in one print.").color(WARN).size(11.0));
-                        }
-                        if ws.trays.is_empty() {
-                            ui.label(RichText::new("Sync from Printer (Filaments) reads what is loaded in each slot.").weak().size(10.5));
                         }
                     }
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let label = if ws.sliced.is_some() { "Send" } else { "Slice and Send" };
-                    if ui.add_enabled(!busy && w.edit.is_none(), egui::Button::new(RichText::new(label).strong())).clicked() {
+                    if ui.add_enabled(!busy && !editing, egui::Button::new(RichText::new(label).strong())).clicked() {
                         go = true;
                     }
                     if ui.button("Close").clicked() {
@@ -506,108 +483,15 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
             }
             None => {}
         }
-        ui.separator();
-        let (mut save, mut test, mut delete, mut cancel) = (None, None, None, false);
-        match w.edit.as_mut() {
-            None => {
-                if ui.button("+  Add Printer").clicked() {
-                    w.edit = Some((None, send::Connection { name: format!("Printer {}", w.saved.printers.len() + 1), ..Default::default() }));
-                }
-            }
-            Some((at, c)) => {
-                ui.label(RichText::new(if at.is_some() { "Printer" } else { "New printer" }).strong());
-                egui::Grid::new("print_send_edit").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                    ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(240.0));
-                    ui.end_row();
-                    ui.label("Kind");
-                    egui::ComboBox::from_id_salt("print_send_kind").width(240.0).selected_text(c.kind.name()).show_ui(ui, |ui| {
-                        for k in Kind::ALL {
-                            ui.selectable_value(&mut c.kind, k, k.name());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("IP address");
-                    ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("192.168.1.50").desired_width(240.0));
-                    ui.end_row();
-                    if c.kind != Kind::Bambu {
-                        ui.label("Port");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut c.port).range(0..=65535));
-                            ui.label(RichText::new(if c.kind == Kind::Moonraker { "0: 7125" } else { "0: 80" }).weak());
-                        });
-                        ui.end_row();
-                    }
-                    if c.kind == Kind::Bambu {
-                        ui.label("Serial number");
-                        ui.add(egui::TextEdit::singleline(&mut c.serial).hint_text("Read from the printer").desired_width(240.0)).on_hover_text("Left empty, it is read from the printer's certificate. On the printer: Settings > Device.");
-                        ui.end_row();
-                    }
-                    ui.label(if c.kind == Kind::Bambu { "Access code" } else { "API key" });
-                    ui.add(egui::TextEdit::singleline(&mut c.code).password(true).hint_text(if c.kind == Kind::Moonraker { "Only when it asks for one" } else { "" }).desired_width(240.0));
-                    ui.end_row();
-                    if c.kind == Kind::Bambu {
-                        ui.label("");
-                        ui.checkbox(&mut c.newer, "P2S, H2D, H2S or newer");
-                        ui.end_row();
-                    }
-                });
-                ui.label(RichText::new(c.kind.about()).weak().size(11.0));
-                let free = w.job.is_none();
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(free, egui::Button::new("Test Connection")).clicked() {
-                        test = Some(c.clone());
-                    }
-                    if ui.add_enabled(!c.name.trim().is_empty(), egui::Button::new("Save")).clicked() {
-                        save = Some(Some((*at, c.clone())));
-                    }
-                    if let Some(k) = *at {
-                        if ui.button("Delete").clicked() {
-                            delete = Some(k);
-                        }
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
-                ui.label(RichText::new("The access code or API key is kept on this computer, in Mendy CAD's settings.").weak().size(10.0));
-            }
-        }
-        if let Some(c) = test {
-            w.said = None;
-            w.job = Some(send::test(c));
-        }
-        if cancel {
-            w.edit = None;
-        }
-        if let Some(k) = delete {
-            w.saved.printers.remove(k);
-            w.saved.last = w.saved.last.min(w.saved.printers.len().saturating_sub(1));
-            save = Some(None);
-        }
-        if let Some(what) = save {
-            if let Some((at, c)) = what {
-                match at {
-                    Some(k) if k < w.saved.printers.len() => w.saved.printers[k] = c,
-                    _ => {
-                        w.saved.printers.push(c);
-                        w.saved.last = w.saved.printers.len() - 1;
-                    }
-                }
-            }
-            w.edit = None;
-            send::save(&w.saved);
+        if w.saved.printers.is_empty() && ui.add_enabled(!editing, egui::Button::new("+  Add Printer")).clicked() {
+            device = Some(None);
         }
     });
-    if let Some((i, slot)) = remap {
-        let n = ws.filament_count();
-        if ws.plate.ams.len() < n {
-            let have = ws.ams_mapping();
-            ws.plate.ams = have;
-        }
-        ws.plate.ams[i] = slot;
-        // Where a filament comes from is not sliced: kept, not sliced again.
-        ws.dirty = true;
+    if let Some(at) = device {
+        ws.device = Some(match at {
+            Some(_) => send::DeviceUi::chosen(),
+            None => send::DeviceUi::new_printer(),
+        });
     }
     if go {
         if let Some(w) = ws.send.as_ref() {
@@ -669,11 +553,12 @@ fn export_3mf(ws: &mut PrintWs, cad: &mut Cad) {
     }
 }
 
-/// Where the PropertyManager goes: the presets, the parts on the plate and
+/// Where the PropertyManager goes (a width of its own, not the
+/// FeatureManager's: its rows need more): the presets, the parts on the plate and
 /// the settings, in its folding groups. True: OK or Cancel was clicked.
 fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
     let mut leave = false;
-    egui::Panel::left("leftpanel").resizable(true).default_size(300.0).min_size(240.0).max_size(560.0).frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
+    egui::Panel::left("print_panel").resizable(true).default_size(340.0).min_size(290.0).max_size(560.0).frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
         let (ok, cancel) = crate::ui::pm_header(ui, "3D Printing", Icon::Printer);
         leave = ok || cancel;
         egui::ScrollArea::vertical().id_salt("print_side_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -688,14 +573,18 @@ fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
                         filaments(ui, ws);
                         return;
                     }
-                    // From the right, so that nothing pushes the panel wider.
-                    from_right(ui, |ui| {
-                        if icon_button(ui, Icon::Options, 18.0, None, ws.editor == Some(kind), true, &format!("{} settings: change them, save them as a preset of your own", kind.title())).clicked() {
-                            open_editor(ws, kind);
-                        }
-                        preset_combo(ui, ws, kind, 0, ui.available_width());
-                    });
+                    let mut edit = false;
+                    let editing = ws.editor == Some(kind);
+                    split_row(
+                        ui,
+                        |ui| preset_combo(ui, ws, kind, 0, ui.available_width()),
+                        |ui| edit = icon_button(ui, Icon::Options, 18.0, None, editing, true, &format!("{} settings: change them, save them as a preset of your own", kind.title())).clicked(),
+                    );
+                    if edit {
+                        open_editor(ws, kind);
+                    }
                     if kind == Kind::Machine {
+                        device_row(ui, ws, cad);
                         if let Some(s) = settings::find("curr_bed_type") {
                             row(ui, ws, s, "printer", Some(Icon::Bed));
                         }
@@ -729,6 +618,280 @@ fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
     leave
 }
 
+/// How a saved printer is shown: its name, kind and address, so that two
+/// printers of one kind are told apart.
+fn device_text(c: &super::send::Connection) -> String {
+    let host = c.host.trim();
+    if host.is_empty() { format!("{}  ({})", c.name, c.kind.name()) } else { format!("{}  ({}, {host})", c.name, c.kind.name()) }
+}
+
+/// Printer > Device: the printer on the network that Sync from Printer reads
+/// and Send to Printer sends to; the button beside it adds or changes one.
+fn device_row(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
+    use super::send;
+    let s = send::saved();
+    let mut chosen = None;
+    let mut open = false;
+    let label = RichText::new("Device").color(Color32::from_rgb(30, 32, 36));
+    let tip = "The printer on the network that Sync from Printer reads and Send to Printer sends to";
+    field_row(ui, label, Some(Icon::Printer), tip, |ui| {
+        field_box(ui, |ui| {
+            if s.printers.is_empty() {
+                let r = ui.add_sized([ui.available_width(), ROW], egui::Button::new(RichText::new("+  Add Printer").size(12.0)));
+                if r.on_hover_text("A printer on the network: Bambu Lab (LAN Only mode), Klipper or OctoPrint. Sync from Printer reads its filaments; Send to Printer starts the print on it.").clicked() {
+                    open = true;
+                }
+                return;
+            }
+            let tip = s.printers.get(s.last).map(device_text).unwrap_or_default();
+            // Name and address: the kind is in the list and the tip.
+            let now = s.printers.get(s.last).map(|c| if c.host.trim().is_empty() { c.name.clone() } else { format!("{}  ·  {}", c.name, c.host.trim()) }).unwrap_or_default();
+            ui.spacing_mut().interact_size.y = ROW;
+            egui::ComboBox::from_id_salt("print_device").width(ui.available_width()).truncate().selected_text(now).show_ui(ui, |ui| {
+                for (k, c) in s.printers.iter().enumerate() {
+                    if ui.selectable_label(k == s.last, device_text(c)).clicked() {
+                        chosen = Some(k);
+                    }
+                }
+            }).response.on_hover_text(format!("{tip}\nSync from Printer reads it; Send to Printer sends to it."));
+        });
+        action_cell(ui, |ui| {
+            if !s.printers.is_empty() && icon_button(ui, Icon::Badged(&Icon::Printer, Badge::Cog), 18.0, None, ws.device.is_some(), true, "Printer: what it is doing, and its settings (address, access code)").clicked() {
+                open = true;
+            }
+        });
+    });
+    if let Some(k) = chosen {
+        send::choose(k);
+        if let Some(w) = ws.send.as_mut() {
+            w.saved.last = k;
+        }
+        // What was read is another printer's.
+        ws.trays.clear();
+    }
+    // The printer chosen is watched (again when its settings change).
+    let now = send::device();
+    if ws.watch.as_ref().map(|w| &w.of) != now.as_ref() {
+        ws.watch = now.map(send::watch);
+    }
+    // Sync from Printer on its own: what a Bambu Lab printer has loaded,
+    // once it says and again when a spool changes.
+    let loaded = ws.watch.as_ref().and_then(|w| w.trays().map(|t| (t, w.of.name.clone())));
+    if let Some((t, from)) = loaded.filter(|(t, _)| !t.is_empty() && *t != ws.trays && ws.reading.is_none()) {
+        apply_trays(ws, cad, &t, &from);
+    }
+    if let Some(w) = &ws.watch {
+        if status_line(ui, w, false).clicked() {
+            open = true;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    if open && ws.device.is_none() {
+        ws.device = Some(if s.printers.is_empty() { send::DeviceUi::new_printer() } else { send::DeviceUi::chosen() });
+    }
+}
+
+/// The color of a printer's state.
+fn state_colour(st: super::send::State) -> Color32 {
+    use super::send::State;
+    match st {
+        State::Printing | State::Preparing => ACCENT,
+        State::Paused => CHANGED,
+        State::Failed => WARN,
+        State::Finished => Color32::from_rgb(30, 140, 60),
+        State::Idle | State::Unknown => Color32::from_rgb(120, 126, 138),
+    }
+}
+
+/// What the printer watched is doing, in a line under Device: a dot of its
+/// color, its state and how far the print is. A click opens the Printer
+/// window. `big`: in that window, with the file and a bar.
+fn status_line(ui: &mut egui::Ui, w: &super::send::Watch, big: bool) -> egui::Response {
+    use super::send::State;
+    let now = w.now();
+    let (colour, text, tip) = match &now {
+        None => (state_colour(State::Unknown), "Connecting...".to_string(), format!("Asking {} what it is doing", w.of.name)),
+        Some(Ok(st)) => {
+            let mut tip = format!("{}: {}", w.of.name, st.state.name());
+            if !st.file.is_empty() {
+                tip += &format!("\n{}", st.file);
+            }
+            (state_colour(st.state), st.short(), tip)
+        }
+        Some(Err(e)) => (WARN, "Not reachable".to_string(), e.clone()),
+    };
+    let size = if big { 15.0 } else { 11.5 };
+    let r = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if !big {
+            // Under the name of Device (after its icon, as in `field_row`).
+            ui.add_space(22.0 - ui.spacing().item_spacing.x);
+        }
+        let (dot, _) = ui.allocate_exact_size(vec2(size * 0.7, size), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), size * 0.3, colour);
+        let t = RichText::new(text).size(size).color(if big { colour } else { Color32::from_rgb(70, 76, 88) });
+        ui.add(egui::Label::new(if big { t.strong() } else { t }).truncate().sense(egui::Sense::click()))
+    }).inner;
+    if now.is_none() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+    }
+    let r = r.on_hover_text(tip);
+    if big {
+        if let Some(Ok(st)) = &now {
+            if !st.file.is_empty() {
+                ui.label(RichText::new(&st.file).size(12.0));
+            }
+            if st.state.busy() || st.state == State::Finished {
+                if let Some(p) = st.percent {
+                    ui.add(egui::ProgressBar::new(p / 100.0).desired_height(12.0).fill(state_colour(st.state)).text(RichText::new(format!("{p:.0}%")).size(10.5)));
+                }
+            }
+            let mut facts = vec![];
+            if let Some((a, b)) = st.layer.filter(|_| st.state.busy()) {
+                facts.push(format!("Layer {a} of {b}"));
+            }
+            if let Some(m) = st.left.filter(|m| *m > 0 && st.state.busy()) {
+                facts.push(format!("{} left", super::send::minutes(m)));
+            }
+            let temp = |name: &str, t: Option<(f32, f32)>| t.map(|(a, b)| if b > 0.0 { format!("{name} {a:.0} / {b:.0} °C") } else { format!("{name} {a:.0} °C") });
+            facts.extend(temp("Nozzle", st.nozzle));
+            facts.extend(temp("Bed", st.bed));
+            if !facts.is_empty() {
+                ui.label(RichText::new(facts.join("    ")).size(11.5).color(Color32::from_rgb(90, 96, 108)));
+            }
+        }
+        if let Some(Err(e)) = &now {
+            ui.add(egui::Label::new(RichText::new(e).size(11.5).color(WARN)).wrap());
+        }
+    }
+    r
+}
+
+/// The Printer window: what the printer chosen as Device is doing, and its
+/// settings; or a new printer's.
+fn device_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
+    use super::send::{self, Kind};
+    let Some(d) = ws.device.as_mut() else { return };
+    if let Some(r) = d.job.as_ref().and_then(|j| j.done()) {
+        d.job = None;
+        d.said = Some(r);
+    }
+    let title = if d.at.is_some() { format!("Printer: {}", d.c.name) } else { "Add Printer".to_string() };
+    let watched = ws.watch.as_ref().filter(|w| d.at.is_some_and(|k| send::saved().printers.get(k) == Some(&w.of)));
+    let (mut save, mut delete, mut close) = (false, false, false);
+    crate::prompt::modal(ctx, "print_device", &title, 400.0, |ui| {
+        if let Some(w) = watched {
+            status_line(ui, w, true);
+            ui.add_space(4.0);
+            ui.separator();
+        }
+        let c = &mut d.c;
+        egui::Grid::new("print_device_edit").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(260.0));
+            ui.end_row();
+            ui.label("Kind");
+            egui::ComboBox::from_id_salt("print_device_kind").width(260.0).selected_text(c.kind.name()).show_ui(ui, |ui| {
+                for k in Kind::ALL {
+                    ui.selectable_value(&mut c.kind, k, k.name());
+                }
+            });
+            ui.end_row();
+            ui.label("IP address");
+            ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("192.168.1.50").desired_width(260.0));
+            ui.end_row();
+            if c.kind != Kind::Bambu {
+                ui.label("Port");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.port).range(0..=65535));
+                    ui.label(RichText::new(if c.kind == Kind::Moonraker { "0: 7125" } else { "0: 80" }).weak());
+                });
+                ui.end_row();
+            }
+            ui.label(if c.kind == Kind::Bambu { "Access code" } else { "API key" });
+            ui.add(egui::TextEdit::singleline(&mut c.code).password(true).hint_text(if c.kind == Kind::Moonraker { "Only when it asks for one" } else { "" }).desired_width(260.0));
+            ui.end_row();
+            if c.kind == Kind::Bambu {
+                ui.label("");
+                ui.checkbox(&mut c.newer, "P2S, H2D, H2S or newer");
+                ui.end_row();
+            }
+        });
+        ui.add(egui::Label::new(RichText::new(c.kind.about()).weak().size(11.0)).wrap());
+        if let Some(j) = &d.job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{}: {}", j.what, j.told()));
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        match &d.said {
+            Some(Ok(t)) => {
+                ui.add(egui::Label::new(RichText::new(t).color(ACCENT)).wrap());
+            }
+            Some(Err(e)) => {
+                ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
+            }
+            None => {}
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(d.job.is_none(), egui::Button::new("Test Connection").min_size(vec2(0.0, 28.0))).clicked() {
+                d.said = None;
+                d.job = Some(send::test(d.c.clone()));
+            }
+            if let Some(_) = d.at {
+                if ui.add(egui::Button::new("Delete").min_size(vec2(0.0, 28.0))).on_hover_text("Forget this printer").clicked() {
+                    delete = true;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::prompt::button(ui, "Cancel", false) {
+                    close = true;
+                }
+                ui.add_enabled_ui(!d.c.name.trim().is_empty(), |ui| {
+                    if crate::prompt::button(ui, if d.at.is_some() { "Save" } else { "Add" }, true) {
+                        save = true;
+                    }
+                });
+            });
+        });
+        ui.label(RichText::new("The access code or API key is kept on this computer, in Mendy CAD's settings.").weak().size(10.0));
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+    });
+    if save {
+        let at = d.at;
+        let c = d.c.clone();
+        let k = send::keep_printer(at, c.clone());
+        cad.status = format!("{} is kept.", c.name);
+        if at.is_none() {
+            send::choose(k);
+            ws.trays.clear();
+        }
+        close = true;
+    }
+    if delete {
+        if let Some(k) = d.at {
+            send::delete_printer(k);
+            cad.status = format!("{} was forgotten.", d.c.name);
+            ws.trays.clear();
+        }
+        close = true;
+    }
+    if save || delete {
+        // The Send to Printer window shows the same printers.
+        if let Some(w) = ws.send.as_mut() {
+            let s = send::saved();
+            (w.saved.printers, w.saved.last) = (s.printers, s.last);
+        }
+    }
+    if close {
+        ws.device = None;
+    }
+}
+
 /// A row of one line laid from the right: what is added last gets the
 /// room left, so nothing pushes the panel wider.
 fn from_right<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -742,27 +905,34 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
     let n = ws.filament_count();
     let mut remove = None;
     for i in 0..n {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            colour_button(ui, ws, i);
-            if let Some(slot) = ws.plate.ams_slot(i) {
-                slot_tag(ui, slot);
-            }
-            from_right(ui, |ui| {
-            if i == 0 {
-                let tip = if n > 1 { "Filament settings: change them, save them as a preset of your own. They are the first filament's; the others print with their presets." } else { "Filament settings: change them, save them as a preset of your own" };
-                if icon_button(ui, Icon::Options, 18.0, None, ws.editor == Some(Kind::Filament), true, tip).clicked() {
-                    open_editor(ws, Kind::Filament);
+        let mut edit = false;
+        let editing = ws.editor == Some(Kind::Filament);
+        split_row(
+            ui,
+            |ui| {
+                colour_button(ui, ws, i);
+                // Bambu Lab, from the AMS: the slot (also before it is read).
+                let ams = !ws.trays.is_empty() || super::send::saved().options.use_ams && super::send::device().is_some_and(|c| c.kind == super::send::Kind::Bambu);
+                if let Some(slot) = ws.plate.ams_slot(i).or(ams.then_some(i as i32)) {
+                    slot_tag(ui, ws, i, slot);
                 }
-            } else {
-                let r = ui.add_sized([22.0, ROW], egui::Button::new(RichText::new("×").size(15.0).color(Color32::from_rgb(120, 126, 138))).frame(false));
-                if r.on_hover_text(format!("Take filament {} away: its parts get filament 1", i + 1)).clicked() {
-                    remove = Some(i);
+                preset_combo(ui, ws, Kind::Filament, i, ui.available_width());
+            },
+            |ui| {
+                if i == 0 {
+                    let tip = if n > 1 { "Filament settings: change them, save them as a preset of your own. They are the first filament's; the others print with their presets." } else { "Filament settings: change them, save them as a preset of your own" };
+                    edit = icon_button(ui, Icon::Options, 18.0, None, editing, true, tip).clicked();
+                } else {
+                    let r = ui.add_sized([ACTION - 4.0, ROW], egui::Button::new(RichText::new("×").size(15.0).color(Color32::from_rgb(120, 126, 138))).frame(false));
+                    if r.on_hover_text(format!("Take filament {} away: its parts get filament 1", i + 1)).clicked() {
+                        remove = Some(i);
+                    }
                 }
-            }
-            preset_combo(ui, ws, Kind::Filament, i, ui.available_width());
-            });
-        });
+            },
+        );
+        if edit {
+            open_editor(ws, Kind::Filament);
+        }
     }
     if let Some(i) = remove {
         ws.keep();
@@ -778,19 +948,21 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
             ws.plate.add_filament();
             ws.touch();
         }
-        let printer = super::send::bambu();
+        let printer = super::send::device();
         let reading = ws.reading.is_some();
         let label = if reading { "Reading the AMS..." } else { "⟳  Sync from Printer" };
+        let bambu = printer.as_ref().is_none_or(|c| c.kind == super::send::Kind::Bambu);
         let tip = match &printer {
-            Some(c) => format!("The filaments loaded in {} (its AMS and external spool): their presets, colors and slots.", c.name),
-            None => "Reads the filaments loaded in a Bambu Lab printer's AMS. Add the printer first (Send to Printer).".into(),
+            Some(c) if bambu => format!("The filaments loaded in {} at {} (its AMS and external spool): their presets, colors and slots. They are read on their own while it is connected, and again when a spool changes; this reads them now.", c.name, c.host.trim()),
+            Some(c) => format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer > Device.", c.name),
+            None => "Reads the filaments loaded in a Bambu Lab printer's AMS. Add the printer first (Printer > Device).".into(),
         };
-        let r = ui.add_enabled(!reading, egui::Button::new(RichText::new(label).size(12.0)).min_size(vec2(0.0, ROW)));
-        if r.on_hover_text(tip).clicked() {
+        let r = ui.add_enabled(!reading && bambu, egui::Button::new(RichText::new(label).size(12.0)).min_size(vec2(0.0, ROW)));
+        if r.on_hover_text(tip).on_disabled_hover_text(format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer > Device.", printer.as_ref().map(|c| c.name.as_str()).unwrap_or_default())).clicked() {
             match printer {
                 Some(c) => ws.reading = Some(super::send::read_loaded(c)),
                 // No printer yet: the window where one is added.
-                None => ws.send = Some(super::send::SendUi::new()),
+                None => ws.device = Some(super::send::DeviceUi::new_printer()),
             }
         }
         if reading {
@@ -821,7 +993,7 @@ fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
     for c in &colors {
         let now = ws.look_filament(*c);
         let chosen = ws.plate.looks.contains_key(&format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-        ui.horizontal(|ui| {
+        split_row(ui, |ui| {
             let (r, painter) = ui.allocate_painter(vec2(26.0, ROW), egui::Sense::hover());
             painter.rect(r.rect.shrink2(vec2(1.0, 3.0)), 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
             r.on_hover_text(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
@@ -829,7 +1001,7 @@ fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
                 Some(f) => format!("{}  {}", f + 1, names.get(f).cloned().unwrap_or_default()),
                 None => "The part's filament".into(),
             };
-            egui::ComboBox::from_id_salt(("print_look", *c)).width(ui.available_width() - 4.0).truncate().selected_text(text).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("print_look", *c)).width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
                 if ui.selectable_label(now.is_none(), "The part's filament").clicked() {
                     change = Some((*c, None));
                 }
@@ -848,7 +1020,7 @@ fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
             if !chosen && now.is_some() {
                 ui.label(RichText::new("~").weak()).on_hover_text("Taken by its color: the filament nearest to it.");
             }
-        });
+        }, |_| {});
     }
     if let Some((c, f)) = change {
         ws.set_look_filament(c, f);
@@ -872,9 +1044,34 @@ fn slot_short(slot: i32) -> String {
     }
 }
 
-fn slot_tag(ui: &mut egui::Ui, slot: i32) {
-    let r = ui.add_sized([24.0, ROW], egui::Label::new(RichText::new(slot_short(slot)).size(11.0).color(Color32::from_rgb(90, 96, 108))));
-    r.on_hover_text(format!("In the printer: {}", super::send::slot_name(slot)));
+/// Where filament `i` is in the printer, as a tag; a click chooses another
+/// slot (those read from the printer, else every one).
+fn slot_tag(ui: &mut egui::Ui, ws: &mut PrintWs, i: usize, slot: i32) {
+    let b = egui::Button::new(RichText::new(slot_short(slot)).size(11.0).color(Color32::from_rgb(70, 76, 88))).fill(Color32::from_rgb(236, 238, 242)).stroke(Stroke::new(1.0, LINE)).corner_radius(3.0);
+    let r = ui.add_sized([30.0, ROW - 2.0], b).on_hover_text(format!("In the printer: {}. Click to choose another slot.", super::send::slot_name(slot)));
+    let mut slots: Vec<(i32, String)> = ws.trays.iter().map(|t| (t.slot, format!("{}  {}", slot_short(t.slot), if t.brand.is_empty() { &t.kind } else { &t.brand }))).collect();
+    if slots.is_empty() {
+        slots = (0..16).map(|k| (k, slot_short(k))).chain(std::iter::once((254, "Ext".to_string()))).collect();
+    }
+    let mut pick = None;
+    egui::Popup::menu(&r).show(|ui| {
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for (k, name) in &slots {
+                if ui.selectable_label(*k == slot, name).clicked() {
+                    pick = Some(*k);
+                }
+            }
+        });
+    });
+    if let Some(k) = pick.filter(|k| *k != slot) {
+        let n = ws.filament_count();
+        if ws.plate.ams.len() < n {
+            ws.plate.ams = ws.ams_mapping();
+        }
+        ws.plate.ams[i] = k;
+        // Where a filament comes from is not sliced: kept, not sliced again.
+        ws.dirty = true;
+    }
 }
 
 /// Sync from Printer, once the printer has answered.
@@ -883,21 +1080,27 @@ fn poll_reading(ws: &mut PrintWs, cad: &mut Cad) {
     ws.reading = None;
     match r {
         (Ok(trays), from) if trays.is_empty() => cad.status = format!("{from} has no filament loaded."),
-        (Ok(trays), from) => {
-            let n = ws.load_trays(&trays);
-            let in_ams = trays.iter().any(|t| t.slot < 254);
-            let mut s = super::send::saved();
-            if s.options.use_ams != in_ams {
-                s.options.use_ams = in_ams;
-                super::send::save(&s);
-                if let Some(w) = ws.send.as_mut() {
-                    w.saved.options.use_ams = in_ams;
-                }
-            }
-            cad.status = format!("{n} filament{} from {from}: {}.", if n == 1 { "" } else { "s" }, trays.iter().map(|t| format!("{} {}", slot_short(t.slot), t.kind)).collect::<Vec<_>>().join(", "));
-        }
+        (Ok(trays), from) => apply_trays(ws, cad, &trays, &from),
         (Err(e), from) => cad.notice = Some(crate::import_ui::Notice { title: format!("Filaments of {from}"), text: e, convert: None }),
     }
+}
+
+/// The spools a printer has loaded become the filaments (presets, colors,
+/// slots).
+fn apply_trays(ws: &mut PrintWs, cad: &mut Cad, trays: &[super::send::Tray], from: &str) {
+    let n = ws.load_trays(trays);
+    // Not read again and again when there is no printer preset.
+    ws.trays = trays.to_vec();
+    let in_ams = trays.iter().any(|t| t.slot < 254);
+    let mut s = super::send::saved();
+    if s.options.use_ams != in_ams {
+        s.options.use_ams = in_ams;
+        super::send::save(&s);
+        if let Some(w) = ws.send.as_mut() {
+            w.saved.options.use_ams = in_ams;
+        }
+    }
+    cad.status = format!("{n} filament{} from {from}: {}.", if n == 1 { "" } else { "s" }, trays.iter().map(|t| format!("{} {}", slot_short(t.slot), t.kind)).collect::<Vec<_>>().join(", "));
 }
 
 /// A filament's color with its number on it; a click opens the color picker.
@@ -958,29 +1161,77 @@ fn tab_buttons(ui: &mut egui::Ui, tabs: &[Tab], now: &mut Tab) {
 
 /// The settings of a tab, under their group's name.
 fn tab_rows(ui: &mut egui::Ui, ws: &mut PrintWs, tab: Tab, advanced: bool, place: &'static str) {
-    let mut group = "";
+    // The settings in their groups, in order.
+    let mut groups: Vec<(&'static str, Vec<&'static Setting>)> = vec![];
     for s in settings::of_tab(tab, advanced) {
-        if s.group != group {
-            group = s.group;
-            ui.add_space(6.0);
-            ui.label(RichText::new(group).color(Color32::from_rgb(20, 45, 95)).strong().size(12.5));
-            ui.add_space(1.0);
+        match groups.last_mut() {
+            Some((g, v)) if *g == s.group => v.push(s),
+            _ => groups.push((s.group, vec![s])),
         }
-        row(ui, ws, s, place, None);
+    }
+    for (group, list) in groups {
+        // A group folds, as the groups of a plugin's dialog; it stays as it was left.
+        let id = ui.make_persistent_id(("print_group", place, tab.name(), group));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
+            .show_header(ui, |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                crate::icons::paint(ui.painter(), r.shrink(1.0), group_icon(group), true);
+                let changed = list.iter().any(|s| ws.plate.changes.contains_key(s.key));
+                let text = RichText::new(group).strong().size(12.5);
+                let l = ui.label(if changed { text.color(CHANGED) } else { text });
+                if changed {
+                    l.on_hover_text("Some of these are changed from the preset");
+                }
+            })
+            .body(|ui| {
+                for s in list {
+                    row(ui, ws, s, place, None);
+                }
+            });
+    }
+}
+
+/// The icon of a group of settings.
+fn group_icon(group: &str) -> Icon {
+    match group {
+        "Layer height" | "Other layers" => Icon::Slice,
+        "Line width" => Icon::Line,
+        "Seam" => Icon::SplitLine,
+        "Precision" => Icon::Measure,
+        "Wall generator" | "Walls" => Icon::Shell,
+        "Ironing" | "Sparse infill" => Icon::FillPattern,
+        "Fuzzy skin" => Icon::Wrap,
+        "Top/bottom shells" => Icon::Thicken,
+        "First layer" | "Bed" | "Bed adhesion" | "Bed temperature" => Icon::Bed,
+        "Travel" | "Motion" => Icon::Move,
+        "Support" | "Tree support" => Icon::Rib,
+        "Raft" => Icon::SheetBase,
+        "Prime tower" => Icon::Boss,
+        "Cooling" => Icon::Vent,
+        "Filament" | "Flow" => Icon::Filament,
+        "Temperature" => Icon::Curvature,
+        "Extruder" => Icon::Printer,
+        "Firmware" => Icon::Config,
+        "G-code" => Icon::Gcode,
+        "Retraction" => Icon::Undo,
+        _ => Icon::Options,
     }
 }
 
 /// Height of a row of the panel, as the PropertyManager's fields.
 const ROW: f32 = 22.0;
 /// Room kept at the right of each row for the arrow back to the preset.
-const RESET: f32 = 22.0;
+/// The column at the right of every row of the panel: a setting's ↺, a
+/// preset's ⚙, a filament's ×. Fields end where it starts, all alike.
+const ACTION: f32 = 24.0;
+const RESET: f32 = ACTION;
 
 /// A row of the panel: the name in a column at the left (as wide in every
 /// row, so the fields line up), the field filling the rest.
 fn field_row<R>(ui: &mut egui::Ui, label: RichText, icon: Option<Icon>, tip: &str, field: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let lw = (ui.available_width() * 0.46).clamp(80.0, 180.0);
+        let lw = label_width(ui.available_width());
         let (mut r, resp) = ui.allocate_exact_size(vec2(lw, ROW), egui::Sense::hover());
         // An icon before the name, as in OrcaSlicer's panel.
         if let Some(icon) = icon {
@@ -995,6 +1246,31 @@ fn field_row<R>(ui: &mut egui::Ui, label: RichText, icon: Option<Icon>, tip: &st
         field(ui)
     })
     .inner
+}
+
+/// The names' column of the rows of a panel `width` wide.
+fn label_width(width: f32) -> f32 {
+    (width * 0.40).clamp(80.0, 170.0)
+}
+
+/// A row in two: what is in it, up to the action column, and the action
+/// (a button) at the right of that column.
+fn split_row<R>(ui: &mut egui::Ui, main: impl FnOnce(&mut egui::Ui) -> R, action: impl FnOnce(&mut egui::Ui)) -> R {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::hover());
+    let cut = rect.right() - ACTION;
+    let mut a = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(cut, rect.top()), rect.max)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    action(&mut a);
+    let mut m = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min, pos2(cut, rect.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    m.spacing_mut().item_spacing.x = 4.0;
+    main(&mut m)
+}
+
+/// The action column after a field (in a row of `field_row`): what is in
+/// it stands at the right.
+fn action_cell(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(ACTION), ROW), egui::Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    add(&mut child);
 }
 
 /// The room for a field: the row's rest, less the reset arrow's.
@@ -1042,7 +1318,7 @@ fn row(ui: &mut egui::Ui, ws: &mut PrintWs, s: &Setting, place: &'static str, ic
     let label = RichText::new(s.label).color(if changed { CHANGED } else { Color32::from_rgb(30, 32, 36) });
     let reset = |ui: &mut egui::Ui, new: &mut Option<String>| {
         if changed {
-            let r = ui.add_sized([RESET - 4.0, ROW], egui::Button::new(RichText::new("↺").size(14.0).color(CHANGED)).frame(false));
+            let r = ui.add_sized([RESET - ui.spacing().item_spacing.x, ROW], egui::Button::new(RichText::new("↺").size(14.0).color(CHANGED)).frame(false));
             if r.on_hover_text(format!("Back to the preset's value: {}", settings::shown(s, &base))).clicked() {
                 *new = Some(base.clone());
             }
@@ -1113,7 +1389,8 @@ fn row(ui: &mut egui::Ui, ws: &mut PrintWs, s: &Setting, place: &'static str, ic
                 }
                 Widget::Choice(list) => {
                     let text = if now.is_empty() { list.first().map_or("", |c| c.1).to_string() } else { settings::shown(s, &now) };
-                    crate::ui::combo(ui, &format!("print_choice_{place}_{}", s.key), &text, |ui| {
+                    ui.spacing_mut().interact_size.y = ROW;
+                    egui::ComboBox::from_id_salt(format!("print_choice_{place}_{}", s.key)).width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
                         for (k, l) in list {
                             if ui.selectable_label(now == *k, *l).clicked() {
                                 new = Some(k.to_string());

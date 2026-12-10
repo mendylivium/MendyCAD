@@ -147,6 +147,10 @@ pub struct PrintWs {
     pub missing: bool,
     /// The Send to Printer window, while it is open.
     pub send: Option<send::SendUi>,
+    /// The Printer window of Device, while it is open.
+    pub device: Option<send::DeviceUi>,
+    /// The printer chosen as Device, watched while the workspace is open.
+    pub watch: Option<send::Watch>,
     /// Sync from Printer: the spools being read, and the last ones read.
     pub reading: Option<send::Reading>,
     pub trays: Vec<send::Tray>,
@@ -759,6 +763,7 @@ pub fn enter_system(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
             }
             w.job = None;
             w.open = false;
+            w.watch = None;
         }
     }
     if cad.bypass_change_detection().print_req.is_none() {
@@ -883,6 +888,8 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         save_name: String::new(),
         missing: false,
         send: None,
+        device: None,
+        watch: None,
         reading: None,
         trays: vec![],
         drag: None,
@@ -963,6 +970,8 @@ pub fn leave(cad: &mut Cad) {
     }
     ws.job = None;
     ws.open = false;
+    // The printer is not watched with the workspace closed.
+    ws.watch = None;
     store_plate(cad, ws.plate.clone());
     cad.status.clear();
     let mut c = slicer::chosen();
@@ -1020,7 +1029,9 @@ pub fn setup(mut store: ResMut<GizmoConfigStore>) {
     let (cfg, _) = store.config_mut::<PrintEdges>();
     cfg.render_layers = RenderLayers::layer(LAYER);
     cfg.line.width = 1.4;
-    cfg.depth_bias = -0.0002;
+    // As the model's edges (scene.rs). More shows the edges behind a face
+    // too: with the camera 50 m away, -0.0002 was about 7 mm.
+    cfg.depth_bias = -0.00001;
     let (cfg, _) = store.config_mut::<PrintHidden>();
     cfg.render_layers = RenderLayers::layer(LAYER);
     cfg.line.width = 1.2;

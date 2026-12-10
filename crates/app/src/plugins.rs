@@ -427,6 +427,9 @@ impl Said {
             return;
         }
         let Ok(serde_json::Value::Object(o)) = serde_json::from_str::<serde_json::Value>(line) else {
+            if self.log.len() >= 2000 {
+                self.log.drain(..1000);
+            }
             self.log.push(line.to_string());
             return;
         };
@@ -488,6 +491,20 @@ impl Running {
     }
 }
 
+/// A program still going when nobody waits for it any more (Mendy closes)
+/// is stopped, not left behind.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.child.lock() {
+            if let Some(c) = c.as_mut() {
+                if matches!(c.try_wait(), Ok(None)) {
+                    let _ = c.kill();
+                }
+            }
+        }
+    }
+}
+
 /// The program of a plugin: a relative one found in its folder first (on
 /// Windows also with .exe after it).
 fn program(plugin: &Plugin) -> PathBuf {
@@ -541,7 +558,13 @@ pub fn start(plugin: &Plugin, request: &serde_json::Value, work: &Path) -> Resul
         let said = said.clone();
         std::thread::spawn(move || {
             for l in BufReader::new(err).lines().map_while(Result::ok) {
-                said.lock().unwrap().log.push(l);
+                let mut s = said.lock().unwrap();
+                // The last lines are what is shown; a talkative program must
+                // not fill the memory.
+                if s.log.len() >= 2000 {
+                    s.log.drain(..1000);
+                }
+                s.log.push(l);
             }
         });
     }
