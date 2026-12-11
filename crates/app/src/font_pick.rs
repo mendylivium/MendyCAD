@@ -66,6 +66,15 @@ fn raster(polys: &[Vec<DVec2>]) -> Option<egui::ColorImage> {
 /// The font field: shows the font; open, it has a box to type in and the
 /// fonts that match. True when the font was changed.
 pub fn font_picker(ui: &mut egui::Ui, font: &mut String) -> bool {
+    pick(ui, font, &[DEFAULT_FONT.to_string()])
+}
+
+/// The same, with these fonts first (a plugin's own), then the installed ones.
+pub fn font_picker_with(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
+    pick(ui, font, first)
+}
+
+fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
     let id = ui.id().with("font_picker");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let mut query = ui.data(|d| d.get_temp::<String>(id.with("q"))).unwrap_or_default();
@@ -91,7 +100,7 @@ pub fn font_picker(ui: &mut egui::Ui, font: &mut String) -> bool {
             edit.request_focus();
         }
         let q = query.trim().to_lowercase();
-        let names: Vec<&str> = std::iter::once(DEFAULT_FONT).chain(FONTS.keys().map(String::as_str)).filter(|n| q.is_empty() || n.to_lowercase().contains(&q)).collect();
+        let names: Vec<&str> = first.iter().map(String::as_str).chain(FONTS.keys().map(String::as_str).filter(|n| !first.iter().any(|f| f == n))).filter(|n| q.is_empty() || n.to_lowercase().contains(&q)).collect();
         if names.is_empty() {
             ui.label(egui::RichText::new("No font has this in its name.").weak());
         }

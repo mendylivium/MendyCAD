@@ -47,6 +47,8 @@ pub struct Settings {
     pub agent_cmd: String,
     /// The model last chosen for each agent.
     pub agent_models: std::collections::HashMap<String, String>,
+    /// The effort chosen for each coding agent ("low"... "max").
+    pub agent_efforts: std::collections::HashMap<String, String>,
     /// How freely each provider or agent may act (`super::ASK`, `EDITS`,
     /// `ALL`); missing ones as `ask_first` says.
     pub approvals: std::collections::HashMap<String, u8>,
@@ -82,6 +84,7 @@ impl Default for Settings {
             agent_id: "claude".into(),
             agent_cmd: super::agent::DEFAULT_COMMAND.into(),
             agent_models: Default::default(),
+            agent_efforts: Default::default(),
             approvals: Default::default(),
             always: vec![],
             profiles: vec![],
@@ -134,6 +137,11 @@ impl Settings {
                 s.agent_models.insert(k.clone(), m.into());
             }
         }
+        for (k, e) in v["agent_efforts"].as_object().into_iter().flatten() {
+            if let Some(e) = e.as_str() {
+                s.agent_efforts.insert(k.clone(), e.into());
+            }
+        }
         for (k, n) in v["approvals"].as_object().into_iter().flatten() {
             if let Some(n) = n.as_u64().filter(|n| *n <= 2) {
                 s.approvals.insert(k.clone(), n as u8);
@@ -148,7 +156,7 @@ impl Settings {
 
     pub(super) fn write(&self) -> Value {
         let map = |l: &[String]| -> Value { PROVIDERS.iter().zip(l).filter(|x| !x.1.is_empty()).map(|(p, t)| (p.id.to_string(), json!(t))).collect::<serde_json::Map<_, _>>().into() };
-        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures, "light": self.light, "agent_cmd": self.agent_cmd, "agent_id": self.agent_id, "agent_models": self.agent_models, "approvals": self.approvals, "always": self.always, "profiles": self.profiles.iter().map(|p| json!({ "provider": p.provider, "model": p.model, "agent": p.agent })).collect::<Vec<_>>(), "active": self.active, "fallback": self.fallback })
+        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures, "light": self.light, "agent_cmd": self.agent_cmd, "agent_id": self.agent_id, "agent_models": self.agent_models, "agent_efforts": self.agent_efforts, "approvals": self.approvals, "always": self.always, "profiles": self.profiles.iter().map(|p| json!({ "provider": p.provider, "model": p.model, "agent": p.agent })).collect::<Vec<_>>(), "active": self.active, "fallback": self.fallback })
     }
 
     pub(super) fn save(&self) -> Result<(), String> {

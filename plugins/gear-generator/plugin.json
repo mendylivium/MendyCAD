@@ -1,6 +1,6 @@
 {
   "name": "Gear Generator",
-  "version": "1.1",
+  "version": "1.2",
   "about": "Spur, helical, herringbone, internal, rack, straight bevel, worm and worm wheel gears, made as parts with their features (involute teeth).",
   "run": [
     "gear-generator"
@@ -290,7 +290,9 @@
           "icon": "hole"
         }
       ],
-      "icon": "icons/gear-generator.png"
+      "icon": "icons/gear-generator.png",
+      "preview": true,
+      "batch": "Gears"
     }
   ],
   "author": "Mendy CAD",

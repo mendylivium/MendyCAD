@@ -123,7 +123,12 @@ fn version_of(program: &std::path::Path) -> Result<String, String> {
 /// The command line that starts a known agent, if it is on this computer.
 pub fn command_of(id: &str) -> Option<String> {
     let k = KNOWN.iter().find(|k| k.id == id)?;
-    let path = found()?.into_iter().find(|f| f.id == id)?.path?;
+    // Looked for in Settings, else now (only where: no version asked). On
+    // Windows npm puts a .cmd there, which is not run by its bare name.
+    let path = found().and_then(|l| l.into_iter().find(|f| f.id == id)?.path).or_else(|| {
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&search_path()).collect();
+        k.programs.iter().find_map(|p| find_in(p, &dirs))
+    })?;
     let quote = |s: &str| if s.contains(' ') { format!("\"{s}\"") } else { s.to_string() };
     Some(std::iter::once(quote(&path.to_string_lossy())).chain(k.args.iter().map(|a| a.to_string())).collect::<Vec<_>>().join(" "))
 }
@@ -167,6 +172,8 @@ enum Asked {
     Mode,
     /// A model, by its value.
     Model(String),
+    /// An effort, by its value.
+    Effort(String),
 }
 
 pub struct Agent {
@@ -198,6 +205,14 @@ pub struct Agent {
     model_option: Option<String>,
     /// The model to take once the session is there.
     pub wanted_model: Option<String>,
+    /// Its efforts (how long it thinks: value and name), the one in use,
+    /// and the option that sets it (`thought_level`); empty when the model
+    /// has none.
+    pub efforts: Vec<(String, String)>,
+    pub effort: String,
+    effort_option: Option<String>,
+    /// The effort to take once the session (or the model's list) is there.
+    pub wanted_effort: Option<String>,
     /// Files the user attached by path: only these may it read.
     pub may_read: Vec<std::path::PathBuf>,
 }
@@ -277,7 +292,9 @@ impl Agent {
         let argv = split_command(command);
         let Some(program) = argv.first() else { return Err("No program is set for the agent.".into()) };
         let path = search_path();
-        let mut cmd = Command::new(program);
+        // A bare name (a command of one's own), found on the path as in a terminal.
+        let found_here = (!program.contains(['/', '\\'])).then(|| find_in(program, &std::env::split_paths(&path).collect::<Vec<_>>())).flatten();
+        let mut cmd = Command::new(found_here.as_deref().unwrap_or(std::path::Path::new(program)));
         cmd.args(&argv[1..]).current_dir(work_dir()).env("PATH", &path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -325,7 +342,7 @@ impl Agent {
                 c.wake();
             }
         });
-        let mut a = Agent { stdin, child, next_id: 0, asked: HashMap::new(), session: None, waiting: None, images: false, name: String::new(), question: None, tail, generation, id: id.to_string(), models: vec![], model: String::new(), model_option: None, wanted_model: None, may_read: vec![] };
+        let mut a = Agent { stdin, child, next_id: 0, asked: HashMap::new(), session: None, waiting: None, images: false, name: String::new(), question: None, tail, generation, id: id.to_string(), models: vec![], model: String::new(), model_option: None, wanted_model: None, efforts: vec![], effort: String::new(), effort_option: None, wanted_effort: None, may_read: vec![] };
         a.request(
             Asked::Initialize,
             "initialize",
@@ -416,11 +433,23 @@ impl Agent {
         }
     }
 
-    /// Its models and modes, from the answer that made the session.
-    fn read_session(&mut self, r: &Value) {
-        // Modern: configuration options, one of which is the model; choices may come in groups.
-        let options = r["configOptions"].as_array().cloned().unwrap_or_default();
-        if let Some(o) = options.iter().find(|o| o["category"] == "model" || o["id"] == "model") {
+    /// The session is there (its models, if it has any, are known).
+    pub fn ready(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Use one of its efforts (how long it thinks).
+    pub fn set_effort(&mut self, value: &str) {
+        match (self.session.clone(), self.effort_option.clone()) {
+            (Some(s), Some(option)) => self.request(Asked::Effort(value.into()), "session/set_config_option", json!({ "sessionId": s, "configId": option, "value": value })),
+            _ => self.wanted_effort = Some(value.to_string()),
+        }
+    }
+
+    /// Its configuration options: the model, and the effort, whose levels
+    /// depend on the model (they come again when the model changes).
+    pub fn read_options(&mut self, options: &[Value]) {
+        let choices = |o: &Value| {
             let mut list = vec![];
             for c in o["options"].as_array().into_iter().flatten() {
                 match c["options"].as_array() {
@@ -428,10 +457,45 @@ impl Agent {
                     None => list.extend(c["value"].as_str().map(|v| (v.to_string(), c["name"].as_str().unwrap_or(v).to_string()))),
                 }
             }
-            self.models = list;
+            list
+        };
+        if let Some(o) = options.iter().find(|o| o["category"] == "model" || o["id"] == "model") {
+            self.models = choices(o);
             self.model = o["currentValue"].as_str().unwrap_or_default().to_string();
             self.model_option = o["id"].as_str().map(str::to_string);
-        } else if let Some(m) = r.get("models").filter(|m| m.is_object()) {
+        }
+        match options.iter().find(|o| o["category"] == "thought_level" || o["id"] == "effort") {
+            Some(o) => {
+                self.efforts = choices(o);
+                self.effort = o["currentValue"].as_str().unwrap_or_default().to_string();
+                self.effort_option = o["id"].as_str().map(str::to_string);
+            }
+            // This model does not think longer or shorter.
+            None if !options.is_empty() => {
+                self.efforts.clear();
+                self.effort.clear();
+                self.effort_option = None;
+            }
+            None => {}
+        }
+        // The effort chosen, once this model offers it.
+        if let Some(e) = self.wanted_effort.clone().filter(|e| self.session.is_some() && self.efforts.iter().any(|x| x.0 == *e)) {
+            self.wanted_effort = None;
+            if e != self.effort {
+                self.set_effort(&e);
+            }
+        }
+    }
+
+    /// Its models and modes, from the answer that made the session.
+    fn read_session(&mut self, r: &Value) {
+        // Modern: configuration options, one of which is the model; choices may come in groups.
+        let options = r["configOptions"].as_array().cloned().unwrap_or_default();
+        let wanted = self.wanted_effort.clone();
+        self.read_options(&options);
+        // Older agents: the models by themselves.
+        let in_options = options.iter().any(|o| o["category"] == "model" || o["id"] == "model");
+        if let Some(m) = r.get("models").filter(|m| m.is_object() && !in_options) {
             self.models = m["availableModels"].as_array().into_iter().flatten().filter_map(|x| Some((x["modelId"].as_str()?.to_string(), x["name"].as_str().unwrap_or_default().to_string()))).collect();
             self.model = m["currentModelId"].as_str().unwrap_or_default().to_string();
         }
@@ -446,6 +510,8 @@ impl Agent {
         }
         if let Some(m) = self.wanted_model.take().filter(|m| *m != self.model && self.models.iter().any(|x| x.0 == *m)) {
             self.set_model(&m);
+            // Its efforts come with the answer: the one wanted is set then.
+            self.wanted_effort = wanted;
         }
     }
 }
@@ -502,9 +568,12 @@ fn handle(c: &mut Chat, v: Value) {
         (None, Some(id)) => {
             let Some(a) = c.agent.as_mut() else { return };
             let Some(what) = id.as_u64().and_then(|i| a.asked.remove(&i)) else { return };
-            if let (Some(e), Asked::Mode | Asked::Model(_)) = (v.get("error"), &what) {
-                if matches!(what, Asked::Model(_)) {
-                    c.items.push(Item::Note(format!("The agent kept its model: {}", e["message"].as_str().unwrap_or("it was refused"))));
+            if let (Some(e), Asked::Mode | Asked::Model(_) | Asked::Effort(_)) = (v.get("error"), &what) {
+                let why = e["message"].as_str().unwrap_or("it was refused");
+                match what {
+                    Asked::Model(_) => c.items.push(Item::Note(format!("The agent kept its model: {why}"))),
+                    Asked::Effort(_) => c.items.push(Item::Note(format!("The agent kept its effort: {why}"))),
+                    _ => {}
                 }
                 return;
             }
@@ -547,7 +616,20 @@ fn handle(c: &mut Chat, v: Value) {
                     }
                 }
                 Asked::Mode => {}
-                Asked::Model(m) => a.model = m,
+                // The answer names every option again (the efforts of the
+                // new model among them).
+                Asked::Model(m) => {
+                    a.model = m;
+                    if let Some(o) = r["configOptions"].as_array().cloned() {
+                        a.read_options(&o);
+                    }
+                }
+                Asked::Effort(e) => {
+                    a.effort = e;
+                    if let Some(o) = r["configOptions"].as_array().cloned() {
+                        a.read_options(&o);
+                    }
+                }
                 Asked::Prompt => {
                     let reason = r["stopReason"].as_str().unwrap_or("end_turn");
                     c.busy = false;
@@ -588,6 +670,12 @@ fn handle(c: &mut Chat, v: Value) {
 fn update(c: &mut Chat, u: &Value) {
     let text = |u: &Value| -> Option<String> { (u["content"]["type"] == "text").then(|| u["content"]["text"].as_str().map(str::to_string)).flatten() };
     match u["sessionUpdate"].as_str() {
+        // Its options changed (another model, other efforts).
+        Some("config_option_update") => {
+            if let (Some(a), Some(o)) = (c.agent.as_mut(), u["configOptions"].as_array().cloned()) {
+                a.read_options(&o);
+            }
+        }
         Some("agent_message_chunk") => {
             let Some(t) = text(u) else { return };
             // A notice of the user's own Claude Code setup, not an answer.

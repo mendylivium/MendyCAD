@@ -69,11 +69,13 @@ pub struct Gear {
     pub worm_length: f64,
     pub rim: f64,
     pub backing: f64,
+    /// Only a picture is wanted: one flat outline, no planes or lofts.
+    pub preview: bool,
 }
 
 impl Default for Gear {
     fn default() -> Gear {
-        Gear { kind: Kind::Spur, module: 2.0, teeth: 20, pressure_deg: 20.0, width: 20.0, helix_deg: 20.0, right_hand: true, shift: 0.0, bore: 10.0, mate_teeth: 20, starts: 1, worm_diameter: 20.0, worm_length: 60.0, rim: 0.0, backing: 0.0 }
+        Gear { kind: Kind::Spur, module: 2.0, teeth: 20, pressure_deg: 20.0, width: 20.0, helix_deg: 20.0, right_hand: true, shift: 0.0, bore: 10.0, mate_teeth: 20, starts: 1, worm_diameter: 20.0, worm_length: 60.0, rim: 0.0, backing: 0.0, preview: false }
     }
 }
 
@@ -155,6 +157,8 @@ pub struct Part {
     pub steps: Vec<Value>,
     /// Sizes worth telling, like the pitch diameter.
     pub notes: Vec<String>,
+    /// What it takes up on the Front plane (cutting tools included), low and high corners.
+    pub reach: ([f64; 2], [f64; 2]),
 }
 
 fn fmt(v: f64) -> String {
@@ -284,6 +288,7 @@ fn outside(z: u32, mt: f64, mn: f64, alpha: f64, alpha_n: f64, x: f64, ha: f64, 
 
 struct Steps {
     list: Vec<Value>,
+    preview: bool,
     /// Planes and curves, hidden when the gear is done.
     hide: Vec<String>,
 }
@@ -318,6 +323,14 @@ impl Steps {
 
     /// Sections of `teeth` along Z at `at` (each turned by its angle), lofted.
     fn loft(&mut self, name: &str, sections: &[(f64, Teeth)], land: f64, ruled: bool) {
+        if self.preview {
+            if self.list.is_empty() {
+                let s = format!("{name} Section 1");
+                self.sketch(&s, json!("front"), sections[0].1.outline(land));
+                self.extrude(name, &s, 1.0);
+            }
+            return;
+        }
         let mut names = vec![];
         for (i, (z, t)) in sections.iter().enumerate() {
             let s = format!("{name} Section {}", i + 1);
@@ -347,11 +360,13 @@ impl Steps {
 pub fn generate(g: &Gear) -> Result<Part, String> {
     let m = g.module;
     let alpha_n = g.pressure_deg.to_radians();
-    let mut s = Steps { list: vec![], hide: vec![] };
+    let mut s = Steps { list: vec![], hide: vec![], preview: g.preview };
     let mut notes = vec![];
     let land = 0.25 * m;
     let z = g.teeth;
     let name;
+    let round = |r: f64| ([-r, -r], [r, r]);
+    let reach;
     match g.kind {
         Kind::Spur => {
             let t = outside(z, m, m, alpha_n, alpha_n, g.shift, 1.0, 1.25);
@@ -360,6 +375,7 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             s.bore(g.bore, 1.6 * t.rf);
             notes.push(format!("Pitch diameter {} mm, outside diameter {} mm", fmt(m * z as f64), fmt(2.0 * t.ra)));
             name = format!("Spur Gear m{} z{z}", fmt(m));
+            reach = round(t.ra);
         }
         Kind::Helical | Kind::Herringbone => {
             let beta = g.helix_deg.to_radians();
@@ -385,6 +401,7 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             s.bore(g.bore, 1.6 * t.rf);
             notes.push(format!("Pitch diameter {} mm (transverse module {}), outside diameter {} mm", fmt(2.0 * r), fmt(mt), fmt(2.0 * t.ra)));
             name = format!("{} m{} z{z} {}° {}", g.kind.title(), fmt(m), fmt(g.helix_deg), if g.right_hand { "RH" } else { "LH" });
+            reach = round(t.ra);
         }
         Kind::Internal => {
             let r = m * z as f64 / 2.0;
@@ -398,6 +415,7 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             s.extrude("Ring Gear", "Gear Profile", g.width);
             notes.push(format!("Pitch diameter {} mm, inside (tip) diameter {} mm, outside diameter {} mm", fmt(2.0 * r), fmt(2.0 * t.ra), fmt(outer)));
             name = format!("Internal Gear m{} z{z}", fmt(m));
+            reach = round(outer / 2.0);
         }
         Kind::Rack => {
             let p = PI * m;
@@ -416,6 +434,7 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             s.extrude("Rack", "Rack Profile", g.width);
             notes.push(format!("Pitch line at y = 0, pitch {} mm, length {} mm", fmt(p), fmt(len)));
             name = format!("Gear Rack m{} {z} teeth", fmt(m));
+            reach = ([0.0, bottom - back], [len, top]);
         }
         Kind::Bevel => {
             // Shafts at 90°: the pitch cone's angle and its length to the apex.
@@ -434,6 +453,29 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             s.bore(g.bore, 1.6 * t.rf * k);
             notes.push(format!("Pitch diameter {} mm, pitch cone {}°, cone length {} mm, for a mate of {} teeth at 90°", fmt(2.0 * r), fmt(delta.to_degrees()), fmt(cone), g.mate_teeth));
             name = format!("Bevel Gear m{} z{z}-{}", fmt(m), g.mate_teeth);
+            reach = round(t.ra);
+        }
+        Kind::Worm if g.preview => {
+            // Seen from the side: the threads, as a rack above and below the axis.
+            let (ra, rf) = (g.worm_diameter / 2.0 + m, g.worm_diameter / 2.0 - 1.25 * m);
+            let len = g.worm_length;
+            let p = PI * m;
+            let (w_top, w_bot) = (p / 4.0 - m * alpha_n.tan(), p / 4.0 + 1.25 * m * alpha_n.tan());
+            let mut top = vec![];
+            let mut c = p / 2.0;
+            while c + w_bot <= len {
+                top.extend([[c - w_bot, rf], [c - w_top, ra], [c + w_top, ra], [c + w_bot, rf]]);
+                c += p;
+            }
+            let mut pts = vec![[0.0, -rf], [0.0, rf]];
+            pts.extend(top.iter().copied());
+            pts.extend([[len, rf], [len, -rf]]);
+            pts.extend(top.iter().rev().map(|q| [q[0], -q[1]]));
+            let pts: Vec<[f64; 2]> = pts.into_iter().map(|q| q.map(|v| (v * 1e6).round() / 1e6)).collect();
+            s.sketch("Worm Side", json!("front"), vec![json!({ "type": "polyline", "points": pts, "closed": true })]);
+            s.extrude("Worm", "Worm Side", 1.0);
+            name = "Worm".into();
+            reach = ([0.0, -ra], [len, ra]);
         }
         Kind::Worm => {
             let d1 = g.worm_diameter;
@@ -477,6 +519,8 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             }
             notes.push(format!("Pitch diameter {} mm, lead {} mm, lead angle {}°", fmt(d1), fmt(lead), fmt(gamma.to_degrees())));
             name = format!("Worm m{} {}-start {}", fmt(m), g.starts, if g.right_hand { "RH" } else { "LH" });
+            // The grooves are cut by a profile half a module beyond the tips.
+            reach = round(d1 / 2.0 + 1.5 * m);
         }
         Kind::WormWheel => {
             let d1 = g.worm_diameter;
@@ -495,18 +539,22 @@ pub fn generate(g: &Gear) -> Result<Part, String> {
             let a = (d1 + 2.0 * r) / 2.0;
             let throat = d1 / 2.0 - m;
             let mid = g.width / 2.0;
+            if !g.preview {
             s.sketch("Throat Sketch", json!("right"), vec![
                 json!({ "type": "circle", "center": [-mid, a], "diameter": 2.0 * throat }),
                 json!({ "type": "line", "from": [10.0, 0.0], "to": [-g.width - 10.0, 0.0], "construction": true }),
             ]);
             s.add("revolve", json!({ "sketch": "Throat Sketch", "cut": true, "name": "Throat" }));
+            }
             s.bore(g.bore, 1.6 * t.rf);
             notes.push(format!("Pitch diameter {} mm, centre distance to the worm {} mm, lead angle {}°", fmt(2.0 * r), fmt(a), fmt(gamma.to_degrees())));
             name = format!("Worm Wheel m{} z{z} {}", fmt(m), if g.right_hand { "RH" } else { "LH" });
+            // The throat is cut by a ring that goes round further than the tips.
+            reach = round(t.ra.max(a + throat));
         }
     }
     s.finish();
-    Ok(Part { name, steps: s.list, notes })
+    Ok(Part { name, steps: s.list, notes, reach })
 }
 
 /// Enough sections for a loft that turns by `turn` radians.
@@ -514,9 +562,134 @@ fn sections(turn: f64) -> usize {
     (3 + (turn / 6f64.to_radians()).ceil() as usize).min(12)
 }
 
-/// The answer to Mendy: the part, or what was wrong.
+/// Room between the gears made together, in mm.
+pub const GAP: f64 = 5.0;
+
+/// Moves sketch entities by `d` in their sketch.
+fn shift(e: &mut Value, d: [f64; 2]) {
+    let mv = |p: &mut Value| {
+        if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+            *p = json!([((x + d[0]) * 1e6).round() / 1e6, ((y + d[1]) * 1e6).round() / 1e6]);
+        }
+    };
+    for k in ["from", "to", "center", "start", "end"] {
+        if !e[k].is_null() {
+            mv(&mut e[k]);
+        }
+    }
+    for p in e["points"].as_array_mut().into_iter().flatten() {
+        mv(p);
+    }
+}
+
+/// One gear's steps, its names ending in `tag` and moved by `d` on the
+/// Front plane. Sketches on the Top or Right plane go on a plane parallel
+/// to it, through the new place.
+fn moved(steps: Vec<Value>, tag: &str, d: [f64; 2], first: bool) -> Vec<Value> {
+    let t = |v: &Value| json!(format!("{} {tag}", v.as_str().unwrap_or_default()));
+    let mut out = vec![];
+    let mut made = !first;
+    for mut st in steps {
+        let tool = st["tool"].as_str().unwrap_or_default().to_string();
+        let a = &mut st["args"];
+        if a["name"].is_string() {
+            a["name"] = t(&a["name"]);
+        }
+        match tool.as_str() {
+            "create_sketch" => {
+                let in_sketch = match a["plane"].as_str() {
+                    Some("top") if d[1] != 0.0 => {
+                        let plane = format!("Top Plane {tag}");
+                        out.push(step("reference_plane", json!({ "base": "top", "offset": d[1], "name": plane })));
+                        out.push(step("show_feature", json!({ "name": plane, "visible": false })));
+                        a["plane"] = json!({ "feature": plane });
+                        [d[0], 0.0]
+                    }
+                    Some("top") => [d[0], 0.0],
+                    Some("right") if d[0] != 0.0 => {
+                        let plane = format!("Right Plane {tag}");
+                        out.push(step("reference_plane", json!({ "base": "right", "offset": d[0], "name": plane })));
+                        out.push(step("show_feature", json!({ "name": plane, "visible": false })));
+                        a["plane"] = json!({ "feature": plane });
+                        [0.0, d[1]]
+                    }
+                    Some("right") => [0.0, d[1]],
+                    Some(_) => d,
+                    None => {
+                        a["plane"]["feature"] = t(&a["plane"]["feature"]);
+                        d
+                    }
+                };
+                for e in a["entities"].as_array_mut().into_iter().flatten() {
+                    shift(e, in_sketch);
+                }
+            }
+            "extrude" | "revolve" => {
+                a["sketch"] = t(&a["sketch"]);
+                if made && a["cut"].as_bool() != Some(true) && tool == "extrude" {
+                    a["merge"] = json!(false);
+                }
+                made |= a["cut"].as_bool() != Some(true);
+            }
+            "add_feature" => {
+                // `get_mut`: indexing would add the kinds it does not hold.
+                for (kind, key) in [("Loft", "sketches"), ("Helix", "sketch"), ("Sweep", "profile"), ("Sweep", "path")] {
+                    let Some(v) = a.get_mut("kind").and_then(|k| k.get_mut(kind)).and_then(|k| k.get_mut(key)) else { continue };
+                    match v.as_array_mut() {
+                        Some(list) => list.iter_mut().for_each(|n| *n = t(n)),
+                        None => *v = t(v),
+                    }
+                }
+                made = true;
+            }
+            // The finish is given once, for them all.
+            "set_appearance" => continue,
+            _ => {}
+        }
+        out.push(st);
+    }
+    out
+}
+
+/// Several gears in one part, laid out in rows (two by two for four), for
+/// printing them together. One is made as by itself.
+pub fn generate_many(gs: &[Gear]) -> Result<Part, String> {
+    if gs.len() == 1 {
+        return generate(&gs[0]);
+    }
+    let parts = gs.iter().enumerate().map(|(i, g)| generate(g).map_err(|e| format!("Gear {}: {e}", i + 1))).collect::<Result<Vec<Part>, String>>()?;
+    let cols = (gs.len() as f64).sqrt().ceil() as usize;
+    let rows = gs.len().div_ceil(cols);
+    let cw = parts.iter().map(|p| p.reach.1[0] - p.reach.0[0]).fold(0.0, f64::max) + GAP;
+    let ch = parts.iter().map(|p| p.reach.1[1] - p.reach.0[1]).fold(0.0, f64::max) + GAP;
+    let mut steps = vec![];
+    let mut names = vec![];
+    for (i, p) in parts.into_iter().enumerate() {
+        let (r, c) = (i / cols, i % cols);
+        // The middle of its cell, the first row on top.
+        let at = [(c as f64 - (cols - 1) as f64 / 2.0) * cw, ((rows - 1) as f64 / 2.0 - r as f64) * ch];
+        let (lo, hi) = p.reach;
+        let d = [at[0] - (lo[0] + hi[0]) / 2.0, at[1] - (lo[1] + hi[1]) / 2.0];
+        steps.extend(moved(p.steps, &(i + 1).to_string(), d, i == 0));
+        names.push(p.name);
+    }
+    steps.push(step("set_appearance", json!({ "material": "Alloy Steel" })));
+    steps.push(step("set_appearance", json!({ "appearance": "brushed steel" })));
+    let size = format!("{} × {} mm", fmt(cols as f64 * cw - GAP), fmt(rows as f64 * ch - GAP));
+    Ok(Part { name: format!("Gears ({})", gs.len()), steps, notes: vec![size, names.join(", ")], reach: ([-(cols as f64) * cw / 2.0, -(rows as f64) * ch / 2.0], [cols as f64 * cw / 2.0, rows as f64 * ch / 2.0]) })
+}
+
+/// The answer to Mendy: the part, or what was wrong. With `"batch"` (a list
+/// of inputs), all of those gears in one part; with `"preview"`, only what
+/// shows it from the front.
 pub fn answer(request: &Value) -> Value {
-    match Gear::from_inputs(&request["inputs"]).and_then(|g| generate(&g)) {
+    let preview = request["preview"].as_bool() == Some(true);
+    let one = |v: &Value| Gear::from_inputs(v).map(|g| Gear { preview, ..g });
+    let gs: Result<Vec<Gear>, String> = match request["batch"].as_array().filter(|b| !b.is_empty()) {
+        Some(b) => b.iter().enumerate().map(|(i, v)| one(v).map_err(|e| format!("Gear {}: {e}", i + 1))).collect(),
+        None => one(&request["inputs"]).map(|g| vec![g]),
+    };
+    match gs.and_then(|gs| generate_many(&gs)) {
         Ok(p) => json!({ "ok": true, "message": format!("{}. {}", p.name, p.notes.join(". ")), "part": { "name": p.name, "steps": p.steps } }),
         Err(e) => json!({ "error": e }),
     }
@@ -582,5 +755,43 @@ mod tests {
         }
         assert!(answer(&json!({ "inputs": { "module": 0 } }))["error"].is_string());
         assert!(answer(&json!({ "inputs": { "type": "Spur", "teeth": 3 } }))["error"].is_string());
+    }
+
+    #[test]
+    fn four_in_two_rows_with_names_apart() {
+        let kinds = ["Spur", "Worm", "Worm Wheel", "Rack"];
+        let batch: Vec<Value> = kinds.iter().map(|k| json!({ "type": k, "teeth": 20, "module": 2 })).collect();
+        let a = answer(&json!({ "batch": batch }));
+        assert_eq!(a["part"]["name"], "Gears (4)", "{a}");
+        let steps = a["part"]["steps"].as_array().unwrap();
+        let mut names = std::collections::HashSet::new();
+        for s in steps {
+            if let Some(n) = s["args"]["name"].as_str().filter(|_| s["tool"] != "show_feature") {
+                assert!(names.insert(n.to_string()), "{n} twice");
+            }
+        }
+        // Every name a step uses was made before it.
+        for s in steps {
+            let a = &s["args"];
+            for n in [&a["sketch"], &a["plane"]["feature"], &a["kind"]["Sweep"]["path"], &a["kind"]["Helix"]["sketch"]] {
+                if let Some(n) = n.as_str() {
+                    assert!(names.contains(n), "{n} is not made");
+                }
+            }
+        }
+        // The worm wheel's throat is cut on a plane through its own place.
+        assert!(steps.iter().any(|s| s["args"]["name"] == "Right Plane 3"));
+        let one = answer(&json!({ "batch": [{ "type": "Spur" }] }));
+        assert_eq!(one["part"]["name"], "Spur Gear m2 z20");
+    }
+
+    #[test]
+    fn previews_are_flat() {
+        for (_, label) in Kind::ALL {
+            let a = answer(&json!({ "preview": true, "inputs": { "type": label } }));
+            let steps = a["part"]["steps"].as_array().unwrap();
+            assert!(steps.iter().all(|s| ["create_sketch", "extrude", "set_appearance", "show_feature"].contains(&s["tool"].as_str().unwrap())), "{label}: {a}");
+            assert!(steps.iter().all(|s| s["tool"] != "create_sketch" || s["args"]["plane"] == "front"), "{label}");
+        }
     }
 }

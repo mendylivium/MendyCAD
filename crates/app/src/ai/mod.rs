@@ -128,6 +128,9 @@ pub struct Chat {
     pub saved: (String, usize),
     /// A chat opened again: what was said, for an agent that starts afresh.
     resume: Option<String>,
+    /// The agent started already (by its id) as the panel opened, so that
+    /// it is not started again and again when it cannot.
+    warmed: Option<String>,
 }
 
 /// A message on its way, for a fallback.
@@ -225,6 +228,7 @@ impl Chat {
         self.more_tools.clear();
         // A new chat: a new agent session, with nothing said before.
         self.agent = None;
+        self.warmed = None;
         self.turn = None;
         self.resume = None;
         self.saved = (String::new(), 0);
@@ -260,6 +264,54 @@ impl Chat {
     /// The agent's models, and the one in use.
     pub fn agent_models(&self) -> (Vec<(String, String)>, String) {
         self.agent.as_ref().map(|a| (a.models.clone(), a.model.clone())).unwrap_or_default()
+    }
+
+    /// The agent runs but has not said its models yet.
+    pub fn agent_starting(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| !a.ready())
+    }
+
+    /// The efforts of the agent's model, and the one in use.
+    pub fn agent_efforts(&self) -> (Vec<(String, String)>, String) {
+        self.agent.as_ref().map(|a| (a.efforts.clone(), a.effort.clone())).unwrap_or_default()
+    }
+
+    /// Use another effort of the agent; remembered for the next time.
+    pub fn set_agent_effort(&mut self, value: &str) {
+        let mut s = self.settings().clone();
+        let id = s.agent_id.clone();
+        s.agent_efforts.insert(id, value.to_string());
+        let _ = s.save();
+        self.settings = Some(s);
+        if let Some(a) = &mut self.agent {
+            a.set_effort(value);
+        }
+    }
+
+    /// The agent, started with the model and effort chosen before. The
+    /// window listens for its tools.
+    fn start_agent(&mut self, s: &Settings) -> Result<(), String> {
+        crate::mcp::start_for_chat(self.wake.clone());
+        let mut a = agent::Agent::start(&s.agent_command(), &s.agent_id)?;
+        a.wanted_model = s.agent_models.get(&s.agent_id).cloned();
+        // Chosen for this agent, else the effort of Settings.
+        a.wanted_effort = Some(s.agent_efforts.get(&s.agent_id).cloned().unwrap_or_else(|| s.effort.clone()));
+        self.agent = Some(a);
+        self.history.clear();
+        Ok(())
+    }
+
+    /// With the panel open, a coding agent starts at once (once), so that
+    /// its models and efforts can be chosen before the first message.
+    pub fn warm_agent(&mut self) {
+        let s = self.settings().clone();
+        if !s.agent() || self.agent.is_some() || self.busy || self.warmed.as_deref() == Some(s.agent_id.as_str()) {
+            return;
+        }
+        self.warmed = Some(s.agent_id.clone());
+        if let Err(e) = self.start_agent(&s) {
+            self.items.push(Item::Error(e));
+        }
     }
 
     pub fn reply(&mut self, yes: bool) {
@@ -364,20 +416,11 @@ impl Chat {
             self.items.push(Item::User(text.into(), with));
         }
         if self.agent.is_none() {
-            // The window listens for the agent's tools.
-            crate::mcp::start_for_chat(self.wake.clone());
-            match agent::Agent::start(&s.agent_command(), &s.agent_id) {
-                Ok(mut a) => {
-                    a.wanted_model = s.agent_models.get(&s.agent_id).cloned();
-                    self.agent = Some(a);
-                }
-                Err(e) => {
-                    self.items.push(Item::Error(e));
-                    self.fall_back();
-                    return;
-                }
+            if let Err(e) = self.start_agent(s) {
+                self.items.push(Item::Error(e));
+                self.fall_back();
+                return;
             }
-            self.history.clear();
         }
         let with = std::mem::take(&mut self.attached);
         let images = self.agent.as_ref().is_some_and(|a| a.images) && s.pictures;

@@ -486,7 +486,11 @@ fn controls(ui: &mut egui::Ui) {
         let who = s.who();
         (who.clone(), s.approval_of(&who), s.agent())
     };
+    if agent {
+        chat().warm_agent();
+    }
     let (models, model) = chat().agent_models();
+    let (efforts, effort) = chat().agent_efforts();
     ui.horizontal(|ui| {
         let names = ["Ask", "Edits", "All"];
         let mut m = mode;
@@ -515,6 +519,24 @@ fn controls(ui: &mut egui::Ui) {
             if let Some(v) = pick {
                 chat().set_agent_model(&v);
             }
+        }
+        if agent && !efforts.is_empty() {
+            let shown = efforts.iter().find(|x| x.0 == effort).map_or(effort.clone(), |x| if x.1.is_empty() { x.0.clone() } else { x.1.clone() });
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("ai_agent_effort").width(76.0).selected_text(RichText::new(shown).size(11.5)).show_ui(ui, |ui| {
+                for (v, n) in &efforts {
+                    if ui.selectable_label(*v == effort, if n.is_empty() { v } else { n }).clicked() {
+                        pick = Some(v.clone());
+                    }
+                }
+            }).response.on_hover_text("Effort: how long it thinks before it answers (longer is slower, and uses more of your plan)");
+            if let Some(v) = pick {
+                chat().set_agent_effort(&v);
+            }
+        } else if agent && models.is_empty() && chat().agent_starting() {
+            // Starting: its models come in a moment.
+            ui.add(egui::Spinner::new().size(12.0));
+            ui.label(RichText::new("Starting the agent...").size(11.0).color(WEAK));
         }
     });
 }

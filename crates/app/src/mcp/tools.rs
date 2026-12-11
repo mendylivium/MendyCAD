@@ -88,7 +88,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "delete_feature", about: "Delete a feature, its sketch, and what depends on them.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "undo", about: "Take back the last change.", args: NONE, need: &[], reads: false },
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
-    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"scene":{"type":"string"}}"#, need: &[], reads: false },
+    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"feature":{"type":"string","description":"Every body this feature made"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
     Tool { name: "insert_hardware", about: "Put standard hardware (ISO metric or ANSI inch: screws, bolts, nuts, washers, dowel pins, ball bearings) into the open assembly, in a hole: sized for the hole, as long as the parts it holds need, and mated. kind: socket head cap screw (ISO 4762), button head screw (ISO 7380), countersunk screw (ISO 10642), hex bolt (ISO 4014), hex screw (ISO 4017), set screw (ISO 4026), hex nut (ISO 4032), nylon lock nut (ISO 10511), plain washer (ISO 7089), large washer (ISO 7093), dowel pin (ISO 8734), deep groove ball bearing (ISO 15: 608, 6201...). Inch kinds are the same names in ASME sizes (1/4-20, #10-24; pins 1/4; bearings R8).", args: r#"{"kind":{"type":"string"},"standard":{"type":"string","enum":["iso","ansi"],"description":"Metric or inch sizes; left out: whichever fits the hole"},"hole":{"type":"array","items":{"type":"number"},"description":"[x, y, z] on the face around the hole (the side it goes in from), or on the hole's wall"},"from":{"type":"array","items":{"type":"number"},"description":"With a point on the wall: the direction it goes in from, [x, y, z] (+Z if left out)"},"size":{"type":"string","description":"Like M5 or 1/4-20, 608 or R8 for a bearing; left out: from the hole"},"length":{"type":"number","description":"mm (\"1.25 in\" for inches); left out: from the hole"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"],"description":"Through holes: a nut where it comes out"}}"#, need: &["kind", "hole"], reads: false },
     Tool { name: "smart_fasteners", about: "Fill every free round hole of the assembly (or of the given components) with screws, as SolidWorks' Smart Fasteners: countersunk screws in countersinks, socket head cap screws in counterbores and blind holes, hex screws through plain holes, with washers and nuts as asked. Sized and mated.", args: r#"{"kind":{"type":"string","description":"One kind for all; left out: by the hole"},"standard":{"type":"string","enum":["iso","ansi"],"description":"Metric or inch sizes; left out: whichever fits each hole"},"components":{"type":"array","items":{"type":"string"}},"from":{"type":"array","items":{"type":"number"},"description":"The side screws go in from, [x, y, z] (+Z if left out)"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"]}}"#, need: &[], reads: false },
@@ -2071,10 +2071,10 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
         crate::looks::set_scene(cad, s);
     }
     // For faces or a body, a color alone is an appearance, too.
-    let only_there = a["body"].is_u64() || a["faces"].as_array().is_some_and(|f| !f.is_empty());
+    let only_there = a["body"].is_u64() || a["feature"].is_string() || a["faces"].as_array().is_some_and(|f| !f.is_empty());
     let named = a["appearance"].as_str().or((only_there && a["color"].is_array()).then_some("color"));
     if only_there && named.is_none() {
-        return Err("Give an appearance or a color for the faces or the body.".into());
+        return Err("Give an appearance or a color for the faces, the body or the feature.".into());
     }
     if let Some(n) = named {
         let mut look = if a["appearance"].is_null() { Some(looks::Appearance::plain([0.7; 3])) } else { looks::find(n) }.ok_or_else(|| format!("There is no appearance like this. There are: {}.", looks::library().into_iter().flat_map(|g| g.1).map(|a| a.name).collect::<Vec<_>>().join(", ")))?;
@@ -2088,6 +2088,15 @@ fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
         }
         if let Some(b) = a["body"].as_u64() {
             on.push(crate::looks::body_target(&cad.out, b as usize).ok_or("There is no such body.")?);
+        }
+        if let Some(n) = a["feature"].as_str() {
+            // Every body the feature made (letters apart are bodies apart).
+            let id = cad.doc.features.iter().find(|f| f.name.eq_ignore_ascii_case(n)).map(|f| f.id).ok_or_else(|| format!("There is no feature named {n}."))?;
+            let made: Vec<usize> = cad.out.bodies.iter().enumerate().filter(|(_, b)| b.feature == id).map(|(i, _)| i).collect();
+            if made.is_empty() {
+                return Err(format!("{n} made no body of its own."));
+            }
+            on.extend(made.into_iter().filter_map(|i| crate::looks::body_target(&cad.out, i)));
         }
         cad.checkpoint();
         if on.is_empty() {

@@ -20,7 +20,9 @@
 //! A command with `inputs` first asks for them in a dialog and sends them as
 //! `"inputs": {id: value}`. An answer with `"part": {"name", "steps": [{"tool",
 //! "args"}]}` makes a new part from Mendy's modelling commands (as the AI
-//! uses them), one step a frame, in a tab of its own.
+//! uses them), on a thread with a kernel of its own, then opens it in a tab.
+//! A command with `"preview": true` is asked again while its dialog is open,
+//! with `"preview": true` in the request, and its part is drawn from above.
 
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -33,6 +35,8 @@ use bevy_egui::egui;
 use serde::Deserialize;
 
 use crate::commands::{Format, KernelRes};
+
+mod preview;
 use crate::state::Cad;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -76,6 +80,15 @@ pub struct PluginCommand {
     /// Mendy's icons); else the plugin's.
     #[serde(default)]
     pub icon: String,
+    /// Its dialog shows the part from above, as the program answers with
+    /// `"preview": true` in the request (a part's sketches, extruded).
+    #[serde(default)]
+    pub preview: bool,
+    /// What several of its parts are called, like "Keychains": its dialog
+    /// then keeps a list of them (Create Another) and asks for them all in
+    /// one request, `"batch": [inputs, ...]`, to be made as one part.
+    #[serde(default)]
+    pub batch: String,
 }
 
 /// A value a command asks for, or a heading over the ones after it.
@@ -118,6 +131,11 @@ pub struct Input {
     /// A text of several lines.
     #[serde(default)]
     pub multiline: bool,
+    /// A "font"'s own fonts (files in the plugin's folder) by name, listed
+    /// before the installed ones. A font chosen that is not one of these is
+    /// sent with its file as `<id>_file`.
+    #[serde(default)]
+    pub option_files: std::collections::BTreeMap<String, String>,
     /// A file's kinds, like ["ttf", "otf"].
     #[serde(default)]
     pub filters: Vec<String>,
@@ -133,6 +151,7 @@ impl Input {
     fn first(&self) -> serde_json::Value {
         match self.kind.as_str() {
             "choice" => self.default.as_str().filter(|d| self.options.iter().any(|o| o == d)).or(self.options.first().map(String::as_str)).unwrap_or_default().into(),
+            "font" => self.default.as_str().or(self.options.first().map(String::as_str)).unwrap_or(mendy_document::text::DEFAULT_FONT).into(),
             "bool" => self.default.as_bool().unwrap_or(false).into(),
             "integer" => (self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).round() as i64).into(),
             "text" | "file" => self.default.as_str().unwrap_or_default().into(),
@@ -272,6 +291,8 @@ thread_local! {
     /// The values last given to each command, by plugin and command.
     static GIVEN: RefCell<std::collections::HashMap<(String, String), serde_json::Map<String, serde_json::Value>>> = RefCell::default();
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
+    /// The inputs of each part asked for together (Generate), for the run.
+    static BATCH: RefCell<Vec<serde_json::Map<String, serde_json::Value>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where plugins are put.
@@ -365,10 +386,29 @@ pub fn reload() {
 
 /// The menu rows of the plugins' commands for one menu; true when one was chosen.
 pub fn menu_items(ui: &mut egui::Ui, post_process: bool) -> bool {
+    items(ui, |c| c.post_process() == post_process)
+}
+
+/// On the start page, with no part open: the commands that make a part of
+/// their own and are sent none.
+pub fn home_menu_items(ui: &mut egui::Ui) -> bool {
+    items(ui, standalone)
+}
+
+/// Whether some command can run with no part open.
+pub fn has_home_items() -> bool {
+    with_found(|f| f.plugins.iter().any(|p| p.manifest.commands.iter().any(standalone)))
+}
+
+fn standalone(c: &PluginCommand) -> bool {
+    !c.post_process() && c.format().is_ok_and(|f| f.is_none())
+}
+
+fn items(ui: &mut egui::Ui, wanted: impl Fn(&PluginCommand) -> bool) -> bool {
     let mut chosen = false;
     for (p, plugin) in plugins().iter().enumerate() {
         for (c, cmd) in plugin.manifest.commands.iter().enumerate() {
-            if cmd.post_process() != post_process {
+            if !wanted(cmd) {
                 continue;
             }
             let tip = if cmd.about.is_empty() { format!("Plugin: {}", plugin.manifest.name) } else { format!("{}\nPlugin: {}", cmd.about, plugin.manifest.name) };
@@ -591,11 +631,59 @@ struct Job {
 }
 
 struct Making {
-    name: String,
     steps: Vec<serde_json::Value>,
     next: usize,
     /// None while it goes on.
     end: Option<Result<(), String>>,
+    /// Made on a thread of its own, with a kernel of its own, so that the
+    /// window does not stop meanwhile: how far it got, and the part made.
+    built: Arc<Mutex<Built>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Default)]
+struct Built {
+    next: usize,
+    /// The document made, or why it could not be.
+    done: Option<Result<mendy_document::Document, String>>,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The steps of a plugin's part made into a document, on this thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn build_part(name: String, steps: Vec<serde_json::Value>, built: Arc<Mutex<Built>>, stop: Arc<std::sync::atomic::AtomicBool>) {
+    let made = (|| {
+        let mut cad = Cad { home: false, ..Cad::default() };
+        cad.doc.name = name;
+        let mut k = mendy_kernel::Kernel::new();
+        for (at, step) in steps.iter().enumerate() {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Cancelled.".to_string());
+            }
+            built.lock().unwrap_or_else(|e| e.into_inner()).next = at;
+            let tool = step["tool"].as_str().unwrap_or_default();
+            let fail = |why: String| format!("Step {} ({}) could not be made: {why}", at + 1, if tool.is_empty() { "no tool" } else { tool });
+            if !PART_TOOLS.contains(&tool) {
+                return Err(fail("a plugin may not use this command.".into()));
+            }
+            let args = if step["args"].is_null() { serde_json::json!({}) } else { step["args"].clone() };
+            let v = crate::mcp::perform(&mut cad, &mut k, tool, &args);
+            if v.get("isError").is_some() {
+                return Err(fail(v["content"][0]["text"].as_str().unwrap_or("it failed").to_string()));
+            }
+        }
+        Ok(cad.doc)
+    })();
+    let mut b = built.lock().unwrap_or_else(|e| e.into_inner());
+    b.next = steps.len();
+    b.done = Some(made);
+    drop(b);
+    crate::platform::wake();
 }
 
 /// The inputs of a command, being asked for.
@@ -603,6 +691,9 @@ struct Dialog {
     plugin: usize,
     command: usize,
     values: serde_json::Map<String, serde_json::Value>,
+    preview: preview::Preview,
+    /// The ones made ready before this one (Create Another).
+    list: Vec<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// What a plugin may do to make a part: modelling, not files or documents.
@@ -638,6 +729,13 @@ fn file_name(name: &str) -> String {
 /// A chosen command: its inputs are asked for, the model is written and the
 /// plugin started; a part it answers is made a step at a time.
 pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
+    // Test hook: MENDY_PLUGIN=<title of a plugin's command> opens it.
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        if let Ok(t) = std::env::var("MENDY_PLUGIN") {
+            ask_by_title(&t);
+        }
+    });
     make_part(&mut cad, &mut kernel);
     let Some((p, c, inputs)) = ASKED.with(|a| a.borrow_mut().take()) else {
         return;
@@ -653,8 +751,11 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
             let mut values = GIVEN.with(|g| g.borrow().get(&(plugin.manifest.name.clone(), cmd.id.clone())).cloned()).unwrap_or_default();
             for i in cmd.inputs.iter().filter(|i| !i.group()) {
                 values.entry(i.id.clone()).or_insert_with(|| i.first());
+                for (name, file) in &i.option_files {
+                    mendy_document::text::add_font(name, plugin.dir.join(file));
+                }
             }
-            DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { plugin: p, command: c, values }));
+            DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { plugin: p, command: c, values, preview: Default::default(), list: vec![] }));
         }
         return;
     }
@@ -663,9 +764,11 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     }
 }
 
-/// The next step of a part a plugin answered: the first opens a new part.
+/// A part a plugin answered: made on a thread (the window goes on), then
+/// opened as a new document, built as a file that is opened is.
 fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
-    let part = JOB.with(|j| {
+    let _ = &kernel;
+    let made = JOB.with(|j| {
         let mut j = j.borrow_mut();
         let job = j.as_mut()?;
         if job.making.is_none() {
@@ -673,20 +776,28 @@ fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
             let part = done.part.as_ref()?;
             let name = part["name"].as_str().unwrap_or("Part").to_string();
             let steps = part["steps"].as_array().cloned().unwrap_or_default();
-            job.making = Some(Making { name, steps, next: 0, end: None });
+            let built = Arc::new(Mutex::new(Built::default()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let (n, st, b, s) = (name.clone(), steps.clone(), built.clone(), stop.clone());
+                let _ = std::thread::Builder::new().name("plugin part".into()).spawn(move || build_part(n, st, b, s));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                built.lock().unwrap().done = Some(Err("Plugins make parts only in the desktop program.".into()));
+            }
+            job.making = Some(Making { steps, next: 0, end: None, built, stop });
         }
-        let m = job.making.as_ref()?;
+        let m = job.making.as_mut()?;
         if m.end.is_some() {
             return None;
         }
-        Some((m.name.clone(), m.steps.get(m.next).cloned(), m.next))
+        let mut b = m.built.lock().unwrap_or_else(|e| e.into_inner());
+        m.next = b.next;
+        b.done.take()
     });
-    let Some((name, step, at)) = part else {
-        return;
-    };
-    if cad.lent || cad.loading.is_some() {
-        return;
-    }
+    let Some(made) = made else { return };
     let finish = |end: Result<(), String>| {
         JOB.with(|j| {
             if let Some(m) = j.borrow_mut().as_mut().and_then(|j| j.making.as_mut()) {
@@ -694,46 +805,36 @@ fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
             }
         })
     };
-    if at == 0 {
-        if cad.home {
-            crate::commands::reset_doc(cad);
-        } else if !crate::tabs::keep_front(cad) {
-            finish(Err("Finish the current sketch or command first, then run it again.".into()));
+    let doc = match made {
+        Ok(d) => d,
+        Err(e) => {
+            finish(Err(e));
             return;
         }
-        cad.doc.name = name;
-        cad.view_requests.push(crate::commands::ViewRequest::Std(crate::camera::StdView::Trimetric));
-    }
-    let Some(step) = step else {
-        cad.view_requests.push(crate::commands::ViewRequest::Fit);
-        finish(Ok(()));
-        return;
     };
-    let tool = step["tool"].as_str().unwrap_or_default();
-    let fail = |why: String| format!("Step {} ({}) could not be made: {why}", at + 1, if tool.is_empty() { "no tool" } else { tool });
-    if !PART_TOOLS.contains(&tool) {
-        finish(Err(fail("a plugin may not use this command.".into())));
-        return;
-    }
-    let args = if step["args"].is_null() { serde_json::json!({}) } else { step["args"].clone() };
-    // Plugins run only in the desktop program, as do the commands they use.
-    #[cfg(not(target_arch = "wasm32"))]
-    let v = crate::mcp::perform(cad, &mut kernel.0, tool, &args);
-    #[cfg(target_arch = "wasm32")]
-    let v = {
-        let _ = (&kernel, &args);
-        serde_json::json!({ "isError": true, "content": [{ "type": "text", "text": "not in the browser" }] })
-    };
-    if v.get("isError").is_some() {
-        let why = v["content"][0]["text"].as_str().unwrap_or("it failed").to_string();
-        finish(Err(fail(why)));
-        return;
-    }
-    JOB.with(|j| {
-        if let Some(m) = j.borrow_mut().as_mut().and_then(|j| j.making.as_mut()) {
-            m.next += 1;
+    // A new document in front, the one there kept as a tab.
+    if cad.home || cad.lent || cad.loading.is_some() {
+        if cad.lent || cad.loading.is_some() {
+            // Once what is being built now is done.
+            JOB.with(|j| {
+                if let Some(m) = j.borrow_mut().as_mut().and_then(|j| j.making.as_mut()) {
+                    m.built.lock().unwrap_or_else(|e| e.into_inner()).done = Some(Ok(doc.clone()));
+                }
+            });
+            return;
         }
-    });
+        crate::commands::reset_doc(cad);
+    } else if !crate::tabs::keep_front(cad) {
+        finish(Err("Finish the current sketch or command first, then run it again.".into()));
+        return;
+    }
+    cad.doc = doc;
+    cad.dirty_file = true;
+    cad.needs_rebuild = true;
+    cad.opening = true;
+    cad.view_requests.push(crate::commands::ViewRequest::Std(crate::camera::StdView::Trimetric));
+    cad.view_requests.push(crate::commands::ViewRequest::Fit);
+    finish(Ok(()));
 }
 
 fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, inputs: Option<serde_json::Map<String, serde_json::Value>>) -> Result<(), String> {
@@ -768,6 +869,10 @@ fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, 
     let mut request = request;
     if let Some(i) = inputs {
         request["inputs"] = serde_json::Value::Object(i);
+    }
+    let batch = BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    if batch.len() > 1 {
+        request["batch"] = serde_json::Value::Array(batch.into_iter().map(serde_json::Value::Object).collect());
     }
     let run = start(plugin, &request, &work)?;
     JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None }));
@@ -814,8 +919,8 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
                         let mut j = j.borrow_mut();
                         if let Some(j) = j.as_mut() {
                             j.run.cancel();
-                            // What is made of the part stays, as far as it got.
                             if let Some(m) = j.making.as_mut() {
+                                m.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                                 m.end = Some(Err("Cancelled.".into()));
                             }
                         }
@@ -899,11 +1004,39 @@ fn dialog(ctx: &egui::Context) {
             .resizable(false)
             .default_pos(ctx.content_rect().center() - egui::vec2(230.0, 300.0))
             .show(ctx, |ui| {
-                ui.set_width(460.0);
-                heading(ui, &dir, &plugin, &cmd);
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 260.0).max(240.0)).auto_shrink([false, true]).show(ui, |ui| {
-                    fields(ui, &dir, &cmd.inputs, &mut d.values);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(460.0);
+                        heading(ui, &dir, &plugin, &cmd);
+                        ui.add_space(6.0);
+                        if cmd.preview && !crate::platform::WEB {
+                            let v = sent(&cmd, &d.values);
+                            d.preview.show(ui, &plugin, &cmd, v);
+                            ui.add_space(6.0);
+                        }
+                        let shown = if cmd.preview { 176.0 } else { 0.0 };
+                        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 260.0 - shown).max(240.0)).auto_shrink([false, true]).show(ui, |ui| {
+                            fields(ui, &dir, &cmd.inputs, &mut d.values);
+                        });
+                    });
+                    if !d.list.is_empty() {
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(220.0);
+                            if let Some(back) = made_list(ui, &cmd, &mut d.list, &d.values) {
+                                // Taken back to be changed: the one in the form goes on the list.
+                                let now = sent(&cmd, &d.values);
+                                d.list.push(now);
+                                let mut v = back;
+                                for (k, old) in &d.values {
+                                    if !v.contains_key(k) {
+                                        v.insert(k.clone(), old.clone());
+                                    }
+                                }
+                                d.values = v;
+                            }
+                        });
+                    }
                 });
                 ui.add_space(6.0);
                 ui.separator();
@@ -911,8 +1044,17 @@ fn dialog(ctx: &egui::Context) {
                     reset = ui.button("Reset").on_hover_text("Back to the plugin's values").clicked();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         cancel = ui.button("Cancel").clicked();
-                        let make = egui::Button::new(egui::RichText::new("  OK  ").strong()).fill(ui.visuals().selection.bg_fill);
-                        ok = ui.add(make).clicked();
+                        let main = |ui: &mut egui::Ui, text: String| ui.add(egui::Button::new(egui::RichText::new(text).strong()).fill(ui.visuals().selection.bg_fill)).clicked();
+                        if d.list.is_empty() {
+                            ok = main(ui, "  OK  ".into());
+                        } else {
+                            let n = d.list.len() + 1;
+                            ok = main(ui, format!("Generate {} ({n})", cmd.batch));
+                        }
+                        if !cmd.batch.is_empty() && ui.button("Create Another").on_hover_text(format!("Keep this one on a list and set up the next: Generate {} makes them all in one part, side by side.", cmd.batch)).clicked() {
+                            let now = sent(&cmd, &d.values);
+                            d.list.push(now);
+                        }
                     });
                 });
             });
@@ -924,12 +1066,106 @@ fn dialog(ctx: &egui::Context) {
     if ok || cancel {
         let d = DIALOG.with(|d| d.borrow_mut().take());
         if let (true, Some(d)) = (ok, d) {
-            // Only what is asked for with these values is sent.
-            let sent: serde_json::Map<String, serde_json::Value> = d.values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| &i.id == *k && !i.group() && i.shown(&d.values))).map(|(k, v)| (k.clone(), v.clone())).collect();
-            GIVEN.with(|g| g.borrow_mut().insert((plugin.manifest.name.clone(), cmd.id.clone()), d.values));
+            let sent = sent(&cmd, &d.values);
+            if !d.list.is_empty() {
+                let mut all = d.list.clone();
+                all.push(sent.clone());
+                BATCH.with(|b| *b.borrow_mut() = all);
+            }
+            GIVEN.with(|g| g.borrow_mut().insert((plugin.manifest.name.clone(), cmd.id.clone()), d.values.clone()));
             ASKED.with(|a| *a.borrow_mut() = Some((p, c, Some(sent))));
         }
     }
+}
+
+/// A plugin command chosen by its title, as from the menu (a test hook).
+fn ask_by_title(title: &str) {
+    let found = plugins().iter().enumerate().find_map(|(p, pl)| pl.manifest.commands.iter().position(|c| c.title == title).map(|c| (p, c)));
+    if let Some((p, c)) = found {
+        ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
+    }
+}
+
+/// The parts made ready in a dialog, beside it: the one in the form last.
+/// Returns one taken off the list to be changed.
+fn made_list(ui: &mut egui::Ui, cmd: &PluginCommand, list: &mut Vec<serde_json::Map<String, serde_json::Value>>, now: &serde_json::Map<String, serde_json::Value>) -> Option<serde_json::Map<String, serde_json::Value>> {
+    ui.label(egui::RichText::new(format!("{} ({})", cmd.batch, list.len() + 1)).strong());
+    ui.add_space(4.0);
+    let (mut remove, mut edit) = (None, None);
+    egui::ScrollArea::vertical().id_salt("plugin_batch").max_height((ui.ctx().content_rect().height() - 300.0).max(200.0)).auto_shrink([false, true]).show(ui, |ui| {
+        let row = |ui: &mut egui::Ui, n: usize, v: &serde_json::Map<String, serde_json::Value>, current: bool| -> (bool, bool) {
+            let (title, more) = summary(cmd, v);
+            let (mut e, mut x) = (false, false);
+            egui::Frame::new().fill(if current { ui.visuals().selection.bg_fill.gamma_multiply(0.35) } else { ui.visuals().faint_bg_color }).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{n}")).weak().monospace());
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(title).strong());
+                        let more = if current { format!("{more} · this one") } else { more };
+                        ui.label(egui::RichText::new(more).weak().size(11.0));
+                    });
+                    if !current {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            x = crate::icons::icon_button(ui, crate::icons::Icon::Cross, 16.0, None, false, true, "Take it off the list").clicked();
+                            e = crate::icons::icon_button(ui, crate::icons::Icon::Sketch, 16.0, None, false, true, "Change it: back into the form").clicked();
+                        });
+                    }
+                });
+            });
+            ui.add_space(3.0);
+            (e, x)
+        };
+        for (k, v) in list.iter().enumerate() {
+            let (e, x) = row(ui, k + 1, v, false);
+            if e {
+                edit = Some(k);
+            }
+            if x {
+                remove = Some(k);
+            }
+        }
+        row(ui, list.len() + 1, now, true);
+    });
+    if let Some(k) = remove {
+        list.remove(k);
+    }
+    edit.map(|k| list.remove(k))
+}
+
+/// A part on the list in a few words: its first text, then its first choice.
+fn summary(cmd: &PluginCommand, v: &serde_json::Map<String, serde_json::Value>) -> (String, String) {
+    let of = |kind: &str| cmd.inputs.iter().filter(|i| i.kind == kind).find_map(|i| v.get(&i.id).and_then(|x| x.as_str()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ")));
+    let title = of("text").filter(|t| !t.is_empty()).or_else(|| of("choice")).unwrap_or_else(|| cmd.title.clone());
+    let title = if title.chars().count() > 22 { format!("{}…", title.chars().take(21).collect::<String>()) } else { title };
+    let below = match of("text").filter(|t| !t.is_empty()) {
+        Some(_) => of("font").or_else(|| of("choice")).unwrap_or_default(),
+        // No words to tell them apart (a gear): the first numbers.
+        None => cmd
+            .inputs
+            .iter()
+            .filter(|i| matches!(i.kind.as_str(), "" | "number" | "integer") && i.shown(v))
+            .filter_map(|i| v.get(&i.id).and_then(|x| x.as_f64()).map(|x| format!("{} {}{}", i.label, (x * 1000.0).round() / 1000.0, if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) })))
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" · "),
+    };
+    let below = if below.chars().count() > 28 { format!("{}…", below.chars().take(27).collect::<String>()) } else { below };
+    (title, below)
+}
+
+/// Only what is asked for with these values is sent.
+fn sent(cmd: &PluginCommand, values: &serde_json::Map<String, serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    let mut out: serde_json::Map<String, serde_json::Value> = values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| &i.id == *k && !i.group() && i.shown(values))).map(|(k, v)| (k.clone(), v.clone())).collect();
+    // An installed font goes with its file.
+    for i in cmd.inputs.iter().filter(|i| i.kind == "font" && i.shown(values)) {
+        let name = values.get(&i.id).and_then(|v| v.as_str()).unwrap_or_default();
+        if !i.options.iter().any(|o| o == name) {
+            let file = mendy_document::text::FONTS.get(name).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            out.insert(format!("{}_file", i.id), file.into());
+        }
+    }
+    out
 }
 
 /// The plugin's picture, the command's name and what it does.
@@ -1023,6 +1259,23 @@ fn rows(ui: &mut egui::Ui, dir: &Path, salt: (&str, usize), items: &[&Input], va
         if i.kind == "choice" && i.style == "tiles" {
             flush(ui, &mut grid, values, k);
             tiles(ui, dir, i, values);
+        } else if i.kind == "font" {
+            flush(ui, &mut grid, values, k);
+            let l = ui.horizontal(|ui| {
+                if !i.icon.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                    draw_icon(ui, dir, &i.icon, r);
+                }
+                ui.label(&i.label)
+            });
+            if !i.about.is_empty() {
+                l.inner.on_hover_text(&i.about);
+            }
+            let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
+            let mut f = v.as_str().unwrap_or_default().to_string();
+            ui.push_id(("plugin_font", &i.id), |ui| crate::font_pick::font_picker_with(ui, &mut f, &i.options));
+            *v = f.into();
+            ui.add_space(4.0);
         } else if i.kind == "text" && i.multiline {
             flush(ui, &mut grid, values, k);
             ui.label(&i.label);
@@ -1309,6 +1562,36 @@ mod tests {
                 crate::mcp::perform(&mut cad, &mut k, "save_document", &serde_json::json!({ "path": path }));
             }
         }
+    }
+
+    /// Gears made together are bodies apart, each as big as when made by itself.
+    #[test]
+    fn gear_generator_makes_a_batch() {
+        let one = |v: serde_json::Value| -> serde_json::Value {
+            let a = mendy_gear_generator::answer(&v);
+            assert_eq!(a["ok"], true, "{a}");
+            let mut cad = Cad { home: false, ..Cad::default() };
+            let mut k = mendy_kernel::Kernel::new();
+            for (n, st) in a["part"]["steps"].as_array().unwrap().iter().enumerate() {
+                let tool = st["tool"].as_str().unwrap();
+                assert!(PART_TOOLS.contains(&tool), "{tool}");
+                let r = crate::mcp::perform(&mut cad, &mut k, tool, &st["args"]);
+                assert!(r.get("isError").is_none(), "step {} {tool}: {r}", n + 1);
+            }
+            let m = crate::mcp::perform(&mut cad, &mut k, "mass_properties", &serde_json::json!({}));
+            serde_json::from_str(m["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let gears = [
+            serde_json::json!({ "type": "Worm Wheel", "module": 2, "teeth": 18, "face_width": 16, "bore": 8 }),
+            serde_json::json!({ "type": "Worm", "module": 2, "bore": 8 }),
+            serde_json::json!({ "type": "Spur", "module": 2, "teeth": 18, "face_width": 16, "bore": 8 }),
+            serde_json::json!({ "type": "Helical", "module": 2, "teeth": 18, "face_width": 16, "bore": 8 }),
+        ];
+        let apart: f64 = gears.iter().map(|g| one(serde_json::json!({ "inputs": g }))["volume_mm3"].as_f64().unwrap()).sum();
+        let all = one(serde_json::json!({ "batch": gears }));
+        assert_eq!(all["bodies"], 4, "{all}");
+        let vol = all["volume_mm3"].as_f64().unwrap();
+        assert!((vol - apart).abs() < 1e-3 * apart, "{vol} made together, {apart} apart");
     }
 
     /// MENDY_PLUGIN_ANSWER: a plugin's answer saved to a file (as from the
