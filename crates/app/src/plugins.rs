@@ -1199,13 +1199,16 @@ fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &mut serde_js
             runs.last_mut().unwrap().1.push(i);
         }
     }
+    // Where the labels start outside a group: the value columns of every
+    // group line up with it, whatever the group's indent.
+    let left = ui.cursor().left();
     for (n, (group, items)) in runs.iter().enumerate() {
         if group.is_some_and(|g| !g.shown(values)) || items.iter().all(|i| !i.shown(values)) {
             continue;
         }
         match group {
             None => {
-                rows(ui, dir, ("plugin_rows", n), items, values);
+                rows(ui, dir, left, ("plugin_rows", n), items, values);
             }
             Some(g) => {
                 let id = ui.make_persistent_id(("plugin_group", &g.label, n));
@@ -1218,7 +1221,7 @@ fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &mut serde_js
                             l.on_hover_text(&g.about);
                         }
                     })
-                    .body(|ui| rows(ui, dir, ("plugin_rows", n), items, values));
+                    .body(|ui| rows(ui, dir, left, ("plugin_rows", n), items, values));
             }
         }
         ui.add_space(2.0);
@@ -1226,17 +1229,20 @@ fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &mut serde_js
 }
 
 /// Some inputs: choices shown as pictures across, the rest in label and value rows.
-fn rows(ui: &mut egui::Ui, dir: &Path, salt: (&str, usize), items: &[&Input], values: &mut serde_json::Map<String, serde_json::Value>) {
+fn rows(ui: &mut egui::Ui, dir: &Path, left: f32, salt: (&str, usize), items: &[&Input], values: &mut serde_json::Map<String, serde_json::Value>) {
     let mut grid: Vec<&Input> = vec![];
     let flush = |ui: &mut egui::Ui, grid: &mut Vec<&Input>, values: &mut serde_json::Map<String, serde_json::Value>, k: usize| {
         if grid.is_empty() {
             return;
         }
-        egui::Grid::new((salt, k)).num_columns(2).spacing([12.0, 6.0]).min_col_width(130.0).show(ui, |ui| {
+        let label_w = (LABEL_W - (ui.cursor().left() - left)).max(60.0);
+        egui::Grid::new((salt, k)).num_columns(2).spacing([12.0, 6.0]).min_row_height(22.0).show(ui, |ui| {
             for i in grid.drain(..) {
                 let l = ui.horizontal(|ui| {
+                    ui.set_width(label_w);
+                    // The space of an icon even without one, so the labels line up.
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                     if !i.icon.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                         draw_icon(ui, dir, &i.icon, r);
                     }
                     ui.label(&i.label)
@@ -1329,6 +1335,10 @@ fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<
     ui.add_space(6.0);
 }
 
+/// Width of the label column, and of every value, so the rows line up.
+const LABEL_W: f32 = 150.0;
+const FIELD_W: f32 = 230.0;
+
 /// The value of one input.
 fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serde_json::Value>) -> egui::Response {
     let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
@@ -1337,7 +1347,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
     match i.kind.as_str() {
         "choice" => {
             let mut now = v.as_str().unwrap_or_default().to_string();
-            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(200.0).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(FIELD_W).show_ui(ui, |ui| {
                 for o in &i.options {
                     ui.selectable_value(&mut now, o.clone(), o);
                 }
@@ -1353,13 +1363,13 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         }
         "integer" => {
             let mut n = v.as_f64().unwrap_or(0.0).round() as i64;
-            let r = ui.add(egui::DragValue::new(&mut n).range(lo.max(-1e15) as i64..=hi.min(1e15) as i64).speed(0.2).suffix(unit));
+            let r = ui.add_sized([FIELD_W, 20.0], egui::DragValue::new(&mut n).range(lo.max(-1e15) as i64..=hi.min(1e15) as i64).speed(0.2).suffix(unit));
             *v = n.into();
             r
         }
         "text" => {
             let mut t = v.as_str().unwrap_or_default().to_string();
-            let r = ui.add(egui::TextEdit::singleline(&mut t).id_salt(("plugin_text", &i.id)).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut t).id_salt(("plugin_text", &i.id)).desired_width(FIELD_W));
             *v = t.into();
             r
         }
@@ -1376,6 +1386,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         "file" => {
             let now = v.as_str().unwrap_or_default().to_string();
             let r = ui.horizontal(|ui| {
+                ui.set_width(FIELD_W);
                 let name = Path::new(&now).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "None".into());
                 let r = ui.add(egui::Label::new(egui::RichText::new(name).monospace()).truncate()).on_hover_text(&now);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1395,9 +1406,24 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
             });
             r.inner
         }
+        // An angle between two limits: a slider, with the value to type beside it.
+        _ if i.unit == "°" && i.min.is_some() && i.max.is_some() => {
+            let mut n = v.as_f64().unwrap_or(0.0);
+            let r = ui.horizontal(|ui| {
+                let box_w = 64.0;
+                ui.spacing_mut().slider_width = FIELD_W - box_w - ui.spacing().item_spacing.x;
+                // Whole degrees unless the plugin asks for finer steps.
+                let s = egui::Slider::new(&mut n, lo..=hi).show_value(false).trailing_fill(true).step_by(i.step.unwrap_or(1.0));
+                let a = ui.add(s);
+                let b = ui.add_sized([box_w, 20.0], egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.5)).max_decimals(2).suffix("°"));
+                a | b
+            });
+            *v = n.into();
+            r.inner
+        }
         _ => {
             let mut n = v.as_f64().unwrap_or(0.0);
-            let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.1)).max_decimals(4).suffix(unit));
+            let r = ui.add_sized([FIELD_W, 20.0], egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.1)).max_decimals(4).suffix(unit));
             *v = n.into();
             r
         }
