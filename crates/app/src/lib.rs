@@ -106,7 +106,7 @@ pub fn run() {
         .init_gizmo_group::<print::PrintGizmos>()
         .init_gizmo_group::<print::PrintEdges>()
         .init_gizmo_group::<print::PrintHidden>()
-        .insert_non_send(KernelRes(mendy_kernel::Kernel::new()))
+        .insert_non_send(KernelRes::new())
         .init_resource::<state::Cad>()
         .init_resource::<ui::UiLayout>()
         .init_resource::<view::ViewInfo>()

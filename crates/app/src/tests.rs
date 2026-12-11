@@ -24,7 +24,7 @@ impl Rig {
         w.init_resource::<ClickTimer>();
         w.init_resource::<Time>();
         w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true });
-        w.insert_non_send(KernelRes(mendy_kernel::Kernel::new()));
+        w.insert_non_send(KernelRes::new());
         Rig(w)
     }
     fn cad(&mut self) -> &mut Cad { self.0.resource_mut::<Cad>().into_inner() }
@@ -2020,6 +2020,48 @@ impl Rig {
     }
 }
 
+/// A document kept as a tab keeps its kernel: coming back to it builds
+/// nothing again.
+#[test]
+fn tabs_keep_their_kernels() {
+    let mut r = Rig::new();
+    let doc = holed_plate("Plate", 24);
+    r.cad().doc = doc.clone();
+    r.cad().home = false;
+    r.cad().needs_rebuild = true;
+    r.build_frames();
+    let want = r.cad().out.volume;
+    let warmed = |r: &mut Rig| r.0.get_non_send::<KernelRes>().unwrap().0.warmed(&doc);
+    assert_eq!(warmed(&mut r), doc.active_len());
+    // New Part: its own kernel; the plate's is kept with its tab.
+    commands::fresh_doc(r.cad());
+    r.cad().needs_rebuild = true;
+    r.build_frames();
+    assert_eq!(warmed(&mut r), 0);
+    assert_eq!(r.0.get_non_send::<KernelRes>().unwrap().1.len(), 1);
+    // Back to the plate: all of it is built already.
+    r.cad().tab_req = Some(0);
+    r.step_once();
+    assert_eq!(r.cad().doc.name, "Plate");
+    assert_eq!(warmed(&mut r), doc.active_len());
+    let t = std::time::Instant::now();
+    r.build_frames();
+    println!("back to the plate in {} ms", t.elapsed().as_millis());
+    assert!((r.cad().out.volume - want).abs() < 1e-6);
+    // And to the new part again, and back: the kernels change places.
+    r.cad().tab_req = Some(1);
+    r.step_once();
+    r.build_frames();
+    assert_eq!(warmed(&mut r), 0);
+    r.cad().tab_req = Some(0);
+    r.step_once();
+    assert_eq!(warmed(&mut r), doc.active_len());
+    // The plate closed: its kernel goes, the new part's comes back.
+    commands::close_doc(r.cad());
+    r.step_once();
+    assert_eq!(r.0.get_non_send::<KernelRes>().unwrap().1.len(), 0);
+}
+
 #[test]
 fn long_build_on_another_thread() {
     let mut r = Rig::new();
@@ -2093,7 +2135,7 @@ fn long_assembly_build_on_another_thread() {
     assert_eq!(want.len(), 3);
     // As if just opened, with an empty kernel.
     crate::assembly::forget_built(r.cad());
-    r.0.insert_non_send(KernelRes(mendy_kernel::Kernel::new()));
+    r.0.insert_non_send(KernelRes::new());
     r.cad().opening = true;
     r.cad().needs_rebuild = true;
     let (lent, longest) = r.build_frames();

@@ -12,7 +12,15 @@ pub const NO_SKETCH: FeatureId = FeatureId(0);
 pub const DRAFT_ID: FeatureId = FeatureId(u32::MAX);
 
 /// Non-Send kernel (OpenCascade handles live on the main thread).
-pub struct KernelRes(pub Kernel);
+/// The kernel of the document in front, and those of the documents kept
+/// aside as tabs (by tab), so each comes back built.
+pub struct KernelRes(pub Kernel, pub std::collections::HashMap<u64, Kernel>);
+
+impl KernelRes {
+    pub fn new() -> KernelRes {
+        KernelRes(Kernel::new(), Default::default())
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum ViewRequest {
@@ -778,7 +786,7 @@ pub struct PreviewWait {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
-    // A tab was clicked: that document comes to the front, built afresh.
+    // A tab was clicked: that document comes to the front, with its kernel.
     if let Some(j) = cad.tab_req.take() {
         if cad.home || crate::tabs::keepable(&cad) {
             crate::tabs::switch(&mut cad, j);
@@ -786,10 +794,22 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
             cad.set_status("Finish the current sketch or command first.");
         }
     }
-    if std::mem::take(&mut cad.fresh_kernel) && !cad.lent {
-        kernel.0 = mendy_kernel::Kernel::new();
-        if let Some(a) = &mut cad.asm {
-            a.forget_shapes();
+    if !cad.lent && std::mem::take(&mut cad.fresh_kernel) {
+        // The document's own kernel when it was kept aside; the one going
+        // back is kept with its tab.
+        let back = kernel.1.remove(&cad.tab_id);
+        let restored = back.is_some();
+        let old = std::mem::replace(&mut kernel.0, back.unwrap_or_else(mendy_kernel::Kernel::new));
+        if let Some(id) = cad.park_kernel.take() {
+            kernel.1.insert(id, old);
+        }
+        // Tabs closed take theirs along.
+        let open: std::collections::HashSet<u64> = cad.tabs.iter().map(|t| t.tab_id).collect();
+        kernel.1.retain(|id, _| open.contains(id));
+        if !restored {
+            if let Some(a) = &mut cad.asm {
+                a.forget_shapes();
+            }
         }
     }
     // A build or a preview on the thread: hear from it. Nothing else uses

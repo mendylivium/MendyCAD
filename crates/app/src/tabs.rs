@@ -1,6 +1,7 @@
 //! Several documents open at once, one in front: each kept whole (its
-//! document, history, selection, assembly or drawing) while another is in
-//! front, and built again when it comes back.
+//! document, history, selection, assembly or drawing, and its kernel with
+//! every feature built) while another is in front, so coming back to it
+//! takes no rebuild.
 
 use crate::commands::ViewRequest;
 use crate::icons::Icon;
@@ -38,11 +39,15 @@ pub fn keep_front(cad: &mut Cad) -> bool {
     let at = cad.tab_at.min(tabs.len());
     let mut old = Box::new(std::mem::take(cad));
     carry(&mut old, cad);
+    let kept = old.tab_id;
     tabs.insert(at, old);
     cad.tab_at = tabs.len();
     cad.tabs = tabs;
     cad.tab_next += 1;
     cad.tab_id = cad.tab_next;
+    // Its kernel is kept with it; the new document starts its own.
+    cad.park_kernel = Some(kept);
+    cad.fresh_kernel = true;
     true
 }
 
@@ -61,6 +66,7 @@ pub fn switch(cad: &mut Cad, j: usize) {
     let home = cad.home;
     let at = if home { all.len() } else { cad.tab_at.min(all.len()) };
     let mut front = Box::new(std::mem::take(cad));
+    let kept = front.tab_id;
     let mut next = all.remove(if j < at { j } else { j - 1 });
     carry(&mut front, &mut next);
     if !home {
@@ -71,6 +77,7 @@ pub fn switch(cad: &mut Cad, j: usize) {
     cad.tab_at = j;
     cad.needs_rebuild = true;
     cad.fresh_kernel = true;
+    cad.park_kernel = (!home).then_some(kept);
     cad.selection.clear();
     cad.view_requests.push(ViewRequest::Fit);
 }

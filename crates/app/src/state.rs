@@ -564,8 +564,11 @@ pub struct Cad {
     pub tab_next: u64,
     /// A tab was clicked: it comes to the front where the kernel is at hand.
     pub tab_req: Option<usize>,
-    /// The kernel starts afresh: another document came to the front.
+    /// Another document came to the front: its own kernel comes back (all
+    /// its features built), or a fresh one.
     pub fresh_kernel: bool,
+    /// The tab whose kernel is to be kept aside when the kernel changes.
+    pub park_kernel: Option<u64>,
     /// The Selection Filter (F5).
     pub filter: crate::select::Filter,
     /// The DisplayManager's tab: Appearances, Decals, or Scene.
@@ -785,6 +788,7 @@ impl Default for Cad {
             tab_next: 0,
             tab_req: None,
             fresh_kernel: false,
+            park_kernel: None,
             new_view: None,
             picture_edit: None,
             picture_lock: true,
