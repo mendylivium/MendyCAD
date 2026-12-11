@@ -1281,7 +1281,7 @@ fn rows(ui: &mut egui::Ui, dir: &Path, salt: (&str, usize), items: &[&Input], va
             ui.label(&i.label);
             let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
             let mut t = v.as_str().unwrap_or_default().to_string();
-            let r = ui.add(egui::TextEdit::multiline(&mut t).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+            let r = ui.add(egui::TextEdit::multiline(&mut t).id_salt(("plugin_text", &i.id)).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
             if !i.about.is_empty() {
                 r.on_hover_text(&i.about);
             }
@@ -1359,7 +1359,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         }
         "text" => {
             let mut t = v.as_str().unwrap_or_default().to_string();
-            let r = ui.add(egui::TextEdit::singleline(&mut t).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut t).id_salt(("plugin_text", &i.id)).desired_width(200.0));
             *v = t.into();
             r
         }

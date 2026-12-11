@@ -14,7 +14,7 @@ use super::{Plugin, PluginCommand, Running};
 type Values = serde_json::Map<String, Value>;
 
 /// How long the values must stay as they are before the plugin is asked.
-const WAIT: f64 = 0.35;
+const WAIT: f64 = 0.6;
 
 #[derive(Default)]
 pub(super) struct Preview {
@@ -153,7 +153,9 @@ impl Preview {
         let busy = self.running.is_some() || self.wanted.is_some();
         if busy {
             let r = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(16.0, 16.0));
-            ui.put(r, egui::Spinner::new().size(14.0));
+            // Painted, not added: a widget added only while busy would shift the
+            // ids of the fields below, and the one being typed in would lose focus.
+            egui::Spinner::new().size(14.0).paint_at(ui, r);
         }
         if let Some(e) = &self.error {
             if !busy {
