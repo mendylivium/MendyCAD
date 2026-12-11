@@ -116,7 +116,7 @@ fn three_d_sketch_paths_and_frames() {
     use std::f64::consts::PI;
     // A pipe bent three times in space, round at the corners.
     let mut d = Document::new("t");
-    let path = d.add_feature(FeatureKind::Extra(Extra::Sketch3d { pts: vec![p(0., 0., 0.), p(100., 0., 0.), p(100., 100., 0.), p(100., 100., 100.)], breaks: vec![], closed: false, radius: 20.0 }));
+    let path = d.add_feature(FeatureKind::Extra(Extra::Sketch3d { pts: vec![p(0., 0., 0.), p(100., 0., 0.), p(100., 100., 0.), p(100., 100., 100.)], breaks: vec![], closed: false, radius: 20.0, sketch: None }));
     let mut c = mendy_document::sketch::Sketch::new();
     let center = c.add_point(v(0., 0.));
     c.add_entity(mendy_document::sketch::EntityKind::Circle { center, radius: 5.0 }, false);
@@ -133,9 +133,66 @@ fn three_d_sketch_paths_and_frames() {
         breaks: vec![4],
         closed: false,
         radius: 0.0,
+        sketch: None,
     }));
     f.add_feature(FeatureKind::Extra(Extra::Member { sketches: vec![s], profile: tube(), corner: Corner::Miter, angle_deg: 0.0, mirror: false }));
     let m = out(&f);
     assert_eq!(m.solid_count, 4);
     assert_eq!(m.members.len(), 4);
+}
+
+#[test]
+fn three_d_sketch_with_relations() {
+    use mendy_document::sketch3d::{E3Kind, Rel3, Sketch3};
+    use std::f64::consts::PI;
+    // Drawn roughly, then held: Along X 100, Along Y 100, Along Z 100.
+    let mut s = Sketch3::default();
+    let pts = [p(0., 0., 0.), p(97., 2., 1.), p(99., 104., -3.), p(101., 98., 96.)];
+    let ids: Vec<usize> = pts.iter().map(|q| s.add_point(*q)).collect();
+    let lines: Vec<usize> = (0..3).map(|i| s.add_line(ids[i], ids[i + 1], false)).collect();
+    s.add_relation(Rel3::Fix(ids[0], p(0., 0., 0.)));
+    for (i, l) in lines.iter().enumerate() {
+        s.add_relation(Rel3::Along(*l, i as u8));
+        s.add_relation(Rel3::Length(*l, 100.0));
+    }
+    let r = s.solve(&[]);
+    assert_eq!(r.state, mendy_document::sketch3d::State3::Full);
+    let mut d = Document::new("t");
+    let path = d.add_feature(FeatureKind::Extra(Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 20.0, sketch: Some(Box::new(s.clone())) }));
+    let mut c = mendy_document::sketch::Sketch::new();
+    let center = c.add_point(v(0., 0.));
+    c.add_entity(mendy_document::sketch::EntityKind::Circle { center, radius: 5.0 }, false);
+    let prof = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), sketch: c });
+    d.add_feature(FeatureKind::Sweep { profile: prof, path, cut: false });
+    // The same pipe as the old kind of 3D sketch makes.
+    let length = 300.0 - 2.0 * (40.0 - PI / 2.0 * 20.0);
+    near(out(&d).volume, PI * 25.0 * length, 2.0);
+    // A spline is a path too; a centerline is not.
+    let mut t = Sketch3::default();
+    let sp: Vec<usize> = [p(0., 0., 0.), p(50., 20., 10.), p(100., 0., 40.)].iter().map(|q| t.add_point(*q)).collect();
+    t.add_entity(E3Kind::Spline { pts: sp }, false);
+    let (a, b) = (t.add_point(p(0., 0., 0.)), t.add_point(p(0., 0., 50.)));
+    t.add_line(a, b, true);
+    let mut e = Document::new("t");
+    let id = e.add_feature(FeatureKind::Extra(Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0, sketch: Some(Box::new(t)) }));
+    let o = out(&e);
+    assert!(o.errors.is_empty(), "{:?}", o.errors);
+    assert_eq!(o.curves[&id].len(), 1);
+    // A line, a quarter arc tangent to it, and a line on: a pipe as long as
+    // all three.
+    let mut u = Sketch3::default();
+    let q: Vec<usize> = [p(0., 0., 0.), p(100., 0., 0.), p(100., 0., 30.), p(130., 0., 30.), p(130., 0., 130.)].iter().map(|x| u.add_point(*x)).collect();
+    let l1 = u.add_line(q[0], q[1], false);
+    let arc = u.add_entity(E3Kind::Arc { c: q[2], a: q[1], b: q[3], n: p(0., -1., 0.) }, false);
+    u.add_line(q[3], q[4], false);
+    u.add_relation(Rel3::Tangent(l1, arc));
+    assert_ne!(u.solve(&[]).state, mendy_document::sketch3d::State3::Over);
+    let mut g = Document::new("t");
+    let path = g.add_feature(FeatureKind::Extra(Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0, sketch: Some(Box::new(u)) }));
+    let mut c = mendy_document::sketch::Sketch::new();
+    let center = c.add_point(v(0., 0.));
+    c.add_entity(mendy_document::sketch::EntityKind::Circle { center, radius: 5.0 }, false);
+    let prof = g.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), sketch: c });
+    g.add_feature(FeatureKind::Sweep { profile: prof, path, cut: false });
+    near(out(&g).volume, PI * 25.0 * (200.0 + 15.0 * PI), 2.0);
 }

@@ -70,6 +70,25 @@ pub fn face_loop(out: &BuildOutput, face: usize, edge: usize) -> Vec<usize> {
     found
 }
 
+/// The feature that made the face or edge right-clicked, or else the last one
+/// selected: kept in `cad.traced`, so the tree lights it (SolidWorks finds the
+/// feature of what is picked) and the menu can edit it.
+pub fn trace(cad: &mut Cad, kernel: &mendy_kernel::Kernel) {
+    let menu = cad.context_menu.and_then(|m| m.1);
+    let pick = menu.or_else(|| cad.selection.last().copied()).filter(|s| matches!(s, Sel::Face(_) | Sel::Edge(_)));
+    let key = pick.map(|s| (s, cad.out_version));
+    if key == cad.traced_for {
+        return;
+    }
+    cad.traced_for = key;
+    let face = match pick {
+        Some(Sel::Face(f)) => Some(f),
+        Some(Sel::Edge(e)) => faces_of_edge(&cad.out, e).into_iter().next(),
+        _ => None,
+    };
+    cad.traced = face.and_then(|f| cad.out.faces.get(f)).and_then(|f| kernel.feature_of_face(&cad.doc, f));
+}
+
 /// The faces an edge bounds.
 pub fn faces_of_edge(out: &BuildOutput, edge: usize) -> Vec<usize> {
     out.faces.iter().enumerate().filter(|(_, f)| f.edges.contains(&edge)).map(|(i, _)| i).collect()

@@ -274,10 +274,43 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
         Extra::Draft { neutral, faces, angle_deg, reverse } => draft(doc, state, neutral, faces, *angle_deg, *reverse),
         Extra::MoveFace { faces, how, distance, reverse, delta, axis, angle_deg } => move_face(doc, state, faces, *how, *distance, *reverse, *delta, axis, *angle_deg),
-        Extra::Sketch3d { pts, breaks, closed, radius } => {
+        Extra::Sketch3d { pts, breaks, closed, radius, sketch } => {
+            use mendy_document::sketch3d::Seg3;
             let mut edges = vec![];
-            for c in mendy_document::extra::chains3d(pts, breaks, *closed) {
-                edges.extend(path3d(&c, *radius)?);
+            let paths: Vec<Vec<Seg3>> = match sketch {
+                Some(s) => s.paths(),
+                None => mendy_document::extra::chains3d(pts, breaks, *closed).into_iter().map(|c| c.windows(2).map(|w| Seg3::Line(w[0], w[1])).collect()).collect(),
+            };
+            for path in paths {
+                // Lines in a row become one run, their corners rounded.
+                let mut run: Vec<DVec3> = vec![];
+                let flush = |run: &mut Vec<DVec3>, edges: &mut Vec<Edge>| -> Result<(), String> {
+                    if run.len() >= 2 {
+                        edges.extend(path3d(run, *radius)?);
+                    }
+                    run.clear();
+                    Ok(())
+                };
+                for seg in path {
+                    match seg {
+                        Seg3::Line(a, b) => {
+                            if run.is_empty() {
+                                run.push(a);
+                            }
+                            run.push(b);
+                        }
+                        Seg3::Arc(a, m, b) => {
+                            flush(&mut run, &mut edges)?;
+                            edges.push(Edge::arc_3pts(k(a), k(m), k(b)).map_err(|e| format!("{e:?}"))?);
+                        }
+                        Seg3::Spline(sp) => {
+                            flush(&mut run, &mut edges)?;
+                            let p: Vec<_> = sp.iter().map(|v| k(*v)).collect();
+                            edges.push(if p.len() == 2 { Edge::line(p[0], p[1]) } else { Edge::bspline(&p, BSplineEnd::NotAKnot) }.map_err(|e| format!("{e:?}"))?);
+                        }
+                    }
+                }
+                flush(&mut run, &mut edges)?;
             }
             if edges.is_empty() {
                 return Err("The 3D sketch needs two points at least.".into());

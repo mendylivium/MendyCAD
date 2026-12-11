@@ -10,7 +10,8 @@ use crate::state::*;
 use crate::ui::UiLayout;
 use crate::view::{ViewInfo, pick_part};
 
-pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
+pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>) {
+    crate::sketch3d::tick(&mut cad);
     // Components are dragged as well as selected (see `assembly`).
     let assembly = cad.in_assembly();
     if cad.sketch.is_some() || (assembly && !cad.eval.measure) || crate::print::printing(&cad) {
@@ -21,7 +22,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     let Some(cur) = vi.cursor else { return };
-    if drag_handle(&mut cad, &vi, cur, &buttons) || drag_trim(&mut cad, &vi, cur, &buttons) {
+    if drag_handle(&mut cad, &vi, cur, &buttons) || drag_trim(&mut cad, &vi, cur, &buttons) || crate::evaluate::drag_section(&mut cad, &vi, cur, &buttons) {
         cad.hover = None;
         return;
     }
@@ -52,7 +53,10 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
             _ => None,
         };
     }
-    if buttons.just_pressed(MouseButton::Left) && crate::extra_ui::sketch3d_click(&mut cad, &vi, cur, hit) {
+    // A 3D sketch takes the mouse: its tools, picks and drags.
+    if crate::sketch3d::active(&cad) {
+        let k = layout.keyboard_free.then_some(&*keys);
+        crate::sketch3d::input(&mut cad, &vi, cur, &buttons, k, hit);
         return;
     }
     if buttons.just_pressed(MouseButton::Left) {
@@ -216,10 +220,12 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         return;
     }
     if ctrl {
-        if keys.just_pressed(KeyCode::KeyZ) {
+        // The open 3D sketch undoes its own steps (see `sketch3d`).
+        let own = crate::sketch3d::active(&cad);
+        if keys.just_pressed(KeyCode::KeyZ) && !own {
             cad.undo();
         }
-        if keys.just_pressed(KeyCode::KeyY) {
+        if keys.just_pressed(KeyCode::KeyY) && !own {
             cad.redo();
         }
         if keys.just_pressed(KeyCode::KeyS) {
@@ -276,12 +282,6 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     if keys.just_pressed(KeyCode::KeyF) {
         cad.view_requests.push(ViewRequest::Fit);
     }
-    // 3D Sketch: Tab turns the plane points land on (XY, YZ, ZX).
-    if keys.just_pressed(KeyCode::Tab) && cad.pm.as_ref().is_some_and(|p| matches!(p.draft, FeatureKind::Extra(mendy_document::extra::Extra::Sketch3d { .. }))) {
-        use std::sync::atomic::Ordering;
-        let p = &crate::extra_ui::SPACE_PLANE;
-        p.store((p.load(Ordering::Relaxed) + 1) % 3, Ordering::Relaxed);
-    }
     // The Selection Filter: F5 shows it; X, E and V filter faces, edges and vertices.
     if keys.just_pressed(KeyCode::F5) {
         cad.filter.shown = !cad.filter.shown;
@@ -307,7 +307,8 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         }
     }
     // An open assembly command sees to its own.
-    if keys.just_pressed(KeyCode::Escape) && !cad.asm.as_ref().is_some_and(|a| a.busy()) && cad.sketch.is_none() {
+    // The 3D sketch: Esc ends a chain or picks Select; Exit Sketch closes it.
+    if keys.just_pressed(KeyCode::Escape) && !cad.asm.as_ref().is_some_and(|a| a.busy()) && cad.sketch.is_none() && !crate::sketch3d::active(&cad) {
         if cad.pm.is_some() {
             commands::cancel_pm(&mut cad);
         } else if cad.awaiting_sketch_plane {

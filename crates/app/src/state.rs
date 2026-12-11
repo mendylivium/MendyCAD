@@ -510,6 +510,12 @@ pub struct Cad {
     pub shortcut_bar: Option<Vec2>,
     pub orientation_popup: bool,
     pub context_menu: Option<(Vec2, Option<Sel>)>,
+    /// The feature that made the face or edge last selected or right-clicked
+    /// (lit in the tree), and what it was found for.
+    pub traced: Option<FeatureId>,
+    pub traced_for: Option<(Sel, u64)>,
+    /// The trace the tree was last scrolled to.
+    pub trace_seen: Option<(Sel, u64)>,
     pub mass_props: bool,
     pub about: bool,
     /// Flat Pattern DXF was clicked.
@@ -566,6 +572,10 @@ pub struct Cad {
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
     pub notice: Option<crate::import_ui::Notice>,
+    /// Why the last relation was not added, and for what selection.
+    pub relation_note: Option<(String, Vec<Sel>)>,
+    /// The open 3D sketch's tools and selection.
+    pub s3: crate::sketch3d::Ui3,
     /// Tools > Convert Mesh is open, with this tolerance (mm).
     pub convert_mesh: Option<f64>,
     /// Sketch-space cursor position (status bar).
@@ -594,6 +604,9 @@ pub struct Cad {
     pub offset_silhouette: bool,
     /// Offset whole chains, rather than only what is picked.
     pub offset_chain: bool,
+    /// Convert Entities, Select chain: an edge brings the edges joined to it
+    /// end to end (its loop on the face clicked).
+    pub convert_chain: bool,
     pub trim_mode: TrimMode,
     pub equations_open: bool,
     pub eq_editing: bool,
@@ -738,6 +751,9 @@ impl Default for Cad {
             shortcut_bar: None,
             orientation_popup: false,
             context_menu: None,
+            traced: None,
+            traced_for: None,
+            trace_seen: None,
             mass_props: false,
             about: false,
             export_flat: false,
@@ -745,6 +761,8 @@ impl Default for Cad {
             donate_qr: false,
             options: None,
             notice: None,
+            relation_note: None,
+            s3: Default::default(),
             convert_mesh: None,
             prompt: None,
             answers: vec![],
@@ -789,6 +807,7 @@ impl Default for Cad {
             offset_cap_arcs: true,
             offset_silhouette: false,
             offset_chain: true,
+            convert_chain: false,
             trim_mode: TrimMode::Closest,
             equations_open: false,
             eq_editing: false,

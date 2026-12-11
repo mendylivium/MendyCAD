@@ -19,6 +19,7 @@ pub mod repair;
 pub mod shapes;
 pub mod silhouette;
 pub mod sketch;
+pub mod sketch3d;
 pub mod sketch_ops;
 pub mod solver;
 pub mod spline;

@@ -52,6 +52,7 @@ mod plugin_store;
 mod select;
 mod tabs;
 mod sketch_mode;
+mod sketch3d;
 mod task_pane;
 mod splash;
 mod state;

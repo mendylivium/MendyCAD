@@ -729,7 +729,8 @@ pub fn exit_sketch(cad: &mut Cad, keep: bool) {
         cad.set_status("Sketch changes discarded.");
         return;
     }
-    let empty = cad.doc.sketch(sess.feature).is_none_or(|s| s.live_entities().next().is_none());
+    // A sketch holding only a picture is kept: the picture is what was made.
+    let empty = cad.doc.sketch(sess.feature).is_none_or(|s| s.live_entities().next().is_none() && s.pictures.is_empty());
     if empty && sess.is_new {
         // Nothing drawn: drop the sketch silently, like SolidWorks.
         cad.doc = Document { globals: std::mem::take(&mut cad.doc.globals), ..sess.before };

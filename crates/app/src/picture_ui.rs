@@ -252,14 +252,22 @@ pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons:
     Some((0..4).map(|k| (frame.to_world(corners[k]), hot == Some(k))).collect())
 }
 
+/// The picture of a sketch under a point of its plane, the top one first.
+pub fn picture_at(s: &mendy_document::sketch::Sketch, q: DVec2) -> Option<usize> {
+    s.pictures.iter().enumerate().rev().find_map(|(k, p)| {
+        let l = DVec2::from_angle(-p.angle_deg.to_radians()).rotate(q - p.origin);
+        (l.x >= 0.0 && l.y >= 0.0 && l.x <= p.width && l.y <= p.height).then_some(k)
+    })
+}
+
 /// A small picture before a label.
-fn icon(ui: &mut egui::Ui, i: Icon) {
+pub(crate) fn icon(ui: &mut egui::Ui, i: Icon) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
     crate::icons::paint(ui.painter(), r, i, true);
 }
 
 /// A button with a picture before its words.
-fn labeled(ui: &mut egui::Ui, i: Icon, text: &str) -> egui::Response {
+pub(crate) fn labeled(ui: &mut egui::Ui, i: Icon, text: &str) -> egui::Response {
     let r = ui.add(egui::Button::new(format!("      {text}")).min_size(egui::vec2(0.0, 24.0)));
     let at = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 14.0, r.rect.center().y), egui::vec2(16.0, 16.0));
     crate::icons::paint(ui.painter(), at, i, true);

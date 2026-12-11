@@ -29,8 +29,12 @@ fn segments(doc: &Document, state: &State, sketches: &[FeatureId]) -> Result<Vec
     let mut out = vec![];
     for id in sketches {
         // A 3D sketch: its lines, the profile's top looking up.
-        if let Some(FeatureKind::Extra(mendy_document::extra::Extra::Sketch3d { pts, breaks, closed, .. })) = doc.get(*id).map(|f| &f.kind) {
-            for c in mendy_document::extra::chains3d(pts, breaks, *closed) {
+        if let Some(FeatureKind::Extra(mendy_document::extra::Extra::Sketch3d { pts, breaks, closed, sketch, .. })) = doc.get(*id).map(|f| &f.kind) {
+            let chains = match sketch {
+                Some(s) => s.chains(),
+                None => mendy_document::extra::chains3d(pts, breaks, *closed),
+            };
+            for c in chains {
                 for w in c.windows(2) {
                     let d = w[1] - w[0];
                     if d.length() > 1e-6 {

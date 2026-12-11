@@ -988,7 +988,22 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
     match spot {
         EdgeSpot::Start => Some(f.to_local(edge.a)),
         EdgeSpot::End => Some(f.to_local(edge.b)),
-        EdgeSpot::Mid => Some(f.to_local(edge.mid)),
+        // The middle of the edge as the sketch sees it: of the line or arc it
+        // projects to, so that it is the midpoint of the converted entity too
+        // (an edge bending out of the plane has its own middle elsewhere).
+        EdgeSpot::Mid => match project_edge(fine, f).ok() {
+            Some(Projected::Line(a, b)) => Some((a + b) * 0.5),
+            Some(Projected::Arc(c, s, e)) => {
+                let ang = |v: DVec2| v.y.atan2(v.x);
+                let (a0, mut a1) = (ang(s - c), ang(e - c));
+                if a1 <= a0 {
+                    a1 += std::f64::consts::TAU;
+                }
+                let m = (a0 + a1) * 0.5;
+                Some(c + DVec2::new(m.cos(), m.sin()) * (s - c).length())
+            }
+            _ => Some(f.to_local(edge.mid)),
+        },
         EdgeSpot::Center => match project_edge(fine, f).ok()? {
             Projected::Circle(c, _) | Projected::Arc(c, _, _) => Some(c),
             Projected::Line(..) => None,
@@ -1422,6 +1437,35 @@ pub fn add_plane_reference(s: &mut Sketch, plane: PlaneRef, pf: &Frame, f: &Fram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An edge bending out of the sketch plane projects to a straight line:
+    /// its Mid reference is the middle of that line, the same place as the
+    /// midpoint of the converted line (before, they were apart, and a
+    /// Coincident between them could never hold).
+    #[test]
+    fn mid_reference_is_the_midpoint_of_the_converted_line() {
+        let fine = vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 5.0), DVec3::new(10.0, 0.0, 5.0)];
+        // Along its length, the middle is near x = 3, not 5.
+        let edge = EdgeRef { mid: DVec3::new(2.95, 0.0, 5.0), a: fine[0], b: fine[2] };
+        let f = Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+        let mut s = Sketch::new();
+        let line = match add_reference(&mut s, EdgeSpot::Edge, edge, &fine, &f) {
+            Some(RefHit::Entity(e)) => e,
+            _ => panic!("no line"),
+        };
+        let mid = match add_reference(&mut s, EdgeSpot::Mid, edge, &fine, &f) {
+            Some(RefHit::Point(p)) => p,
+            _ => panic!("no point"),
+        };
+        assert!(s.p(mid).distance(DVec2::new(5.0, 0.0)) < 1e-9, "{}", s.p(mid));
+        let a = s.add_point(DVec2::new(-20.0, 10.0));
+        let b = s.add_point(DVec2::new(4.0, 2.0));
+        s.add_line(a, b, true);
+        s.add_constraint(Constraint::Midpoint(b, line), DVec2::ZERO);
+        s.solve();
+        assert_ne!(s.state(), crate::sketch::DefinitionState::OverDefined);
+        assert!(s.p(b).distance(s.p(mid)) < 1e-6);
+    }
 
     #[test]
     fn trim_cross() {

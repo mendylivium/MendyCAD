@@ -405,6 +405,31 @@ impl Kernel {
         Some((mesh, lines))
     }
 
+    /// The feature that made a face of the last rebuilt model: the last one
+    /// before which no face lay on the face's surface (a face only cut
+    /// shorter by a later feature stays its maker's). None when the steps are
+    /// no longer cached.
+    pub fn feature_of_face(&self, doc: &Document, face: &FaceInfo) -> Option<FeatureId> {
+        let n = doc.active_len().min(doc.features.len());
+        let hs = hashes(doc, n);
+        // After the first k features: is there a face on that surface?
+        let has = |k: usize| -> Option<bool> {
+            if k == 0 {
+                return Some(false);
+            }
+            let state = &self.cache.get(&hs[k - 1])?.1;
+            Some(faces_of(state.all()).iter().any(|f| same_surface(f, face)))
+        };
+        let mut k = n;
+        while k > 0 {
+            if !has(k - 1)? {
+                return Some(doc.features[k - 1].id);
+            }
+            k -= 1;
+        }
+        None
+    }
+
     /// Build the first `upto` features into the cache only, without the
     /// display data: a long rebuild can so be done a few features at a time,
     /// and [`Kernel::rebuild`] then finds them done.

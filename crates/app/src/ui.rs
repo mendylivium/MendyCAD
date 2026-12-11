@@ -272,6 +272,10 @@ pub fn ui_system(
     // thread while the model is built or previewed: they come back after.
     if !recording && !cad.lent {
         crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
+        if !cad.in_assembly() {
+            crate::select::trace(&mut cad, &kernel.0);
+        }
+        crate::sketch3d::intersect_pending(&mut cad, &kernel.0);
         if cad.intersect_now {
             crate::picture_ui::intersection_curve(&mut cad, &kernel.0);
         }
@@ -289,6 +293,7 @@ pub fn ui_system(
     }
     crate::assembly::pack::windows(&ctx, &mut cad);
     context_menu(&ctx, &mut cad, &vi);
+    crate::sketch3d::modify_window(&ctx, &mut cad);
 
     titlebar::edges(&ctx, &mut bar);
     quit |= window.finish(bar);
@@ -857,6 +862,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
+        CmTab::Sketch if crate::sketch3d::active(cad) => sketch3d_ribbon(ui, cad, big),
         CmTab::Sketch => {
             let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
             if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
@@ -1616,7 +1622,13 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             continue;
         }
         let hideable = can_hide(cad, f.id);
-        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 }, cad.is_selected(sel), cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
+        // The feature of the face or edge picked is lit as well.
+        let traced = cad.traced == Some(f.id);
+        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 }, cad.is_selected(sel) || traced, cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
+        if traced && cad.trace_seen != cad.traced_for {
+            r.scroll_to_me(None);
+            cad.trace_seen = cad.traced_for;
+        }
         if is_top {
             row_rects.push((i, r.rect));
         }
@@ -2999,6 +3011,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             });
         }
+        FeatureKind::Extra(e @ mendy_document::extra::Extra::Sketch3d { .. }) => crate::sketch3d::panel(ui, &mut cad.s3, e),
         FeatureKind::Extra(e) => hot = crate::extra_ui::panel(ui, cad, e, &mut pm.focus),
         FeatureKind::Shell { thickness, faces, outward } => {
             group_opt(ui, "Parameters", |ui| {
@@ -3445,6 +3458,9 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
             ui.checkbox(&mut cad.offset_silhouette, "Outer silhouette").on_hover_text("Only one outline around everything picked: no holes, and no lines where the offsets overlap. Good for the base of a keychain.");
             let hint = if cad.offset_silhouette { "Click all the letters or faces that it should go around." } else { if ts.offset_picks.is_empty() && !ts.offset_shapes.is_empty() { "Click more faces or text. Reverse goes inwards." } else { "Click beside the entities to choose the side." } };
             ui.label(egui::RichText::new(hint).weak());
+        }),
+        SketchTool::Convert => group_opt(ui, "Options", |ui| {
+            ui.checkbox(&mut cad.convert_chain, "Select chain").on_hover_text("Clicking an edge brings the edges joined to it end to end, around the face clicked.");
         }),
         SketchTool::Fillet => group_opt(ui, "Fillet Parameters", |ui| {
             mm_field(ui, "Radius", &mut cad.fillet_radius, 0.001);
@@ -4062,6 +4078,10 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                         add = Some(cs);
                     }
                 }
+                if let Some((why, _)) = cad.relation_note.as_ref().filter(|n| n.1 == cad.selection) {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(egui::RichText::new(why).color(Color32::from_rgb(200, 90, 0))).wrap());
+                }
             });
             if let Some(cs) = add {
                 sketch_mode::add_relation(cad, cs);
@@ -4205,9 +4225,46 @@ fn relation_glyph(c: &Constraint) -> Option<&'static str> {
     })
 }
 
+/// The Sketch tab while a 3D sketch is open: its tools, as SolidWorks shows
+/// them, and Exit Sketch.
+fn sketch3d_ribbon(ui: &mut egui::Ui, cad: &mut Cad, big: f32) {
+    use crate::sketch3d::Tool3;
+    if icon_button(ui, Icon::ExitSketch, big, Some("Exit\nSketch"), false, true, "Closes the 3D sketch and keeps it.").clicked() {
+        commands::commit_pm(cad);
+        return;
+    }
+    let _ = icon_button(ui, Icon::Sketch3d, big, Some("3D\nSketch"), true, true, "The 3D sketch is open.");
+    let tool = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, t: Tool3, tip: &str, size: f32| {
+        if icon_button(ui, i, size, Some(l), cad.s3.tool == t, true, tip).clicked() {
+            cad.s3.tool = t;
+            cad.s3.last = None;
+            cad.s3.dim.clear();
+            cad.s3.arc.clear();
+        }
+    };
+    tool(ui, cad, Icon::SmartDim, "Smart\nDimension", Tool3::Dim, "A line (its length), an arc or circle (its radius or diameter), two points (between them), or two lines (their angle).", big);
+    ui.separator();
+    let s = big * 0.8;
+    tool(ui, cad, Icon::Line, "Line", Tool3::Line, "Lines in space: click points; Tab changes the plane; double-click or Esc ends the chain.", s);
+    tool(ui, cad, Icon::Centerline, "Centerline", Tool3::Centerline, "Construction lines: held by relations, not part of the path.", s);
+    tool(ui, cad, Icon::Arc, "Centerpoint\nArc", Tool3::Arc, "On the space plane: click the center, the start, then the end; it goes the way the mouse turns.", s);
+    tool(ui, cad, Icon::TangentArc, "Tangent\nArc", Tool3::TangentArc, "Click the end of a line or arc, then where the arc ends; it leaves tangent and keeps going.", s);
+    tool(ui, cad, Icon::Arc3, "3 Point\nArc", Tool3::Arc3, "Click the start, the end, then a point the arc passes through.", s);
+    tool(ui, cad, Icon::Circle, "Circle", Tool3::Circle, "On the space plane: click the center, then the radius.", s);
+    tool(ui, cad, Icon::Spline, "Spline", Tool3::Spline, "A smooth curve through the points clicked; double-click or Esc ends it.", s);
+    tool(ui, cad, Icon::Point, "Point", Tool3::Point, "A point in space.", s);
+    ui.separator();
+    tool(ui, cad, Icon::Trim, "Trim\nEntities", Tool3::Trim, "Click the piece of a line, arc or circle to cut off, up to what crosses it; with nothing crossing, all of it.", s);
+    tool(ui, cad, Icon::Extend, "Extend\nEntities", Tool3::Extend, "Click a line or arc near its end: it runs on to the next entity in its way.", s);
+    tool(ui, cad, Icon::Convert, "Convert\nEntities", Tool3::Convert, "Click model edges (or a face, for all its edges): they come into the 3D sketch, fixed where they are.", s);
+    tool(ui, cad, Icon::Curve, "Intersection\nCurve", Tool3::Intersect, "Click a plane or flat face: the curves where it cuts the model come into the 3D sketch.", s);
+    ui.separator();
+    tool(ui, cad, Icon::Move, "Select", Tool3::Select, "Select and drag points and lines; double-click a dimension to change it.", big * 0.8);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &mut Cad, vi: &ViewInfo, viz: &SnapViz, labels: &mut DimLabels) {
-    crate::extra_ui::sketch3d_overlay(painter, cad, vi);
+    crate::sketch3d::overlay(painter, cad, vi);
     // Plane names
     let waiting = crate::scene::waiting_for_plane(cad);
     for (sel, f, ext) in visible_planes(cad, waiting) {
@@ -4240,6 +4297,29 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             painter.text(to_pos(b + n * 18.0), Align2::CENTER_CENTER, crate::units::len(depth), FontId::proportional(12.5), Color32::from_rgb(90, 20, 70));
         }
         painter.line_segment([to_pos(vi.to_screen_d(r.o + r.z * r.from)), to_pos(vi.to_screen_d(r.o + r.z * r.to))], Stroke::new(1.0, Color32::from_rgb(180, 60, 140)));
+    }
+
+    // Section View: the plane, and the arrow that drags it (the side cut away).
+    if let Some(s) = cad.eval.section.as_ref().filter(|s| s.dialog && cad.sketch.is_none()) {
+        let f = s.frame();
+        let (c, half) = s.shown(cad);
+        let (x, y) = (f.x.normalize(), f.y.normalize());
+        let corner = |u: f64, v: f64| to_pos(vi.to_screen_d(c + x * (u * half) + y * (v * half)));
+        let rim = Color32::from_rgb(70, 110, 190);
+        painter.add(egui::Shape::convex_polygon(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], Color32::from_rgba_unmultiplied(110, 150, 220, 40), Stroke::new(1.2, rim)));
+        let (a, b) = (vi.to_screen_d(c), vi.to_screen_d(c + f.normal() * (half * 0.5)));
+        let u = (b - a).normalize_or_zero();
+        let col = if s.hot { Color32::from_rgb(255, 140, 0) } else { Color32::from_rgb(40, 90, 200) };
+        painter.circle_filled(to_pos(a), 4.0, col);
+        if u != Vec2::ZERO {
+            let n = Vec2::new(-u.y, u.x);
+            painter.line_segment([to_pos(a), to_pos(b)], Stroke::new(2.5, col));
+            painter.add(egui::Shape::convex_polygon(vec![to_pos(b + u * 14.0), to_pos(b - u * 2.0 + n * 7.0), to_pos(b - u * 2.0 - n * 7.0)], col, Stroke::new(1.0, Color32::from_rgb(20, 40, 100))));
+            // Past the tip, clear of the arrow, whichever way it points.
+            let at = b + u * 22.0;
+            let align = if u.x >= 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
+            painter.text(to_pos(at), align, crate::units::len(s.offset), FontId::proportional(12.5), Color32::from_rgb(20, 40, 100));
+        }
     }
 
     // Extrude: arrow that drags the depth.
@@ -4928,6 +5008,20 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 crate::ai::attach::start(cad, vi, at, hit);
             }
             if can_comment() {
+                ui.separator();
+            }
+            // The feature that made the face or edge: edit it from here.
+            let owner = cad.traced.filter(|_| matches!(hit, Some(Sel::Face(_) | Sel::Edge(_))) && cad.traced_for.is_some_and(|t| Some(t.0) == hit));
+            if let Some(id) = owner.filter(|_| cad.pm.is_none() && cad.sketch.is_none()) {
+                ui.label(egui::RichText::new(cad.feature_name(id)).strong());
+                if item(ui, "Edit Feature") {
+                    commands::edit_feature(cad, id);
+                }
+                if let Some(s) = cad.doc.get(id).and_then(|f| f.kind.sketch_input()).filter(|s| cad.doc.get(*s).is_some()) {
+                    if item(ui, "Edit Sketch") {
+                        commands::edit_sketch(cad, s);
+                    }
+                }
                 ui.separator();
             }
             match hit {

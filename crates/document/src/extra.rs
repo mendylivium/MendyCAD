@@ -492,7 +492,16 @@ pub enum Extra {
     /// A 3D sketch: lines between points in space, chain after chain (a new
     /// one begins at each index in `breaks`), their corners rounded by
     /// `radius` (0: sharp).
-    Sketch3d { pts: Vec<DVec3>, breaks: Vec<usize>, closed: bool, radius: f64 },
+    /// The old kind keeps its points in `pts` (chains split at `breaks`);
+    /// one drawn or edited now has them in `sketch`, with its relations.
+    Sketch3d {
+        pts: Vec<DVec3>,
+        breaks: Vec<usize>,
+        closed: bool,
+        radius: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sketch: Option<Box<crate::sketch3d::Sketch3>>,
+    },
     /// Plastic parts: a round boss for a screw, standing on a flat face at
     /// `at`, with a hole down it and fins round it.
     MountingBoss { face: Option<crate::document::FaceRef>, at: DVec3, diameter: f64, height: f64, hole: f64, hole_depth: f64, fins: f64, fin_length: f64, fin_height: f64, fin_thickness: f64 },
@@ -632,7 +641,7 @@ impl ExtraKind {
             ExtraKind::TrimExtend => Extra::TrimExtend { bodies: vec![], boundary: None },
             ExtraKind::Gusset => Extra::Gusset { faces: [None, None], d1: 50.0, d2: 50.0, thickness: 5.0 },
             ExtraKind::EndCap => Extra::EndCap { face: None, thickness: 5.0, inset: 0.0, inward: false },
-            ExtraKind::Sketch3d => Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0 },
+            ExtraKind::Sketch3d => Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0, sketch: Some(Box::default()) },
             ExtraKind::MountingBoss => Extra::MountingBoss { face: None, at: DVec3::ZERO, diameter: 8.0, height: 10.0, hole: 2.5, hole_depth: 8.0, fins: 4.0, fin_length: 4.0, fin_height: 6.0, fin_thickness: 1.2 },
             ExtraKind::SnapHook => Extra::SnapHook { face: None, at: DVec3::ZERO, angle_deg: 0.0, height: 10.0, thickness: 1.5, width: 6.0, overhang: 1.0, lip: 2.0 },
             ExtraKind::Vent => Extra::Vent { face: None, at: DVec3::ZERO, angle_deg: 0.0, width: 30.0, length: 20.0, slot: 2.0, rib: 2.0, depth: 0.0 },
@@ -985,7 +994,10 @@ impl Extra {
             Extra::TrimExtend { bodies, boundary } => bodies.is_empty() || boundary.is_none(),
             Extra::Gusset { faces, .. } => faces.iter().any(|f| f.is_none()),
             Extra::EndCap { face, .. } => face.is_none(),
-            Extra::Sketch3d { pts, .. } => pts.len() < 2,
+            Extra::Sketch3d { pts, sketch, .. } => match sketch {
+                Some(s) => !s.has_path(),
+                None => pts.len() < 2,
+            },
             Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => face.is_none(),
         }
     }

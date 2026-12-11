@@ -14,24 +14,66 @@ use crate::ui::num_field;
 
 pub struct Section {
     pub plane: StdPlane,
+    /// A plane or flat face picked in place of Front, Top or Right: its name
+    /// and frame.
+    pub picked: Option<(String, Frame)>,
+    /// The selection last taken as the plane, so it is taken once.
+    taken: Option<Sel>,
     pub offset: f64,
+    /// Turned about the plane's own X, then Y axis, in degrees (SolidWorks:
+    /// X Rotation, Y Rotation).
+    pub rot_x: f64,
+    pub rot_y: f64,
     pub flip: bool,
     pub dialog: bool,
     pub mesh: RenderMesh,
     pub edges: Vec<EdgeInfo>,
+    /// The arrow being dragged: where it was grabbed, along it (mm).
+    pub drag: Option<f64>,
+    /// The arrow is under the mouse or held.
+    pub hot: bool,
     key: String,
     error: Option<String>,
 }
 
+/// `v` turned by `deg` about the unit axis `k`.
+fn turned(v: DVec3, k: DVec3, deg: f64) -> DVec3 {
+    let (s, c) = deg.to_radians().sin_cos();
+    v * c + k.cross(v) * s + k * k.dot(v) * (1.0 - c)
+}
+
 impl Section {
+    fn new() -> Section {
+        Section { plane: StdPlane::Front, picked: None, taken: None, offset: 0.0, rot_x: 0.0, rot_y: 0.0, flip: false, dialog: true, mesh: RenderMesh::default(), edges: vec![], drag: None, hot: false, key: String::new(), error: None }
+    }
+
+    /// The plane before the offset and the reverse: the one chosen, turned.
+    pub fn base(&self) -> Frame {
+        let f = self.picked.as_ref().map_or_else(|| self.plane.frame(), |p| p.1);
+        let (x, y) = (f.x.normalize(), f.y.normalize());
+        let y = turned(y, x, self.rot_x);
+        let x = turned(x, y, self.rot_y);
+        Frame { origin: f.origin, x, y }
+    }
+
     /// What lies on the normal side of this plane is cut away.
     pub fn frame(&self) -> Frame {
-        let f = self.plane.frame();
+        let b = self.base();
+        let origin = b.origin + b.normal() * self.offset;
         if self.flip {
-            Frame { y: -f.y, ..f }.offset(-self.offset)
+            Frame { origin, x: b.x, y: -b.y }
         } else {
-            f.offset(self.offset)
+            Frame { origin, ..b }
         }
+    }
+
+    /// The plane as shown: its center (the model's middle, on the plane), and
+    /// the half size of the square drawn.
+    pub fn shown(&self, cad: &Cad) -> (DVec3, f64) {
+        let f = self.frame();
+        let mid = cad.out.bbox.map_or(f.origin, |(lo, hi)| (lo + hi) * 0.5);
+        let n = f.normal();
+        (mid - n * n.dot(mid - f.origin), cad.model_extent() as f64 * 0.5)
     }
 
     pub fn removed(&self, p: DVec3) -> bool {
@@ -121,7 +163,7 @@ impl Eval {
         self.version += 1;
         self.section = match self.section.take() {
             Some(_) => None,
-            None => Some(Section { plane: StdPlane::Front, offset: 0.0, flip: false, dialog: true, mesh: RenderMesh::default(), edges: vec![], key: String::new(), error: None }),
+            None => Some(Section::new()),
         };
     }
 
@@ -231,34 +273,95 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     let Some(mut s) = cad.eval.section.take() else { return };
     let mut keep = true;
     if s.dialog {
+        // A plane or flat face selected while the dialog is open becomes the
+        // section plane, as in SolidWorks.
+        let sel = cad.selection.iter().rev().find(|x| plane_of(cad, x).is_some()).copied();
+        if sel.is_some() && sel != s.taken {
+            s.picked = sel.and_then(|x| plane_of(cad, &x));
+            s.offset = 0.0;
+        }
+        s.taken = sel;
         let mut open = true;
-        egui::Window::new("Section View").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Section View").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.strong("Section 1");
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
-                    ui.selectable_value(&mut s.plane, p, p.name());
+                    let on = s.picked.is_none() && s.plane == p;
+                    let r = ui.add(egui::Button::new(format!("      {}", p.name().trim_end_matches(" Plane"))).selected(on).min_size(egui::vec2(94.0, 26.0)));
+                    let at = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 14.0, r.rect.center().y), egui::vec2(16.0, 16.0));
+                    crate::icons::paint(ui.painter(), at, crate::icons::Icon::Plane, true);
+                    if r.clicked() {
+                        s.plane = p;
+                        s.picked = None;
+                        s.offset = 0.0;
+                    }
                 }
             });
-            num_field(ui, "Offset", &mut s.offset, 0.5, -1e6..=1e6, "mm");
-            ui.checkbox(&mut s.flip, "Reverse direction");
+            ui.horizontal(|ui| {
+                crate::picture_ui::icon(ui, crate::icons::Icon::Plane);
+                let (text, weak) = match &s.picked {
+                    Some((name, _)) => (name.clone(), false),
+                    None => ("Or click a plane or flat face".to_string(), true),
+                };
+                let t = egui::RichText::new(text);
+                ui.label(if weak { t.weak() } else { t });
+            });
+            ui.add_space(4.0);
+            egui::Grid::new("section_props").num_columns(2).spacing([10.0, 6.0]).min_col_width(110.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    crate::picture_ui::icon(ui, crate::icons::Icon::Flip);
+                    ui.label("Direction");
+                });
+                ui.checkbox(&mut s.flip, "Reverse");
+                ui.end_row();
+                ui.horizontal(|ui| {
+                    crate::picture_ui::icon(ui, crate::icons::Icon::Offset);
+                    ui.label("Offset");
+                });
+                ui.add_sized([170.0, 20.0], egui::DragValue::new(&mut s.offset).speed(0.5).range(-1e6..=1e6).max_decimals(3).suffix(" mm"));
+                ui.end_row();
+                for (label, v) in [("X Rotation", &mut s.rot_x), ("Y Rotation", &mut s.rot_y)] {
+                    ui.horizontal(|ui| {
+                        crate::picture_ui::icon(ui, crate::icons::Icon::Rotate);
+                        ui.label(label);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width = 100.0;
+                        ui.add(egui::Slider::new(v, -180.0..=180.0).show_value(false).trailing_fill(true).step_by(1.0));
+                        ui.add_sized([62.0, 20.0], egui::DragValue::new(v).speed(0.5).range(-180.0..=180.0).max_decimals(2).suffix("°"));
+                    });
+                    ui.end_row();
+                }
+            });
+            ui.label(egui::RichText::new("Drag the arrow to move the plane.").weak().small());
             if let Some(e) = &s.error {
                 ui.label(egui::RichText::new(e.as_str()).color(Color32::from_rgb(190, 0, 0)));
             }
+            ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
-                    s.dialog = false;
-                }
-                if ui.button("Cancel").clicked() {
+                if crate::picture_ui::labeled(ui, crate::icons::Icon::Cross, "Cancel").clicked() {
                     keep = false;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if crate::picture_ui::labeled(ui, crate::icons::Icon::Check, "OK").clicked() {
+                        s.dialog = false;
+                    }
+                });
             });
         });
         keep &= open;
+    }
+    if !s.dialog {
+        s.drag = None;
+        s.hot = false;
     }
     if !keep {
         cad.eval.version += 1;
         return;
     }
-    let key = format!("{:?} {} {} {} {:?}", s.plane, s.offset, s.flip, cad.out_version, cad.hidden);
+    let key = format!("{:?} {:?} {} {} {} {} {} {:?}", s.plane, s.picked.as_ref().map(|p| p.1), s.offset, s.rot_x, s.rot_y, s.flip, cad.out_version, cad.hidden);
     if key != s.key && !cad.asm.as_ref().is_some_and(|a| a.moving()) {
         match kernel.section(&s.frame(), &cad.hidden) {
             Ok((mesh, edges)) => {
@@ -272,6 +375,52 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         cad.eval.version += 1;
     }
     cad.eval.section = Some(s);
+}
+
+/// A selection that can be the section plane: a plane, or a flat face.
+fn plane_of(cad: &Cad, s: &Sel) -> Option<(String, Frame)> {
+    match s {
+        Sel::Plane(p) => Some((p.name().to_string(), p.frame())),
+        Sel::Feature(id) if cad.doc.get(*id).is_some_and(|f| f.kind.is_plane()) => cad.out.frames.get(id).map(|f| (cad.feature_name(*id), *f)),
+        Sel::Face(f) => cad.out.faces.get(*f).filter(|f| f.planar).map(|f| ("Face".to_string(), f.frame())),
+        _ => None,
+    }
+}
+
+/// Drag the arrow of the section plane while its dialog is open. Returns true
+/// while it has the mouse.
+pub fn drag_section(cad: &mut Cad, vi: &crate::view::ViewInfo, cur: Vec2, buttons: &ButtonInput<MouseButton>) -> bool {
+    let Some(s) = cad.eval.section.as_ref().filter(|s| s.dialog) else { return false };
+    let (c, half) = s.shown(cad);
+    let d = s.frame().normal();
+    // Along the arrow from the plane at no offset.
+    let sign = d.dot(s.base().normal()).signum();
+    let c0 = c - d * (s.offset * sign);
+    let o = vi.to_screen_d(c0);
+    let per = vi.to_screen_d(c0 + d) - o;
+    if per.length_squared() < 1e-9 {
+        return false;
+    }
+    let at = ((cur - o).dot(per) / per.length_squared()) as f64;
+    let (a, b) = (vi.to_screen_d(c), vi.to_screen_d(c + d * (half * 0.5)));
+    let near = vi.over_viewport && (b.distance(cur) < 14.0 || dist_to_segment(cur, a, b) < 6.0);
+    let s = cad.eval.section.as_mut().unwrap();
+    if buttons.just_pressed(MouseButton::Left) && near && s.drag.is_none() {
+        s.drag = Some(at - s.offset * sign);
+    }
+    if !buttons.pressed(MouseButton::Left) {
+        s.drag = None;
+    }
+    s.hot = near || s.drag.is_some();
+    let Some(grab) = s.drag else { return near };
+    s.offset = ((at - grab) * sign * 10.0).round() / 10.0;
+    true
+}
+
+fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
 // ---------------------------------------------------------------------

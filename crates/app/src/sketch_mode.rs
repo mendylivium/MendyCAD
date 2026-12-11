@@ -816,12 +816,26 @@ pub fn sketch_input(
                     return;
                 }
             }
-            let list = &mut cad.sketch.as_mut().unwrap().ts.convert;
-            match list.iter().position(|x| *x == h) {
-                Some(i) => {
-                    list.remove(i);
+            // Select chain: the edges joined end to end, around the face clicked.
+            let picks: Vec<Sel> = match h {
+                Sel::Edge(e) if cad.convert_chain => {
+                    let chosen: Vec<usize> = sess.ts.convert.iter().filter_map(|s| if let Sel::Edge(x) = s { Some(*x) } else { None }).collect();
+                    let under = cursor.and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|x| x.0);
+                    let chain = crate::select::select_loop(&cad.out, e, under, &chosen);
+                    chain.into_iter().filter(|x| *x == e || sketch_ops::project_edge(&cad.out.edges[*x].fine, &sess.frame).is_ok()).map(Sel::Edge).collect()
                 }
-                None => list.push(h),
+                _ => vec![h],
+            };
+            let list = &mut cad.sketch.as_mut().unwrap().ts.convert;
+            if list.contains(&h) {
+                // Clicked again: off, with its chain.
+                list.retain(|x| !picks.contains(x));
+            } else {
+                for p in picks {
+                    if !list.contains(&p) {
+                        list.push(p);
+                    }
+                }
             }
             cad.set_status("");
             show_picks(&mut cad);
@@ -2143,6 +2157,14 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                 open_modify(cad, c);
                 return;
             }
+            // On a picture, away from the geometry: Sketch Picture again, as SolidWorks.
+            if hover.is_none() {
+                if let Some(i) = cad.active_sketch().and_then(|s| crate::picture_ui::picture_at(s, q)) {
+                    cad.picture_edit = Some(i);
+                    cad.sketch.as_mut().unwrap().drag = None;
+                    return;
+                }
+            }
         }
         match hover {
             Some(h) => {
@@ -2625,6 +2647,7 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
 }
 
 pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
+    let cs_points: Vec<usize> = cs.iter().filter_map(|c| if let Constraint::Coincident(a, b) = c { Some([*a, *b]) } else { None }).flatten().collect();
     cad.checkpoint();
     let sk = cad.active_sketch_mut().unwrap();
     let before = sk.clone();
@@ -2635,8 +2658,16 @@ pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
     if !ok {
         *sk = before;
         sk.solve();
+        // Points held together already: say so, rather than "over-define".
+        let together = cs_points.chunks(2).all(|w| w.len() == 2 && sk.p(w[0]).distance(sk.p(w[1])) < 1e-6);
         cad.undo.pop();
-        cad.set_status("That relation would over-define the sketch.");
+        if !cs_points.is_empty() && together {
+            cad.set_status("Those points are coincident already: the relations they have keep them together.");
+        } else {
+            cad.set_status("That relation would over-define the sketch: it fights the relations or dimensions there are (see Existing Relations).");
+        }
+        // Shown under Add Relations too, while the same things are selected.
+        cad.relation_note = Some((cad.status.clone(), cad.selection.clone()));
     }
 }
 
