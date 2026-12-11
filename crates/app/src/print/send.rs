@@ -24,16 +24,19 @@ pub enum Kind {
     Bambu,
     Moonraker,
     OctoPrint,
+    /// Only its profile: sliced for it, the G-code saved or put on a card.
+    Offline,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Bambu, Kind::Moonraker, Kind::OctoPrint];
+    pub const ALL: [Kind; 4] = [Kind::Bambu, Kind::Moonraker, Kind::OctoPrint, Kind::Offline];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Bambu => "Bambu Lab (LAN)",
             Kind::Moonraker => "Klipper (Moonraker)",
             Kind::OctoPrint => "OctoPrint",
+            Kind::Offline => "Not on the network",
         }
     }
 
@@ -42,7 +45,13 @@ impl Kind {
             Kind::Bambu => "X1, P1, A1, P2S, H2D... On the printer: Settings > WLAN > LAN Only Mode and Developer Mode on. The access code is shown there too; the serial number is read from the printer.",
             Kind::Moonraker => "Elegoo Neptune 4 / Pro / Max, Creality Ender-3 V3 KE, K1, Sovol, Voron: printers with Klipper, Fluidd or Mainsail. Port 7125 unless set otherwise.",
             Kind::OctoPrint => "A printer (as an Ender-3 on Marlin) run by OctoPrint. The API key is in OctoPrint: Settings > Application Keys.",
+            Kind::Offline => "Only its profile: the plate is sliced for it, and the G-code saved (Export G-code) to print from a card or USB stick.",
         }
+    }
+
+    /// Reached over the network: sent to, watched, tested.
+    pub fn networked(self) -> bool {
+        self != Kind::Offline
     }
 
     /// The `.gcode.3mf` of OrcaSlicer, not plain G-code.
@@ -69,6 +78,9 @@ pub struct Connection {
     pub code: String,
     /// Bambu printers after the P1 and X1 (P2S, H2D, H2S) take `ftp:///`.
     pub newer: bool,
+    /// Its printer profile (OrcaSlicer's machine preset), chosen with it;
+    /// empty: the one in use is kept.
+    pub profile: String,
 }
 
 impl Connection {
@@ -78,6 +90,9 @@ impl Connection {
 
     /// What is missing before it can be used.
     pub fn missing(&self) -> Option<&'static str> {
+        if !self.kind.networked() {
+            return None;
+        }
         if self.host.trim().is_empty() {
             return Some("the printer's IP address");
         }
@@ -206,22 +221,21 @@ pub struct DeviceUi {
     /// Test Connection.
     pub job: Option<Sending>,
     pub said: Option<Result<String, String>>,
+    /// What is typed to find a profile.
+    pub filter: String,
 }
 
 impl DeviceUi {
-    pub fn new_printer() -> DeviceUi {
+    /// A new printer, of the profile in use.
+    pub fn new_printer(profile: &str) -> DeviceUi {
         let n = saved().printers.len();
         let name = if n == 0 { "My printer".to_string() } else { format!("Printer {}", n + 1) };
-        DeviceUi { at: None, c: Connection { name, ..Default::default() }, job: None, said: None }
+        DeviceUi { at: None, c: Connection { name, profile: profile.to_string(), ..Default::default() }, job: None, said: None, filter: String::new() }
     }
 
-    /// The printer chosen; a new one when there is none.
-    pub fn chosen() -> DeviceUi {
-        let s = saved();
-        match s.printers.get(s.last) {
-            Some(c) => DeviceUi { at: Some(s.last), c: c.clone(), job: None, said: None },
-            None => DeviceUi::new_printer(),
-        }
+    /// The printer saved at `k`, to change.
+    pub fn edit(k: usize) -> Option<DeviceUi> {
+        saved().printers.get(k).map(|c| DeviceUi { at: Some(k), c: c.clone(), job: None, said: None, filter: String::new() })
     }
 }
 
@@ -303,6 +317,9 @@ pub fn trays_of(report: &serde_json::Value) -> Vec<Tray> {
 fn read_trays(c: &Connection) -> Result<Vec<Tray>, String> {
     if let Some(m) = c.missing() {
         return Err(format!("Enter {m} of {}.", c.name));
+    }
+    if c.kind != Kind::Bambu {
+        return Err(format!("{} is not a Bambu Lab printer: only those tell what is loaded.", c.name));
     }
     let (mut s, serial) = mqtt_connect(c)?;
     s.write_all(&mqtt_subscribe_packet(&format!("device/{serial}/report"))).map_err(|e| e.to_string())?;
@@ -607,6 +624,10 @@ pub fn watch(c: Connection) -> Watch {
                     set(get(&url, &conn).map(|t| status_of_moonraker(&serde_json::from_str(&t).unwrap_or_default())));
                     wait(3);
                 }
+                Kind::Offline => {
+                    set(Err(format!("{} is not on the network.", conn.name)));
+                    return;
+                }
                 Kind::OctoPrint => {
                     let b = base(&conn, 80);
                     let job = get(&format!("{b}/api/job"), &conn);
@@ -735,8 +756,12 @@ pub fn send(c: &Connection, file: &Path, name: &str, o: Options, mapping: &[i32]
     if let Some(m) = c.missing() {
         return Err(format!("Enter {m} of {}.", c.name));
     }
+    if !c.kind.networked() {
+        return Err(format!("{} is not on the network: save the G-code instead (Export G-code).", c.name));
+    }
     let bytes = std::fs::read(file).map_err(|e| format!("Cannot read {}: {e}", file.display()))?;
     match c.kind {
+        Kind::Offline => unreachable!(),
         Kind::Bambu => {
             tell("Uploading");
             ftps_upload(c, name, &bytes, tell)?;
@@ -794,6 +819,7 @@ fn check(c: &Connection, tell: &dyn Fn(&str)) -> Result<String, String> {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             Ok(format!("OctoPrint {} answered.", v["server"].as_str().unwrap_or("")))
         }
+        Kind::Offline => Ok("It is not on the network: there is nothing to test.".into()),
     }
 }
 

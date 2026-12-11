@@ -10,6 +10,7 @@ use mendy_document::sketch::SketchPicture;
 use mendy_document::sketch_ops;
 use mendy_document::{DVec2, FeatureKind};
 
+use crate::icons::Icon;
 use crate::platform::{self, Opened, Pick};
 use crate::state::{Cad, Sel};
 
@@ -109,53 +110,69 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     let names: Vec<String> = cad.active_sketch().map(|s| s.pictures.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
     let mut lock = cad.picture_lock;
     egui::Window::new("Sketch Picture").default_pos(egui::pos2(330.0, 160.0)).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        ui.set_width(300.0);
         if names.len() > 1 {
-            egui::ComboBox::from_label("Picture").selected_text(&names[i]).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("picture_pick").width(300.0).selected_text(&names[i]).show_ui(ui, |ui| {
                 for (k, n) in names.iter().enumerate() {
                     ui.selectable_value(&mut pick, k, n);
                 }
             });
         }
         let Some(p) = cad.active_sketch_mut().and_then(|s| s.pictures.get_mut(i)) else { return };
-        ui.label(egui::RichText::new(&p.name).weak());
-        let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, unit: &str| {
-            ui.horizontal(|ui| {
-                ui.add_sized([90.0, 18.0], egui::Label::new(label));
-                ui.add(egui::DragValue::new(v).speed(speed).suffix(unit).max_decimals(3))
-            })
-            .inner
-        };
+        ui.horizontal(|ui| {
+            icon(ui, Icon::Decal);
+            ui.label(egui::RichText::new(&p.name).weak());
+        });
+        ui.label(egui::RichText::new("Drag the picture to move it, a corner to size it.").weak().small());
+        ui.add_space(4.0);
         ui.strong("Properties");
-        num(ui, "Origin X", &mut p.origin.x, 0.5, " mm");
-        num(ui, "Origin Y", &mut p.origin.y, 0.5, " mm");
-        num(ui, "Angle", &mut p.angle_deg, 0.5, "°");
         let ratio = p.width / p.height.max(1e-9);
-        if num(ui, "Width", &mut p.width, 0.5, " mm").changed() && lock {
-            p.width = p.width.max(0.01);
-            p.height = p.width / ratio;
-        }
-        if num(ui, "Height", &mut p.height, 0.5, " mm").changed() && lock {
-            p.height = p.height.max(0.01);
-            p.width = p.height * ratio;
-        }
+        let mut transparency = p.transparency * 100.0;
+        egui::Grid::new("picture_props").num_columns(2).spacing([10.0, 6.0]).min_col_width(120.0).show(ui, |ui| {
+            let num = |ui: &mut egui::Ui, ic: Icon, label: &str, v: &mut f64, speed: f64, unit: &str| {
+                ui.horizontal(|ui| {
+                    icon(ui, ic);
+                    ui.label(label);
+                });
+                let r = ui.add_sized([110.0, 20.0], egui::DragValue::new(v).speed(speed).suffix(unit).max_decimals(3));
+                ui.end_row();
+                r
+            };
+            num(ui, Icon::Move, "Origin X", &mut p.origin.x, 0.5, " mm");
+            num(ui, Icon::Move, "Origin Y", &mut p.origin.y, 0.5, " mm");
+            num(ui, Icon::Rotate, "Angle", &mut p.angle_deg, 0.5, "°");
+            if num(ui, Icon::Scale, "Width", &mut p.width, 0.5, " mm").changed() && lock {
+                p.width = p.width.max(0.01);
+                p.height = p.width / ratio;
+            }
+            if num(ui, Icon::Scale, "Height", &mut p.height, 0.5, " mm").changed() && lock {
+                p.height = p.height.max(0.01);
+                p.width = p.height * ratio;
+            }
+            ui.horizontal(|ui| {
+                icon(ui, Icon::Eye);
+                ui.label("Transparency");
+            });
+            ui.spacing_mut().slider_width = 62.0;
+            ui.add(egui::Slider::new(&mut transparency, 0.0..=95.0).suffix(" %").fixed_decimals(0));
+            ui.end_row();
+        });
+        p.transparency = transparency / 100.0;
         p.width = p.width.max(0.01);
         p.height = p.height.max(0.01);
+        ui.add_space(4.0);
         ui.checkbox(&mut lock, "Lock aspect ratio");
         ui.checkbox(&mut p.flip, "Flip horizontal");
-        let mut pct = (p.transparency * 100.0).round();
-        ui.horizontal(|ui| {
-            ui.add_sized([90.0, 18.0], egui::Label::new("Transparency"));
-            ui.add(egui::DragValue::new(&mut pct).range(0.0..=95.0).speed(1.0).suffix(" %"));
-        });
-        p.transparency = pct / 100.0;
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("OK").clicked() {
-                ok = true;
-            }
-            if ui.button("Delete Picture").clicked() {
+            if labeled(ui, Icon::Cross, "Delete Picture").clicked() {
                 gone = true;
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if labeled(ui, Icon::Check, "OK").clicked() {
+                    ok = true;
+                }
+            });
         });
     });
     cad.picture_lock = lock;
@@ -171,6 +188,82 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     if ok || !open {
         cad.dirty_file = true;
     }
+}
+
+/// A picture being dragged: by a corner (its size) or inside (its place).
+struct Drag {
+    corner: Option<usize>,
+    start: DVec2,
+    was: SketchPicture,
+}
+
+static DRAG: std::sync::Mutex<Option<Drag>> = std::sync::Mutex::new(None);
+
+/// While Sketch Picture is open, the left button drags the picture: inside
+/// it moves it, a corner sizes it (the opposite corner stays). Returns the
+/// handles to show, or None when no picture is being edited.
+pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons: &ButtonInput<MouseButton>, frame: mendy_document::Frame) -> Option<Vec<(mendy_document::DVec3, bool)>> {
+    let i = cad.picture_edit?;
+    let p = cad.active_sketch()?.pictures.get(i)?.clone();
+    let mut drag = DRAG.lock().unwrap_or_else(|e| e.into_inner());
+    if !buttons.pressed(MouseButton::Left) {
+        *drag = None;
+    }
+    let corners = p.corners();
+    let near = q.and_then(|q| (0..4).find(|&k| corners[k].distance(q) < px * 9.0));
+    let rot = DVec2::from_angle(p.angle_deg.to_radians());
+    let local = |q: DVec2, p: &SketchPicture| DVec2::from_angle(-p.angle_deg.to_radians()).rotate(q - p.origin);
+    let inside = q.is_some_and(|q| {
+        let l = local(q, &p);
+        l.x >= 0.0 && l.y >= 0.0 && l.x <= p.width && l.y <= p.height
+    });
+    if buttons.just_pressed(MouseButton::Left) && over && drag.is_none() {
+        if let Some(q) = q.filter(|_| near.is_some() || inside) {
+            cad.checkpoint();
+            *drag = Some(Drag { corner: near, start: q, was: p.clone() });
+        }
+    }
+    if let (Some(d), Some(q)) = (drag.as_ref(), q) {
+        let w = &d.was;
+        let mut n = w.clone();
+        match d.corner {
+            None => n.origin = w.origin + (q - d.start),
+            Some(k) => {
+                let size = DVec2::new(w.width, w.height);
+                let box_of = |k: usize| DVec2::new(if k == 1 || k == 2 { size.x } else { 0.0 }, if k >= 2 { size.y } else { 0.0 });
+                let a = box_of((k + 2) % 4);
+                let c = local(q, w);
+                let mut s = (c - a).abs().max(DVec2::splat(0.01));
+                if cad.picture_lock {
+                    let k = (s.x / size.x).max(s.y / size.y);
+                    s = size * k;
+                }
+                let lo = DVec2::new(if c.x < a.x { a.x - s.x } else { a.x }, if c.y < a.y { a.y - s.y } else { a.y });
+                n.origin = w.origin + rot.rotate(lo);
+                n.width = s.x;
+                n.height = s.y;
+            }
+        }
+        if let Some(pic) = cad.active_sketch_mut().and_then(|s| s.pictures.get_mut(i)) {
+            *pic = n;
+        }
+    }
+    let hot = drag.as_ref().map_or(near, |d| d.corner);
+    Some((0..4).map(|k| (frame.to_world(corners[k]), hot == Some(k))).collect())
+}
+
+/// A small picture before a label.
+fn icon(ui: &mut egui::Ui, i: Icon) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    crate::icons::paint(ui.painter(), r, i, true);
+}
+
+/// A button with a picture before its words.
+fn labeled(ui: &mut egui::Ui, i: Icon, text: &str) -> egui::Response {
+    let r = ui.add(egui::Button::new(format!("      {text}")).min_size(egui::vec2(0.0, 24.0)));
+    let at = egui::Rect::from_center_size(egui::pos2(r.rect.left() + 14.0, r.rect.center().y), egui::vec2(16.0, 16.0));
+    crate::icons::paint(ui.painter(), at, i, true);
+    r
 }
 
 #[derive(Component)]
@@ -221,7 +314,8 @@ pub fn show_pictures(cad: Res<Cad>, mut commands: Commands, mut last: Local<Opti
         // Pictures are stored from the top row down.
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[l, 1.0], [r, 1.0], [r, 0.0], [l, 0.0]]);
         mesh.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
-        let m = StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 1.0 - p.transparency), base_color_texture: Some(pic), alpha_mode: AlphaMode::Blend, unlit: true, double_sided: true, cull_mode: None, ..default() };
+        let m = StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 1.0 - p.transparency), base_color_texture: Some(pic), alpha_mode: AlphaMode::Blend, unlit: true, double_sided: true, cull_mode: None, depth_bias: 5.0, ..default() };
+        // depth_bias: on a face of the model it would fight the face, and lose.
         commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mats.add(m)), Transform::IDENTITY, PictureMesh));
     }
     let used: Vec<Blob> = now.iter().map(|x| x.1.image.clone()).collect();

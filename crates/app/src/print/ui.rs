@@ -91,7 +91,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     heads_up(&ctx, vp, &mut ws, cad);
     editor(&ctx, vp, &mut ws, cad);
     poll_reading(&mut ws, cad);
-    send_window(&ctx, &mut ws, cad);
+    manager_window(&ctx, &mut ws, cad);
     device_window(&ctx, &mut ws, cad);
     missing(&ctx, &mut ws);
     progress(&ctx, &mut ws);
@@ -160,7 +160,7 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
     if b(ui, Icon::Save, "Export\n3MF Project", false, free && parts, "Saves the plate with its settings, to open in OrcaSlicer.") {
         *act = Act::Export3mf;
     }
-    if b(ui, Icon::Badged(&Icon::Printer, Badge::Send), "Send to\nPrinter", ws.send.is_some(), parts, "Sends the sliced plate to a printer on the network and starts it: Bambu Lab (LAN Only mode), Klipper (Moonraker) or OctoPrint.") {
+    if b(ui, Icon::Badged(&Icon::Printer, Badge::Send), "Printer\nManager", ws.send.is_some(), true, "The printers saved, each with its profile: add or change them, choose the one printed on, and send the sliced plate to it (Bambu Lab in LAN Only mode, Klipper or OctoPrint).") {
         *act = Act::SendWindow;
     }
     ui.separator();
@@ -385,9 +385,140 @@ fn send_now(ws: &mut PrintWs, cad: &mut Cad, i: usize) {
     }
 }
 
-/// Send to Printer: which printer, how to start it, and the printers saved.
-fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
-    use super::send::{self, Kind};
+/// The printer profile in use: the machine preset's name.
+fn profile_now(ws: &PrintWs) -> String {
+    ws.preset(Kind::Machine).map(|p| p.name.clone()).unwrap_or_default()
+}
+
+/// The Printer Manager shows the printers as they are saved.
+fn sync_manager(ws: &mut PrintWs) {
+    if let Some(w) = ws.send.as_mut() {
+        let s = super::send::saved();
+        (w.saved.printers, w.saved.last) = (s.printers, s.last);
+    }
+}
+
+/// Chooses the printer saved at `k`: the one sent to and watched, with its
+/// profile. One saved without a profile takes the one in use.
+fn use_printer(ws: &mut PrintWs, cad: &mut Cad, k: usize) {
+    use super::send;
+    if send::saved().last != k {
+        // What was read is another printer's.
+        ws.trays.clear();
+    }
+    send::choose(k);
+    let Some(c) = send::saved().printers.get(k).cloned() else { return };
+    let now = profile_now(ws);
+    if c.profile.is_empty() {
+        if !now.is_empty() {
+            send::keep_printer(Some(k), send::Connection { profile: now, ..c });
+        }
+    } else if c.profile != now {
+        if ws.lib.of(Kind::Machine).any(|p| p.name == c.profile) {
+            choose(ws, Kind::Machine, &c.profile);
+        } else {
+            cad.status = format!("The profile of {} ({}) is not among the presets here; {now} is kept.", c.name, c.profile);
+        }
+    }
+    sync_manager(ws);
+}
+
+/// How a saved printer is listed: its name and profile.
+fn printer_text(c: &super::send::Connection) -> String {
+    if c.profile.is_empty() { c.name.clone() } else { format!("{}  ·  {}", c.name, c.profile) }
+}
+
+/// Printer and Profile, at the top of the panel: one of the printers of the
+/// Printer Manager (its profile comes with it), and the profile's settings.
+/// With no printer saved yet, the profile is chosen here.
+fn printer_rows(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
+    use super::send;
+    let s = send::saved();
+    let (mut chosen, mut add, mut manager, mut edit) = (None, false, false, false);
+    let editing = ws.editor == Some(Kind::Machine);
+    let dark = Color32::from_rgb(30, 32, 36);
+    let tip = "The printer printed on: the plate is sliced for its profile and sent to it. The printers are added and changed in the Printer Manager.";
+    field_row(ui, RichText::new("Printer").color(dark), Some(Icon::Printer), tip, |ui| {
+        field_box(ui, |ui| {
+            if s.printers.is_empty() {
+                let r = ui.add_sized([ui.available_width(), ROW], egui::Button::new(RichText::new("+  Add Printer").size(12.0)));
+                add = r.on_hover_text("A printer and its profile; on the network (Bambu Lab in LAN Only mode, Klipper or OctoPrint) to send to it, or not.").clicked();
+                return;
+            }
+            let now = s.printers.get(s.last).map(|c| c.name.clone()).unwrap_or_default();
+            egui::ComboBox::from_id_salt("print_printer").width(ui.available_width()).truncate().selected_text(now).show_ui(ui, |ui| {
+                for (k, c) in s.printers.iter().enumerate() {
+                    if ui.selectable_label(k == s.last, printer_text(c)).clicked() {
+                        chosen = Some(k);
+                    }
+                }
+                ui.separator();
+                if ui.button("+  Add Printer").clicked() {
+                    add = true;
+                }
+            }).response.on_hover_text(s.printers.get(s.last).map(|c| format!("{}\n{}{}", printer_text(c), c.kind.name(), if c.host.trim().is_empty() { String::new() } else { format!(", {}", c.host.trim()) })).unwrap_or_default());
+        });
+        action_cell(ui, |ui| {
+            manager = icon_button(ui, Icon::Badged(&Icon::Printer, Badge::Cog), 18.0, None, ws.send.is_some(), true, "Printer Manager: the printers saved, adding and changing them, and sending to one").clicked();
+        });
+    });
+    let now = profile_now(ws);
+    let changed = ws.plate.changes.keys().any(|k| settings::find(k).is_some_and(|s| s.kind == Kind::Machine));
+    let theirs = s.printers.get(s.last).map(|c| c.profile.clone()).filter(|p| !p.is_empty() && *p != now);
+    field_row(ui, RichText::new("Profile").color(dark), Some(Icon::PrintSettings), "The printer's profile (OrcaSlicer's machine preset): its bed, nozzle and G-code.", |ui| {
+        field_box(ui, |ui| {
+            if s.printers.is_empty() {
+                preset_combo(ui, ws, Kind::Machine, 0, ui.available_width());
+                return;
+            }
+            let text = if changed { format!("{now} *") } else { now.clone() };
+            let colour = if theirs.is_some() { CHANGED } else { Color32::from_rgb(70, 76, 88) };
+            let r = ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).truncate());
+            match &theirs {
+                Some(p) => r.on_hover_text(format!("Not the profile of this printer ({p}): choose the printer again to use it, or change it in the Printer Manager.")),
+                None => r.on_hover_text("Its settings are changed with the button at the right; another profile is chosen in the Printer Manager."),
+            };
+        });
+        action_cell(ui, |ui| {
+            edit = icon_button(ui, Icon::Options, 18.0, None, editing, true, "Printer settings: change them, save them as a preset of your own").clicked();
+        });
+    });
+    if edit {
+        open_editor(ws, Kind::Machine);
+    }
+    if let Some(k) = chosen {
+        use_printer(ws, cad, k);
+    }
+    if add && ws.device.is_none() {
+        ws.device = Some(send::DeviceUi::new_printer(&profile_now(ws)));
+    }
+    if manager {
+        ws.send = if ws.send.is_some() { None } else { Some(send::SendUi::new()) };
+    }
+    // The printer chosen is watched, when it is on the network (again when
+    // its settings change).
+    let on = send::device().filter(|c| c.kind.networked());
+    if ws.watch.as_ref().map(|w| &w.of) != on.as_ref() {
+        ws.watch = on.map(send::watch);
+    }
+    // Sync from Printer on its own: what a Bambu Lab printer has loaded,
+    // once it says and again when a spool changes.
+    let loaded = ws.watch.as_ref().and_then(|w| w.trays().map(|t| (t, w.of.name.clone())));
+    if let Some((t, from)) = loaded.filter(|(t, _)| !t.is_empty() && *t != ws.trays && ws.reading.is_none()) {
+        apply_trays(ws, cad, &t, &from);
+    }
+    if let Some(w) = &ws.watch {
+        if status_line(ui, w, false).clicked() && ws.send.is_none() {
+            ws.send = Some(send::SendUi::new());
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+}
+
+/// The Printer Manager: the printers saved (a table: choose, change or add
+/// one), and sending the plate to the one chosen.
+fn manager_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
+    use super::send;
     let Some(w) = ws.send.as_mut() else { return };
     if let Some(r) = w.job.as_ref().and_then(|j| j.done()) {
         w.job = None;
@@ -398,68 +529,82 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
         w.said = Some(r);
     }
     let busy = w.job.is_some() || ws.job.is_some();
-    let (mut open, mut go, mut close) = (true, false, false);
-    // The filaments and where each is in the printer, for the AMS rows.
-    let mapping = ws.ams_mapping();
-    let rows: Vec<(Color32, String, i32)> = (0..ws.filament_count())
-        .map(|i| (rgb(ws.colour(i)), ws.plate.filaments().get(i).cloned().unwrap_or_default(), mapping[i]))
-        .collect();
-    // The Printer window: the one chosen (Some), or a new one (None).
-    let mut device: Option<Option<usize>> = None;
+    let slicing_to_send = ws.job.is_some() && matches!(ws.after, After::Send(_));
+    let sliced = ws.sliced.is_some();
     let editing = ws.device.is_some();
-    egui::Window::new("Send to Printer").id(egui::Id::new("print_send")).open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - vec2(190.0, 200.0)).show(ctx, |ui| {
-        ui.set_width(380.0);
-        let w = ws.send.as_mut().unwrap();
+    let profile = profile_now(ws);
+    let (mut open, mut go, mut close, mut add) = (true, false, false, false);
+    let (mut pick, mut edit) = (None, None);
+    let mapping = ws.ams_mapping();
+    let watch = ws.watch.as_ref();
+    let w = ws.send.as_mut().unwrap();
+    egui::Window::new("Printer Manager").id(egui::Id::new("print_send")).open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - vec2(300.0, 220.0)).show(ctx, |ui| {
+        ui.set_width(600.0);
         if w.saved.printers.is_empty() {
-            ui.label("No printer yet. Add a Bambu Lab printer in LAN Only mode, a Klipper printer (Neptune 4, Ender-3 V3 KE) or one run by OctoPrint.");
-        }
-        if !w.saved.printers.is_empty() {
-            ui.horizontal(|ui| {
-                ui.label("Printer");
-                let now = w.chosen().map(|c| c.name.clone()).unwrap_or_default();
-                let was = w.saved.last;
-                egui::ComboBox::from_id_salt("print_send_printer").width(200.0).truncate().selected_text(now).show_ui(ui, |ui| {
-                    for (k, c) in w.saved.printers.iter().enumerate() {
-                        ui.selectable_value(&mut w.saved.last, k, device_text(c));
+            ui.add(egui::Label::new("No printer yet. Add one with its profile: a Bambu Lab printer in LAN Only mode, a Klipper printer (Neptune 4, Ender-3 V3 KE) or one run by OctoPrint, to send to it; or one not on the network, for its profile alone.").wrap());
+        } else {
+            egui::Grid::new("print_printers").num_columns(6).striped(true).spacing([10.0, 4.0]).min_row_height(ROW + 2.0).show(ui, |ui| {
+                for h in ["", "Name", "Profile", "Connection", "Address", ""] {
+                    ui.label(RichText::new(h).strong().size(12.0));
+                }
+                ui.end_row();
+                for (k, c) in w.saved.printers.iter().enumerate() {
+                    let on = k == w.saved.last;
+                    if ui.radio(on, "").on_hover_text("Print on this one").clicked() {
+                        pick = Some(k);
                     }
-                });
-                // The same printer in the panel (Device) at once.
-                if w.saved.last != was {
-                    send::choose(w.saved.last);
+                    // Cells of a width, their words at the left as the headings.
+                    let cell = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui) -> egui::Response| ui.allocate_ui_with_layout(vec2(w, ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| add(ui)).inner;
+                    if cell(ui, 130.0, &mut |ui| ui.add(egui::Button::selectable(on, RichText::new(&c.name).strong()).truncate())).clicked() {
+                        pick = Some(k);
+                    }
+                    let p = if c.profile.is_empty() { "(the one in use)".to_string() } else { c.profile.clone() };
+                    cell(ui, 190.0, &mut |ui| ui.add(egui::Label::new(RichText::new(&p).size(12.0)).truncate())).on_hover_text(&p);
+                    ui.label(RichText::new(c.kind.name()).size(12.0));
+                    ui.label(RichText::new(if c.host.trim().is_empty() { "—" } else { c.host.trim() }).size(12.0));
+                    if icon_button(ui, Icon::Options, 18.0, None, false, !editing, "Change it: name, profile, connection").clicked() {
+                        edit = Some(k);
+                    }
+                    ui.end_row();
                 }
             });
-            if let Some(c) = w.chosen().cloned() {
-                ui.label(RichText::new(format!("{} at {}", c.kind.name(), c.host)).weak().size(11.0));
+        }
+        ui.add_space(2.0);
+        if ui.add_enabled(!editing, egui::Button::new("+  Add Printer").min_size(vec2(0.0, 26.0))).clicked() {
+            add = true;
+        }
+        if let Some(c) = w.chosen().cloned() {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label(RichText::new(format!("Send to {}", c.name)).strong());
+            if let Some(wt) = watch.filter(|wt| wt.of == c) {
+                status_line(ui, wt, false);
+            }
+            if !c.kind.networked() {
+                ui.add(egui::Label::new(RichText::new("It is not on the network: save the G-code (Export G-code) and print it from a card or USB stick, or give it a connection (the button in its row).").weak().size(11.5)).wrap());
+            } else {
                 let o = &mut w.saved.options;
                 ui.checkbox(&mut o.start, "Start printing").on_hover_text("Off: the file is only put on the printer.");
-                if c.kind == Kind::Bambu {
+                if c.kind == send::Kind::Bambu {
                     ui.add_enabled_ui(o.start, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut o.bed_leveling, "Bed leveling");
                             ui.checkbox(&mut o.flow_cali, "Flow calibration");
                             ui.checkbox(&mut o.timelapse, "Timelapse");
-                            ui.checkbox(&mut o.use_ams, "Use AMS").on_hover_text("Each filament from its AMS slot below; off: the external spool.");
+                            ui.checkbox(&mut o.use_ams, "Use AMS").on_hover_text("Each filament from its AMS slot; off: the external spool.");
                         });
                     });
                     if o.use_ams {
-                        // Where each filament comes from: Filament in the panel.
-                        let line = rows.iter().enumerate().map(|(i, r)| format!("{} {}", i + 1, slot_short(r.2))).collect::<Vec<_>>().join(",  ");
+                        let line = mapping.iter().enumerate().map(|(i, m)| format!("{} {}", i + 1, slot_short(*m))).collect::<Vec<_>>().join(",  ");
                         ui.label(RichText::new(format!("AMS: {line}")).size(11.5)).on_hover_text("The slot of each filament is chosen under Filament, in the panel (the tag beside its color).");
-                        if rows.iter().any(|r| r.2 >= 254) && rows.iter().any(|r| r.2 < 254) {
+                        if mapping.iter().any(|m| *m >= 254) && mapping.iter().any(|m| *m < 254) {
                             ui.label(RichText::new("The external spool cannot be used with AMS slots in one print.").color(WARN).size(11.0));
                         }
                     }
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let label = if ws.sliced.is_some() { "Send" } else { "Slice and Send" };
-                    if ui.add_enabled(!busy && !editing, egui::Button::new(RichText::new(label).strong())).clicked() {
-                        go = true;
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
+                if !c.profile.is_empty() && c.profile != profile {
+                    ui.label(RichText::new(format!("The plate is sliced for {profile}, not {}.", c.profile)).color(CHANGED).size(11.5));
+                }
             }
         }
         if let Some(j) = &w.job {
@@ -468,7 +613,7 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
                 ui.label(format!("{}: {}", j.what, j.told()));
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
-        } else if ws.job.is_some() && matches!(ws.after, After::Send(_)) {
+        } else if slicing_to_send {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Slicing first...");
@@ -476,22 +621,39 @@ fn send_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
         }
         match &w.said {
             Some(Ok(t)) => {
-                ui.label(RichText::new(t).color(ACCENT));
+                ui.add(egui::Label::new(RichText::new(t).color(ACCENT)).wrap());
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(e).color(WARN));
+                ui.add(egui::Label::new(RichText::new(e).color(WARN)).wrap());
             }
             None => {}
         }
-        if w.saved.printers.is_empty() && ui.add_enabled(!editing, egui::Button::new("+  Add Printer")).clicked() {
-            device = Some(None);
-        }
-    });
-    if let Some(at) = device {
-        ws.device = Some(match at {
-            Some(_) => send::DeviceUi::chosen(),
-            None => send::DeviceUi::new_printer(),
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::prompt::button(ui, "Close", false) {
+                    close = true;
+                }
+                let can = w.chosen().is_some_and(|c| c.kind.networked());
+                if can {
+                    let label = if sliced { "Send" } else { "Slice and Send" };
+                    ui.add_enabled_ui(!busy && !editing, |ui| {
+                        if crate::prompt::button(ui, label, true) {
+                            go = true;
+                        }
+                    });
+                }
+            });
         });
+    });
+    if let Some(k) = pick {
+        use_printer(ws, cad, k);
+    }
+    if let Some(k) = edit {
+        ws.device = send::DeviceUi::edit(k);
+    }
+    if add && ws.device.is_none() {
+        ws.device = Some(send::DeviceUi::new_printer(&profile));
     }
     if go {
         if let Some(w) = ws.send.as_ref() {
@@ -573,6 +735,13 @@ fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
                         filaments(ui, ws);
                         return;
                     }
+                    if kind == Kind::Machine {
+                        printer_rows(ui, ws, cad);
+                        if let Some(s) = settings::find("curr_bed_type") {
+                            row(ui, ws, s, "printer", Some(Icon::Bed));
+                        }
+                        return;
+                    }
                     let mut edit = false;
                     let editing = ws.editor == Some(kind);
                     split_row(
@@ -582,12 +751,6 @@ fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
                     );
                     if edit {
                         open_editor(ws, kind);
-                    }
-                    if kind == Kind::Machine {
-                        device_row(ui, ws, cad);
-                        if let Some(s) = settings::find("curr_bed_type") {
-                            row(ui, ws, s, "printer", Some(Icon::Bed));
-                        }
                     }
                 });
             }
@@ -618,79 +781,6 @@ fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
     leave
 }
 
-/// How a saved printer is shown: its name, kind and address, so that two
-/// printers of one kind are told apart.
-fn device_text(c: &super::send::Connection) -> String {
-    let host = c.host.trim();
-    if host.is_empty() { format!("{}  ({})", c.name, c.kind.name()) } else { format!("{}  ({}, {host})", c.name, c.kind.name()) }
-}
-
-/// Printer > Device: the printer on the network that Sync from Printer reads
-/// and Send to Printer sends to; the button beside it adds or changes one.
-fn device_row(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
-    use super::send;
-    let s = send::saved();
-    let mut chosen = None;
-    let mut open = false;
-    let label = RichText::new("Device").color(Color32::from_rgb(30, 32, 36));
-    let tip = "The printer on the network that Sync from Printer reads and Send to Printer sends to";
-    field_row(ui, label, Some(Icon::Printer), tip, |ui| {
-        field_box(ui, |ui| {
-            if s.printers.is_empty() {
-                let r = ui.add_sized([ui.available_width(), ROW], egui::Button::new(RichText::new("+  Add Printer").size(12.0)));
-                if r.on_hover_text("A printer on the network: Bambu Lab (LAN Only mode), Klipper or OctoPrint. Sync from Printer reads its filaments; Send to Printer starts the print on it.").clicked() {
-                    open = true;
-                }
-                return;
-            }
-            let tip = s.printers.get(s.last).map(device_text).unwrap_or_default();
-            // Name and address: the kind is in the list and the tip.
-            let now = s.printers.get(s.last).map(|c| if c.host.trim().is_empty() { c.name.clone() } else { format!("{}  ·  {}", c.name, c.host.trim()) }).unwrap_or_default();
-            ui.spacing_mut().interact_size.y = ROW;
-            egui::ComboBox::from_id_salt("print_device").width(ui.available_width()).truncate().selected_text(now).show_ui(ui, |ui| {
-                for (k, c) in s.printers.iter().enumerate() {
-                    if ui.selectable_label(k == s.last, device_text(c)).clicked() {
-                        chosen = Some(k);
-                    }
-                }
-            }).response.on_hover_text(format!("{tip}\nSync from Printer reads it; Send to Printer sends to it."));
-        });
-        action_cell(ui, |ui| {
-            if !s.printers.is_empty() && icon_button(ui, Icon::Badged(&Icon::Printer, Badge::Cog), 18.0, None, ws.device.is_some(), true, "Printer: what it is doing, and its settings (address, access code)").clicked() {
-                open = true;
-            }
-        });
-    });
-    if let Some(k) = chosen {
-        send::choose(k);
-        if let Some(w) = ws.send.as_mut() {
-            w.saved.last = k;
-        }
-        // What was read is another printer's.
-        ws.trays.clear();
-    }
-    // The printer chosen is watched (again when its settings change).
-    let now = send::device();
-    if ws.watch.as_ref().map(|w| &w.of) != now.as_ref() {
-        ws.watch = now.map(send::watch);
-    }
-    // Sync from Printer on its own: what a Bambu Lab printer has loaded,
-    // once it says and again when a spool changes.
-    let loaded = ws.watch.as_ref().and_then(|w| w.trays().map(|t| (t, w.of.name.clone())));
-    if let Some((t, from)) = loaded.filter(|(t, _)| !t.is_empty() && *t != ws.trays && ws.reading.is_none()) {
-        apply_trays(ws, cad, &t, &from);
-    }
-    if let Some(w) = &ws.watch {
-        if status_line(ui, w, false).clicked() {
-            open = true;
-        }
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-    }
-    if open && ws.device.is_none() {
-        ws.device = Some(if s.printers.is_empty() { send::DeviceUi::new_printer() } else { send::DeviceUi::chosen() });
-    }
-}
-
 /// The color of a printer's state.
 fn state_colour(st: super::send::State) -> Color32 {
     use super::send::State;
@@ -703,7 +793,7 @@ fn state_colour(st: super::send::State) -> Color32 {
     }
 }
 
-/// What the printer watched is doing, in a line under Device: a dot of its
+/// What the printer watched is doing, in a line under Printer: a dot of its
 /// color, its state and how far the print is. A click opens the Printer
 /// window. `big`: in that window, with the file and a bar.
 fn status_line(ui: &mut egui::Ui, w: &super::send::Watch, big: bool) -> egui::Response {
@@ -724,7 +814,7 @@ fn status_line(ui: &mut egui::Ui, w: &super::send::Watch, big: bool) -> egui::Re
     let r = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if !big {
-            // Under the name of Device (after its icon, as in `field_row`).
+            // Under the name of Printer (after its icon, as in `field_row`).
             ui.add_space(22.0 - ui.spacing().item_spacing.x);
         }
         let (dot, _) = ui.allocate_exact_size(vec2(size * 0.7, size), egui::Sense::hover());
@@ -767,54 +857,111 @@ fn status_line(ui: &mut egui::Ui, w: &super::send::Watch, big: bool) -> egui::Re
     r
 }
 
-/// The Printer window: what the printer chosen as Device is doing, and its
-/// settings; or a new printer's.
+/// Add Printer or Edit Printer: its name, its profile and how it is reached.
 fn device_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
-    use super::send::{self, Kind};
-    let Some(d) = ws.device.as_mut() else { return };
+    use super::send::{self, Kind as Conn};
+    if ws.device.is_none() {
+        return;
+    }
+    let profiles: Vec<(String, String)> = {
+        let mut l: Vec<(String, String)> = ws
+            .lib
+            .of(Kind::Machine)
+            .map(|p| {
+                let head = match p.origin {
+                    Origin::Own => "My presets".to_string(),
+                    Origin::OrcaUser => "OrcaSlicer user presets".to_string(),
+                    Origin::Mendy => "Generic".to_string(),
+                    Origin::System => p.maker(),
+                };
+                (head, p.name.clone())
+            })
+            .collect();
+        let rank = |h: &str| match h {
+            "My presets" => 0,
+            "OrcaSlicer user presets" => 1,
+            "Generic" => 2,
+            _ => 3,
+        };
+        l.sort_by(|a, b| rank(&a.0).cmp(&rank(&b.0)).then(a.0.cmp(&b.0)));
+        l.dedup();
+        l
+    };
+    let watched = {
+        let d = ws.device.as_ref().unwrap();
+        ws.watch.as_ref().filter(|w| d.at.is_some_and(|k| send::saved().printers.get(k) == Some(&w.of)))
+    };
+    let d = ws.device.as_mut().unwrap();
     if let Some(r) = d.job.as_ref().and_then(|j| j.done()) {
         d.job = None;
         d.said = Some(r);
     }
-    let title = if d.at.is_some() { format!("Printer: {}", d.c.name) } else { "Add Printer".to_string() };
-    let watched = ws.watch.as_ref().filter(|w| d.at.is_some_and(|k| send::saved().printers.get(k) == Some(&w.of)));
+    let title = if d.at.is_some() { "Edit Printer" } else { "Add Printer" };
     let (mut save, mut delete, mut close) = (false, false, false);
-    crate::prompt::modal(ctx, "print_device", &title, 400.0, |ui| {
+    crate::prompt::modal(ctx, "print_device", title, 440.0, |ui| {
         if let Some(w) = watched {
             status_line(ui, w, true);
             ui.add_space(4.0);
             ui.separator();
         }
         let c = &mut d.c;
-        egui::Grid::new("print_device_edit").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(260.0));
+        let filter = &mut d.filter;
+        let field = |ui: &mut egui::Ui, icon: Icon, label: &str| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                crate::icons::paint(ui.painter(), r, icon, true);
+                ui.label(label);
+            });
+        };
+        egui::Grid::new("print_device_edit").num_columns(2).spacing([10.0, 6.0]).min_col_width(120.0).show(ui, |ui| {
+            field(ui, Icon::Text, "Name");
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(280.0));
             ui.end_row();
-            ui.label("Kind");
-            egui::ComboBox::from_id_salt("print_device_kind").width(260.0).selected_text(c.kind.name()).show_ui(ui, |ui| {
-                for k in Kind::ALL {
+            field(ui, Icon::PrintSettings, "Profile");
+            let shown = if c.profile.is_empty() { "(choose one)".to_string() } else { c.profile.clone() };
+            egui::ComboBox::from_id_salt("print_device_profile").width(280.0).height(420.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(filter).hint_text("Search profiles").desired_width(f32::INFINITY));
+                let f = filter.to_lowercase();
+                let mut head = String::new();
+                for (h, name) in profiles.iter().filter(|p| f.is_empty() || p.1.to_lowercase().contains(&f)) {
+                    if *h != head {
+                        head = h.clone();
+                        ui.label(RichText::new(h).weak().size(11.5));
+                    }
+                    if ui.selectable_label(*name == c.profile, name).clicked() {
+                        c.profile = name.clone();
+                        filter.clear();
+                    }
+                }
+            }).response.on_hover_text("OrcaSlicer's printer profile (machine preset): the bed, nozzle and G-code it is sliced for.");
+            ui.end_row();
+            field(ui, Icon::Badged(&Icon::Printer, Badge::Send), "Connection");
+            egui::ComboBox::from_id_salt("print_device_kind").width(280.0).selected_text(c.kind.name()).show_ui(ui, |ui| {
+                for k in Conn::ALL {
                     ui.selectable_value(&mut c.kind, k, k.name());
                 }
             });
             ui.end_row();
-            ui.label("IP address");
-            ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("192.168.1.50").desired_width(260.0));
-            ui.end_row();
-            if c.kind != Kind::Bambu {
-                ui.label("Port");
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut c.port).range(0..=65535));
-                    ui.label(RichText::new(if c.kind == Kind::Moonraker { "0: 7125" } else { "0: 80" }).weak());
-                });
+            if c.kind.networked() {
+                field(ui, Icon::Origin, "IP address");
+                ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("192.168.1.50").desired_width(280.0));
                 ui.end_row();
-            }
-            ui.label(if c.kind == Kind::Bambu { "Access code" } else { "API key" });
-            ui.add(egui::TextEdit::singleline(&mut c.code).password(true).hint_text(if c.kind == Kind::Moonraker { "Only when it asks for one" } else { "" }).desired_width(260.0));
-            ui.end_row();
-            if c.kind == Kind::Bambu {
-                ui.label("");
-                ui.checkbox(&mut c.newer, "P2S, H2D, H2S or newer");
+                if c.kind != Conn::Bambu {
+                    field(ui, Icon::Options, "Port");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut c.port).range(0..=65535));
+                        ui.label(RichText::new(if c.kind == Conn::Moonraker { "0: 7125" } else { "0: 80" }).weak());
+                    });
+                    ui.end_row();
+                }
+                field(ui, Icon::Props, if c.kind == Conn::Bambu { "Access code" } else { "API key" });
+                ui.add(egui::TextEdit::singleline(&mut c.code).password(true).hint_text(if c.kind == Conn::Moonraker { "Only when it asks for one" } else { "" }).desired_width(280.0));
                 ui.end_row();
+                if c.kind == Conn::Bambu {
+                    ui.label("");
+                    ui.checkbox(&mut c.newer, "P2S, H2D, H2S or newer");
+                    ui.end_row();
+                }
             }
         });
         ui.add(egui::Label::new(RichText::new(c.kind.about()).weak().size(11.0)).wrap());
@@ -836,14 +983,12 @@ fn device_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.add_enabled(d.job.is_none(), egui::Button::new("Test Connection").min_size(vec2(0.0, 28.0))).clicked() {
+            if d.c.kind.networked() && ui.add_enabled(d.job.is_none(), egui::Button::new("Test Connection").min_size(vec2(0.0, 28.0))).clicked() {
                 d.said = None;
                 d.job = Some(send::test(d.c.clone()));
             }
-            if let Some(_) = d.at {
-                if ui.add(egui::Button::new("Delete").min_size(vec2(0.0, 28.0))).on_hover_text("Forget this printer").clicked() {
-                    delete = true;
-                }
+            if d.at.is_some() && ui.add(egui::Button::new("Delete").min_size(vec2(0.0, 28.0))).on_hover_text("Forget this printer").clicked() {
+                delete = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::prompt::button(ui, "Cancel", false) {
@@ -856,36 +1001,33 @@ fn device_window(ctx: &egui::Context, ws: &mut PrintWs, cad: &mut Cad) {
                 });
             });
         });
-        ui.label(RichText::new("The access code or API key is kept on this computer, in Mendy CAD's settings.").weak().size(10.0));
+        if d.c.kind.networked() {
+            ui.label(RichText::new("The access code or API key is kept on this computer, in Mendy CAD's settings.").weak().size(10.0));
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
     });
+    let (at, c) = (d.at, d.c.clone());
     if save {
-        let at = d.at;
-        let c = d.c.clone();
         let k = send::keep_printer(at, c.clone());
         cad.status = format!("{} is kept.", c.name);
-        if at.is_none() {
-            send::choose(k);
-            ws.trays.clear();
+        // A new printer, or the one printed on: chosen, with its profile.
+        if at.is_none() || at == Some(send::saved().last) {
+            use_printer(ws, cad, k);
         }
         close = true;
     }
     if delete {
-        if let Some(k) = d.at {
+        if let Some(k) = at {
             send::delete_printer(k);
-            cad.status = format!("{} was forgotten.", d.c.name);
+            cad.status = format!("{} was forgotten.", c.name);
             ws.trays.clear();
         }
         close = true;
     }
     if save || delete {
-        // The Send to Printer window shows the same printers.
-        if let Some(w) = ws.send.as_mut() {
-            let s = send::saved();
-            (w.saved.printers, w.saved.last) = (s.printers, s.last);
-        }
+        sync_manager(ws);
     }
     if close {
         ws.device = None;
@@ -954,15 +1096,15 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
         let bambu = printer.as_ref().is_none_or(|c| c.kind == super::send::Kind::Bambu);
         let tip = match &printer {
             Some(c) if bambu => format!("The filaments loaded in {} at {} (its AMS and external spool): their presets, colors and slots. They are read on their own while it is connected, and again when a spool changes; this reads them now.", c.name, c.host.trim()),
-            Some(c) => format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer > Device.", c.name),
-            None => "Reads the filaments loaded in a Bambu Lab printer's AMS. Add the printer first (Printer > Device).".into(),
+            Some(c) => format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer.", c.name),
+            None => "Reads the filaments loaded in a Bambu Lab printer's AMS. Add the printer first (Printer).".into(),
         };
         let r = ui.add_enabled(!reading && bambu, egui::Button::new(RichText::new(label).size(12.0)).min_size(vec2(0.0, ROW)));
-        if r.on_hover_text(tip).on_disabled_hover_text(format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer > Device.", printer.as_ref().map(|c| c.name.as_str()).unwrap_or_default())).clicked() {
+        if r.on_hover_text(tip).on_disabled_hover_text(format!("{} is not a Bambu Lab printer: only those tell what is loaded. Choose another under Printer.", printer.as_ref().map(|c| c.name.as_str()).unwrap_or_default())).clicked() {
             match printer {
                 Some(c) => ws.reading = Some(super::send::read_loaded(c)),
                 // No printer yet: the window where one is added.
-                None => ws.device = Some(super::send::DeviceUi::new_printer()),
+                None => ws.device = Some(super::send::DeviceUi::new_printer(&profile_now(ws))),
             }
         }
         if reading {

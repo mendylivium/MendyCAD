@@ -368,6 +368,11 @@ pub fn sketch_input(
     let q = cursor.and_then(|c| vi.on_frame(c, &sess.frame));
     let over = vi.over_viewport;
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    // Sketch Picture open: the picture is dragged, and nothing is sketched.
+    if let Some(marks) = crate::picture_ui::drag_input(&mut cad, q, px, over, &buttons, sess.frame) {
+        *viz = SnapViz { marks, ..default() };
+        return;
+    }
     let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.
