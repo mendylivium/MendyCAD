@@ -1442,18 +1442,19 @@ fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String>
         Op::Add => {
             // Several bodies: merge only with those the tool touches, so
             // split bodies stay separate.
+            // Only those the tool itself touches, as SolidWorks merges: a
+            // body that touches one of them, and not the tool, stays apart.
             for t in tool {
-                let mut merged = t.clone();
-                let mut rest = vec![];
+                let (mut touched, mut rest) = (vec![], vec![]);
                 for b in std::mem::take(body) {
-                    let mut res = bodies_of(Boolean::<Solid>::from(&merged) + Boolean::<Solid>::from(&b))?;
-                    if res.len() == 1 {
-                        merged = res.remove(0);
+                    if bodies_of(Boolean::<Solid>::from(t) + Boolean::<Solid>::from(&b))?.len() == 1 {
+                        touched.push(b);
                     } else {
                         rest.push(b);
                     }
                 }
-                rest.push(merged);
+                touched.push(t.clone());
+                rest.extend(union_all(touched)?);
                 *body = rest;
             }
             *body = cleaned(std::mem::take(body));

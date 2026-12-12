@@ -1738,7 +1738,7 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, more: &[Sel], value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool) -> Result<String, String> {
+pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, more: &[Sel], value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool, ratio: Option<(f64, f64)>) -> Result<String, String> {
     cad.selection.clear();
     start_mate(cad, None);
     with(cad, |asm, cad| {
@@ -1770,6 +1770,10 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
             d.flip = flip.unwrap_or(d.flip);
             d.lock_rot = lock_rot && kind == MateKind::Concentric;
             d.value = value.unwrap_or(if kind == MateKind::Angle { 45.0 } else { 10.0 });
+            // Gear: the Ratio fields, instead of the sizes of the faces.
+            if let Some(r) = ratio.filter(|r| kind == MateKind::Gear && r.0 > 0.0 && r.1 > 0.0) {
+                d.teeth = r;
+            }
         }
         asm.pm = Some(pm);
         cad.needs_rebuild = true;

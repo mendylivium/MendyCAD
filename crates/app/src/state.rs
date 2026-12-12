@@ -1054,6 +1054,13 @@ impl Cad {
         }
     }
 
+    /// A body of a fastener from the Toolbox: a screw, nut, washer or pin
+    /// (a bearing is not one).
+    pub fn is_fastener(&self, body: usize) -> bool {
+        let (Some(l), Some(asm)) = (self.out.labels.get(body), self.asm.as_ref()) else { return false };
+        asm.a.slot(l.part).and_then(|s| s.hardware.as_ref()).is_some_and(|h| h.kind.category() != mendy_document::hardware::Category::Bearings)
+    }
+
     pub fn body_name(&self, body: usize) -> String {
         let Some(b) = self.out.bodies.get(body) else { return String::new() };
         if let Some(l) = self.out.labels.get(body) {

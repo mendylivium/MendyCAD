@@ -283,16 +283,35 @@ pub fn finish(cad: &mut Cad) {
 // ---------------------------------------------------------------------
 
 /// A picture file as PNG, not larger than it needs to be.
+/// The kinds of picture that can be put on a sketch, a face or the background.
+pub const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "PNG", "JPG", "JPEG", "BMP", "TIF", "TIFF"];
+
+/// What kind of picture the bytes are, by how they begin.
+fn picture_kind(bytes: &[u8]) -> Result<&'static str, String> {
+    let other = |kind: &str| Err(format!("{kind} pictures cannot be used yet. Save it as PNG or JPEG (in Paint, GIMP or any picture viewer: Save As) and pick that."));
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => Ok("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Ok("image/jpeg"),
+        [b'B', b'M', ..] => Ok("image/bmp"),
+        [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => Ok("image/tiff"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => other("WebP"),
+        [b'G', b'I', b'F', b'8', ..] => other("GIF"),
+        [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', ..] | [_, _, _, _, b'f', b't', b'y', b'p', b'm', b'i', b'f', ..] => other("HEIC"),
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', ..] => other("AVIF"),
+        [b'<', ..] | [0xef, 0xbb, 0xbf, b'<', ..] => other("SVG"),
+        [] => Err("The file is empty.".into()),
+        _ => Err("This is not a picture that can be read. PNG, JPEG, BMP and TIFF can be used.".into()),
+    }
+}
+
 pub fn picture(bytes: &[u8]) -> Result<(Blob, f64), String> {
     use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
-    let mime = match bytes {
-        [0x89, b'P', b'N', b'G', ..] => "image/png",
-        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-        _ => return Err("Only PNG and JPEG pictures can be used.".into()),
-    };
-    let img = Image::from_buffer(bytes, ImageType::MimeType(mime), CompressedImageFormats::NONE, true, ImageSampler::Default, bevy::asset::RenderAssetUsages::MAIN_WORLD).map_err(|_| "This picture cannot be read.")?;
+    let mime = picture_kind(bytes)?;
+    let img = Image::from_buffer(bytes, ImageType::MimeType(mime), CompressedImageFormats::NONE, true, ImageSampler::Default, bevy::asset::RenderAssetUsages::MAIN_WORLD).map_err(|e| format!("This picture cannot be read ({e}). Save it again as PNG and pick that."))?;
+    // Every kind as 8-bit RGBA, whatever it was (gray, 16-bit, without alpha).
+    let img = if img.texture_descriptor.format == bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb { img } else { img.convert(bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb).ok_or("This picture has colors in a form that cannot be used (such as 16 bits each). Save it again as an 8-bit PNG or a JPEG.")? };
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let data = img.data.filter(|d| d.len() == w * h * 4 && w * h > 0).ok_or("This picture cannot be read.")?;
+    let data = img.data.filter(|d| d.len() == w * h * 4 && w * h > 0).ok_or("This picture is empty or cannot be read. Save it again as PNG and pick that.")?;
     let k = (w.max(h) as f64 / 1024.0).max(1.0);
     let (nw, nh) = (((w as f64 / k) as usize).max(1), ((h as f64 / k) as usize).max(1));
     let mut px = Vec::with_capacity(nw * nh * 4);
@@ -361,14 +380,17 @@ pub fn new_decal(cad: &mut Cad, face: Option<usize>, at: Option<DVec3>) {
             cad.show_display = true;
             cad.display_tab = Tab::Decals;
         }
-        Err(e) => cad.set_status(e),
+        Err(e) => {
+            cad.set_status(e.clone());
+            cad.notice = Some(crate::import_ui::Notice { title: "Decal".into(), text: format!("{name} could not be used as a decal.\n\n{e}"), convert: None });
+        }
     }
 }
 
 fn pick_picture() -> Option<(String, Result<Vec<u8>, String>)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let p = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"]).pick_file()?;
+        let p = rfd::FileDialog::new().add_filter("Pictures", PICTURE_EXTS).pick_file()?;
         let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Some((name, std::fs::read(&p).map_err(|e| e.to_string())))
     }
@@ -689,7 +711,10 @@ fn scene_panel(ui: &mut egui::Ui, cad: &mut Cad) {
         if !crate::platform::WEB && ui.button("Background image...").clicked() {
             match pick_picture().map(|(_, b)| b.and_then(|b| picture(&b))) {
                 Some(Ok((p, _))) => (s.image, s.back) = (Some(p), Backdrop::Image),
-                Some(Err(e)) => cad.set_status(e),
+                Some(Err(e)) => {
+                    cad.set_status(e.clone());
+                    cad.notice = Some(crate::import_ui::Notice { title: "Background image".into(), text: e, convert: None });
+                }
                 None => {}
             }
         }
@@ -861,7 +886,10 @@ fn decal_fields(ui: &mut egui::Ui, cad: &mut Cad, id: u32) {
                     d.image = p;
                     d.height = d.width / ratio;
                 }
-                Some(Err(e)) => cad.set_status(e),
+                Some(Err(e)) => {
+                    cad.set_status(e.clone());
+                    cad.notice = Some(crate::import_ui::Notice { title: "Decal".into(), text: e, convert: None });
+                }
                 None => {}
             }
         }

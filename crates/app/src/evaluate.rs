@@ -96,6 +96,9 @@ pub struct Eval {
     pub section: Option<Section>,
     pub clash: bool,
     clashes: Option<(u64, Result<Vec<Clash>, String>)>,
+    /// Interferences of fasteners in a folder of their own, as SolidWorks'
+    /// Create fasteners folder.
+    pub fasteners_folder: bool,
     /// Clearance Verification: shown, the least clearance, and what was found.
     pub clearance: bool,
     pub clearance_min: f64,
@@ -133,6 +136,7 @@ impl Default for Eval {
             section: None,
             clash: false,
             clashes: None,
+            fasteners_folder: true,
             clearance: false,
             clearance_min: 1.0,
             gaps: None,
@@ -191,23 +195,43 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
             cad.eval.clashes = Some((cad.out_version, found));
         }
         let mut open = true;
-        egui::Window::new("Interference Detection").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| match &cad.eval.clashes {
-            Some((_, Ok(v))) if v.is_empty() => {
-                ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "No interferences." });
+        let mut folder = cad.eval.fasteners_folder;
+        egui::Window::new("Interference Detection").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+            if cad.asm.is_some() {
+                ui.checkbox(&mut folder, "Create fasteners folder").on_hover_text("Interferences of screws, nuts, washers and pins from the Toolbox apart: a screw is drawn at its full size, a tapped hole at the tap drill's.");
+                ui.separator();
             }
-            Some((_, Ok(v))) => {
+            let show = |ui: &mut egui::Ui, v: &[&Clash], from: usize| {
                 for (i, c) in v.iter().enumerate() {
-                    ui.label(egui::RichText::new(format!("Interference{}:  {}", i + 1, u().volume(c.volume))).color(Color32::from_rgb(190, 0, 0)));
+                    ui.label(egui::RichText::new(format!("Interference{}:  {}", from + i + 1, u().volume(c.volume))).color(Color32::from_rgb(190, 0, 0)));
                     ui.label(format!("    {}  with  {}", cad.body_name(c.a), cad.body_name(c.b)));
                 }
-            }
-            Some((_, Err(e))) => {
-                ui.label(e.as_str());
-            }
-            None => {
-                ui.label("Finish the current sketch or command first.");
+            };
+            match &cad.eval.clashes {
+                Some((_, Ok(v))) if v.is_empty() => {
+                    ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "No interferences." });
+                }
+                Some((_, Ok(v))) => {
+                    let (fasteners, others): (Vec<&Clash>, Vec<&Clash>) = v.iter().partition(|c| folder && (cad.is_fastener(c.a) || cad.is_fastener(c.b)));
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        if others.is_empty() {
+                            ui.label("No interferences other than of fasteners.");
+                        }
+                        show(ui, &others, 0);
+                        if !fasteners.is_empty() {
+                            egui::CollapsingHeader::new(format!("Fasteners ({})", fasteners.len())).default_open(false).show(ui, |ui| show(ui, &fasteners, others.len()));
+                        }
+                    });
+                }
+                Some((_, Err(e))) => {
+                    ui.label(e.as_str());
+                }
+                None => {
+                    ui.label("Finish the current sketch or command first.");
+                }
             }
         });
+        cad.eval.fasteners_folder = folder;
         cad.eval.clash = open;
     }
     if cad.eval.clearance {

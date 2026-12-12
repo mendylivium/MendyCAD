@@ -2208,3 +2208,37 @@ fn flat_dxf_has_a_bend_table() {
         assert!(dxf.contains(want), "{want} is missing");
     }
 }
+
+/// Sketch Picture takes JPEG (gray ones too) and BMP, and says plainly what
+/// it cannot take.
+#[test]
+fn pictures_of_other_kinds() {
+    let hex = "ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffc0000b080002000401011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f002bffd9";
+    let jpeg: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let (blob, ratio) = crate::looks_ui::picture(&jpeg).unwrap();
+    assert!((ratio - 2.0).abs() < 1e-9);
+    let (px, size) = crate::home::decode(&blob.unpack().unwrap()).unwrap();
+    assert_eq!(size, [4, 2]);
+    assert!((px[0] as i32 - 128).abs() < 8 && px[3] == 255, "{:?}", &px[..4]);
+    // A BMP, 2 × 1, 24 bits: a blue and a red pixel, rows padded to 4 bytes.
+    let mut bmp = b"BM".to_vec();
+    bmp.extend(62u32.to_le_bytes());
+    bmp.extend([0; 4]);
+    bmp.extend(54u32.to_le_bytes());
+    bmp.extend(40u32.to_le_bytes());
+    bmp.extend(2i32.to_le_bytes());
+    bmp.extend(1i32.to_le_bytes());
+    bmp.extend(1u16.to_le_bytes());
+    bmp.extend(24u16.to_le_bytes());
+    bmp.extend([0; 24]);
+    bmp.extend([255, 0, 0, 0, 0, 255, 0, 0]);
+    let (blob, ratio) = crate::looks_ui::picture(&bmp).unwrap();
+    assert!((ratio - 2.0).abs() < 1e-9);
+    let (px, _) = crate::home::decode(&blob.unpack().unwrap()).unwrap();
+    assert_eq!(&px[..8], &[0, 0, 255, 255, 255, 0, 0, 255]);
+    // What cannot be used says what to do.
+    let webp = b"RIFF\x10\0\0\0WEBPVP8 ";
+    assert!(crate::looks_ui::picture(webp).unwrap_err().contains("WebP"));
+    assert!(crate::looks_ui::picture(b"GIF89a").unwrap_err().contains("PNG or JPEG"));
+    assert!(crate::looks_ui::picture(b"hello").is_err());
+}

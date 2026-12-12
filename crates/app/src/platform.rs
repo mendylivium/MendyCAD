@@ -40,7 +40,7 @@ impl Pick {
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
-            Pick::Picture => ("Pictures", &["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"]),
+            Pick::Picture => ("Pictures", crate::looks_ui::PICTURE_EXTS),
             Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
             Pick::Compare => ("Mendy CAD Part", &["mendy"]),
         }

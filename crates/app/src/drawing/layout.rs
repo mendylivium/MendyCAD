@@ -567,12 +567,15 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
                 }
             }
         }
-        Kind::ModelDim { key } => {
+        Kind::ModelDim { key, times } => {
             let Some(a) = &at else { return };
             match model_dim(s, a, *key, i.pos) {
                 Some(g) => {
                     let mut d = Dim::new(DimKind::Aligned, Anchor::Free(DVec2::ZERO), None);
                     d.text = g.text.clone();
+                    if *times > 1 {
+                        d.prefix = format!("{times}X");
+                    }
                     draw_dim(&mut p, a, &g, &d, s.d.decimals, th, place);
                 }
                 None => {
@@ -1204,24 +1207,71 @@ fn dim_constraint(s: &Sketch, index: usize) -> Option<mendy_document::sketch::Co
     s.constraints.get(c).map(|c| c.kind.clone())
 }
 
+/// A dimension of the part to put in a view: where, and the dimensions of
+/// the same size it stands for ("17X R3.5").
+pub struct ModelItem {
+    pub key: DimKey,
+    pub at: DVec2,
+    pub same: Vec<DimKey>,
+}
+
+/// Diameters, radii and aligned lengths (of slots) of one size in a sketch
+/// are given once, with how many there are, as SolidWorks gives repeated
+/// features; positions (horizontal and vertical lengths) each on their own.
+fn repeat_key(c: &mendy_document::sketch::Constraint) -> Option<(u8, i64)> {
+    use mendy_document::sketch::{Constraint as C, DistOrient};
+    let q = |v: f64| (v * 1e6).round() as i64;
+    match c {
+        C::Diameter { value, .. } => Some((0, q(*value))),
+        C::Radius { value, .. } => Some((1, q(*value))),
+        C::Distance { value, orient: DistOrient::Aligned, .. } => Some((2, q(*value))),
+        _ => None,
+    }
+}
+
 /// The dimensions of the part that this view can show, and where.
-pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<(DimKey, DVec2)> {
+pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<ModelItem> {
     let Some(shown) = s.views.get(&w.id) else { return vec![] };
     let a = At { w, k: sheet.scale_of(w), p: &shown.p };
     let mut out = vec![];
+    let mut same: Vec<(DimKey, DimKey)> = vec![];
     let n = w.normal();
     for f in s.doc.features.iter().take(s.doc.active_len()).filter(|f| !f.suppressed) {
         match &f.kind {
             FeatureKind::Sketch { sketch, .. } => {
                 let Some(frame) = s.out.frames.get(&f.id).filter(|fr| fr.normal().dot(n).abs() > 0.9999) else { continue };
+                let mut first: Vec<((u8, i64), DimKey)> = vec![];
                 for (index, c) in mendy_document::equation::sketch_dims(sketch) {
+                    let key = DimKey { feature: f.id, index };
+                    let rk = repeat_key(&sketch.constraints[c].kind);
+                    if let Some((_, k0)) = rk.and_then(|r| first.iter().find(|x| x.0 == r)) {
+                        same.push((*k0, key));
+                        continue;
+                    }
+                    if let Some(r) = rk {
+                        first.push((r, key));
+                    }
                     let at = w.flat(frame.to_world(sketch.constraints[c].label));
-                    out.push((DimKey { feature: f.id, index }, at));
+                    out.push((key, at));
                 }
             }
-            FeatureKind::Extrude { sketch, .. } => {
+            FeatureKind::Extrude { sketch, cut, .. } => {
                 let Some((lo, _)) = s.doc.sketch(*sketch).and_then(|x| x.bounds()) else { continue };
                 let Some(fr) = s.out.frames.get(sketch) else { continue };
+                // A cut as deep as the part is, or deeper, goes through: its
+                // depth says nothing (a hole says THRU).
+                if *cut {
+                    let depth = s.doc.dims().into_iter().find(|d| d.key == DimKey { feature: f.id, index: 1 }).map(|d| d.value);
+                    let across = s.out.bbox.map(|(lo, hi)| {
+                        let z: Vec<f64> = (0..8).map(|i| DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }).dot(fr.normal())).collect();
+                        z.iter().copied().fold(f64::NEG_INFINITY, f64::max) - z.iter().copied().fold(f64::INFINITY, f64::min)
+                    });
+                    if let (Some(d), Some(t)) = (depth, across) {
+                        if d >= t - 1e-6 {
+                            continue;
+                        }
+                    }
+                }
                 let base = w.flat(fr.to_world(lo));
                 // Beside the view, clear of its whole outline (not only of
                 // its own sketch, which may lie inside it), one after another.
@@ -1266,7 +1316,7 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<(DimKey, DVec2)> 
         }
     }
     spread(&mut out, (shown.p.lo + shown.p.hi) / 2.0, a.k);
-    out
+    out.into_iter().map(|(key, at)| ModelItem { key, at, same: same.iter().filter(|x| x.0 == key).map(|x| x.1).collect() }).collect()
 }
 
 /// Texts of dimensions put where another already is are moved on, away

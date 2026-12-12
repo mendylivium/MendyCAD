@@ -172,6 +172,10 @@ pub struct View {
     /// How far the bodies are moved apart.
     #[serde(default)]
     pub explode: f64,
+    /// Break Alignment: a projected, auxiliary or section view placed
+    /// anywhere, not in line with its parent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub free: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -482,11 +486,20 @@ impl Look {
     }
 }
 
+fn is_once(n: &u32) -> bool {
+    *n <= 1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Kind {
     Dim(Dim),
     /// A dimension of the part itself: changing it changes the part.
-    ModelDim { key: DimKey },
+    ModelDim {
+        key: DimKey,
+        /// How many of this size it stands for ("17X R3.5"); 0 or 1: one.
+        #[serde(default, skip_serializing_if = "is_once")]
+        times: u32,
+    },
     Note {
         text: String,
         size: f64,
@@ -743,7 +756,9 @@ impl Sheet {
                     ViewKind::Projected { dir } | ViewKind::Auxiliary { dir } | ViewKind::Section { dir, .. } => {
                         let dir = *dir;
                         (v.right, v.up) = turned(p.right, p.up, dir, self.third_angle);
-                        v.pos = p.pos + dir * (v.pos - p.pos).dot(dir);
+                        if !v.free {
+                            v.pos = p.pos + dir * (v.pos - p.pos).dot(dir);
+                        }
                     }
                     ViewKind::Detail { .. } => (v.right, v.up) = (p.right, p.up),
                     ViewKind::Model => {}
@@ -907,7 +922,7 @@ impl Drawing {
             _ => format!("Drawing View{n}"),
         };
         let style = parent.and_then(|p| self.sheet().view(p)).map_or(Display::HiddenRemoved, |p| p.style);
-        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0 }
+        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0, free: false }
     }
 
     pub fn to_json(&self, part: &Document) -> String {
@@ -967,6 +982,27 @@ mod tests {
         // First angle: what lies to the right is seen from the left.
         let (r, u) = turned(DVec3::X, DVec3::Y, DVec2::X, false);
         close(r.cross(u), -DVec3::X);
+    }
+
+    #[test]
+    fn break_alignment() {
+        let mut d = Drawing::new("t");
+        let front = d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, DVec2::new(100.0, 100.0));
+        let section = |d: &mut Drawing, pos: DVec2| d.new_view(ViewKind::Section { a: DVec2::new(0.0, -50.0), b: DVec2::new(0.0, 50.0), dir: DVec2::X, label: "A".into(), path: vec![] }, Some(front.id), DVec3::X, DVec3::Y, pos);
+        let lined = section(&mut d, DVec2::new(250.0, 30.0));
+        let mut free = section(&mut d, DVec2::new(250.0, 30.0));
+        free.free = true;
+        let (l, f) = (lined.id, free.id);
+        let s = d.sheet_mut();
+        s.views.extend([front, lined, free]);
+        s.settle();
+        // In line with the front view, or where it was put; turned alike.
+        assert_eq!(s.view(l).unwrap().pos, DVec2::new(250.0, 100.0));
+        assert_eq!(s.view(f).unwrap().pos, DVec2::new(250.0, 30.0));
+        assert_eq!(s.view(l).unwrap().right, s.view(f).unwrap().right);
+        // Saved only when broken.
+        assert!(!serde_json::to_string(s.view(l).unwrap()).unwrap().contains("free"));
+        assert!(serde_json::to_string(s.view(f).unwrap()).unwrap().contains("\"free\":true"));
     }
 
     #[test]

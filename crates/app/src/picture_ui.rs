@@ -46,7 +46,10 @@ pub fn picture_opened(cad: &mut Cad, f: Opened) {
     let made = bytes_of(f).and_then(|b| crate::looks_ui::picture(&b));
     match made {
         Ok((image, ratio)) => add_picture(cad, &name, image, ratio),
-        Err(e) => cad.set_status(format!("{name}: {e}")),
+        Err(e) => {
+            cad.set_status(format!("{name}: {e}"));
+            cad.notice = Some(crate::import_ui::Notice { title: "Sketch Picture".into(), text: format!("{name} could not be put on the sketch.\n\n{e}"), convert: None });
+        }
     }
 }
 

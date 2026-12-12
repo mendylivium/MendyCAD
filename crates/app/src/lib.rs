@@ -225,14 +225,25 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.
 /// The view films and pictures are taken from: isometric, or with
-/// MENDY_VIEW=iso_front from the other end and side (+X, +Y, −Z).
+/// MENDY_VIEW=iso_front from the other end and side (+X, +Y, −Z), front, or
+/// front_tilt (front, a little from the right and above).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn film_view() -> commands::ViewRequest {
     if std::env::var("MENDY_VIEW").is_ok_and(|v| v == "iso_front") {
         let (x, y) = (bevy::math::DVec3::new(1.0, 0.0, 1.0).normalize(), bevy::math::DVec3::new(-1.0, 2.0, 1.0).normalize());
         return commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y });
     }
-    commands::ViewRequest::Std(camera::StdView::Isometric)
+    match std::env::var("MENDY_VIEW").unwrap_or_default().as_str() {
+        "front" => commands::ViewRequest::Std(camera::StdView::Front),
+        // From the front, a little from the right and above.
+        "front_tilt" => {
+            let x = bevy::math::DVec3::new(1.0, 0.0, -0.35).normalize();
+            let up = bevy::math::DVec3::new(0.0, 1.0, -0.3);
+            let y = (up - x * up.dot(x)).normalize();
+            commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y })
+        }
+        _ => commands::ViewRequest::Std(camera::StdView::Isometric),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

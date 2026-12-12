@@ -154,6 +154,7 @@ pub fn view(cad: &mut Cad, a: &Value) -> Result<Value, String> {
                 let kind = ViewKind::Section { a: from, b: to, dir, label: label(dwg), path: vec![] };
                 let mut w = dwg.d.new_view(kind, Some(p.id), r, u, at - c * s);
                 w.scale = scale;
+                w.free = a["aligned"].as_bool() == Some(false);
                 w
             }
             "detail" => {

@@ -840,20 +840,22 @@ fn table_place(dwg: &Dwg, sheet: &Sheet, size: DVec2) -> DVec2 {
 pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     let sheet = dwg.d.sheet().clone();
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
-    let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key } = i.kind { Some(key) } else { None }).collect();
+    let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key, .. } = i.kind { Some(key) } else { None }).collect();
     let mut new = vec![];
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
     for w in sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }) {
-        for (key, pos) in layout::model_items(&src, &sheet, w) {
-            if !used.contains(&key) {
-                used.push(key);
-                new.push((w.id, pos, key));
+        for m in layout::model_items(&src, &sheet, w) {
+            if !used.contains(&m.key) {
+                used.push(m.key);
+                // Those it stands for are not given again in another view.
+                used.extend(&m.same);
+                new.push((w.id, m.at, m.key, 1 + m.same.len() as u32));
             }
         }
     }
     cad.set_status(format!("{} dimension(s) added.", new.len()));
-    for (view, pos, key) in new {
-        add(dwg, Some(view), pos, Kind::ModelDim { key });
+    for (view, pos, key, times) in new {
+        add(dwg, Some(view), pos, Kind::ModelDim { key, times });
     }
     dwg.sel.clear();
 }
@@ -1167,7 +1169,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
         return;
     }
     let measured = layout::measure(dwg.d.sheet(), &dwg.views, &i);
-    if let Kind::ModelDim { key } = i.kind {
+    if let Kind::ModelDim { key, .. } = i.kind {
         model_dim_properties(ui, dwg, cad, id, key);
         return;
     }
@@ -1691,6 +1693,18 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
                 delete(dwg);
                 ui.close();
             }
+            // Alignment, as SolidWorks has it for derived views.
+            if let [Owner::View(id)] = dwg.sel[..] {
+                let s = dwg.d.sheet_mut();
+                if let Some(v) = s.view_mut(id).filter(|v| v.parent.is_some() && matches!(v.kind, ViewKind::Projected { .. } | ViewKind::Auxiliary { .. } | ViewKind::Section { .. })) {
+                    let (label, free) = if v.free { ("Default Alignment", false) } else { ("Break Alignment", true) };
+                    if crate::icons::menu_item(ui, label).clicked() {
+                        v.free = free;
+                        s.settle();
+                        ui.close();
+                    }
+                }
+            }
             ui.separator();
             if !dwg.format {
                 if crate::icons::menu_item(ui, "Standard 3 View").clicked() {
@@ -1816,13 +1830,15 @@ fn move_to(dwg: &mut Dwg, o: Owner, p: DVec2) {
         Owner::View(id) => {
             let Some(w) = s.view(id).cloned() else { return };
             let shift = match (&w.kind, w.parent.and_then(|x| s.view(x))) {
-                // Derived views stay in line with their parent.
-                (ViewKind::Projected { dir } | ViewKind::Auxiliary { dir } | ViewKind::Section { dir, .. }, Some(_)) => *dir * (p - w.pos).dot(*dir),
+                // Derived views stay in line with their parent, unless
+                // their alignment is broken.
+                (ViewKind::Projected { dir } | ViewKind::Auxiliary { dir } | ViewKind::Section { dir, .. }, Some(_)) if !w.free => *dir * (p - w.pos).dot(*dir),
                 _ => p - w.pos,
             };
             let mut family = s.family(id);
-            // A detail goes where it is put, whatever its parent does.
-            family.retain(|f| *f == id || s.view(*f).is_some_and(|v| !matches!(v.kind, ViewKind::Detail { .. })));
+            // A detail, or a view out of alignment, goes where it is put,
+            // whatever its parent does.
+            family.retain(|f| *f == id || s.view(*f).is_some_and(|v| !v.free && !matches!(v.kind, ViewKind::Detail { .. })));
             for f in family {
                 if let Some(v) = s.view_mut(f) {
                     v.pos += shift;

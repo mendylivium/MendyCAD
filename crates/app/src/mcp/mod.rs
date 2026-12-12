@@ -364,6 +364,8 @@ mod jeepney_chassis;
 #[cfg(test)]
 mod jeepney_body;
 #[cfg(test)]
+mod rotary;
+#[cfg(test)]
 mod showcase;
 
 #[cfg(test)]
@@ -636,9 +638,11 @@ mod tests {
         assert!(names.iter().any(|n| n.starts_with("Countersunk Screw ISO 10642 M5 x 28")), "{names:?}");
         assert_eq!(names.iter().filter(|n| n.starts_with("Hex Nut")).count(), 2, "{names:?}");
         assert_eq!(names.iter().filter(|n| n.starts_with("Plain Washer")).count(), 3, "{names:?}");
-        // Nothing overlaps but the thread in the tapped hole.
+        // Nothing overlaps but the thread in the tapped hole, in the
+        // fasteners folder.
         let c = ai.ok("check_interference", json!({}));
-        for o in c["overlaps"].as_array().unwrap() {
+        assert!(c["overlaps"].as_array().unwrap().is_empty(), "{c}");
+        for o in c["fasteners"].as_array().unwrap() {
             let pair = format!("{} {}", o["a"], o["b"]);
             assert!(pair.contains("Socket") && pair.contains("Base"), "{c}");
         }
@@ -686,9 +690,11 @@ mod tests {
         assert!(names.iter().any(|n| n.starts_with("Countersunk Screw ASME B18.3 1/4-20 x ")), "{names:?}");
         assert_eq!(names.iter().filter(|n| n.starts_with("Hex Nut ASME B18.2.2 1/4-20")).count(), 2, "{names:?}");
         assert!(names.iter().filter(|n| n.starts_with("Plain Washer")).all(|n| n.contains("ASME")), "{names:?}");
-        // Nothing overlaps but the thread in the tapped hole.
+        // Nothing overlaps but the thread in the tapped hole, in the
+        // fasteners folder.
         let c = ai.ok("check_interference", json!({}));
-        for o in c["overlaps"].as_array().unwrap() {
+        assert!(c["overlaps"].as_array().unwrap().is_empty(), "{c}");
+        for o in c["fasteners"].as_array().unwrap() {
             let pair = format!("{} {}", o["a"], o["b"]);
             assert!(pair.contains("Socket") && pair.contains("Base"), "{c}");
         }

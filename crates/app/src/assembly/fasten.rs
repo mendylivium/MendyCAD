@@ -29,6 +29,9 @@ pub struct Hole {
     pub bottom: Option<(f64, usize)>,
     /// A hole that goes through: the flat face where it comes out.
     pub exit: Option<usize>,
+    /// A drilled blind hole, which ends in a drill point: how deep its
+    /// round wall goes from the seat.
+    pub drilled: Option<f64>,
     /// The seat is a floor inside the hole (a bearing's shoulder).
     pub shoulder: bool,
 }
@@ -173,10 +176,19 @@ pub fn hole_at(cad: &Cad, face: usize, hit: DVec3, eye: DVec3, bearing: bool) ->
     let (top_t, top_part) = match top {
         Some(t) => ((out.faces[t].center - o).dot(n), None),
         None => {
-            let mut at = parts.iter().find(|p| p.0 == cyl).copied()?;
-            while let Some(next) = parts.iter().copied().filter(|p| (p.1 - at.2).abs() < 0.3 && p.2 > at.2 + 1e-6).max_by(|a, b| a.2.total_cmp(&b.2)) {
-                at = next;
-            }
+            let start = parts.iter().find(|p| p.0 == cyl).copied()?;
+            // Up the walls, through the parts the hole goes on in; if that
+            // ends in another part's blind hole (a dowel's), with no face
+            // around it, only up this part's.
+            let climb = |own: bool| {
+                let mut at = start;
+                while let Some(next) = parts.iter().copied().filter(|p| (!own || same_part(cad, p.0, cyl)) && (p.1 - at.2).abs() < 0.3 && p.2 > at.2 + 1e-6).max_by(|a, b| a.2.total_cmp(&b.2)) {
+                    at = next;
+                }
+                at
+            };
+            let all = climb(false);
+            let at = if face_around(cad, all.0, n).is_some() { all } else { climb(true) };
             (at.2, Some(at.0))
         }
     };
@@ -262,7 +274,33 @@ pub fn hole_at(cad: &Cad, face: usize, hit: DVec3, eye: DVec3, bearing: bool) ->
     } else {
         None
     };
-    Some(Hole { cyl, radius, o, n, seat, seat_at, cbore: floor.is_some() && !bearing, csk, grip, bottom, exit, shoulder })
+    // Where this part's walls end below the seat: in a flat floor (a ray
+    // down the middle may slip between its triangles) or a drill point.
+    let mut bottom = bottom;
+    let mut drilled = None;
+    if bottom.is_none() && !bearing {
+        let mine = |f: usize| same_part(cad, f, cyl);
+        let own: Vec<(usize, f64, f64)> = series.iter().copied().filter(|s| mine(s.0)).collect();
+        let low = own.iter().map(|s| s.1).fold(f64::INFINITY, f64::min);
+        if low.is_finite() && seat_t - low > 1e-3 && seat_t - low < grip - 0.05 {
+            let lowest: Vec<usize> = own.iter().filter(|s| (s.1 - low).abs() < 0.05).flat_map(|s| out.faces[s.0].edges.iter().copied()).collect();
+            let floor = rings.iter().copied().filter(|r| mine(*r) && out.faces[*r].edges.iter().any(|e| lowest.contains(e))).find(|r| ((out.faces[*r].center - o).dot(n) - low).abs() < 0.05);
+            let pointed = cones.iter().any(|c| mine(*c) && { let (lo, hi) = extent_in(out, &out.faces[*c], o, n); (hi - low).abs() < 0.05 && lo < hi - 0.01 });
+            match floor {
+                Some(f) => bottom = Some((seat_t - low, f)),
+                None if pointed => drilled = Some(seat_t - low),
+                None => {}
+            }
+        }
+    }
+    let exit = if bottom.is_some() { None } else { exit };
+    Some(Hole { cyl, radius, o, n, seat, seat_at, cbore: floor.is_some() && !bearing, csk, grip, bottom, exit, shoulder, drilled })
+}
+
+/// Two faces of one part (one component of an assembly, else one body).
+fn same_part(cad: &Cad, a: usize, b: usize) -> bool {
+    let (x, y) = (cad.out.faces[a].solid, cad.out.faces[b].solid);
+    if cad.out.labels.is_empty() { x == y } else { cad.one_component(x, y) }
 }
 
 /// The flat face around the open end of a round wall.
@@ -385,6 +423,15 @@ pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>, size: Opti
         mendy_document::hardware::Category::Pins => {
             let probe = Spec::new(kind, &size, 0.0);
             match h.bottom {
+                // A drilled hole: down to where the drill point begins,
+                // standing out of it (into the part beside, as a dowel).
+                None if h.drilled.is_some() => {
+                    let depth = h.drilled.unwrap_or(0.0);
+                    let l = length.or_else(|| probe.length_for(depth * 1.6, false)).ok_or("No length fits.")?;
+                    let s = Spec::new(kind, &size, l);
+                    s.valid()?;
+                    out.push(Fit { spec: s.clone(), pose: standing(h.seat_at - h.n * depth + h.n * l, h.n), mates: vec![cyl(round(&s, true)), (MateKind::Coincident, flat(depth - l, true), Err(h.seat))] });
+                }
                 // Down to the bottom of a blind hole, standing out of it.
                 Some((depth, bottom)) => {
                     let l = length.or_else(|| probe.length_for(depth * 1.6, false)).ok_or("No length fits.")?;
