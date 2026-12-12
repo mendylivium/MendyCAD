@@ -15,28 +15,113 @@ use crate::view::ViewInfo;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct FloorGrid;
 
-/// The floor grid on the Top Plane, around what is looked at. Its cells
-/// are a power of ten of millimeters, at least a few pixels apart; every
-/// tenth line is stronger.
+/// Fewest pixels between the finest lines, where they have faded out.
+const FINEST_PX: f32 = 8.0;
+
+/// The finest cell in millimeters for this many millimeters a pixel, a
+/// power of ten, and how far it is on its way out: 0 when its lines are
+/// FINEST_PX·10 apart and fully drawn, 1 when they are FINEST_PX apart
+/// and gone.
+fn grid_level(mm_per_px: f32) -> (f32, f32) {
+    let l = (mm_per_px * FINEST_PX).max(1e-9).log10();
+    let c = l.ceil();
+    (10f32.powf(c), 1.0 - (c - l))
+}
+
+/// How a line is drawn, for its index k in cells of the finest size:
+/// (how strong, 0 to 1; how much of a major line it is, 0 to 1). Every
+/// tenth line belongs to the next size up, every hundredth to the one above
+/// that. As the finest fade out (t to 1) the tenth lines turn from major to
+/// minor, so that the picture is the same when the level changes: zooming
+/// in, the cells inside grow into the main cells.
+fn grid_weight(k: i64, t: f32) -> (f32, f32) {
+    let s = t * t * (3.0 - 2.0 * t);
+    if k % 100 == 0 {
+        (1.0, 1.0)
+    } else if k % 10 == 0 {
+        (1.0, 1.0 - s)
+    } else {
+        (1.0 - s, 0.0)
+    }
+}
+
+/// How much of the grid is left this far from its middle: whole to
+/// `start`, gone at `end`, so that it dissolves instead of ending in a cut.
+fn grid_fade(d: f32, start: f32, end: f32) -> f32 {
+    if d <= start {
+        1.0
+    } else if d >= end {
+        0.0
+    } else {
+        (end - d) / (end - start)
+    }
+}
+
+/// The floor grid on the Top Plane, around what is looked at, as in other
+/// CAD programs: cells of a power of ten of millimeters with finer cells in
+/// them, which grow into the main cells as one zooms in. Its lines are a
+/// shade off the background, and it fades out away from the middle.
 pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
-    if !crate::prefs::get().floor_grid || cad.home || vi.viewport.width() < 2.0 {
+    let p = crate::prefs::get();
+    if !p.floor_grid || cad.home || vi.viewport.width() < 2.0 {
         return;
     }
     let px = vi.px().max(1e-6) as f32;
-    let step = 10f32.powf((px * 12.0).log10().ceil());
-    let major = step * 10.0;
-    // As far as the viewport reaches, and a little more.
-    let reach = (vi.viewport.size().max_element() * px * 1.5).max(major * 2.0);
-    let n = ((reach / major).ceil() as u32 * 2).clamp(2, 60);
-    let o = Vec3::new((vi.target.x / major).round() * major, 0.0, (vi.target.z / major).round() * major);
-    let dark = crate::theme::dark();
-    let (minor_c, major_c) = if dark { (Color::srgba(0.75, 0.80, 0.88, 0.14), Color::srgba(0.75, 0.80, 0.88, 0.34)) } else { (Color::srgba(0.20, 0.25, 0.33, 0.16), Color::srgba(0.20, 0.25, 0.33, 0.40)) };
-    // The grids are drawn on their XY plane: turned onto XZ.
-    let at = Isometry3d::new(o, Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
-    if (n * 10) <= 400 {
-        g.grid(at, UVec2::splat(n * 10), Vec2::splat(step), minor_c);
+    let fwd = vi.forward();
+    // The floor stretches as it is seen at a slant: the grid reaches as far
+    // on it as the view is wide.
+    let slant = fwd.y.abs().max(0.25);
+    let reach = vi.viewport.height().max(1.0) * 0.5 * px / slant;
+    let (start, end) = (0.6 * reach, 2.2 * reach);
+    // The middle: where the line of sight through the target meets the
+    // floor, or below the target when looking along it.
+    let mut mid = Vec3::new(vi.target.x, 0.0, vi.target.z);
+    if fwd.y.abs() > 0.15 {
+        mid = vi.target + fwd * (-vi.target.y / fwd.y).clamp(-reach, reach);
+        mid.y = 0.0;
     }
-    g.grid(at, UVec2::splat(n), Vec2::splat(major), major_c);
+    // A shade off the background: darker on a light one, lighter on a dark.
+    let bg = (Vec3::from(p.top) + Vec3::from(p.bottom)) * 0.5;
+    let light = bg.dot(Vec3::new(0.2126, 0.7152, 0.0722)) > 0.45;
+    let ink = if light { Vec3::new(0.10, 0.14, 0.22) } else { Vec3::new(0.86, 0.89, 0.95) };
+    let (minor_a, major_a) = if light { (0.16, 0.32) } else { (0.12, 0.25) };
+    let (step, t) = grid_level(px);
+    let first_last = |c: f32| (((c - end) / step).ceil() as i64, ((c + end) / step).floor() as i64);
+    // Lines along X spaced in Z, then along Z spaced in X.
+    for (dir, off) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
+        let c0 = mid.dot(off);
+        let (first, last) = first_last(c0);
+        if last - first > 1600 {
+            continue;
+        }
+        for k in first..=last {
+            let (w, m) = grid_weight(k, t);
+            let a = w * (minor_a + (major_a - minor_a) * m);
+            let c = k as f32 * step - c0;
+            let half = (end * end - c * c).max(0.0).sqrt();
+            if a < 0.003 || half <= 0.0 {
+                continue;
+            }
+            // Whole where the grid is whole, then in pieces that fade.
+            let solid = (start * start - c * c).max(0.0).sqrt();
+            let from = c.abs().max(start);
+            const N: usize = 6;
+            let rim: Vec<(f32, f32)> = (0..=N)
+                .map(|i| {
+                    let d = from + (end - from) * i as f32 / N as f32;
+                    ((d * d - c * c).max(0.0).sqrt(), a * grid_fade(d, start, end))
+                })
+                .collect();
+            let at = |u: f32, a: f32| (mid + off * c + dir * u, Color::srgba(ink.x, ink.y, ink.z, a));
+            let mut pts: Vec<(Vec3, Color)> = rim.iter().rev().map(|&(u, a)| at(-u, a)).collect();
+            if solid > 0.0 {
+                pts.push(at(-solid, a));
+                pts.push(at(solid, a));
+            }
+            pts.extend(rim.iter().map(|&(u, a)| at(u, a)));
+            g.linestrip_gradient(pts);
+        }
+    }
 }
 
 /// The six faces: outward normal, the way along the label, the view.
@@ -148,6 +233,29 @@ fn inside(poly: &[Pos2], q: Pos2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_levels_hand_over_smoothly() {
+        // Cells a power of ten, the finest at least FINEST_PX apart.
+        let (s, t) = grid_level(0.05);
+        assert!((s - 1.0).abs() < 1e-4 && (0.0..=1.0).contains(&t));
+        // Just before and after a change of level, every line is drawn as
+        // it was: the finest are gone, the tenth lines turned minor, the
+        // hundredth stay major, and the new level starts that way.
+        let mm = 10.0 / FINEST_PX;
+        let (lo, t_lo) = grid_level(mm * 0.9999);
+        let (hi, t_hi) = grid_level(mm * 1.0001);
+        assert!((hi / lo - 10.0).abs() < 1e-3 && t_lo > 0.999 && t_hi < 0.001);
+        for k in -300i64..=300 {
+            let before = grid_weight(k, 1.0);
+            let x = k as f32 * lo;
+            let after = if k % 10 == 0 { grid_weight(k / 10, 0.0) } else { (0.0, 0.0) };
+            assert!((before.0 - after.0).abs() < 1e-6 && (before.0 == 0.0 || (before.1 - after.1).abs() < 1e-6), "line at {x}");
+        }
+        assert_eq!(grid_fade(1.0, 2.0, 4.0), 1.0);
+        assert_eq!(grid_fade(3.0, 2.0, 4.0), 0.5);
+        assert_eq!(grid_fade(5.0, 2.0, 4.0), 0.0);
+    }
 
     #[test]
     fn cube_faces_and_views() {
