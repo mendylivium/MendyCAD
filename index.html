@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Mendy CAD (Beta)</title>
+<meta name="description" content="Mendy CAD in the browser: parametric parts, assemblies and drawings. Beta.">
+<!-- For links shared on Facebook and the like; the picture is on the website. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Mendy CAD">
+<meta property="og:url" content="https://cad.mendyfi.site/app/">
+<meta property="og:title" content="Mendy CAD in your browser (Beta)">
+<meta property="og:description" content="Parts, assemblies and drawings, right in the browser. Nothing to install, free and open source.">
+<meta property="og:image" content="https://cad.mendyfi.site/og-app.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Mendy CAD running in a browser, with a motion study of an engine">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Mendy CAD in your browser (Beta)">
+<meta name="twitter:description" content="Parts, assemblies and drawings, right in the browser. Nothing to install.">
+<meta name="twitter:image" content="https://cad.mendyfi.site/og-app.jpg">
+<link rel="icon" href="icon.png">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ededee; font: 15px system-ui, sans-serif; }
+  #holder { position: fixed; inset: 0; }
+  #view { touch-action: none; outline: none; }
+  #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #555; background: #ededee; text-align: center; padding: 16px; }
+  #loading img { width: 96px; }
+  #loading .beta { font-size: 11px; color: #b25c00; border: 1px solid #b25c00; padding: 0 4px; border-radius: 2px; }
+  #loading .small { font-size: 12px; color: #777; max-width: 420px; }
+</style>
+</head>
+<body>
+<div id="holder"><canvas id="view"></canvas></div>
+<div id="loading"><img src="icon.png" alt=""><div><b>Mendy CAD</b> <span class="beta">BETA</span></div><div id="note">Loading…</div><div class="small">The browser version is still being tried out. It runs on your computer; nothing is uploaded. Save keeps documents in this browser.</div></div>
+<script type="module">
+  const loading = document.getElementById("loading"), note = document.getElementById("note");
+  // Keep what was logged: the first error tells the cause, later ones ("Module
+  // terminated") are only its consequences, and a phone has no console to see.
+  const log = [];
+  for (const kind of ["error", "warn", "info", "log"]) {
+    const old = console[kind].bind(console);
+    console[kind] = (...a) => {
+      const text = a.filter((x) => typeof x === "string" && !x.startsWith("color:") && !x.startsWith("background:")).join(" ").replace(/%c/g, "").replace(/\/\S*\/registry\/src\/[^/]*\//g, "").trim();
+      if (text && log.length < 400) log.push(`[${kind}] ${text.slice(0, 3000)}`);
+      old(...a);
+    };
+  }
+  let first = null;
+  const fail = (e) => {
+    log.push("[exception] " + (e?.message ?? e) + "\n" + String(e?.stack ?? "").split("\n").slice(0, 14).join("\n"));
+    if (first) return;
+    first = e;
+    // A panic writes its message just after the first sign of trouble.
+    setTimeout(() => {
+      const gl = document.createElement("canvas").getContext("webgl2");
+      const info = gl?.getExtension("WEBGL_debug_renderer_info");
+      const about = [navigator.userAgent, "GPU: " + (gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : "no WebGL 2"), gl ? `texture units ${gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)}, uniform block ${gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE)}, vertex uniforms ${gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)}, texture ${gl.getParameter(gl.MAX_TEXTURE_SIZE)}` : "", `screen ${innerWidth} x ${innerHeight} at ${devicePixelRatio}`].join("\n");
+      const bad = log.filter((l) => !l.startsWith("[info]") && !l.startsWith("[log] INFO") && !/not loaded|Module terminated/.test(l));
+      loading.style.cssText = "display:block;overflow:auto;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;font:12px monospace;padding:12px;color:#222;z-index:9";
+      loading.textContent = "Mendy CAD stopped. Please send a screenshot of this.\n\n" + bad.slice(0, 12).join("\n\n") + "\n\n" + about;
+    }, 300);
+  };
+  document.getElementById("view").addEventListener("contextmenu", (e) => e.preventDefault());
+  // No scrolling mode on the middle button: it rotates the view.
+  document.getElementById("view").addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+  // Bevy leaves its start function with this exception on purpose.
+  const normal = (e) => String(e?.message ?? e).includes("Using exceptions for control flow");
+  addEventListener("error", (e) => { if (!normal(e.error ?? e.message)) fail(e.error ?? e.message); });
+  document.getElementById("view").addEventListener("webglcontextlost", () => fail(new Error("The graphics context was lost (the phone may be out of memory).")));
+  addEventListener("unhandledrejection", (e) => { if (!normal(e.reason)) fail(e.reason); });
+  try {
+    const { default: init, has_unsaved } = await import("./build-59f861f0aebf/mendy-web.js");
+    // Compressed, so that no file is over the 25 MB a host may take (see pack.py).
+    if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old for Mendy CAD. Please update it (Chrome 80, Firefox 113, Safari 16.4 or newer).");
+    const res = await fetch("./build-59f861f0aebf/mendy-web.wasm.gz");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const total = Number(res.headers.get("content-length")) || 0;
+    let got = 0;
+    const reader = res.body.getReader(), parts = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      note.textContent = total ? `Loading… ${Math.min(100, Math.round(got * 100 / total))}% of ${(total / 1048576).toFixed(0)} MB` : `Loading… ${(got / 1048576).toFixed(1)} MB`;
+    }
+    const got_all = new Blob(parts);
+    note.textContent = "Starting…";
+    await new Promise((r) => setTimeout(r, 30));
+    // A server may have unpacked it already.
+    const head = new Uint8Array(await got_all.slice(0, 2).arrayBuffer());
+    const bytes = head[0] === 0x1f && head[1] === 0x8b ? await new Response(got_all.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer() : await got_all.arrayBuffer();
+    try { await init({ module_or_path: bytes }); } catch (e) { if (!normal(e)) throw e; }
+    loading.style.display = "none";
+    addEventListener("beforeunload", (e) => { if (has_unsaved()) e.preventDefault(); });
+  } catch (e) {
+    fail(e);
+  }
+</script>
+</body>
+</html>
