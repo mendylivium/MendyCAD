@@ -165,6 +165,9 @@ fn install(e: Entry) {
         let r = (|| {
             let d = e.downloads.get(system()).ok_or_else(|| format!("{} has no download for {}.", e.name, system()))?;
             let bytes = fetch(&resolve(&d.url))?;
+            if d.size > 0 && bytes.len() as u64 != d.size {
+                return Err(format!("The download of {} was cut short or is not the one the catalog lists ({} bytes, not {}). Nothing was installed.", e.name, bytes.len(), d.size));
+            }
             if !d.sha256.is_empty() && !sha256(&bytes).eq_ignore_ascii_case(&d.sha256) {
                 return Err(format!("The download of {} is not the one the catalog lists (its checksum differs). Nothing was installed.", e.name));
             }

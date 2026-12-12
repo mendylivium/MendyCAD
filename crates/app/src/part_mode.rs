@@ -195,8 +195,6 @@ fn drag_handle(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<Mo
     true
 }
 
-#[derive(Resource, Default)]
-pub struct LastFrameKeys;
 
 /// SolidWorks default shortcuts.
 #[allow(clippy::too_many_arguments)]

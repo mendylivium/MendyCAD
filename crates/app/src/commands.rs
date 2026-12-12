@@ -36,8 +36,6 @@ pub enum ViewRequest {
     Saved(bevy::math::Vec3, bevy::math::Quat, f32),
 }
 
-#[derive(Resource, Default)]
-pub struct ViewRequests(pub Vec<ViewRequest>);
 
 /// Selected sketch (tree or active) usable by a feature.
 fn selected_sketch(cad: &Cad) -> Option<FeatureId> {
@@ -384,7 +382,7 @@ pub fn commit_pm(cad: &mut Cad) {
     let errors = cad.doc.apply_equations();
     if let Some(e) = errors.iter().find(|e| !known.contains(*e)).filter(|_| !pm.links.is_empty()) {
         let msg = e.clone();
-        if let Some(before) = cad.undo.pop() {
+        if let Some(before) = cad.undo.pop_back() {
             cad.doc = before;
         }
         cad.set_status(msg);
@@ -1513,7 +1511,7 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
         let name = format!("{}.mendy", cad.doc.name);
         crate::stored::put(&name, &cad.doc.to_json());
         cad.set_status(format!("Saving {name}…"));
-        cad.dirty_file = false;
+        cad.mark_saved();
         return;
     }
     let path = match (&cad.path, save_as) {
@@ -1526,11 +1524,11 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
         cad.doc.name = stem.to_string();
     }
-    match std::fs::write(&path, cad.doc.to_json()) {
+    match platform::write_atomic(&path, cad.doc.to_json()) {
         Ok(()) => {
             cad.set_status(format!("Saved {}", path.display()));
             cad.path = Some(path);
-            cad.dirty_file = false;
+            cad.mark_saved();
             cad.recent_note = true;
         }
         Err(e) => cad.set_status(format!("Save failed: {e}")),
@@ -1647,7 +1645,7 @@ pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
         return;
     }
     let Some(p) = platform::save_path(name, ext, &cad.doc.name) else { return };
-    let r = export_bytes(cad, &kernel.0, format).and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string()));
+    let r = export_bytes(cad, &kernel.0, format).and_then(|b| platform::write_atomic(&p, b).map_err(|e| e.to_string()));
     match r {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),
@@ -1763,7 +1761,7 @@ pub fn export_flat(cad: &mut Cad, kernel: &KernelRes) {
         return cad.set_status(format!("Downloaded {file}"));
     }
     let Some(p) = platform::save_path("DXF", "dxf", &format!("{}_flat", cad.doc.name)) else { return };
-    match std::fs::write(&p, text) {
+    match platform::write_atomic(&p, text) {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),
     }

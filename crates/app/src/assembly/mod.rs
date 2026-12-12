@@ -1571,7 +1571,7 @@ fn save_external(cad: &mut Cad, comp: u32) {
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
         doc.name = stem.to_string();
     }
-    if let Err(e) = std::fs::write(&path, doc.to_json()) {
+    if let Err(e) = platform::write_atomic(&path, doc.to_json()) {
         cad.set_status(format!("{} was not saved: {e}", path.display()));
         return;
     }
@@ -1946,7 +1946,7 @@ fn write_parts(a: &mut Assembly) -> Result<(), String> {
         }
         if let (true, Some(p)) = (s.dirty, &s.path) {
             let text = s.sub.as_ref().map_or_else(|| s.doc.to_json(), |a| a.to_json());
-            std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;
+            platform::write_atomic(p, text).map_err(|e| format!("{p}: {e}"))?;
         }
         s.dirty = false;
     }
@@ -1995,7 +1995,7 @@ pub fn save(cad: &mut Cad, save_as: bool) {
             cad.set_status(format!("Save failed: {e}"));
             return;
         }
-        match std::fs::write(&path, asm.a.to_json()) {
+        match platform::write_atomic(&path, asm.a.to_json()) {
             Ok(()) => {
                 cad.set_status(format!("Saved {}", path.display()));
                 cad.path = Some(path);
@@ -2204,7 +2204,7 @@ pub fn save_virtual(cad: &mut Cad) -> bool {
         return false;
     }
     if let Some(mut asm) = cad.asm.take() {
-        cad.dirty_file = false;
+        cad.mark_saved();
         keep_part(&mut asm, cad);
         cad.asm = Some(asm);
         cad.set_status("Kept in the assembly; saving the assembly writes it. Save As gives it a file of its own.");

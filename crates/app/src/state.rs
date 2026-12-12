@@ -487,10 +487,13 @@ pub struct Cad {
     pub pm: Option<PmState>,
     pub selection: Vec<Sel>,
     pub hover: Option<Sel>,
-    pub undo: Vec<Document>,
+    pub undo: std::collections::VecDeque<Document>,
     pub redo: Vec<Document>,
     pub path: Option<PathBuf>,
     pub dirty_file: bool,
+    /// The part as it was last saved (or opened): Undo and Redo back to it
+    /// leave nothing to save, away from it something.
+    pub saved_doc: Option<Document>,
     pub status: String,
     pub display: DisplayStyle,
     pub perspective: bool,
@@ -526,7 +529,10 @@ pub struct Cad {
     pub options: Option<Box<crate::prefs_ui::Draft>>,
     /// A question that is open, what was answered so far, and what asked.
     pub prompt: Option<crate::prompt::Prompt>,
-    pub answers: Vec<(String, crate::platform::Answer)>,
+    /// Keyed by the document that was asked (its uid) and what of it.
+    pub answers: Vec<((u64, String), crate::platform::Answer)>,
+    /// This open document, apart from any other with the same name.
+    pub uid: u64,
     pub pending: Option<crate::prompt::Next>,
     pub quit: bool,
     /// How the model looks, and the DisplayManager.
@@ -722,9 +728,13 @@ pub struct Cad {
     pub ghost: Option<std::sync::Arc<BuildOutput>>,
 }
 
+/// Each open document's uid.
+static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl Default for Cad {
     fn default() -> Self {
         Cad {
+            uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             doc: Document { units: crate::prefs::get().units, color: crate::prefs::get().part, ..Document::new("Part1") },
             out: BuildOutput::default(),
             out_version: 0,
@@ -739,10 +749,11 @@ impl Default for Cad {
             pm: None,
             selection: vec![],
             hover: None,
-            undo: vec![],
+            undo: Default::default(),
             redo: vec![],
             path: None,
             dirty_file: false,
+            saved_doc: None,
             status: String::new(),
             display: crate::prefs::get().display(),
             perspective: crate::prefs::get().perspective,
@@ -911,12 +922,22 @@ impl Cad {
             self.dirty_file = true;
             return;
         }
-        self.undo.push(self.doc.clone());
+        // Nothing changed since it was saved or opened: this is that state.
+        if !self.dirty_file {
+            self.saved_doc = Some(self.doc.clone());
+        }
+        self.undo.push_back(self.doc.clone());
         if self.undo.len() > 200 {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
         self.redo.clear();
         self.dirty_file = true;
+    }
+
+    /// The part was written: nothing is left to save.
+    pub fn mark_saved(&mut self) {
+        self.dirty_file = false;
+        self.saved_doc = Some(self.doc.clone());
     }
 
     /// The views saved by name, of the part or the assembly in front.
@@ -962,7 +983,7 @@ impl Cad {
             self.step_assembly(true);
             return;
         }
-        if let Some(d) = self.undo.pop() {
+        if let Some(d) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();
         }
@@ -978,17 +999,23 @@ impl Cad {
             return;
         }
         if let Some(d) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.doc, d));
+            self.undo.push_back(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();
         }
     }
 
     fn after_history_jump(&mut self) {
+        // A snapshot keeps its sketches solved (their reports are cloned
+        // with them); only one never solved, or that failed, is tried again.
         for f in self.doc.features.iter_mut() {
             if let FeatureKind::Sketch { sketch, .. } = &mut f.kind {
-                sketch.solve();
+                if !sketch.report.converged {
+                    sketch.solve();
+                }
             }
         }
+        // Changed or not, as against what was saved.
+        self.dirty_file = self.saved_doc.as_ref() != Some(&self.doc);
         if let Some(s) = &self.sketch {
             if self.doc.get(s.feature).is_none() {
                 self.sketch = None;

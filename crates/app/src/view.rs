@@ -314,7 +314,6 @@ pub struct ModelHit {
     pub edge: usize,
     pub spot: EdgeSpot,
     pub pos: DVec2,
-    pub world: DVec3,
 }
 
 /// Points of an edge worth snapping to.
@@ -368,15 +367,15 @@ fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>
     }
     // Some edges cannot be projected (seen end-on, splines): take the next.
     spots.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, edge, spot, world) in spots {
+    for (_, edge, spot, _) in spots {
         let info = &cad.out.edges[edge];
         if let Some(pos) = reference_point(spot, &info.edge_ref(), &info.fine, f) {
-            return Some(ModelHit { edge, spot, pos, world });
+            return Some(ModelHit { edge, spot, pos });
         }
     }
     edges.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (_, edge, world) = edges.into_iter().find(|e| project_edge(&cad.out.edges[e.1].fine, f).is_ok())?;
-    Some(ModelHit { edge, spot: EdgeSpot::Edge, pos: f.to_local(world), world })
+    Some(ModelHit { edge, spot: EdgeSpot::Edge, pos: f.to_local(world) })
 }
 
 /// Sketch-mode pick of points, entities and dimensions (sketch coords `q`).

@@ -6,7 +6,7 @@
 //! engine (jeepney.rs) goes in as a subassembly.
 //!
 //! The engine's axes: Y up, the crank along Z, the front (fan) towards −Z,
-//! which is the way the jeepney goes. The ground is at y = GROUND.
+//! which is the way the jeepney goes. The ground is at y = −480.
 //!
 //! `MENDY_JEEPNEY=<dir> cargo test -p mendy-cad --lib jeepney_chassis -- --ignored`
 //! (the engine's files must be in <dir> already).
@@ -16,10 +16,8 @@ use serde_json::{Value, json};
 use super::showcase::{Ai, block_between, circle, closed, cyl, v3};
 use crate::state::Cad;
 
-const GROUND: f64 = -480.0;
 /// Wheel centres: height, across, front and rear axles along Z.
 const WY: f64 = -80.0;
-const WX: f64 = 780.0;
 const FA: f64 = -150.0;
 const RA: f64 = 3450.0;
 /// Frame rails: C channels, web outside at x = ±RAIL.

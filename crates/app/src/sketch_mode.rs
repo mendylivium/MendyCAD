@@ -1627,7 +1627,7 @@ fn apply_convert(cad: &mut Cad) {
     let n = shapes.into_iter().filter_map(|(g, r)| sketch_ops::add_converted(sk, g.ok()?, r)).count();
     sk.solve();
     if n == 0 {
-        cad.undo.pop();
+        cad.undo.pop_back();
     }
     finish_tool(cad);
     cad.set_status(match (n, skipped) {
@@ -1646,7 +1646,7 @@ pub fn run_op(cad: &mut Cad, op: impl FnOnce(&mut Sketch) -> Result<bool, String
             true
         }
         Err(e) => {
-            cad.undo.pop();
+            cad.undo.pop_back();
             cad.set_status(e);
             false
         }
@@ -2145,7 +2145,7 @@ pub fn apply_modify(cad: &mut Cad, c: usize, value: f64) -> bool {
             p.pos = pos;
         }
         sk.solve();
-        cad.undo.pop();
+        cad.undo.pop_back();
         cad.doc.links = links;
         cad.set_status("The sketch cannot be solved with that value.");
         return false;
@@ -2665,7 +2665,7 @@ pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
         sk.solve();
         // Points held together already: say so, rather than "over-define".
         let together = cs_points.chunks(2).all(|w| w.len() == 2 && sk.p(w[0]).distance(sk.p(w[1])) < 1e-6);
-        cad.undo.pop();
+        cad.undo.pop_back();
         if !cs_points.is_empty() && together {
             cad.set_status("Those points are coincident already: the relations they have keep them together.");
         } else {

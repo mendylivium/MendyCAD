@@ -1181,6 +1181,10 @@ fn heading(ui: &mut egui::Ui, dir: &Path, plugin: &Plugin, cmd: &PluginCommand) 
             ui.label(egui::RichText::new(&cmd.title).size(17.0).strong());
             let by = if plugin.manifest.author.is_empty() { plugin.manifest.name.clone() } else { format!("{} · {}", plugin.manifest.name, plugin.manifest.author) };
             ui.label(egui::RichText::new(by).weak().size(11.0));
+            let home = &plugin.manifest.homepage;
+            if home.starts_with("https://") || home.starts_with("http://") {
+                ui.hyperlink_to(egui::RichText::new("Homepage").size(11.0), home);
+            }
         });
     });
     if !cmd.about.is_empty() {

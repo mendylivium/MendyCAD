@@ -29,16 +29,20 @@ pub enum Next {
 #[derive(Clone, Debug)]
 pub struct Prompt {
     pub name: String,
+    /// The document asked about: two open with one name are two questions.
+    uid: u64,
     next: Next,
 }
 
-/// Save what has this name? Cancel, as long as it is not known.
+/// Save what has this name, of the document in front? Cancel, as long as
+/// it is not known.
 pub fn ask(cad: &mut Cad, name: &str, next: Next) -> Answer {
-    if let Some(a) = cad.answers.iter().find(|a| a.0 == name) {
+    let key = (cad.uid, name.to_string());
+    if let Some(a) = cad.answers.iter().find(|a| a.0 == key) {
         return a.1;
     }
     let next = cad.pending.clone().unwrap_or(next);
-    cad.prompt = Some(Prompt { name: name.to_string(), next });
+    cad.prompt = Some(Prompt { name: name.to_string(), uid: cad.uid, next });
     Answer::Cancel
 }
 
@@ -48,7 +52,7 @@ pub fn answer(cad: &mut Cad, a: Answer) {
         cad.answers.clear();
         return;
     }
-    cad.answers.push((p.name, a));
+    cad.answers.push(((p.uid, p.name), a));
     match p.next {
         Next::Quit => cad.quit = commands::confirm_discard(cad, Next::Quit),
         Next::NewPart => commands::new_doc(cad),

@@ -405,7 +405,7 @@ pub fn save_sketch_dxf(cad: &mut Cad) {
         return cad.set_status(format!("Downloaded {file}"));
     }
     let Some(p) = platform::save_path("DXF", "dxf", &file) else { return };
-    match std::fs::write(&p, text) {
+    match crate::platform::write_atomic(&p, text) {
         Ok(()) => cad.set_status(format!("Saved {}", p.display())),
         Err(e) => cad.set_status(format!("Not saved: {e}")),
     }

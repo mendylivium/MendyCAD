@@ -154,7 +154,7 @@ fn write(asm: &Asm, p: &Pack) -> Result<String, String> {
 pub fn to_folder(asm: &Asm, p: &Pack, dir: &Path) -> Result<usize, String> {
     let files = asm.a.pack(&asm.a.name, &p.prefix, &p.suffix, &dir.to_string_lossy());
     for (n, t) in &files {
-        std::fs::write(dir.join(n), t).map_err(|e| format!("{n}: {e}"))?;
+        crate::platform::write_atomic(dir.join(n), t).map_err(|e| format!("{n}: {e}"))?;
     }
     Ok(files.len())
 }

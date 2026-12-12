@@ -316,7 +316,7 @@ pub fn write(cad: &mut Cad, kernel: &Kernel, path: &std::path::Path, pdf: bool) 
     let i = dwg.d.active.min(pages.len() - 1);
     cad.drawing = Some(dwg);
     let bytes = if pdf { plot::pdf(&pages) } else { plot::dxf(&pages[i]).into_bytes() };
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    crate::platform::write_atomic(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The sheet in front, laid out.
@@ -558,7 +558,7 @@ pub fn save(cad: &mut Cad, save_as: bool) {
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             dwg.d.name = stem.to_string();
         }
-        match std::fs::write(&path, json(&dwg.d, cad)) {
+        match crate::platform::write_atomic(&path, json(&dwg.d, cad)) {
             Ok(()) => {
                 cad.set_status(format!("Saved {}", path.display()));
                 dwg.path = Some(path);
@@ -615,7 +615,7 @@ fn export(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, what: Output) {
         return;
     }
     let Some(p) = platform::save_path(label, ext, &dwg.d.name) else { return };
-    match std::fs::write(&p, bytes) {
+    match crate::platform::write_atomic(&p, bytes) {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),
     }
@@ -630,7 +630,7 @@ fn save_format(dwg: &Dwg, cad: &mut Cad) {
         return;
     }
     let Some(p) = platform::save_path("Sheet Format", FORMAT_EXT, &dwg.d.name) else { return };
-    match std::fs::write(&p, json) {
+    match crate::platform::write_atomic(&p, json) {
         Ok(()) => cad.set_status(format!("Saved {}", p.display())),
         Err(e) => cad.set_status(format!("Save failed: {e}")),
     }

@@ -473,7 +473,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             cad.checkpoint();
             let (n, left) = mendy_document::repair::fix_all(cad.doc.sketch_mut(id).ok_or("The sketch is gone.")?, t);
             if n == 0 {
-                cad.undo.pop();
+                cad.undo.pop_back();
             }
             let mut v = rebuilt(cad, kernel, usize::MAX)?;
             v["fixed"] = n.into();

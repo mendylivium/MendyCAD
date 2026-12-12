@@ -277,7 +277,9 @@ pub mod tests {
         for t in CUBE {
             b.extend([0; 12]);
             for i in t {
-                corner(i).map(|v| b.extend(v.to_le_bytes()));
+                for v in corner(i) {
+                    b.extend(v.to_le_bytes());
+                }
             }
             b.extend([0, 0]);
         }
@@ -332,7 +334,9 @@ pub mod tests {
         let mut text = "solid x\n".to_string();
         for t in CUBE {
             text += "facet normal 0 0 0\n outer loop\n";
-            t.map(|i| corner(i).map(|v| format!("{v:e}")).join(" ")).map(|v| text += &format!("  vertex {v}\n"));
+            for i in t {
+                text += &format!("  vertex {}\n", corner(i).map(|v| format!("{v:e}")).join(" "));
+            }
             text += " endloop\nendfacet\n";
         }
         cube("stl", text.as_bytes(), 10.0);

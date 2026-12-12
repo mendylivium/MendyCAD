@@ -1412,8 +1412,15 @@ pub fn tree_row(ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, selected
         Color32::from_rgb(20, 20, 20)
     };
     let label = if error { format!("{text}  (!)") } else { text.to_string() };
-    painter.text(pos2(ir.right() + 6.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), col);
-    resp
+    // One line, ended with … where the tree is too narrow; the whole name
+    // shows on hover then.
+    let left = ir.right() + 6.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), FontId::proportional(13.0), col);
+    job.wrap = egui::text::TextWrapping { max_width: (rect.right() - left - 4.0).max(8.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let elided = galley.elided;
+    painter.galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, col);
+    if elided { resp.on_hover_text(label) } else { resp }
 }
 
 fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {

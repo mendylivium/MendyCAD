@@ -114,6 +114,8 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             ortho(0.25),
             Msaa::Sample4,
             bevy::core_pipeline::tonemapping::Tonemapping::None,
+            // Colors as they are: no tonemapping, so no dithering to go with it.
+            bevy::render::view::DebandDither::Disabled,
             Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
             CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![] },
         ))
@@ -146,10 +148,6 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
 #[derive(Component)]
 pub struct Background;
 
-/// Logical-pixel rect of the 3D viewport inside the window.
-pub fn viewport_rect(layout: &UiLayout) -> Rect {
-    layout.viewport
-}
 
 pub fn update_viewport(layout: Res<UiLayout>, window: Single<&Window, With<PrimaryWindow>>, mut cams: Query<&mut Camera, With<CadCamera>>) {
     let Ok(mut cam) = cams.single_mut() else { return };

@@ -709,7 +709,7 @@ fn export_3mf(ws: &mut PrintWs, cad: &mut Cad) {
             Some(mendy_document::export::MeshBody { name: i.name.clone(), points, triangles: m.triangles })
         })
         .collect();
-    match std::fs::write(&to, mendy_document::export::three_mf(&bodies)) {
+    match crate::platform::write_atomic(&to, mendy_document::export::three_mf(&bodies)) {
         Ok(_) => cad.status = format!("Saved {} (the parts as they lie on the plate).", to.display()),
         Err(e) => cad.status = format!("Cannot save {}: {e}", to.display()),
     }

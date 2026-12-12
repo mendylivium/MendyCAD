@@ -169,7 +169,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             match done {
                 Ok(()) => after(cad, "Fixed.".into()),
                 Err(e) => {
-                    cad.undo.pop();
+                    cad.undo.pop_back();
                     note(cad, e);
                 }
             }
@@ -178,7 +178,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             cad.checkpoint();
             let (n, left) = cad.active_sketch_mut().map_or((0, vec![]), |s| repair::fix_all(s, tolerance));
             if n == 0 {
-                cad.undo.pop();
+                cad.undo.pop_back();
             }
             after(cad, format!("{n} fixed, {} left.", left.len()));
         }

@@ -529,7 +529,7 @@ pub fn follow(cad: &mut crate::state::Cad) {
             // The first one holds the document from before the message.
             let first = cad.undo[start].clone();
             cad.undo.truncate(start);
-            cad.undo.push(first);
+            cad.undo.push_back(first);
         }
         c.seen = Some((cad.doc.clone(), cad.undo.len()));
         return;

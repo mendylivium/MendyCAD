@@ -1789,7 +1789,7 @@ fn design_drawer_cabinet() {
     let out = std::env::var("DRAWER_OUT").unwrap_or_else(|_| std::env::temp_dir().join("drawer").to_string_lossy().into_owned());
     let _ = std::fs::create_dir_all(&out);
     let mut r = Rig::new();
-    let mut step = |r: &mut Rig, tool: &str, args: serde_json::Value| -> serde_json::Value {
+    let step = |r: &mut Rig, tool: &str, args: serde_json::Value| -> serde_json::Value {
         let mut k = r.0.remove_non_send::<KernelRes>().unwrap();
         let v = crate::mcp::perform(r.cad(), &mut k.0, tool, &args);
         r.0.insert_non_send(k);
@@ -2185,7 +2185,7 @@ fn slow_feature_skipped_or_rolled_back_while_opening() {
             assert_eq!(cad.doc.rollback, Some(i));
         }
         // Undo brings it back as it was.
-        assert_eq!(cad.undo.last().map(|d| d.features[i].suppressed), Some(false));
+        assert_eq!(cad.undo.back().map(|d| d.features[i].suppressed), Some(false));
         assert!(cad.dirty_file);
     }
 }
@@ -2241,4 +2241,80 @@ fn pictures_of_other_kinds() {
     assert!(crate::looks_ui::picture(webp).unwrap_err().contains("WebP"));
     assert!(crate::looks_ui::picture(b"GIF89a").unwrap_err().contains("PNG or JPEG"));
     assert!(crate::looks_ui::picture(b"hello").is_err());
+}
+
+/// Undo after Save leaves something to save; back at the saved state
+/// (Undo or Redo) there is nothing.
+#[test]
+fn undo_and_redo_know_what_was_saved() {
+    let dir = std::env::temp_dir().join(format!("mendy-undo-saved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = Rig::new();
+    r.cad().home = false;
+    r.cad().checkpoint();
+    r.cad().doc.color = [0.1, 0.2, 0.3];
+    r.cad().path = Some(dir.join("u.mendy"));
+    commands::save_doc(r.cad(), false);
+    assert!(!r.cad().dirty_file);
+    r.cad().undo();
+    assert!(r.cad().dirty_file, "before the save: there is something to save");
+    r.cad().redo();
+    assert!(!r.cad().dirty_file, "the saved state again");
+    r.cad().checkpoint();
+    r.cad().doc.color = [0.4, 0.5, 0.6];
+    assert!(r.cad().dirty_file);
+    r.cad().undo();
+    assert!(!r.cad().dirty_file, "the change undone: as saved");
+    // Never saved: every state may need saving.
+    let mut r = Rig::new();
+    r.cad().home = false;
+    r.cad().dirty_file = true;
+    r.cad().checkpoint();
+    r.cad().doc.color = [0.1, 0.2, 0.3];
+    r.cad().undo();
+    assert!(r.cad().dirty_file);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two open documents with one name are asked about one by one.
+#[test]
+fn same_names_are_asked_apart() {
+    use crate::platform::Answer;
+    use crate::prompt::{Next, answer};
+    let mut r = Rig::new();
+    r.cad().home = false;
+    r.cad().doc.name = "Part1".into();
+    r.cad().dirty_file = true;
+    commands::fresh_doc(r.cad());
+    r.cad().doc.name = "Part1".into();
+    r.cad().dirty_file = true;
+    assert_eq!(r.cad().tabs.len(), 1);
+    assert!(!commands::confirm_discard(r.cad(), Next::Quit));
+    answer(r.cad(), Answer::Discard);
+    assert!(!r.cad().quit && r.cad().prompt.as_ref().is_some_and(|p| p.name == "Part1"), "the other Part1 is asked too");
+    answer(r.cad(), Answer::Cancel);
+    assert!(!r.cad().quit);
+}
+
+/// A save that cannot be written leaves the file there was.
+#[test]
+fn saving_is_all_or_nothing() {
+    let dir = std::env::temp_dir().join(format!("mendy-atomic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.mendy");
+    std::fs::write(&f, "old").unwrap();
+    crate::platform::write_atomic(&f, "new").unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 1, "nothing left beside it: {left:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let failed = crate::platform::write_atomic(&f, "newer");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new", "the old file is whole");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -562,7 +562,7 @@ fn export_file(cad: &mut Cad) {
         return;
     }
     let Some(path) = crate::platform::save_path("Equations", "txt", &name) else { return };
-    match std::fs::write(&path, cad.doc.export_equations()) {
+    match crate::platform::write_atomic(&path, cad.doc.export_equations()) {
         Ok(()) => cad.set_status(format!("Exported {}", path.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),
     }

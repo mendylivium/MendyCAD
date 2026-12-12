@@ -1701,7 +1701,7 @@ pub fn fully_define(cad: &mut Cad) {
     let n = define::fully_define(sk);
     let done = sk.state() == DefinitionState::FullyDefined;
     if n == 0 {
-        cad.undo.pop();
+        cad.undo.pop_back();
     }
     cad.set_status(format!("{n} relations and dimensions added. {}", if done { "The sketch is fully defined." } else { "Some geometry is still free." }));
 }

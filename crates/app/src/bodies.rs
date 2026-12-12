@@ -214,7 +214,7 @@ pub fn save(cad: &mut Cad, d: &SaveBodies) -> Result<(), String> {
         if platform::WEB {
             platform::download(&path.to_string_lossy(), text.as_bytes());
         } else {
-            std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::platform::write_atomic(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     if d.assembly && d.open {
