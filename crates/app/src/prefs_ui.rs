@@ -288,7 +288,7 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             ui.checkbox(&mut p.relations, "Sketch relations");
             ui.checkbox(&mut p.origin, "Origin");
             ui.checkbox(&mut p.triad, "Reference triad");
-            ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid on the Top Plane, under the model");
+            ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid on the plane of the sketch being drawn, or of the last one; with no sketch yet, the Front Plane (XY)");
             ui.checkbox(&mut p.view_cube, "View cube").on_hover_text("A cube with the axes in the lower left of the view, in place of the triad; click a face to look at it");
             head(ui, "Graphics");
             ui.checkbox(&mut p.antialias, "Anti-aliasing (smooth edges)").on_hover_text("Turn it off on slow computers");

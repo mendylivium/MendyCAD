@@ -29,7 +29,7 @@ pub struct Prefs {
     pub relations: bool,
     pub triad: bool,
     pub origin: bool,
-    /// A grid on the floor (the Top Plane).
+    /// A grid on the plane one sketches on (`view_aids::grid_plane`).
     pub floor_grid: bool,
     /// A cube in the corner that shows and turns the view.
     pub view_cube: bool,

@@ -4766,6 +4766,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         crate::mcp::window(ctx, cad);
         crate::ai::window(ctx, cad);
         crate::ai::attach::window(ctx, cad, vi);
+        crate::updater::window(ctx, cad, crate::topbar::DOWNLOAD);
     }
     if cad.orientation_popup {
         let mut open = true;

@@ -329,7 +329,10 @@ pub fn navigate(
     let was_perspective = matches!(*proj, Projection::Perspective(_));
     if was_perspective != cam.eye.is_some() {
         // Keep the edges just in front of their faces in both projections.
-        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = if cam.eye.is_some() { -0.0003 } else { -0.00001 };
+        let bias = if cam.eye.is_some() { -0.0003 } else { -0.00001 };
+        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = bias;
+        // The grid on a face being sketched on, likewise.
+        gizmos.config_mut::<crate::view_aids::FloorGrid>().0.depth_bias = bias;
     }
     tf.translation = cam.target - cam.forward() * cam.eye.unwrap_or(BACKOFF);
     tf.rotation = cam.rot;

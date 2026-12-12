@@ -11,7 +11,7 @@ use crate::state::Cad;
 const INK: Color32 = Color32::from_rgb(60, 60, 60);
 const BLUE: Color32 = Color32::from_rgb(0, 102, 204);
 const ISSUES: &str = "https://github.com/mendylivium/MendyCAD/issues/new";
-const DOWNLOAD: &str = "https://cad.mendyfi.site/#download";
+pub const DOWNLOAD: &str = "https://cad.mendyfi.site/#download";
 pub const SEARCH_W: f32 = 210.0;
 
 /// The newest release: not asked yet, being asked, its version, or unknown.
@@ -39,7 +39,12 @@ fn check() {
                     .ok()
                     .and_then(|mut r| r.body_mut().read_to_string().ok())
                     .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .and_then(|v| v["tag_name"].as_str().map(|s| s.trim_start_matches('v').to_string()));
+                    .and_then(|v| crate::updater::parse(&v))
+                    .map(|r| {
+                        let v = r.version.clone();
+                        crate::updater::remember(r);
+                        v
+                    });
                 *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(got.map_or(Latest::Unknown, Latest::Is));
             });
         }
@@ -79,11 +84,14 @@ pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
         return;
     }
     check();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ours = crate::updater::ours();
+    #[cfg(target_arch = "wasm32")]
     let ours = env!("CARGO_PKG_VERSION");
     let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let update = matches!(&latest, Some(Latest::Is(v)) if newer(v, ours));
     let (text, tip) = match &latest {
-        Some(Latest::Is(v)) if update => (format!("{v} ↑"), format!("Mendy CAD {v} is out; this is {ours}. Click for the download page.")),
+        Some(Latest::Is(v)) if update => (v.clone(), format!("Mendy CAD {v} is out; this is {ours}. Click to update.")),
         Some(Latest::Is(_)) => (ours.to_string(), format!("Mendy CAD {ours} is the newest version.")),
         Some(Latest::Asking) | None => (ours.to_string(), "Looking for a newer version…".to_string()),
         Some(Latest::Unknown) => (ours.to_string(), "Whether a newer version is out is not known (offline?). Click for the download page.".to_string()),
@@ -98,8 +106,27 @@ pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
         Color32::TRANSPARENT
     };
     ui.painter().rect(v, 3.0, fill, if update { Stroke::NONE } else { Stroke::new(1.0, Color32::from_rgb(200, 204, 210)) }, egui::StrokeKind::Inside);
-    ui.painter().text(v.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), if update { Color32::WHITE } else { INK });
+    if update {
+        // The version and an arrow up, drawn: the font has no arrow.
+        let p = ui.painter();
+        let galley = p.layout_no_wrap(text, FontId::proportional(11.5), Color32::WHITE);
+        let w = galley.size().x + 10.0;
+        let left = v.center().x - w / 2.0;
+        let (ax, cy) = (left + w - 3.0, v.center().y);
+        p.galley(pos2(left, cy - galley.size().y / 2.0), galley, Color32::WHITE);
+        let s = Stroke::new(1.3, Color32::WHITE);
+        p.line_segment([pos2(ax, cy + 4.5), pos2(ax, cy - 4.0)], s);
+        p.line_segment([pos2(ax - 3.0, cy - 1.0), pos2(ax, cy - 4.0)], s);
+        p.line_segment([pos2(ax + 3.0, cy - 1.0), pos2(ax, cy - 4.0)], s);
+    } else {
+        ui.painter().text(v.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), INK);
+    }
     if resp.on_hover_text(tip).clicked() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if update {
+            crate::updater::ask(ui.ctx(), DOWNLOAD);
+            return;
+        }
         ui.ctx().open_url(egui::OpenUrl::new_tab(DOWNLOAD));
     }
 }

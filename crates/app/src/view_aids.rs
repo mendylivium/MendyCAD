@@ -1,5 +1,5 @@
 //! Aids in the 3D view that are off unless asked for (System Options >
-//! Display): a grid on the floor (the Top Plane), and a view cube with the
+//! Display): a grid on the plane one sketches on, and a view cube with the
 //! triad's axes, whose faces turn the view to them.
 
 use bevy::gizmos::config::GizmoConfigGroup;
@@ -57,9 +57,30 @@ fn grid_fade(d: f32, start: f32, end: f32) -> f32 {
     }
 }
 
-/// The floor grid on the Top Plane, around what is looked at, as in other
-/// CAD programs: cells of a power of ten of millimeters with finer cells in
-/// them, which grow into the main cells as one zooms in. Its lines are a
+/// The plane the grid lies on, so that it follows where one draws: the
+/// sketch's while one is open, else that of the last sketch built, else
+/// the XY plane (the Front Plane). Its origin, the two ways its lines run,
+/// and its normal.
+fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
+    let last = || {
+        let built = cad.doc.rollback.unwrap_or(cad.doc.features.len()).min(cad.doc.features.len());
+        cad.doc.features[..built].iter().rev().filter(|f| !f.suppressed && matches!(f.kind, mendy_document::FeatureKind::Sketch { .. })).find_map(|f| cad.out.frames.get(&f.id).copied())
+    };
+    let frame = cad.sketch.as_ref().map(|s| s.frame).or_else(last);
+    if let Some(f) = frame {
+        let (x, y) = (f.x.as_vec3().normalize_or_zero(), f.y.as_vec3().normalize_or_zero());
+        let n = x.cross(y).normalize_or_zero();
+        if n != Vec3::ZERO {
+            return (f.origin.as_vec3(), x, y, n);
+        }
+    }
+    (Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z)
+}
+
+/// The floor grid, around what is looked at, as in other CAD programs:
+/// cells of a power of ten of millimeters with finer cells in them, which
+/// grow into the main cells as one zooms in. It lies on the plane of the
+/// sketch (`grid_plane`), square to the sketch's origin. Its lines are a
 /// shade off the background, and it fades out away from the middle.
 pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
     let p = crate::prefs::get();
@@ -68,35 +89,36 @@ pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
     }
     let px = vi.px().max(1e-6) as f32;
     let fwd = vi.forward();
-    // The floor stretches as it is seen at a slant: the grid reaches as far
+    let (origin, ax, ay, n) = grid_plane(&cad);
+    // The plane stretches as it is seen at a slant: the grid reaches as far
     // on it as the view is wide.
-    let slant = fwd.y.abs().max(0.25);
+    let facing = fwd.dot(n);
+    let slant = facing.abs().max(0.25);
     let reach = vi.viewport.height().max(1.0) * 0.5 * px / slant;
     let (start, end) = (0.6 * reach, 2.2 * reach);
     // The middle: where the line of sight through the target meets the
-    // floor, or below the target when looking along it.
-    let mut mid = Vec3::new(vi.target.x, 0.0, vi.target.z);
-    if fwd.y.abs() > 0.15 {
-        mid = vi.target + fwd * (-vi.target.y / fwd.y).clamp(-reach, reach);
-        mid.y = 0.0;
-    }
+    // plane, or the target dropped onto it when looking along it.
+    let height = (vi.target - origin).dot(n);
+    let mid = if facing.abs() > 0.15 { vi.target + fwd * (-height / facing).clamp(-reach, reach) } else { vi.target };
+    let mid = mid - n * (mid - origin).dot(n);
     // A shade off the background: darker on a light one, lighter on a dark.
     let bg = (Vec3::from(p.top) + Vec3::from(p.bottom)) * 0.5;
     let light = bg.dot(Vec3::new(0.2126, 0.7152, 0.0722)) > 0.45;
     let ink = if light { Vec3::new(0.10, 0.14, 0.22) } else { Vec3::new(0.86, 0.89, 0.95) };
     let (minor_a, major_a) = if light { (0.16, 0.32) } else { (0.12, 0.25) };
     let (step, t) = grid_level(px);
-    let first_last = |c: f32| (((c - end) / step).ceil() as i64, ((c + end) / step).floor() as i64);
-    // Lines along X spaced in Z, then along Z spaced in X.
-    for (dir, off) in [(Vec3::X, Vec3::Z), (Vec3::Z, Vec3::X)] {
-        let c0 = mid.dot(off);
-        let (first, last) = first_last(c0);
+    // Lines along one way, spaced along the other, from the plane's origin.
+    for (dir, off) in [(ax, ay), (ay, ax)] {
+        let c0 = (mid - origin).dot(off);
+        let along0 = (mid - origin).dot(dir);
+        let (first, last) = (((c0 - end) / step).ceil() as i64, ((c0 + end) / step).floor() as i64);
         if last - first > 1600 {
             continue;
         }
         for k in first..=last {
             let (w, m) = grid_weight(k, t);
             let a = w * (minor_a + (major_a - minor_a) * m);
+            // From the middle, across the lines.
             let c = k as f32 * step - c0;
             let half = (end * end - c * c).max(0.0).sqrt();
             if a < 0.003 || half <= 0.0 {
@@ -112,7 +134,8 @@ pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
                     ((d * d - c * c).max(0.0).sqrt(), a * grid_fade(d, start, end))
                 })
                 .collect();
-            let at = |u: f32, a: f32| (mid + off * c + dir * u, Color::srgba(ink.x, ink.y, ink.z, a));
+            let base = origin + off * (k as f32 * step) + dir * along0;
+            let at = |u: f32, a: f32| (base + dir * u, Color::srgba(ink.x, ink.y, ink.z, a));
             let mut pts: Vec<(Vec3, Color)> = rim.iter().rev().map(|&(u, a)| at(-u, a)).collect();
             if solid > 0.0 {
                 pts.push(at(-solid, a));
