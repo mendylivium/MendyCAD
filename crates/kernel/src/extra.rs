@@ -268,7 +268,9 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
-        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} => sheet::apply(doc, f, e, state),
+        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::ConvertSheet { .. } => sheet::apply(doc, f, e, state),
+        Extra::Dome { faces, height, reverse, elliptical } => crate::dome::dome(state, faces, *height, *reverse, *elliptical),
+        Extra::TabSlot { edge, face, count, length, height, clearance, through } => crate::dome::tab_slot(state, edge, face, *count, *length, *height, *clearance, *through),
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
         Extra::Flex { .. } => flex::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),

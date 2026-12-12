@@ -253,6 +253,14 @@ pub fn show_pdf(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+/// Seconds since 1970 (UTC), in the browser too.
+pub fn unix_secs() -> f64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    #[cfg(target_arch = "wasm32")]
+    return HOST.get().map_or(0.0, |h| (h.now)());
+}
+
 /// The date, as 2026-11-30.
 pub fn today() -> String {
     // The local date, not that of Greenwich.

@@ -172,6 +172,160 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// A body for IFC: its triangles, color (sRGB, 0..1) and material name.
+#[derive(Clone, Debug)]
+pub struct IfcBody {
+    pub mesh: MeshBody,
+    pub color: [f32; 3],
+    pub transparency: f32,
+    pub material: String,
+}
+
+/// An IFC GlobalId: 128 bits in 22 characters of IFC's own base 64.
+pub fn ifc_guid(seed: &str) -> String {
+    const ABC: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+    // FNV-1a twice, with different starts: enough to tell elements apart.
+    let fnv = |start: u64| seed.bytes().fold(start, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+    let n = ((fnv(0xcbf2_9ce4_8422_2325) as u128) << 64) | fnv(0x8422_2325_cbf2_9ce4) as u128;
+    let mut out = String::with_capacity(22);
+    out.push(ABC[(n >> 126) as usize] as char);
+    for k in (0..21).rev() {
+        out.push(ABC[((n >> (k * 6)) & 63) as usize] as char);
+    }
+    out
+}
+
+/// Text as IFC (ISO 10303-21) writes it: quotes doubled, and what is not
+/// plain ASCII as UTF-16 in \X2\ … \X0\.
+fn ifc_text(t: &str) -> String {
+    let mut s = String::from("'");
+    let mut wide: Vec<u16> = vec![];
+    let flush = |s: &mut String, wide: &mut Vec<u16>| {
+        if !wide.is_empty() {
+            *s += "\\X2\\";
+            wide.iter().for_each(|u| *s += &format!("{u:04X}"));
+            *s += "\\X0\\";
+            wide.clear();
+        }
+    };
+    for c in t.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut s, &mut wide);
+            match c {
+                '\'' => s += "''",
+                '\\' => s += "\\\\",
+                c => s.push(c),
+            }
+        } else if !c.is_control() {
+            let mut b = [0u16; 2];
+            wide.extend_from_slice(c.encode_utf16(&mut b));
+        }
+    }
+    flush(&mut s, &mut wide);
+    s + "'"
+}
+
+/// A real as IFC wants it: always with a point.
+fn ifc_real(x: f64) -> String {
+    let s = num(x);
+    if s.contains('.') { s } else { s + "." }
+}
+
+/// An IFC4 file (Reference View) for BIM programs such as Revit, ArchiCAD
+/// or BlenderBIM: each body a building element proxy (a Generic Model in
+/// Revit) of triangles, in millimetres, with its color and material, on
+/// one storey, Z up. `secs` is when it is written, since 1970.
+pub fn ifc(project: &str, bodies: &[IfcBody], secs: u64, version: &str) -> String {
+    let stamp = &ifc_stamp(secs);
+    let mut lines: Vec<String> = vec![];
+    let mut add = |e: String| {
+        lines.push(e);
+        format!("#{}", lines.len())
+    };
+    let guid = |what: &str| ifc_text(&ifc_guid(&format!("{project}/{stamp}/{what}")));
+    let person = add("IFCPERSON($,'Unknown',$,$,$,$,$,$)".into());
+    let org = add("IFCORGANIZATION($,'Mendy CAD',$,$,$)".into());
+    let po = add(format!("IFCPERSONANDORGANIZATION({person},{org},$)"));
+    let app = add(format!("IFCAPPLICATION({org},{},'Mendy CAD','MendyCAD')", ifc_text(version)));
+    let owner = add(format!("IFCOWNERHISTORY({po},{app},$,.ADDED.,$,$,$,{secs})"));
+    let units: Vec<String> = ["IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)", "IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.)", "IFCSIUNIT(*,.VOLUMEUNIT.,$,.CUBIC_METRE.)", "IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)"].iter().map(|u| add(u.to_string())).collect();
+    let units = add(format!("IFCUNITASSIGNMENT(({}))", units.join(",")));
+    let origin = add("IFCCARTESIANPOINT((0.,0.,0.))".into());
+    let axes = add(format!("IFCAXIS2PLACEMENT3D({origin},$,$)"));
+    let north = add("IFCDIRECTION((0.,1.))".into());
+    let model = add(format!("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,{axes},{north})"));
+    let body_ctx = add(format!("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,{model},$,.MODEL_VIEW.,$)"));
+    let name = ifc_text(project);
+    let proj = add(format!("IFCPROJECT({},{owner},{name},$,$,$,$,({model}),{units})", guid("project")));
+    let site_at = add(format!("IFCLOCALPLACEMENT($,{axes})"));
+    let site = add(format!("IFCSITE({},{owner},'Site',$,$,{site_at},$,$,.ELEMENT.,$,$,$,$,$)", guid("site")));
+    let building_at = add(format!("IFCLOCALPLACEMENT({site_at},{axes})"));
+    let building = add(format!("IFCBUILDING({},{owner},{name},$,$,{building_at},$,$,.ELEMENT.,$,$,$)", guid("building")));
+    let storey_at = add(format!("IFCLOCALPLACEMENT({building_at},{axes})"));
+    let storey = add(format!("IFCBUILDINGSTOREY({},{owner},'Level 1',$,$,{storey_at},$,$,.ELEMENT.,0.)", guid("storey")));
+    for (i, (a, b)) in [(&proj, &site), (&site, &building), (&building, &storey)].into_iter().enumerate() {
+        add(format!("IFCRELAGGREGATES({},{owner},$,$,{a},({b}))", guid(&format!("aggregate{i}"))));
+    }
+    let mut elements = vec![];
+    let mut materials: Vec<(String, String, Vec<String>)> = vec![];
+    for (i, b) in bodies.iter().enumerate() {
+        if b.mesh.triangles.is_empty() {
+            continue;
+        }
+        // Y is up here, as in SolidWorks; Z is up in IFC and Revit. A turn
+        // about X keeps the model upright, its front looking south.
+        let pts: Vec<String> = b.mesh.points.iter().map(|p| format!("({},{},{})", ifc_real(p.x), ifc_real(-p.z), ifc_real(p.y))).collect();
+        let list = add(format!("IFCCARTESIANPOINTLIST3D(({}))", pts.join(",")));
+        let tris: Vec<String> = b.mesh.triangles.iter().map(|t| format!("({},{},{})", t[0] + 1, t[1] + 1, t[2] + 1)).collect();
+        let set = add(format!("IFCTRIANGULATEDFACESET({list},$,.T.,({}),$)", tris.join(",")));
+        let [r, g, bl] = b.color.map(|c| ifc_real(c.clamp(0.0, 1.0) as f64));
+        let colour = add(format!("IFCCOLOURRGB($,{r},{g},{bl})"));
+        let shading = add(format!("IFCSURFACESTYLESHADING({colour},{})", ifc_real(b.transparency.clamp(0.0, 1.0) as f64)));
+        let style = add(format!("IFCSURFACESTYLE({},.BOTH.,({shading}))", ifc_text(&b.material)));
+        add(format!("IFCSTYLEDITEM({set},({style}),$)"));
+        let rep = add(format!("IFCSHAPEREPRESENTATION({body_ctx},'Body','Tessellation',({set}))"));
+        let shape = add(format!("IFCPRODUCTDEFINITIONSHAPE($,$,({rep}))"));
+        let at = add(format!("IFCLOCALPLACEMENT({storey_at},{axes})"));
+        let element = add(format!("IFCBUILDINGELEMENTPROXY({},{owner},{},$,$,{at},{shape},$,.NOTDEFINED.)", guid(&format!("body{i}/{}", b.mesh.name)), ifc_text(&b.mesh.name)));
+        match materials.iter_mut().find(|m| m.0 == b.material) {
+            Some(m) => m.2.push(element.clone()),
+            None => materials.push((b.material.clone(), String::new(), vec![element.clone()])),
+        }
+        elements.push(element);
+    }
+    if !elements.is_empty() {
+        add(format!("IFCRELCONTAINEDINSPATIALSTRUCTURE({},{owner},$,$,({}),{storey})", guid("contained"), elements.join(",")));
+    }
+    for (k, m) in materials.iter_mut().enumerate() {
+        m.1 = add(format!("IFCMATERIAL({},$,$)", ifc_text(&m.0)));
+        add(format!("IFCRELASSOCIATESMATERIAL({},{owner},$,$,({}),{})", guid(&format!("material{k}")), m.2.join(","), m.1));
+    }
+    let mut s = String::from("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');\n");
+    s += &format!("FILE_NAME({},'{stamp}',(''),(''),'Mendy CAD {version}','Mendy CAD','');\n", ifc_text(&format!("{project}.ifc")));
+    s += "FILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n";
+    for (i, l) in lines.iter().enumerate() {
+        s += &format!("#{}={l};\n", i + 1);
+    }
+    s + "ENDSEC;\nEND-ISO-10303-21;\n"
+}
+
+/// The time as IFC writes it, from seconds since 1970 (UTC).
+pub fn ifc_stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Howard Hinnant's days to civil date.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +361,32 @@ mod tests {
             }
         }
         assert!(edges.values().all(|n| *n == 2));
+    }
+
+    #[test]
+    fn ifc_is_whole() {
+        let body = IfcBody { mesh: cube(), color: [0.8, 0.2, 0.1], transparency: 0.0, material: "Steel".into() };
+        let text = ifc("Bracket – A's", &[body.clone(), IfcBody { material: "Steel".into(), ..body }], 1_797_033_600, "0.9.6");
+        assert!(text.starts_with("ISO-10303-21;") && text.trim_end().ends_with("END-ISO-10303-21;"));
+        assert!(text.contains("FILE_SCHEMA(('IFC4'))"));
+        assert!(text.contains("'2026-12-12T00:00:00'"));
+        assert!(text.contains("'Bracket \\X2\\2013\\X0\\ A''s'"));
+        assert_eq!(text.matches("IFCBUILDINGELEMENTPROXY(").count(), 2);
+        assert_eq!(text.matches("IFCTRIANGULATEDFACESET(").count(), 2);
+        assert_eq!(text.matches("IFCMATERIAL(").count(), 1);
+        // Every reference is to a line there is.
+        let n = text.lines().filter(|l| l.starts_with('#')).count();
+        for l in text.lines().filter(|l| l.starts_with('#')) {
+            let body = l.split_once('=').unwrap().1;
+            for r in body.split('#').skip(1) {
+                let k: usize = r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap();
+                assert!(k >= 1 && k <= n, "{l}");
+            }
+        }
+        // GlobalIds are 22 characters and differ.
+        let ids: Vec<&str> = text.lines().filter(|l| l.contains("IFCBUILDINGELEMENTPROXY")).map(|l| &l[l.find("('").unwrap_or(0)..]).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ifc_guid("x").len(), 22);
+        assert!(ifc_guid("x").chars().next().unwrap() <= '3');
     }
 }

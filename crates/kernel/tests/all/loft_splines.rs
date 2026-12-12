@@ -21,7 +21,7 @@ fn ellipse(first: usize, reverse: bool, extra: bool) -> Sketch {
         pts.reverse();
     }
     let points = pts.into_iter().map(|p| s.add_point(p)).collect();
-    s.splines.push(SplineData { points, closed: true });
+    s.splines.push(SplineData::new(points, true));
     let id = s.splines.len() - 1;
     s.add_entity(EntityKind::Spline { id }, false);
     s

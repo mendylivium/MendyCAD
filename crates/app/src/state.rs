@@ -584,6 +584,10 @@ pub struct Cad {
     /// Sketch-space cursor position (status bar).
     pub cursor_sk: Option<DVec2>,
     pub rename: Option<(FeatureId, String)>,
+    /// A folder of the tree being renamed: its place, and the text.
+    pub folder_rename: Option<(usize, String)>,
+    /// Features copied (Ctrl+C), to paste (Ctrl+V).
+    pub clip_features: Vec<mendy_document::Feature>,
     pub view_requests: Vec<crate::commands::ViewRequest>,
     /// Sketch command pressed with nothing selected: waiting for a plane.
     pub awaiting_sketch_plane: bool,
@@ -797,6 +801,8 @@ impl Default for Cad {
             scene_drag: None,
             cursor_sk: None,
             rename: None,
+            folder_rename: None,
+            clip_features: vec![],
             view_requests: vec![],
             awaiting_sketch_plane: false,
             zoom_step: 1.0,

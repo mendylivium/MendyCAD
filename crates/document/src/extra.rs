@@ -295,6 +295,11 @@ pub enum ExtraKind {
     LipGroove,
     MoveFace,
     ProjectedCurve,
+    Dome,
+    TabSlot,
+    SweptFlange,
+    ClosedCorner,
+    ConvertSheet,
 }
 
 /// How Move Face moves the faces.
@@ -516,6 +521,23 @@ pub enum Extra {
     LipGroove { face: Option<crate::document::FaceRef>, lip: bool, height: f64, width: f64, clearance: f64 },
     /// Move Face: faces of a solid offset, moved or turned, the faces around them following.
     MoveFace { faces: Vec<FaceRef>, how: FaceMove, distance: f64, reverse: bool, delta: DVec3, axis: Option<AxisRef>, angle_deg: f64 },
+    /// A dome on flat faces, `height` high: round, or the shape of half an
+    /// ellipse on a round face. `reverse` presses it in.
+    Dome { faces: Vec<FaceRef>, height: f64, reverse: bool, elliptical: bool },
+    /// Tabs along an edge of one body where it stands on a face of another,
+    /// `count` of them spaced evenly, and slots cut for them in that body,
+    /// `clearance` larger all round (through it, or as deep as the tabs).
+    TabSlot { edge: Option<EdgeRef>, face: Option<FaceRef>, count: f64, length: f64, height: f64, clearance: f64, through: bool },
+    /// Sheet metal: an open profile of lines carried along edges of the sheet,
+    /// a flange for each line and a bend at each corner.
+    SweptFlange { sketch: FeatureId, edges: Vec<EdgeRef>, radius: Option<f64>, place: FlangePlace, reverse: bool },
+    /// Sheet metal: flanges beside the picked faces run on to the flanges
+    /// they meet at a corner, `gap` apart.
+    ClosedCorner { faces: Vec<FaceRef>, gap: f64 },
+    /// Sheet metal from a solid with thin flat walls of one thickness (a
+    /// shelled box): the wall of the fixed face stays, sharp corners between
+    /// walls become bends, and other corners are ripped `gap` wide.
+    ConvertSheet { face: Option<FaceRef>, radius: f64, k: f64, gap: f64 },
 }
 
 /// The chains of a 3D sketch, each a list of points.
@@ -594,6 +616,11 @@ impl ExtraKind {
             ExtraKind::Vent => "Vent",
             ExtraKind::LipGroove => "Lip/Groove",
             ExtraKind::MoveFace => "Move Face",
+            ExtraKind::Dome => "Dome",
+            ExtraKind::TabSlot => "Tab and Slot",
+            ExtraKind::SweptFlange => "Swept Flange",
+            ExtraKind::ClosedCorner => "Closed Corner",
+            ExtraKind::ConvertSheet => "Convert to Sheet Metal",
         }
     }
 
@@ -647,6 +674,11 @@ impl ExtraKind {
             ExtraKind::Vent => Extra::Vent { face: None, at: DVec3::ZERO, angle_deg: 0.0, width: 30.0, length: 20.0, slot: 2.0, rib: 2.0, depth: 0.0 },
             ExtraKind::LipGroove => Extra::LipGroove { face: None, lip: true, height: 1.5, width: 1.0, clearance: 0.1 },
             ExtraKind::MoveFace => Extra::MoveFace { faces: vec![], how: FaceMove::Offset, distance: 5.0, reverse: false, delta: DVec3::ZERO, axis: None, angle_deg: 10.0 },
+            ExtraKind::Dome => Extra::Dome { faces: vec![], height: 10.0, reverse: false, elliptical: false },
+            ExtraKind::TabSlot => Extra::TabSlot { edge: None, face: None, count: 2.0, length: 10.0, height: 0.0, clearance: 0.1, through: true },
+            ExtraKind::SweptFlange => Extra::SweptFlange { sketch: NONE, edges: vec![], radius: None, place: FlangePlace::MaterialInside, reverse: false },
+            ExtraKind::ClosedCorner => Extra::ClosedCorner { faces: vec![], gap: 0.1 },
+            ExtraKind::ConvertSheet => Extra::ConvertSheet { face: None, radius: 1.0, k: 0.5, gap: 0.1 },
         }
     }
 }
@@ -704,6 +736,11 @@ impl Extra {
                 ExtraKind::LipGroove
             }
             Extra::MoveFace { .. } => ExtraKind::MoveFace,
+            Extra::Dome { .. } => ExtraKind::Dome,
+            Extra::TabSlot { .. } => ExtraKind::TabSlot,
+            Extra::SweptFlange { .. } => ExtraKind::SweptFlange,
+            Extra::ClosedCorner { .. } => ExtraKind::ClosedCorner,
+            Extra::ConvertSheet { .. } => ExtraKind::ConvertSheet,
         }
     }
 
@@ -730,6 +767,9 @@ impl Extra {
             Extra::DeleteFace { .. } => "DeleteFace",
             Extra::MoveFace { .. } => "Moved Face",
             Extra::TaperHelix { .. } => "Helix/Spiral",
+            Extra::TabSlot { .. } => "Tab",
+            Extra::SweptFlange { .. } => "Swept Flange",
+            Extra::ConvertSheet { .. } => "Convert-Solid",
             other => other.kind().label(),
         }
     }
@@ -737,7 +777,7 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::SplitLine { sketch, .. } | Extra::ProjectedCurve { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::SplitLine { sketch, .. } | Extra::ProjectedCurve { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::Member { sketches, .. } => sketches.clone(),
             Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
@@ -850,6 +890,10 @@ impl Extra {
                 vec![("Delta X", x), ("Delta Y", y), ("Delta Z", z)]
             }
             Extra::MoveFace { how: FaceMove::Rotate, angle_deg, .. } => vec![("Angle", angle_deg)],
+            Extra::Dome { height, .. } => vec![("Distance", height)],
+            Extra::TabSlot { count, length, height, clearance, .. } => vec![("Instances", count), ("Tab Length", length), ("Tab Height", height), ("Clearance", clearance)],
+            Extra::ClosedCorner { gap, .. } => vec![("Gap", gap)],
+            Extra::ConvertSheet { radius, k, gap, .. } => vec![("Bend Radius", radius), ("K-Factor", k), ("Rip Gap", gap)],
             _ => vec![],
         }
     }
@@ -911,7 +955,8 @@ impl Extra {
     pub fn edges(&self) -> Vec<EdgeRef> {
         match self {
             Extra::Thread { edge, .. } => edge.iter().copied().collect(),
-            Extra::EdgeFlange { edges, .. } => edges.clone(),
+            Extra::EdgeFlange { edges, .. } | Extra::SweptFlange { edges, .. } => edges.clone(),
+            Extra::TabSlot { edge, .. } => edge.iter().copied().collect(),
             Extra::Surf(s) => s.edges.clone(),
             Extra::RefPoint { at: Some(PointRef::Edge(e, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Edge(e, _)), .. } => vec![*e],
             Extra::PlaneThrough { refs, .. } => refs.iter().filter_map(|r| match r {
@@ -930,6 +975,8 @@ impl Extra {
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
             Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
             Extra::Gusset { faces, .. } => return faces.iter().flatten().copied().collect(),
+            Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => return faces.clone(),
+            Extra::TabSlot { face, .. } | Extra::ConvertSheet { face, .. } => return face.iter().copied().collect(),
             Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => return face.iter().copied().collect(),
             Extra::TrimExtend { boundary: Some(PlaneRef::Face(f)), .. } => return vec![*f],
             Extra::PlaneThrough { refs, .. } => return refs.iter().filter_map(|r| match r {
@@ -998,7 +1045,10 @@ impl Extra {
                 Some(s) => !s.has_path(),
                 None => pts.len() < 2,
             },
-            Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => face.is_none(),
+            Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } | Extra::ConvertSheet { face, .. } => face.is_none(),
+            Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => faces.is_empty(),
+            Extra::TabSlot { edge, face, .. } => edge.is_none() || face.is_none(),
+            Extra::SweptFlange { sketch, edges, .. } => *sketch == NONE || edges.is_empty(),
         }
     }
 }

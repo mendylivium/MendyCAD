@@ -37,6 +37,16 @@ pub enum EntityKind {
 pub struct SplineData {
     pub points: Vec<PointId>,
     pub closed: bool,
+    /// Tangents set by hand at the points (spline handles), one place per
+    /// point; empty when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handles: Vec<Option<DVec2>>,
+}
+
+impl SplineData {
+    pub fn new(points: Vec<PointId>, closed: bool) -> SplineData {
+        SplineData { points, closed, handles: vec![] }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -510,7 +520,7 @@ impl Sketch {
     }
 
     pub fn add_spline(&mut self, points: Vec<PointId>, closed: bool, construction: bool) -> EntityId {
-        self.splines.push(SplineData { points, closed });
+        self.splines.push(SplineData::new(points, closed));
         self.add_entity(EntityKind::Spline { id: self.splines.len() - 1 }, construction)
     }
 
@@ -529,7 +539,7 @@ impl Sketch {
         }
         let Some(s) = self.spline(e) else { return vec![] };
         let p: Vec<DVec2> = s.points.iter().map(|p| self.p(*p)).collect();
-        let mut out = crate::spline::sample(&p, s.closed);
+        let mut out = crate::spline::sample_with(&p, s.closed, &s.handles);
         if s.closed && !out.is_empty() {
             out.push(out[0]);
         }

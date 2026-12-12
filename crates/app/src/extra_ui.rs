@@ -119,7 +119,7 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
         FeatureKind::Extra(Extra::PlaneMid { .. } | Extra::PlaneThrough { .. }) => true,
         FeatureKind::Extra(Extra::Draft { .. }) => slot == 0,
         FeatureKind::Extra(Extra::TrimExtend { .. }) => slot == 1,
-        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. }) => *sketch == NO_SKETCH,
+        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. }) => *sketch == NO_SKETCH,
         FeatureKind::Extra(Extra::Surf(s)) => match s.op.slots().get(slot as usize).map(|x| x.0) {
             Some(Pick::Plane) => true,
             // A plane to draw the first sketch on.
@@ -160,7 +160,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             return true;
         }
     }
-    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. } | Extra::SweptFlange { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
         if let (Some(p), cmd) = (plane, *cmd) {
             cad.pm = None;
             crate::commands::start_sketch(cad, p, AfterSketch::Command(cmd));
@@ -359,6 +359,45 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
         Extra::EdgeFlange { edges, .. } => match edge {
             Some(r) => {
                 flip(edges, r, |x| x.mid.distance(r.mid) < 1e-6 && x.a.distance(x.b) - r.a.distance(r.b) < 1e-6);
+                true
+            }
+            None => false,
+        },
+        Extra::SweptFlange { sketch: to, edges, .. } => match (sketch, edge) {
+            (Some(id), _) => {
+                *to = id;
+                next = 1;
+                true
+            }
+            (_, Some(r)) => {
+                flip(edges, r, |x| x.mid.distance(r.mid) < 1e-6 && x.a.distance(x.b) - r.a.distance(r.b) < 1e-6);
+                true
+            }
+            _ => false,
+        },
+        Extra::TabSlot { edge: e, face: to, .. } => match (edge, face.as_ref().filter(|i| i.planar)) {
+            (Some(r), _) => {
+                *e = Some(r);
+                next = 1;
+                true
+            }
+            (_, Some(i)) => {
+                *to = Some(i.face_ref());
+                true
+            }
+            _ => false,
+        },
+        Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                let r = i.face_ref();
+                flip(faces, r, |x| x.point.distance(r.point) < 1e-6 && x.normal.distance(r.normal) < 1e-6);
+                true
+            }
+            None => false,
+        },
+        Extra::ConvertSheet { face: to, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                *to = Some(i.face_ref());
                 true
             }
             None => false,
@@ -674,6 +713,22 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         }
         Extra::Thicken { bodies, .. } => r.from(bodies),
         Extra::EdgeFlange { edges, .. } => r.from(edges),
+        Extra::SweptFlange { sketch, edges, .. } => {
+            if slot == 0 {
+                *sketch = NO_SKETCH;
+            } else {
+                r.from(edges);
+            }
+        }
+        Extra::TabSlot { edge, face, .. } => {
+            if slot == 0 {
+                *edge = None;
+            } else {
+                *face = None;
+            }
+        }
+        Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => r.from(faces),
+        Extra::ConvertSheet { face, .. } => *face = None,
         Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch = NO_SKETCH,
         Extra::LoftedBend { from, to, .. } => *(if slot == 0 { from } else { to }) = NO_SKETCH,
         Extra::DeleteFace { faces, .. } => r.from(faces),
@@ -725,6 +780,11 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         },
         Extra::Flex { bodies, .. } if slot == 0 => body(bodies.get(i)),
         Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+        Extra::SweptFlange { edges, .. } if slot == 1 => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+        Extra::TabSlot { edge: Some(r), .. } if slot == 0 => crate::scene::find_edge(cad, r).map(Sel::Edge),
+        Extra::TabSlot { face: f, .. } if slot == 1 => face(f.as_ref()),
+        Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => face(faces.get(i)),
+        Extra::ConvertSheet { face: f, .. } => face(f.as_ref()),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
         Extra::MoveFace { faces, .. } if slot == 0 => face(faces.get(i)),
@@ -1404,6 +1464,71 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 mm_field(ui, "Corner Hole", corner, 0.0);
                 ui.checkbox(relief, "Relief beside short bends");
+            });
+        }
+        Extra::SweptFlange { sketch, edges, radius, place, reverse } => {
+            group_opt(ui, "Profile and Path", |ui| {
+                boxed(ui, 0, &one(*sketch), "An open sketch of lines, on a plane square to the first edge, starting at it");
+                let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
+                boxed(ui, 1, &items, "Click straight edges of the sheet");
+            });
+            group_opt(ui, "Sheet Metal Parameters", |ui| {
+                let mut own = radius.is_some();
+                ui.checkbox(&mut own, "Own bend radius");
+                *radius = own.then(|| radius.unwrap_or(1.0));
+                if let Some(r) = radius {
+                    mm_field(ui, "Radius", r, 0.01);
+                }
+                ui.checkbox(reverse, "Reverse direction");
+            });
+            group_opt(ui, "Flange Position", |ui| {
+                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
+                ui.radio_value(place, FlangePlace::MaterialOutside, "Material Outside");
+                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+            });
+        }
+        Extra::ClosedCorner { faces, gap } => {
+            group_opt(ui, "Faces to Extend", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 0, &items, "Click a flat face of a flange at each corner to close");
+            });
+            group_opt(ui, "Parameters", |ui| {
+                mm_field(ui, "Gap Distance", gap, 0.0);
+            });
+        }
+        Extra::ConvertSheet { face, radius, k, gap } => {
+            group_opt(ui, "Sheet Metal Gauges", |ui| {
+                boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click a flat face of the wall that stays put");
+                ui.label("The thickness is that of the walls.");
+            });
+            group_opt(ui, "Bend Parameters", |ui| {
+                mm_field(ui, "Bend Radius", radius, 0.01);
+                num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+            });
+            group_opt(ui, "Rip Parameters", |ui| {
+                mm_field(ui, "Rip Gap", gap, 0.0);
+            });
+        }
+        Extra::Dome { faces, height, reverse, elliptical } => {
+            group_opt(ui, "Parameters", |ui| {
+                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                boxed(ui, 0, &items, "Click flat faces to put a dome on");
+                mm_field(ui, "Distance", height, 0.01);
+                ui.checkbox(reverse, "Reverse direction (pressed in)");
+                ui.checkbox(elliptical, "Elliptical dome");
+            });
+        }
+        Extra::TabSlot { edge, face, count, length, height, clearance, through } => {
+            group_opt(ui, "Tab", |ui| {
+                boxed(ui, 0, &edge.iter().map(|_| "Edge<1>".to_string()).collect::<Vec<_>>(), "Click the edge of the tab body that stands on the other body");
+                num_field(ui, "Number of Tabs", count, 1.0, 1.0..=100.0, "");
+                mm_field(ui, "Tab Length", length, 0.01);
+                mm_field(ui, "Tab Height (0: the slot body's thickness)", height, 0.0);
+            });
+            group_opt(ui, "Slot", |ui| {
+                boxed(ui, 1, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the face of the slot body the tabs go into");
+                mm_field(ui, "Clearance", clearance, 0.0);
+                ui.checkbox(through, "Through all");
             });
         }
         Extra::SketchedBend { sketch, angle_deg, radius, reverse, other_side } => {

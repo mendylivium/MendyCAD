@@ -859,7 +859,7 @@ pub fn mirror(s: &mut Sketch, list: &[EntityId], axis: EntityId) -> Result<Vec<E
             EntityKind::Spline { id } => {
                 let old = s.splines[id].clone();
                 let points = old.points.iter().map(|p| image(s, *p)).collect();
-                s.splines.push(crate::sketch::SplineData { points, closed: old.closed });
+                s.splines.push(crate::sketch::SplineData::new(points, old.closed));
                 EntityKind::Spline { id: s.splines.len() - 1 }
             }
             EntityKind::Line { a, b } => EntityKind::Line { a: image(s, a), b: image(s, b) },
@@ -1291,7 +1291,7 @@ fn duplicate_mapped(s: &mut Sketch, list: &[EntityId], t: &Placement) -> (Vec<En
             EntityKind::Arc { center, start, end } => EntityKind::Arc { center: map[&center], start: map[&start], end: map[&end] },
             EntityKind::Spline { id } => {
                 let old = s.splines[id].clone();
-                s.splines.push(crate::sketch::SplineData { points: old.points.iter().map(|p| map[p]).collect(), closed: old.closed });
+                s.splines.push(crate::sketch::SplineData { points: old.points.iter().map(|p| map[p]).collect(), closed: old.closed, handles: old.handles.iter().map(|h| h.map(|v| (t.apply(v) - t.apply(DVec2::ZERO)) / t.scale.max(1e-12))).collect() });
                 EntityKind::Spline { id: s.splines.len() - 1 }
             }
         };
@@ -1327,7 +1327,7 @@ pub fn insert_sketch(s: &mut Sketch, src: &Sketch, t: &Placement) -> Vec<EntityI
             EntityKind::Spline { id } => {
                 let Some(old) = src.splines.get(id) else { continue };
                 let pts = old.points.iter().map(|p| point(s, *p)).collect();
-                s.splines.push(crate::sketch::SplineData { points: pts, closed: old.closed });
+                s.splines.push(crate::sketch::SplineData::new(pts, old.closed));
                 EntityKind::Spline { id: s.splines.len() - 1 }
             }
         };

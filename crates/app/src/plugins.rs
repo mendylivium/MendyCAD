@@ -259,7 +259,8 @@ impl PluginCommand {
             "stl" => Format::Stl,
             "step" | "stp" => Format::Step,
             "obj" => Format::Obj,
-            f => return Err(format!("the format \"{f}\" is not known (3mf, stl, step or obj)")),
+            "ifc" => Format::Ifc,
+            f => return Err(format!("the format \"{f}\" is not known (3mf, stl, step, obj or ifc)")),
         }))
     }
 }

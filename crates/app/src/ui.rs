@@ -403,6 +403,10 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         commands::export_as(cad, kernel, commands::Format::Obj);
                         ui.close();
                     }
+                    if crate::icons::menu_item(ui, "Export IFC (Revit, BIM)...").on_hover_text("IFC 4 for Revit, ArchiCAD and other BIM programs: each body a Generic Model with its color and material. In Revit: Open > IFC, or Insert > Link IFC.").clicked() {
+                        commands::export_as(cad, kernel, commands::Format::Ifc);
+                        ui.close();
+                    }
                     if !crate::platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
@@ -488,6 +492,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Thread...", CadCmd::Extra(mendy_document::extra::ExtraKind::Thread));
                         cmd_item(ui, cad, "Wrap...", CadCmd::Extra(mendy_document::extra::ExtraKind::Wrap));
                         cmd_item(ui, cad, "Indent...", CadCmd::Extra(mendy_document::extra::ExtraKind::Indent));
+                        cmd_item(ui, cad, "Dome...", CadCmd::Extra(mendy_document::extra::ExtraKind::Dome));
+                        cmd_item(ui, cad, "Tab and Slot...", CadCmd::Extra(mendy_document::extra::ExtraKind::TabSlot));
                         cmd_item(ui, cad, "Flex...", CadCmd::Extra(mendy_document::extra::ExtraKind::Flex));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
@@ -513,7 +519,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     });
                     ui.menu_button("       Sheet Metal", |ui| {
                         use mendy_document::extra::ExtraKind as X;
-                        for k in [X::SheetBase, X::LoftedBend, X::EdgeFlange, X::MiterFlange, X::SketchedBend, X::Jog, X::Form] {
+                        for k in [X::SheetBase, X::LoftedBend, X::ConvertSheet, X::EdgeFlange, X::MiterFlange, X::SweptFlange, X::SketchedBend, X::Jog, X::ClosedCorner, X::Form] {
                             cmd_item(ui, cad, &format!("{}...", k.label()), CadCmd::Extra(k));
                         }
                         if crate::icons::menu_item(ui, "Flatten").clicked() {
@@ -852,7 +858,7 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             ui.separator();
             flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
             flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Badged(&Icon::Curve, Badge::Pattern), "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Badged(&Icon::Point, Badge::Pattern), "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
-            flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body.")]);
+            flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body."), (Icon::Dome, "Dome", Act::Cmd(C::Extra(X::Dome)), "Adds a dome on flat faces, or presses one in.")]);
             flyout(ui, cad, "fasten", on, big, &[(Icon::Boss, "Mounting\nBoss", Act::Cmd(C::Extra(X::MountingBoss)), "Plastic parts: a boss for a screw, with a hole and fins, on a flat face."), (Icon::SnapHook, "Snap Hook", Act::Cmd(C::Extra(X::SnapHook)), "Plastic parts: a beam with a hook, to snap two parts together."), (Icon::Vent, "Vent", Act::Cmd(C::Extra(X::Vent)), "Plastic parts: rows of slots through a wall, for air."), (Icon::Lip, "Lip/Groove", Act::Cmd(C::Extra(X::LipGroove)), "Plastic parts: a lip along the rim of a shelled part, or the groove it fits in.")]);
             flyout(ui, cad, "draft", on, big, &[(Icon::Draft, "Draft", Act::Cmd(C::Extra(X::Draft)), "Tapers faces by an angle from a neutral plane, so a part comes out of its mold.")]);
             flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
@@ -949,10 +955,14 @@ fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             let on = cad.pm.is_none();
             flyout(ui, cad, "sheetbase", on, big, &[(Icon::SheetBase, "Base Flange\n/Tab", Act::Cmd(CadCmd::Extra(X::SheetBase)), "Begins a sheet metal part: a plate, or a bent strip along an open sketch. Arcs of it are rolled.")]);
             flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
+            flyout(ui, cad, "convertsheet", on, big, &[(Icon::ConvertSheet, "Convert to\nSheet Metal", Act::Cmd(CadCmd::Extra(X::ConvertSheet)), "Makes sheet metal of a solid with thin flat walls (a shelled box): sharp corners become bends (Insert Bends), the others are ripped.")]);
             flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem.")]);
             flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
+            flyout(ui, cad, "sweptflange", on, big, &[(Icon::SweptFlange, "Swept\nFlange", Act::Cmd(CadCmd::Extra(X::SweptFlange)), "Carries an open profile of lines along edges of the sheet: a flange for each line, a bend at each corner.")]);
             flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
             flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
+            flyout(ui, cad, "closedcorner", on, big, &[(Icon::ClosedCorner, "Closed\nCorner", Act::Cmd(CadCmd::Extra(X::ClosedCorner)), "Runs flanges that meet at a corner on to each other, a gap apart.")]);
+            flyout(ui, cad, "tabslot", on, big, &[(Icon::TabSlot, "Tab and\nSlot", Act::Cmd(CadCmd::Extra(X::TabSlot)), "Tabs on the edge of one body where it stands on another, and slots for them.")]);
             flyout(ui, cad, "form", on, big, &[(Icon::Form, "Forming\nTool", Act::Cmd(CadCmd::Extra(X::Form)), "Presses louvers, beads or dimples into the sheet.")]);
             ui.separator();
             let flat = commands::flat_pattern(cad);
@@ -1470,6 +1480,11 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::SurfaceExtrude => Icon::SurfExtrude,
         X::DeleteFace => Icon::DeleteFace,
         X::MoveFace => Icon::MoveFace,
+        X::Dome => Icon::Dome,
+        X::TabSlot => Icon::TabSlot,
+        X::SweptFlange => Icon::SweptFlange,
+        X::ClosedCorner => Icon::ClosedCorner,
+        X::ConvertSheet => Icon::ConvertSheet,
         X::Stock | X::Imported => Icon::Part,
     }
 }
@@ -1521,6 +1536,41 @@ fn tree_click(cad: &mut Cad, s: Sel, additive: bool) {
         return;
     }
     cad.toggle_select(s, additive);
+}
+
+/// A folder's row: click opens or closes it; it is renamed in place.
+fn folder_row(ui: &mut egui::Ui, cad: &mut Cad, k: usize, act: &mut Option<(usize, &'static str)>) {
+    let (name, closed) = (cad.doc.folders[k].name.clone(), cad.doc.folders[k].closed);
+    if let Some((_, mut text)) = cad.folder_rename.clone().filter(|r| r.0 == k) {
+        let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 30.0));
+        match rename_field(ui, &resp, &text, 7 << 40 | k as u64) {
+            Some(true) => {
+                if !text.trim().is_empty() && text.trim() != name {
+                    cad.checkpoint();
+                    cad.doc.folders[k].name = text.trim().to_string();
+                }
+                cad.folder_rename = None;
+            }
+            Some(false) => cad.folder_rename = None,
+            None => cad.folder_rename = Some((k, text)),
+        }
+        return;
+    }
+    let r = tree_row(ui, Icon::Folder, &name, 14.0, false, false, false, false);
+    triangle(ui.painter(), pos2(r.rect.left() + 11.0, r.rect.center().y), !closed);
+    if r.clicked() {
+        *act = Some((k, "toggle"));
+    }
+    r.context_menu(|ui| {
+        if crate::icons::menu_item(ui, "Rename Folder").clicked() {
+            *act = Some((k, "rename"));
+            ui.close();
+        }
+        if crate::icons::menu_item(ui, "Delete Folder (keeps its features)").clicked() {
+            *act = Some((k, "dissolve"));
+            ui.close();
+        }
+    });
 }
 
 fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
@@ -1590,11 +1640,31 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut row_rects: Vec<(usize, ERect)> = vec![];
     let mut action: Option<(FeatureId, &'static str)> = None;
     let mut rollback_drawn = false;
+    // Folders (Add to New Folder): a row before their first feature, the
+    // features under it, hidden while it is closed.
+    if !cad.doc.folders.is_empty() {
+        cad.doc.tidy_folders();
+    }
+    let top_rows: Vec<FeatureId> = rows.iter().filter(|r| r.1.is_none()).map(|r| cad.doc.features[r.0].id).collect();
+    let mut folders_drawn: Vec<usize> = vec![];
+    let mut folder_act: Option<(usize, &'static str)> = None;
     for (i, parent) in rows {
         let is_top = parent.is_none();
         if is_top && i >= active && !rollback_drawn {
             rollback_bar(ui, cad, &mut rollback_drawn, &row_rects);
         }
+        let owner = cad.doc.features[parent.unwrap_or(i)].id;
+        let folder = cad.doc.folder_of(owner);
+        if let (Some(k), true) = (folder, is_top) {
+            if !folders_drawn.contains(&k) {
+                folders_drawn.push(k);
+                folder_row(ui, cad, k, &mut folder_act);
+            }
+        }
+        if folder.is_some_and(|k| cad.doc.folders[k].closed) {
+            continue;
+        }
+        let deeper = if folder.is_some() { 16.0 } else { 0.0 };
         let f = cad.doc.features[i].clone();
         let sel = Sel::Feature(f.id);
         let rolled = i >= active && parent.is_none_or(|p| p >= active);
@@ -1624,7 +1694,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         let hideable = can_hide(cad, f.id);
         // The feature of the face or edge picked is lit as well.
         let traced = cad.traced == Some(f.id);
-        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 }, cad.is_selected(sel) || traced, cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
+        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 } + deeper, cad.is_selected(sel) || traced, cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
         if traced && cad.trace_seen != cad.traced_for {
             r.scroll_to_me(None);
             cad.trace_seen = cad.traced_for;
@@ -1708,6 +1778,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 action = Some((f.id, "rename"));
                 ui.close();
             }
+            if is_top && crate::icons::menu_item(ui, "Add to New Folder").clicked() {
+                action = Some((f.id, "folder"));
+                ui.close();
+            }
             ui.separator();
             if crate::icons::menu_item(ui, "Delete...").clicked() {
                 action = Some((f.id, "delete"));
@@ -1719,6 +1793,39 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         rollback_bar(ui, cad, &mut rollback_drawn, &row_rects);
     }
     let _ = n;
+    match folder_act {
+        Some((k, "toggle")) => {
+            if let Some(f) = cad.doc.folders.get_mut(k) {
+                f.closed = !f.closed;
+            }
+        }
+        Some((k, "rename")) => cad.folder_rename = cad.doc.folders.get(k).map(|f| (k, f.name.clone())),
+        Some((k, "dissolve")) => {
+            cad.checkpoint();
+            if k < cad.doc.folders.len() {
+                cad.doc.folders.remove(k);
+            }
+        }
+        _ => {}
+    }
+    if let Some((id, "folder")) = action {
+        action = None;
+        // The features selected in the tree, with the one clicked: they must
+        // follow one another, as in SolidWorks.
+        let mut ids: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(x) = s { Some(*x) } else { None }).filter(|x| top_rows.contains(x)).collect();
+        if !ids.contains(&id) {
+            ids = vec![id];
+        }
+        let mut at: Vec<usize> = ids.iter().filter_map(|x| top_rows.iter().position(|y| y == x)).collect();
+        at.sort_unstable();
+        if at.windows(2).all(|w| w[1] == w[0] + 1) {
+            cad.checkpoint();
+            let k = cad.doc.add_folder(&ids);
+            cad.folder_rename = Some((k, cad.doc.folders[k].name.clone()));
+        } else {
+            cad.set_status("Add to New Folder: select features that follow one another in the tree.");
+        }
+    }
     ui.allocate_space(vec2(1.0, 40.0));
     if ui.input(|i| i.key_pressed(egui::Key::F2)) {
         match cad.selection.first().copied() {
@@ -4013,6 +4120,9 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         }),
         _ => {}
     }
+    if crate::spline_ui::selected(cad, &sk).is_some() {
+        group_opt(ui, "Spline", |ui| crate::spline_ui::reset(ui, cad));
+    }
     if !sel.is_empty() || sess.tool == SketchTool::Select {
         // Existing relations
         let mine: Vec<usize> = sk
@@ -4265,6 +4375,7 @@ fn sketch3d_ribbon(ui: &mut egui::Ui, cad: &mut Cad, big: f32) {
 #[allow(clippy::too_many_arguments)]
 fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &mut Cad, vi: &ViewInfo, viz: &SnapViz, labels: &mut DimLabels) {
     crate::sketch3d::overlay(painter, cad, vi);
+    crate::spline_ui::draw(painter, cad, vi);
     // Plane names
     let waiting = crate::scene::waiting_for_plane(cad);
     for (sel, f, ext) in visible_planes(cad, waiting) {

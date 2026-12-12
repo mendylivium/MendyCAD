@@ -638,6 +638,19 @@ pub struct Document {
     /// The 3D printing plate: how the bodies lie on the bed, and the presets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plate: Option<crate::print::Plate>,
+    /// Folders of the FeatureManager tree: features next to each other,
+    /// shown under one name. Nothing to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<Folder>,
+}
+
+/// A folder of the tree, as SolidWorks' Add to New Folder makes.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Folder {
+    pub name: String,
+    pub features: Vec<FeatureId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// A view saved by name: how the camera is turned, the point it looks at,
@@ -670,7 +683,77 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![] }
+    }
+
+    /// The folder a feature is in.
+    pub fn folder_of(&self, id: FeatureId) -> Option<usize> {
+        self.folders.iter().position(|f| f.features.contains(&id))
+    }
+
+    /// A new folder holding these features (taken out of any other), named
+    /// Folder1, Folder2...; its place in the list.
+    pub fn add_folder(&mut self, ids: &[FeatureId]) -> usize {
+        for f in &mut self.folders {
+            f.features.retain(|x| !ids.contains(x));
+        }
+        self.folders.retain(|f| !f.features.is_empty());
+        let mut ids = ids.to_vec();
+        ids.sort_by_key(|i| self.index_of(*i));
+        let name = self.make_name("Folder");
+        self.folders.push(Folder { name, features: ids, closed: false });
+        self.folders.len() - 1
+    }
+
+    /// Folders lose features that are gone, and go when empty.
+    pub fn tidy_folders(&mut self) {
+        let live: Vec<FeatureId> = self.features.iter().map(|f| f.id).collect();
+        for f in &mut self.folders {
+            f.features.retain(|x| live.contains(x));
+        }
+        self.folders.retain(|f| !f.features.is_empty());
+    }
+
+    /// What Copy takes of a feature: a sketch, or a feature with the
+    /// sketch it uses (extrude, revolve); None for others.
+    pub fn copyable(&self, id: FeatureId) -> Option<Vec<Feature>> {
+        let f = self.get(id)?;
+        match &f.kind {
+            FeatureKind::Sketch { .. } => Some(vec![f.clone()]),
+            FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => Some(vec![self.get(*sketch)?.clone(), f.clone()]),
+            _ => None,
+        }
+    }
+
+    /// Pastes copied features at the end (or the rollback bar), each sketch
+    /// on `plane` when one is given, as SolidWorks pastes onto a selected
+    /// face or plane. Returns the new features.
+    pub fn paste_features(&mut self, clip: &[Feature], plane: Option<PlaneRef>) -> Vec<FeatureId> {
+        let mut map: HashMap<FeatureId, FeatureId> = HashMap::new();
+        let mut out = vec![];
+        for f in clip {
+            let mut kind = f.kind.clone();
+            match &mut kind {
+                FeatureKind::Sketch { plane: p, .. } => {
+                    if let Some(q) = &plane {
+                        *p = q.clone();
+                    }
+                }
+                FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => match map.get(sketch) {
+                    Some(n) => *sketch = *n,
+                    None => continue,
+                },
+                _ => continue,
+            }
+            let id = self.add_feature(kind);
+            if let Some(n) = self.get_mut(id) {
+                n.suppressed = f.suppressed;
+                n.scope = f.scope.clone();
+            }
+            map.insert(f.id, id);
+            out.push(id);
+        }
+        out
     }
 
     fn make_name(&mut self, base: &str) -> String {
@@ -861,5 +944,36 @@ mod delete_tests {
         doc.delete(e2);
         assert_eq!(doc.rollback, None);
         assert!(doc.get(s2).is_none());
+    }
+}
+
+#[cfg(test)]
+mod folder_and_paste_tests {
+    use super::*;
+
+    #[test]
+    fn folders_and_pasted_features() {
+        let mut d = Document::new("t");
+        let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: crate::sketch::Sketch::new() });
+        let e = d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams::default() });
+        let s2 = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: crate::sketch::Sketch::new() });
+        let k = d.add_folder(&[e, s2]);
+        assert_eq!(d.folders[k].name, "Folder1");
+        assert_eq!(d.folder_of(s2), Some(k));
+        // A feature in a new folder leaves the old one; empty folders go.
+        let k2 = d.add_folder(&[s2]);
+        assert_eq!(d.folder_of(e), Some(0));
+        assert_eq!(d.folder_of(s2), Some(k2));
+        d.features.retain(|f| f.id != s2);
+        d.tidy_folders();
+        assert_eq!(d.folders.len(), 1);
+        // Copy an extrude: its sketch comes along; pasted onto the Right plane.
+        let clip = d.copyable(e).unwrap();
+        assert_eq!(clip.len(), 2);
+        let made = d.paste_features(&clip, Some(PlaneRef::Std(StdPlane::Right)));
+        assert_eq!(made.len(), 2);
+        assert!(matches!(d.get(made[0]).unwrap().kind, FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), .. }));
+        assert!(matches!(d.get(made[1]).unwrap().kind, FeatureKind::Extrude { sketch, .. } if sketch == made[0]));
+        assert!(d.copyable(made[1]).is_some());
     }
 }

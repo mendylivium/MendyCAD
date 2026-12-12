@@ -144,6 +144,11 @@ pub enum Icon {
     Member,
     TrimMember,
     Gusset,
+    Dome,
+    TabSlot,
+    SweptFlange,
+    ClosedCorner,
+    ConvertSheet,
     EndCap,
     Sketch3d,
     Boss,
@@ -1215,6 +1220,37 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             poly(painter, r, &[(0.1, 0.85), (0.9, 0.85), (0.9, 0.72), (0.1, 0.72)], Color32::from_rgb(190, 196, 206), ink);
             poly(painter, r, &[(0.1, 0.72), (0.23, 0.72), (0.23, 0.08), (0.1, 0.08)], Color32::from_rgb(150, 158, 172), ink);
             poly(painter, r, &[(0.23, 0.72), (0.72, 0.72), (0.23, 0.25)], YELLOW, ink);
+        }
+        Icon::Dome => {
+            poly(painter, r, &[(0.06, 0.7), (0.5, 0.5), (0.94, 0.7), (0.5, 0.9)], Color32::from_rgb(190, 196, 206), ink);
+            let pts: Vec<Pos2> = (0..=16).map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 16.0;
+                p(r, 0.5 - 0.3 * a.cos(), 0.7 - 0.42 * a.sin())
+            }).collect();
+            painter.add(Shape::convex_polygon(pts, YELLOW, ink));
+        }
+        Icon::TabSlot => {
+            poly(painter, r, &[(0.06, 0.62), (0.94, 0.62), (0.94, 0.86), (0.06, 0.86)], Color32::from_rgb(190, 196, 206), ink);
+            poly(painter, r, &[(0.2, 0.62), (0.2, 0.1), (0.8, 0.1), (0.8, 0.62)], Color32::from_rgb(150, 158, 172), ink);
+            for x in [0.3, 0.58] {
+                poly(painter, r, &[(x, 0.62), (x + 0.12, 0.62), (x + 0.12, 0.8), (x, 0.8)], YELLOW, ink);
+            }
+        }
+        Icon::SweptFlange => {
+            poly(painter, r, &[(0.04, 0.84), (0.6, 0.84), (0.6, 0.72), (0.04, 0.72)], BODY, ink);
+            poly(painter, r, &[(0.6, 0.84), (0.72, 0.84), (0.72, 0.3), (0.96, 0.18), (0.96, 0.06), (0.6, 0.24)], YELLOW, ink);
+            painter.add(Shape::line(vec![p(r, 0.2, 0.6), p(r, 0.44, 0.6), p(r, 0.44, 0.3)], Stroke::new(1.5, Color32::from_rgb(40, 90, 220))));
+        }
+        Icon::ClosedCorner => {
+            poly(painter, r, &[(0.2, 0.66), (0.5, 0.5), (0.8, 0.66), (0.5, 0.84)], BODY, ink);
+            poly(painter, r, &[(0.2, 0.66), (0.5, 0.84), (0.5, 0.48), (0.2, 0.3)], Color32::from_rgb(150, 158, 172), ink);
+            poly(painter, r, &[(0.8, 0.66), (0.5, 0.84), (0.5, 0.48), (0.8, 0.3)], YELLOW, ink);
+            line(painter, r, (0.5, 0.84), (0.5, 0.48), Stroke::new(2.0, RED));
+        }
+        Icon::ConvertSheet => {
+            block(painter, r, 0.08, 0.4, 0.5, 0.42, 0.2, BODY, BODY);
+            arrow(painter, r, (0.52, 0.5), (0.7, 0.5), GREEN, 2.0);
+            poly(painter, r, &[(0.66, 0.2), (0.74, 0.2), (0.74, 0.8), (0.94, 0.8), (0.94, 0.88), (0.66, 0.88)], YELLOW, ink);
         }
         Icon::EndCap => {
             poly(painter, r, &[(0.08, 0.35), (0.6, 0.35), (0.6, 0.65), (0.08, 0.65)], Color32::from_rgb(190, 196, 206), ink);

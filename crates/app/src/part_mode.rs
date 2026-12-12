@@ -231,6 +231,15 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         if keys.just_pressed(KeyCode::KeyS) {
             commands::save_doc(&mut cad, shift);
         }
+        // Copy and paste features (a sketch has its own, see `sketch_mode`).
+        if cad.sketch.is_none() && cad.pm.is_none() && !cad.in_assembly() && !crate::sketch3d::active(&cad) {
+            if keys.just_pressed(KeyCode::KeyC) {
+                commands::copy_features(&mut cad);
+            }
+            if keys.just_pressed(KeyCode::KeyV) {
+                commands::paste_features(&mut cad);
+            }
+        }
         if keys.just_pressed(KeyCode::KeyO) {
             commands::open_doc(&mut cad);
         }
@@ -286,7 +295,7 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     if keys.just_pressed(KeyCode::F5) {
         cad.filter.shown = !cad.filter.shown;
     }
-    if cad.sketch.is_none() && !cad.in_assembly() {
+    if cad.sketch.is_none() && !cad.in_assembly() && !keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
         let f = &mut cad.filter;
         for (k, on) in [(KeyCode::KeyX, &mut f.faces), (KeyCode::KeyE, &mut f.edges), (KeyCode::KeyV, &mut f.vertices)] {
             if keys.just_pressed(k) {

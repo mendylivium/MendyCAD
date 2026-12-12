@@ -84,6 +84,55 @@ pub fn sel_to_plane(cad: &Cad, s: &Sel) -> Option<PlaneRef> {
     }
 }
 
+/// Ctrl+C: the selected sketches, extrudes and revolves (with their
+/// sketches) are kept to paste.
+pub fn copy_features(cad: &mut Cad) {
+    let mut ids: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(id) = s { Some(*id) } else { None }).collect();
+    if ids.is_empty() {
+        return;
+    }
+    ids.sort_by_key(|i| cad.doc.index_of(*i));
+    let mut clip: Vec<mendy_document::Feature> = vec![];
+    let mut left = 0;
+    for id in ids {
+        match cad.doc.copyable(id) {
+            Some(v) => {
+                for f in v {
+                    if !clip.iter().any(|c| c.id == f.id) {
+                        clip.push(f);
+                    }
+                }
+            }
+            None => left += 1,
+        }
+    }
+    clip.sort_by_key(|f| cad.doc.index_of(f.id));
+    if clip.is_empty() {
+        cad.set_status("Copy: sketches, extrudes and revolves can be copied; select one in the tree or on the model.");
+        return;
+    }
+    let n = clip.iter().filter(|f| !matches!(f.kind, FeatureKind::Sketch { .. }) || clip.iter().all(|g| !g.kind.inputs().contains(&f.id))).count();
+    cad.clip_features = clip;
+    let more = if left > 0 { format!(" ({left} left out: only sketches, extrudes and revolves are copied)") } else { String::new() };
+    cad.set_status(format!("Copied {n} feature(s). Select a face or plane and press Ctrl+V to paste them there.{more}"));
+}
+
+/// Ctrl+V: the copied features again, their sketches on the face or plane
+/// selected (else where they were).
+pub fn paste_features(cad: &mut Cad) {
+    if cad.clip_features.is_empty() {
+        return;
+    }
+    let plane = selected_plane(cad);
+    let clip = cad.clip_features.clone();
+    cad.checkpoint();
+    let made = cad.doc.paste_features(&clip, plane);
+    cad.needs_rebuild = true;
+    cad.selection = made.last().map(|id| vec![Sel::Feature(*id)]).unwrap_or_default();
+    let place = if plane.is_some() { " on the face or plane selected" } else { " on the plane they were on" };
+    cad.set_status(format!("Pasted {} feature(s){place}.", made.len()));
+}
+
 fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
     cad.selection.iter().filter_map(|s| if let Sel::Feature(id) = s { cad.doc.get(*id).filter(|f| f.kind.is_tool_feature()).map(|f| f.id) } else { None }).collect()
 }
@@ -1495,6 +1544,7 @@ pub enum Format {
     Stl,
     Obj,
     ThreeMf,
+    Ifc,
 }
 
 impl Format {
@@ -1504,6 +1554,7 @@ impl Format {
             Format::Stl => "stl",
             Format::Obj => "obj",
             Format::ThreeMf => "3mf",
+            Format::Ifc => "ifc",
         }
     }
 
@@ -1513,6 +1564,7 @@ impl Format {
             "stl" => Some(Format::Stl),
             "obj" => Some(Format::Obj),
             "3mf" => Some(Format::ThreeMf),
+            "ifc" => Some(Format::Ifc),
             _ => None,
         }
     }
@@ -1528,8 +1580,38 @@ pub fn export_bytes(cad: &Cad, kernel: &mendy_kernel::Kernel, f: Format) -> Resu
             let bodies = kernel.mesh_bodies(&|i| cad.body_name(i))?;
             bytes = if f == Format::Obj { mendy_document::export::obj(&bodies).into_bytes() } else { mendy_document::export::three_mf(&bodies) };
         }
+        Format::Ifc => bytes = ifc_text(cad, kernel)?.into_bytes(),
     }
     Ok(bytes)
+}
+
+/// The model as IFC4, for Revit and other BIM programs: each body with the
+/// color and appearance most of its faces have.
+pub fn ifc_text(cad: &Cad, kernel: &mendy_kernel::Kernel) -> Result<String, String> {
+    use mendy_document::export::{IfcBody, ifc};
+    let meshes = kernel.mesh_bodies(&|i| cad.body_name(i))?;
+    let bodies = meshes
+        .into_iter()
+        .enumerate()
+        .map(|(i, mesh)| {
+            let mut count: Vec<(&mendy_document::looks::Appearance, usize)> = vec![];
+            for f in (0..cad.out.faces.len()).filter(|f| cad.out.faces[*f].solid == i) {
+                if let Some(a) = cad.looks.of(f) {
+                    match count.iter_mut().find(|c| c.0 == a) {
+                        Some(c) => c.1 += 1,
+                        None => count.push((a, 1)),
+                    }
+                }
+            }
+            match count.iter().max_by_key(|c| c.1) {
+                Some((a, _)) => IfcBody { mesh, color: a.color, transparency: a.transparency, material: if a.name.trim().is_empty() { "Default".into() } else { a.name.clone() } },
+                None => IfcBody { mesh, color: cad.doc.color, transparency: 0.0, material: "Default".into() },
+            }
+        })
+        .collect::<Vec<_>>();
+    let secs = platform::unix_secs().max(0.0) as u64;
+    let name = if cad.doc.name.trim().is_empty() { "Mendy CAD model" } else { cad.doc.name.as_str() };
+    Ok(ifc(name, &bodies, secs, env!("CARGO_PKG_VERSION")))
 }
 
 pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
@@ -1551,6 +1633,7 @@ pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
         Format::Stl => ("STL", "stl"),
         Format::Obj => ("Wavefront OBJ", "obj"),
         Format::ThreeMf => ("3MF (3D printing)", "3mf"),
+        Format::Ifc => ("IFC 4 (Revit, BIM)", "ifc"),
     };
     if platform::WEB {
         let file = format!("{}.{ext}", cad.doc.name);
@@ -1583,9 +1666,9 @@ pub fn toggle_flat(cad: &mut Cad) {
     if cad.sketch.is_some() || cad.pm.is_some() || cad.in_assembly() {
         return;
     }
-    let sheet = |k: &FeatureKind| matches!(k, FeatureKind::Extra(Extra::SheetBase { .. } | Extra::LoftedBend { .. }));
+    let sheet = |k: &FeatureKind| matches!(k, FeatureKind::Extra(Extra::SheetBase { .. } | Extra::LoftedBend { .. } | Extra::ConvertSheet { .. }));
     if !cad.doc.features[..cad.doc.active_len()].iter().any(|f| sheet(&f.kind) && !f.suppressed) {
-        return cad.set_status("There is no sheet metal in this part yet. Begin with Base Flange/Tab or Lofted Bend.");
+        return cad.set_status("There is no sheet metal in this part yet. Begin with Base Flange/Tab, Lofted Bend or Convert to Sheet Metal.");
     }
     cad.checkpoint();
     cad.selection.clear();
@@ -1615,7 +1698,50 @@ pub fn flat_dxf(flat: &mendy_kernel::sheet::Flat) -> String {
     let line = |pts: Vec<DVec2>, dash| Prim::Line { pts: pts.into_iter().map(|p| p - lo).collect(), width: 0.25, dash, color: [0, 0, 0] };
     let mut prims: Vec<Prim> = flat.outlines.iter().map(|l| line(l.clone(), Dash::Solid)).collect();
     prims.extend(flat.bends.iter().map(|b| line(vec![b.0, b.1], Dash::Center)));
-    dxf(&Page { size: hi - lo, prims })
+    // A bend table under the pattern, and the bends named beside their lines.
+    let size = hi - lo;
+    let h = (size.x.max(size.y) / 80.0).clamp(2.5, 10.0);
+    let text = |at: DVec2, s: String, angle: f64, align: f64| Prim::Text { at, height: h, text: s, angle, align, color: [0, 0, 0] };
+    let mut low = 0.0;
+    if !flat.table.is_empty() {
+        for (i, b) in flat.table.iter().enumerate() {
+            let (a, c) = (b.line.0 - lo, b.line.1 - lo);
+            let d = (c - a).normalize_or_zero();
+            let mut angle = d.y.atan2(d.x);
+            if angle.abs() > std::f64::consts::FRAC_PI_2 + 1e-9 {
+                angle += if angle > 0.0 { -std::f64::consts::PI } else { std::f64::consts::PI };
+            }
+            let side = DVec2::new(-angle.sin(), angle.cos());
+            prims.push(text((a + c) / 2.0 + side * (h * 0.4), format!("B{}", i + 1), angle, 0.5));
+        }
+        let row = h * 1.8;
+        let top = -2.0 * h;
+        prims.push(text(DVec2::new(0.0, top), "BEND TABLE".into(), 0.0, 0.0));
+        let cols = [0.0, 6.0 * h, 12.0 * h, 18.0 * h];
+        for (j, head) in ["TAG", "DIRECTION", "ANGLE", "INSIDE RADIUS"].iter().enumerate() {
+            prims.push(text(DVec2::new(cols[j], top - row), head.to_string(), 0.0, 0.0));
+        }
+        for (i, b) in flat.table.iter().enumerate() {
+            let y = top - row * (i as f64 + 2.0);
+            let cells = [format!("B{}", i + 1), (if b.up { "UP" } else { "DOWN" }).to_string(), format!("{:.1}%%d", b.angle_deg), format!("{:.2}", b.radius)];
+            for (j, c) in cells.into_iter().enumerate() {
+                prims.push(text(DVec2::new(cols[j], y), c, 0.0, 0.0));
+            }
+        }
+        low = top - row * (flat.table.len() as f64 + 2.0) - h;
+    }
+    if low < 0.0 {
+        // Everything moves up so that the page starts at zero.
+        let by = DVec2::new(0.0, -low);
+        for p in &mut prims {
+            match p {
+                Prim::Line { pts, .. } => pts.iter_mut().for_each(|q| *q += by),
+                Prim::Text { at, .. } => *at += by,
+                Prim::Fill { polys, .. } => polys.iter_mut().flatten().for_each(|q| *q += by),
+            }
+        }
+    }
+    dxf(&Page { size: DVec2::new(size.x.max(24.0 * h), size.y - low), prims })
 }
 
 pub fn export_flat(cad: &mut Cad, kernel: &KernelRes) {

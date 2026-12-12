@@ -2189,3 +2189,22 @@ fn slow_feature_skipped_or_rolled_back_while_opening() {
         assert!(cad.dirty_file);
     }
 }
+
+/// The flat pattern DXF names its bends and lists them in a bend table.
+#[test]
+fn flat_dxf_has_a_bend_table() {
+    use mendy_kernel::sheet::{BendNote, Flat};
+    let v = |x: f64, y: f64| mendy_document::DVec2::new(x, y);
+    let flat = Flat {
+        outlines: vec![vec![v(0.0, 0.0), v(100.0, 0.0), v(100.0, 60.0), v(0.0, 60.0), v(0.0, 0.0)]],
+        bends: vec![(v(0.0, 20.0), v(100.0, 20.0)), (v(0.0, 40.0), v(100.0, 40.0))],
+        table: vec![
+            BendNote { line: (v(0.0, 20.0), v(100.0, 20.0)), up: true, angle_deg: 90.0, radius: 2.0 },
+            BendNote { line: (v(0.0, 40.0), v(100.0, 40.0)), up: false, angle_deg: 45.0, radius: 1.5 },
+        ],
+    };
+    let dxf = commands::flat_dxf(&flat);
+    for want in ["BEND TABLE", "B1", "B2", "UP", "DOWN", "90.0%%d", "45.0%%d", "1.50"] {
+        assert!(dxf.contains(want), "{want} is missing");
+    }
+}

@@ -930,6 +930,11 @@ mod tests {
             let m = mendy_document::import::mesh::read(ext, &std::fs::read(&to).unwrap()).unwrap();
             assert!(m.triangles.len() > 100, "{ext}");
         }
+        // For Revit: an IFC with the body in it.
+        let to = dir.join("Housing.ifc");
+        ai.ok("export", json!({ "path": to.to_string_lossy(), "overwrite": true }));
+        let ifc = std::fs::read_to_string(&to).unwrap();
+        assert!(ifc.contains("FILE_SCHEMA(('IFC4'))") && ifc.contains("IFCBUILDINGELEMENTPROXY(") && ifc.contains("IFCTRIANGULATEDFACESET("), "{}", &ifc[..ifc.len().min(2000)]);
         if let Ok(dir) = std::env::var("MENDY_KEEP") {
             ai.ok("save_document", json!({ "path": format!("{dir}/Housing.mendy"), "overwrite": true }));
             ai.ok("export", json!({ "path": format!("{dir}/Housing.3mf"), "overwrite": true }));

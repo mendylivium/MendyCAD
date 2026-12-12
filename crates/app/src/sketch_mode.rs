@@ -373,6 +373,11 @@ pub fn sketch_input(
         *viz = SnapViz { marks, ..default() };
         return;
     }
+    // The handles of a selected spline.
+    if crate::spline_ui::drag_input(&mut cad, q, px, over, &buttons) {
+        *viz = SnapViz::default();
+        return;
+    }
     let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.

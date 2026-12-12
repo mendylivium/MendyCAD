@@ -12,6 +12,7 @@ mod surface;
 mod surfaces;
 pub mod weld;
 mod plastic;
+mod dome;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};

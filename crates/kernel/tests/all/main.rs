@@ -11,6 +11,7 @@ mod features;
 mod features_with_text;
 mod flex;
 mod hardware;
+mod high_value;
 mod import;
 mod limits;
 mod loft_splines;
