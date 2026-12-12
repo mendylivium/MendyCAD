@@ -1283,6 +1283,74 @@ fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
     b.build_vec().map_err(|e| format!("{e:?}"))
 }
 
+/// A body hollowed, `open` taken away. OCCT's thick solid sometimes says it
+/// is done when it made something else: on lofted bodies it was seen to
+/// give the body back unchanged. So the result is checked (closed, sound,
+/// less volume than the body inward, more but not past the thickness
+/// outward); if it fails, an inward shell with flat open faces is made
+/// another way (`carried_shell`), else it is refused.
+fn shelled(solid: &Solid, open: &[&cadrum::Face], t: f64, outward: bool) -> Result<Solid, String> {
+    let (v, area) = (solid.volume(), solid.area());
+    // By volume: boxes of free-form faces are loose (their control points).
+    let fits = |s: &Solid| {
+        let w = s.volume();
+        let volume = if outward { w > v && w < v + area * t * 1.5 } else { w > 0.0 && w < v * (1.0 - 1e-6) };
+        s.is_closed() && s.is_valid() && volume
+    };
+    let first = solid.shell(if outward { t } else { -t }, open.iter().copied());
+    if let Ok(s) = &first {
+        if fits(s) {
+            return Ok(s.clone());
+        }
+    }
+    let fail = || match &first {
+        Err(e) => format!("The shell cannot be made by this thickness: {e:?}"),
+        Ok(_) => "The shell cannot be made soundly on this shape by this thickness. Try a smaller thickness, or other faces to remove.".to_string(),
+    };
+    if outward || open.is_empty() {
+        return Err(fail());
+    }
+    carried_shell(solid, open, t).filter(fits).ok_or_else(fail)
+}
+
+/// An inward shell made with booleans: the body carried out through its
+/// flat open faces, the inside of that found by a sealed shell (round
+/// joins; an offset with sharp ones took most of a minute to fail on a
+/// loft), and that taken from the body.
+fn carried_shell(solid: &Solid, open: &[&cadrum::Face], t: f64) -> Option<Solid> {
+    let mut longer = solid.clone();
+    for f in open {
+        if !matches!(f.surface().map(|s| s.kind), Some(SurfaceKind::Plane)) {
+            return None;
+        }
+        let (_, n) = f.project(f.center());
+        let edges: Vec<Edge> = f.iter_edge().cloned().collect();
+        let out = Solid::extrude(&edges, k(d(n).normalize_or_zero() * (2.0 * t))).ok()?;
+        longer = bodies_of(Boolean::<Solid>::from(&longer) + Boolean::<Solid>::from(&out)).ok().filter(|v| v.len() == 1)?.remove(0);
+    }
+    let small = |s: &Solid| s.is_closed() && s.volume() > 0.0 && s.volume() < longer.volume();
+    let skin = longer.shell(-t, std::iter::empty()).ok()?;
+    let inner = bodies_of(Boolean::<Solid>::from(&longer) - Boolean::<Solid>::from(&skin)).ok()?.into_iter().filter(small).max_by(|a, b| a.volume().total_cmp(&b.volume()))?;
+    bodies_of(Boolean::<Solid>::from(solid) - Boolean::<Solid>::from(&inner)).ok().filter(|v| v.len() == 1)?.pop()
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    /// The way round gives what the thick solid gives on a box.
+    #[test]
+    fn carried_shell_of_a_box() {
+        let b = Solid::cube(k(DVec3::new(-20.0, -10.0, 0.0)), k(DVec3::new(20.0, 10.0, 10.0)));
+        let top: Vec<&cadrum::Face> = b.iter_face().filter(|f| (d(f.center()).z - 10.0).abs() < 1e-6).collect();
+        assert_eq!(top.len(), 1);
+        let s = carried_shell(&b, &top, 1.0).expect("a shell");
+        let want = 8000.0 - 38.0 * 18.0 * 9.0;
+        assert!((s.volume() - want).abs() < 1e-3 * want, "volume {} instead of {want}", s.volume());
+        assert!(s.is_valid());
+    }
+}
+
 /// Run a boolean; an empty result is not an error.
 fn bodies_of(b: Boolean<Solid>) -> Result<Vec<Solid>, String> {
     match b.build_vec() {
@@ -2028,7 +2096,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 if faces.is_empty() || !ids.is_empty() {
                     let solid = &state.body[si];
                     let open: Vec<_> = solid.iter_face().filter(|x| ids.contains(&x.id())).collect();
-                    state.body[si] = solid.shell(if *outward { thickness.abs() } else { -thickness.abs() }, open).map_err(|e| format!("{e:?}"))?;
+                    state.body[si] = shelled(solid, &open, thickness.abs(), *outward)?;
                 }
             }
             state.body.extend(made);

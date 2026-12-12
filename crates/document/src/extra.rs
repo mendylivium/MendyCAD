@@ -1054,7 +1054,7 @@ impl Extra {
 }
 
 /// Materials for mass and appearance: name, density (kg/m³), color.
-pub const MATERIALS: [(&str, f64, [f32; 3]); 20] = [
+pub const MATERIALS: [(&str, f64, [f32; 3]); 25] = [
     ("Plain Carbon Steel", 7800.0, [0.62, 0.64, 0.67]),
     ("Alloy Steel", 7700.0, [0.60, 0.62, 0.66]),
     ("AISI 304 Stainless", 8000.0, [0.75, 0.76, 0.78]),
@@ -1076,6 +1076,12 @@ pub const MATERIALS: [(&str, f64, [f32; 3]); 20] = [
     ("AISI 4140 Steel", 7850.0, [0.58, 0.60, 0.63]),
     ("20MnCr5 Case-Hardening Steel", 7850.0, [0.57, 0.59, 0.62]),
     ("Leaded Bronze", 8900.0, [0.72, 0.56, 0.34]),
+    // Models and small machines: shells, tyres, plates, gears.
+    ("Polycarbonate", 1200.0, [0.85, 0.88, 0.90]),
+    ("POM (Acetal)", 1410.0, [0.92, 0.92, 0.90]),
+    ("Natural Rubber", 930.0, [0.12, 0.12, 0.12]),
+    ("Silicone Rubber", 1150.0, [0.55, 0.62, 0.80]),
+    ("Carbon Fiber Composite", 1600.0, [0.15, 0.15, 0.16]),
 ];
 
 /// Density without a material, like SolidWorks.

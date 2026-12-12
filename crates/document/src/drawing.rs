@@ -218,7 +218,7 @@ impl Hatch {
         let kind = match name.unwrap_or("") {
             n if n.contains("Steel") || n.contains("Stainless") || n.contains("Titanium") => HatchKind::Steel,
             n if n.contains("Aluminum") || n.contains("Brass") || n.contains("Copper") => HatchKind::Aluminum,
-            "ABS" | "PLA" | "PETG" | "Nylon" | "Acrylic" => HatchKind::Plastic,
+            "ABS" | "PLA" | "PETG" | "Nylon" | "Acrylic" | "Polycarbonate" | "POM (Acetal)" | "Natural Rubber" | "Silicone Rubber" | "Carbon Fiber Composite" => HatchKind::Plastic,
             _ => HatchKind::Iron,
         };
         Hatch { kind, angle_deg: 45.0, gap: 3.0 }

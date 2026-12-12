@@ -370,8 +370,11 @@ pub enum FeatureKind {
         cut: bool,
         angle_deg: f64,
         /// A line of the profile sketch (a centerline or any line).
+        #[serde(default)]
         axis: Option<EntityId>,
+        #[serde(default)]
         reverse: bool,
+        #[serde(default)]
         mid_plane: bool,
         /// Instead of a line of the sketch: a model edge, a reference axis, a
         /// line of another sketch or a round face.

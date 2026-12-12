@@ -376,6 +376,9 @@ mod rotary;
 #[path = "../../showcases/transmission.rs"]
 mod transmission;
 #[cfg(test)]
+#[path = "../../showcases/mini4wd.rs"]
+mod mini4wd;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 

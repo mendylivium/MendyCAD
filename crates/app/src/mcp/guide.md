@@ -107,10 +107,10 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
 
 - **Naming.** Every command that makes a feature takes `name`; name each one.
 - `extrude {"sketch", "depth", "cut", "end":"blind"|"through_all"|"mid_plane", "reverse", "depth2", "thin", "start_offset", "merge"}`
-- `revolve {"sketch", "angle_deg":360}`. It turns about the sketch's first centerline.
+- `revolve {"sketch", "angle_deg":360, "cut"}`. It turns about the sketch's first centerline; `cut: true` is a revolved cut (a groove).
 - `fillet {"edges":[[x,y,z]], "radius"}`. One point takes the whole tangent chain.
 - `chamfer {"edges":[[x,y,z]], "distance"}`
-- `shell {"thickness", "faces":[[x,y,z]]}`. The faces are removed.
+- `shell {"thickness", "faces":[[x,y,z]]}`. The faces are removed. A free-form loft (a car body) may be refused; then loft the inside from the same sections made smaller, with `cut: true`.
   - Fillet outside edges before shelling.
   - Round the rim of the opening after shelling.
 - `linear_pattern {"features":[names], "direction":"x"|{"edge":[x,y,z]}, "spacing", "count"}`, plus `direction2`, `spacing2`, `count2`. The count includes the original.

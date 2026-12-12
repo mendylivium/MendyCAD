@@ -1337,6 +1337,9 @@ fn render(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
         crate::recent::sheet(&page, w, h)
     } else {
         let rot: Quat = view(a)?.rotation();
+        // Appearances set since the last frame (or with no window at all)
+        // are found again, so the picture shows them.
+        crate::looks::resolve(cad);
         crate::recent::model(cad, rot, w, h)
     };
     Ok(json!({ "content": [{ "type": "image", "data": png::base64(&png::encode(w, h, &px)), "mimeType": "image/png" }] }))
