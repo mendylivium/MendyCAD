@@ -1,4 +1,4 @@
-// /app/: Mendy CAD in the browser (Beta).
+// /app/: Mendy CAD in the browser.
 // Its files are not part of this site. GitHub Actions builds them with each
 // release (.github/workflows/web.yml) and puts them on the branch web-app;
 // they are fetched from there and kept in Cloudflare's cache. So a release

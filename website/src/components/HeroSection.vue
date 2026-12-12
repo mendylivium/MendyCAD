@@ -16,9 +16,9 @@ const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.use
         <div class="mt-7 flex flex-wrap gap-3">
           <a :href="WINDOWS" class="btn btn-lg" :class="linux ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
           <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
+          <a :href="WEB_APP" target="_blank" rel="noopener" class="btn btn-lg btn-outline">Open the Web Version</a>
         </div>
         <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>
-        <p class="mt-2">Or <a class="link link-secondary" :href="WEB_APP" target="_blank" rel="noopener">try it in your browser</a> <span class="badge badge-sm badge-warning align-middle">Beta</span></p>
       </div>
       <ClipVideo id="hero-esp8266" eager :width="1280" :height="774" label="Mendy CAD modelling an ESP8266 case: a dimensioned sketch with rounded corners is extruded and shelled, then given mounting standoffs, side vents and a USB port" />
     </div>
