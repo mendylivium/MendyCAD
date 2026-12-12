@@ -3,6 +3,8 @@
 mod assembly;
 mod bodies;
 mod camera;
+#[cfg(not(target_arch = "wasm32"))]
+mod capture;
 mod commands;
 mod compact;
 mod config_ui;
@@ -171,6 +173,9 @@ fn desktop_only(_app: &mut App) {
         _app.insert_resource(WinitSettings { focused_mode: UpdateMode::Continuous, unfocused_mode: UpdateMode::Continuous });
         _app.add_systems(Update, (titlebar::window_icon, stay_awake, calm_down));
         _app.add_plugins(mcp::plugin);
+        // Filming the window for the website (MENDY_CAPTURE).
+        _app.add_systems(Update, capture::film);
+        _app.add_systems(bevy_egui::EguiPrimaryContextPass, capture::overlay.after(ui::ui_system));
     }
 }
 
