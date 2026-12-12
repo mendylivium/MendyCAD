@@ -355,17 +355,28 @@ fn finish(mut exit: MessageReader<AppExit>) {
     }
 }
 
+// Showcase scripts: models built through the AI tools, run by hand as
+// ignored tests. They live in crates/app/showcases, outside the app source.
 #[cfg(test)]
+#[path = "../../showcases/jeepney.rs"]
 mod jeepney;
 #[cfg(test)]
+#[path = "../../showcases/jeepney_asm.rs"]
 mod jeepney_asm;
 #[cfg(test)]
+#[path = "../../showcases/jeepney_chassis.rs"]
 mod jeepney_chassis;
 #[cfg(test)]
+#[path = "../../showcases/jeepney_body.rs"]
 mod jeepney_body;
 #[cfg(test)]
+#[path = "../../showcases/rotary.rs"]
 mod rotary;
 #[cfg(test)]
+#[path = "../../showcases/transmission.rs"]
+mod transmission;
+#[cfg(test)]
+#[path = "../../showcases/showcase.rs"]
 mod showcase;
 
 #[cfg(test)]

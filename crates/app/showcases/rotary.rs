@@ -208,16 +208,16 @@ fn trochoid_x_at(y: f64) -> f64 {
 
 // ---------------------------------------------------------------- helpers
 
-fn spline(points: Vec<[f64; 2]>, closed: bool) -> Value {
+pub(super) fn spline(points: Vec<[f64; 2]>, closed: bool) -> Value {
     json!({ "type": "spline", "points": points, "closed": closed })
 }
 
-fn plane(ai: &mut Ai, name: &str, base: &str, offset: f64) {
+pub(super) fn plane(ai: &mut Ai, name: &str, base: &str, offset: f64) {
     ai.ok("reference_plane", json!({ "base": base, "offset": offset, "name": name }));
 }
 
 /// Outlines on a plane parallel to Front at z, made solid from z to z + depth.
-fn slab(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>, cut: bool) {
+pub(super) fn slab(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>, cut: bool) {
     plane(ai, &format!("{name} plane"), "front", z);
     ai.ok("create_sketch", json!({ "plane": { "feature": format!("{name} plane") }, "entities": shapes, "name": format!("{name} sketch") }));
     if cut {
@@ -227,13 +227,13 @@ fn slab(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>, cut: bo
     }
 }
 
-fn volume(ai: &mut Ai) -> f64 {
+pub(super) fn volume(ai: &mut Ai) -> f64 {
     ai.ok("mass_properties", json!({}))["volume_mm3"].as_f64().unwrap_or(0.0)
 }
 
 /// A cut that must take something away.
 #[track_caller]
-fn cut_checked(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>) {
+pub(super) fn cut_checked(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>) {
     let before = volume(ai);
     slab(ai, name, z, depth, shapes, true);
     let after = volume(ai);
@@ -241,7 +241,7 @@ fn cut_checked(ai: &mut Ai, name: &str, z: f64, depth: f64, shapes: Vec<Value>) 
 }
 
 /// A picture by render_view (as the AI sees it), kept in Pictures/.
-fn snap(ai: &mut Ai, name: &str, view: &str) {
+pub(super) fn snap(ai: &mut Ai, name: &str, view: &str) {
     let v = super::perform(&mut ai.0, &mut ai.1, "render_view", &json!({ "view": view, "width": 900, "height": 700 }));
     let Some(data) = v["content"][0]["data"].as_str() else { return eprintln!("{name}: no picture: {v}") };
     let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -260,13 +260,13 @@ fn snap(ai: &mut Ai, name: &str, view: &str) {
     std::fs::write(dir.join(format!("{name}.png")), out).unwrap();
 }
 
-fn mat(ai: &mut Ai, material: &str, look: &str) {
+pub(super) fn mat(ai: &mut Ai, material: &str, look: &str) {
     ai.ok("set_appearance", json!({ "material": material }));
     ai.look(look, vec![]);
 }
 
 /// Custom properties for the bill of materials.
-fn props(ai: &mut Ai, number: &str, description: &str) {
+pub(super) fn props(ai: &mut Ai, number: &str, description: &str) {
     ai.ok("set_configurations", json!({ "properties": { "PartNo": number, "Description": description } }));
 }
 
@@ -696,10 +696,10 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-struct Asm<'a>(&'a mut Ai);
+pub(super) struct Asm<'a>(pub(super) &'a mut Ai);
 
 impl Asm<'_> {
-    fn put(&mut self, file: &str, at: [f64; 3], turn_deg: f64, fixed: bool) {
+    pub(super) fn put(&mut self, file: &str, at: [f64; 3], turn_deg: f64, fixed: bool) {
         let f = self.0.file(&format!("{file}.mendy"));
         self.0.ok("insert_component", json!({ "path": f, "position": at, "rotation_deg": [0.0, 0.0, turn_deg], "fixed": fixed }));
     }
@@ -710,27 +710,27 @@ impl Asm<'_> {
         self.put(file, [ROTOR_C[0] - rc[0], ROTOR_C[1] - rc[1], dz], turn_deg, false);
     }
     #[track_caller]
-    fn round(&mut self, c: &str, r: f64, near: [f64; 3]) -> Value {
+    pub(super) fn round(&mut self, c: &str, r: f64, near: [f64; 3]) -> Value {
         let found = self.0.ok("list_faces", json!({ "component": c, "radius": r, "near": near }));
         found["faces"][0]["index"].as_u64().map(Value::from).unwrap_or_else(|| panic!("{c}: no round face of radius {r} near {near:?}: {found}"))
     }
-    fn mate(&mut self, kind: &str, a: Value, b: Value) {
+    pub(super) fn mate(&mut self, kind: &str, a: Value, b: Value) {
         self.0.ok("add_mate", json!({ "kind": kind, "a": a, "b": b }));
     }
-    fn lock(&mut self, a: &str, b: &str) {
+    pub(super) fn lock(&mut self, a: &str, b: &str) {
         self.mate("lock", front(a), front(b));
     }
-    fn names(&mut self) -> Vec<String> {
+    pub(super) fn names(&mut self) -> Vec<String> {
         let s = self.0.ok("get_state", json!({}));
         s["components"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str().map(String::from)).collect()
     }
 }
 
-fn front(c: &str) -> Value {
+pub(super) fn front(c: &str) -> Value {
     json!({ "component": c, "plane": "front" })
 }
 
-fn face(i: Value) -> Value {
+pub(super) fn face(i: Value) -> Value {
     json!({ "face": i })
 }
 
@@ -817,7 +817,7 @@ fn hardware(ai: &mut Ai) {
 
 /// Overlaps; the tool lists those of fasteners (threads in tapped holes)
 /// apart.
-fn report_overlaps(ai: &mut Ai, when: &str) {
+pub(super) fn report_overlaps(ai: &mut Ai, when: &str) {
     let r = ai.ok("check_interference", json!({}));
     let threads = r["fasteners"].as_array().map_or(0, |v| v.len());
     let other: Vec<String> = r["overlaps"].as_array().into_iter().flatten().map(|o| format!("{} / {}: {} mm³", o["a"].as_str().unwrap_or(""), o["b"].as_str().unwrap_or(""), o["volume_mm3"])).collect();
@@ -867,20 +867,20 @@ fn motion(ai: &mut Ai) {
 
 // ---------------------------------------------------------------- drawings
 
-fn view(ai: &mut Ai, args: Value) -> String {
+pub(super) fn view(ai: &mut Ai, args: Value) -> String {
     ai.ok("drawing_view", args)["view"].as_str().unwrap_or_default().to_string()
 }
 
-fn note(ai: &mut Ai, text: &str, at: [f64; 2], size: f64) {
+pub(super) fn note(ai: &mut Ai, text: &str, at: [f64; 2], size: f64) {
     ai.ok("drawing_note", json!({ "text": text, "at": at, "size": size }));
 }
 
 const SPECS: &str = "ENGINE DATA\nType: Wankel rotary, 1 rotor, 4-stroke cycle\nGenerating radius R: 105 mm\nEccentricity e: 15 mm (K = R/e = 7)\nRotor housing width B: 80 mm\nChamber displacement: 3 x sqrt(3) x R x e x B = 654 cm3\nCompression ratio (theoretical): 9.4 : 1\nPhasing gears: 30 / 20 teeth, module 3\nRotor speed: 1/3 of shaft speed, same sense\nPorts: side intake (both side housings),\n  peripheral exhaust\nIgnition: leading and trailing plugs, M14 x 1.25\nRotation: clockwise, seen from the front\nOwn design, sized like a common 654 cm3 rotor";
 
-const GENERAL: &str = "GENERAL NOTES\n1. Dimensions in mm. Do not scale the drawing.\n2. General tolerances ISO 2768-mK.\n3. Break sharp edges 0.3 x 45 deg unless shown.\n4. Surface finish Ra 3.2 unless shown.\n5. Remove all burrs, clean before assembly.";
+pub(super) const GENERAL: &str = "GENERAL NOTES\n1. Dimensions in mm. Do not scale the drawing.\n2. General tolerances ISO 2768-mK.\n3. Break sharp edges 0.3 x 45 deg unless shown.\n4. Surface finish Ra 3.2 unless shown.\n5. Remove all burrs, clean before assembly.";
 
 /// The drawing in front, as a PDF for the shop, in Drawings PDF/.
-fn pdf(ai: &mut Ai, name: &str) {
+pub(super) fn pdf(ai: &mut Ai, name: &str) {
     let dir = std::path::PathBuf::from(ai.file("Drawings PDF"));
     std::fs::create_dir_all(&dir).unwrap();
     let to = dir.join(format!("{name}.pdf"));

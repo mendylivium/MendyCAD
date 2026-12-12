@@ -1235,6 +1235,8 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<ModelItem> {
     let a = At { w, k: sheet.scale_of(w), p: &shown.p };
     let mut out = vec![];
     let mut same: Vec<(DimKey, DimKey)> = vec![];
+    // Which way each depth dimension went, for the lanes on each side.
+    let mut lanes: Vec<DVec2> = vec![];
     let n = w.normal();
     for f in s.doc.features.iter().take(s.doc.active_len()).filter(|f| !f.suppressed) {
         match &f.kind {
@@ -1255,9 +1257,10 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<ModelItem> {
                     out.push((key, at));
                 }
             }
-            FeatureKind::Extrude { sketch, cut, .. } => {
+            FeatureKind::Extrude { sketch, cut, params } => {
                 let Some((lo, _)) = s.doc.sketch(*sketch).and_then(|x| x.bounds()) else { continue };
-                let Some(fr) = s.out.frames.get(sketch) else { continue };
+                // Where the extrude starts, as model_dim measures it.
+                let Some(fr) = s.out.frames.get(sketch).map(|f| f.offset(params.start_offset)) else { continue };
                 // A cut as deep as the part is, or deeper, goes through: its
                 // depth says nothing (a hole says THRU).
                 if *cut {
@@ -1281,19 +1284,21 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View) -> Vec<ModelItem> {
                 // On the nearer side of the view (the other may have a view
                 // beside it), unless that runs off the sheet's frame.
                 let paper = sheet.paper.size();
-                let earlier = out.iter().filter(|(k, _): &&(DimKey, DVec2)| matches!(s.doc.get(k.feature).map(|f| &f.kind), Some(FeatureKind::Extrude { .. }))).count();
+                // Lanes taken already on that side of the view.
+                let earlier = |away: DVec2| lanes.iter().filter(|d| d.dot(away) > 0.99).count();
                 // How far inside the sheet's frame this lane of dimensions would stay.
                 let margin = |away: DVec2| {
-                    let p = w.to_sheet(base + away * (reach_of(away) + (20.0 + 9.0 * earlier as f64) / a.k), a.k);
+                    let p = w.to_sheet(base + away * (reach_of(away) + (20.0 + 9.0 * earlier(away) as f64) / a.k), a.k);
                     (p.x - 15.0).min(p.y - 15.0).min(paper.x - 15.0 - p.x).min(paper.y - 15.0 - p.y)
                 };
                 let near = if reach_of(side) < reach_of(-side) { side } else { -side };
                 let away = if margin(near) >= 0.0 || margin(near) >= margin(-near) { near } else { -near };
                 let reach = reach_of(away);
-                let at = base + away * (reach + (12.0 + 9.0 * earlier as f64) / a.k);
+                let at = base + away * (reach + (12.0 + 9.0 * earlier(away) as f64) / a.k);
                 let key = DimKey { feature: f.id, index: 1 };
                 if model_dim(s, &a, key, at).is_some() {
                     out.push((key, at));
+                    lanes.push(away);
                 }
             }
             kind => {

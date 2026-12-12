@@ -242,6 +242,15 @@ fn film_view() -> commands::ViewRequest {
             let y = (up - x * up.dot(x)).normalize();
             commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y })
         }
+        // From the right side (+X), a little from the front and above:
+        // a long model along Z seen along its length.
+        "side_tilt" => {
+            let x = bevy::math::DVec3::new(0.3, 0.0, -1.0).normalize();
+            let toward = bevy::math::DVec3::new(1.0, 0.0, 0.3).normalize();
+            let up = bevy::math::DVec3::Y - toward * 0.4;
+            let y = (up - x * up.dot(x)).normalize();
+            commands::ViewRequest::NormalTo(mendy_document::Frame { origin: bevy::math::DVec3::ZERO, x, y })
+        }
         _ => commands::ViewRequest::Std(camera::StdView::Isometric),
     }
 }

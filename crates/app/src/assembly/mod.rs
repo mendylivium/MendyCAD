@@ -1721,6 +1721,15 @@ pub fn start_new(cad: &mut Cad) {
 
 /// Put a component somewhere, as one step to undo.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
+/// Show a component see-through, or not (Change Transparency).
+pub fn set_transparent(cad: &mut Cad, comp: u32, on: bool) {
+    change(cad, |asm| {
+        if let Some(c) = asm.a.comp_mut(comp) {
+            c.transparent = on;
+        }
+    });
+}
+
 pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>, flexible: Option<bool>) {
     change(cad, |asm| {
         if let Some(on) = flexible {

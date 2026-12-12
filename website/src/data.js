@@ -59,6 +59,22 @@ export const areas = [
 // Whole projects made in the program, from the first sketch to the drawing.
 export const projects = [
   {
+    id: 'transmission',
+    kind: 'Assembly, motion and drawing',
+    title: '5-speed manual transmission',
+    text: 'A car gearbox with all five speeds synchronized and reverse by an idler gear. The input shaft drives a countershaft cluster, which turns the speed gears free on the mainshaft. Three synchronizers with brass blocker rings, slid by forks on three shift rails, lock one gear at a time to the mainshaft. The lever moves through an H pattern, 1-2-3-4-5, neutral, then reverse. The case is see-through so the sleeves can be seen engaging and the output can be seen changing speed and direction.',
+    facts: [
+      ['Ratios', '3.73, 2.47, 1.57, 1.00, 0.85 and reverse 3.14; module 3 involute gears'],
+      ['Parts', '27 parts, 75 components, 123 mates, bearings and screws from Hardware, no interference in any gear'],
+      ['Used', 'Gear mates with ratios, distance mates driven by the motion study, Hardware, A1 drawings with sections, a detail, an exploded view and a bill of materials'],
+    ],
+    label: 'A see-through manual transmission shifting through first to fifth, neutral and reverse, its gears turning and its synchronizer sleeves sliding',
+    shots: [
+      { id: 'transmission-drawing', alt: 'An A1 general arrangement drawing of the manual transmission with views, an isometric view with balloons and a bill of materials', title: 'Drawing', w: 1600, h: 1131 },
+      { id: 'transmission-sections', alt: 'An A1 drawing with sections through the transmission\'s shafts and gears, a detail of a synchronizer and the transmission data', title: 'Sections', w: 1600, h: 1131 },
+    ],
+  },
+  {
     id: 'jeepney-engine',
     kind: 'Assembly, motion and drawing',
     title: 'Jeepney diesel engine',
