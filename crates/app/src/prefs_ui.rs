@@ -148,8 +148,17 @@ pub fn finish(cad: &mut Cad, d: &Draft) {
 fn reset(d: &mut Draft) {
     let (p, n) = (&mut d.p, DEFAULT);
     match d.page {
-        Page::General => p.recent = n.recent,
-        Page::Display => (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality),
+        Page::General => {
+            p.recent = n.recent;
+            if p.theme != n.theme {
+                p.theme = n.theme;
+                prefs::follow_theme(p);
+            }
+        }
+        Page::Display => {
+            (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality);
+            (p.floor_grid, p.view_cube) = (n.floor_grid, n.view_cube);
+        }
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
         Page::Sketch => (p.auto_relations, p.snap, p.normal_to, p.input_value) = (n.auto_relations, n.snap, n.normal_to, n.input_value),
@@ -184,9 +193,11 @@ fn swatch(ui: &mut egui::Ui, t: &str, c: &mut [f32; 3]) {
         ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, t, egui::FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
         // As they are on the screen; only a change is written back.
         let mut b = c.map(|v| (v * 255.0).round() as u8);
-        if ui.color_edit_button_srgb(&mut b).changed() {
+        let r = ui.color_edit_button_srgb(&mut b);
+        if r.changed() {
             *c = b.map(|v| f32::from(v) / 255.0);
         }
+        crate::theme::swatch(ui, &r, Color32::from_rgb(b[0], b[1], b[2]));
     });
 }
 
@@ -242,6 +253,19 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
     let p = &mut d.p;
     match d.page {
         Page::General => {
+            head(ui, "Color theme");
+            let was = p.theme;
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                egui::ComboBox::from_id_salt("theme").width(140.0).selected_text(["Light", "Dark"][p.theme.min(1) as usize]).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p.theme, 0, "Light");
+                    ui.selectable_value(&mut p.theme, 1, "Dark");
+                });
+            });
+            if p.theme != was {
+                prefs::follow_theme(p);
+            }
+            note(ui, "Dark is easier on the eyes in a dim room. The viewport background follows; it can be set apart on the Colors page.");
             head(ui, "Start page");
             ui.horizontal(|ui| {
                 ui.label("Recent documents to show");
@@ -264,6 +288,8 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             ui.checkbox(&mut p.relations, "Sketch relations");
             ui.checkbox(&mut p.origin, "Origin");
             ui.checkbox(&mut p.triad, "Reference triad");
+            ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid on the Top Plane, under the model");
+            ui.checkbox(&mut p.view_cube, "View cube").on_hover_text("A cube with the axes in the lower left of the view, in place of the triad; click a face to look at it");
             head(ui, "Graphics");
             ui.checkbox(&mut p.antialias, "Anti-aliasing (smooth edges)").on_hover_text("Turn it off on slow computers");
             ui.horizontal(|ui| {
@@ -303,17 +329,19 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             }
             m.add_triangle(0, 1, 2);
             m.add_triangle(0, 2, 3);
-            ui.painter().add(m);
+            // In its true colors, in either theme.
+            let kp = crate::theme::keep(ui.painter(), r);
+            kp.add(m);
             let b = |x: f32, color: [f32; 3]| {
                 let q = egui::Rect::from_center_size(egui::pos2(r.left() + x, r.center().y), vec2(40.0, 40.0));
-                ui.painter().rect(q, 1.0, c(color), Stroke::new(1.5, c(p.edge)), egui::StrokeKind::Inside);
+                kp.rect(q, 1.0, c(color), Stroke::new(1.5, c(p.edge)), egui::StrokeKind::Inside);
             };
             b(36.0, p.part);
             b(86.0, p.select);
             b(136.0, p.hover);
             for (i, k) in [p.under, p.fully, p.over].into_iter().enumerate() {
                 let y = r.top() + 20.0 + 17.0 * i as f32;
-                ui.painter().hline(r.left() + 168.0..=r.left() + 210.0, y, Stroke::new(2.0, c(k)));
+                kp.hline(r.left() + 168.0..=r.left() + 210.0, y, Stroke::new(2.0, c(k)));
             }
             head(ui, "Viewport");
             ui.horizontal(|ui| {

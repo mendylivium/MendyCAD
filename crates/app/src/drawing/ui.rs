@@ -1397,8 +1397,9 @@ fn canvas(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) {
     interact(ui, dwg, cad, kernel, &resp, at);
 
     let laid = dwg.laid(cad, kernel);
-    let p = ui.painter_at(area);
-    p.rect_filled(area, 0.0, Color32::from_rgb(214, 218, 224));
+    // The sheet is white paper in either theme, as it prints.
+    let p = crate::theme::keep(&ui.painter_at(area), area);
+    p.rect_filled(area, 0.0, if crate::theme::dark() { Color32::from_rgb(52, 58, 68) } else { Color32::from_rgb(214, 218, 224) });
     let (zoom, middle) = (dwg.zoom, dwg.middle);
     let px = |q: DVec2| {
         let d = (q - middle) * zoom;

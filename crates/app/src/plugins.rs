@@ -1382,6 +1382,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
             let mut c = v.as_str().and_then(color_of).unwrap_or(egui::Color32::GRAY);
             let r = ui.horizontal(|ui| {
                 let r = egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
+                crate::theme::swatch(ui, &r, c);
                 ui.label(egui::RichText::new(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())).monospace().weak());
                 r
             });

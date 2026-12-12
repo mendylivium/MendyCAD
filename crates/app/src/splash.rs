@@ -37,8 +37,36 @@ pub const MAIN: (f32, f32) = (1600.0, 950.0);
 /// Of the ad: the background and its grid.
 pub const INK: Color32 = Color32::from_rgb(20, 26, 34);
 const GRID: Color32 = Color32::from_rgb(28, 35, 45);
-/// The model with its glow: the right part of the box, from x = 300.
-const MODEL: &[u8] = include_bytes!("../assets/splash_model.png");
+/// The models with their glow, one of them each start: the right part of
+/// the box, from x = 300. Seen in Mendy CAD itself, with what is inside
+/// showing: a jet engine cut open, and the rotary engine, the manual
+/// transmission and the jeepney's diesel of the showcases, see-through.
+#[cfg(not(target_arch = "wasm32"))]
+const MODELS: [&[u8]; 4] = [
+    include_bytes!("../assets/splash_model.png"),
+    include_bytes!("../assets/splash_rotary.png"),
+    include_bytes!("../assets/splash_transmission.png"),
+    include_bytes!("../assets/splash_jeepney.png"),
+];
+/// The browser has no box.
+#[cfg(target_arch = "wasm32")]
+const MODELS: [&[u8]; 1] = [include_bytes!("../assets/splash_model.png")];
+
+/// The model of this start.
+fn model() -> &'static [u8] {
+    static PICK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let i = *PICK.get_or_init(|| {
+        // The browser's clock is not this one.
+        if MODELS.len() == 1 {
+            return 0;
+        }
+        // MENDY_SPLASH_MODEL=<0..3> for a given one.
+        let given = std::env::var("MENDY_SPLASH_MODEL").ok().and_then(|v| v.parse::<usize>().ok());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
+        given.unwrap_or(now) % MODELS.len()
+    });
+    MODELS[i]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -232,12 +260,13 @@ fn texture(ctx: &egui::Context, name: &str, png: &[u8], white: bool) -> Option<e
 /// is. All in designed pixels times `k`, so that it looks the same at any size.
 fn card(ctx: &egui::Context, part: f32, text: &str) {
     let layer = egui::LayerId::new(egui::Order::Debug, egui::Id::new("splash"));
-    let painter = ctx.layer_painter(layer);
+    // In its own colors, whatever the theme.
+    let painter = crate::theme::keep(&ctx.layer_painter(layer), ctx.viewport_rect());
     // Around the box, if the window is not of its proportions.
     painter.rect_filled(ctx.viewport_rect(), 0.0, INK);
     let (b, k) = box_rect(ctx);
     let at = |x: f32, y: f32| b.min + vec2(x, y) * k;
-    let grid = painter.with_clip_rect(b);
+    let grid = crate::theme::keep(&painter, b);
     let line = egui::Stroke::new(k.max(1.0), GRID);
     for i in 1..(BOX.0 / 52.0).ceil() as i32 {
         grid.line_segment([at(i as f32 * 52.0, 0.0), at(i as f32 * 52.0, BOX.1)], line);
@@ -246,7 +275,7 @@ fn card(ctx: &egui::Context, part: f32, text: &str) {
         grid.line_segment([at(0.0, i as f32 * 52.0), at(BOX.0, i as f32 * 52.0)], line);
     }
     let uv = ERect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    if let Some(t) = texture(ctx, "model", MODEL, false) {
+    if let Some(t) = texture(ctx, "model", model(), false) {
         grid.image(t.id(), ERect::from_min_max(at(300.0, 0.0), at(680.0, 380.0)), uv, Color32::WHITE);
     }
     let mut below = 150.0;

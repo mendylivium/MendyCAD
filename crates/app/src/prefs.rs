@@ -19,6 +19,9 @@ pub enum Back {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    // ---- general ----
+    /// Color theme: 0 Light, 1 Dark.
+    pub theme: u8,
     // ---- display ----
     pub style: u8,
     pub perspective: bool,
@@ -26,6 +29,10 @@ pub struct Prefs {
     pub relations: bool,
     pub triad: bool,
     pub origin: bool,
+    /// A grid on the floor (the Top Plane).
+    pub floor_grid: bool,
+    /// A cube in the corner that shows and turns the view.
+    pub view_cube: bool,
     pub antialias: bool,
     pub edge_width: f32,
     pub sketch_width: f32,
@@ -71,12 +78,15 @@ pub struct Prefs {
 }
 
 pub const DEFAULT: Prefs = Prefs {
+    theme: 0,
     style: 0,
     perspective: false,
     planes: false,
     relations: true,
     triad: true,
     origin: true,
+    floor_grid: false,
+    view_cube: false,
     antialias: true,
     edge_width: 1.4,
     sketch_width: 2.0,
@@ -127,6 +137,17 @@ pub const SCHEMES: [(&str, Back, Rgb, Rgb, Rgb, Rgb); 6] = [
     ("Dark", Back::Gradient, [0.15, 0.17, 0.21], [0.29, 0.32, 0.37], [0.01, 0.01, 0.02], [0.45, 0.65, 1.0]),
 ];
 
+/// The viewport goes with the theme, unless its colors were chosen apart.
+pub fn follow_theme(p: &mut Prefs) {
+    let named = SCHEMES.iter().any(|s| (s.1, s.2, s.3, s.4, s.5) == (p.back, p.top, p.bottom, p.edge, p.under));
+    if !named {
+        return;
+    }
+    let s = if p.theme == 1 { SCHEMES[5] } else { SCHEMES[0] };
+    (p.back, p.top, p.bottom, p.edge, p.under) = (s.1, s.2, s.3, s.4, s.5);
+    p.fully = if p.theme == 1 { [1.0; 3] } else { DEFAULT.fully };
+}
+
 static NOW: Mutex<Option<Prefs>> = Mutex::new(None);
 
 pub fn get() -> Prefs {
@@ -170,6 +191,7 @@ impl Prefs {
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
         self.quality = self.quality.min(2);
+        self.theme = self.theme.min(1);
         c(&mut self.zoom_speed, 0.2, 4.0, 1.0);
         c(&mut self.rotate_speed, 0.2, 4.0, 1.0);
         c(&mut self.transition, 0.0, 2.0, 0.35);
@@ -216,7 +238,9 @@ pub fn show_items(ui: &mut bevy_egui::egui::Ui, word: &str) {
     let mut p = get();
     let a = ui.checkbox(&mut p.origin, format!("{word}Origin")).changed();
     let b = ui.checkbox(&mut p.triad, format!("{word}Reference Triad")).changed();
-    if a || b {
+    let c = ui.checkbox(&mut p.floor_grid, format!("{word}Floor Grid")).changed();
+    let d = ui.checkbox(&mut p.view_cube, format!("{word}View Cube")).changed();
+    if a || b || c || d {
         let _ = set(p);
     }
 }
@@ -273,6 +297,7 @@ pub fn apply(
         cad.needs_rebuild = true;
     }
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
+    gizmos.config_mut::<crate::view_aids::FloorGrid>().0.line.width = 1.0;
     gizmos.config_mut::<crate::print::PrintEdges>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;

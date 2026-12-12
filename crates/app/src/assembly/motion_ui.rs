@@ -1106,9 +1106,11 @@ fn ask_window(ctx: &egui::Context, cad: &mut Cad) {
                 }
                 if let Some(c) = color {
                     let mut b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-                    if ui.color_edit_button_srgb(&mut b).changed() {
+                    let r = ui.color_edit_button_srgb(&mut b);
+                    if r.changed() {
                         *c = b.map(|v| v as f32 / 255.0);
                     }
+                    crate::theme::swatch(ui, &r, egui::Color32::from_rgb(b[0], b[1], b[2]));
                 }
             }
             _ => {}

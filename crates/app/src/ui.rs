@@ -262,8 +262,12 @@ pub fn ui_system(
     if !compact && !assembly {
         flyout_tree(&ctx, vp, &mut cad);
     }
-    if crate::prefs::get().triad && !recording {
+    // The view cube has the triad's axes, in the same corner.
+    if crate::prefs::get().triad && !crate::prefs::get().view_cube && !recording {
         triad(&painter, vp, &vi);
+    }
+    if !recording {
+        crate::view_aids::view_cube(&ctx, vp, &vi, &mut cad);
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::attach::pins(&painter, &cad, &vi);
@@ -437,9 +441,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     let mut c = cad.doc.color;
                     ui.horizontal(|ui| {
                         ui.label("Appearance:");
-                        if ui.color_edit_button_rgb(&mut c).changed() {
+                        let r = ui.color_edit_button_rgb(&mut c);
+                        if r.changed() {
                             cad.doc.color = c;
                         }
+                        crate::theme::swatch(ui, &r, egui::Rgba::from_rgb(c[0], c[1], c[2]).into());
                     });
                 });
                 ui.menu_button("View", |ui| {

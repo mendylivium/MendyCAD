@@ -780,6 +780,9 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
                 crate::prefs::over()
             } else if c.driven {
                 Color::srgb(0.5, 0.5, 0.5)
+            } else if crate::theme::dark() {
+                // As light as the value written on it.
+                Color::srgb(0.82, 0.84, 0.87)
             } else {
                 Color::srgb(0.1, 0.1, 0.1)
             };

@@ -696,9 +696,11 @@ fn scene_panel(ui: &mut egui::Ui, cad: &mut Cad) {
         let color = |ui: &mut egui::Ui, t: &str, c: &mut [f32; 3]| {
             ui.horizontal(|ui| {
                 let mut b = c.map(|v| (v * 255.0).round() as u8);
-                if ui.color_edit_button_srgb(&mut b).changed() {
+                let r = ui.color_edit_button_srgb(&mut b);
+                if r.changed() {
                     *c = b.map(|v| f32::from(v) / 255.0);
                 }
+                crate::theme::swatch(ui, &r, egui::Color32::from_rgb(b[0], b[1], b[2]));
                 ui.label(t);
             });
         };
@@ -833,9 +835,11 @@ fn look_fields(ui: &mut egui::Ui, cad: &mut Cad, level: &mut Level, a: &mut Appe
         ui.label(RichText::new(a.name.as_str()).strong());
         ui.horizontal(|ui| {
             let mut b = a.color.map(|v| (v * 255.0).round() as u8);
-            if ui.color_edit_button_srgb(&mut b).changed() {
+            let r = ui.color_edit_button_srgb(&mut b);
+            if r.changed() {
                 a.color = b.map(|v| f32::from(v) / 255.0);
             }
+            crate::theme::swatch(ui, &r, egui::Color32::from_rgb(b[0], b[1], b[2]));
             for c in [[0.93, 0.93, 0.92], [0.5, 0.51, 0.53], [0.06, 0.06, 0.07], [0.75, 0.05, 0.05], [0.95, 0.4, 0.03], [0.95, 0.75, 0.05], [0.06, 0.45, 0.14], [0.06, 0.18, 0.65]] {
                 let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                 ui.painter().rect(r, 2.0, Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8), Stroke::new(1.0, Color32::from_rgb(150, 156, 168)), egui::StrokeKind::Inside);

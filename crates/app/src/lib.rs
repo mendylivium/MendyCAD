@@ -61,10 +61,12 @@ mod splash;
 mod state;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod titlebar;
 mod touch;
 mod ui;
 mod view;
+mod view_aids;
 mod weld_ui;
 
 use bevy::prelude::*;
@@ -103,6 +105,7 @@ pub fn run() {
         })))
         .add_plugins(EguiPlugin::default())
         .init_gizmo_group::<scene::Overlay>()
+        .init_gizmo_group::<view_aids::FloorGrid>()
         .init_gizmo_group::<scene::Dashed>()
         .init_gizmo_group::<scene::Behind>()
         .init_gizmo_group::<scene::BehindDashed>()
@@ -120,9 +123,10 @@ pub fn run() {
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
-        .add_systems(Update, (prefs::apply, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
+        .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
+        .add_systems(PostUpdate, theme::darken.after(bevy_egui::EguiPostUpdateSet::ProcessOutput).before(bevy_egui::EguiPostUpdateSet::PostProcessOutput))
         .add_systems(
             Update,
             (
