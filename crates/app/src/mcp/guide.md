@@ -110,13 +110,18 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
 - `revolve {"sketch", "angle_deg":360, "cut"}`. It turns about the sketch's first centerline; `cut: true` is a revolved cut (a groove).
 - `fillet {"edges":[[x,y,z]], "radius"}`. One point takes the whole tangent chain.
 - `chamfer {"edges":[[x,y,z]], "distance"}`
-- `shell {"thickness", "faces":[[x,y,z]]}`. The faces are removed. A free-form loft (a car body) may be refused; then loft the inside from the same sections made smaller, with `cut: true`.
+- `shell {"thickness", "faces":[[x,y,z]]}`. The faces are removed. A free-form loft (a car body) may be refused or take minutes; make such a loft thin instead (below) and cut the opening.
   - Fillet outside edges before shelling.
   - Round the rim of the opening after shelling.
 - `linear_pattern {"features":[names], "direction":"x"|{"edge":[x,y,z]}, "spacing", "count"}`, plus `direction2`, `spacing2`, `count2`. The count includes the original.
 - `circular_pattern {"features":[names], "axis":"z"|{"face":[x,y,z] on a cylinder}, "count", "angle_deg":360}`
 - `mirror {"features":[names], "plane"}`
 - `reference_plane {"base", "offset"}`
+- **Loft** (`add_feature {"kind":{"Loft":{"sketches":[...], "cut":false, "ruled":false, "more":{...}}}}`): profiles in order, each one closed contour; the first or last may be a sketch of one point. `more` takes:
+  - `guides`: sketches of curves the surface follows between the profiles (a roofline, a fender crest); each should pass through every profile. They shape what lies between profiles, so fewer profiles are needed.
+  - `centerline`: a curve the middles of the sections follow.
+  - `start` / `end`: `{"kind":"NormalToProfile","length":1}` leaves the profile square to its plane (a rounded tip at a point profile).
+  - `thin`: `{"thickness":1, "cap_ends":true}` makes a wall instead of a solid, closed at the first and last profile; `outward: true` puts it outside. Use it for bodies and covers, then cut the opening.
 - **Other features.** Many more (sweep, loft, helix, wrap, thread, sheet metal, surfaces and others) are made with `add_feature`. `list_commands {"filter": word}` finds them, and `describe_command {"commands":["feature:Wrap"]}` gives a working example to change.
 
 ## Assemblies: hardware (screws, nuts, washers, pins, bearings)

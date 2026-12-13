@@ -379,6 +379,9 @@ mod transmission;
 #[path = "../../showcases/mini4wd.rs"]
 mod mini4wd;
 #[cfg(test)]
+#[path = "../../showcases/watering_can.rs"]
+mod watering_can;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 

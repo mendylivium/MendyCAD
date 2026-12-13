@@ -94,7 +94,7 @@ fn vol(d: &Document, want: f64, tol: f64) {
     let a = sk(&mut d, circle(v(0., 0.), 10.), front());
     let p = d.add_feature(FeatureKind::RefPlane { base: front(), offset: 30., flip: false });
     let b = sk(&mut d, circle(v(0., 0.), 5.), PlaneRef::Feature(p));
-    d.add_feature(FeatureKind::Loft { sketches: vec![a, b], cut: false, ruled: false });
+    d.add_feature(FeatureKind::Loft { sketches: vec![a, b], cut: false, ruled: false, more: Default::default() });
     vol(&d, PI * 30. / 3. * (100. + 50. + 25.), 1.);
 }
 #[test] fn sweep_straight_and_along_a_helix() {

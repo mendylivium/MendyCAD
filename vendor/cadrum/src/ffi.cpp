@@ -1978,6 +1978,72 @@ std::unique_ptr<TopoDS_Solid> make_loft(
     return to_solid(loft.Shape());
 }
 
+// Mendy CAD: a loft that may begin or end at a point. `tips` holds the
+// start point and the end point (x, y, z each); `start` and `end` say
+// which of them are used.
+std::unique_ptr<TopoDS_Solid> make_loft_tips(
+    const std::vector<TopoDS_Wire>& wires,
+    bool ruled,
+    rust::Slice<const double> tips,
+    bool start,
+    bool end)
+{
+    if (tips.size() < 6) throw std::runtime_error("loft tips need six numbers");
+    if (wires.size() + (start ? 1 : 0) + (end ? 1 : 0) < 2) throw std::runtime_error("need at least 2 sections");
+    if (wires.empty()) throw std::runtime_error("a loft needs at least one profile that is not a point");
+    BRepOffsetAPI_ThruSections loft(/*isSolid=*/true, /*isRuled=*/ruled, Precision::Confusion());
+    if (start) loft.AddVertex(BRepBuilderAPI_MakeVertex(gp_Pnt(tips[0], tips[1], tips[2])));
+    for (const TopoDS_Wire& w : wires) loft.AddWire(w);
+    if (end) loft.AddVertex(BRepBuilderAPI_MakeVertex(gp_Pnt(tips[3], tips[4], tips[5])));
+    loft.Build();
+    if (!loft.IsDone()) throw std::runtime_error("BRepOffsetAPI_ThruSections did not complete");
+    return to_solid(loft.Shape());
+}
+
+// Mendy CAD: the wall between two lofts, the inner wholly inside the
+// outer, with no boolean: with `cap_ends` the outer solid with the inner as
+// a void, otherwise the two side surfaces sewn to a flat ring at each end
+// (the first and last wires of both must then lie in the same planes).
+std::unique_ptr<TopoDS_Solid> make_thin_loft(
+    const std::vector<TopoDS_Wire>& outer,
+    const std::vector<TopoDS_Wire>& inner,
+    bool ruled,
+    bool cap_ends)
+{
+    if (outer.size() < 2 || outer.size() != inner.size()) throw std::runtime_error("thin loft: the two sides need as many sections");
+    auto skin = [&](const std::vector<TopoDS_Wire>& wires, bool solid) {
+        BRepOffsetAPI_ThruSections loft(solid, ruled, Precision::Confusion());
+        for (const TopoDS_Wire& w : wires) loft.AddWire(w);
+        loft.Build();
+        if (!loft.IsDone()) throw std::runtime_error("BRepOffsetAPI_ThruSections did not complete");
+        return loft.Shape();
+    };
+    if (cap_ends) {
+        TopoDS_Solid a = *to_solid(skin(outer, true));
+        TopoDS_Solid b = *to_solid(skin(inner, true));
+        BRepLib::OrientClosedSolid(a);
+        BRepLib::OrientClosedSolid(b);
+        TopExp_Explorer xa(a, TopAbs_SHELL), xb(b, TopAbs_SHELL);
+        if (!xa.More() || !xb.More()) throw std::runtime_error("thin loft: no shell");
+        BRepBuilderAPI_MakeSolid maker(TopoDS::Shell(xa.Current()));
+        maker.Add(TopoDS::Shell(xb.Current().Reversed()));
+        if (!maker.IsDone()) throw std::runtime_error("thin loft: the wall could not be made");
+        return std::make_unique<TopoDS_Solid>(maker.Solid());
+    }
+    BRepBuilderAPI_Sewing sewing(1e-3);
+    sewing.Add(skin(outer, false));
+    sewing.Add(skin(inner, false));
+    for (size_t i : {size_t(0), outer.size() - 1}) {
+        BRepBuilderAPI_MakeFace ring(outer[i], true);
+        if (!ring.IsDone()) throw std::runtime_error("thin loft: an end is not flat");
+        ring.Add(TopoDS::Wire(inner[i].Reversed()));
+        if (!ring.IsDone()) throw std::runtime_error("thin loft: an end ring could not be made");
+        sewing.Add(ring.Face());
+    }
+    sewing.Perform();
+    return solid_from_shell(sewing.SewedShape());
+}
+
 // Sew (stitch) free faces into a single closed shell and upgrade it to a
 // solid. BRepBuilderAPI_Sewing merges boundary edges that coincide within
 // `tolerance`; the sewn result must contain exactly one closed shell —

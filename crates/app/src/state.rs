@@ -343,6 +343,10 @@ pub enum PmFocus {
     Profile,
     Path,
     Sections,
+    /// Guide curves of a loft.
+    Guides,
+    /// Centerline of a loft.
+    Centerline,
     /// Feature Scope
     Scope,
     /// Selection box of an extra feature.

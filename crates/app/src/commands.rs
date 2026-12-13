@@ -183,7 +183,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::LoftBoss | CadCmd::LoftCut => {
             let mut sketches = selected_curves(cad);
             sketches.retain(|id| cad.doc.sketch(*id).is_some());
-            FeatureKind::Loft { sketches, cut: cmd == CadCmd::LoftCut, ruled: false }
+            FeatureKind::Loft { sketches, cut: cmd == CadCmd::LoftCut, ruled: false, more: Default::default() }
         }
         CadCmd::Split => FeatureKind::Split {
             tool: match (sketch, selected_plane(cad)) {
@@ -446,7 +446,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         }
         return false;
     }
-    if matches!(focus, PmFocus::Profile | PmFocus::Path | PmFocus::Sections) {
+    if matches!(focus, PmFocus::Profile | PmFocus::Path | PmFocus::Sections | PmFocus::Guides | PmFocus::Centerline) {
         let Some(f) = &feature else { return false };
         let sketch = matches!(f.kind, FeatureKind::Sketch { .. });
         let curve = sketch || f.kind.is_curve();
@@ -457,6 +457,8 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                 pm.focus = PmFocus::Path;
             }
             (FeatureKind::Sweep { path, .. }, PmFocus::Path) if curve => *path = f.id,
+            (FeatureKind::Loft { more, .. }, PmFocus::Guides) if curve => toggle(&mut more.guides, f.id, |a, b| a == b),
+            (FeatureKind::Loft { more, .. }, PmFocus::Centerline) if curve => more.centerline = Some(f.id),
             (FeatureKind::Loft { sketches, .. }, _) if sketch => toggle(sketches, f.id, |a, b| a == b),
             _ => return false,
         }

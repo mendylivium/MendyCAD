@@ -373,6 +373,19 @@ void shape_vec_push(std::vector<TopoDS_Solid>& v, const TopoDS_Solid& s);
 std::unique_ptr<TopoDS_Solid> make_loft(
     const std::vector<TopoDS_Wire>& wires,
     bool ruled);
+// Mendy CAD: the wall between two lofts, without a boolean.
+std::unique_ptr<TopoDS_Solid> make_thin_loft(
+    const std::vector<TopoDS_Wire>& outer,
+    const std::vector<TopoDS_Wire>& inner,
+    bool ruled,
+    bool cap_ends);
+// Mendy CAD: a loft that may begin or end at a point (tips: start xyz, end xyz).
+std::unique_ptr<TopoDS_Solid> make_loft_tips(
+    const std::vector<TopoDS_Wire>& wires,
+    bool ruled,
+    rust::Slice<const double> tips,
+    bool start,
+    bool end);
 
 // Sew (stitch) free faces into a single closed shell and upgrade it to a
 // solid via BRepBuilderAPI_MakeSolid. The sewn result must contain exactly

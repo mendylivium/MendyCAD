@@ -154,6 +154,8 @@ mod ffi_bridge {
 		fn make_revolve(wires: &CxxVector<TopoDS_Wire>, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, angle: f64) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn make_pipe_shell(profile: &CxxVector<TopoDS_Wire>, spine_wires: &CxxVector<TopoDS_Wire>, orient: u32, ux: f64, uy: f64, uz: f64, aux_spine: &CxxVector<TopoDS_Wire>) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn make_loft(wires: &CxxVector<TopoDS_Wire>, ruled: bool) -> Result<UniquePtr<TopoDS_Solid>>;
+		fn make_thin_loft(outer: &CxxVector<TopoDS_Wire>, inner: &CxxVector<TopoDS_Wire>, ruled: bool, cap_ends: bool) -> Result<UniquePtr<TopoDS_Solid>>;
+		fn make_loft_tips(wires: &CxxVector<TopoDS_Wire>, ruled: bool, tips: &[f64], start: bool, end: bool) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn make_sewn_solid(faces: &CxxVector<TopoDS_Face>, tolerance: f64) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn make_offset(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, offset: f64, tolerance: f64, out_history: &mut Vec<u64>) -> Result<UniquePtr<TopoDS_Solid>>;
 		fn make_bspline_solid(coords: &[f64], nu: u32, nv: u32, u_periodic: bool, v_periodic: bool) -> Result<UniquePtr<TopoDS_Solid>>;

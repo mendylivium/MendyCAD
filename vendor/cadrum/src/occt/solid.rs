@@ -539,6 +539,36 @@ impl Solid {
 		super::io::mesh_kept(solids, options, if fresh { 2 } else { 1 })
 	}
 
+	/// A smooth or ruled loft through closed sections, which may begin
+	/// and/or end at a point.
+	pub fn loft_tips(sections: &[Vec<Edge>], ruled: bool, start: Option<DVec3>, end: Option<DVec3>) -> Result<Solid, Error> {
+		let all: Vec<&Edge> = sections.iter().flatten().collect();
+		let wires = super::edge::wires_from_edges(all).map_err(|e| Error::Loft(format!("loft: {}", e.what())))?;
+		if wires.len() != sections.len() {
+			return Err(Error::Loft(format!("loft: {} sections chain into {} wires; each section must close a loop", sections.len(), wires.len())));
+		}
+		let (a, b) = (start.unwrap_or(DVec3::ZERO), end.unwrap_or(DVec3::ZERO));
+		let tips = [a.x, a.y, a.z, b.x, b.y, b.z];
+		let shape = ffi::make_loft_tips(&wires, ruled, &tips, start.is_some(), end.is_some()).map_err(|e| Error::Loft(format!("loft: {}", e.what())))?;
+		Ok(Solid::new(shape, std::collections::HashMap::new(), Default::default()))
+	}
+
+	/// The wall between two lofts through matching sections, the inner
+	/// wholly inside the outer: closed at the ends (`cap_ends`, the inner
+	/// a void) or open there.
+	pub fn thin_loft(outer: &[Vec<Edge>], inner: &[Vec<Edge>], ruled: bool, cap_ends: bool) -> Result<Solid, Error> {
+		let wires = |sections: &[Vec<Edge>]| {
+			let w = wires_from_edges(sections.iter().flatten()).map_err(|e| Error::Loft(format!("loft: {}", e.what())))?;
+			if w.len() != sections.len() {
+				return Err(Error::Loft("loft: each section must close a loop".into()));
+			}
+			Ok(w)
+		};
+		let (o, i) = (wires(outer)?, wires(inner)?);
+		let shape = ffi::make_thin_loft(&o, &i, ruled, cap_ends).map_err(|e| Error::Loft(format!("thin loft: {}", e.what())))?;
+		Ok(Solid::new(shape, std::collections::HashMap::new(), Default::default()))
+	}
+
 	/// The volume of this less that of `other`, where the two share most of
 	/// their faces: only the faces not shared are integrated.
 	pub fn volume_change(&self, other: &Solid) -> f64 {

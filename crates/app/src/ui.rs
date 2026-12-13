@@ -3180,7 +3180,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             });
         }
-        FeatureKind::Loft { sketches, ruled, .. } => {
+        FeatureKind::Loft { sketches, ruled, more, .. } => {
             group_opt(ui, "Profiles", |ui| {
                 let items: Vec<String> = sketches.iter().map(|id| cad.feature_name(*id)).collect();
                 let l = sel_list(ui, &items, pm.focus == PmFocus::Sections, "Select closed sketches, in order");
@@ -3200,6 +3200,53 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                 });
             });
+            group_opt(ui, "Start/End Constraints", |ui| {
+                use mendy_document::LoftEndKind;
+                for (which, end) in [("Start constraint", &mut more.start), ("End constraint", &mut more.end)] {
+                    ui.label(which);
+                    let text = match end.kind {
+                        LoftEndKind::None => "None",
+                        LoftEndKind::NormalToProfile => "Normal To Profile",
+                    };
+                    combo(ui, which, text, |ui| {
+                        ui.selectable_value(&mut end.kind, LoftEndKind::None, "None");
+                        ui.selectable_value(&mut end.kind, LoftEndKind::NormalToProfile, "Normal To Profile");
+                    });
+                    if end.kind != LoftEndKind::None {
+                        num_field(ui, "Tangent length", &mut end.length, 0.01, 0.0..=10.0, "");
+                    }
+                }
+            });
+            group_opt(ui, "Guide Curves", |ui| {
+                let items: Vec<String> = more.guides.iter().map(|id| cad.feature_name(*id)).collect();
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Guides, "Select curves that touch every profile");
+                if l.clicked || l.removed.is_some() {
+                    pm.focus = PmFocus::Guides;
+                }
+                if let Some(r) = l.removed {
+                    r.from(&mut more.guides);
+                }
+            });
+            group_opt(ui, "Centerline Parameters", |ui| {
+                let items: Vec<String> = more.centerline.iter().map(|id| cad.feature_name(*id)).collect();
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Centerline, "Select a centerline");
+                if l.clicked || l.removed.is_some() {
+                    pm.focus = PmFocus::Centerline;
+                }
+                if l.removed.is_some() {
+                    more.centerline = None;
+                }
+            });
+            let mut on = more.thin.is_some();
+            group_check(ui, "Thin Feature", &mut on, |ui| {
+                let thin = more.thin.get_or_insert_with(Default::default);
+                mm_field(ui, "Thickness", &mut thin.thickness, 0.001);
+                ui.checkbox(&mut thin.outward, "Reverse Direction");
+                ui.checkbox(&mut thin.cap_ends, "Cap ends");
+            });
+            if on != more.thin.is_some() {
+                more.thin = if on { Some(Default::default()) } else { None };
+            }
             group_opt(ui, "Options", |ui| {
                 ui.checkbox(ruled, "Straight between profiles");
             });

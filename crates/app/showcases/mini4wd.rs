@@ -63,30 +63,60 @@ fn spur(n: usize, m: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
-/// A closed body section in a plane square to Z: half width `w`, from
-/// `yb` to `yt`, with full shoulders.
-fn section(w: f64, yb: f64, yt: f64) -> Value {
-    let h = yt - yb;
-    let pts = vec![
-        [0.0, yb],
-        [w * 0.85, yb],
-        [w, yb + h * 0.30],
-        [w * 0.93, yb + h * 0.66],
-        [w * 0.62, yb + h * 0.93],
-        [0.0, yt],
-        [-w * 0.62, yb + h * 0.93],
-        [-w * 0.93, yb + h * 0.66],
-        [-w, yb + h * 0.30],
-        [-w * 0.85, yb],
+/// One cross-section of the body, in a plane square to Z.
+#[derive(Clone, Copy)]
+struct Cut {
+    z: f64,
+    /// Half width at the sills.
+    w: f64,
+    /// The fender crest: across and up.
+    xf: f64,
+    yf: f64,
+    /// The valley between the fenders, and the middle: above the valley
+    /// where the canopy is, at it elsewhere. `cw` is the canopy's half
+    /// width.
+    yv: f64,
+    cw: f64,
+    yc: f64,
+}
+
+/// The bottom of every section (cut away flat at y = 11 later).
+const BODY_YB: f64 = 8.0;
+
+/// The section's outline: the same points everywhere, so the loft matches
+/// them: sill, fender shoulder, crest, valley, canopy flank, middle.
+fn car_section(c: &Cut) -> Value {
+    let (w, yb) = (c.w, BODY_YB);
+    let h = c.yf - yb;
+    let xv = (c.xf + c.cw) / 2.0;
+    let right = [
+        [0.82 * w, yb],
+        [w, yb + 0.42 * h],
+        [c.xf + 0.55 * (w - c.xf), c.yf - 0.14 * h],
+        [c.xf, c.yf],
+        [xv, c.yv],
+        [c.cw, c.yv + 0.55 * (c.yc - c.yv)],
     ];
+    let mut pts = vec![[0.0, yb]];
+    pts.extend(right);
+    pts.push([0.0, c.yc]);
+    pts.extend(right.iter().rev().map(|p| [-p[0], p[1]]));
     spline(pts, true)
 }
 
-/// A rounded dome section (the canopy): half width `w`, from `yb` to `yt`.
-fn dome(w: f64, yb: f64, yt: f64) -> Value {
-    let h = yt - yb;
-    spline(vec![[0.0, yb], [w, yb], [w * 0.92, yb + h * 0.45], [w * 0.55, yb + h * 0.9], [0.0, yt], [-w * 0.55, yb + h * 0.9], [-w * 0.92, yb + h * 0.45], [-w, yb]], true)
-}
+/// The body's sections from the nose to the tail. Low nose, fenders over
+/// the wheels with a valley between, the canopy in the middle of the
+/// roof, a Kamm tail.
+const CUTS: [Cut; 8] = [
+    Cut { z: 66.0, w: 24.0, xf: 16.0, yf: 15.0, yv: 15.4, cw: 8.0, yc: 15.6 },
+    Cut { z: 56.0, w: 33.0, xf: 26.0, yf: 25.5, yv: 24.2, cw: 9.0, yc: 24.6 },
+    Cut { z: 40.0, w: 40.0, xf: 33.0, yf: 31.0, yv: 25.6, cw: 10.0, yc: 26.0 },
+    Cut { z: 22.0, w: 39.0, xf: 31.0, yf: 28.5, yv: 26.0, cw: 12.0, yc: 28.5 },
+    Cut { z: 4.0, w: 36.5, xf: 30.0, yf: 26.0, yv: 24.0, cw: 13.0, yc: 34.0 },
+    Cut { z: -16.0, w: 37.5, xf: 30.5, yf: 27.0, yv: 25.0, cw: 11.0, yc: 31.0 },
+    Cut { z: -40.0, w: 40.5, xf: 33.0, yf: 31.5, yv: 26.0, cw: 8.0, yc: 26.4 },
+    Cut { z: -58.0, w: 39.0, xf: 31.0, yf: 27.0, yv: 25.5, cw: 8.0, yc: 25.8 },
+];
 
 /// A sketch on a plane square to Z at `z` (sketch x = X, y = Y).
 fn at_z(ai: &mut Ai, name: &str, z: f64, entities: Vec<Value>) {
@@ -435,73 +465,100 @@ fn terminal(ai: &mut Ai) {
     ai.save("Terminal.mendy");
 }
 
-/// The body: a lofted shell over the chassis with the canopy and the rear
-/// wing on it, the wheel arches cut out.
+/// The body: one loft through eight sections, held to a roofline and two
+/// fender crests by guide curves, leaving the nose square to it, as a thin
+/// wall open underneath; the wheel arches cut, a wing on two stays, the
+/// canopy, stripes and intakes split out of the faces for their paint.
 fn body(ai: &mut Ai) {
     ai.part();
-    // (z, half width, top): from the nose to the tail.
-    let outer = [(62.0, 22.0, 19.0), (50.0, 38.0, 26.5), (30.0, 39.0, 28.5), (0.0, 37.0, 30.5), (-30.0, 39.0, 29.5), (-50.0, 40.0, 28.0), (-58.0, 37.0, 26.0)];
     let mut names = vec![];
-    for (k, (z, w, t)) in outer.iter().enumerate() {
+    for (k, c) in CUTS.iter().enumerate() {
         let n = format!("Section {}", k + 1);
-        at_z(ai, &n, *z, vec![section(*w, 8.0, *t)]);
+        at_z(ai, &n, c.z, vec![car_section(c)]);
         names.push(n);
     }
-    ai.ok("add_feature", json!({ "kind": { "Loft": { "sketches": names, "cut": false, "ruled": false } }, "name": "Body Loft" }));
-    // Flat underneath. The shell command cannot hollow this free-form loft
-    // (OCCT's offset finds no solid at any thickness), so the inside is
-    // lofted 1.2 smaller and cut out after the wing (below).
-    boxed(ai, "Underside", [-50.0, 0.0, -70.0], [50.0, 11.0, 70.0], true);
-    // The canopy on the roof.
-    let canopy = [(20.0, 5.0, 29.0, 30.5), (10.0, 11.5, 28.0, 36.5), (-6.0, 12.0, 28.0, 37.5), (-20.0, 7.0, 28.0, 32.0)];
-    let mut cn = vec![];
-    for (k, (z, w, b, t)) in canopy.iter().enumerate() {
-        let n = format!("Canopy {}", k + 1);
-        at_z(ai, &n, *z, vec![dome(*w, *b, *t)]);
-        cn.push(n);
+    // Guides on planes square to X (sketch x = -Z): the roofline in the
+    // middle, and the height of each fender crest, rising over the wheels
+    // and dipping between them. Each passes through the sections and says
+    // what happens between them.
+    let roof: Vec<[f64; 2]> = [(66.0, 15.6), (61.0, 21.0), (56.0, 24.6), (48.0, 25.6), (40.0, 26.0), (31.0, 26.6), (22.0, 28.5), (13.0, 31.8), (4.0, 34.0), (-6.0, 33.3), (-16.0, 31.0), (-28.0, 28.0), (-40.0, 26.4), (-50.0, 26.0), (-58.0, 25.8)]
+        .iter()
+        .map(|(z, y)| [-z, *y])
+        .collect();
+    at_x(ai, "Roofline", 0.0, vec![spline(roof, false)]);
+    let crest: Vec<[f64; 2]> = [(66.0, 15.0), (61.0, 20.5), (56.0, 25.5), (48.0, 29.0), (40.0, 31.0), (31.0, 29.8), (22.0, 28.5), (13.0, 26.8), (4.0, 26.0), (-6.0, 26.2), (-16.0, 27.0), (-28.0, 29.6), (-40.0, 31.5), (-50.0, 30.2), (-58.0, 27.0)]
+        .iter()
+        .map(|(z, y)| [-z, *y])
+        .collect();
+    at_x(ai, "Crest Right", 32.0, vec![spline(crest.clone(), false)]);
+    at_x(ai, "Crest Left", -32.0, vec![spline(crest, false)]);
+    let t = std::time::Instant::now();
+    ai.ok(
+        "add_feature",
+        json!({ "kind": { "Loft": { "sketches": names, "cut": false, "ruled": false, "more": {
+            "guides": ["Roofline", "Crest Right", "Crest Left"],
+            "start": { "kind": "NormalToProfile", "length": 0.6 },
+            // A wall 1 mm thick, closed at the nose and the tail. (Shell
+            // cannot offset a free-form loft like this one.)
+            "thin": { "thickness": 1.0, "cap_ends": true },
+        } } }, "name": "Body Loft" }),
+    );
+    eprintln!("body loft: {:.2} s", t.elapsed().as_secs_f64());
+    // Open underneath, at the top of the bumpers.
+    boxed(ai, "Underside", [-50.0, 0.0, -75.0], [50.0, 11.0, 75.0], true);
+    // Wheel arches: 2.5 round the tyres (x 30 to 38), through the fenders'
+    // sides only.
+    for (k, z) in [(1, AXLE_Z), (2, -AXLE_Z)] {
+        cyl_x(ai, &format!("Arch {k}R"), [0.0, AXLE_Y, z], 29.5, 46.0, 31.0, true);
+        cyl_x(ai, &format!("Arch {k}L"), [0.0, AXLE_Y, z], -46.0, -29.5, 31.0, true);
     }
-    ai.ok("add_feature", json!({ "kind": { "Loft": { "sketches": cn, "cut": false, "ruled": false } }, "name": "Canopy" }));
-    // The rear wing: an aerofoil across, on two end plates.
-    let foil = spline(vec![[50.0, 34.0], [52.0, 35.3], [55.0, 35.6], [58.0, 35.0], [61.0, 34.5], [58.0, 34.2], [55.0, 33.8], [52.0, 33.6]], true);
+    // The rear wing: a thin aerofoil across, a gurney lip, two stays down
+    // to the deck and end plates.
+    let foil = spline(vec![[47.0, 36.0], [49.5, 37.1], [53.0, 37.4], [57.0, 36.9], [60.0, 36.3], [57.0, 36.0], [53.0, 35.8], [49.5, 35.7]], true);
     ai.ok("create_sketch", json!({ "plane": "right", "entities": [foil], "name": "Wing Section" }));
     ai.ok("extrude", json!({ "sketch": "Wing Section", "depth": 70, "end": "mid_plane", "name": "Wing" }));
-    for (k, s) in [(1, 1.0), (2, -1.0)] {
-        let x0 = if s > 0.0 { 34.3 } else { -35.5 };
-        boxed(ai, &format!("End Plate {k}"), [x0, 18.0, -62.0], [x0 + 1.2, 37.5, -48.0], false);
+    boxed(ai, "Gurney", [-35.0, 36.2, -60.4], [35.0, 37.6, -59.8], false);
+    for (k, x) in [(1, 18.0), (2, -18.0)] {
+        let n = format!("Stay {k}");
+        at_x(ai, &format!("{n} Profile"), x, vec![closed(&[[45.0, 24.0], [55.0, 24.0], [55.5, 36.2], [50.0, 36.2]])]);
+        ai.ok("extrude", json!({ "sketch": format!("{n} Profile"), "depth": 1.2, "end": "mid_plane", "name": n }));
     }
-    let inner = [(60.8, 20.8, 17.8), (50.0, 36.8, 25.3), (30.0, 37.8, 27.3), (0.0, 35.8, 29.3), (-30.0, 37.8, 28.3), (-50.0, 38.8, 26.8), (-56.8, 36.0, 24.8)];
-    let mut inn = vec![];
-    for (k, (z, w, t)) in inner.iter().enumerate() {
-        let n = format!("Inner {}", k + 1);
-        at_z(ai, &n, *z, vec![section(*w, 6.0, *t)]);
-        inn.push(n);
+    // The end plates clear the rear stabilizer balls (x 37 to 43).
+    for (k, x) in [(1, 35.0), (2, -36.0)] {
+        boxed(ai, &format!("End Plate {k}"), [x, 31.0, -62.0], [x + 1.0, 39.5, -45.5], false);
     }
-    ai.ok("add_feature", json!({ "kind": { "Loft": { "sketches": inn, "cut": true, "ruled": false } }, "name": "Hollow" }));
-    // Wheel arches.
-    for (k, z) in [(1, AXLE_Z), (2, -AXLE_Z)] {
-        cyl_x(ai, &format!("Arch {k}R"), [0.0, AXLE_Y, z], 27.5, 46.0, 31.0, true);
-        cyl_x(ai, &format!("Arch {k}L"), [0.0, AXLE_Y, z], -46.0, -27.5, 31.0, true);
-    }
-    // Intakes in the nose and the side pods.
-    for (k, x) in [(1, 8.0), (2, -8.0)] {
-        boxed(ai, &format!("Nose Intake {k}"), [x - 4.0, 15.0, 44.0], [x + 4.0, 30.0, 52.0], true);
-    }
-    for (k, s) in [(1, 1.0), (2, -1.0)] {
-        boxed(ai, &format!("Side Intake {k}"), [if s > 0.0 { 34.0 } else { -41.0 }, 16.0, -8.0], [if s > 0.0 { 41.0 } else { -34.0 }, 21.0, 16.0], true);
-    }
-    // Stripes: a band down each side and one along the bonnet, split out
-    // of the faces they cross so they take their own paint.
-    ai.ok("create_sketch", json!({ "plane": "right", "entities": [closed(&[[-48.0, 20.5], [45.0, 22.4], [45.0, 25.2], [-48.0, 22.0]])], "name": "Side Stripe" }));
-    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Side Stripe", "faces": [] } } }, "name": "Side Stripe Split" }));
-    at_y(ai, "Bonnet Stripe", 40.0, vec![closed(&[[-2.5, -64.0], [2.5, -64.0], [2.5, -22.0], [-2.5, -22.0]])]);
-    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Bonnet Stripe", "faces": [] } } }, "name": "Bonnet Stripe Split" }));
-    mat(ai, "Polycarbonate", "car paint black");
-    let st = paint(ai, "car paint red", |c| (c[0].abs() > 30.0 && c[1] > 20.0 && c[1] < 26.0 && c[2].abs() < 52.0) || (c[0].abs() < 2.6 && c[1] > 18.0 && c[2] > 21.0));
-    let c = paint(ai, "smoked glass", |c| c[1] > 30.0 && c[2].abs() < 21.0 && c[0].abs() < 13.0);
-    let w = paint(ai, "car paint red", |c| c[2] < -47.0 && c[1] > 31.0);
-    eprintln!("body: canopy faces {c}, wing faces {w}, stripe faces {st}");
+    // Paint lines split out of the faces from above (top sketch: x = X,
+    // y = -Z): the canopy, two stripes nose to tail either side of it, and
+    // the intakes on the nose and ahead of the rear wheels; a stripe along
+    // each sill from the side.
+    let mut canopy: Vec<[f64; 2]> = vec![[0.0, -25.0], [6.0, -21.0], [10.5, -12.0], [12.0, -2.0], [11.0, 9.0], [7.5, 18.0], [0.0, 24.0]];
+    let back: Vec<[f64; 2]> = canopy[1..canopy.len() - 1].iter().rev().map(|p| [-p[0], p[1]]).collect();
+    canopy.extend(back);
+    at_y(ai, "Canopy Line", 40.0, vec![spline(canopy, true)]);
+    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Canopy Line", "faces": [] } } }, "name": "Canopy Split" }));
+    let band = |x0: f64, x1: f64, z0: f64, z1: f64| closed(&[[x0, -z1], [x1, -z1], [x1, -z0], [x0, -z0]]);
+    at_y(ai, "Stripe Lines", 40.0, vec![band(3.5, 6.5, 26.0, 67.0), band(-6.5, -3.5, 26.0, 67.0), band(3.5, 6.5, -59.0, -27.0), band(-6.5, -3.5, -59.0, -27.0)]);
+    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Stripe Lines", "faces": [] } } }, "name": "Stripes Split" }));
+    at_y(ai, "Intake Lines", 40.0, vec![band(9.0, 17.0, 52.0, 60.0), band(-17.0, -9.0, 52.0, 60.0)]);
+    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Intake Lines", "faces": [] } } }, "name": "Intakes Split" }));
+    // From the side (right sketch: x = -Z, y = Y): the sill stripe and the
+    // side intakes ahead of the rear wheels.
+    ai.ok("create_sketch", json!({ "plane": "right", "entities": [closed(&[[-52.0, 15.0], [24.0, 15.0], [24.0, 16.6], [-52.0, 16.6]]), closed(&[[8.0, 18.5], [21.0, 18.5], [21.0, 23.0], [10.0, 23.0]])], "name": "Side Lines" }));
+    ai.ok("add_feature", json!({ "kind": { "Extra": { "SplitLine": { "sketch": "Side Lines", "faces": [] } } }, "name": "Side Split" }));
+    mat(ai, "Polycarbonate", "car paint blue");
+    let c = paint(ai, "smoked glass", |c| c[1] > 27.0 && c[0].abs() < 12.5 && c[2] > -25.0 && c[2] < 24.0);
+    let st = paint(ai, "powder coat white", |c| (c[0].abs() > 3.4 && c[0].abs() < 6.6 && c[1] > 12.0 && c[1] < 33.0 && (c[2] > 25.0 || c[2] < -26.0)) || (c[0].abs() > 30.0 && c[1] > 14.8 && c[1] < 16.8 && c[2] > -24.5 && c[2] < 52.5));
+    let i = paint(ai, "black low gloss plastic", |c| (c[0].abs() > 8.8 && c[0].abs() < 17.2 && c[2] > 51.8 && c[2] < 60.2 && c[1] > 12.0) || (c[0].abs() > 30.0 && c[1] > 18.3 && c[1] < 23.2 && c[2] > -21.2 && c[2] < -7.8));
+    let w = paint(ai, "carbon fiber", |c| c[2] < -44.0 && c[1] > 34.0 && c[0].abs() < 34.9);
+    let e = paint(ai, "car paint red", |c| c[2] < -44.0 && (c[0].abs() > 34.9 || (c[0].abs() > 16.0 && c[0].abs() < 20.0 && c[1] > 24.0)));
+    eprintln!("body: canopy faces {c}, stripe faces {st}, intake faces {i}, wing faces {w}, red faces {e}");
     props(ai, "M4-001", "Body shell with canopy and wing");
     ai.save("Body.mendy");
+    if std::env::var("MENDY_BODY_VIEWS").is_ok() {
+        for v in ["front", "top", "right", "trimetric"] {
+            snap(ai, &format!("Body {v}"), v);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- assembly

@@ -78,6 +78,26 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     near(o.frames[&n].normal().x.abs(), 1., 1e-9);
     near(o.frames[&n].origin.x, 30., 1e-9);
 }
+/// A plane square to the end of a spline is square to its tangent there,
+/// not to the chord to the point before (through (0, 0), (10, 0) and
+/// (20, 10), much like y = x²/20 - x/2: slope 1.5 at the end, 56°; the
+/// chord is at 45°).
+#[test] fn plane_normal_to_a_spline_follows_its_tangent() {
+    let mut d = Document::new("t");
+    let mut s = Sketch::new();
+    let points = [v(0., 0.), v(10., 0.), v(20., 10.)].map(|q| s.add_point(q)).to_vec();
+    s.splines.push(SplineData::new(points, false));
+    let id = s.splines.len() - 1;
+    s.add_entity(EntityKind::Spline { id }, false);
+    let path = sk(&mut d, s);
+    let n = d.add_feature(FeatureKind::Extra(Extra::PlaneNormal { curve: path, at_end: true, line: None }));
+    let o = out(&d);
+    let nn = o.frames[&n].normal();
+    let deg = nn.y.atan2(nn.x).to_degrees().abs();
+    let deg = if deg > 90. { 180. - deg } else { deg };
+    assert!((deg - 56.3).abs() < 4., "{deg}° instead of about 56°");
+    near(o.frames[&n].origin.x, 20., 1e-6);
+}
 #[test] fn patterns() {
     let mut d = Document::new("t");
     boss(&mut d, rect(0., 0., 100., 20.), 10., true);

@@ -264,6 +264,82 @@ impl ChamferMore {
     }
 }
 
+/// How a loft leaves its first profile or reaches its last.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub enum LoftEndKind {
+    /// No constraint.
+    #[default]
+    None,
+    /// Square to the profile's plane. At a point profile: rounded, the
+    /// surface leaving the point in its plane, like a dome.
+    NormalToProfile,
+}
+
+/// A start or end constraint of a loft.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LoftEnd {
+    #[serde(default)]
+    pub kind: LoftEndKind,
+    /// Tangent length: how far the surface holds the direction (1 is the
+    /// usual).
+    #[serde(default = "one")]
+    pub length: f64,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+impl Default for LoftEnd {
+    fn default() -> Self {
+        Self { kind: LoftEndKind::None, length: 1.0 }
+    }
+}
+
+/// Loft options beyond the profiles: guide curves, a centerline, and how
+/// the loft leaves the first profile and reaches the last.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct LoftMore {
+    /// Curves the loft follows between the profiles (sketches, 3D sketches
+    /// or curves); each should touch every profile.
+    #[serde(default)]
+    pub guides: Vec<FeatureId>,
+    /// A curve the middles of the sections follow.
+    #[serde(default)]
+    pub centerline: Option<FeatureId>,
+    #[serde(default)]
+    pub start: LoftEnd,
+    #[serde(default)]
+    pub end: LoftEnd,
+    /// Thin Feature: a wall of this thickness instead of a solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thin: Option<LoftThin>,
+}
+
+/// The wall of a thin loft.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LoftThin {
+    pub thickness: f64,
+    /// Outside the profiles (Reverse Direction) instead of inside.
+    #[serde(default)]
+    pub outward: bool,
+    /// Close the first and the last profile with a wall too.
+    #[serde(default)]
+    pub cap_ends: bool,
+}
+
+impl Default for LoftThin {
+    fn default() -> Self {
+        Self { thickness: 1.0, outward: false, cap_ends: false }
+    }
+}
+
+impl LoftMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Pattern parameters beyond the counts: instances to skip.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct PatternMore {
@@ -410,7 +486,13 @@ pub enum FeatureKind {
     /// A profile swept along a sketch or a helix.
     Sweep { profile: FeatureId, path: FeatureId, cut: bool },
     /// Solid through several profiles.
-    Loft { sketches: Vec<FeatureId>, cut: bool, ruled: bool },
+    Loft {
+        sketches: Vec<FeatureId>,
+        cut: bool,
+        ruled: bool,
+        #[serde(default, skip_serializing_if = "LoftMore::is_plain")]
+        more: LoftMore,
+    },
     /// Move bodies, or make `count` copies, each one step further.
     CopyBody { bodies: Vec<BodyMark>, copy: bool, count: u32, delta: DVec3, origin: DVec3, angles_deg: DVec3 },
     /// Cut bodies apart; `remove` lists the resulting bodies to discard.
@@ -487,7 +569,7 @@ impl FeatureKind {
         match self {
             FeatureKind::Helix { sketch, .. } => vec![*sketch],
             FeatureKind::Sweep { profile, path, .. } => vec![*profile, *path],
-            FeatureKind::Loft { sketches, .. } => sketches.clone(),
+            FeatureKind::Loft { sketches, more, .. } => sketches.iter().chain(&more.guides).chain(&more.centerline).copied().collect(),
             FeatureKind::Extra(e) => e.inputs(),
             _ => self.sketch_input().into_iter().collect(),
         }

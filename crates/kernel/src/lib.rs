@@ -13,6 +13,7 @@ mod surfaces;
 pub mod weld;
 mod plastic;
 mod dome;
+mod loft;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 use mendy_document::profile::{self, Region, Seg};
@@ -1124,8 +1125,14 @@ fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DV
 /// and beginning at the same side. Otherwise the loft joins points that do
 /// not belong together, and twists and bulges. Gives the points, the middle
 /// and the turn (the normal by the right hand).
-fn loft_ring(mut pts: Vec<DVec3>, before: Option<&(Vec<DVec3>, DVec3, DVec3)>) -> (Vec<DVec3>, DVec3, DVec3) {
-    const N: usize = 64;
+fn loft_ring(pts: Vec<DVec3>, before: Option<&(Vec<DVec3>, DVec3, DVec3)>) -> (Vec<DVec3>, DVec3, DVec3) {
+    loft_ring_n(pts, before, 64)
+}
+
+/// `loft_ring` with `n` points.
+fn loft_ring_n(mut pts: Vec<DVec3>, before: Option<&(Vec<DVec3>, DVec3, DVec3)>, n_out: usize) -> (Vec<DVec3>, DVec3, DVec3) {
+    #[allow(non_snake_case)]
+    let N = n_out;
     let mid = pts.iter().copied().sum::<DVec3>() / pts.len().max(1) as f64;
     let turn = |p: &[DVec3]| (0..p.len()).map(|i| (p[i] - mid).cross(p[(i + 1) % p.len()] - mid)).sum::<DVec3>();
     if let Some((_, _, t)) = before {
@@ -2197,9 +2204,16 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
             Ok(())
         }
-        FeatureKind::Loft { sketches, cut, ruled } => {
+        FeatureKind::Loft { sketches, cut, ruled, more } => {
             if sketches.len() < 2 {
                 return Err("Select at least two profiles.".into());
+            }
+            if loft::needed(doc, state, sketches, more)? {
+                let tool = vec![loft::build(doc, state, sketches, *ruled, more)?];
+                let op = if *cut { Op::Cut } else { Op::Add };
+                apply_to(state, &tool, op)?;
+                state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
+                return Ok(());
             }
             let mut sections: Vec<Vec<Edge>> = vec![];
             // The last closed spline section, as matched: its points, middle and turn.

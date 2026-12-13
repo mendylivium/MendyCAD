@@ -229,7 +229,20 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             if n < 2 {
                 return Err("The curve is too short.".into());
             }
-            let (o, t) = if *at_end { (pts[n - 1], pts[n - 1] - pts[n - 2]) } else { (pts[0], pts[1] - pts[0]) };
+            let (o, mut t) = if *at_end { (pts[n - 1], pts[n - 1] - pts[n - 2]) } else { (pts[0], pts[1] - pts[0]) };
+            // A spline leaves its end along its tangent, not along the
+            // chord to the next point it passes through.
+            if line.is_none() {
+                if let Ok((edges, _)) = sweep_path(doc, state, *curve, DVec3::ZERO) {
+                    for e in &edges {
+                        for (p, tan) in [(d(e.start_point()), d(e.start_tangent())), (d(e.end_point()), d(e.end_tangent()))] {
+                            if p.distance(o) < 1e-5 && tan.length() > 1e-12 {
+                                t = if tan.dot(t) < 0.0 { -tan } else { tan };
+                            }
+                        }
+                    }
+                }
+            }
             let dir = t.try_normalize().ok_or("The curve is too short.")?;
             state.frames.insert(f.id, Frame::from_normal(o, dir));
             Ok(())
