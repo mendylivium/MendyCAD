@@ -20,7 +20,7 @@ const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.use
         </div>
         <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>
       </div>
-      <ClipVideo id="hero-esp8266-case" eager :width="1280" :height="774" label="Mendy CAD modelling an ESP8266 case: a dimensioned sketch with rounded corners is extruded and shelled, then given mounting standoffs, side vents and a USB port" />
+      <ClipVideo id="hero-helmet-hook" eager :width="1280" :height="774" label="Mendy CAD modelling a helmet wall hook: a dimensioned plate is extruded, a hook profile with sketch fillets is extruded from its middle, the plate's face is filleted and two screw holes are cut through" />
     </div>
   </section>
 </template>
