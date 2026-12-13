@@ -285,6 +285,9 @@ pub struct Kernel {
     /// Sketches whose converted entities were found where they are, by the
     /// hash of everything up to them ([`Kernel::sync_converted`]).
     synced: std::collections::HashSet<u64>,
+    /// The surfaces of the faces of cached states, by their hash
+    /// ([`Kernel::feature_of_face`]).
+    sigs: std::cell::RefCell<HashMap<u64, Rc<Vec<Vec<Sig>>>>>,
     last: State,
     /// Parts of the open assembly.
     assembled: HashMap<u32, assembly::Built>,
@@ -397,36 +400,56 @@ impl Kernel {
             n => self.cache.get(hashes(doc, n).last()?)?.1.all(),
         };
         let new = self.last.all();
-        let (old_faces, new_faces) = (faces_of(old.iter().copied()), faces_of(new.iter().copied()));
-        let made: Vec<bool> = new_faces.iter().map(|f| !old_faces.iter().any(|o| same_surface(o, f))).collect();
-        let gone: Vec<bool> = old_faces.iter().map(|o| !new_faces.iter().any(|f| same_surface(o, f))).collect();
-        if !made.contains(&true) && !gone.contains(&true) {
+        // Each face by its surface only: a plane, cylinder, cone or sphere
+        // needs no measuring, so a model of thousands of faces is compared
+        // in a few milliseconds. Faces whose surface is the very same in
+        // every number (most of them) are matched at once.
+        let (old_keys, new_keys) = prof::span("changed: keys", || (keys_of(&old), keys_of(&new)));
+        let unmatched = |mine: &[Vec<Key>], theirs: &[Vec<Key>]| -> Vec<Vec<bool>> {
+            let exact: std::collections::HashSet<[u64; 7]> = theirs.iter().flatten().map(Key::bits).collect();
+            let all: Vec<&Key> = theirs.iter().flatten().collect();
+            mine.iter().map(|v| v.iter().map(|k| !exact.contains(&k.bits()) && !all.iter().any(|o| o.same(k))).collect()).collect()
+        };
+        let (made, gone) = prof::span("changed: compare", || (unmatched(&new_keys, &old_keys), unmatched(&old_keys, &new_keys)));
+        if !made.iter().flatten().any(|m| *m) && !gone.iter().flatten().any(|g| *g) {
             return None;
         }
         let mut mesh = RenderMesh::default();
         let mut lines = vec![];
-        for (solids, faces, keep) in [(&new, &new_faces, &made), (&old, &old_faces, &gone)] {
-            if !keep.contains(&true) {
+        for (solids, keep) in [(&new, &made), (&old, &gone)] {
+            let faces: Vec<&cadrum::Face> = solids.iter().zip(keep).flat_map(|(s, k)| s.iter_face().zip(k).filter(|(_, k)| **k).map(|(f, _)| f)).collect();
+            if faces.is_empty() {
                 continue;
             }
-            let m = RenderMesh::from_solids(solids, faces).ok()?;
+            let m = prof::span("changed: mesh", || Solid::mesh_faces(faces.iter().copied(), shown_mesh())).ok()?;
             let base = mesh.positions.len() as u32;
-            mesh.positions.extend_from_slice(&m.positions);
-            mesh.normals.extend_from_slice(&m.normals);
-            for (t, f) in m.tri_face.iter().enumerate() {
-                if keep.get(*f).copied().unwrap_or(false) {
-                    mesh.indices.extend(m.indices[t * 3..t * 3 + 3].iter().map(|i| i + base));
-                    mesh.tri_face.push(usize::MAX);
-                }
-            }
-            let ids: std::collections::HashSet<u64> = faces.iter().zip(keep.iter()).filter(|(_, k)| **k).map(|(f, _)| f.id).collect();
-            for s in solids.iter() {
-                for f in s.iter_face().filter(|f| ids.contains(&f.id())) {
-                    lines.extend(f.iter_edge().map(polyline).filter(|p| p.len() >= 2));
-                }
-            }
+            mesh.positions.extend(m.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
+            mesh.normals.extend(m.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
+            mesh.indices.extend(m.indices.iter().map(|&i| i as u32 + base));
+            mesh.tri_face.extend(std::iter::repeat_n(usize::MAX, m.indices.len() / 3));
+            lines.extend(faces.iter().flat_map(|f| f.iter_edge().map(polyline)).filter(|p| p.len() >= 2));
         }
         Some((mesh, lines))
+    }
+
+    /// What [`Self::feature_of_face`] needs of every cached step, found now
+    /// (on a model of thousands of faces, a few milliseconds a step).
+    pub fn warm_traces(&self, doc: &Document) {
+        let n = doc.active_len().min(doc.features.len());
+        for h in hashes(doc, n) {
+            if let Some((_, state)) = self.cache.get(&h) {
+                self.state_sigs(h, &state.all());
+            }
+        }
+    }
+
+    /// The surfaces of a cached step's faces, found once.
+    fn state_sigs(&self, h: u64, solids: &[&Solid]) -> Rc<Vec<Vec<Sig>>> {
+        let mut known = self.sigs.borrow_mut();
+        if known.len() > 400 {
+            known.clear();
+        }
+        known.entry(h).or_insert_with(|| Rc::new(sigs_of(solids))).clone()
     }
 
     /// The feature that made a face of the last rebuilt model: the last one
@@ -442,7 +465,11 @@ impl Kernel {
                 return Some(false);
             }
             let state = &self.cache.get(&hs[k - 1])?.1;
-            Some(faces_of(state.all()).iter().any(|f| same_surface(f, face)))
+            let solids = state.all();
+            // Each state's surfaces are found once: a click after the first
+            // measures only the faces on the same surface.
+            let sigs = self.state_sigs(hs[k - 1], &solids);
+            Some(faces_on(&solids, &sigs, face).iter().any(|f| same_surface(f, face)))
         };
         let mut k = n;
         while k > 0 {
@@ -767,24 +794,140 @@ fn same_surface(a: &FaceInfo, b: &FaceInfo) -> bool {
 }
 
 fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
-    faces_where(solids, |_| true)
+    faces_where(solids, |_, _, _| true)
 }
 
 /// The faces [`resolve_face`] could take for `r`, and no others: on a body
 /// of thousands of faces (an imported mesh) measuring them all is slow.
 fn faces_like<'a>(solids: impl IntoIterator<Item = &'a Solid>, r: &FaceRef) -> Vec<FaceInfo> {
     let planar = r.normal.length_squared() > 0.5;
-    faces_where(solids, |f| match f.surface() {
+    faces_where(solids, |_, _, f| match f.surface() {
         Some(s) if matches!(s.kind, SurfaceKind::Plane) => planar && d(s.axis_z).normalize_or_zero().dot(r.normal).abs() > 0.999,
         _ => !planar,
     })
 }
 
+/// What surface a face lies on, as far as finding faces on one surface
+/// needs: a plane (its normal and its distance from the origin), or not.
+#[derive(Clone, Copy)]
+enum Sig {
+    Plane(DVec3, f64),
+    Other,
+}
+
+/// A face's surface as [`same_surface`] compares it: a plane (a normal
+/// either way and its distance from the origin), the axis and radius of a
+/// cylinder or cone, a sphere, or else where the face's centre is and how
+/// big it is.
+#[derive(Clone, Copy)]
+enum Key {
+    Plane(DVec3, f64),
+    Axis(DVec3, DVec3, f64),
+    Ball(DVec3, f64),
+    Free(DVec3, f64),
+}
+
+impl Key {
+    /// Every number, for faces the very same.
+    fn bits(&self) -> [u64; 7] {
+        let (t, a, b, c) = match *self {
+            Key::Plane(n, o) => (0, n, DVec3::ZERO, o),
+            Key::Axis(o, d, r) => (1, o, d, r),
+            Key::Ball(c, r) => (2, c, DVec3::ZERO, r),
+            Key::Free(c, a) => (3, c, DVec3::ZERO, a),
+        };
+        [t, a.x.to_bits(), a.y.to_bits(), a.z.to_bits(), b.x.to_bits() ^ b.y.to_bits().rotate_left(21) ^ b.z.to_bits().rotate_left(42), c.to_bits(), 0]
+    }
+
+    fn same(&self, other: &Key) -> bool {
+        const TOL: f64 = 1e-6;
+        let parallel = |u: DVec3, v: DVec3| u.normalize_or_zero().cross(v.normalize_or_zero()).length() < 1e-7;
+        match (*self, *other) {
+            (Key::Plane(n1, o1), Key::Plane(n2, o2)) => {
+                let c = n1.dot(n2);
+                (c > 1.0 - 1e-9 && (o1 - o2).abs() < TOL) || (c < -(1.0 - 1e-9) && (o1 + o2).abs() < TOL)
+            }
+            (Key::Axis(o1, d1, r1), Key::Axis(o2, d2, r2)) => parallel(d1, d2) && (o2 - o1).cross(d1.normalize_or_zero()).length() < TOL && (r1 - r2).abs() < TOL,
+            (Key::Ball(c1, r1), Key::Ball(c2, r2)) => c1.distance(c2) < TOL && (r1 - r2).abs() < TOL,
+            (Key::Free(c1, a1), Key::Free(c2, a2)) => c1.distance(c2) < TOL && (a1 - a2).abs() <= 1e-6 * a1.max(1.0),
+            _ => false,
+        }
+    }
+}
+
+/// The [`Key`] of every face of every body, in their order: only faces on
+/// other surfaces are measured.
+fn keys_of(solids: &[&Solid]) -> Vec<Vec<Key>> {
+    solids
+        .iter()
+        .map(|s| {
+            let surfs: Vec<Option<cadrum::Surface>> = s.iter_face().map(|f| f.surface()).collect();
+            let analytic = |x: &Option<cadrum::Surface>| matches!(x.map(|s| s.kind), Some(SurfaceKind::Plane | SurfaceKind::Cylinder { .. } | SurfaceKind::Cone { .. } | SurfaceKind::Sphere { .. }));
+            let at = std::cell::Cell::new(0);
+            let props = s.face_properties_where(|_| {
+                let i = at.get();
+                at.set(i + 1);
+                !surfs.get(i).is_some_and(analytic)
+            });
+            surfs
+                .iter()
+                .zip(props)
+                .map(|(x, p)| match x.map(|x| (x.kind, d(x.origin), d(x.axis_z))) {
+                    Some((SurfaceKind::Plane, o, z)) => {
+                        let n = z.normalize_or_zero();
+                        Key::Plane(n, n.dot(o))
+                    }
+                    Some((SurfaceKind::Cylinder { radius } | SurfaceKind::Cone { radius, .. }, o, z)) => Key::Axis(o, z, radius),
+                    Some((SurfaceKind::Sphere { radius }, o, _)) => Key::Ball(o, radius),
+                    _ => {
+                        let (a, c) = p.unwrap_or_default();
+                        Key::Free(d(c), a)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The surfaces of every face of every body, in their order.
+fn sigs_of(solids: &[&Solid]) -> Vec<Vec<Sig>> {
+    solids
+        .iter()
+        .map(|s| {
+            s.iter_face()
+                .map(|f| match f.surface() {
+                    Some(x) if matches!(x.kind, SurfaceKind::Plane) => {
+                        let n = d(x.axis_z).normalize_or_zero();
+                        Sig::Plane(n, n.dot(d(x.origin)))
+                    }
+                    _ => Sig::Other,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The faces [`same_surface`] could find on the surface of `face`, and no
+/// others (a plane: those on the same plane). `sigs` from [`sigs_of`].
+fn faces_on(solids: &[&Solid], sigs: &[Vec<Sig>], face: &FaceInfo) -> Vec<FaceInfo> {
+    faces_where(solids.iter().copied(), |si, fi, _| match sigs.get(si).and_then(|v| v.get(fi)) {
+        Some(Sig::Plane(n, off)) => face.planar && n.dot(face.normal).abs() > 0.999 && (off - n.dot(face.center)).abs() < 1e-4,
+        Some(Sig::Other) => !face.planar,
+        None => true,
+    })
+}
+
 /// The faces `keep` takes, with their solid's place among `solids`.
-fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(&cadrum::Face) -> bool) -> Vec<FaceInfo> {
+fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(usize, usize, &cadrum::Face) -> bool) -> Vec<FaceInfo> {
     let mut faces = vec![];
     for (si, s) in solids.into_iter().enumerate() {
-        for (f, props) in s.iter_face().zip(s.face_properties_where(&keep)) {
+        let at = std::cell::Cell::new(0);
+        let props = s.face_properties_where(|f| {
+            let fi = at.get();
+            at.set(fi + 1);
+            keep(si, fi, f)
+        });
+        for (f, props) in s.iter_face().zip(props) {
             let Some((area, c)) = props else { continue };
             let c = d(c);
             let (p, n) = f.project(k(c));

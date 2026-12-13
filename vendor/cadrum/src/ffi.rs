@@ -105,6 +105,7 @@ mod ffi_bridge {
 		// ==================== Meshing ====================
 
 		fn mesh_shape(shape: &CxxVector<TopoDS_Solid>, linear: f64, angular: f64, relative: bool, keep: u8) -> MeshData;
+		fn mesh_faces(faces: &CxxVector<TopoDS_Face>, linear: f64, angular: f64, relative: bool) -> MeshData;
 
 		// ==================== Topology enumeration ====================
 

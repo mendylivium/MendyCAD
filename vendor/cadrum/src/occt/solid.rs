@@ -539,6 +539,28 @@ impl Solid {
 		super::io::mesh_kept(solids, options, if fresh { 2 } else { 1 })
 	}
 
+	/// The triangles of some faces only, kept on them as [`Self::mesh_shown`]
+	/// keeps them; no edges and no colours.
+	pub fn mesh_faces<'a>(faces: impl IntoIterator<Item = &'a Face>, options: crate::traits::Tessellation) -> Result<crate::common::mesh::Mesh, Error> {
+		let mut v = ffi::face_vec_new();
+		for f in faces {
+			ffi::face_vec_push(v.pin_mut(), &f.inner);
+		}
+		let data = ffi::mesh_faces(&v, options.deflection_linear, options.deflection_angular, options.relative_linear);
+		if !data.success {
+			return Err(Error::Tesselation);
+		}
+		let n = data.vertices.len() / 3;
+		Ok(crate::common::mesh::Mesh {
+			vertices: (0..n).map(|i| glam::DVec3::new(data.vertices[i * 3], data.vertices[i * 3 + 1], data.vertices[i * 3 + 2])).collect(),
+			normals: (0..n).map(|i| glam::DVec3::new(data.normals[i * 3], data.normals[i * 3 + 1], data.normals[i * 3 + 2])).collect(),
+			indices: data.indices.iter().map(|&i| i as usize).collect(),
+			face_ids: data.face_tshape_ids,
+			colormap: Default::default(),
+			edges: vec![],
+		})
+	}
+
 	/// A smooth or ruled loft through closed sections, which may begin
 	/// and/or end at a point.
 	pub fn loft_tips(sections: &[Vec<Edge>], ruled: bool, start: Option<DVec3>, end: Option<DVec3>) -> Result<Solid, Error> {

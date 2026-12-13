@@ -175,7 +175,7 @@ fn profile_app_rebuild() {
     for path in files.split(':').filter(|p| !p.is_empty()) {
         let mut doc = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut k = mendy_kernel::Kernel::new();
-        let mut step = |k: &mut mendy_kernel::Kernel, doc: &mut mendy_document::Document, upto: Option<usize>, what: &str| {
+        let step = |k: &mut mendy_kernel::Kernel, doc: &mut mendy_document::Document, upto: Option<usize>, what: &str| {
             let t = std::time::Instant::now();
             k.sync_converted_upto(doc, None, upto);
             let ts = t.elapsed().as_secs_f64() * 1000.0;
@@ -185,6 +185,47 @@ fn profile_app_rebuild() {
         };
         step(&mut k, &mut doc, None, "open");
         step(&mut k, &mut doc, None, "again, nothing changed");
+        // What a right click on a face asks: the feature that made it.
+        let out = k.rebuild(&doc, None);
+        let t = std::time::Instant::now();
+        k.warm_traces(&doc);
+        println!("\n--- traces warmed (on the loading thread): {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        for round in ["first", "again"] {
+            let t = std::time::Instant::now();
+            let made: Vec<_> = out.faces.iter().step_by(out.faces.len() / 8 + 1).map(|f| { let t = std::time::Instant::now(); let n = k.feature_of_face(&doc, f).and_then(|id| doc.get(id)).map(|f| f.name.clone()); (n, (t.elapsed().as_secs_f64() * 1000.0) as u32) }).collect();
+            println!("\n--- feature of a face, 8 faces, {round}: {:.0} ms {made:?}", t.elapsed().as_secs_f64() * 1000.0);
+        }
+        // Editing a feature: its preview (as the app makes it), then OK.
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for f in doc.features.iter().filter(|f| !matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.name.clone()).collect::<Vec<_>>() {
+            let idx = doc.features.iter().position(|g| g.name == f).unwrap();
+            let id = doc.features[idx].id;
+            let t = std::time::Instant::now();
+            let _ = k.preview(&doc, idx + 1);
+            let tp = ms(t);
+            let t = std::time::Instant::now();
+            let shown = if k.tool_mesh(id).is_some() { "tool" } else if k.changed(&doc, idx).is_some() { "changed" } else { "body" };
+            let tc = ms(t);
+            let t = std::time::Instant::now();
+            let _ = k.rebuild(&doc, None);
+            println!("edit {f:<18} preview {tp:>5.0} ms, shown ({shown}) {tc:>5.0} ms, back {:>5.0} ms", ms(t));
+            if shown == "changed" { print!("{}", mendy_kernel::profile_report()); }
+        }
+        let t = std::time::Instant::now();
+        let _ = k.rebuild(&doc, Some(doc.features.len() / 2));
+        let half = ms(t);
+        let t = std::time::Instant::now();
+        let _ = k.rebuild(&doc, None);
+        println!("rollback to the middle {half:.0} ms, back {:.0} ms", ms(t));
+        let t = std::time::Instant::now();
+        let p = k.body_props();
+        println!("mass properties {:.0} ms ({} bodies)", ms(t), p.len());
+        let t = std::time::Instant::now();
+        let json = doc.to_json();
+        println!("save as text {:.0} ms, {} kB", ms(t), json.len() / 1024);
+        let t = std::time::Instant::now();
+        let n = k.edge_lines().len();
+        println!("edge lines {:.0} ms ({n})", ms(t));
         let name = std::env::var("MENDY_SKETCH_NAME").unwrap_or("Sketch18".into());
         let i = doc.features.iter().position(|f| f.name == name).unwrap();
         step(&mut k, &mut doc, Some(i + 1), "sketch opened");

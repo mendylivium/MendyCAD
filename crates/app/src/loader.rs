@@ -101,6 +101,9 @@ pub fn part(kernel: &mut Kernel, doc: Document) -> Option<Worker> {
         tx.send(Msg::Display).ok()?;
         // What `commands::rebuild` asks for next: then found ready.
         let _ = k.rebuild(&doc, None);
+        // And what a first right-click on a face asks: the surfaces of each
+        // step, so that it is not waited for then.
+        k.warm_traces(&doc);
         Some(())
     }))
 }

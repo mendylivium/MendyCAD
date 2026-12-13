@@ -894,10 +894,25 @@ void drop_stale(const TopoDS_Shape& shape) {
 // later body shares (a boolean leaves the faces it does not touch as they
 // are) are not meshed again; 2 meshes afresh and keeps it (the display's
 // tolerances changed).
+static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angular, bool relative, uint8_t keep);
+
 MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative, uint8_t keep) {
+    return mesh_compound(compound_of(solids), linear, angular, relative, keep);
+}
+
+// Only some faces of a body, their triangles kept on them as for keep 1: a
+// preview of what a feature changed need not mesh the whole model.
+MeshData mesh_faces(const std::vector<TopoDS_Face>& faces, double linear, double angular, bool relative) {
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    for (const auto& f : faces) builder.Add(compound, f);
+    return mesh_compound(compound, linear, angular, relative, 1);
+}
+
+static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angular, bool relative, uint8_t keep) {
     MeshData result;
     result.success = false;
-    TopoDS_Compound shape = compound_of(solids);
     if (keep != 1) BRepTools::Clean(shape);
     else drop_stale(shape);
 
@@ -1046,6 +1061,8 @@ uint64_t face_tshape_id(const TopoDS_Face& face) {
     return reinterpret_cast<uint64_t>(face.TShape().get());
 }
 
+// The same face and where it is (its TShape and its Location, as IsSame
+// compares them; not its orientation).
 uint64_t solid_tshape_id(const TopoDS_Solid& shape) {
     return reinterpret_cast<uint64_t>(shape.TShape().get());
 }

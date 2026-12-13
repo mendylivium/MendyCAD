@@ -54,7 +54,7 @@ pub struct SpringMesh;
 pub struct SceneCache {
     body_version: u64,
     preview_version: u64,
-    highlight_key: String,
+    highlight_key: u64,
     planes_key: String,
 }
 
@@ -306,7 +306,18 @@ pub fn sync_meshes(
                 faces.extend(cad.out.faces.iter().enumerate().filter(|(_, f)| f.solid == b).map(|(i, _)| (i, c)));
             }
         }
-        let key = format!("{faces:?}{} {}", cad.shape_version, cad.eval.version);
+        // A whole body of an imported mesh is thousands of faces: the key is
+        // hashed, not written out, and the triangles are gone through once.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for (f, c) in &faces {
+                f.hash(&mut h);
+                c.map(f32::to_bits).hash(&mut h);
+            }
+            (cad.shape_version, cad.eval.version).hash(&mut h);
+            h.finish()
+        };
         if key != cache.highlight_key {
             cache.highlight_key = key;
             let m = &cad.out.mesh;
@@ -314,16 +325,22 @@ pub fn sync_meshes(
             let mut pos: Vec<[f32; 3]> = vec![];
             let mut nor: Vec<[f32; 3]> = vec![];
             let mut col: Vec<[f32; 4]> = vec![];
+            let mut colors: std::collections::HashMap<usize, Vec<[f32; 4]>> = std::collections::HashMap::new();
             for (f, c) in &faces {
-                for (ti, &tf) in m.tri_face.iter().enumerate() {
-                    let gone = || cad.eval.section.as_ref().is_some_and(|s| s.removed((0..3).map(|k| Vec3::from(m.positions[m.indices[ti * 3 + k] as usize]).as_dvec3()).sum::<DVec3>() / 3.0));
-                    if tf == *f && !gone() {
-                        for k in 0..3 {
-                            let i = m.indices[ti * 3 + k] as usize;
-                            pos.push(m.positions[i]);
-                            nor.push(m.normals[i]);
-                            col.push(*c);
-                        }
+                colors.entry(*f).or_default().push(*c);
+            }
+            for (ti, tf) in m.tri_face.iter().enumerate() {
+                let Some(cs) = colors.get(tf) else { continue };
+                let gone = cad.eval.section.as_ref().is_some_and(|s| s.removed((0..3).map(|k| Vec3::from(m.positions[m.indices[ti * 3 + k] as usize]).as_dvec3()).sum::<DVec3>() / 3.0));
+                if gone {
+                    continue;
+                }
+                for c in cs {
+                    for k in 0..3 {
+                        let i = m.indices[ti * 3 + k] as usize;
+                        pos.push(m.positions[i]);
+                        nor.push(m.normals[i]);
+                        col.push(*c);
                     }
                 }
             }

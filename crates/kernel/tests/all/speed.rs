@@ -120,3 +120,22 @@ fn plate(n: usize) -> Document {
     assert_eq!(staged.faces.len(), fresh.faces.len());
     assert!((staged.volume - fresh.volume).abs() < 1e-9);
 }
+
+/// A fillet's preview: only the round it makes is shown, not the whole body,
+/// and the faces it only cut shorter are not.
+#[test] fn a_fillet_preview_shows_only_its_round() {
+    let mut d = plate(4);
+    let mut k = Kernel::new();
+    let o = k.rebuild(&d, None);
+    let e = o.edges.iter().find(|e| e.points.iter().all(|p| p.x.abs() < 1e-6 && p.z.abs() < 1e-6)).expect("the edge at x 0, z 0").edge_ref();
+    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![e], faces: vec![], more: Default::default() });
+    let n = d.features.len();
+    let full = k.preview(&d, n);
+    assert!(full.errors.is_empty(), "{:?}", full.errors);
+    let (mesh, lines) = k.changed(&d, n - 1).expect("the fillet changed faces");
+    assert!(!mesh.indices.is_empty() && !lines.is_empty());
+    assert!(mesh.tri_face.iter().all(|f| *f == usize::MAX));
+    for p in &mesh.positions {
+        assert!(p[0] < 1.0 + 1e-3 && p[2] < 1.0 + 1e-3, "{p:?} is not on the round");
+    }
+}
