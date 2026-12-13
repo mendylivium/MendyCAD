@@ -1318,7 +1318,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
     mark_from_sketch(cad);
     let deleted = cad.after_delete.take();
-    let problems = kernel.sync_converted(&mut cad.doc, deleted.as_ref().map(|d| d.from));
+    let problems = kernel.sync_converted_upto(&mut cad.doc, deleted.as_ref().map(|d| d.from), upto);
     let mut out = kernel.rebuild(&cad.doc, upto);
     out.errors.extend(problems.iter().cloned());
     // What broke because of a delete: the bar goes right under the first of

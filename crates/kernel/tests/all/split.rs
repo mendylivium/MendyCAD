@@ -83,3 +83,39 @@ const ZIGZAG: [(f64, f64); 4] = [(-5., -15.), (-5., 0.), (5., 0.), (5., 15.)];
     assert!(Kernel::new().sync_converted(&mut d, None).is_empty());
     assert!(d.sketch(id).unwrap().p(p).distance(DVec2::new(30., 0.)) < 1e-6);
 }
+#[test] fn a_remembered_reference_still_follows_its_edge() {
+    // One kernel throughout: a sketch found right is skipped while nothing
+    // above it changes, and followed again once something does.
+    let mut d = block();
+    let mut k = Kernel::new();
+    let o = k.rebuild(&d, None);
+    let e = o.edges.iter().find(|e| e.points.iter().all(|p| (p.z - 10.).abs() < 1e-6 && (p.x - 20.).abs() < 1e-6)).unwrap();
+    let f = mendy_kernel::face_frame(DVec3::new(0., 0., 10.), DVec3::Z);
+    let mut s = Sketch::new();
+    let Some(sketch_ops::RefHit::Point(p)) = sketch_ops::add_reference(&mut s, EdgeSpot::Mid, e.edge_ref(), &e.fine, &f) else { panic!() };
+    let q = s.add_point(DVec2::ZERO);
+    s.add_line(q, p, false);
+    let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(FaceRef { point: DVec3::new(0., 0., 10.), normal: DVec3::Z, radius: 0. }), sketch: s });
+    let at = |d: &Document| d.sketch(id).unwrap().p(p);
+    assert!(k.sync_converted(&mut d, None).is_empty());
+    let first = at(&d);
+    assert!(first.distance(DVec2::new(20., 0.)) < 1e-6, "{first}");
+    assert!(k.sync_converted(&mut d, None).is_empty());
+    assert_eq!(at(&d), first);
+    let old = d.clone();
+    if let FeatureKind::Sketch { sketch, .. } = &mut d.features[0].kind {
+        for pt in &mut sketch.points { pt.pos.x *= 1.5; }
+    }
+    assert!(k.sync_converted(&mut d, None).is_empty());
+    assert!(at(&d).distance(DVec2::new(30., 0.)) < 1e-6, "{}", at(&d));
+    // Back as it was (an undo): back where it was.
+    let mut d = old;
+    assert!(k.sync_converted(&mut d, None).is_empty());
+    assert!(at(&d).distance(first) < 1e-6);
+    // Up to a feature only: what comes after it is left alone.
+    if let FeatureKind::Sketch { sketch, .. } = &mut d.features[0].kind {
+        for pt in &mut sketch.points { pt.pos.x *= 1.5; }
+    }
+    assert!(k.sync_converted_upto(&mut d, None, Some(2)).is_empty());
+    assert!(at(&d).distance(first) < 1e-6);
+}

@@ -162,3 +162,38 @@ fn sound_bodies_in_files() {
     }
     println!("{} broken files", broken.len());
 }
+
+/// What the app does on a rebuild of a file (MENDY_FILES, MENDY_PROFILE=1):
+/// converted entities found, then the build; again with nothing changed; a
+/// sketch (MENDY_SKETCH_NAME, else Sketch18) opened, edited twice and
+/// closed. Each rebuild of a sketch edit must stay well under a frame.
+#[test]
+#[ignore]
+fn profile_app_rebuild() {
+    use mendy_document::FeatureKind;
+    let files = std::env::var("MENDY_FILES").unwrap_or_default();
+    for path in files.split(':').filter(|p| !p.is_empty()) {
+        let mut doc = mendy_document::Document::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut k = mendy_kernel::Kernel::new();
+        let mut step = |k: &mut mendy_kernel::Kernel, doc: &mut mendy_document::Document, upto: Option<usize>, what: &str| {
+            let t = std::time::Instant::now();
+            k.sync_converted_upto(doc, None, upto);
+            let ts = t.elapsed().as_secs_f64() * 1000.0;
+            let out = k.rebuild(doc, upto);
+            println!("\n--- {what}: {:.0} ms (sync_converted {ts:.0} ms), {} faces, {} edges, errors {}", t.elapsed().as_secs_f64() * 1000.0, out.faces.len(), out.edges.len(), out.errors.len());
+            print!("{}", mendy_kernel::profile_report());
+        };
+        step(&mut k, &mut doc, None, "open");
+        step(&mut k, &mut doc, None, "again, nothing changed");
+        let name = std::env::var("MENDY_SKETCH_NAME").unwrap_or("Sketch18".into());
+        let i = doc.features.iter().position(|f| f.name == name).unwrap();
+        step(&mut k, &mut doc, Some(i + 1), "sketch opened");
+        for n in 0..2 {
+            let FeatureKind::Sketch { sketch, .. } = &mut doc.features[i].kind else { panic!() };
+            let p = sketch.points.iter().position(|p| !p.deleted).unwrap();
+            sketch.points[p].pos.x += 0.5;
+            step(&mut k, &mut doc, Some(i + 1), &format!("sketch edit {n}"));
+        }
+        step(&mut k, &mut doc, None, "sketch closed");
+    }
+}

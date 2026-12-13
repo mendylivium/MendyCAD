@@ -85,7 +85,19 @@ pub fn part(kernel: &mut Kernel, doc: Document) -> Option<Worker> {
     return None;
     #[cfg(not(target_arch = "wasm32"))]
     Some(spawn(kernel, move |k, tx, stop| {
+        let mut doc = doc;
         warm(k, &doc, None, tx, stop)?;
+        // Converted entities found on their edges here, as `commands::rebuild`
+        // does next (then at once: the kernel remembers the sketches it
+        // found right). A sketch that moved builds what follows it again.
+        for _ in 0..3 {
+            let before = doc.clone();
+            k.sync_converted(&mut doc, None);
+            if doc == before {
+                break;
+            }
+            warm(k, &doc, None, tx, stop)?;
+        }
         tx.send(Msg::Display).ok()?;
         // What `commands::rebuild` asks for next: then found ready.
         let _ = k.rebuild(&doc, None);

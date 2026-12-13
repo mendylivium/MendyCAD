@@ -66,6 +66,28 @@ impl Solid {
 		}
 	}
 
+	/// The same for the faces `keep` takes only (None for the others), still
+	/// in the order of `iter_face`: finding one face among thousands need
+	/// not measure them all.
+	pub fn face_properties_where(&self, keep: impl Fn(&Face) -> bool) -> Vec<Option<(f64, DVec3)>> {
+		let mut all = ffi::face_vec_new();
+		let mut which = vec![];
+		for f in self.iter_face() {
+			let k = keep(f);
+			which.push(k);
+			if k {
+				ffi::face_vec_push(all.pin_mut(), &f.inner);
+			}
+		}
+		let mut v = vec![0.0; 4 * all.len()];
+		let got: Vec<(f64, DVec3)> = match ffi::faces_quick(&all, &mut v) {
+			Ok(()) => v.chunks_exact(4).map(|c| (c[0], DVec3::new(c[1], c[2], c[3]))).collect(),
+			Err(_) => self.iter_face().zip(&which).filter(|x| *x.1).map(|(f, _)| (f.area(), f.center())).collect(),
+		};
+		let mut got = got.into_iter();
+		which.into_iter().map(|k| if k { got.next() } else { None }).collect()
+	}
+
 	/// Volume, area, center of mass, and second moments about the world origin. Unlike
 	/// `volume` and the like this is exact for splines too, but slower.
 	pub fn mass(&self) -> Result<(f64, f64, DVec3, [[f64; 3]; 3]), Error> {

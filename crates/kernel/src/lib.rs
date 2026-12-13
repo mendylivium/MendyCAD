@@ -282,6 +282,9 @@ pub struct Kernel {
     clock: u64,
     /// Display data of bodies, for those that did not change.
     parts: Vec<Rc<Part>>,
+    /// Sketches whose converted entities were found where they are, by the
+    /// hash of everything up to them ([`Kernel::sync_converted`]).
+    synced: std::collections::HashSet<u64>,
     last: State,
     /// Parts of the open assembly.
     assembled: HashMap<u32, assembly::Built>,
@@ -565,14 +568,35 @@ impl Kernel {
     /// is not looked for among the others: the entity stays where it is and
     /// is marked dangling, as long as its edge is not back.
     pub fn sync_converted(&mut self, doc: &mut Document, strict_from: Option<usize>) -> Vec<(FeatureId, String)> {
+        self.sync_converted_upto(doc, strict_from, None)
+    }
+
+    /// The same for the first `upto` features only (a sketch being edited:
+    /// what comes after it is not built meanwhile). A sketch that was found
+    /// right before, with everything above it as it is now, is not looked
+    /// at again.
+    pub fn sync_converted_upto(&mut self, doc: &mut Document, strict_from: Option<usize>, upto: Option<usize>) -> Vec<(FeatureId, String)> {
         let mut problems = vec![];
         let mut known = hashes(doc, doc.active_len());
-        for i in 0..doc.active_len() {
+        let n = upto.map_or(doc.active_len(), |u| u.min(doc.active_len()));
+        if self.synced.len() > 4096 {
+            self.synced.clear();
+        }
+        for i in 0..n {
             let id = doc.features[i].id;
             let FeatureKind::Sketch { sketch, .. } = &doc.features[i].kind else { continue };
             if doc.features[i].suppressed || !sketch.live_entities().any(|(_, e)| e.converted.is_some() || e.plane.is_some()) {
                 continue;
             }
+            let seen = {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (known[i], strict_from.is_some_and(|from| i >= from), image_quality()).hash(&mut h);
+                h.finish()
+            };
+            if self.synced.contains(&seen) {
+                continue;
+            }
+            let had = problems.len();
             let state = self.build(doc, &known[..=i]);
             let out = output_with(&state, &mut self.parts, false);
             let Some(frame) = out.frames.get(&id).copied() else { continue };
@@ -644,6 +668,8 @@ impl Kernel {
             if changed {
                 sk.solve();
                 known = hashes(doc, doc.active_len());
+            } else if problems.len() == had {
+                self.synced.insert(seen);
             }
         }
         problems
@@ -741,9 +767,25 @@ fn same_surface(a: &FaceInfo, b: &FaceInfo) -> bool {
 }
 
 fn faces_of<'a>(solids: impl IntoIterator<Item = &'a Solid>) -> Vec<FaceInfo> {
+    faces_where(solids, |_| true)
+}
+
+/// The faces [`resolve_face`] could take for `r`, and no others: on a body
+/// of thousands of faces (an imported mesh) measuring them all is slow.
+fn faces_like<'a>(solids: impl IntoIterator<Item = &'a Solid>, r: &FaceRef) -> Vec<FaceInfo> {
+    let planar = r.normal.length_squared() > 0.5;
+    faces_where(solids, |f| match f.surface() {
+        Some(s) if matches!(s.kind, SurfaceKind::Plane) => planar && d(s.axis_z).normalize_or_zero().dot(r.normal).abs() > 0.999,
+        _ => !planar,
+    })
+}
+
+/// The faces `keep` takes, with their solid's place among `solids`.
+fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(&cadrum::Face) -> bool) -> Vec<FaceInfo> {
     let mut faces = vec![];
     for (si, s) in solids.into_iter().enumerate() {
-        for (f, (area, c)) in s.iter_face().zip(s.face_properties()) {
+        for (f, props) in s.iter_face().zip(s.face_properties_where(&keep)) {
+            let Some((area, c)) = props else { continue };
             let c = d(c);
             let (p, n) = f.project(k(c));
             let surf = f.surface();
@@ -952,7 +994,7 @@ fn plane_frame(doc: &Document, state: &State, p: &PlaneRef) -> Result<Frame, Str
         PlaneRef::Std(s) => Ok(s.frame()),
         PlaneRef::Feature(id) => state.frames.get(id).or_else(|| state.triads.get(id)).copied().ok_or_else(|| "reference plane is missing".to_string()),
         PlaneRef::Face(r) => {
-            let faces = faces_of(state.all());
+            let faces = faces_like(state.all(), r);
             let f = resolve_face(&faces, r).ok_or("sketch face could not be found")?;
             if !f.planar {
                 return Err("sketch face is not planar".into());
@@ -1065,7 +1107,7 @@ fn resolve_point(state: &State, p: &mendy_document::extra::PointRef) -> Result<D
         PointRef::At(v) => Ok(*v),
         PointRef::Feature(id) => state.points.get(id).copied().or_else(|| state.triads.get(id).map(|f| f.origin)).ok_or_else(|| "The reference point is missing.".into()),
         PointRef::Face(r) => {
-            let faces = faces_of(state.all());
+            let faces = faces_like(state.all(), r);
             Ok(resolve_face(&faces, r).ok_or("The face no longer exists. Edit the feature and reselect it.")?.center)
         }
         PointRef::Edge(r, spot) => {
@@ -1090,7 +1132,7 @@ fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DV
         }
         AxisRef::Feature(id) => state.axes.get(id).copied().ok_or_else(|| "The reference axis is missing.".into()),
         AxisRef::Face(r) => {
-            let faces = faces_of(state.all());
+            let faces = faces_like(state.all(), r);
             let f = resolve_face(&faces, r).ok_or("axis face not found")?;
             if let Some(ax) = f.axis {
                 Ok((ax.0, ax.1.normalize()))
