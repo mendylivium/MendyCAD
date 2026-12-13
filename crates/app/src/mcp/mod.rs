@@ -382,6 +382,9 @@ mod mini4wd;
 #[path = "../../showcases/watering_can.rs"]
 mod watering_can;
 #[cfg(test)]
+#[path = "../../showcases/planetary.rs"]
+mod planetary;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 

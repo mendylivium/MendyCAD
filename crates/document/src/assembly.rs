@@ -772,6 +772,23 @@ fn turned(now: &Pose, from: &Pose, axis: DVec3) -> f64 {
     (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
 }
 
+/// How far the line between a gear mate's two parallel axes turned about
+/// `u` since its start poses; 0 for axes across each other or on one line.
+fn gear_line_turn(t: &Tie, a: &Geom, b: &Geom, u: DVec3) -> f64 {
+    let (Some((p, _)), Some((q, v))) = (a.line(), b.line()) else { return 0.0 };
+    let (a0, b0) = (t.ga.placed(&t.from.0), t.gb.placed(&t.from.1));
+    let (Some((p0, _)), Some((q0, _))) = (a0.line(), b0.line()) else { return 0.0 };
+    if u.cross(v).length() > 1e-6 {
+        return 0.0;
+    }
+    let flat = |w: DVec3| w - u * w.dot(u);
+    let (c0, c) = (flat(q0 - p0), flat(q - p));
+    if c0.length() < 1e-6 || c.length() < 1e-6 {
+        return 0.0;
+    }
+    c0.cross(c).dot(u).atan2(c0.dot(c))
+}
+
 /// Residuals, all in millimetres.
 struct Sum<'a> {
     v: &'a mut Vec<f64>,
@@ -1080,8 +1097,13 @@ impl System<'_> {
                 // step to the next and the mate would jump.
                 let v = if u.dot(v) < -0.5 { -v } else { v };
                 let (x, y) = (turned(pa.unwrap_or(&still), &t.from.0, u), turned(pb.unwrap_or(&still), &t.from.1, v));
+                // Teeth roll on each other as seen from the line between
+                // the axes: when that line turns (a planet on its carrier)
+                // both turns are counted from it. Axes that stay put, or
+                // one on the other, leave it still.
+                let phi = gear_line_turn(t, &a, &b, u);
                 let side = if t.flip { -1.0 } else { 1.0 };
-                out.push((x * t.teeth.0 + side * y * t.teeth.1) / t.teeth.0.max(t.teeth.1).max(1e-9) * self.l);
+                out.push(((x - phi) * t.teeth.0 + side * (y - phi) * t.teeth.1) / t.teeth.0.max(t.teeth.1).max(1e-9) * self.l);
             }
             MateKind::Cam => {
                 let Some(o) = &t.outline else { return };
@@ -1774,6 +1796,56 @@ mod tests {
         let (x, y) = (at(0).y.atan2(at(0).x), at(1).y.atan2(at(1).x));
         assert!((x - 3.0).abs() < 0.05, "{x}");
         assert!((DVec2::from_angle(-2.0 * x) - DVec2::from_angle(y)).length() < 1e-3, "{x} {y}");
+    }
+
+    /// A planetary set: ring 60 held, sun 12 turned, a planet 24 on the
+    /// carrier. The carrier goes a sixth as fast as the sun, the planet a
+    /// quarter as fast the other way; neither mate slips as the line
+    /// between the planet and the middle goes round.
+    #[test]
+    fn planetary_gears() {
+        let body = |x: f64| Rigid { pose: Pose { t: DVec3::X * x, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed: false };
+        // Sun, carrier, planet.
+        let mut b = vec![body(0.0), body(0.0), body(18.0)];
+        let z = Geom::Line(DVec3::ZERO, DVec3::Z);
+        let floor = Geom::Plane(DVec3::ZERO, DVec3::Z);
+        let on = |i: usize, kind: MateKind, gb: Geom, ga: Geom| Tie { a: None, b: Some(i), ..tie(kind, ga, gb) };
+        let mut ties = vec![];
+        for i in 0..3 {
+            ties.push(on(i, MateKind::Coincident, floor, floor));
+        }
+        ties.push(on(0, MateKind::Concentric, z, z));
+        ties.push(on(1, MateKind::Concentric, z, z));
+        ties.push(Tie { a: Some(1), b: Some(2), ..tie(MateKind::Concentric, Geom::Line(DVec3::X * 18.0, DVec3::Z), z) });
+        let sun = ties.len();
+        ties.push(Tie { a: Some(0), b: Some(2), teeth: (12.0, 24.0), ..tie(MateKind::Gear, z, z) });
+        // The ring is the assembly itself: internal teeth turn the same way.
+        let ring = ties.len();
+        ties.push(Tie { a: Some(2), b: None, teeth: (24.0, 60.0), flip: true, ..tie(MateKind::Gear, z, z) });
+        let angle = |r: &Rigid| {
+            let d = r.pose.dir(DVec3::X);
+            d.y.atan2(d.x)
+        };
+        let mut turns = [0.0; 3];
+        for k in 1..=30 {
+            ties[sun].from = (b[0].pose, b[2].pose);
+            ties[ring].from = (b[2].pose, Pose::default());
+            let before: Vec<f64> = b.iter().map(angle).collect();
+            let a = k as f64 * 0.1;
+            let to = DVec3::new(10.0 * a.cos(), 10.0 * a.sin(), 0.0);
+            let e = solve(&mut b, &ties, &[Pull { body: 0, at: DVec3::X * 10.0, to, view: DVec3::ZERO, firm: false }]);
+            assert!(e.iter().all(|x| *x < HOLDS), "{k}: {e:?}");
+            for i in 0..3 {
+                let d = angle(&b[i]) - before[i];
+                turns[i] += (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            }
+            assert!((turns[1] - turns[0] / 6.0).abs() < 1e-3, "{k}: carrier {turns:?}");
+            assert!((turns[2] + turns[0] / 4.0).abs() < 1e-3, "{k}: planet {turns:?}");
+            // The planet stays on its pin.
+            let c = b[1].pose.point(DVec3::X * 18.0);
+            assert!(c.distance(b[2].pose.t) < 1e-4, "{k}");
+        }
+        assert!((turns[0] - 3.0).abs() < 0.05, "{turns:?}");
     }
 
     /// A bevel pair: axes across each other. The ratio holds all the way

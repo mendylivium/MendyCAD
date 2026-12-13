@@ -1054,8 +1054,9 @@ impl Extra {
 }
 
 /// Materials for mass and appearance: name, density (kg/m³), color.
-pub const MATERIALS: [(&str, f64, [f32; 3]); 25] = [
+pub const MATERIALS: [(&str, f64, [f32; 3]); 26] = [
     ("Plain Carbon Steel", 7800.0, [0.62, 0.64, 0.67]),
+    ("AISI 1020 Steel", 7870.0, [0.62, 0.64, 0.67]),
     ("Alloy Steel", 7700.0, [0.60, 0.62, 0.66]),
     ("AISI 304 Stainless", 8000.0, [0.75, 0.76, 0.78]),
     ("Cast Iron", 7200.0, [0.40, 0.41, 0.43]),
