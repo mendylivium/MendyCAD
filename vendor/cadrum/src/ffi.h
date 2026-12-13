@@ -189,6 +189,7 @@ std::unique_ptr<TopoDS_Solid> transform_mirror(
 // ==================== Shape Queries ====================
 
 double shape_volume(const TopoDS_Solid& shape);
+double volume_change(const TopoDS_Solid& a, const TopoDS_Solid& b);
 void shape_center_of_mass(const TopoDS_Solid& shape,
     double& x, double& y, double& z);
 void shape_inertia_tensor(const TopoDS_Solid& shape,
@@ -202,7 +203,7 @@ void shape_bounding_box(const TopoDS_Solid& shape,
 
 // ==================== Meshing ====================
 
-MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative);
+MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative, uint8_t keep);
 
 // ==================== Topology enumeration ====================
 

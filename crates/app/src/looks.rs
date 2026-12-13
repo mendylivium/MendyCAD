@@ -96,7 +96,7 @@ fn put(doc: &Document, out: &BuildOutput, first: usize, list: &mut Vec<Appearanc
 /// Find out again, if something changed.
 pub fn resolve(cad: &mut Cad) {
     let assembly = cad.in_assembly();
-    let now = (cad.out_version, if assembly { None } else { cad.doc.look.clone() }, if assembly { vec![] } else { cad.doc.paints.clone() }, cad.doc.color);
+    let now = (cad.shape_version, if assembly { None } else { cad.doc.look.clone() }, if assembly { vec![] } else { cad.doc.paints.clone() }, cad.doc.color);
     if cad.looks.key.as_ref() == Some(&now) {
         return;
     }
@@ -278,7 +278,7 @@ fn mesh_of(cad: &Cad, n: u16, texture: Option<&Texture>) -> Option<Mesh> {
 
 #[allow(clippy::too_many_arguments)]
 fn show_looks(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(u64, u64, Vec<bool>, bool)>>, old: Query<Entity, With<LookMesh>>, mut store: ResMut<Store>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let key = (cad.looks.stamp, cad.out_version, cad.hidden.clone(), natural(&cad) && shaded(&cad));
+    let key = (cad.looks.stamp, cad.shape_version, cad.hidden.clone(), natural(&cad) && shaded(&cad));
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -406,7 +406,7 @@ pub fn decal_mesh(out: &BuildOutput, d: &Decal) -> Option<(Vec<[f32; 3]>, Vec<[f
 fn show_decals(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(u64, Vec<Decal>, Vec<bool>, bool)>>, old: Query<Entity, With<DecalMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut pictures: Local<Vec<(mendy_document::import::Blob, Handle<Image>)>>) {
     // Blobs are shared, so this copies no pictures.
     let mine: Vec<Decal> = if cad.in_assembly() { vec![] } else { cad.doc.decals.clone() };
-    let key = (cad.out_version, mine, cad.hidden.clone(), natural(&cad) && shaded(&cad));
+    let key = (cad.shape_version, mine, cad.hidden.clone(), natural(&cad) && shaded(&cad));
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -637,7 +637,7 @@ pub fn shadow(out: &BuildOutput, shown: impl Fn(usize) -> bool, n: usize) -> Opt
 #[allow(clippy::too_many_arguments)]
 fn show_floor(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(bool, u64, Vec<bool>)>>, old: Query<Entity, With<Floor>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let on = scene_of(&cad).floor_shadow && shaded(&cad) && natural(&cad) && cad.sketch.is_none() && !cad.home;
-    let key = (on, cad.out_version, cad.hidden.clone());
+    let key = (on, cad.shape_version, cad.hidden.clone());
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -718,7 +718,7 @@ pub struct VeilMesh;
 #[allow(clippy::type_complexity)]
 fn show_veil(cad: Res<Cad>, cams: Query<&Camera, With<crate::camera::CadCamera>>, mut commands: Commands, mut last: Local<Option<(bool, u64, Vec<bool>, ([f32; 3], [f32; 3]), Vec4)>>, old: Query<Entity, With<VeilMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<Veil>>) {
     let area = cams.iter().find_map(|c| c.viewport.as_ref()).map_or(Vec4::ONE, |v| Vec4::new(v.physical_position.y as f32, v.physical_size.y as f32, 0.0, 0.0));
-    let key = (matches!(cad.display, DisplayStyle::HiddenVisible | DisplayStyle::HiddenRemoved) && natural(&cad), cad.out_version, cad.hidden.clone(), back_colors(&cad), area);
+    let key = (matches!(cad.display, DisplayStyle::HiddenVisible | DisplayStyle::HiddenRemoved) && natural(&cad), cad.shape_version, cad.hidden.clone(), back_colors(&cad), area);
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -749,10 +749,10 @@ pub struct Rims {
 
 impl Rims {
     pub fn update(&mut self, cad: &Cad) {
-        if self.version == Some(cad.out_version) {
+        if self.version == Some(cad.shape_version) {
             return;
         }
-        self.version = Some(cad.out_version);
+        self.version = Some(cad.shape_version);
         self.list.clear();
         let m = &cad.out.mesh;
         let key = |p: [f32; 3]| p.map(|v| (v * 4096.0).round() as i64);

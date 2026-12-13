@@ -35,6 +35,8 @@ Bodies surf_prism(const TopoDS_Solid& shape, double dx, double dy, double dz);
 // Mendy CAD: does OCCT find the solid sound? And the solid mended, if it
 // can be (empty when it cannot).
 bool solid_valid(const TopoDS_Solid& shape);
+// Mendy CAD (ffi.cpp): drop kept triangulations an operation left stale.
+void drop_stale(const TopoDS_Shape& shape);
 Bodies solid_fixed(const TopoDS_Solid& shape);
 // Coordinates of points all over it.
 rust::Vec<double> points_on(const TopoDS_Solid& shape);

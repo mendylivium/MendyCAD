@@ -162,6 +162,8 @@ const SHOWN: Tessellation = Tessellation { deflection_linear: 0.0008, deflection
 /// How finely bodies are meshed to be shown, as SolidWorks' Image Quality:
 /// 0 low (fastest), 1 medium, 2 high (as fine as the edges are drawn).
 static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+/// The quality the last display mesh was made with (none yet: 255).
+static MESHED_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 
 /// Set the Image Quality: bodies built from now on are meshed with it.
 pub fn set_image_quality(q: u8) {
@@ -222,7 +224,11 @@ impl RenderMesh {
         if solids.is_empty() {
             return Ok(RenderMesh::default());
         }
-        let mesh = Solid::mesh(solids.iter().copied(), shown_mesh()).map_err(|e| format!("{e:?}"))?;
+        // The faces keep their triangles for the next body, which shares
+        // those a feature did not touch; all anew when the quality changed.
+        let q = image_quality();
+        let fresh = MESHED_AT.swap(q, std::sync::atomic::Ordering::Relaxed) != q;
+        let mesh = Solid::mesh_shown(solids.iter().copied(), shown_mesh(), fresh).map_err(|e| format!("{e:?}"))?;
         let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         Ok(RenderMesh {
             positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
@@ -259,6 +265,10 @@ pub struct BuildOutput {
     pub members: Vec<weld::Member>,
     /// Time each feature took to build (ms), as last measured.
     pub times: HashMap<FeatureId, f64>,
+    /// The same for two outputs whose bodies, faces and mesh are the very
+    /// same (a sketch edited, say), so that what is drawn of them need not
+    /// be made again. 0: not known.
+    pub shape_key: u64,
 }
 
 /// Rebuilds documents, caching intermediate states so editing a late
@@ -321,6 +331,15 @@ impl Kernel {
         self.last = state;
         self.props.take();
         out
+    }
+
+    /// What [`Kernel::rebuild`] of the first `upto` features will show,
+    /// worked out now (on a thread, while a preview is looked at), without
+    /// changing what the kernel holds as the model.
+    pub fn make_ready(&mut self, doc: &Document, upto: usize) {
+        let n = upto.min(doc.features.len());
+        let state = self.build(doc, &hashes(doc, n));
+        let _ = output_with(&state, &mut self.parts, true);
     }
 
     /// Like [`Kernel::rebuild`], for the yellow preview of a feature: the
@@ -750,6 +769,8 @@ fn polyline(e: &Edge) -> Vec<DVec3> {
 
 /// What is shown of one body. Its faces and edges are counted from zero.
 struct Part {
+    /// Different for every part made.
+    serial: u64,
     solid: Solid,
     open: bool,
     /// The Image Quality it was meshed with.
@@ -762,7 +783,7 @@ struct Part {
 
 impl Part {
     fn new(s: &Solid, open: bool) -> Part {
-        let mut faces = faces_of([s]);
+        let mut faces = prof::span("part: faces", || faces_of([s]));
         // Seam edges (e.g. the line closing a cylinder) touch only one face;
         // SolidWorks does not draw them.
         let mut adjacency: HashMap<u64, usize> = HashMap::new();
@@ -778,9 +799,9 @@ impl Part {
             if adjacency.get(&e.id()).copied().unwrap_or(2) < 2 {
                 continue;
             }
-            let pts: Vec<DVec3> = e.approximation_segments(SHOWN).into_iter().map(d).collect();
+            let pts: Vec<DVec3> = prof::span("part: edge points", || e.approximation_segments(SHOWN).into_iter().map(d).collect());
             if pts.len() >= 2 {
-                let fine = e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect();
+                let fine = prof::span("part: fine edge points", || e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect());
                 index.insert(e.id(), edges.len());
                 edges.push(EdgeInfo { points: pts, fine, solid: 0, index: ei });
             }
@@ -789,7 +810,8 @@ impl Part {
             info.edges = f.iter_edge().filter_map(|e| index.get(&e.id()).copied()).collect();
         }
         let [lo, hi] = s.bounding_box();
-        Part { solid: s.share(), open, quality: image_quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Part { serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed), solid: s.share(), open, quality: image_quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
     }
 
     fn mesh(&self) -> &RenderMesh {
@@ -804,6 +826,11 @@ fn output(state: &State) -> BuildOutput {
 /// Without the mesh it is quick. `known` holds bodies shown before.
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
     let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    (mesh, state.body.len()).hash(&mut key);
+    for b in state.info.iter().chain(&state.surf_info) {
+        (b.feature, b.surface).hash(&mut key);
+    }
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
         let part = match known.iter().position(|p| p.open == open && p.quality == image_quality() && p.solid.is_same(s)) {
@@ -812,6 +839,7 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
             None => Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))),
         };
         known.push(part.clone());
+        part.serial.hash(&mut key);
         let (f0, e0, v0) = (out.faces.len(), out.edges.len(), out.mesh.positions.len() as u32);
         out.faces.extend(part.faces.iter().map(|f| FaceInfo { solid: si, edges: f.edges.iter().map(|e| e + e0).collect(), ..f.clone() }));
         out.edges.extend(part.edges.iter().map(|e| EdgeInfo { solid: si, ..e.clone() }));
@@ -832,6 +860,7 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
             out.volume += state.info.get(si).map_or_else(|| s.volume(), |b| b.volume);
         }
     }
+    out.shape_key = key.finish() | 1;
     // Twice as many as one picture needs: a preview alternates between two.
     let room = 2 * state.all().len() + 16;
     if known.len() > room {
@@ -1237,7 +1266,8 @@ fn fillet_sizes(state: &mut State, radius: f64, edges: &[EdgeRef], faces: &[Face
         let all: Vec<&Edge> = solid.iter_edge().collect();
         let chosen = list.iter().filter_map(|(ei, a, b)| all.get(*ei).map(|e| (*e, *a, *b)));
         let made = solid.fillet_edges_radii(chosen).map_err(|e| format!("{e:?}"))?;
-        state.body[si] = sound(made, "fillet")?;
+        let made = sound(made, "fillet")?;
+        state.body[si] = made;
     }
     Ok(())
 }
@@ -1436,8 +1466,8 @@ fn cleaned(v: Vec<Solid>) -> Vec<Solid> {
 
 fn cleaned_now(v: Vec<Solid>) -> Vec<Solid> {
     v.into_iter()
-        .map(|s| match s.clean() {
-            Ok(c) if same_body(&s, &c) => c,
+        .map(|s| match prof::span("unify: OCCT", || s.clean()) {
+            Ok(c) if prof::span("unify: same volume check", || same_body(&s, &c)) => c,
             _ => s,
         })
         .collect()
@@ -1445,6 +1475,19 @@ fn cleaned_now(v: Vec<Solid>) -> Vec<Solid> {
 
 /// Do two solids hold the same volume, the right way out?
 fn same_body(a: &Solid, b: &Solid) -> bool {
+    // Only the faces that changed are integrated (a whole body of lettering
+    // took ~90 ms a feature); the size, for the tolerance, from its box.
+    let change = a.volume_change(b);
+    if !change.is_finite() {
+        return false;
+    }
+    let [lo, hi] = a.bounding_box();
+    let size = hi - lo;
+    let room = 1e-6 * (size.x.max(0.0) * size.y.max(0.0) * size.z.max(0.0)).max(1.0);
+    if change.abs() <= room {
+        return true;
+    }
+    // Much changed: as before, the whole of both.
     let (va, vb) = (a.volume(), b.volume());
     vb > 0.0 && (va - vb).abs() <= 1e-6 * va.abs().max(1.0)
 }
@@ -2057,7 +2100,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     // them chain by chain (the tops of letters, say).
                     Err(e) => by_chains(solid, &chosen, &round).ok_or(e),
                 };
-                state.body[si] = sound(res.map_err(|e| format!("{e:?}"))?, if is_fillet { "fillet" } else { "chamfer" })?;
+                let made = sound(res.map_err(|e| format!("{e:?}"))?, if is_fillet { "fillet" } else { "chamfer" })?;
+                state.body[si] = made;
             }
             Ok(())
         }

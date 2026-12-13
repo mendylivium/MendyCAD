@@ -470,8 +470,13 @@ pub enum EqRow {
 pub struct Cad {
     pub doc: Document,
     pub out: BuildOutput,
-    /// Bumped whenever `out` changes, so the viewport re-uploads meshes.
+    /// Bumped whenever `out` changes.
     pub out_version: u64,
+    /// Bumped when the bodies shown change (not when only a sketch did), so
+    /// the viewport re-uploads meshes, shadows and the like.
+    pub shape_version: u64,
+    /// `out.shape_key` when `shape_version` was last bumped.
+    pub shape_key: u64,
     pub needs_rebuild: bool,
     pub preview_tool: Option<RenderMesh>,
     /// Edges of the yellow preview, so its shape can be seen.
@@ -738,6 +743,8 @@ impl Default for Cad {
             doc: Document { units: crate::prefs::get().units, color: crate::prefs::get().part, ..Document::new("Part1") },
             out: BuildOutput::default(),
             out_version: 0,
+            shape_version: 0,
+            shape_key: 0,
             needs_rebuild: true,
             preview_tool: None,
             preview_lines: vec![],
@@ -1202,6 +1209,19 @@ impl Cad {
         self.selection.clear();
         self.hover = None;
         self.out_version += 1;
+        self.shape_version += 1;
+    }
+
+    /// `out` was replaced: `out_version` goes up, and `shape_version` too
+    /// unless its bodies are the very ones shown before (a sketch edited,
+    /// the model under a command's preview).
+    pub fn out_changed(&mut self) {
+        self.out_version += 1;
+        let key = self.out.shape_key;
+        if key == 0 || key != self.shape_key {
+            self.shape_version += 1;
+        }
+        self.shape_key = key;
     }
 
     pub fn mode(&self) -> Mode {

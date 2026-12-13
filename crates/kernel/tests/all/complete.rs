@@ -338,6 +338,39 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     assert_eq!(diff.removed.len(), 1);
     near(diff.removed[0].0, 40., 1e-3);
 }
+#[test] fn checks_on_threads_find_the_same() {
+    // Six blocks in a row, each 2 mm into the next, and one far away.
+    let mut d = Document::new("t");
+    for i in 0..6 {
+        let x = i as f64 * 8.0;
+        boss(&mut d, rect(x, 0., x + 10., 10.), 10., false);
+    }
+    boss(&mut d, rect(200., 0., 210., 10.), 10., false);
+    let mut k = Kernel::new();
+    k.rebuild(&d, None);
+    let bodies = k.bodies();
+    assert_eq!(bodies.len(), 7);
+    let p = mendy_kernel::extra::Progress::default();
+    let clashes = bodies.interference(&p).unwrap();
+    // Only neighbours whose boxes touch are tried.
+    assert_eq!(p.total.load(std::sync::atomic::Ordering::Relaxed), 5);
+    assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 5);
+    let alone = k.interference().unwrap();
+    assert_eq!(clashes.len(), 5);
+    assert_eq!(clashes.iter().map(|c| (c.a, c.b)).collect::<Vec<_>>(), alone.iter().map(|c| (c.a, c.b)).collect::<Vec<_>>());
+    for c in &clashes {
+        near(c.volume, 200., 1e-6);
+    }
+    let gaps = bodies.clearances(1.0, &mendy_kernel::extra::Progress::default()).unwrap();
+    assert_eq!(gaps.len(), k.clearances(1.0).unwrap().len());
+    assert_eq!(bodies.check(&mendy_kernel::extra::Progress::default()).unwrap(), k.check());
+    // Given up: no answer, rather than a part of one.
+    let stop = mendy_kernel::extra::Progress::default();
+    stop.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(bodies.interference(&stop).unwrap_err(), mendy_kernel::extra::STOPPED);
+    // The kernel's own bodies were not touched.
+    assert_eq!(out(&d).solid_count, 7);
+}
 #[test] fn pattern_of_a_separate_body() {
     // A block, and a pin of its own through it, repeated 4 times: 5 bodies.
     let mut d = Document::new("t");

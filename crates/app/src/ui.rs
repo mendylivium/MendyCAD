@@ -34,7 +34,7 @@ impl Default for UiLayout {
 
 const PANEL_BG: Color32 = Color32::from_rgb(240, 241, 243);
 const TREE_BG: Color32 = Color32::from_rgb(250, 250, 251);
-const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
+pub const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
 const HEADER_BG: Color32 = Color32::from_rgb(228, 231, 236);
 
 fn to_rect(r: ERect) -> Rect {

@@ -20,6 +20,7 @@ fn carry(from: &mut Cad, to: &mut Cad) {
     to.pending = from.pending.take();
     to.quit = from.quit;
     to.out_version = to.out_version.max(from.out_version) + 1;
+    to.shape_version = to.shape_version.max(from.shape_version) + 1;
     to.preview_version = to.preview_version.max(from.preview_version) + 1;
     to.tab_next = from.tab_next;
 }

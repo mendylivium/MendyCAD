@@ -47,6 +47,10 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Edge.hxx>
+#include <BRep_TEdge.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <ShapeFix_Edge.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Dir2d.hxx>
@@ -374,7 +378,9 @@ std::unique_ptr<TopoDS_Solid> make_torus(
 }
 
 std::unique_ptr<TopoDS_Solid> deep_copy(const TopoDS_Solid& shape) {
-    BRepBuilderAPI_Copy copier(shape, true, false);
+    // Mendy CAD: with the display triangulation (a copy is made before a
+    // fillet, and the faces it leaves need not be meshed again).
+    BRepBuilderAPI_Copy copier(shape, true, true);
     return to_solid(copier.Shape());
 }
 
@@ -544,7 +550,7 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
     // BOPAlgo_CellsBuilder は引数 N≥2 を想定するため、単一 solid の場合は
     // deep copy のみで返す (DNF clause が `[+1, 0]` の単純ケース)。
     if (solids.size() == 1 && clauses.size() == 2 && clauses[0] == 1 && clauses[1] == 0) {
-        BRepBuilderAPI_Copy copier(solids[0], true, false);
+        BRepBuilderAPI_Copy copier(solids[0], true, true);
         // No builder: relay_from_pair gives {post → pre==src}; flatten it.
         std::unordered_map<uint64_t, uint64_t> relay;
         relay_from_pair(solids[0], copier.Shape(), relay);
@@ -589,7 +595,9 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
     // One call over all operands maps cb.Shape()'s faces once, not once per operand.
     relay_from_builder(cb, compound_of(solids), cb.Shape(), relay1, BRepTools_History::TRelationType_Modified);
 
-    BRepBuilderAPI_Copy copier(cb.Shape(), true, false);
+    // Mendy CAD: with the display triangulation, so that faces the operation
+    // left as they were are not meshed again.
+    BRepBuilderAPI_Copy copier(cb.Shape(), true, true);
     relay_from_pair(cb.Shape(), copier.Shape(), relay2);
     relay_into_history(&relay1, &relay2, out_history);
     return solids_of(copier.Shape());
@@ -720,6 +728,34 @@ double shape_volume(const TopoDS_Solid& shape) {
     return props.Mass();
 }
 
+// Mendy CAD: the volume of `a` less that of `b`, where the two share most of
+// their faces (a body and the same body with faces unified). A face's share
+// of the volume (the flux through it) is the same in both, so only the faces
+// not shared, with their sides, are integrated.
+double volume_change(const TopoDS_Solid& a, const TopoDS_Solid& b) {
+    struct Key { size_t operator()(const TopoDS_Shape& s) const { return std::hash<const void*>()(s.TShape().get()) ^ static_cast<size_t>(s.Orientation()); } };
+    struct Same { bool operator()(const TopoDS_Shape& x, const TopoDS_Shape& y) const { return x.IsEqual(y); } };
+    std::unordered_set<TopoDS_Shape, Key, Same> in_a, in_b;
+    for (TopExp_Explorer x(a, TopAbs_FACE); x.More(); x.Next()) in_a.insert(x.Current());
+    for (TopExp_Explorer x(b, TopAbs_FACE); x.More(); x.Next()) in_b.insert(x.Current());
+    auto share = [](const std::unordered_set<TopoDS_Shape, Key, Same>& of, const std::unordered_set<TopoDS_Shape, Key, Same>& not_in) {
+        BRep_Builder builder;
+        TopoDS_Compound c;
+        builder.MakeCompound(c);
+        bool any = false;
+        for (const auto& f : of) {
+            if (not_in.count(f)) continue;
+            builder.Add(c, f);
+            any = true;
+        }
+        if (!any) return 0.0;
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(c, props, false);
+        return props.Mass();
+    };
+    return share(in_a, in_b) - share(in_b, in_a);
+}
+
 void shape_center_of_mass(const TopoDS_Solid& shape,
     double& x, double& y, double& z)
 {
@@ -765,7 +801,7 @@ void shape_bounding_box(const TopoDS_Solid& shape,
     double& xmax, double& ymax, double& zmax)
 {
     Bnd_Box box;
-    BRepBndLib::Add(shape, box);
+    BRepBndLib::Add(shape, box, false);
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
 }
 
@@ -802,10 +838,68 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
     return BRepMesh_IncrementalMesh(straight, p).IsDone();
 }
 
-MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative) {
+// Mendy CAD: a face whose triangulation was kept, but one of whose edges an
+// operation changed (a fillet trims the edges it meets), would show the old
+// triangles and leave the edge's polygon wrong (BRepCheck finds the body
+// unsound): its triangulation is dropped, to be made again.
+// The polygons of an edge on `tri` (on any triangulation: null).
+static void forget_polygons(const TopoDS_Edge& edge, const Poly_Triangulation* tri) {
+    Handle(BRep_TEdge) te = Handle(BRep_TEdge)::DownCast(edge.TShape());
+    if (te.IsNull()) return;
+    auto& reps = te->ChangeCurves();
+    for (std::remove_reference_t<decltype(reps)>::Iterator it(reps); it.More();) {
+        const Handle(BRep_CurveRepresentation)& r = it.Value();
+        if (r->IsPolygonOnTriangulation() && (tri == nullptr || r->Triangulation().get() == tri)) reps.Remove(it);
+        else it.Next();
+    }
+}
+
+void drop_stale(const TopoDS_Shape& shape) {
+    TopTools_IndexedDataMapOfShapeListOfShape faces;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, faces);
+    std::vector<TopoDS_Face> stale;
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const TopoDS_Edge& edge = TopoDS::Edge(faces.FindKey(i));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        bool bad = false, any = false;
+        for (const TopoDS_Shape& f : faces.FindFromIndex(i)) {
+            TopLoc_Location loc;
+            const Handle(Poly_Triangulation)& tri = BRep_Tool::Triangulation(TopoDS::Face(f), loc);
+            if (tri.IsNull()) continue;
+            any = true;
+            if (BRep_Tool::PolygonOnTriangulation(edge, tri, loc).IsNull()) bad = true;
+        }
+        if (!any) continue;
+        if (!bad) {
+            BRepCheck_Edge check(edge);
+            bad = check.CheckPolygonOnTriangulation(edge) != BRepCheck_NoError;
+        }
+        if (!bad) continue;
+        // Its polygons, whatever triangulation they were on.
+        forget_polygons(edge, nullptr);
+        for (const TopoDS_Shape& f : faces.FindFromIndex(i)) stale.push_back(TopoDS::Face(f));
+    }
+    BRep_Builder builder;
+    for (const TopoDS_Face& f : stale) {
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(f, loc);
+        if (tri.IsNull()) continue;
+        for (TopExp_Explorer e(f, TopAbs_EDGE); e.More(); e.Next()) forget_polygons(TopoDS::Edge(e.Current()), tri.get());
+        builder.UpdateFace(f, Handle(Poly_Triangulation)());
+    }
+}
+
+// keep: 0 meshes afresh and drops the triangulation after (exports get the
+// same mesh whatever was shown); 1 keeps it on the faces, so that faces a
+// later body shares (a boolean leaves the faces it does not touch as they
+// are) are not meshed again; 2 meshes afresh and keeps it (the display's
+// tolerances changed).
+MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative, uint8_t keep) {
     MeshData result;
     result.success = false;
     TopoDS_Compound shape = compound_of(solids);
+    if (keep != 1) BRepTools::Clean(shape);
+    else drop_stale(shape);
 
     // BRepMesh_IncrementalMesh(shape, linDeflection, isRelative, angDeflection, isInParallel)
     #ifdef __wasm__
@@ -834,7 +928,10 @@ MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, doub
         // Safe on a null handle, and every other path allocates the array, so the
         // guard below rejects exactly the faces with nothing to emit: no
         // triangulation at all, or a triangulation with no nodes.
-        BRepLib_ToolTriangulatedShape::ComputeNormals(face, triangulation);
+        // A triangulation kept from before has them already.
+        if (triangulation.IsNull() || !triangulation->HasNormals()) {
+            BRepLib_ToolTriangulatedShape::ComputeNormals(face, triangulation);
+        }
         if (triangulation.IsNull() || !triangulation->HasNormals()) {
             continue;
         }
@@ -888,8 +985,8 @@ MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, doub
         global_vertex_offset += nb_nodes;
     }
 
-    // BRepMesh stores its triangulation in the caller's faces; drop it so no later call sees it.
-    BRepTools::Clean(shape);
+    // BRepMesh stores its triangulation in the caller's faces; dropped unless kept.
+    if (keep == 0) BRepTools::Clean(shape);
     result.success = true;
     return result;
 }
@@ -1132,7 +1229,7 @@ rust::Vec<double> edge_approximation_segments(
         double eff_chord = linear;
         if (relative) {
             Bnd_Box box;
-            BRepBndLib::Add(edge, box);
+            BRepBndLib::Add(edge, box, false);
             if (!box.IsVoid()) {
                 double xmin, ymin, zmin, xmax, ymax, zmax;
                 box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
@@ -1989,7 +2086,7 @@ std::unique_ptr<TopoDS_Solid> make_bspline_solid(
         gp_Vec n = du.Crossed(dv);
         if (n.Magnitude() < Precision::Confusion()) throw std::runtime_error("degenerate normal at the middle of the surface");
         Bnd_Box box;
-        BRepBndLib::Add(side, box);
+        BRepBndLib::Add(side, box, false);
         BRepPrimAPI_MakeHalfSpace maker(side, p.Translated(n.Normalized() * (1e-3 * std::sqrt(box.SquareExtent()))));
         return std::make_unique<TopoDS_Solid>(maker.Solid());
     }

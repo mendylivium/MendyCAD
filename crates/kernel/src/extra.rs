@@ -883,42 +883,15 @@ impl Kernel {
 
     /// Overlapping volumes between bodies.
     pub fn interference(&self) -> Result<Vec<Clash>, String> {
-        let mut out = vec![];
         let v = &self.last.body;
-        for i in 0..v.len() {
-            for j in i + 1..v.len() {
-                let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.mass().map_or_else(|_| s.volume(), |m| m.0)).sum();
-                if volume > 1e-6 {
-                    out.push(Clash { a: i, b: j, volume });
-                }
-            }
-        }
-        Ok(out)
+        near_pairs(v, 0.0).into_iter().filter_map(|(i, j)| clash(v, i, j).transpose()).collect()
     }
 
     /// Clearance Verification: pairs of bodies nearer to each other than
     /// `min` (touching and overlapping ones too), the nearest first.
     pub fn clearances(&self, min: f64) -> Result<Vec<Gap>, String> {
         let v = &self.last.body;
-        let boxes: Vec<(DVec3, DVec3)> = v.iter().map(|s| {
-            let [p, q] = s.bounding_box();
-            (d(p), d(q))
-        }).collect();
-        let mut out = vec![];
-        for i in 0..v.len() {
-            for j in i + 1..v.len() {
-                let (a, b) = (boxes[i], boxes[j]);
-                // Boxes farther apart than `min` hold bodies farther apart.
-                let gap = (b.0 - a.1).max(a.0 - b.1).max(DVec3::ZERO).length();
-                if gap >= min {
-                    continue;
-                }
-                let (distance, from, to) = v[i].distance_to(&v[j]).map_err(|e| msg(e))?;
-                if distance < min - 1e-9 {
-                    out.push(Gap { a: i, b: j, distance, from: d(from), to: d(to) });
-                }
-            }
-        }
+        let mut out = near_pairs(v, min).into_iter().filter_map(|(i, j)| gap(v, i, j, min).transpose()).collect::<Result<Vec<Gap>, String>>()?;
         out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
         Ok(out)
     }
@@ -926,15 +899,12 @@ impl Kernel {
     /// Compare: the material this model has that `other` has not, and the
     /// other way round, as pieces (volume, center).
     pub fn compare(&self, other: &Kernel) -> Result<Difference, String> {
-        let less = |a: &[Solid], b: &[Solid]| -> Result<Vec<(f64, DVec3)>, String> {
-            let mut x = a.to_vec();
-            if !b.is_empty() && !x.is_empty() {
-                apply_op(&mut x, b, Op::Cut)?;
-            }
-            Ok(x.iter().map(|s| s.volume_and_center()).map(|(v, c)| (v, d(c))).filter(|(v, _)| *v > 1e-6).collect())
-        };
-        let (a, b) = (&self.last.body, &other.last.body);
-        Ok(Difference { added: less(a, b)?, removed: less(b, a)?, volumes: (a.iter().map(|s| s.volume()).sum(), b.iter().map(|s| s.volume()).sum()) })
+        difference(&self.last.body, &other.last.body, &Progress::default())
+    }
+
+    /// Copies of the bodies, of their own, for a check on other threads.
+    pub fn bodies(&self) -> Bodies {
+        Bodies(self.last.body.to_vec())
     }
 
     pub(crate) fn cut_bodies(&self, f: &Frame, hidden: &[bool]) -> Result<State, String> {
@@ -1020,33 +990,9 @@ impl Kernel {
 
     /// Problems in the model, in words.
     pub fn check(&self) -> Vec<String> {
-        let mut out = vec![];
-        for (i, s) in self.last.body.iter().enumerate() {
-            if s.volume() <= 0.0 {
-                out.push(format!("Body {}: the volume is not positive.", i + 1));
-            }
-            let mut uses: HashMap<u64, usize> = HashMap::new();
-            for f in s.iter_face() {
-                if f.area() < 1e-4 {
-                    out.push(format!("Body {}: a face of only {:.2e} mm².", i + 1, f.area()));
-                }
-                for e in f.iter_edge() {
-                    *uses.entry(e.id()).or_default() += 1;
-                }
-            }
-            let odd = uses.values().filter(|n| **n > 2).count();
-            if odd > 0 {
-                out.push(format!("Body {}: {odd} edge(s) shared by more than two faces.", i + 1));
-            }
-            for e in s.iter_edge() {
-                let l: f64 = polyline(e).windows(2).map(|w| w[0].distance(w[1])).sum();
-                if l < 1e-2 {
-                    out.push(format!("Body {}: an edge of only {l:.4} mm.", i + 1));
-                }
-            }
-        }
-        out
+        self.last.body.iter().enumerate().flat_map(|(i, s)| check_body(i, s)).collect()
     }
+
 
     /// One STL file per body. Returns how many were written.
     pub fn export_stl_bodies(&self, path: &std::path::Path) -> Result<usize, String> {
@@ -1099,4 +1045,232 @@ fn path3d(p: &[DVec3], radius: f64) -> Result<Vec<Edge>, String> {
     }
     let _ = closed;
     Ok(out)
+}
+
+/// One body's problems, in words (`Kernel::check`).
+fn check_body(i: usize, s: &Solid) -> Vec<String> {
+    let mut out = vec![];
+    if s.volume() <= 0.0 {
+        out.push(format!("Body {}: the volume is not positive.", i + 1));
+    }
+    let mut uses: HashMap<u64, usize> = HashMap::new();
+    for f in s.iter_face() {
+        if f.area() < 1e-4 {
+            out.push(format!("Body {}: a face of only {:.2e} mm².", i + 1, f.area()));
+        }
+        for e in f.iter_edge() {
+            *uses.entry(e.id()).or_default() += 1;
+        }
+    }
+    let odd = uses.values().filter(|n| **n > 2).count();
+    if odd > 0 {
+        out.push(format!("Body {}: {odd} edge(s) shared by more than two faces.", i + 1));
+    }
+    for e in s.iter_edge() {
+        let l: f64 = polyline(e).windows(2).map(|w| w[0].distance(w[1])).sum();
+        if l < 1e-2 {
+            out.push(format!("Body {}: an edge of only {l:.4} mm.", i + 1));
+        }
+    }
+    out
+}
+
+/// Pairs of bodies whose boxes are nearer than `margin` (or touch): the
+/// others cannot overlap, or be nearer than that.
+fn near_pairs(v: &[Solid], margin: f64) -> Vec<(usize, usize)> {
+    let boxes: Vec<(DVec3, DVec3)> = v
+        .iter()
+        .map(|s| {
+            let [p, q] = s.bounding_box();
+            // A little more: the box of a meshed body is taken from its triangles.
+            let room = DVec3::splat(1e-3 * d(q).distance(d(p)) + 1e-3);
+            (d(p) - room, d(q) + room)
+        })
+        .collect();
+    let mut out = vec![];
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            let (a, b) = (boxes[i], boxes[j]);
+            let apart = (b.0 - a.1).max(a.0 - b.1).max(DVec3::ZERO).length();
+            if apart == 0.0 || apart < margin {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// How much bodies `i` and `j` of `v` overlap, if they do.
+fn clash(v: &[Solid], i: usize, j: usize) -> Result<Option<Clash>, String> {
+    let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.mass().map_or_else(|_| s.volume(), |m| m.0)).sum();
+    Ok((volume > 1e-6).then_some(Clash { a: i, b: j, volume }))
+}
+
+/// How near bodies `i` and `j` of `v` are, if nearer than `min`.
+fn gap(v: &[Solid], i: usize, j: usize, min: f64) -> Result<Option<Gap>, String> {
+    let (distance, from, to) = v[i].distance_to(&v[j]).map_err(msg)?;
+    Ok((distance < min - 1e-9).then(|| Gap { a: i, b: j, distance, from: d(from), to: d(to) }))
+}
+
+fn difference(a: &[Solid], b: &[Solid], p: &Progress) -> Result<Difference, String> {
+    p.total.store(2, Relaxed);
+    let less = |a: &[Solid], b: &[Solid]| -> Result<Vec<(f64, DVec3)>, String> {
+        let mut x = a.to_vec();
+        if !b.is_empty() && !x.is_empty() {
+            apply_op(&mut x, b, Op::Cut)?;
+        }
+        Ok(x.iter().map(|s| s.volume_and_center()).map(|(v, c)| (v, d(c))).filter(|(v, _)| *v > 1e-6).collect())
+    };
+    p.set(Doing::Step("Material only this part has".into()));
+    let added = less(a, b)?;
+    p.done.store(1, Relaxed);
+    if p.stopped() {
+        return Err(STOPPED.into());
+    }
+    p.set(Doing::Step("Material only the other part has".into()));
+    let removed = less(b, a)?;
+    p.done.store(2, Relaxed);
+    Ok(Difference { added, removed, volumes: (a.iter().map(|s| s.volume()).sum(), b.iter().map(|s| s.volume()).sum()) })
+}
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+/// What a check given up says.
+pub const STOPPED: &str = "Stopped before the end.";
+
+/// What a long check is looking at now.
+#[derive(Clone, Debug, Default)]
+pub enum Doing {
+    #[default]
+    Starting,
+    /// Two bodies, by their number.
+    Pair(usize, usize),
+    Body(usize),
+    Step(String),
+}
+
+/// How far a long check has come, read by its window while it runs on other
+/// threads; `stop` gives it up.
+#[derive(Default)]
+pub struct Progress {
+    pub done: AtomicUsize,
+    /// 0: not known (yet).
+    pub total: AtomicUsize,
+    pub stop: AtomicBool,
+    now: Mutex<Doing>,
+}
+
+impl Progress {
+    pub fn set(&self, d: Doing) {
+        if let Ok(mut n) = self.now.lock() {
+            *n = d;
+        }
+    }
+
+    pub fn doing(&self) -> Doing {
+        self.now.lock().map(|n| n.clone()).unwrap_or_default()
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Relaxed)
+    }
+}
+
+/// Copies of a model's bodies that share nothing with the kernel's, for a
+/// check on other threads while the model goes on changing.
+pub struct Bodies(Vec<Solid>);
+
+// SAFETY: the shapes are deep copies (`Solid::clone`): nothing in them is
+// shared with shapes elsewhere, and `on_threads` gives every thread copies
+// of its own, so no shape is used by two threads at once.
+unsafe impl Send for Bodies {}
+unsafe impl Sync for Bodies {}
+
+impl Bodies {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `Kernel::interference`, on several threads.
+    pub fn interference(&self, p: &Progress) -> Result<Vec<Clash>, String> {
+        p.set(Doing::Step("Finding bodies that may touch".into()));
+        let pairs = near_pairs(&self.0, 0.0);
+        on_threads(self, &pairs, p, |v, i, j| clash(v, i, j))
+    }
+
+    /// `Kernel::clearances`, on several threads.
+    pub fn clearances(&self, min: f64, p: &Progress) -> Result<Vec<Gap>, String> {
+        p.set(Doing::Step("Finding bodies that may be near".into()));
+        let pairs = near_pairs(&self.0, min);
+        let mut out = on_threads(self, &pairs, p, |v, i, j| gap(v, i, j, min))?;
+        out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
+        Ok(out)
+    }
+
+    /// `Kernel::check`, on several threads.
+    pub fn check(&self, p: &Progress) -> Result<Vec<String>, String> {
+        let each: Vec<(usize, usize)> = (0..self.0.len()).map(|i| (i, i)).collect();
+        Ok(on_threads(self, &each, p, |v, i, _| Ok(Some(check_body(i, &v[i]))))?.concat())
+    }
+
+    /// `Kernel::compare` with the model `other` holds.
+    pub fn compare(&self, other: &Kernel, p: &Progress) -> Result<Difference, String> {
+        difference(&self.0, &other.last.body, p)
+    }
+}
+
+/// `f` for each pair of bodies (`(i, i)`: one body), shared out between a
+/// few threads, each with copies of the bodies of its own. What it finds
+/// comes in the order of `jobs`.
+fn on_threads<T: Send>(v: &Bodies, jobs: &[(usize, usize)], p: &Progress, f: impl Fn(&[Solid], usize, usize) -> Result<Option<T>, String> + Sync) -> Result<Vec<T>, String> {
+    p.done.store(0, Relaxed);
+    p.total.store(jobs.len(), Relaxed);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).saturating_sub(1).clamp(1, 4).min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, T)>> = Mutex::new(vec![]);
+    let failed: Mutex<Option<String>> = Mutex::new(None);
+    let work = |own: &Bodies| loop {
+        if p.stopped() || failed.lock().map_or(true, |e| e.is_some()) {
+            break;
+        }
+        let k = next.fetch_add(1, Relaxed);
+        let Some(&(i, j)) = jobs.get(k) else { break };
+        p.set(if i == j { Doing::Body(i) } else { Doing::Pair(i, j) });
+        match f(&own.0, i, j) {
+            Ok(Some(t)) => found.lock().map(|mut x| x.push((k, t))).unwrap_or(()),
+            Ok(None) => {}
+            Err(e) => {
+                if let Ok(mut x) = failed.lock() {
+                    *x = Some(e);
+                }
+            }
+        }
+        p.done.fetch_add(1, Relaxed);
+    };
+    if threads <= 1 {
+        work(v);
+    } else {
+        p.set(Doing::Step(format!("Copying the bodies for {threads} threads")));
+        let copies: Vec<Bodies> = (1..threads).map(|_| Bodies(v.0.to_vec())).collect();
+        std::thread::scope(|s| {
+            for own in std::iter::once(v).chain(&copies) {
+                let work = &work;
+                s.spawn(move || work(own));
+            }
+        });
+    }
+    if let Some(e) = failed.into_inner().ok().flatten() {
+        return Err(e);
+    }
+    if p.stopped() {
+        return Err(STOPPED.into());
+    }
+    let mut found = found.into_inner().unwrap_or_default();
+    found.sort_by_key(|x| x.0);
+    Ok(found.into_iter().map(|x| x.1).collect())
 }

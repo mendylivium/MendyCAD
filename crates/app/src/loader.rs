@@ -100,9 +100,16 @@ pub fn preview(kernel: &mut Kernel, job: crate::commands::PreviewJob) -> Option<
     return None;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut w = spawn(kernel, move |k, tx, _| {
+        let mut w = spawn(kernel, move |k, tx, stop| {
+            let after = job.result();
             let out = crate::commands::compute_preview(k, job);
-            tx.send(Msg::Preview(Box::new(out))).ok()
+            tx.send(Msg::Preview(Box::new(out))).ok()?;
+            // The faces, edges and mesh OK will show, while the preview is
+            // looked at.
+            if let Some((doc, n)) = after.filter(|_| !stop.load(Ordering::Relaxed)) {
+                k.make_ready(&doc, n);
+            }
+            Some(())
         });
         w.preview = true;
         Some(w)

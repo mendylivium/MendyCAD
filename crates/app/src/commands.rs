@@ -9,7 +9,6 @@ use crate::platform;
 use crate::state::*;
 
 pub const NO_SKETCH: FeatureId = FeatureId(0);
-pub const DRAFT_ID: FeatureId = FeatureId(u32::MAX);
 
 /// Non-Send kernel (OpenCascade handles live on the main thread).
 /// The kernel of the document in front, and those of the documents kept
@@ -1152,7 +1151,8 @@ pub fn interrupt_build(cad: &mut Cad, id: mendy_document::FeatureId, skip: bool)
 /// What a preview of the open command is worked out from: all a thread needs.
 pub struct PreviewJob {
     doc: Document,
-    /// Where the feature is, and its id (`DRAFT_ID` for a new one).
+    /// Where the feature is, and its id (a new one: the id it will have, so
+    /// that what is built for the preview is found built when it is made).
     idx: usize,
     id: FeatureId,
     /// Still waiting for its sketch or tool: nothing of it to show.
@@ -1198,13 +1198,23 @@ pub fn preview_job(cad: &mut Cad) -> PreviewJob {
         }
         None => {
             let at = doc.active_len();
-            doc.features.insert(at, Feature { id: DRAFT_ID, name: "preview".into(), kind: pm.draft.clone(), suppressed: false, scope: pm.scope.clone() });
+            let id = FeatureId(doc.next_id);
+            doc.features.insert(at, Feature { id, name: "preview".into(), kind: pm.draft.clone(), suppressed: false, scope: pm.scope.clone() });
             doc.rollback = None;
-            (at, DRAFT_ID)
+            (at, id)
         }
     };
     let axis = matches!(&pm.draft, FeatureKind::Extra(e) if e.kind() == mendy_document::extra::ExtraKind::Axis);
     PreviewJob { doc, idx, id, skip: unfinished(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), h: cad.model_extent() as f64 * 0.5 }
+}
+
+impl PreviewJob {
+    /// The model with the feature in it, as it will be once made: worked out
+    /// after the preview on its thread, so that OK finds it ready. Only for a
+    /// feature at the end.
+    pub fn result(&self) -> Option<(Document, usize)> {
+        (!self.skip && !self.plane && !self.axis && self.idx + 1 == self.doc.active_len()).then(|| (self.doc.clone(), self.idx + 1))
+    }
 }
 
 /// The preview itself: only the kernel is needed, so it can be worked out on
@@ -1265,7 +1275,7 @@ pub fn apply_preview(cad: &mut Cad, o: PreviewOut) {
     cad.preview_version += 1;
     cad.out = out;
     cad.refresh_hidden();
-    cad.out_version += 1;
+    cad.out_changed();
     if let Some(pm) = cad.pm.as_mut() {
         pm.error = if skip { None } else { err };
     }
@@ -1352,7 +1362,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     }
     cad.out = out;
     cad.refresh_hidden();
-    cad.out_version += 1;
+    cad.out_changed();
     cad.needs_rebuild = false;
     // Keep the session frame in sync with the (possibly moved) face.
     let frame = cad.sketch.as_ref().and_then(|s| cad.out.frames.get(&s.feature).copied());
@@ -1438,7 +1448,7 @@ pub fn may_open(cad: &mut Cad, next: crate::prompt::Next) -> bool {
 }
 
 pub fn reset_doc(cad: &mut Cad) {
-    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, preview_version: cad.preview_version + 1, tabs: std::mem::take(&mut cad.tabs), tab_at: cad.tab_at, tab_id: cad.tab_id, tab_next: cad.tab_next, ..Cad::default() };
+    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, shape_version: cad.shape_version + 1, preview_version: cad.preview_version + 1, tabs: std::mem::take(&mut cad.tabs), tab_at: cad.tab_at, tab_id: cad.tab_id, tab_next: cad.tab_next, ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
 }

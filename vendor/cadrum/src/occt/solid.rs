@@ -532,6 +532,19 @@ impl Clone for Solid {
 
 // Mendy CAD: fillets and chamfers beyond one size.
 impl Solid {
+	/// A mesh for display: the triangulation stays on the faces, so faces
+	/// that later bodies share are not meshed again. `fresh` meshes every
+	/// face anew (the tolerances changed).
+	pub fn mesh_shown<'a>(solids: impl IntoIterator<Item = &'a Solid>, options: crate::traits::Tessellation, fresh: bool) -> Result<crate::common::mesh::Mesh, Error> {
+		super::io::mesh_kept(solids, options, if fresh { 2 } else { 1 })
+	}
+
+	/// The volume of this less that of `other`, where the two share most of
+	/// their faces: only the faces not shared are integrated.
+	pub fn volume_change(&self, other: &Solid) -> f64 {
+		ffi::volume_change(&self.inner, &other.inner)
+	}
+
 	/// A fillet with a radius at each end of each edge: (start, end).
 	pub fn fillet_edges_radii<'a>(&self, edges: impl IntoIterator<Item = (&'a Edge, f64, f64)>) -> Result<Solid, Error> {
 		let mut edge_vec = ffi::edge_vec_new();

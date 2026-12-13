@@ -623,7 +623,7 @@ public:
         if (mesh.IsNull() || !mesh->HasUVNodes()) {
             own = TopoDS::Face(BRepBuilderAPI_Copy(face, false, false).Shape().Oriented(TopAbs_FORWARD));
             Bnd_Box box;
-            BRepBndLib::Add(own, box);
+            BRepBndLib::Add(own, box, false);
             if (box.IsVoid()) return;
             mesh_all(own, std::max(std::sqrt(box.SquareExtent()) * 2e-3, 1e-6), 0.2, false, false);
             mesh = BRep_Tool::Triangulation(own, loc);
@@ -776,7 +776,7 @@ bool is_elementary(const TopoDS_Face& face) {
 void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
     if (out.size() != 11) return;
     Bnd_Box box;
-    BRepBndLib::Add(shape, box);
+    BRepBndLib::Add(shape, box, false);
     gp_Pnt apex(0.0, 0.0, 0.0);
     if (!box.IsVoid()) {
         double x0, y0, z0, x1, y1, z1;

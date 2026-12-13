@@ -1220,7 +1220,9 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     for (l, m) in cad.out.labels.iter_mut().zip(materials) {
         l.material = m;
     }
-    cad.out_version += 1;
+    // Moved components: always drawn again.
+    cad.out.shape_key = 0;
+    cad.out_changed();
     cad.springs = spring::mesh(asm);
     cad.springs_version += 1;
     asm.spans = spans;

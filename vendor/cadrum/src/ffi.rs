@@ -96,6 +96,7 @@ mod ffi_bridge {
 
 		// ==================== Shape Queries ====================
 		fn shape_volume(shape: &TopoDS_Solid) -> f64;
+		fn volume_change(a: &TopoDS_Solid, b: &TopoDS_Solid) -> f64;
 		fn shape_center_of_mass(shape: &TopoDS_Solid, x: &mut f64, y: &mut f64, z: &mut f64);
 		fn shape_inertia_tensor(shape: &TopoDS_Solid, m00: &mut f64, m01: &mut f64, m02: &mut f64, m10: &mut f64, m11: &mut f64, m12: &mut f64, m20: &mut f64, m21: &mut f64, m22: &mut f64);
 		fn shape_contains_point(shape: &TopoDS_Solid, x: f64, y: f64, z: f64) -> bool;
@@ -103,7 +104,7 @@ mod ffi_bridge {
 
 		// ==================== Meshing ====================
 
-		fn mesh_shape(shape: &CxxVector<TopoDS_Solid>, linear: f64, angular: f64, relative: bool) -> MeshData;
+		fn mesh_shape(shape: &CxxVector<TopoDS_Solid>, linear: f64, angular: f64, relative: bool, keep: u8) -> MeshData;
 
 		// ==================== Topology enumeration ====================
 

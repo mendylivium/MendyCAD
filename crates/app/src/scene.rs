@@ -200,7 +200,7 @@ pub fn sync_meshes(
     ghost: Query<&Mesh3d, (With<SeeThroughMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
 ) {
     if let Ok((h, mut vis)) = body.single_mut() {
-        let version = cad.out_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64);
+        let version = cad.shape_version.wrapping_mul(1 << 24).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64);
         if cache.body_version != version {
             cache.body_version = version;
             if let Some(mut m) = meshes.get_mut(&h.0) {
@@ -306,7 +306,7 @@ pub fn sync_meshes(
                 faces.extend(cad.out.faces.iter().enumerate().filter(|(_, f)| f.solid == b).map(|(i, _)| (i, c)));
             }
         }
-        let key = format!("{faces:?}{} {}", cad.out_version, cad.eval.version);
+        let key = format!("{faces:?}{} {}", cad.shape_version, cad.eval.version);
         if key != cache.highlight_key {
             cache.highlight_key = key;
             let m = &cad.out.mesh;

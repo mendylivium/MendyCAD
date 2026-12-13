@@ -724,7 +724,7 @@ rust::Vec<double> points_on(const TopoDS_Solid& shape) {
     rust::Vec<double> out;
     const TopoDS_Shape own = BRepBuilderAPI_Copy(shape, false, false).Shape();
     Bnd_Box box;
-    BRepBndLib::Add(own, box);
+    BRepBndLib::Add(own, box, false);
     mesh_all(own, std::max(std::sqrt(box.SquareExtent()) * 5e-4, 1e-6), 0.1, false, true);
     auto take = [&](const gp_Pnt& p) {
         out.push_back(p.X());
@@ -1315,7 +1315,7 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     m.hold = n[11];
     m.amount = n[12];
     Bnd_Box box;
-    BRepBndLib::Add(shape, box);
+    BRepBndLib::Add(shape, box, false);
     const double size = std::sqrt(box.SquareExtent());
     double lo = 1e300, hi = -1e300;
     double x0, y0, z0, x1, y1, z1;
@@ -1371,7 +1371,15 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
 }
 
 bool solid_valid(const TopoDS_Solid& shape) {
+    // Mendy CAD: a triangulation kept for display that an operation left
+    // stale is not a fault of the body.
+    if (!shape.IsNull()) drop_stale(shape);
+    // Mendy CAD: on every core (a body of lettering took ~100 ms on one).
+#ifdef __wasm__
     return !shape.IsNull() && BRepCheck_Analyzer(shape).IsValid();
+#else
+    return !shape.IsNull() && BRepCheck_Analyzer(shape, true, true).IsValid();
+#endif
 }
 
 Bodies solid_fixed(const TopoDS_Solid& shape) {

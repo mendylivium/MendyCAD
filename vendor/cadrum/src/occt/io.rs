@@ -130,6 +130,12 @@ pub(super) fn write_brep<'a, W: Write>(solids: impl IntoIterator<Item = &'a Soli
 }
 
 pub(super) fn mesh<'a>(solids: impl IntoIterator<Item = &'a Solid>, options: crate::traits::Tessellation) -> Result<crate::common::mesh::Mesh, Error> {
+	mesh_kept(solids, options, 0)
+}
+
+/// As `mesh`; `keep` as `mesh_shape` takes it (1: the triangulation stays on
+/// the faces for the next call, 2: the same, made afresh).
+pub(super) fn mesh_kept<'a>(solids: impl IntoIterator<Item = &'a Solid>, options: crate::traits::Tessellation, keep: u8) -> Result<crate::common::mesh::Mesh, Error> {
 	use crate::common::mesh::Mesh;
 	use glam::DVec3;
 
@@ -150,7 +156,7 @@ pub(super) fn mesh<'a>(solids: impl IntoIterator<Item = &'a Solid>, options: cra
 		map
 	};
 
-	let data = ffi::mesh_shape(&Solid::to_ffi(solids.iter().copied()), options.deflection_linear, options.deflection_angular, options.relative_linear);
+	let data = ffi::mesh_shape(&Solid::to_ffi(solids.iter().copied()), options.deflection_linear, options.deflection_angular, options.relative_linear, keep);
 	if !data.success {
 		return Err(Error::Tesselation);
 	}

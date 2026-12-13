@@ -5,7 +5,9 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32};
 use mendy_document::extra::{DEFAULT_DENSITY, MATERIALS};
 use mendy_document::*;
-use mendy_kernel::extra::Clash;
+use mendy_kernel::extra::{Clash, Doing, Progress, STOPPED};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, mpsc};
 use mendy_kernel::{EdgeInfo, Kernel, RenderMesh};
 
 use crate::scene::fmt_mm;
@@ -121,6 +123,14 @@ pub struct Eval {
     stripes: f64,
     /// Bumped when the shown mesh changes without a rebuild.
     pub version: u64,
+    /// Checks going on, on other threads.
+    clash_job: Option<Job<Result<Vec<Clash>, String>>>,
+    gap_job: Option<(f64, Job<Result<Vec<mendy_kernel::extra::Gap>, String>>)>,
+    check_job: Option<Job<Result<Vec<String>, String>>>,
+    compare_job: Option<(String, Job<Result<mendy_kernel::extra::Difference, String>>)>,
+    /// Thickness Analysis: the key of what it works out, and the colors and
+    /// the thinnest place it finds.
+    thick_job: Option<(String, Job<(Vec<[f32; 4]>, f32)>)>,
     // ---- sketch dialogs ----
     pub curve_open: bool,
     pub curve: (String, f64, f64),
@@ -154,6 +164,11 @@ impl Default for Eval {
             thin: 2.0,
             stripes: 12.0,
             version: 0,
+            clash_job: None,
+            gap_job: None,
+            check_job: None,
+            compare_job: None,
+            thick_job: None,
             curve_open: false,
             curve: ("10 * sin(x * 9)".to_string(), 0.0, 40.0),
             relations: false,
@@ -190,10 +205,15 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     }
     let idle = !cad.asm.as_ref().is_some_and(|a| a.moving()) && cad.pm.is_none() && cad.sketch.is_none() && !cad.needs_rebuild;
     if cad.eval.clash {
-        if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) {
-            let found = kernel.interference().map(|v| v.into_iter().filter(|c| !cad.one_component(c.a, c.b)).collect());
-            cad.eval.clashes = Some((cad.out_version, found));
+        if idle && cad.eval.clashes.as_ref().is_none_or(|c| c.0 != cad.out_version) && cad.eval.clash_job.as_ref().is_none_or(|j| j.version != cad.out_version) {
+            let bodies = kernel.bodies();
+            cad.eval.clash_job = Some(Job::start(cad.out_version, move |p| bodies.interference(p)));
         }
+        if let Some((version, r)) = done(&mut cad.eval.clash_job) {
+            let found = r.and_then(|r| r).map(|v| v.into_iter().filter(|c| !cad.one_component(c.a, c.b)).collect());
+            cad.eval.clashes = Some((version, found));
+        }
+        let mut cancel = false;
         let mut open = true;
         let mut folder = cad.eval.fasteners_folder;
         egui::Window::new("Interference Detection").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -207,6 +227,10 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
                     ui.label(format!("    {}  with  {}", cad.body_name(c.a), cad.body_name(c.b)));
                 }
             };
+            if let Some(j) = &cad.eval.clash_job {
+                cancel = running(ui, cad, j, "pairs");
+                return;
+            }
             match &cad.eval.clashes {
                 Some((_, Ok(v))) if v.is_empty() => {
                     ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "No interferences." });
@@ -233,28 +257,71 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         });
         cad.eval.fasteners_folder = folder;
         cad.eval.clash = open;
+        if cancel || !open {
+            if let Some(j) = cad.eval.clash_job.take() {
+                cad.eval.clashes = Some((j.version, Err(STOPPED.into())));
+            }
+        }
     }
     if cad.eval.clearance {
         clearance(ctx, cad, kernel, idle);
     }
     if let Some((name, doc)) = cad.eval.compare_with.take() {
-        // The other part is built by a kernel of its own.
-        let mut other = mendy_kernel::Kernel::new();
-        let out = other.rebuild(&doc, None);
-        let res = if out.errors.is_empty() || out.solid_count > 0 { kernel.compare(&other) } else { Err(format!("{name} could not be built.")) };
-        cad.set_status(match &res {
-            Ok(_) => format!("Compared with {name}"),
-            Err(e) => e.clone(),
-        });
-        cad.eval.compared = Some((name, res));
+        let bodies = kernel.bodies();
+        let called = name.clone();
+        cad.eval.compared = None;
+        cad.eval.compare_job = Some((
+            name,
+            Job::start(cad.out_version, move |p| {
+                // The other part is built by a kernel of its own.
+                p.set(Doing::Step(format!("Building {called}")));
+                let mut other = mendy_kernel::Kernel::new();
+                let out = other.rebuild(&doc, None);
+                if p.stopped() {
+                    return Err(STOPPED.into());
+                }
+                if out.errors.is_empty() || out.solid_count > 0 { bodies.compare(&other, p) } else { Err(format!("{called} could not be built.")) }
+            }),
+        ));
+    }
+    if let Some((name, j)) = &cad.eval.compare_job {
+        let mut open = true;
+        let mut cancel = false;
+        let name = name.clone();
+        if let Some(r) = j.take() {
+            let res = r.and_then(|r| r);
+            cad.set_status(match &res {
+                Ok(_) => format!("Compared with {name}"),
+                Err(e) => e.clone(),
+            });
+            cad.eval.compared = Some((name, res));
+            cad.eval.compare_job = None;
+        } else {
+            egui::Window::new("Compare Documents").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+                ui.label(format!("Comparing with {name}"));
+                cancel = running(ui, cad, j, "steps");
+            });
+            if cancel || !open {
+                cad.eval.compare_job = None;
+            }
+        }
     }
     compare_window(ctx, cad);
     if cad.eval.check {
-        if idle && cad.eval.checked.as_ref().is_none_or(|c| c.0 != cad.out_version) {
-            cad.eval.checked = Some((cad.out_version, kernel.check()));
+        if idle && cad.eval.checked.as_ref().is_none_or(|c| c.0 != cad.out_version) && cad.eval.check_job.as_ref().is_none_or(|j| j.version != cad.out_version) {
+            let bodies = kernel.bodies();
+            cad.eval.check_job = Some(Job::start(cad.out_version, move |p| bodies.check(p)));
+        }
+        if let Some((version, r)) = done(&mut cad.eval.check_job) {
+            cad.eval.checked = Some((version, r.and_then(|r| r).unwrap_or_else(|e| vec![e])));
         }
         let mut open = true;
+        let mut cancel = false;
         egui::Window::new("Check").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+            if let Some(j) = &cad.eval.check_job {
+                cancel = running(ui, cad, j, "bodies");
+                return;
+            }
             let found = cad.eval.checked.as_ref().map(|c| c.1.as_slice()).unwrap_or(&[]);
             if found.is_empty() && cad.out.errors.is_empty() {
                 ui.label("No problems were found.");
@@ -268,6 +335,11 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
             ui.label(egui::RichText::new("Looks for bad volumes, tiny faces and edges, and edges shared by more than two faces.").weak());
         });
         cad.eval.check = open;
+        if cancel || !open {
+            if let Some(j) = cad.eval.check_job.take() {
+                cad.eval.checked = Some((j.version, vec![STOPPED.into()]));
+            }
+        }
     }
     if cad.eval.perf {
         let mut open = true;
@@ -484,6 +556,7 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, limit: f32) -> bool {
 fn colors(ctx: &egui::Context, cad: &mut Cad) {
     let Some(kind) = cad.eval.colors else { return };
     let mut open = true;
+    let mut cancel = false;
     let title = match kind {
         Colors::Draft => "Draft Analysis",
         Colors::Thickness => "Thickness Analysis",
@@ -491,6 +564,10 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         Colors::Curvature => "Curvature",
     };
     egui::Window::new(title).default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
+        if let Some((_, j)) = &cad.eval.thick_job {
+            cancel = running(ui, cad, j, "triangles");
+            ui.separator();
+        }
         let e = &mut cad.eval;
         let legend = |ui: &mut egui::Ui, c: [u8; 3], t: &str| {
             ui.horizontal(|ui| {
@@ -527,14 +604,35 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         }
     });
     if !open {
+        cad.eval.thick_job = None;
         cad.eval.toggle_colors(kind);
         return;
+    }
+    if cancel {
+        cad.eval.thick_job = None;
+        cad.eval.color_note = STOPPED.into();
+    }
+    if let Some((k, j)) = &cad.eval.thick_job {
+        if let Some(r) = j.take() {
+            if *k == cad.eval.color_key {
+                match r {
+                    Ok((colors, least)) => {
+                        cad.eval.tri_colors = colors;
+                        cad.eval.color_note = if least.is_finite() { format!("Thinnest place: about {} {}", fmt_mm(least as f64), sym()) } else { String::new() };
+                    }
+                    Err(e) => cad.eval.color_note = e,
+                }
+                cad.eval.version += 1;
+            }
+            cad.eval.thick_job = None;
+        }
     }
     let key = format!("{} {:?} {} {} {} {kind:?}", cad.out_version, cad.eval.pull, cad.eval.draft_deg, cad.eval.thin, cad.eval.stripes);
     if key == cad.eval.color_key {
         return;
     }
     cad.eval.color_key = key;
+    cad.eval.thick_job = None;
     cad.eval.version += 1;
     let lin = |c: [u8; 3]| {
         let l = Color::srgb_u8(c[0], c[1], c[2]).to_linear();
@@ -599,11 +697,26 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
         cad.eval.color_note.clear();
         return;
     }
-    if n > 24000 {
-        cad.eval.tri_colors = vec![];
+    // Worked out on other threads; till then the model shows in its colors.
+    cad.eval.tri_colors = vec![];
+    cad.eval.color_note.clear();
+    if n > 60000 {
+        cad.eval.thick_job = None;
         cad.eval.color_note = format!("The model is too detailed for this ({n} triangles).");
         return;
     }
+    let mesh = m.clone();
+    let thin = cad.eval.thin as f32;
+    cad.eval.thick_job = Some((cad.eval.color_key.clone(), Job::start(cad.out_version, move |p| thickness(&mesh, thin, red, blue, p))));
+}
+
+/// Thickness Analysis: from each triangle, a ray into the body till it
+/// comes out; red where that is shorter than `thin`. Shared out between a
+/// few threads. The colors, and the least thickness found.
+fn thickness(m: &RenderMesh, thin: f32, red: [f32; 4], blue: [f32; 4], p: &Progress) -> (Vec<[f32; 4]>, f32) {
+    let n = m.indices.len() / 3;
+    p.set(Doing::Step("Casting rays through the model".into()));
+    p.total.store(n, Relaxed);
     // Triangles face by face, so that a ray can skip a whole face.
     let mut groups: Vec<(std::ops::Range<usize>, Vec3, Vec3)> = vec![];
     for t in 0..n {
@@ -614,9 +727,7 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
             None => groups.push((t..t + 1, lo, hi)),
         }
     }
-    let mut least = f32::INFINITY;
-    let mut out = Vec::with_capacity(n);
-    for t in 0..n {
+    let hit_of = |t: usize| {
         let [a, b, c] = tri(m, t);
         let d = -normal(m, t);
         let o = (a + b + c) / 3.0 + d * 1e-3;
@@ -634,11 +745,32 @@ fn colors(ctx: &egui::Context, cad: &mut Cad) {
                 }
             }
         }
-        least = least.min(hit);
-        out.push(if hit < cad.eval.thin as f32 { red } else { blue });
+        hit
+    };
+    let mut hits = vec![f32::INFINITY; n];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let each = n.div_ceil(threads).max(1);
+    let work = |from: usize, part: &mut [f32]| {
+        for (k, h) in part.iter_mut().enumerate() {
+            if p.stopped() {
+                return;
+            }
+            *h = hit_of(from + k);
+            p.done.fetch_add(1, Relaxed);
+        }
+    };
+    if threads <= 1 {
+        work(0, &mut hits);
+    } else {
+        std::thread::scope(|s| {
+            for (i, part) in hits.chunks_mut(each).enumerate() {
+                let work = &work;
+                s.spawn(move || work(i * each, part));
+            }
+        });
     }
-    cad.eval.tri_colors = out;
-    cad.eval.color_note = if least.is_finite() { format!("Thinnest place: about {} {}", fmt_mm(least as f64), sym()) } else { String::new() };
+    let least = hits.iter().copied().fold(f32::INFINITY, f32::min);
+    (hits.iter().map(|h| if *h < thin { red } else { blue }).collect(), least)
 }
 
 // ---------------------------------------------------------------------
@@ -999,10 +1131,19 @@ mod tests {
 /// Clearance Verification: bodies (or components) nearer than the clearance asked for.
 fn clearance(ctx: &egui::Context, cad: &mut Cad, kernel: &mendy_kernel::Kernel, idle: bool) {
     let min = cad.eval.clearance_min;
-    if idle && cad.eval.gaps.as_ref().is_none_or(|g| g.0 != cad.out_version || (g.1 - min).abs() > 1e-12) {
-        let found = kernel.clearances(min).map(|v| v.into_iter().filter(|g| !cad.one_component(g.a, g.b)).collect());
-        cad.eval.gaps = Some((cad.out_version, min, found));
+    let stale = |v: u64, m: f64| v != cad.out_version || (m - min).abs() > 1e-12;
+    if idle && cad.eval.gaps.as_ref().is_none_or(|g| stale(g.0, g.1)) && cad.eval.gap_job.as_ref().is_none_or(|j| stale(j.1.version, j.0)) {
+        let bodies = kernel.bodies();
+        cad.eval.gap_job = Some((min, Job::start(cad.out_version, move |p| bodies.clearances(min, p))));
     }
+    if let Some((m, j)) = &cad.eval.gap_job {
+        if let Some(r) = j.take() {
+            let found = r.and_then(|r| r).map(|v| v.into_iter().filter(|g| !cad.one_component(g.a, g.b)).collect());
+            cad.eval.gaps = Some((j.version, *m, found));
+            cad.eval.gap_job = None;
+        }
+    }
+    let mut cancel = false;
     let mut open = true;
     let mut spot = None;
     egui::Window::new("Clearance Verification").default_pos(egui::pos2(300.0, 230.0)).open(&mut open).resizable(false).show(ctx, |ui| {
@@ -1011,6 +1152,10 @@ fn clearance(ctx: &egui::Context, cad: &mut Cad, kernel: &mendy_kernel::Kernel, 
             ui.add(egui::DragValue::new(&mut cad.eval.clearance_min).range(0.001..=1e5).speed(0.1).suffix(" mm"));
         });
         ui.separator();
+        if let Some((_, j)) = &cad.eval.gap_job {
+            cancel = running(ui, cad, j, "pairs");
+            return;
+        }
         match &cad.eval.gaps {
             Some((_, _, Ok(v))) if v.is_empty() => {
                 ui.label(if cad.out.bodies.len() < 2 { "There is only one body." } else { "Every clearance is acceptable." });
@@ -1039,6 +1184,91 @@ fn clearance(ctx: &egui::Context, cad: &mut Cad, kernel: &mendy_kernel::Kernel, 
         cad.view_requests.push(crate::commands::ViewRequest::Spot(p, wide));
     }
     cad.eval.clearance = open;
+    if cancel || !open {
+        if let Some((m, j)) = cad.eval.gap_job.take() {
+            cad.eval.gaps = Some((j.version, m, Err(STOPPED.into())));
+        }
+    }
+}
+
+/// A check going on on other threads (in the browser, done at once). Given
+/// up when dropped.
+pub struct Job<T> {
+    /// `out_version` of the model it looks at.
+    version: u64,
+    progress: Arc<Progress>,
+    /// In a lock: the window's state must be shareable between threads.
+    rx: std::sync::Mutex<mpsc::Receiver<T>>,
+    since: bevy::platform::time::Instant,
+}
+
+impl<T: Send + 'static> Job<T> {
+    fn start(version: u64, work: impl FnOnce(&Progress) -> T + Send + 'static) -> Job<T> {
+        let progress = Arc::new(Progress::default());
+        let (tx, rx) = mpsc::channel();
+        let p = progress.clone();
+        let run = move || {
+            let _ = tx.send(work(&p));
+            crate::platform::wake();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(e) = std::thread::Builder::new().name("evaluate".into()).spawn(run) {
+            bevy::log::error!("No thread for the check: {e}");
+        }
+        #[cfg(target_arch = "wasm32")]
+        run();
+        Job { version, progress, rx: std::sync::Mutex::new(rx), since: bevy::platform::time::Instant::now() }
+    }
+}
+
+impl<T> Job<T> {
+    /// What it found, once it is done; an error if its thread failed.
+    fn take(&self) -> Option<Result<T, String>> {
+        match self.rx.lock().ok()?.try_recv() {
+            Ok(t) => Some(Ok(t)),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("The check stopped unexpectedly.".into())),
+        }
+    }
+}
+
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.progress.stop.store(true, Relaxed);
+    }
+}
+
+/// What a job found, with the version it looked at, once it is done (the
+/// job is then gone).
+fn done<T>(job: &mut Option<Job<T>>) -> Option<(u64, Result<T, String>)> {
+    let r = job.as_ref()?.take()?;
+    job.take().map(|j| (j.version, r))
+}
+
+/// How far a job has come and what it looks at, with Cancel (true when
+/// pressed).
+fn running<T>(ui: &mut egui::Ui, cad: &Cad, job: &Job<T>, unit: &str) -> bool {
+    let p = &job.progress;
+    let (done, total) = (p.done.load(Relaxed), p.total.load(Relaxed));
+    ui.label(match p.doing() {
+        Doing::Starting => "Starting…".to_string(),
+        Doing::Pair(a, b) => format!("{}  with  {}", cad.body_name(a), cad.body_name(b)),
+        Doing::Body(a) => cad.body_name(a),
+        Doing::Step(s) => format!("{s}…"),
+    });
+    if total == 0 {
+        crate::ui::busy_bar(ui, 300.0, 10.0);
+    } else {
+        ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(300.0).desired_height(10.0).fill(crate::ui::ACCENT));
+        ui.label(egui::RichText::new(format!("{done} of {total} {unit}")).weak());
+    }
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        cancel = ui.button("Cancel").clicked();
+        ui.label(egui::RichText::new(crate::ui::duration(job.since.elapsed().as_secs())).weak());
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    cancel
 }
 
 /// Evaluate > Compare Documents: pick the other version of the part.
