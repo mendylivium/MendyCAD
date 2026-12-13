@@ -778,7 +778,11 @@ fn gear_line_turn(t: &Tie, a: &Geom, b: &Geom, u: DVec3) -> f64 {
     let (Some((p, _)), Some((q, v))) = (a.line(), b.line()) else { return 0.0 };
     let (a0, b0) = (t.ga.placed(&t.from.0), t.gb.placed(&t.from.1));
     let (Some((p0, _)), Some((q0, _))) = (a0.line(), b0.line()) else { return 0.0 };
-    if u.cross(v).length() > 1e-6 {
+    // Only axes well across each other (bevel and worm gears) have no such
+    // line. Axes a little off parallel while the solver works are still
+    // parallel ones: were the line dropped there, the mate would jump and
+    // the solver stall.
+    if u.normalize_or_zero().cross(v.normalize_or_zero()).length() > 0.5 {
         return 0.0;
     }
     let flat = |w: DVec3| w - u * w.dot(u);
@@ -1846,6 +1850,73 @@ mod tests {
             assert!(c.distance(b[2].pose.t) < 1e-4, "{k}");
         }
         assert!((turns[0] - 3.0).abs() < 0.05, "{turns:?}");
+    }
+
+    /// The whole planetary set dragged by the mouse, as the assembly does it
+    /// (soft pulls in the plane of the view, the gears counted on from the
+    /// last step): the carrier, the sun or a planet. Every step holds and
+    /// the teeth stay in mesh: carrier a sixth of the sun, planets −1/4.
+    #[test]
+    fn dragging_a_planetary_set() {
+        let body = |t: DVec3, fixed: bool| Rigid { pose: Pose { t, q: DQuat::IDENTITY }, pivot: DVec3::ZERO, fixed };
+        let planets: Vec<DVec3> = [90.0f64, 210.0, 330.0].iter().map(|d| DVec3::new(18.0 * d.to_radians().cos(), 18.0 * d.to_radians().sin(), 0.0)).collect();
+        let fresh = || {
+            let mut b = vec![body(DVec3::ZERO, true), body(DVec3::ZERO, false), body(DVec3::ZERO, false)];
+            b.extend(planets.iter().map(|p| body(*p, false)));
+            for (i, r) in b.iter_mut().enumerate() {
+                // As components: turned about their middles.
+                r.pivot = if i == 2 { DVec3::Z * 40.0 } else { DVec3::Z * 5.0 };
+            }
+            b
+        };
+        let z = Geom::Line(DVec3::ZERO, DVec3::Z);
+        let floor = Geom::Plane(DVec3::ZERO, DVec3::Z);
+        let pair = |a: usize, b: usize, kind: MateKind, ga: Geom, gb: Geom| Tie { a: Some(a), b: Some(b), ..tie(kind, ga, gb) };
+        let mut ties = vec![];
+        for i in 1..3 + planets.len() {
+            ties.push(pair(0, i, MateKind::Coincident, floor, floor));
+        }
+        ties.push(pair(0, 1, MateKind::Concentric, z, z));
+        ties.push(pair(0, 2, MateKind::Concentric, z, z));
+        for (k, p) in planets.iter().enumerate() {
+            ties.push(pair(2, 3 + k, MateKind::Concentric, Geom::Line(*p, DVec3::Z), z));
+            ties.push(Tie { teeth: (12.0, 24.0), ..pair(1, 3 + k, MateKind::Gear, z, z) });
+            ties.push(Tie { teeth: (24.0, 60.0), flip: true, ..pair(3 + k, 0, MateKind::Gear, z, z) });
+        }
+        let angle = |r: &Rigid| {
+            let d = r.pose.dir(DVec3::X);
+            d.y.atan2(d.x)
+        };
+        let view = DVec3::new(-1.0, -1.0, -1.0).normalize();
+        // Which body is pulled, by a point of it how far out, and how far round a step.
+        for (who, reach, step) in [(2usize, 25.0, 0.05), (2, 25.0, 0.15), (2, 25.0, 0.4), (1, 6.0, 0.3), (1, 6.0, 1.0), (3, 12.0, 0.2), (3, 12.0, 0.6)] {
+            let mut b = fresh();
+            let mut turns = [0.0; 6];
+            let start = b[who].pose.point(DVec3::X * reach);
+            let centre = if who == 3 { b[3].pose.t } else { DVec3::ZERO };
+            for k in 1..=20 {
+                for t in ties.iter_mut() {
+                    let at = |i: Option<usize>| i.map_or(Pose::default(), |i| b[i].pose);
+                    t.from = (at(t.a), at(t.b));
+                }
+                let before: Vec<f64> = b.iter().map(angle).collect();
+                let a = k as f64 * step;
+                let n = b.len();
+                let to = centre + DQuat::from_rotation_z(a) * (start - centre);
+                let pull = Pull { body: who, at: DVec3::X * reach, to, view, firm: false };
+                let e = solve(&mut b, &ties, &[pull]);
+                assert!(e.iter().all(|x| *x < HOLDS), "body {who}, step {step}, {k}: {e:?}");
+                for i in 0..n {
+                    let d = angle(&b[i]) - before[i];
+                    turns[i] += (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                }
+                assert!((turns[2] - turns[1] / 6.0).abs() < 1e-3, "body {who}, step {step}, {k}: carrier {turns:?}");
+                for p in 3..n {
+                    assert!((turns[p] + turns[1] / 4.0).abs() < 1e-3, "body {who}, step {step}, {k}: planet {turns:?}");
+                }
+            }
+            assert!(turns[1].abs() > 0.5, "body {who}: nothing turned {turns:?}");
+        }
     }
 
     /// A bevel pair: axes across each other. The ratio holds all the way
