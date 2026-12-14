@@ -117,6 +117,11 @@ pub struct PrintWs {
     pub meshes: HashMap<Source, doc::Mesh>,
     /// Everything that can be put on the plate, with its name.
     pub sources: Vec<(Source, String)>,
+    /// What the whole part or assembly ([`Source::Part`]) is made of: the
+    /// bodies of a part, the components of an assembly but its hardware.
+    pub whole: Vec<Source>,
+    /// Of an assembly: its pieces are components rather than bodies.
+    pub assembly: bool,
     pub lib: Library,
     pub stage: Stage,
     pub tab: doc::settings::Tab,
@@ -414,7 +419,8 @@ impl PrintWs {
         }
     }
 
-    /// A part of several bodies: it can be printed whole or body by body.
+    /// A part of several bodies (an assembly of several components): it
+    /// can be printed whole or piece by piece.
     pub fn can_split(&self) -> bool {
         self.meshes.contains_key(&Source::Part) || self.plate.items.iter().any(|i| matches!(i.source, Source::Group(_)))
     }
@@ -431,7 +437,7 @@ impl PrintWs {
         for w in &wholes {
             let parts: Vec<Source> = match &w.source {
                 Source::Group(m) => m.clone(),
-                _ => self.sources.iter().filter(|s| matches!(s.0, Source::Body(_))).map(|s| s.0.clone()).collect(),
+                _ => self.whole.clone(),
             };
             for s in &parts {
                 let Some(mesh) = self.meshes.get(s) else { continue };
@@ -446,15 +452,46 @@ impl PrintWs {
         self.selected = new;
     }
 
-    /// The whole part in place of its bodies.
+    /// The whole part (assembly) in place of its bodies (components).
     pub fn whole(&mut self) {
         if !self.meshes.contains_key(&Source::Part) {
             return;
         }
-        self.plate.items.retain(|i| !matches!(i.source, Source::Body(_) | Source::Group(_)));
+        let whole = self.whole.clone();
+        self.plate.items.retain(|i| !whole.contains(&i.source) && !matches!(i.source, Source::Group(_)));
         if !self.plate.items.iter().any(|i| i.source == Source::Part) {
             self.add(&[Source::Part]);
         }
+        self.touch();
+    }
+
+    /// Items put together into one, placed as they are in the model to each
+    /// other; the whole part (assembly) when that is all of it.
+    pub fn join(&mut self, ids: &[u32]) {
+        let picked: Vec<Item> = self.plate.items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
+        if picked.len() < 2 {
+            return;
+        }
+        let mut members: Vec<Source> = vec![];
+        for s in picked.iter().flat_map(|i| match &i.source {
+            Source::Group(m) => m.clone(),
+            Source::Part => self.whole.clone(),
+            s => vec![s.clone()],
+        }) {
+            if !members.contains(&s) {
+                members.push(s);
+            }
+        }
+        let Some(source) = together(&mut self.meshes, &mut self.sources, &self.whole, members) else { return };
+        let Some(mesh) = self.meshes.get(&source) else { return };
+        let name = self.sources.iter().find(|x| x.0 == source).map_or(String::new(), |x| x.1.clone());
+        let mut item = Item { id: self.plate.new_id(), name, source, pose: Default::default(), scale: picked[0].scale, filament: picked[0].filament };
+        doc::drop_to_bed(&mut item, mesh);
+        self.plate.items.retain(|i| !ids.contains(&i.id));
+        let id = item.id;
+        self.plate.items.push(item);
+        self.arrange(None);
+        self.selected = vec![id];
         self.touch();
     }
 
@@ -799,6 +836,9 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     let assembly = cad.in_assembly();
     let mut meshes: HashMap<Source, doc::Mesh> = HashMap::new();
     let mut sources: Vec<(Source, String)> = vec![];
+    // What the whole is made of: all the bodies of a part, the components
+    // of an assembly but its screws, nuts and bought parts.
+    let mut whole: Vec<Source> = vec![];
     for (i, (b, faces)) in bodies.iter().enumerate() {
         if cad.out.bodies.get(i).is_some_and(|x| x.surface) || b.triangles.is_empty() {
             continue;
@@ -809,8 +849,12 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         };
         let (edges, folds) = face_lines(&b.points, &b.triangles, faces);
         let looks: Vec<Option<[u8; 3]>> = faces.iter().map(|f| look_of(i, *f)).collect();
-        // A part is there as a whole too, its bodies where they are.
-        for to in std::iter::once(s.clone()).chain((!assembly).then_some(Source::Part)) {
+        // A part (assembly) is there as a whole too, its pieces where they are.
+        let in_whole = !bought(cad, &s);
+        if in_whole && !whole.contains(&s) {
+            whole.push(s.clone());
+        }
+        for to in std::iter::once(s.clone()).chain(in_whole.then_some(Source::Part)) {
             let m = meshes.entry(to).or_default();
             let base = m.points.len();
             m.points.extend(b.points.iter().copied());
@@ -830,12 +874,17 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     if sources.is_empty() {
         return Err("There is no solid body to print.".into());
     }
-    // With one body the part is that body.
-    let only = (!assembly && sources.len() == 1).then(|| sources[0].0.clone());
-    if only.is_some() {
+    // With one body the part is that body (one component, the assembly).
+    whole.sort_by_key(rank);
+    let only = (whole.len() == 1).then(|| whole[0].clone());
+    if whole.len() < 2 {
         meshes.remove(&Source::Part);
-    } else if !assembly {
-        sources.insert(0, (Source::Part, cad.doc.name.clone()));
+    } else {
+        let name = match &cad.asm {
+            Some(a) if assembly => a.a.name.clone(),
+            _ => cad.doc.name.clone(),
+        };
+        sources.insert(0, (Source::Part, name));
     }
     let own = slicer::own_presets();
     let lib = Library::load(own.as_deref());
@@ -861,7 +910,7 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     }
     // Several asked for together are one object, placed as they are in the
     // model to each other (a hinge printed in place stays a hinge); all the
-    // bodies of a part are the whole part.
+    // bodies of a part (components of an assembly) are the whole.
     if want.len() > 1 && !want.contains(&Source::Part) {
         let mut members: Vec<Source> = vec![];
         for s in want.iter().flat_map(|s| match s {
@@ -872,30 +921,12 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
                 members.push(s);
             }
         }
-        members.sort_by_key(rank);
-        let bodies = sources.iter().filter(|s| matches!(s.0, Source::Body(_))).count();
-        want = if meshes.contains_key(&Source::Part) && members.len() == bodies && members.iter().all(|m| matches!(m, Source::Body(_))) {
-            vec![Source::Part]
-        } else if members.len() == 1 {
-            members
-        } else {
-            vec![Source::Group(members)]
-        };
+        want = together(&mut meshes, &mut sources, &whole, members).into_iter().collect();
     }
-    // The mesh of each group asked for or on the plate.
-    let groups: Vec<Vec<Source>> = want.iter().chain(plate.items.iter().map(|i| &i.source)).filter_map(|s| if let Source::Group(m) = s { Some(m.clone()) } else { None }).collect();
+    // The mesh of each group on the plate.
+    let groups: Vec<Vec<Source>> = plate.items.iter().filter_map(|i| if let Source::Group(m) = &i.source { Some(m.clone()) } else { None }).collect();
     for m in groups {
-        let key = Source::Group(m.clone());
-        if meshes.contains_key(&key) || !m.iter().all(|s| meshes.contains_key(s)) {
-            continue;
-        }
-        let mut mesh = doc::Mesh::default();
-        for s in &m {
-            mesh.append(&meshes[s]);
-        }
-        meshes.insert(key.clone(), mesh);
-        let name = m.iter().map(|s| sources.iter().find(|x| x.0 == *s).map_or(String::new(), |x| x.1.clone())).collect::<Vec<_>>().join(" + ");
-        sources.push((key, name));
+        together(&mut meshes, &mut sources, &whole, m);
     }
     // Gone from the model: gone from the plate.
     plate.items.retain(|i| meshes.contains_key(&i.source));
@@ -907,6 +938,8 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
         plate,
         meshes,
         sources,
+        whole,
+        assembly,
         lib,
         stage: Stage::Prepare,
         tab: doc::settings::Tab::Quality,
@@ -954,9 +987,9 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
             ws.sliced = Some(s);
         }
     }
-    // The whole part or some bodies asked for: only these are printed (Undo
-    // puts the others back).
-    if !assembly && !want.is_empty() && ws.plate.items.iter().any(|i| !want.contains(&i.source)) {
+    // The whole part or some bodies (components) asked for: only these are
+    // printed (Undo puts the others back).
+    if !want.is_empty() && ws.plate.items.iter().any(|i| !want.contains(&i.source)) {
         ws.keep();
         ws.plate.items.retain(|i| want.contains(&i.source));
         ws.touch();
@@ -987,6 +1020,34 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     // Starts looking for the slicer now, so that it is known by Slice.
     let _ = slicer::found();
     Ok(())
+}
+
+/// Pieces as one object, their mesh made when it is not there yet: one
+/// piece is itself, all of the whole is the whole (`Source::Part`), others
+/// a group. None when some piece has no mesh.
+fn together(meshes: &mut HashMap<Source, doc::Mesh>, sources: &mut Vec<(Source, String)>, whole: &[Source], mut members: Vec<Source>) -> Option<Source> {
+    members.sort_by_key(rank);
+    members.dedup();
+    if members.is_empty() || !members.iter().all(|s| meshes.contains_key(s)) {
+        return None;
+    }
+    if members.len() == 1 {
+        return members.pop();
+    }
+    if meshes.contains_key(&Source::Part) && members == whole {
+        return Some(Source::Part);
+    }
+    let key = Source::Group(members.clone());
+    if !meshes.contains_key(&key) {
+        let mut mesh = doc::Mesh::default();
+        for s in &members {
+            mesh.append(&meshes[s]);
+        }
+        meshes.insert(key.clone(), mesh);
+        let name = members.iter().map(|s| sources.iter().find(|x| x.0 == *s).map_or(String::new(), |x| x.1.clone())).collect::<Vec<_>>().join(" + ");
+        sources.push((key.clone(), name));
+    }
+    Some(key)
 }
 
 /// The order of the members of a group, so that the same ones are the same

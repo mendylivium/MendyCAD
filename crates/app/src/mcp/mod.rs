@@ -1342,6 +1342,51 @@ mod tests {
         assert_eq!(items(&ai), [Source::Part]);
     }
 
+    /// An assembly goes on the bed whole, as it is assembled, without its
+    /// screws; or the components asked for, together; split and joined there.
+    #[test]
+    #[cfg(feature = "printing")]
+    fn an_assembly_is_printed_whole_without_its_hardware() {
+        use mendy_document::print::Source;
+        let dir = std::env::temp_dir().join(format!("mendy-asm-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ai = Ai::new();
+        plates(&mut ai, &dir);
+        ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18] }));
+        let comps: Vec<u32> = ai.0.asm.as_ref().unwrap().a.comps.iter().map(|c| c.id).collect();
+        assert_eq!(comps.len(), 3, "two plates and a screw");
+        let (base, top) = (Source::Component(comps[0]), Source::Component(comps[1]));
+        let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
+        // Nothing said: the whole assembly, one item, the plates stacked and no screw.
+        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
+        assert_eq!(items(&ai), [Source::Part]);
+        let ws = ai.0.print.as_mut().unwrap();
+        assert_eq!(ws.whole, [base.clone(), top.clone()]);
+        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
+        assert!((hi - lo - mendy_document::DVec3::new(60.0, 40.0, 18.0)).length() < 1e-6, "{lo} {hi}");
+        // Split to components: the two plates apart; joined again.
+        let id = ws.plate.items[0].id;
+        ws.split(&[id]);
+        assert_eq!(items(&ai), [base.clone(), top.clone()]);
+        let ws = ai.0.print.as_mut().unwrap();
+        let ids: Vec<u32> = ws.plate.items.iter().map(|i| i.id).collect();
+        ws.join(&ids);
+        assert_eq!(items(&ai), [Source::Part]);
+        crate::print::leave(&mut ai.0);
+        // The screw and the top plate asked for: one object, nothing else on the bed.
+        let screw = Source::Component(comps[2]);
+        crate::print::enter(&mut ai.0, &ai.1, vec![screw.clone(), top.clone()]).unwrap();
+        assert_eq!(items(&ai), [Source::Group(vec![top.clone(), screw.clone()])]);
+        crate::print::leave(&mut ai.0);
+        // Both plates asked for: that is the whole assembly.
+        crate::print::enter(&mut ai.0, &ai.1, vec![top.clone(), base.clone()]).unwrap();
+        assert_eq!(items(&ai), [Source::Part]);
+        let ws = ai.0.print.as_mut().unwrap();
+        ws.whole();
+        assert_eq!(ws.plate.items.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// With OrcaSlicer installed, as slices_a_box_with_orca.
     #[test]
     #[ignore]

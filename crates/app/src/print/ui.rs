@@ -1824,18 +1824,27 @@ fn item_actions(ui: &mut egui::Ui, ws: &mut PrintWs) {
         ui.close();
     }
     let is = |w: &PrintWs, whole: bool| w.plate.items.iter().any(|i| ids.contains(&i.id) && matches!(i.source, mendy_document::print::Source::Part | mendy_document::print::Source::Group(_)) == whole);
-    if ws.can_split() {
+    let (pieces, whole) = if ws.assembly { ("Components", "Assembly") } else { ("Bodies", "Part") };
+    let picked = ws.plate.items.iter().filter(|i| ids.contains(&i.id)).count();
+    if ws.can_split() || picked > 1 {
         ui.separator();
-        if is(ws, true) && crate::icons::menu_item(ui, "Split to Bodies").on_hover_text("Each body (or component) apart, standing on the bed.").clicked() {
+    }
+    if ws.can_split() {
+        if is(ws, true) && crate::icons::menu_item(ui, &format!("Split to {pieces}")).on_hover_text(format!("Each of the {} apart, standing on the bed.", pieces.to_lowercase())).clicked() {
             ws.keep();
             ws.split(&ids);
             ui.close();
         }
-        if is(ws, false) && ws.meshes.contains_key(&mendy_document::print::Source::Part) && crate::icons::menu_row(ui, Some(Icon::Part), true, "Join into Whole Part").on_hover_text("The bodies together again, as they are in the model.").clicked() {
+        if is(ws, false) && ws.meshes.contains_key(&mendy_document::print::Source::Part) && crate::icons::menu_row(ui, Some(Icon::Part), true, &format!("Join into Whole {whole}")).on_hover_text(format!("All the {} together again, as they are in the model.", pieces.to_lowercase())).clicked() {
             ws.keep();
             ws.whole();
             ui.close();
         }
+    }
+    if picked > 1 && crate::icons::menu_item(ui, "Join Selected").on_hover_text("The selected ones as one object, placed as they are in the model to each other.").clicked() {
+        ws.keep();
+        ws.join(&ids);
+        ui.close();
     }
     let names = ws.plate.filaments();
     if names.len() > 1 {

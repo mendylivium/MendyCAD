@@ -1460,6 +1460,7 @@ enum Do {
     Replace,
     /// Post Process ▸ 3D Printing.
     Print,
+    PrintWhole,
 }
 
 /// The configurations a component may use, and the one it uses.
@@ -1509,6 +1510,7 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
             crate::print::request(cad, s);
         }
+        Do::PrintWhole => crate::print::request(cad, vec![mendy_document::print::Source::Part]),
         Do::Config(n) => {
             let Some(asm) = cad.asm.as_ref() else { return };
             let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };

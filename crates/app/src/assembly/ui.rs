@@ -489,7 +489,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part));
+            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), picked_for_print(&cad.selection, c.id));
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -630,7 +630,8 @@ fn short(asm: &Asm, r: &MateRef) -> String {
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String)) -> Option<Do> {
+/// `picked`: how many components 3D Printing would print, with this one.
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String), picked: usize) -> Option<Do> {
     let own = c.made_by.is_none();
     let mut out = None;
     if !configs.0.is_empty() {
@@ -668,7 +669,13 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         }
     }
     crate::ui::post_process_submenu(ui, |ui| {
-        if crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked() {
+        let icon = Some(crate::icons::Icon::Printer);
+        if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out (Split to Components puts them apart).").clicked() {
+            out = Some(Do::PrintWhole);
+            ui.close();
+        }
+        let label = if picked > 1 { format!("3D Printing: Selected Components ({picked})") } else { "3D Printing: Selected Component".into() };
+        if crate::icons::menu_row(ui, icon, true, &label).on_hover_text("Only what is selected, together as placed in the assembly (Split to Components puts them apart).").clicked() {
             out = Some(Do::Print);
             ui.close();
         }
@@ -1231,7 +1238,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let virt = cad.asm.as_ref().is_some_and(|a| super::is_virtual(a, c.id));
                 let hw = super::fasten::spec_of(cad, c.id).is_some();
                 let configs = cad.asm.as_ref().map_or_else(Default::default, |a| super::configs_of(&a.a, c.part));
-                todo = comp_menu(ui, c, sub, virt, hw, &configs);
+                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked_for_print(&cad.selection, c.id));
                 ui.separator();
             }
             if crate::icons::menu_item(ui, "Mate").clicked() {
@@ -1263,4 +1270,11 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     if let (Some(d), Some(c)) = (todo, c) {
         act(cad, c.id, d);
     }
+}
+
+/// How many components Do::Print prints from the popup of `comp`: the
+/// selected ones when it is one of them, else it alone.
+fn picked_for_print(selection: &[Sel], comp: u32) -> usize {
+    let n = selection.iter().filter(|s| matches!(s, Sel::Comp(_))).count();
+    if selection.contains(&Sel::Comp(comp)) { n } else { 1 }
 }

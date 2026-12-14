@@ -2039,10 +2039,20 @@ pub fn selected_solids(cad: &Cad) -> Vec<usize> {
     v
 }
 
-/// 3D Printing in a menu. A part of several bodies asks what is printed:
-/// the whole part, or only `bodies`. True once chosen.
+/// 3D Printing in a menu. A part of several bodies (an assembly) asks what
+/// is printed: the whole part, or only `bodies` (their components). True
+/// once chosen.
 fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
-    let several = !cad.in_assembly() && cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
+    if cad.in_assembly() {
+        let mut picked = crate::print::sources_of(cad, bodies);
+        for s in &cad.selection {
+            if let Sel::Comp(c) = s && !picked.contains(&mendy_document::print::Source::Component(*c)) {
+                picked.push(mendy_document::print::Source::Component(*c));
+            }
+        }
+        return print_assembly_items(ui, cad, picked);
+    }
+    let several = cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
     if !several {
         let r = crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked();
         if r {
@@ -2061,6 +2071,24 @@ fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
     if crate::icons::menu_row(ui, icon, !bodies.is_empty(), &label).on_hover_text(tip).clicked() {
         let s = crate::print::sources_of(cad, bodies);
         crate::print::request(cad, s);
+        return true;
+    }
+    false
+}
+
+/// 3D Printing in an assembly's menu: the whole assembly (its hardware
+/// left out), or the components `picked`, together as they are placed.
+/// True once chosen.
+pub fn print_assembly_items(ui: &mut egui::Ui, cad: &mut Cad, picked: Vec<mendy_document::print::Source>) -> bool {
+    let icon = Some(crate::icons::Icon::Printer);
+    if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out (Split to Components puts them apart).").clicked() {
+        crate::print::request(cad, vec![mendy_document::print::Source::Part]);
+        return true;
+    }
+    let label = if picked.len() > 1 { format!("3D Printing: Selected Components ({})", picked.len()) } else { "3D Printing: Selected Component".into() };
+    let tip = if picked.is_empty() { "Select a component first." } else { "Only what is selected, together as placed in the assembly (Split to Components puts them apart)." };
+    if crate::icons::menu_row(ui, icon, !picked.is_empty(), &label).on_hover_text(tip).clicked() {
+        crate::print::request(cad, picked);
         return true;
     }
     false
