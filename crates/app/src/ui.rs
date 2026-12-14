@@ -2044,10 +2044,13 @@ pub fn selected_solids(cad: &Cad) -> Vec<usize> {
 /// once chosen.
 fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
     if cad.in_assembly() {
+        // The components of what is picked: in the tree, or faces and
+        // bodies in the model.
         let mut picked = crate::print::sources_of(cad, bodies);
-        for s in &cad.selection {
-            if let Sel::Comp(c) = s && !picked.contains(&mendy_document::print::Source::Component(*c)) {
-                picked.push(mendy_document::print::Source::Component(*c));
+        let comps: Vec<u32> = cad.asm.as_ref().map_or(vec![], |a| cad.selection.iter().filter_map(|s| a.comp_of(s)).collect());
+        for c in comps {
+            if !picked.contains(&mendy_document::print::Source::Component(c)) {
+                picked.push(mendy_document::print::Source::Component(c));
             }
         }
         return print_assembly_items(ui, cad, picked);

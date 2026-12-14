@@ -176,6 +176,29 @@ pub struct View {
     /// anywhere, not in line with its parent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
+    /// The model it shows: 0 the drawing's own, else one of
+    /// [`Drawing::models`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub model: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Another model shown in a drawing besides its own: a part of the
+/// assembly drawn, or a part file.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ModelRef {
+    /// Its number in [`View::model`] (from 1).
+    pub id: u32,
+    pub name: String,
+    /// Its file, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// A part of the assembly drawn: its slot there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -882,6 +905,9 @@ pub struct Drawing {
     /// Where the part was when the drawing was saved.
     #[serde(default)]
     pub part_path: Option<String>,
+    /// Other models its views show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelRef>,
 }
 
 /// What a file holds: the drawing, and the part as it was last.
@@ -891,11 +917,14 @@ struct Saved {
     part: Document,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assembly: Option<crate::assembly::Assembly>,
+    /// A copy of each of [`Drawing::models`], in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<Document>,
 }
 
 impl Drawing {
     pub fn new(name: &str) -> Drawing {
-        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, part_path: None }
+        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, part_path: None, models: vec![] }
     }
 
     pub fn sheet(&self) -> &Sheet {
@@ -922,7 +951,9 @@ impl Drawing {
             _ => format!("Drawing View{n}"),
         };
         let style = parent.and_then(|p| self.sheet().view(p)).map_or(Display::HiddenRemoved, |p| p.style);
-        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0, free: false }
+        // Views made from another show the same model.
+        let model = parent.and_then(|p| self.sheet().view(p)).map_or(0, |p| p.model);
+        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0, free: false, model }
     }
 
     pub fn to_json(&self, part: &Document) -> String {
@@ -931,7 +962,24 @@ impl Drawing {
 
     /// With a copy of what is drawn: a part, or else an assembly.
     pub fn pack(&self, part: &Document, assembly: Option<&crate::assembly::Assembly>) -> String {
-        serde_json::to_string_pretty(&Saved { drawing: self.clone(), part: part.clone(), assembly: assembly.cloned() }).unwrap_or_default()
+        self.pack_all(part, assembly, vec![])
+    }
+
+    /// The same, with a copy of each of the other models (as
+    /// [`Drawing::models`] lists them).
+    pub fn pack_all(&self, part: &Document, assembly: Option<&crate::assembly::Assembly>, models: Vec<Document>) -> String {
+        serde_json::to_string_pretty(&Saved { drawing: self.clone(), part: part.clone(), assembly: assembly.cloned(), models }).unwrap_or_default()
+    }
+
+    /// The models some view shows; the others are let go.
+    pub fn used_models(&mut self) {
+        let used: Vec<u32> = self.sheets.iter().flat_map(|s| s.views.iter().map(|v| v.model)).collect();
+        self.models.retain(|m| used.contains(&m.id));
+    }
+
+    /// A number for a new model.
+    pub fn next_model(&self, taken: impl Iterator<Item = u32>) -> u32 {
+        self.models.iter().map(|m| m.id).chain(taken).max().unwrap_or(0) + 1
     }
 
     pub fn from_json(s: &str) -> Result<(Drawing, Document), String> {
@@ -939,14 +987,20 @@ impl Drawing {
     }
 
     pub fn unpack(s: &str) -> Result<(Drawing, Document, Option<crate::assembly::Assembly>), String> {
+        Drawing::unpack_all(s).map(|(d, part, a, _)| (d, part, a))
+    }
+
+    /// With the copies of the other models, by their number.
+    pub fn unpack_all(s: &str) -> Result<(Drawing, Document, Option<crate::assembly::Assembly>, Vec<(u32, Document)>), String> {
         let mut f: Saved = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        let models: Vec<(u32, Document)> = f.drawing.models.iter().zip(std::mem::take(&mut f.models)).filter_map(|(m, d)| Some((m.id, Document::from_json(&d.to_json()).ok()?))).collect();
         if f.drawing.sheets.is_empty() {
             f.drawing.sheets.push(Sheet::new("Sheet1"));
         }
         f.drawing.active = f.drawing.active.min(f.drawing.sheets.len() - 1);
         // Solves the sketches.
         let part = Document::from_json(&f.part.to_json())?;
-        Ok((f.drawing, part, f.assembly))
+        Ok((f.drawing, part, f.assembly, models))
     }
 }
 
@@ -1045,6 +1099,34 @@ mod tests {
         assert!(s.format.as_ref().unwrap()[0].pos.distance(DVec2::new(117.0 - 5.0, 5.0)) < 1e-9, "{:?}", s.format.as_ref().unwrap()[0].pos);
         let (back, _) = Drawing::from_json(&d.to_json(&Document::new("p"))).unwrap();
         assert!(back == d);
+    }
+
+    #[test]
+    fn other_models_are_kept_with_the_drawing() {
+        let mut d = Drawing::new("t");
+        let front = d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, DVec2::ZERO);
+        let id = d.next_model(std::iter::empty());
+        assert_eq!(id, 1);
+        d.models.push(ModelRef { id, name: "Bracket".into(), path: None, part: Some(3) });
+        let mut w = d.new_view(ViewKind::Model, None, DVec3::X, DVec3::Y, DVec2::new(100.0, 0.0));
+        w.model = id;
+        let (wid, fid) = (w.id, front.id);
+        d.sheet_mut().views.extend([front, w]);
+        // A view made from it shows it too.
+        let side = d.new_view(ViewKind::Projected { dir: DVec2::X }, Some(wid), DVec3::Z, DVec3::Y, DVec2::new(200.0, 0.0));
+        assert_eq!(side.model, id);
+        assert_eq!(d.new_view(ViewKind::Projected { dir: DVec2::X }, Some(fid), DVec3::Z, DVec3::Y, DVec2::ZERO).model, 0);
+        let text = d.pack_all(&Document::new("p"), None, vec![Document::new("Bracket")]);
+        let (back, _, _, models) = Drawing::unpack_all(&text).unwrap();
+        assert_eq!(back, d);
+        assert_eq!(models.len(), 1);
+        assert_eq!((models[0].0, models[0].1.name.as_str()), (id, "Bracket"));
+        // Older files have none; the own model is not written.
+        assert!(!serde_json::to_string(d.sheet().view(fid).unwrap()).unwrap().contains("model"));
+        // Unused ones go.
+        d.sheet_mut().views.retain(|v| v.id == fid);
+        d.used_models();
+        assert!(d.models.is_empty());
     }
 
     #[test]

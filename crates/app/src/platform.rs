@@ -29,6 +29,8 @@ pub enum Pick {
     SketchDxf,
     /// Compare Documents: the other version of the part.
     Compare,
+    /// A part to draw, from the drawing's View Palette.
+    DrawingModel,
 }
 
 impl Pick {
@@ -43,6 +45,7 @@ impl Pick {
             Pick::Picture => ("Pictures", crate::looks_ui::PICTURE_EXTS),
             Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
             Pick::Compare => ("Mendy CAD Part", &["mendy"]),
+            Pick::DrawingModel => ("Mendy CAD Part", &["mendy"]),
         }
     }
 }
@@ -353,6 +356,7 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Picture => crate::picture_ui::picture_opened(&mut cad, f),
             Pick::SketchDxf => crate::picture_ui::dxf_opened(&mut cad, f),
             Pick::Compare => crate::evaluate::compare_opened(&mut cad, f),
+            Pick::DrawingModel => crate::drawing::models::file_opened(&mut cad, f),
         }
     }
     if RECOVERED.swap(false, Ordering::Relaxed) {

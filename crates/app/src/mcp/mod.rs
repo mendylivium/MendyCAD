@@ -1355,6 +1355,15 @@ mod tests {
         ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18] }));
         let comps: Vec<u32> = ai.0.asm.as_ref().unwrap().a.comps.iter().map(|c| c.id).collect();
         assert_eq!(comps.len(), 3, "two plates and a screw");
+        // Faces of both plates picked in the model (Ctrl+click): both are printed.
+        {
+            use crate::state::Sel;
+            let a = ai.0.asm.as_ref().unwrap();
+            let face_of = |c: u32| ai.0.out.faces.iter().position(|f| a.bodies_of(c).contains(&f.solid)).unwrap();
+            let picked = vec![Sel::Face(face_of(comps[0])), Sel::Face(face_of(comps[1]))];
+            assert_eq!(a.print_picks(&picked, comps[1]), [comps[0], comps[1]]);
+            assert_eq!(a.print_picks(&picked, comps[2]), [comps[2]], "the screw, not among them, alone");
+        }
         let (base, top) = (Source::Component(comps[0]), Source::Component(comps[1]));
         let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
         // Nothing said: the whole assembly, one item, the plates stacked and no screw.

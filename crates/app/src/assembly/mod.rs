@@ -561,6 +561,19 @@ impl Asm {
         }
     }
 
+    /// The components 3D Printing prints from the popup of `comp`: those of
+    /// what is selected (in the tree, or faces and bodies picked in the
+    /// model) when it is one of them, else it alone.
+    pub fn print_picks(&self, selection: &[Sel], comp: u32) -> Vec<u32> {
+        let mut v: Vec<u32> = vec![];
+        for c in selection.iter().filter_map(|s| self.comp_of(s)) {
+            if !v.contains(&c) {
+                v.push(c);
+            }
+        }
+        if v.contains(&comp) { v } else { vec![comp] }
+    }
+
     /// The component a picked item belongs to.
     pub fn comp_of(&self, s: &Sel) -> Option<u32> {
         match s {
@@ -1504,10 +1517,8 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
         Do::Print => {
             // The components selected, together as they are in the assembly.
             use mendy_document::print::Source;
-            let mut s: Vec<Source> = cad.selection.iter().filter_map(|x| if let Sel::Comp(c) = x { Some(Source::Component(*c)) } else { None }).collect();
-            if !s.contains(&Source::Component(comp)) {
-                s = vec![Source::Component(comp)];
-            }
+            let Some(asm) = cad.asm.as_ref() else { return };
+            let s: Vec<Source> = asm.print_picks(&cad.selection, comp).into_iter().map(Source::Component).collect();
             crate::print::request(cad, s);
         }
         Do::PrintWhole => crate::print::request(cad, vec![mendy_document::print::Source::Part]),

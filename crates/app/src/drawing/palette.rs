@@ -1,5 +1,6 @@
 //! The View Palette, as SolidWorks has it in the Task Pane of a drawing:
-//! the model the drawing shows, and its standard views as small pictures,
+//! a model (the drawing's own, a part of its assembly, a part open in
+//! another window, or a file), and its standard views as small pictures,
 //! dragged onto the sheet (or clicked, then placed with a click).
 
 use bevy_egui::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
@@ -15,15 +16,17 @@ const DENSITY: f32 = 2.0;
 
 pub struct Palette {
     pub open: bool,
-    /// The pictures, and the shape they were made of (`shape_version`).
-    pics: Option<(u64, Vec<egui::TextureHandle>)>,
+    /// The model chosen: 0 the drawing's own, else one of `Dwg::models`.
+    pub model: u32,
+    /// The pictures, and the model and shape they were made of.
+    pub(super) pics: Option<((u32, u64), Vec<egui::TextureHandle>)>,
     /// A view being dragged from it onto the sheet.
     pub dropping: Option<(DVec3, DVec3)>,
 }
 
 impl Default for Palette {
     fn default() -> Self {
-        Palette { open: true, pics: None, dropping: None }
+        Palette { open: true, model: 0, pics: None, dropping: None }
     }
 }
 
@@ -51,13 +54,6 @@ pub fn views() -> Vec<(&'static str, DVec3, DVec3)> {
     ]
 }
 
-/// The name of the model the drawing shows.
-fn model_name(cad: &Cad) -> String {
-    match super::live_asm(cad) {
-        Some(a) => a.name.clone(),
-        None => cad.doc.name.clone(),
-    }
-}
 
 /// The Task Pane on the right with the View Palette.
 pub(super) fn panel(root: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
@@ -75,11 +71,44 @@ pub(super) fn panel(root: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
             });
         });
         ui.add_space(2.0);
-        // The model: a drawing shows the one it was made of.
-        let name = model_name(cad);
-        egui::ComboBox::from_id_salt("palette_model").selected_text(name.as_str()).width(ui.available_width()).show_ui(ui, |ui| {
-            let _ = ui.selectable_label(true, name.as_str());
+        // The model: the drawing's own, a part of its assembly, one open in
+        // another window, or a file.
+        if dwg.palette.model != 0 && !dwg.models.contains_key(&dwg.palette.model) {
+            dwg.palette.model = 0;
+        }
+        let choices = dwg.choices(cad);
+        let now = if dwg.palette.model == 0 { super::models::Choice::Own } else { super::models::Choice::Model(dwg.palette.model) };
+        let name = choices.iter().find(|c| c.0 == now).map_or(String::new(), |c| c.1.clone());
+        let mut picked = None;
+        let mut browse = false;
+        ui.horizontal(|ui| {
+            let wide = ui.available_width() - if crate::platform::WEB { 0.0 } else { 30.0 };
+            egui::ComboBox::from_id_salt("palette_model").selected_text(name.as_str()).width(wide).show_ui(ui, |ui| {
+                for (c, label) in &choices {
+                    let text = match c {
+                        super::models::Choice::Own => format!("{label} (this drawing's)"),
+                        super::models::Choice::AsmPart(_) => format!("{label} (in the assembly)"),
+                        super::models::Choice::Tab(_) => format!("{label} (open)"),
+                        super::models::Choice::Model(_) => label.clone(),
+                    };
+                    if ui.selectable_label(*c == now, text).clicked() {
+                        picked = Some(c.clone());
+                    }
+                }
+            });
+            if !crate::platform::WEB && ui.button("…").on_hover_text("Browse: a part file to draw").clicked() {
+                browse = true;
+            }
         });
+        if let Some(c) = picked {
+            match dwg.choose(cad, &c) {
+                Some(id) => dwg.palette.model = id,
+                None => cad.set_status("That model is no longer open."),
+            }
+        }
+        if browse {
+            crate::platform::open(crate::platform::Pick::DrawingModel);
+        }
         ui.label(RichText::new("Drag a view onto the sheet, or click it and then click the sheet.").weak().small());
         ui.add_space(4.0);
         let list = views();
@@ -103,12 +132,14 @@ pub(super) fn panel(root: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                         if resp.drag_started() {
                             dwg.palette.dropping = Some((*r, *u));
                             dwg.set_tool(Tool::View(*r, *u));
+                            dwg.view_model = dwg.palette.model;
                         }
                         if resp.dragged() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                         }
                         if resp.clicked() {
                             dwg.set_tool(Tool::View(*r, *u));
+                            dwg.view_model = dwg.palette.model;
                             cad.set_status(format!("{label}: click where to place the view."));
                         }
                     }
@@ -121,15 +152,19 @@ pub(super) fn panel(root: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
 
 /// The pictures of the views, made again when the model changes.
 fn pictures(ctx: &egui::Context, dwg: &mut Dwg, cad: &Cad, list: &[(&str, DVec3, DVec3)]) -> Vec<egui::TextureHandle> {
-    let key = cad.shape_version;
+    let id = dwg.palette.model;
+    let (out, color, version) = match dwg.models.get(&id) {
+        Some(m) if id != 0 => (&m.out, m.doc.color, m.version),
+        _ => (&cad.out, cad.doc.color, cad.shape_version),
+    };
+    let key = (id, version);
     if let Some((k, pics)) = &dwg.palette.pics {
         if *k == key && pics.len() == list.len() {
             return pics.clone();
         }
     }
     let (w, h) = ((CELL.0 * DENSITY) as usize, (CELL.1 * DENSITY) as usize);
-    let color = cad.doc.color;
-    let pics: Vec<egui::TextureHandle> = list.iter().map(|(name, r, u)| ctx.load_texture(format!("palette {name}"), picture(&cad.out, *r, *u, w, h, color), egui::TextureOptions::LINEAR)).collect();
+    let pics: Vec<egui::TextureHandle> = list.iter().map(|(name, r, u)| ctx.load_texture(format!("palette {name}"), picture(out, *r, *u, w, h, color), egui::TextureOptions::LINEAR)).collect();
     dwg.palette.pics = Some((key, pics.clone()));
     pics
 }

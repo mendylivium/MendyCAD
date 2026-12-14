@@ -489,7 +489,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), picked_for_print(&cad.selection, c.id));
+            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), asm.print_picks(&cad.selection, c.id).len());
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -1238,7 +1238,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let virt = cad.asm.as_ref().is_some_and(|a| super::is_virtual(a, c.id));
                 let hw = super::fasten::spec_of(cad, c.id).is_some();
                 let configs = cad.asm.as_ref().map_or_else(Default::default, |a| super::configs_of(&a.a, c.part));
-                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked_for_print(&cad.selection, c.id));
+                let picked = cad.asm.as_ref().map_or(1, |a| a.print_picks(&cad.selection, c.id).len());
+                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked);
                 ui.separator();
             }
             if crate::icons::menu_item(ui, "Mate").clicked() {
@@ -1270,11 +1271,4 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     if let (Some(d), Some(c)) = (todo, c) {
         act(cad, c.id, d);
     }
-}
-
-/// How many components Do::Print prints from the popup of `comp`: the
-/// selected ones when it is one of them, else it alone.
-fn picked_for_print(selection: &[Sel], comp: u32) -> usize {
-    let n = selection.iter().filter(|s| matches!(s, Sel::Comp(_))).count();
-    if selection.contains(&Sel::Comp(comp)) { n } else { 1 }
 }

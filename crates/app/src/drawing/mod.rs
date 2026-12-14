@@ -3,6 +3,7 @@
 pub mod ai;
 mod format;
 pub mod layout;
+pub mod models;
 mod palette;
 mod ui;
 
@@ -122,6 +123,15 @@ pub struct Dwg {
     focus: bool,
     /// The Task Pane's View Palette.
     palette: palette::Palette,
+    /// The other models, by their number (see [`Drawing::models`]); and
+    /// those chosen in the View Palette but not yet put on a sheet.
+    models: HashMap<u32, models::Model>,
+    /// Copies of them from the drawing's file, until they are read.
+    copies: HashMap<u32, Document>,
+    /// `out_version` when they were last compared with where they live.
+    synced: u64,
+    /// The model of the view the View tool places.
+    view_model: u32,
 }
 
 impl Dwg {
@@ -143,10 +153,14 @@ impl Dwg {
     }
 
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false, palette: Default::default() }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
     }
 
     fn set_tool(&mut self, t: Tool) {
+        // A view is of the model chosen in the View Palette.
+        if matches!(t, Tool::View(..)) {
+            self.view_model = self.palette.model;
+        }
         self.tool = t;
         self.clicks.clear();
         self.picks.clear();
@@ -178,6 +192,9 @@ impl Dwg {
         if cad.needs_rebuild {
             return (0, 0);
         }
+        if self.build_models(cad) {
+            self.laid = None;
+        }
         let sheet = self.d.sheet().clone();
         let total = sheet.views.len();
         for (done, w) in sheet.views.iter().enumerate() {
@@ -200,34 +217,51 @@ impl Dwg {
                 _ => None,
             };
             let depth = w.cutout.map(|c| c.depth);
-            let key = format!("{:?} {:?} {:?} {:?} {} {} {:?}", w.right, w.up, cut.as_ref().map(|c| (c.0.right, c.0.up, &c.1)), depth, w.explode, cad.out_version, cad.hidden);
+            // The model it shows: the drawing's own, or another one.
+            let none: &[bool] = &[];
+            let (out, hidden, version) = match self.models.get(&w.model) {
+                _ if w.model == 0 => (&cad.out, &cad.hidden[..], cad.out_version),
+                Some(m) if m.version > 0 => (&m.out, none, m.version),
+                _ => {
+                    let name = self.d.models.iter().find(|m| m.id == w.model).map_or(String::new(), |m| m.name.clone());
+                    self.keys.remove(&w.id);
+                    self.views.insert(w.id, Arc::new(Shown { error: Some(format!("The model {name} was not found.")), ..Default::default() }));
+                    self.laid = None;
+                    continue;
+                }
+            };
+            let key = format!("{:?} {:?} {:?} {:?} {} {} {} {:?}", w.right, w.up, cut.as_ref().map(|c| (c.0.right, c.0.up, &c.1)), depth, w.explode, w.model, version, hidden);
             if self.keys.get(&w.id) == Some(&key) {
                 continue;
             }
             self.keys.insert(w.id, key);
             let n = w.normal();
             let mut shown = Shown::default();
-            let mut sliced = |at: DVec3| {
+            let (tab, model) = (cad.tab_id, w.model);
+            let with = |f: &dyn Fn(&Kernel) -> Result<hlr::Projection, String>| -> Result<hlr::Projection, String> {
+                if model == 0 { f(kernel) } else { models::with_kernel(tab, model, f).unwrap_or_else(|| Err("The model is not built yet.".into())) }
+            };
+            let window = depth.and_then(|z| {
+                let at = n * z;
                 // Boolean operations need solids to cut.
-                match kernel.cut_away(&Frame::from_normal(at, n), &cad.hidden) {
-                    Ok(o) => Some(hlr::project(&o, w.right, w.up, &hlr::Cut { planes: vec![(at, n)], steps: vec![] }, &[])),
+                match with(&|k: &Kernel| k.cut_away(&Frame::from_normal(at, n), hidden).map(|o| hlr::project(&o, w.right, w.up, &hlr::Cut { planes: vec![(at, n)], steps: vec![] }, &[]))) {
+                    Ok(p) => Some(p),
                     Err(e) => {
                         shown.error = Some(e);
                         None
                     }
                 }
-            };
-            let window = depth.and_then(|z| sliced(n * z));
+            });
             shown.p = match cut {
-                Some((p, line)) => match sectioned(cad, kernel, &p, w, &line, sheet.third_angle) {
+                Some((p, line)) => match with(&|k: &Kernel| sectioned(k, hidden, &p, w, &line, sheet.third_angle)) {
                     Ok(p) => p,
                     Err(e) => {
                         shown.error = Some(e);
                         hlr::Projection::default()
                     }
                 },
-                None if w.explode != 0.0 => hlr::project(&hlr::explode(&cad.out, w.explode), w.right, w.up, &hlr::Cut::default(), &cad.hidden),
-                None => hlr::project(&cad.out, w.right, w.up, &hlr::Cut::default(), &cad.hidden),
+                None if w.explode != 0.0 => hlr::project(&hlr::explode(out, w.explode), w.right, w.up, &hlr::Cut::default(), hidden),
+                None => hlr::project(out, w.right, w.up, &hlr::Cut::default(), hidden),
             };
             shown.cut = window;
             self.views.insert(w.id, Arc::new(shown));
@@ -252,7 +286,7 @@ impl Dwg {
         match &self.laid {
             Some((d, v, l)) if *d == self.d && *v == cad.out_version => l.clone(),
             _ => {
-                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: self.format }));
+                let l = Arc::new(layout::lay_out(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: self.format, models: &self.models }));
                 self.laid = Some((self.d.clone(), cad.out_version, l.clone()));
                 l
             }
@@ -267,7 +301,7 @@ impl Dwg {
             .map(|i| {
                 self.d.active = i;
                 self.refresh(cad, kernel);
-                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: false })
+                layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass, format: false, models: &self.models })
             })
             .collect();
         self.d.active = active;
@@ -276,11 +310,11 @@ impl Dwg {
 }
 
 /// The model cut along a line drawn on the view `p`, as the view `w` shows it.
-fn sectioned(cad: &Cad, kernel: &Kernel, p: &View, w: &View, line: &[DVec2], third_angle: bool) -> Result<hlr::Projection, String> {
+fn sectioned(kernel: &Kernel, hidden: &[bool], p: &View, w: &View, line: &[DVec2], third_angle: bool) -> Result<hlr::Projection, String> {
     let ViewKind::Section { dir, .. } = &w.kind else { return Err("This is not a section.".into()) };
     // What lies towards the viewer goes.
     let away = if third_angle { *dir } else { -*dir };
-    let out = kernel.cut_along(p.right, p.up, line, away, &cad.hidden)?;
+    let out = kernel.cut_along(p.right, p.up, line, away, hidden)?;
     let n = w.normal();
     let mut cut = hlr::Cut::default();
     for s in line.windows(2) {
@@ -333,7 +367,12 @@ pub fn front_page(cad: &mut Cad, kernel: &Kernel) -> Option<plot::Page> {
 
 /// Size of the part as a view with these axes shows it, and its middle.
 fn extent(cad: &Cad, right: DVec3, up: DVec3) -> (DVec2, DVec2) {
-    let Some((lo, hi)) = cad.out.bbox else { return (DVec2::ONE * 20.0, DVec2::ZERO) };
+    extent_of(cad.out.bbox, right, up)
+}
+
+/// The same for a model with this box.
+fn extent_of(bbox: Option<(DVec3, DVec3)>, right: DVec3, up: DVec3) -> (DVec2, DVec2) {
+    let Some((lo, hi)) = bbox else { return (DVec2::ONE * 20.0, DVec2::ZERO) };
     let (mut a, mut b) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
     for i in 0..8 {
         let c = DVec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
@@ -458,8 +497,8 @@ fn leave_part(cad: &mut Cad) {
 
 /// A drawing file that was asked for is here.
 pub fn opened(cad: &mut Cad, file: platform::Opened) {
-    match file.text.and_then(|s| Drawing::unpack(&s)) {
-        Ok((mut d, snapshot, assembly)) => {
+    match file.text.and_then(|s| Drawing::unpack_all(&s)) {
+        Ok((mut d, snapshot, assembly, copies)) => {
             commands::fresh_doc(cad);
             if file.path.is_none() {
                 d.name = file.name.strip_suffix(&format!(".{EXT}")).unwrap_or(&file.name).to_string();
@@ -468,6 +507,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
                 let dir = file.path.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
                 crate::assembly::install_for_drawing(cad, a, d.part_path.clone(), dir.as_deref());
                 let mut dwg = Dwg::new(d);
+                dwg.copies = copies.into_iter().collect();
                 dwg.path = file.path;
                 cad.drawing = Some(Box::new(dwg));
                 cad.in_drawing = true;
@@ -493,6 +533,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
                 }
             }
             let mut dwg = Dwg::new(d);
+            dwg.copies = copies.into_iter().collect();
             dwg.path = file.path;
             cad.drawing = Some(Box::new(dwg));
             cad.in_drawing = true;
@@ -518,7 +559,7 @@ pub fn bill_of_materials(cad: &mut Cad, kernel: &Kernel) -> bool {
 /// part number, description, material, quantity.
 pub fn bom_rows(cad: &Cad) -> Vec<[String; 5]> {
     let Some(dwg) = cad.drawing.as_ref() else { return vec![] };
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: live_asm(cad), mass: 0.0, format: false };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
     layout::bodies(&src)
         .into_iter()
         .enumerate()
@@ -538,8 +579,11 @@ pub fn live_asm(cad: &Cad) -> Option<&mendy_document::assembly::Assembly> {
 pub fn save(cad: &mut Cad, save_as: bool) {
     let Some(mut dwg) = cad.drawing.take() else { return };
     dwg.d.part_path = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    // The other models go along, those still shown.
+    dwg.d.used_models();
+    let copies = dwg.model_copies();
     let assembly = cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| a.a.clone());
-    let json = |d: &Drawing, cad: &Cad| d.pack(&cad.doc, assembly.as_ref());
+    let json = |d: &Drawing, cad: &Cad| d.pack_all(&cad.doc, assembly.as_ref(), copies.clone());
     // The browser keeps it (see stored); Save As asks the name first.
     if platform::WEB {
         if save_as {

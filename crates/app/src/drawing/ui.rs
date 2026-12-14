@@ -370,6 +370,7 @@ fn model_views(ui: &mut egui::Ui, dwg: &mut Dwg) {
     for (name, r, u) in super::palette::views() {
         if crate::icons::menu_row(ui, Some(Icon::ViewCube), true, name).clicked() {
             dwg.set_tool(Tool::View(r, u));
+            dwg.view_model = dwg.palette.model;
             ui.close();
         }
     }
@@ -721,7 +722,7 @@ fn add_revisions(dwg: &mut Dwg) {
 /// last one, which usually is the isometric one).
 pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let sheet = dwg.d.sheet().clone();
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
     let list = layout::bodies(&src);
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
     if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
@@ -838,15 +839,23 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     // What is put in one view, the next keeps clear of.
     let mut sheet = dwg.d.sheet().clone();
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
-    let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key, .. } = i.kind { Some(key) } else { None }).collect();
+    // Given already, by the model (each has dimensions of its own).
+    let mut used: std::collections::HashMap<u32, Vec<mendy_document::equation::DimKey>> = std::collections::HashMap::new();
+    for i in &sheet.items {
+        if let Kind::ModelDim { key, .. } = i.kind {
+            let model = i.view.and_then(|v| sheet.view(v)).map_or(0, |w| w.model);
+            used.entry(model).or_default().push(key);
+        }
+    }
     let mut new = vec![];
-    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
     let views: Vec<View> = sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }).cloned().collect();
     // The dimensions of every view first, then the holes' callouts, which
     // keep clear of them.
     for (w, holes) in views.iter().map(|w| (w, false)).chain(views.iter().map(|w| (w, true))) {
         let before = new.len();
-        for m in layout::model_items(&src, &sheet, w, holes, &used) {
+        let used = used.entry(w.model).or_default();
+        for m in layout::model_items(&src, &sheet, w, holes, used) {
             if !used.contains(&m.key) {
                 used.push(m.key);
                 // Those it stands for are not given again in another view.
@@ -1314,6 +1323,24 @@ fn pick_text(ui: &mut egui::Ui, id: &str, value: &mut String, list: &[&str]) {
 }
 
 fn model_dim_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32, key: mendy_document::equation::DimKey) {
+    // Of another model: it is changed where that model lives.
+    let sheet = dwg.d.sheet();
+    let model = sheet.items.iter().find(|i| i.id == id).and_then(|i| i.view).and_then(|v| sheet.view(v)).map_or(0, |w| w.model);
+    if let Some(m) = dwg.models.get(&model).filter(|_| model != 0) {
+        match m.doc.dims().into_iter().find(|d| d.key == key) {
+            Some(d) => {
+                group_opt(ui, "Dimension of the part", |ui| {
+                    ui.label(egui::RichText::new(d.name.as_str()).strong());
+                    ui.label(if d.length { layout::fmt_len(d.value, 6) } else { layout::fmt(d.value, 4) });
+                    ui.label(egui::RichText::new(format!("Of {}: open that part to change it.", m.name)).weak());
+                });
+            }
+            None => {
+                ui.label("The part no longer has this dimension.");
+            }
+        }
+        return;
+    }
     let Some(d) = cad.doc.dims().into_iter().find(|d| d.key == key) else {
         ui.label("The part no longer has this dimension.");
         return;
@@ -1639,8 +1666,8 @@ fn side_of(dwg: &Dwg, w: &View, q: DVec2) -> DVec2 {
 
 /// Where to put the origin of a view made on the side `dir` of `w`, so that
 /// its middle comes to `q` along that direction.
-fn beside(cad: &Cad, w: &View, k: f64, r: DVec3, u: DVec3, dir: DVec2, q: DVec2) -> DVec2 {
-    let (_, c) = extent(cad, r, u);
+fn beside(dwg: &Dwg, cad: &Cad, w: &View, k: f64, r: DVec3, u: DVec3, dir: DVec2, q: DVec2) -> DVec2 {
+    let (_, c) = extent_of(dwg.bbox(cad, w.model), r, u);
     w.pos + dir * (q - c * k - w.pos).dot(dir)
 }
 
@@ -1883,14 +1910,18 @@ fn move_to(dwg: &mut Dwg, o: Owner, p: DVec2) {
     }
 }
 
-fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
+pub(super) fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
     let sheet = dwg.d.sheet().clone();
     let view = |dwg: &Dwg| dwg.on.and_then(|id| sheet.view(id).cloned());
     match dwg.tool {
         Tool::Select => {}
         Tool::View(r, u) => {
-            let (_, c) = extent(cad, r, u);
-            let w = dwg.d.new_view(ViewKind::Model, None, r, u, q - c * sheet.ratio());
+            // Of the model chosen in the View Palette, or the drawing's own.
+            let model = dwg.view_model;
+            let (_, c) = extent_of(dwg.bbox(cad, model), r, u);
+            let mut w = dwg.d.new_view(ViewKind::Model, None, r, u, q - c * sheet.ratio());
+            w.model = model;
+            dwg.keep_model(model);
             let id = w.id;
             dwg.d.sheet_mut().views.push(w);
             dwg.set_tool(Tool::Select);
@@ -1906,7 +1937,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
             Some(w) => {
                 let dir = side_of(dwg, &w, q);
                 let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-                let pos = beside(cad, &w, sheet.scale_of(&w), r, u, dir, q);
+                let pos = beside(dwg, cad, &w, sheet.scale_of(&w), r, u, dir, q);
                 finish_view(dwg, ViewKind::Projected { dir }, w.id, r, u, pos, None);
             }
         },
@@ -1930,7 +1961,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
                 let n = (dwg.clicks[1] - dwg.clicks[0]).normalize_or(DVec2::X).perp();
                 let dir = if (q - dwg.clicks[0]).dot(n) >= 0.0 { n } else { -n };
                 let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-                let pos = beside(cad, &w, sheet.scale_of(&w), r, u, dir, q);
+                let pos = beside(dwg, cad, &w, sheet.scale_of(&w), r, u, dir, q);
                 finish_view(dwg, ViewKind::Auxiliary { dir }, w.id, r, u, pos, None);
             }
         },
@@ -1954,7 +1985,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
                 let n = (b - a).normalize_or(DVec2::X).perp();
                 let dir = if (q - a).dot(n) >= 0.0 { n } else { -n };
                 let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-                let pos = beside(cad, &w, k, r, u, dir, q);
+                let pos = beside(dwg, cad, &w, k, r, u, dir, q);
                 let kind = ViewKind::Section { a: w.from_sheet(a, k), b: w.from_sheet(b, k), dir, label: sheet.next_letter(), path: vec![] };
                 finish_view(dwg, kind, w.id, r, u, pos, None);
             }
@@ -2000,7 +2031,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
                 path.push(end);
             }
             let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-            let pos = beside(cad, &w, k, r, u, dir, q);
+            let pos = beside(dwg, cad, &w, k, r, u, dir, q);
             let kind = ViewKind::Section { a: path[0], b: path[path.len() - 1], dir, label: sheet.next_letter(), path };
             finish_view(dwg, kind, w.id, r, u, pos, None);
         }
@@ -2030,7 +2061,7 @@ fn tool_click(dwg: &mut Dwg, cad: &mut Cad, q: DVec2) {
                     }
                     t => {
                         // Cut through the middle of the part to begin with.
-                        let depth = cad.out.bbox.map_or(0.0, |(a, b)| ((a + b) / 2.0).dot(w.normal()));
+                        let depth = dwg.bbox(cad, w.model).map_or(0.0, |(a, b)| ((a + b) / 2.0).dot(w.normal()));
                         if let Some(v) = dwg.d.sheet_mut().view_mut(w.id) {
                             if t == Tool::Crop {
                                 v.crop = Some(region);
@@ -2398,8 +2429,8 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     let blue = Stroke::new(1.5, Color32::from_rgb(0, 120, 255));
     let orange = Stroke::new(2.5, Color32::from_rgb(255, 128, 0));
     let sheet = dwg.d.sheet();
-    let frame = |r: DVec3, u: DVec3, k: f64, middle: DVec2| {
-        let (size, _) = extent(cad, r, u);
+    let frame = |model: u32, r: DVec3, u: DVec3, k: f64, middle: DVec2| {
+        let (size, _) = extent_of(dwg.bbox(cad, model), r, u);
         let h = size * k / 2.0;
         p.rect_stroke(egui::Rect::from_two_pos(px(middle - h), px(middle + h)), 0.0, blue, egui::StrokeKind::Middle);
     };
@@ -2431,7 +2462,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     };
     if let Some((view, pos, kind)) = coming {
         let mut laid = layout::Laid::default();
-        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
         layout::item(&src, sheet, &Item { id: u32::MAX, view: Some(view), pos, kind }, &mut laid);
         for (_, prim) in &laid.prims {
             draw(p, prim, px, dwg.zoom, Some(blue.color));
@@ -2439,7 +2470,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     }
     match dwg.tool {
         Tool::Select => {}
-        Tool::View(r, u) => frame(r, u, sheet.ratio(), q),
+        Tool::View(r, u) => frame(dwg.view_model, r, u, sheet.ratio(), q),
         Tool::Projected | Tool::Auxiliary => {
             if let Some(w) = on {
                 let dir = if dwg.tool == Tool::Projected {
@@ -2450,9 +2481,9 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
                 };
                 let k = sheet.scale_of(w);
                 let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-                let pos = beside(cad, w, k, r, u, dir, q);
-                let (_, c) = extent(cad, r, u);
-                frame(r, u, k, pos + c * k);
+                let pos = beside(dwg, cad, w, k, r, u, dir, q);
+                let (_, c) = extent_of(dwg.bbox(cad, w.model), r, u);
+                frame(w.model, r, u, k, pos + c * k);
             }
         }
         Tool::Section if dwg.clicks.len() == 2 => {
@@ -2466,9 +2497,9 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
                     let dir = if (q - a).dot(n) >= 0.0 { n } else { -n };
                     let k = sheet.scale_of(w);
                     let (r, u) = turned(w.right, w.up, dir, sheet.third_angle);
-                    let pos = beside(cad, w, k, r, u, dir, q);
-                    let (_, c) = extent(cad, r, u);
-                    frame(r, u, k, pos + c * k);
+                    let pos = beside(dwg, cad, w, k, r, u, dir, q);
+                    let (_, c) = extent_of(dwg.bbox(cad, w.model), r, u);
+                    frame(w.model, r, u, k, pos + c * k);
                 }
                 None => {
                     p.circle_stroke(px(q), 4.0, blue);

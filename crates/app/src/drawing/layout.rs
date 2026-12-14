@@ -36,6 +36,7 @@ pub struct Shown {
 
 pub type Views = HashMap<u32, Arc<Shown>>;
 
+#[derive(Clone, Copy)]
 pub struct Source<'a> {
     pub d: &'a Drawing,
     pub views: &'a Views,
@@ -47,6 +48,18 @@ pub struct Source<'a> {
     pub mass: f64,
     /// The sheet format is being edited: nothing else shows.
     pub format: bool,
+    /// The other models of the drawing, by their number.
+    pub models: &'a HashMap<u32, super::models::Model>,
+}
+
+impl<'a> Source<'a> {
+    /// What the view `w` shows: the drawing's own model, or another one.
+    pub fn of(&self, w: &View) -> Source<'a> {
+        match self.models.get(&w.model) {
+            Some(m) if w.model != 0 => Source { doc: &m.doc, out: &m.out, asm: None, mass: m.mass, ..*self },
+            _ => *self,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -290,6 +303,8 @@ fn format(s: &Source, sheet: &Sheet, out: &mut Laid) {
 
 /// What a property of the sheet is now.
 pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
+    // As SolidWorks does: of the model in the first view of the sheet.
+    let s = &sheet.views.first().map_or(*s, |w| s.of(w));
     let t = &sheet.title;
     let or = |a: &str, b: String| if a.is_empty() { b } else { a.to_string() };
     Some(match name {
@@ -361,6 +376,7 @@ fn clipped(pts: &[DVec2], w: &View) -> Vec<Vec<DVec2>> {
 }
 
 fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
+    let s = &s.of(w);
     let k = sheet.scale_of(w);
     let to = |q: DVec2| w.to_sheet(q, k);
     let mut p = Pen { out, owner: Owner::View(w.id), color: BLACK };
@@ -544,6 +560,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
     let mut p = Pen { out, owner: Owner::Item(i.id), color: BLACK };
     let th = s.d.text;
     let w = i.view.and_then(|id| sheet.view(id));
+    let s = &w.map_or(*s, |w| s.of(w));
     let at = w.and_then(|w| Some(At { w, k: sheet.scale_of(w), p: &s.views.get(&w.id)?.p }));
     let place = match &at {
         Some(a) => a.to(i.pos),
@@ -1377,6 +1394,8 @@ fn repeat_key(c: &mendy_document::sketch::Constraint) -> Option<(u8, i64)> {
 /// With `holes`, only the Hole Wizard holes' callouts (put after all the
 /// dimensions, which they keep clear of); without, all else.
 pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool, used: &[DimKey]) -> Vec<ModelItem> {
+    let all = *s;
+    let s = &s.of(w);
     let Some(shown) = s.views.get(&w.id) else { return vec![] };
     let a = At { w, k: sheet.scale_of(w), p: &shown.p };
     let mut out = vec![];
@@ -1421,6 +1440,8 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool, used: 
         let Some(x) = i.view.and_then(|id| sheet.view(id)) else { continue };
         let k = sheet.scale_of(x);
         let p = x.to_sheet(i.pos, k);
+        // Of the model that view shows.
+        let s = &all.of(x);
         // A callout by the room its text takes.
         let words = match (&i.kind, s.views.get(&x.id)) {
             (Kind::Callout { to, text }, Some(sh)) => Some(if text.is_empty() { hole_text(s, &At { w: x, k, p: &sh.p }, to) } else { text.clone() }),
