@@ -976,6 +976,43 @@ pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<Enti
     Some(e)
 }
 
+/// Breaks an entity's link to the model or to another sketch: it stays
+/// where it is, as geometry of the sketch's own (SolidWorks: the On Edge
+/// relation deleted). Helper geometry that relations and dimensions use
+/// keeps its place with a Fix relation. False when it had no link.
+pub fn unlink(s: &mut Sketch, e: EntityId) -> bool {
+    let x = &s.entities[e];
+    if x.deleted || (x.converted.is_none() && x.plane.is_none()) {
+        return false;
+    }
+    let helper = x.reference.is_some() || x.plane.is_some();
+    let x = &mut s.entities[e];
+    (x.converted, x.reference, x.plane, x.from_sketch, x.dangling) = (None, None, None, false, false);
+    for p in s.entity_points(e) {
+        if p == 0 || !s.points[p].fixed {
+            continue;
+        }
+        // An end shared with geometry still on the model stays with it.
+        let held = s.live_entities().any(|(i, y)| i != e && (y.converted.is_some() || y.plane.is_some()) && s.entity_points(i).contains(&p));
+        if held {
+            continue;
+        }
+        s.points[p].fixed = false;
+        if helper {
+            let at = s.p(p);
+            s.add_constraint(Constraint::FixPoint(p, at), at);
+        }
+    }
+    true
+}
+
+/// Every link of the sketch to the model and to other sketches broken
+/// (Break External Links). Returns how many entities it freed.
+pub fn unlink_all(s: &mut Sketch) -> usize {
+    let linked: Vec<EntityId> = s.live_entities().filter(|(_, x)| x.converted.is_some() || x.plane.is_some()).map(|(i, _)| i).collect();
+    linked.into_iter().filter(|e| unlink(s, *e)).count()
+}
+
 /// Sketch geometry standing for part of a model edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RefHit {

@@ -603,6 +603,9 @@ pub struct Cad {
     pub folder_rename: Option<(usize, String)>,
     /// Features copied (Ctrl+C), to paste (Ctrl+V).
     pub clip_features: Vec<mendy_document::Feature>,
+    /// The document they were copied from (its tab id); None once that one
+    /// was replaced.
+    pub clip_from: Option<u64>,
     pub view_requests: Vec<crate::commands::ViewRequest>,
     /// Sketch command pressed with nothing selected: waiting for a plane.
     pub awaiting_sketch_plane: bool,
@@ -825,6 +828,7 @@ impl Default for Cad {
             rename: None,
             folder_rename: None,
             clip_features: vec![],
+            clip_from: None,
             view_requests: vec![],
             awaiting_sketch_plane: false,
             zoom_step: 1.0,

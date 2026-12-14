@@ -110,24 +110,67 @@ pub fn copy_features(cad: &mut Cad) {
     }
     let n = clip.iter().filter(|f| !matches!(f.kind, FeatureKind::Sketch { .. }) || clip.iter().all(|g| !g.kind.inputs().contains(&f.id))).count();
     cad.clip_features = clip;
+    cad.clip_from = Some(cad.tab_id);
     let more = if left > 0 { format!(" ({left} left out: only sketches, extrudes and revolves are copied)") } else { String::new() };
     cad.set_status(format!("Copied {n} feature(s). Select a face or plane and press Ctrl+V to paste them there.{more}"));
 }
 
 /// Ctrl+V: the copied features again, their sketches on the face or plane
-/// selected (else where they were).
+/// selected (else where they were), with no links to the model. In a
+/// sketch, the lines and curves of the copied sketches come into it.
 pub fn paste_features(cad: &mut Cad) {
     if cad.clip_features.is_empty() {
         return;
     }
-    let plane = selected_plane(cad);
     let clip = cad.clip_features.clone();
+    if cad.sketch.is_some() {
+        let from: Vec<mendy_document::sketch::Sketch> = clip.iter().filter_map(|f| if let FeatureKind::Sketch { sketch, .. } = &f.kind { Some(sketch.clone()) } else { None }).collect();
+        if from.is_empty() {
+            cad.set_status("Paste: only a copied sketch can be pasted into a sketch.");
+            return;
+        }
+        cad.checkpoint();
+        let mut n = 0;
+        if let Some(s) = cad.active_sketch_mut() {
+            let still = mendy_document::sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
+            for mut k in from {
+                mendy_document::sketch_ops::unlink_all(&mut k);
+                n += mendy_document::sketch_ops::insert_sketch(s, &k, &still).len();
+            }
+            s.solve();
+        }
+        cad.set_status(format!("Pasted {n} entities into the sketch, where they were in the sketch copied."));
+        return;
+    }
+    let plane = selected_plane(cad);
+    let other = cad.clip_from != Some(cad.tab_id);
+    if let Some(e) = mendy_document::Document::paste_problem(&clip, plane.as_ref(), other) {
+        cad.set_status(e);
+        return;
+    }
     cad.checkpoint();
-    let made = cad.doc.paste_features(&clip, plane);
+    let made = cad.doc.paste_features(&clip, plane, other).unwrap_or_default();
     cad.needs_rebuild = true;
     cad.selection = made.last().map(|id| vec![Sel::Feature(*id)]).unwrap_or_default();
     let place = if plane.is_some() { " on the face or plane selected" } else { " on the plane they were on" };
     cad.set_status(format!("Pasted {} feature(s){place}.", made.len()));
+}
+
+/// Break External Links on a sketch: its converted entities and references
+/// stay where they are, as its own geometry.
+pub fn break_links(cad: &mut Cad, id: FeatureId) {
+    if cad.doc.sketch(id).is_none() {
+        return;
+    }
+    cad.checkpoint();
+    let n = cad.doc.sketch_mut(id).map_or(0, |s| {
+        let n = mendy_document::sketch_ops::unlink_all(s);
+        s.solve();
+        n
+    });
+    cad.needs_rebuild = true;
+    let name = cad.feature_name(id);
+    cad.set_status(format!("{name}: {n} entities no longer linked to the model; they stay where they are."));
 }
 
 fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
@@ -1450,7 +1493,7 @@ pub fn may_open(cad: &mut Cad, next: crate::prompt::Next) -> bool {
 }
 
 pub fn reset_doc(cad: &mut Cad) {
-    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, shape_version: cad.shape_version + 1, preview_version: cad.preview_version + 1, tabs: std::mem::take(&mut cad.tabs), tab_at: cad.tab_at, tab_id: cad.tab_id, tab_next: cad.tab_next, ..Cad::default() };
+    let fresh = Cad { home: false, reverse_wheel: cad.reverse_wheel, ai_open: cad.ai_open, ai_text: std::mem::take(&mut cad.ai_text), options: cad.options.take(), notice: cad.notice.take(), out_version: cad.out_version + 1, shape_version: cad.shape_version + 1, preview_version: cad.preview_version + 1, tabs: std::mem::take(&mut cad.tabs), tab_at: cad.tab_at, tab_id: cad.tab_id, tab_next: cad.tab_next, clip_features: std::mem::take(&mut cad.clip_features), ..Cad::default() };
     *cad = fresh;
     cad.view_requests.push(ViewRequest::Std(crate::camera::StdView::Trimetric));
 }

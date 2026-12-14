@@ -178,7 +178,7 @@ pub fn ui_system(
         let (vp, keys) = crate::print::ui::workspace(&mut root, &mut cad, &vi);
         if crate::prefs::get().triad {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
-            triad(&painter, vp, &vi);
+            triad(&painter, vp, &vi, true);
         }
         popups(&ctx, &mut cad, &vi);
         layout.viewport = to_rect(vp);
@@ -264,7 +264,7 @@ pub fn ui_system(
     }
     // The view cube has the triad's axes, in the same corner.
     if crate::prefs::get().triad && !crate::prefs::get().view_cube && !recording {
-        triad(&painter, vp, &vi);
+        triad(&painter, vp, &vi, false);
     }
     if !recording {
         crate::view_aids::view_cube(&ctx, vp, &vi, &mut cad);
@@ -1753,6 +1753,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                     action = Some((f.id, "replane"));
                     ui.close();
                 }
+                let linked = cad.doc.sketch(f.id).is_some_and(|s| s.live_entities().any(|(_, e)| e.converted.is_some() || e.plane.is_some()));
+                if linked && crate::icons::menu_item(ui, "Break External Links").on_hover_text("Converted entities and references become the sketch's own geometry, where they are now: no longer On Edge, they do not follow the model.").clicked() {
+                    action = Some((f.id, "unlink"));
+                    ui.close();
+                }
             } else {
                 if crate::icons::menu_item(ui, "Edit Feature").clicked() {
                     action = Some((f.id, "edit"));
@@ -1873,6 +1878,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             "configure" => crate::config_ui::configure(cad, mendy_document::config::Item::Suppress(id)),
             "show_hide" => show_hide(cad, id),
             "replane" => commands::start_replane(cad, id),
+            "unlink" => commands::break_links(cad, id),
             "rollback" => {
                 cad.doc.rollback = cad.doc.index_of(id);
                 cad.needs_rebuild = true;
@@ -2667,6 +2673,7 @@ fn relation_badge(p: &egui::Painter, c: Pos2, name: &str, bad: bool) {
         "Midpoint" => "M",
         "Fix" => "F",
         "Coincident" => "x",
+        "On Edge" => "E",
         _ => "D",
     };
     let (fill, ink) = if bad { (Color32::from_rgb(255, 222, 222), Color32::from_rgb(190, 0, 0)) } else { (Color32::from_rgb(216, 242, 216), Color32::from_rgb(30, 120, 30)) };
@@ -4205,9 +4212,13 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             })
             .map(|(ci, _)| ci)
             .collect();
+        // Converted entities are On Edge: deleting that relation breaks the
+        // link, as in SolidWorks.
+        let on_edge: Vec<usize> = ents.iter().copied().filter(|e| sk.entities[*e].converted.is_some() || sk.entities[*e].plane.is_some()).collect();
         let mut del = None;
+        let mut unlink = None;
         group_opt(ui, "Existing Relations", |ui| {
-            let items: Vec<(String, &'static str, bool)> = mine
+            let mut items: Vec<(String, &'static str, bool)> = mine
                 .iter()
                 .map(|ci| {
                     let k = &sk.constraints[*ci].kind;
@@ -4218,7 +4229,12 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                     (label, k.name(), sk.report.bad_constraints.contains(ci))
                 })
                 .collect();
-            del = relation_list(ui, &items).map(|i| mine[i]);
+            items.extend(on_edge.iter().map(|e| (if sk.entities[*e].plane.is_some() { "On Plane".to_string() } else { "On Edge".to_string() }, "On Edge", sk.entities[*e].dangling)));
+            match relation_list(ui, &items) {
+                Some(i) if i < mine.len() => del = Some(mine[i]),
+                Some(i) => unlink = on_edge.get(i - mine.len()).copied(),
+                None => {}
+            }
             let one = ents.first().copied().filter(|_| sel.len() == 1);
             let (text, color) = match (sk.state(), one) {
                 (DefinitionState::OverDefined, _) => ("Over Defined", Color32::from_rgb(200, 0, 0)),
@@ -4227,10 +4243,15 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 _ => ("Under Defined", Color32::from_rgb(0, 40, 200)),
             };
             info_row(ui, text, color);
-            if ents.iter().any(|e| sk.entities[*e].converted.is_some()) {
-                info_row(ui, "On Edge", Color32::from_rgb(30, 120, 30));
-            }
         });
+        if let Some(e) = unlink {
+            cad.checkpoint();
+            if let Some(s) = cad.active_sketch_mut() {
+                mendy_document::sketch_ops::unlink(s, e);
+                s.solve();
+            }
+            return;
+        }
         if let Some(ci) = del {
             cad.checkpoint();
             if let Some(s) = cad.active_sketch_mut() {
@@ -4797,10 +4818,13 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     });
 }
 
-fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo) {
+/// The reference triad. On a printer's bed (`bed`) it shows the bed's axes,
+/// as the printer and the slicer name them: X, Y toward the back, Z up.
+fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo, bed: bool) {
     let o = pos2(vp.left() + 48.0, vp.bottom() - 48.0);
     let inv = vi.rot.inverse();
-    let mut axes = [(Vec3::X, Color32::from_rgb(220, 40, 40), "X"), (Vec3::Y, Color32::from_rgb(40, 170, 40), "Y"), (Vec3::Z, Color32::from_rgb(40, 80, 230), "Z")];
+    let (y, z) = if bed { (Vec3::NEG_Z, Vec3::Y) } else { (Vec3::Y, Vec3::Z) };
+    let mut axes = [(Vec3::X, Color32::from_rgb(220, 40, 40), "X"), (y, Color32::from_rgb(40, 170, 40), "Y"), (z, Color32::from_rgb(40, 80, 230), "Z")];
     // Draw far axes first.
     axes.sort_by(|a, b| (inv * a.0).z.total_cmp(&(inv * b.0).z));
     for (a, c, l) in axes {

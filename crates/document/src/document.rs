@@ -835,19 +835,38 @@ impl Document {
         }
     }
 
+    /// Why `clip` cannot be pasted: from another document, a sketch that
+    /// was on a face or a plane of that one needs a face or plane here.
+    pub fn paste_problem(clip: &[Feature], plane: Option<&PlaneRef>, other: bool) -> Option<String> {
+        if !other || plane.is_some() {
+            return None;
+        }
+        let f = clip.iter().find(|f| matches!(&f.kind, FeatureKind::Sketch { plane, .. } if !matches!(plane, PlaneRef::Std(_))))?;
+        Some(format!("{} was on a face or plane of the other part: select a face or plane here, then paste (Ctrl+V).", f.name))
+    }
+
     /// Pastes copied features at the end (or the rollback bar), each sketch
     /// on `plane` when one is given, as SolidWorks pastes onto a selected
-    /// face or plane. Returns the new features.
-    pub fn paste_features(&mut self, clip: &[Feature], plane: Option<PlaneRef>) -> Vec<FeatureId> {
+    /// face or plane. Pasted sketches have no links to the model (Convert
+    /// Entities, references): their geometry stays where it was. From
+    /// another document (`other`), a sketch that was on a face or a plane
+    /// of that one needs `plane`. Returns the new features.
+    pub fn paste_features(&mut self, clip: &[Feature], plane: Option<PlaneRef>, other: bool) -> Result<Vec<FeatureId>, String> {
+        if let Some(e) = Self::paste_problem(clip, plane.as_ref(), other) {
+            return Err(e);
+        }
         let mut map: HashMap<FeatureId, FeatureId> = HashMap::new();
         let mut out = vec![];
         for f in clip {
             let mut kind = f.kind.clone();
             match &mut kind {
-                FeatureKind::Sketch { plane: p, .. } => {
+                FeatureKind::Sketch { plane: p, sketch } => {
                     if let Some(q) = &plane {
                         *p = q.clone();
+                        sketch.plane_lost = false;
                     }
+                    crate::sketch_ops::unlink_all(sketch);
+                    sketch.solve();
                 }
                 FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } => match map.get(sketch) {
                     Some(n) => *sketch = *n,
@@ -863,7 +882,7 @@ impl Document {
             map.insert(f.id, id);
             out.push(id);
         }
-        out
+        Ok(out)
     }
 
     fn make_name(&mut self, base: &str) -> String {
@@ -1080,7 +1099,7 @@ mod folder_and_paste_tests {
         // Copy an extrude: its sketch comes along; pasted onto the Right plane.
         let clip = d.copyable(e).unwrap();
         assert_eq!(clip.len(), 2);
-        let made = d.paste_features(&clip, Some(PlaneRef::Std(StdPlane::Right)));
+        let made = d.paste_features(&clip, Some(PlaneRef::Std(StdPlane::Right)), false).unwrap();
         assert_eq!(made.len(), 2);
         assert!(matches!(d.get(made[0]).unwrap().kind, FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), .. }));
         assert!(matches!(d.get(made[1]).unwrap().kind, FeatureKind::Extrude { sketch, .. } if sketch == made[0]));

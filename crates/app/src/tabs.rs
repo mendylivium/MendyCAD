@@ -23,6 +23,9 @@ fn carry(from: &mut Cad, to: &mut Cad) {
     to.shape_version = to.shape_version.max(from.shape_version) + 1;
     to.preview_version = to.preview_version.max(from.preview_version) + 1;
     to.tab_next = from.tab_next;
+    // Copy in one document, paste in another (as SolidWorks does).
+    to.clip_features = std::mem::take(&mut from.clip_features);
+    to.clip_from = from.clip_from;
 }
 
 /// Can what is in front be kept aside for another document?

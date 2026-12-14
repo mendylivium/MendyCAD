@@ -1736,6 +1736,12 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
     if cad.eval.relations {
         let mut open = true;
         let mut del = None;
+        let mut unlink = None;
+        // Converted entities: On Edge, deleted to break the link.
+        let edges: Vec<(usize, String, bool)> = cad
+            .active_sketch()
+            .map(|sk| sk.live_entities().filter(|(_, e)| e.converted.is_some() || e.plane.is_some()).map(|(i, e)| (i, format!("{}  ({} {})", if e.plane.is_some() { "On Plane" } else { "On Edge" }, entity_word(&e.kind), i + 1), e.dangling)).collect())
+            .unwrap_or_default();
         let rows: Vec<(usize, String, bool)> = cad
             .active_sketch()
             .map(|sk| {
@@ -1768,9 +1774,32 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
                         }
                     });
                 }
+                for (e, text, bad) in &edges {
+                    if cad.eval.only_bad && !bad {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button("x").on_hover_text("Delete: no longer linked to the model; it stays where it is").clicked() {
+                            unlink = Some(*e);
+                        }
+                        let t = egui::RichText::new(text.as_str());
+                        let t = if *bad { t.color(egui::Color32::from_rgb(190, 0, 0)) } else { t };
+                        if ui.selectable_label(cad.is_selected(Sel::SkEntity(*e)), t).clicked() {
+                            cad.selection = vec![Sel::SkEntity(*e)];
+                        }
+                    });
+                }
             });
         });
         cad.eval.relations = open;
+        if let Some(e) = unlink {
+            cad.checkpoint();
+            cad.selection.clear();
+            if let Some(sk) = cad.active_sketch_mut() {
+                mendy_document::sketch_ops::unlink(sk, e);
+                sk.solve();
+            }
+        }
         if let Some(i) = del {
             cad.checkpoint();
             cad.selection.clear();
@@ -1779,6 +1808,19 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
                 sk.solve();
             }
         }
+    }
+}
+
+/// The kind of a sketch entity, as a word.
+fn entity_word(k: &mendy_document::sketch::EntityKind) -> &'static str {
+    use mendy_document::sketch::EntityKind as K;
+    match k {
+        K::Point { .. } => "Point",
+        K::Line { .. } => "Line",
+        K::Circle { .. } => "Circle",
+        K::Arc { .. } => "Arc",
+        K::Ellipse { .. } => "Ellipse",
+        K::Spline { .. } => "Spline",
     }
 }
 

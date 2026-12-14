@@ -1780,6 +1780,63 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
 }
 
+/// Convert Entities on a face, then the sketch copied into a new part (as a
+/// STEP part is traced): pasted with no links, on the plane picked there.
+/// On Edge deleted, or Break External Links, frees converted geometry in
+/// place.
+#[test] fn converted_sketch_pasted_into_a_new_part_and_unlinked() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Convert);
+    for (x, y) in [(0., 10.), (0., -10.), (20., 0.), (-20., 0.)] {
+        r.click(x, y, 10.);
+    }
+    r.key(KeyCode::Enter);
+    let linked = |s: &Sketch| s.live_entities().filter(|(_, e)| e.converted.is_some() && matches!(e.kind, EntityKind::Line { .. })).count();
+    assert_eq!(linked(r.sk()), 4, "{:?}", r.sk().live_entities().map(|e| e.1.kind).collect::<Vec<_>>());
+    // On Edge deleted on one line: it stays where it was.
+    let one = r.sk().live_entities().find(|(_, e)| e.converted.is_some() && matches!(e.kind, EntityKind::Line { .. })).unwrap().0;
+    let before = mendy_document::sketch_ops::entity_samples(r.sk(), one);
+    {
+        let s = r.cad().active_sketch_mut().unwrap();
+        assert!(mendy_document::sketch_ops::unlink(s, one));
+        s.solve();
+    }
+    assert_eq!(linked(r.sk()), 3);
+    assert_eq!(mendy_document::sketch_ops::entity_samples(r.sk(), one), before);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    let traced = r.cad().doc.features.last().unwrap().id;
+    // Copied, a new part, pasted: on a face of the other part, it needs a plane here.
+    r.cad().selection = vec![Sel::Feature(traced)];
+    commands::copy_features(r.cad());
+    r.cad().home = false;
+    commands::new_doc(r.cad());
+    r.step();
+    assert!(r.cad().doc.features.is_empty() && !r.cad().clip_features.is_empty(), "the clipboard is lost with the new part: {} features, {} copied, tabs {}, status {}", r.cad().doc.features.len(), r.cad().clip_features.len(), r.cad().tabs.len(), r.cad().status);
+    commands::paste_features(r.cad());
+    assert!(r.cad().doc.features.is_empty() && r.cad().status.contains("select a face or plane"), "{}", r.cad().status);
+    r.cad().selection = vec![Sel::Plane(StdPlane::Front)];
+    commands::paste_features(r.cad());
+    r.step();
+    let id = r.cad().doc.features[0].id;
+    let sk = r.cad().doc.sketch(id).unwrap().clone();
+    assert_eq!(sk.live_entities().filter(|(_, e)| e.converted.is_some() || e.reference.is_some()).count(), 0, "links pasted along");
+    assert_eq!(sk.live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).count(), 4);
+    r.cad().selection = vec![Sel::Feature(id)];
+    r.extrude();
+    r.vol(8000.);
+    // Back in the first part: Break External Links on the traced sketch.
+    crate::tabs::switch(r.cad(), 0);
+    r.step();
+    commands::break_links(r.cad(), traced);
+    r.step();
+    let sk = r.cad().doc.sketch(traced).unwrap();
+    assert_eq!(sk.live_entities().filter(|(_, e)| e.converted.is_some()).count(), 0);
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+}
+
 /// A wooden cabinet of four drawers on slides, with knobs (1000 wide, 400
 /// deep, 1000 high): parts, assembly and drawing, made the way a user or
 /// the AI makes them, through the commands. Files go to DRAWER_OUT.

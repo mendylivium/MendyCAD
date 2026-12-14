@@ -237,6 +237,9 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
             if keys.just_pressed(KeyCode::KeyV) {
                 commands::paste_features(&mut cad);
             }
+        } else if cad.sketch.is_some() && cad.pm.is_none() && !crate::sketch3d::active(&cad) && keys.just_pressed(KeyCode::KeyV) {
+            // A copied sketch's lines and curves into the open sketch.
+            commands::paste_features(&mut cad);
         }
         if keys.just_pressed(KeyCode::KeyO) {
             commands::open_doc(&mut cad);
