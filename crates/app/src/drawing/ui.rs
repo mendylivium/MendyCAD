@@ -117,6 +117,7 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::panel(root, cad);
     side_panel(root, &mut dwg, cad, &kernel.0);
+    super::palette::panel(root, &mut dwg, cad);
     canvas(root, &mut dwg, cad, &kernel.0);
     keyboard(root.ctx(), &mut dwg, &mut act);
     if dwg.format && !super::format::allowed(dwg.tool) {
@@ -366,14 +367,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
 }
 
 fn model_views(ui: &mut egui::Ui, dwg: &mut Dwg) {
-    let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
-    let iso = isometric();
-    let tri = {
-        let n = DVec3::new(0.45, 0.4, 0.8).normalize();
-        let r = y.cross(n).normalize();
-        (r, n.cross(r))
-    };
-    for (name, r, u) in [("Front", x, y), ("Back", -x, y), ("Left", z, y), ("Right", -z, y), ("Top", x, -z), ("Bottom", x, z), ("Isometric", iso.0, iso.1), ("Trimetric", tri.0, tri.1)] {
+    for (name, r, u) in super::palette::views() {
         if crate::icons::menu_row(ui, Some(Icon::ViewCube), true, name).clicked() {
             dwg.set_tool(Tool::View(r, u));
             ui.close();
@@ -397,6 +391,9 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                         }
                         let r = picture_response(ui, "Model\nView", Some(Tool::View(DVec3::X, DVec3::Y)), matches!(dwg.tool, Tool::View(..)), "A view of the part from any side.");
                         egui::Popup::menu(&r).show(|ui| model_views(ui, dwg));
+                        if picture_button(ui, "View\nPalette", Some(Tool::View(DVec3::X, DVec3::Y)), dwg.palette.open, "The Task Pane's View Palette: the model's views as pictures, to drag onto the sheet.") {
+                            dwg.palette.open = !dwg.palette.open;
+                        }
                     }
                     Tab::Annotation => {
                         if picture_button(ui, "Model\nItems", Some(Tool::Holes), false, "The dimensions of the part, where the views can show them. Changing them changes the part.") {
@@ -849,7 +846,7 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
     // keep clear of them.
     for (w, holes) in views.iter().map(|w| (w, false)).chain(views.iter().map(|w| (w, true))) {
         let before = new.len();
-        for m in layout::model_items(&src, &sheet, w, holes) {
+        for m in layout::model_items(&src, &sheet, w, holes, &used) {
             if !used.contains(&m.key) {
                 used.push(m.key);
                 // Those it stands for are not given again in another view.
@@ -1406,6 +1403,20 @@ fn canvas(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) {
         }
     }
     let at = mouse.map(|p| to_sheet(p, dwg.middle, dwg.zoom));
+    // A view dragged from the View Palette: placed where it is let go on
+    // the sheet, dropped elsewhere.
+    if let Some((r, u)) = dwg.palette.dropping {
+        if ui.input(|i| i.pointer.any_released() || !i.pointer.any_down()) {
+            dwg.palette.dropping = None;
+            match at {
+                Some(q) => {
+                    dwg.tool = Tool::View(r, u);
+                    tool_click(dwg, cad, q);
+                }
+                None => dwg.set_tool(Tool::Select),
+            }
+        }
+    }
     interact(ui, dwg, cad, kernel, &resp, at);
 
     let laid = dwg.laid(cad, kernel);

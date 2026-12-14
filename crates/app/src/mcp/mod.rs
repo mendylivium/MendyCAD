@@ -391,6 +391,9 @@ mod housing;
 #[path = "../../showcases/pump.rs"]
 mod pump;
 #[cfg(test)]
+#[path = "../../showcases/pump_housing.rs"]
+mod pump_housing;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 

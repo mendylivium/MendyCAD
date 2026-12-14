@@ -1151,7 +1151,16 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
         }
         _ => {
             let (spot, text) = feature_dim(s, f, key.index, g.value)?;
-            let q = a.w.flat(spot);
+            let mut q = a.w.flat(spot);
+            // A fillet on an edge seen end on: to its round, not to the
+            // corner it took away.
+            if let FeatureKind::Fillet { edges, .. } = &f.kind {
+                if edges.first().is_some_and(|e| (e.b - e.a).length() > 1e-6 && (e.b - e.a).normalize().dot(n).abs() > 0.9999) {
+                    if let Some(on) = fillet_arc(a.p, a.w, q, g.value) {
+                        q = on;
+                    }
+                }
+            }
             g.lines.push(vec![a.to(q), a.to(label)]);
             g.arrows.push((a.to(q), (a.to(q) - a.to(label)).normalize_or(DVec2::X)));
             g.text = text;
@@ -1221,20 +1230,81 @@ pub struct ModelItem {
 
 /// Does a visible line of the view pass within `tol` of `q`?
 fn seen_near(p: &Projection, q: DVec2, tol: f64) -> bool {
-    p.pieces.iter().filter(|x| !x.hidden).any(|x| {
-        x.pts.windows(2).any(|s| {
-            let ab = s[1] - s[0];
-            let t = if ab.length_squared() < 1e-18 { 0.0 } else { ((q - s[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
-            q.distance(s[0] + ab * t) < tol
-        })
+    p.pieces.iter().filter(|x| !x.hidden).any(|x| piece_near(&x.pts, q, tol))
+}
+
+fn piece_near(pts: &[DVec2], q: DVec2, tol: f64) -> bool {
+    pts.windows(2).any(|s| {
+        let ab = s[1] - s[0];
+        let t = if ab.length_squared() < 1e-18 { 0.0 } else { ((q - s[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+        q.distance(s[0] + ab * t) < tol
     })
+}
+
+/// Does a visible line of the view pass within `tol` of `q`, at a depth
+/// (along the view's normal) between `depth`'s ends? A line that only
+/// happens to lie over `q`, in front of it or behind it (a boss on top over
+/// one underneath, a front edge over a back one), is not it.
+fn seen_at(p: &Projection, w: &View, q: DVec2, tol: f64, depth: (f64, f64)) -> bool {
+    let n = w.normal();
+    let slack = (p.extent * 1e-3).max(0.5);
+    p.pieces.iter().filter(|x| !x.hidden && piece_near(&x.pts, q, tol)).any(|x| {
+        let Some(c) = p.curves.get(x.curve) else { return true };
+        // The point of its curve that shows at q, and how deep it lies.
+        let Some(at) = c.pts.iter().min_by(|a, b| w.flat(**a).distance(q).total_cmp(&w.flat(**b).distance(q))) else { return true };
+        let d = at.dot(n);
+        d >= depth.0 - slack && d <= depth.1 + slack
+    })
+}
+
+/// How deep (along `n`) a sketch's feature reaches: from its plane to the
+/// ends of the extrudes made of it. None when something else uses it or an
+/// end is not a length (any depth may then show it).
+fn sketch_depth(s: &Source, id: FeatureId, frame: &mendy_document::Frame, n: DVec3) -> Option<(f64, f64)> {
+    let d0 = frame.origin.dot(n);
+    let (mut lo, mut hi) = (d0, d0);
+    for g in s.doc.features.iter().take(s.doc.active_len()).filter(|g| !g.suppressed && g.kind.inputs().contains(&id)) {
+        let FeatureKind::Extrude { cut, params, .. } = &g.kind else { return None };
+        if params.dir2.is_some() {
+            return None;
+        }
+        let fr = frame.offset(params.start_offset);
+        let dir = if *cut != params.reverse { -fr.normal() } else { fr.normal() };
+        let (a, b) = match params.end {
+            EndCondition::Blind => (0.0, params.depth),
+            EndCondition::MidPlane => (-params.depth / 2.0, params.depth / 2.0),
+            _ => return None,
+        };
+        for t in [a, b] {
+            let d = (fr.origin + dir * t).dot(n);
+            (lo, hi) = (lo.min(d), hi.max(d));
+        }
+    }
+    Some((lo, hi))
+}
+
+/// A fillet of radius `r` on an edge seen end on at `q` (where its sharp
+/// corner was): the point of its round that the view shows, if it shows one.
+fn fillet_arc(p: &Projection, w: &View, q: DVec2, r: f64) -> Option<DVec2> {
+    let tol = (p.extent * 2e-3).max(0.05);
+    p.curves
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| c.circle.is_some_and(|o| (o.radius - r).abs() < 1e-3) && p.pieces.iter().any(|x| x.curve == *i && !x.hidden))
+        .filter_map(|(_, c)| {
+            let o = c.circle?;
+            let center = w.flat(o.center);
+            // Its centre is about r·√2 in from a square corner.
+            (center.distance(q) < r * 1.5 + tol && center.distance(q) > 1e-9).then(|| center + (q - center).normalize() * r)
+        })
+        .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)))
 }
 
 /// Does the view show the sketch's outline? A sketch whose geometry lies
 /// behind the part, or was cut away in a section, gives its dimensions to
 /// another view (a lug's sketch to the side view, not to a section that
 /// does not show the lug).
-fn sketch_seen(p: &Projection, w: &View, frame: &mendy_document::Frame, sk: &Sketch) -> bool {
+fn sketch_seen(p: &Projection, w: &View, frame: &mendy_document::Frame, sk: &Sketch, depth: Option<(f64, f64)>) -> bool {
     use mendy_document::sketch::EntityKind as E;
     let tol = (p.extent * 2e-3).max(0.05);
     let (mut all, mut seen) = (0, 0);
@@ -1261,7 +1331,12 @@ fn sketch_seen(p: &Projection, w: &View, frame: &mendy_document::Frame, sk: &Ske
         };
         for q in pts {
             all += 1;
-            if seen_near(p, w.flat(frame.to_world(q)), tol) {
+            let q = w.flat(frame.to_world(q));
+            let shows = match depth {
+                Some(d) => seen_at(p, w, q, tol, d),
+                None => seen_near(p, q, tol),
+            };
+            if shows {
                 seen += 1;
             }
         }
@@ -1301,7 +1376,7 @@ fn repeat_key(c: &mendy_document::sketch::Constraint) -> Option<(u8, i64)> {
 /// The dimensions of the part that this view can show, and where.
 /// With `holes`, only the Hole Wizard holes' callouts (put after all the
 /// dimensions, which they keep clear of); without, all else.
-pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec<ModelItem> {
+pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool, used: &[DimKey]) -> Vec<ModelItem> {
     let Some(shown) = s.views.get(&w.id) else { return vec![] };
     let a = At { w, k: sheet.scale_of(w), p: &shown.p };
     let mut out = vec![];
@@ -1320,14 +1395,20 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
     let paper = sheet.paper.size();
     let edge0 = sheet.margin() + 2.0;
     let mut obstacles: Vec<(DVec2, DVec2)> = vec![];
+    // The other views alone, which rows of dimensions keep out of.
+    let mut others: Vec<(DVec2, DVec2)> = vec![];
     for x in &sheet.views {
         let Some(sh) = s.views.get(&x.id) else { continue };
         let k = sheet.scale_of(x);
         let (p, q) = (x.to_sheet(sh.p.lo, k), x.to_sheet(sh.p.hi, k));
         // With the room under it for its name and scale.
         obstacles.push((p.min(q) - v(2.0, 12.0), p.max(q) + DVec2::splat(2.0)));
+        if x.id != w.id {
+            others.push((p.min(q) - v(2.0, 12.0), p.max(q) + DVec2::splat(2.0)));
+        }
     }
     obstacles.push((v(paper.x - sheet.margin() - 185.0, 0.0), v(paper.x, sheet.margin() + 65.0)));
+    others.push((v(paper.x - sheet.margin() - 185.0, 0.0), v(paper.x, sheet.margin() + 65.0)));
     for i in &sheet.items {
         // Notes on the sheet itself, by the room their lines take.
         if let (None, Kind::Note { text, size, .. }) = (i.view, &i.kind) {
@@ -1354,6 +1435,10 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                         obstacles.push((lo - DVec2::splat(1.0), hi + DVec2::splat(1.0)));
                     }
                 }
+                // A short one has its value out past an arrow.
+                for (tip, _) in &g.arrows {
+                    obstacles.push((*tip - v(12.0, 3.0), *tip + v(12.0, 3.0)));
+                }
             }
         }
         match words {
@@ -1374,12 +1459,15 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
         match &f.kind {
             FeatureKind::Sketch { sketch, .. } => {
                 let Some(frame) = s.out.frames.get(&f.id).filter(|fr| fr.normal().dot(n).abs() > 0.9999) else { continue };
-                if !sketch_seen(&shown.p, w, frame, sketch) {
+                if !sketch_seen(&shown.p, w, frame, sketch, sketch_depth(s, f.id, frame, n)) {
                     continue;
                 }
                 let mut first: Vec<((u8, i64), DimKey)> = vec![];
                 for (index, c) in mendy_document::equation::sketch_dims(sketch) {
                     let key = DimKey { feature: f.id, index };
+                    if used.contains(&key) {
+                        continue;
+                    }
                     let rk = repeat_key(&sketch.constraints[c].kind);
                     if let Some((_, k0)) = rk.and_then(|r| first.iter().find(|x| x.0 == r)) {
                         same.push((*k0, key));
@@ -1426,7 +1514,13 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                     continue;
                 }
                 spans.push(stretch);
+                // Given in another view already: its stretch still counts.
+                if used.contains(&DimKey { feature: f.id, index: 1 }) {
+                    continue;
+                }
                 let base = w.flat(fr.to_world(lo));
+                // Both ends of the dimension, along the axis.
+                let ends = [w.flat(fr.to_world(lo) + axis * (from - z0)), w.flat(fr.to_world(lo) + axis * (to - z0))];
                 // Beside the view, clear of its whole outline (not only of
                 // its own sketch, which may lie inside it), one after another.
                 let side = w.flat(fr.normal()).perp().normalize_or(DVec2::X);
@@ -1438,8 +1532,20 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                 // Lanes taken already on that side of the view.
                 let earlier = |away: DVec2| lanes.iter().filter(|d| d.dot(away) > 0.99).count();
                 // How far inside the sheet's frame this lane of dimensions would stay.
+                // Negative when it runs off the frame or into another view
+                // (from the view's outline out to the lane, and the text).
                 let margin = |away: DVec2| {
                     let p = w.to_sheet(base + away * (reach_of(away) + (20.0 + 9.0 * earlier(away) as f64) / a.k), a.k);
+                    // Where the lane goes, as it is placed below.
+                    let lane = reach_of(away) + (12.0 + 9.0 * earlier(away) as f64) / a.k;
+                    // From the view's outline out to the lane, along the
+                    // whole length it measures.
+                    let pts: Vec<DVec2> = ends.iter().flat_map(|e| [w.to_sheet(*e + away * lane, a.k), w.to_sheet(*e + away * reach_of(away), a.k)]).collect();
+                    let (lo, hi) = pts.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(l, h), q| (l.min(*q), h.max(*q)));
+                    let (lo, hi) = (lo - v(7.0, 3.0), hi + v(7.0, 3.0));
+                    if others.iter().any(|(l, h)| lo.x < h.x && l.x < hi.x && lo.y < h.y && l.y < hi.y) {
+                        return -1.0;
+                    }
                     (p.x - 15.0).min(p.y - 15.0).min(paper.x - 15.0 - p.x).min(paper.y - 15.0 - p.y)
                 };
                 let near = if reach_of(side) < reach_of(-side) { side } else { -side };
@@ -1449,7 +1555,8 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                     (true, true) => if earlier(-near) < earlier(near) { -near } else { near },
                     (true, false) => near,
                     (false, true) => -near,
-                    (false, false) => if margin(near) >= margin(-near) { near } else { -near },
+                    // No room on either side: another view gives it.
+                    (false, false) => continue,
                 };
                 let reach = reach_of(away);
                 let at = base + away * (reach + (12.0 + 9.0 * earlier(away) as f64) / a.k);
@@ -1473,6 +1580,9 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                 if let FeatureKind::Hole { sketch, params } = kind {
                     // One callout, on the first of its holes the view shows.
                     let (Some(sk), Some(fr), Some(first)) = (s.doc.sketch(*sketch), s.out.frames.get(sketch), keys.first()) else { continue };
+                    if used.contains(first) {
+                        continue;
+                    }
                     let r = params.diameter / 2.0;
                     let edge = sk.live_entities().filter_map(|(_, e)| if let mendy_document::sketch::EntityKind::Point { p } = e.kind { Some(w.flat(fr.to_world(sk.p(p)))) } else { None }).find_map(|c| {
                         shown.p.curves.iter().enumerate().find(|(i, x)| {
@@ -1510,20 +1620,32 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                         let inside = b.0.x > edge0 && b.0.y > edge0 && b.1.x < paper.x - edge0 && b.1.y < paper.y - edge0;
                         inside && !obstacles.iter().chain(&boxes).chain(&dims).any(|o| meets(*o, b))
                     };
+                    // Its leader kept off the other views if it can be, else
+                    // only its text clear.
                     let mut best: Option<(f64, DVec2)> = None;
-                    for d in [v(1.0, 0.6), v(-1.0, 0.6), v(1.0, -0.6), v(-1.0, -0.6), v(0.3, 1.0), v(0.3, -1.0)] {
-                        let d = d.normalize();
-                        for i in 1..80 {
-                            let t = 3.0 * i as f64;
-                            let tip = rim + d * t;
-                            // Leftwards, the text ends at the tip.
-                            let corner = if d.x < 0.0 { tip - v(wide, 0.0) } else { tip };
-                            if clear(span(corner)) {
-                                if best.is_none_or(|b| t < b.0) {
-                                    best = Some((t, corner));
+                    for over in [false, true] {
+                        for d in [v(1.0, 0.6), v(-1.0, 0.6), v(1.0, -0.6), v(-1.0, -0.6), v(0.3, 1.0), v(0.3, -1.0)] {
+                            let d = d.normalize();
+                            for i in 1..80 {
+                                let t = 3.0 * i as f64;
+                                let tip = rim + d * t;
+                                // Leftwards, the text ends at the tip.
+                                let corner = if d.x < 0.0 { tip - v(wide, 0.0) } else { tip };
+                                let steps = (t / 2.0).ceil();
+                                let crosses = (1..=steps as usize).map(|j| rim + d * (t * j as f64 / steps)).any(|q| others.iter().any(|(l, h)| q.x > l.x && q.x < h.x && q.y > l.y && q.y < h.y));
+                                if crosses && !over {
+                                    break;
                                 }
-                                break;
+                                if clear(span(corner)) {
+                                    if best.is_none_or(|b| t < b.0) {
+                                        best = Some((t, corner));
+                                    }
+                                    break;
+                                }
                             }
+                        }
+                        if best.is_some() {
+                            break;
                         }
                     }
                     let corner = best.map_or_else(|| w.to_sheet(beyond(&shown.p, center, a.k), a.k), |b| b.1);
@@ -1535,10 +1657,32 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
                 }
                 let tol = (shown.p.extent * 2e-3).max(0.05);
                 for (i, key) in keys.iter().enumerate() {
+                    if used.contains(key) {
+                        continue;
+                    }
                     let Some(d) = s.doc.dims().into_iter().find(|d| d.key == *key) else { continue };
                     let Some((spot, _)) = feature_dim(s, f, d.key.index, d.value) else { continue };
-                    let q = w.flat(spot);
-                    if !seen_near(&shown.p, q, tol) {
+                    let mut q = w.flat(spot);
+                    // A fillet or chamfer moves the edge in by its size.
+                    let size = if matches!(kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. }) { d.value.abs() } else { 0.0 };
+                    let depth = (spot.dot(n) - size, spot.dot(n) + size);
+                    if let FeatureKind::Fillet { edges, .. } = kind {
+                        // A fillet's radius where it shows round: a straight
+                        // edge seen end on, a round one where it is seen.
+                        let straight = edges.first().is_some_and(|e| (e.b - e.a).length() > 1e-6 && ((e.mid - e.a).cross(e.b - e.a)).length() < 1e-6 * (e.b - e.a).length_squared().max(1.0));
+                        if straight {
+                            let e = edges[0];
+                            if (e.b - e.a).normalize().dot(n).abs() < 0.9999 {
+                                continue;
+                            }
+                            match fillet_arc(&shown.p, w, q, d.value) {
+                                Some(on) => q = on,
+                                None => continue,
+                            }
+                        } else if !seen_at(&shown.p, w, q, tol + size, depth) {
+                            continue;
+                        }
+                    } else if !seen_at(&shown.p, w, q, tol + size, depth) {
                         continue;
                     }
                     let out_dir = (q - (shown.p.lo + shown.p.hi) / 2.0).normalize_or(DVec2::ONE);
@@ -1547,7 +1691,25 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool) -> Vec
             }
         }
     }
-    spread(&mut out, (shown.p.lo + shown.p.hi) / 2.0, a.k);
+    let middle = (shown.p.lo + shown.p.hi) / 2.0;
+    spread(&mut out, middle, a.k);
+    // A value over another view goes to the other side of its own view, or
+    // in towards it, until it is clear.
+    let meets = |o: &(DVec2, DVec2), p: DVec2| p.x - 7.0 < o.1.x && o.0.x < p.x + 7.0 && p.y - 2.5 < o.1.y && o.0.y < p.y + 2.5;
+    let over = |at: DVec2| {
+        let p = w.to_sheet(at, a.k);
+        others.iter().any(|o| meets(o, p))
+    };
+    for (key, at) in out.iter_mut() {
+        if holes.iter().any(|h| h.0 == *key) || !over(*at) {
+            continue;
+        }
+        let mirrored = [v(2.0 * middle.x - at.x, at.y), v(at.x, 2.0 * middle.y - at.y)];
+        let inward = (1..20).map(|i| *at + (middle - *at).normalize_or(DVec2::ZERO) * (2.0 * i as f64 / a.k));
+        if let Some(p) = mirrored.into_iter().chain(inward).find(|p| !over(*p)) {
+            *at = p;
+        }
+    }
     // Inside the sheet's frame, clear of its edge by a text's height or so.
     let paper = sheet.paper.size();
     let edge = sheet.margin() + 6.0;

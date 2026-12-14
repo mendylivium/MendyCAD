@@ -3,6 +3,7 @@
 pub mod ai;
 mod format;
 pub mod layout;
+mod palette;
 mod ui;
 
 use std::collections::HashMap;
@@ -119,6 +120,8 @@ pub struct Dwg {
     format: bool,
     /// The text of the chosen note wants the keyboard.
     focus: bool,
+    /// The Task Pane's View Palette.
+    palette: palette::Palette,
 }
 
 impl Dwg {
@@ -140,7 +143,7 @@ impl Dwg {
     }
 
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false, palette: Default::default() }
     }
 
     fn set_tool(&mut self, t: Tool) {
