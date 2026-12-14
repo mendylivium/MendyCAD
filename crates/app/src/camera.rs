@@ -322,7 +322,9 @@ pub fn navigate(
     let vp = layout.viewport.size().max(Vec2::ONE);
     // Zooming narrows the view angle instead of moving the eye, so the eye
     // never enters the model.
-    cam.eye = cad.perspective.then(|| {
+    // 3D Printing has its own, on at first.
+    let perspective = cad.print.as_ref().filter(|w| w.open).map_or(cad.perspective, |w| w.perspective);
+    cam.eye = perspective.then(|| {
         let in_front = (cam.target - pivot).dot(cam.forward()).max(0.0);
         (cad.model_extent() * 5.0 + in_front).max(vp.y * cam.scale / (2.0 * 22.5f32.to_radians().tan()))
     });

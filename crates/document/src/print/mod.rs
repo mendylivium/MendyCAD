@@ -273,9 +273,18 @@ impl Mesh {
 
     /// The colors of appearances on it, each once.
     pub fn look_colors(&self) -> Vec<[u8; 3]> {
-        let mut v: Vec<[u8; 3]> = self.looks.iter().flatten().copied().collect();
+        // Few colors, many triangles (asked for each frame): no sort of all.
+        let mut v: Vec<[u8; 3]> = vec![];
+        let mut last = None;
+        for c in self.looks.iter().flatten() {
+            if last != Some(*c) {
+                last = Some(*c);
+                if !v.contains(c) {
+                    v.push(*c);
+                }
+            }
+        }
         v.sort();
-        v.dedup();
         v
     }
 

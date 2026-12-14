@@ -320,6 +320,8 @@ pub struct Sliced {
     pub ranges: Vec<(f32, f32)>,
     /// The color of each filament it was sliced with.
     pub colours: Vec<[f32; 3]>,
+    /// The filaments of each layer, as bits (1 << filament).
+    pub tools: Vec<u32>,
 }
 
 /// Slicing on a thread.
@@ -493,7 +495,7 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     };
     if !input.slice {
         let _ = std::fs::remove_dir_all(&dir);
-        return Ok(Sliced { key: input.key, gcode: None, gcode_3mf: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone() });
+        return Ok(Sliced { key: input.key, gcode: None, gcode_3mf: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone(), tools: vec![] });
     }
     tell("Reading the G-code");
     let g = out.join("plate_1.gcode");
@@ -512,7 +514,8 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     let features = path.features();
     let ranges = super::ColorBy::ALL.iter().map(|c| path.range(|m| c.of(m))).collect();
     let gcode_3mf = Some(out.join("project.3mf")).filter(|p| input.gcode_3mf && p.is_file());
-    Ok(Sliced { key: input.key, gcode: Some(g), gcode_3mf, path, stats, project, features, ranges, colours: input.colours.clone() })
+    let tools = path.layer_tools();
+    Ok(Sliced { key: input.key, gcode: Some(g), gcode_3mf, path, stats, project, features, ranges, colours: input.colours.clone(), tools })
 }
 
 /// A short word on what the slicer is doing, from its notes.

@@ -150,6 +150,15 @@ pub struct Toolpath {
 }
 
 impl Toolpath {
+    /// The filaments laying the part in each layer, as bits (1 << tool);
+    /// moves without filament and the prime tower are left out.
+    pub fn layer_tools(&self) -> Vec<u32> {
+        self.layers
+            .iter()
+            .map(|l| self.moves[l.start.min(self.moves.len())..l.end.min(self.moves.len())].iter().filter(|m| m.feature != Feature::Travel && m.feature != Feature::PrimeTower).fold(0u32, |b, m| b | 1u32.checked_shl(m.tool as u32).unwrap_or(0)))
+            .collect()
+    }
+
     /// Which features are in it, in the order of the legend.
     pub fn features(&self) -> Vec<Feature> {
         let mut seen = [false; Feature::ALL.len()];
@@ -396,6 +405,9 @@ G2 X50 Y30 I5 J0 E0.6
         let t = read(";LAYER_CHANGE\n;Z:0.2\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nT1\nG1 X10 Y10 E2\nT255\nT1000\nG1 X0 Y10 E3\nT0\nG1 X0 Y0 E4\n");
         let tools: Vec<u8> = t.moves.iter().map(|m| m.tool).collect();
         assert_eq!(tools, vec![0, 1, 1, 0]);
+        assert_eq!(t.layer_tools(), [0b11]);
+        let two = read(";LAYER_CHANGE\n;Z:0.2\nG1 X0 Y0 E0\nG1 X10 Y0 E1\n;LAYER_CHANGE\n;Z:0.4\nT2\nG1 X10 Y10 E2\n");
+        assert_eq!(two.layer_tools(), [0b1, 0b100]);
     }
 
     #[test]

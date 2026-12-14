@@ -252,7 +252,8 @@ fn heads_up(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad) {
                         ui.radio_value(&mut cad.display, d, t);
                     }
                     ui.separator();
-                    ui.checkbox(&mut cad.perspective, "Perspective");
+                    // The plate's own: on at first, as slicers show it.
+                    ui.checkbox(&mut ws.perspective, "Perspective");
                 });
             });
         });
@@ -1117,64 +1118,93 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
     }
 }
 
-/// The colors of an item's appearances (Appearances in the model), under
-/// it in Parts on the Plate, each with the filament it is printed with: a
-/// part of several colors is printed so, as its faces are colored.
-fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs, id: u32) {
+/// "Filaments" of a part of several colors (its appearances in the model):
+/// a row for each color, and one for its faces of no appearance, each with
+/// the filament that prints it. The square shows that filament's color, as
+/// it will be printed; the small one at the left, the model's.
+fn filament_rows(ui: &mut egui::Ui, ws: &mut PrintWs, id: u32) {
     let Some(item) = ws.plate.item(id).cloned() else { return };
     let colors = ws.item_look_colors(&item);
-    if colors.is_empty() {
-        return;
-    }
-    let n = ws.filament_count();
+    let n = ws.filament_count().max(1);
     let names = ws.plate.filaments();
     let swatches: Vec<[f32; 3]> = (0..n).map(|i| ws.colour(i)).collect();
-    let own = item.filament.min(n.saturating_sub(1));
-    let mut change: Option<([u8; 3], Option<usize>)> = None;
-    for c in &colors {
-        let now = ws.look_filament(&item, *c);
-        let chosen = ws.look_chosen(&item, *c).is_some();
+    let mut rows: Vec<Option<[u8; 3]>> = colors.iter().map(|c| Some(*c)).collect();
+    if ws.plain_faces(&item) {
+        rows.push(None);
+    }
+    let mut change: Option<(Option<[u8; 3]>, usize)> = None;
+    for (k, row) in rows.iter().enumerate() {
+        let now = match row {
+            Some(c) => ws.look_filament(&item, *c).unwrap_or(item.filament),
+            None => item.filament,
+        }
+        .min(n - 1);
+        let auto = row.is_some_and(|c| ws.look_chosen(&item, c).is_none());
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add_space(26.0);
-            let (r, painter) = ui.allocate_painter(vec2(22.0, ROW), egui::Sense::hover());
-            painter.rect(r.rect.shrink2(vec2(1.0, 4.0)), 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
-            r.on_hover_text(format!("Faces of this color in the model (#{:02X}{:02X}{:02X})", c[0], c[1], c[2]));
-            let text = match now {
-                Some(f) => format!("{}  {}", f + 1, names.get(f).cloned().unwrap_or_default()),
-                None => format!("The part's filament ({})", own + 1),
-            };
-            let w = (ui.available_width() - if !chosen && now.is_some() { 16.0 } else { 0.0 }).max(60.0);
-            egui::ComboBox::from_id_salt(("print_look", id, *c)).width(w).truncate().selected_text(text).show_ui(ui, |ui| {
-                if ui.selectable_label(chosen && now.is_none(), format!("The part's filament ({})", own + 1)).clicked() {
-                    change = Some((*c, None));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let lw = label_width(ui.available_width());
+            let (r, resp) = ui.allocate_exact_size(vec2(lw, ROW), egui::Sense::hover());
+            let ink = ui.visuals().text_color();
+            if k == 0 {
+                ui.painter().text(pos2(r.left(), r.center().y), egui::Align2::LEFT_CENTER, "Filaments", egui::FontId::proportional(12.5), ink);
+            }
+            let tip = match row {
+                Some(c) => {
+                    let chip = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(14.0, 14.0));
+                    ui.painter().rect(chip, 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+                    // An arrow from the model's color to the filament's.
+                    let (y, x1) = (r.center().y, chip.right() + 4.0);
+                    let stroke = Stroke::new(1.2, ink.gamma_multiply(0.7));
+                    ui.painter().line_segment([pos2(x1, y), pos2(r.right() + 2.0, y)], stroke);
+                    ui.painter().line_segment([pos2(r.right() - 1.0, y - 3.0), pos2(r.right() + 2.0, y)], stroke);
+                    ui.painter().line_segment([pos2(r.right() - 1.0, y + 3.0), pos2(r.right() + 2.0, y)], stroke);
+                    format!("The faces of this color in the model (#{:02X}{:02X}{:02X}) are printed with the filament beside it.", c[0], c[1], c[2])
                 }
-                for f in 0..n {
-                    let r = ui.horizontal(|ui| {
-                        let (b, painter) = ui.allocate_painter(vec2(18.0, 16.0), egui::Sense::hover());
-                        painter.rect_filled(b.rect, 2.0, rgb(swatches[f]));
-                        number_on(&painter, b.rect, f, swatches[f]);
-                        ui.selectable_label(chosen && now == Some(f), names.get(f).cloned().unwrap_or_default())
-                    });
-                    if r.inner.clicked() {
-                        change = Some((*c, Some(f)));
+                None => {
+                    ui.painter().text(pos2(r.right() - 2.0, r.center().y), egui::Align2::RIGHT_CENTER, "Other faces", egui::FontId::proportional(11.5), ink.gamma_multiply(0.75));
+                    "The faces with no appearance in the model; also the part's filament (keys 1–9).".to_string()
+                }
+            };
+            resp.on_hover_text(tip);
+            field_box(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // The filament's color: what this is printed in.
+                let (b, _) = ui.allocate_exact_size(vec2(22.0, 18.0), egui::Sense::hover());
+                ui.painter().rect(b, 2.0, rgb(swatches[now]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+                number_on(ui.painter(), b, now, swatches[now]);
+                let text = names.get(now).cloned().unwrap_or_default();
+                let w = (ui.available_width() - 2.0).max(40.0);
+                let r = egui::ComboBox::from_id_salt(("print_item_filaments", id, k)).width(w).truncate().selected_text(text).show_ui(ui, |ui| {
+                    for f in 0..n {
+                        let r = ui.horizontal(|ui| {
+                            let (b, painter) = ui.allocate_painter(vec2(18.0, 16.0), egui::Sense::hover());
+                            painter.rect_filled(b.rect, 2.0, rgb(swatches[f]));
+                            number_on(&painter, b.rect, f, swatches[f]);
+                            ui.selectable_label(f == now && !auto, names.get(f).cloned().unwrap_or_default())
+                        });
+                        if r.inner.clicked() {
+                            change = Some((*row, f));
+                        }
                     }
+                });
+                if auto {
+                    r.response.on_hover_text("Found by its color: the filament nearest to it (or the part's). Choose one to keep it.");
                 }
             });
-            if !chosen && now.is_some() {
-                ui.label(RichText::new("~").weak()).on_hover_text("Taken by its color: the filament nearest to it. Choose one to keep it.");
-            }
         });
     }
-    if let Some((c, f)) = change {
-        ws.set_look_filament(id, c, f);
+    if let Some((row, f)) = change {
+        match row {
+            Some(c) => ws.set_look_filament(id, c, Some(f)),
+            None => ws.set_filament(&[id], f),
+        }
     }
     let missing = colors.iter().filter(|c| ws.look_chosen(&item, **c).is_none() && ws.look_filament(&item, **c).is_none()).count();
     if missing > 0 && n < doc::MAX_FILAMENTS {
         ui.horizontal(|ui| {
-            ui.add_space(26.0);
+            ui.add_space(label_width(ui.available_width()) + 4.0);
             let r = ui.add(egui::Button::new(RichText::new(format!("+  Add Filaments for {missing} Color{}", if missing == 1 { "" } else { "s" })).size(12.0)).min_size(vec2(0.0, ROW - 4.0)));
-            if r.on_hover_text("A filament of each color of this part that has none yet (the preset of the last filament, in that color).").clicked() {
+            if r.on_hover_text("A filament of each color of this part that has none yet, in that color (the preset of the last filament).").clicked() {
                 ws.add_look_filaments_of(Some(id));
             }
         });
@@ -1690,9 +1720,12 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
             ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(229, 241, 251));
         }
         crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), Icon::Part, true);
-        if ws.filament_count() > 1 {
-            let f = ws.plate.item(*id).map_or(0, |i| i.filament);
-            swatch(ui, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(18.0, 16.0)), ws, f);
+        // The filaments it is printed with (several for a part of several colors).
+        let used = ws.plate.item(*id).map(|i| ws.item_filaments(i)).unwrap_or_default();
+        if ws.filament_count() > 1 || used.len() > 1 {
+            for (k, f) in used.iter().rev().take(6).enumerate() {
+                swatch(ui, Rect::from_center_size(pos2(rect.right() - 12.0 - 20.0 * k as f32, rect.center().y), vec2(18.0, 16.0)), ws, *f);
+            }
         }
         let ink = if *off { WARN } else { Color32::from_rgb(30, 32, 36) };
         let text = if *off { format!("{name}   (off the bed)") } else { name.clone() };
@@ -1716,8 +1749,6 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
             }
             item_actions(ui, ws);
         });
-        // A part of several colors: its colors, each with its filament.
-        look_colors(ui, ws, *id);
     }
     if items.is_empty() {
         ui.label(RichText::new("Nothing on the plate. Add Part puts one on it.").weak());
@@ -1749,7 +1780,11 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
         ws.touch();
     }
     let n = ws.filament_count();
-    if n > 1 {
+    // A part of several colors: a filament for each.
+    let colored = ids.len() == 1 && ws.plate.item(ids[0]).is_some_and(|i| !ws.item_look_colors(i).is_empty());
+    if colored {
+        filament_rows(ui, ws, ids[0]);
+    } else if n > 1 {
         let first = ws.plate.item(ids[0]).map_or(0, |i| i.filament);
         let same = ids.iter().all(|id| ws.plate.item(*id).is_none_or(|i| i.filament == first));
         let mut pick = None;
@@ -2250,6 +2285,7 @@ fn layer_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
         return;
     }
     let zs: Vec<f32> = s.path.layers.iter().map(|l| l.z).collect();
+    let (tools, colours) = (s.tools.clone(), s.colours.clone());
     let r = Rect::from_min_max(pos2(vp.right() - 70.0, vp.top() + 40.0), pos2(vp.right() - 12.0, vp.bottom() - 70.0));
     if r.height() < 60.0 {
         return;
@@ -2261,9 +2297,43 @@ fn layer_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
         let y_of = |l: usize| bottom - (bottom - top) * if n > 1 { l as f32 / (n - 1) as f32 } else { 1.0 };
         let l_of = |y: f32| (((bottom - y) / (bottom - top)).clamp(0.0, 1.0) * (n - 1) as f32).round() as usize;
         let p = ui.painter();
-        p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(4.0, Color32::from_rgb(200, 203, 208)));
         let (lo, hi) = ws.layers;
-        p.line_segment([pos2(x, y_of(lo)), pos2(x, y_of(hi))], Stroke::new(4.0, ACCENT));
+        // Printed in more than one filament: the bar in the color of each
+        // layer's filaments (side by side where a layer has several), a
+        // mark where the color changes, dim outside the layers shown.
+        let several = tools.iter().fold(0u32, |a, b| a | b).count_ones() > 1;
+        if several && tools.len() == n {
+            let colour = |f: u32| colours.get(f as usize).map_or(Color32::GRAY, |c| rgb(*c));
+            let step = if n > 1 { (bottom - top) / (n - 1) as f32 } else { 0.0 };
+            let mut l = 0;
+            while l < n {
+                let mut e = l;
+                while e + 1 < n && tools[e + 1] == tools[l] {
+                    e += 1;
+                }
+                let fs: Vec<u32> = (0..32).filter(|f| tools[l] & (1 << f) != 0).collect();
+                let (y0, y1) = (y_of(e) - step / 2.0, y_of(l) + step / 2.0);
+                let w = 6.0 / fs.len().max(1) as f32;
+                for (k, f) in fs.iter().enumerate() {
+                    let shown = e >= lo && l <= hi;
+                    let c = colour(*f);
+                    let c = if shown { c } else { c.gamma_multiply(0.35) };
+                    p.rect_filled(Rect::from_min_max(pos2(x - 3.0 + w * k as f32, y0.max(top - 1.0)), pos2(x - 3.0 + w * (k + 1) as f32, y1.min(bottom + 1.0))), 0.0, c);
+                }
+                if l > 0 && tools[l] != 0 && tools[l - 1] != 0 {
+                    let y = (y_of(l) + y_of(l - 1)) / 2.0;
+                    p.line_segment([pos2(x - 8.0, y), pos2(x + 8.0, y)], Stroke::new(1.5, Color32::from_rgb(40, 44, 52)));
+                    if resp.hover_pos().is_some_and(|q| (q.y - y).abs() < 4.0) {
+                        let names = |b: u32| (0..32).filter(|f| b & (1 << f) != 0).map(|f| (f + 1).to_string()).collect::<Vec<_>>().join("+");
+                        resp.clone().on_hover_text(format!("Layer {} ({:.2} mm): filament {} to {}", l + 1, zs.get(l).copied().unwrap_or(0.0), names(tools[l - 1]), names(tools[l])));
+                    }
+                }
+                l = e + 1;
+            }
+        } else {
+            p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(4.0, Color32::from_rgb(200, 203, 208)));
+            p.line_segment([pos2(x, y_of(lo)), pos2(x, y_of(hi))], Stroke::new(4.0, ACCENT));
+        }
         for (l, big) in [(lo, false), (hi, true)] {
             let y = y_of(l);
             p.circle(pos2(x, y), if big { 7.0 } else { 6.0 }, Color32::WHITE, Stroke::new(2.0, ACCENT));

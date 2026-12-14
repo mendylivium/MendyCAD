@@ -110,6 +110,8 @@ pub struct Drag {
 
 pub struct PrintWs {
     pub open: bool,
+    /// The plate is seen in perspective (its own choice, on at first).
+    pub perspective: bool,
     /// Which document it belongs to.
     pub owner: String,
     pub plate: Plate,
@@ -601,6 +603,28 @@ impl PrintWs {
         v
     }
 
+    /// Has the item faces of no appearance (printed with its own filament)?
+    pub fn plain_faces(&self, item: &Item) -> bool {
+        self.mesh(item).is_some_and(|m| m.looks.len() < m.triangles.len() || m.looks.iter().any(Option::is_none))
+    }
+
+    /// The filaments an item is printed with, each once: its own first when
+    /// some of its faces have no appearance, then those of its colors.
+    pub fn item_filaments(&self, item: &Item) -> Vec<usize> {
+        let last = self.filament_count().max(1) - 1;
+        let mut v = vec![];
+        if self.plain_faces(item) || self.mesh(item).is_none() {
+            v.push(item.filament.min(last));
+        }
+        for c in self.item_look_colors(item) {
+            let f = self.look_filament(item, c).unwrap_or(item.filament).min(last);
+            if !v.contains(&f) {
+                v.push(f);
+            }
+        }
+        v
+    }
+
     /// The colors of the appearances of one item, each once.
     pub fn item_look_colors(&self, item: &Item) -> Vec<[u8; 3]> {
         self.mesh(item).map(|m| m.look_colors()).unwrap_or_default()
@@ -971,6 +995,7 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     let old = cad.print.take().filter(|w| w.owner == key);
     let mut ws = PrintWs {
         open: true,
+        perspective: old.as_ref().map_or(true, |o| o.perspective),
         owner: key,
         plate,
         meshes,
@@ -1286,7 +1311,7 @@ fn plate_mesh(ws: &PrintWs, display: DisplayStyle) -> Mesh {
                 _ if plain && !off => [1.0; 4],
                 Some(l) if !off => *l,
                 // Its faces of no appearance: the part's filament too.
-                None if !off && !by_look.is_empty() && !ws.selected.contains(&item.id) => own,
+                None if !off && !by_look.is_empty() => own,
                 _ => c,
             };
             for v in p {
