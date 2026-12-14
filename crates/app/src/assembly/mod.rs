@@ -857,7 +857,26 @@ impl Asm {
         let mut errors = HashMap::new();
         let (ties, owners) = self.ties(&index, &bodies, &mut errors);
         let pulls: Vec<Pull> = pull.into_iter().filter_map(|(c, at, to, view)| Some(Pull { body: *index.get(&c)?, at, to, view, firm: false })).collect();
-        let left = solve(&mut bodies, &ties, &pulls);
+        // A new mate moves the component of the first pick, as in
+        // SolidWorks: the second one stays where it is, if it can.
+        let mut held = None;
+        if let (None, Some(still)) = (pull, self.new_mate_holds()) {
+            let mut tried = bodies.clone();
+            for (id, b) in ids.iter().zip(tried.iter_mut()) {
+                b.fixed |= id.0 == still;
+            }
+            let left = solve(&mut tried, &ties, &pulls);
+            if left.iter().all(|e| *e < HOLDS) {
+                for (b, t) in bodies.iter_mut().zip(tried) {
+                    b.pose = t.pose;
+                }
+                held = Some(left);
+            }
+        }
+        let left = match held {
+            Some(left) => left,
+            None => solve(&mut bodies, &ties, &pulls),
+        };
         let fine = left.iter().all(|e| *e < HOLDS);
         if !fine {
             // Of those that failed, the newest are the likeliest to be wrong.
@@ -877,6 +896,17 @@ impl Asm {
         }
         self.errors = errors;
         fine
+    }
+
+    /// The component of the second pick of a mate being made, which the
+    /// first pick's component moves to.
+    fn new_mate_holds(&self) -> Option<u32> {
+        let Some(Pm { draft: Draft::Mate(d), .. }) = &self.pm else { return None };
+        if d.editing.is_some() {
+            return None;
+        }
+        let (a, b, _) = chosen(d)?;
+        (a.comp != b.comp).then_some(b.comp?)
     }
 
     // ---- commands with a PropertyManager ----
@@ -959,7 +989,10 @@ impl Asm {
         let mut t = Tie { align: d.align, flip: d.flip, value: d.value, ..probe(ga, gb, d.kind) };
         if !d.chosen {
             let round = |g: &Geom| matches!(g, Geom::Cylinder(..) | Geom::Sphere(..));
-            let order = if round(&ga) && round(&gb) { [MateKind::Concentric, MateKind::Coincident, MateKind::Tangent] } else if round(&ga) != round(&gb) && matches!((ga, gb), (Geom::Plane(..), _) | (_, Geom::Plane(..))) { [MateKind::Tangent, MateKind::Coincident, MateKind::Concentric] } else { [MateKind::Coincident, MateKind::Concentric, MateKind::Tangent] };
+            // A cylinder with a circular edge: Concentric comes first, as
+            // with two cylinders (as in SolidWorks).
+            let circle = |g: &Geom| matches!(g, Geom::Circle(..));
+            let order = if (round(&ga) || circle(&ga)) && (round(&gb) || circle(&gb)) && !(circle(&ga) && circle(&gb)) { [MateKind::Concentric, MateKind::Coincident, MateKind::Tangent] } else if round(&ga) != round(&gb) && matches!((ga, gb), (Geom::Plane(..), _) | (_, Geom::Plane(..))) { [MateKind::Tangent, MateKind::Coincident, MateKind::Concentric] } else { [MateKind::Coincident, MateKind::Concentric, MateKind::Tangent] };
             if let Some(k) = order.into_iter().find(|k| Tie { kind: *k, ..t.clone() }.suits()) {
                 d.kind = k;
             }

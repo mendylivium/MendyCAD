@@ -621,6 +621,10 @@ pub struct Cad {
     pub lent: bool,
     /// A preview being worked out on another thread, since when.
     pub previewing: Option<bevy::platform::time::Instant>,
+    /// OK was pressed while the preview still showed older values (a
+    /// number typed and not yet taken): the command ends once it shows
+    /// these, so that it is judged on what was typed.
+    pub pm_ok_pending: Option<bevy::platform::time::Instant>,
     /// The document was opened and is not built yet.
     pub opening: bool,
     pub offset_cap: bool,
@@ -838,6 +842,7 @@ impl Default for Cad {
             loading: None,
             lent: false,
             previewing: None,
+            pm_ok_pending: None,
             opening: false,
             offset_cap: false,
             offset_cap_arcs: true,

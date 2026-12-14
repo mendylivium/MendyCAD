@@ -68,6 +68,12 @@ pub struct Item {
     /// Which filament it is printed with: 0 is the first.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub filament: usize,
+    /// The filament each color of its appearances is printed with
+    /// ("#RRGGBB" to 0 the first). A color not here: the plate's (files
+    /// before colors were chosen per part), else a filament of that color,
+    /// else the item's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<String, usize>,
 }
 
 fn one() -> f64 {
@@ -77,6 +83,9 @@ fn one() -> f64 {
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
+
+/// In `Item::looks`: the color is printed with the item's own filament.
+pub const PART_FILAMENT: usize = usize::MAX;
 
 /// Most filaments a plate may have (four AMS units of four).
 pub const MAX_FILAMENTS: usize = 16;
@@ -151,6 +160,7 @@ impl Plate {
             if i.filament >= loaded.len() {
                 i.filament = 0;
             }
+            i.looks.retain(|_, f| *f < loaded.len() || *f == PART_FILAMENT);
         }
         self.looks.retain(|_, f| *f < loaded.len());
         true
@@ -189,15 +199,17 @@ impl Plate {
         if n < self.ams.len() {
             self.ams.remove(n);
         }
+        // Colors of the filament taken away are printed with the part's.
+        let less = |looks: &mut BTreeMap<String, usize>| *looks = std::mem::take(looks).into_iter().filter(|(_, f)| *f != n).map(|(c, f)| (c, if f > n && f != PART_FILAMENT { f - 1 } else { f })).collect();
         for i in &mut self.items {
             if i.filament == n {
                 i.filament = 0;
             } else if i.filament > n {
                 i.filament -= 1;
             }
+            less(&mut i.looks);
         }
-        // Colors of the filament taken away are printed with the part's.
-        self.looks = std::mem::take(&mut self.looks).into_iter().filter(|(_, f)| *f != n).map(|(c, f)| (c, if f > n { f - 1 } else { f })).collect();
+        less(&mut self.looks);
         true
     }
 }
@@ -485,7 +497,7 @@ mod tests {
     }
 
     fn item() -> Item {
-        Item { id: 1, name: "Cube".into(), source: Source::Body(0), pose: Pose::default(), scale: 1.0, filament: 0 }
+        Item { id: 1, name: "Cube".into(), source: Source::Body(0), pose: Pose::default(), scale: 1.0, filament: 0, looks: Default::default() }
     }
 
     #[test]
@@ -542,9 +554,11 @@ mod tests {
         assert_eq!(text.matches("paint_color=\"0C\"").count(), 2, "{text}");
         assert_eq!(text.matches("paint_color=\"8\"").count(), 10);
         // Taking filament 3 away: its color goes back to the part's.
+        it.looks = [("#0000FF".to_string(), 2), ("#00FF00".to_string(), 1), ("#FFFFFF".to_string(), PART_FILAMENT)].into();
         let mut plate = Plate { items: vec![it], more_filaments: vec!["A".into(), "B".into()], looks: [("#FF0000".to_string(), 2)].into(), ..Default::default() };
         assert!(plate.remove_filament(2));
         assert!(plate.looks.is_empty());
+        assert_eq!(plate.items[0].looks, [("#00FF00".to_string(), 1), ("#FFFFFF".to_string(), PART_FILAMENT)].into());
     }
 
     #[test]

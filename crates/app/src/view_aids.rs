@@ -158,15 +158,15 @@ const FACES: [(Vec3, Vec3, &str, StdView); 6] = [
 ];
 
 /// The view cube in the lower left of the viewport, with the axes of the
-/// reference triad coming out of it, turned as the model is. A click on a
-/// face looks at it.
+/// reference triad along its edges from its back left bottom corner, turned
+/// as the model is. A click on a face looks at it.
 pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut Cad) {
     if !crate::prefs::get().view_cube || vp.width() < 260.0 || vp.height() < 220.0 {
         return;
     }
     let size = 27.0;
     let c = pos2(vp.left() + 82.0, vp.bottom() - 82.0);
-    let area = egui::Rect::from_center_size(c, egui::Vec2::splat(size * 5.4));
+    let area = egui::Rect::from_center_size(c, egui::Vec2::splat(size * 6.0));
     egui::Area::new(egui::Id::new("view_cube")).fixed_pos(area.min).order(egui::Order::Middle).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(area.size(), egui::Sense::click());
         let p = ui.painter_at(rect);
@@ -175,23 +175,31 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
             let v = inv * w;
             c + vec2(v.x, -v.y) * size
         };
-        // The axes, red X, green Y, blue Z as on the triad: those going away
-        // are drawn first, the cube hides them where it is in front.
+        // The axes, red X, green Y, blue Z as on the triad, from the back
+        // left bottom corner of the cube along its edges and out past it.
+        // Where an edge is hidden, or the part past the cube goes away, it is
+        // drawn first, and the cube covers it where it is in front.
         let axes = [(Vec3::X, Color32::from_rgb(220, 40, 40), "X"), (Vec3::Y, Color32::from_rgb(40, 170, 40), "Y"), (Vec3::Z, Color32::from_rgb(40, 80, 230), "Z")];
-        let axis = |a: Vec3, col: Color32, l: &str, from: f32| {
+        let corner = Vec3::splat(-1.0);
+        let seen = |n: Vec3| (inv * n).z > 0.02;
+        let axis = |a: Vec3, col: Color32, l: &str, edge: bool, out: bool| {
             // Seen end on it is only a dot, and would cover a label.
             if (inv * a).truncate().length() < 0.25 {
                 return;
             }
-            let tip = to_screen(a * 2.0);
-            p.line_segment([to_screen(a * from), tip], Stroke::new(2.0, col));
-            let out = (tip - c).normalized();
-            p.text(tip + out * 7.0, egui::Align2::CENTER_CENTER, l, FontId::proportional(11.0), col);
-        };
-        for (a, col, l) in axes {
-            if (inv * a).z < 0.0 {
-                axis(a, col, l, 0.0);
+            let (o, end, tip) = (to_screen(corner), to_screen(corner + a * 2.0), to_screen(corner + a * 3.0));
+            if edge {
+                p.line_segment([o, end], Stroke::new(2.0, col));
             }
+            if out {
+                p.line_segment([end, tip], Stroke::new(2.0, col));
+                p.text(tip + (tip - o).normalized() * 7.0, egui::Align2::CENTER_CENTER, l, FontId::proportional(11.0), col);
+            }
+        };
+        // The faces beside each axis's edge: the other two at the corner.
+        let edge_seen = |a: Vec3| [Vec3::X, Vec3::Y, Vec3::Z].into_iter().filter(|b| *b != a).any(|b| seen(-b));
+        for (a, col, l) in axes {
+            axis(a, col, l, !edge_seen(a), (inv * a).z < 0.0);
         }
         let hover = resp.hover_pos();
         let mut hit = None;
@@ -220,11 +228,9 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
                 p.add(egui::epaint::TextShape::new(at, galley, Color32::from_rgb(20, 24, 30)).with_angle(angle));
             }
         }
-        // Those coming nearer start where they leave the cube.
+        // Edges in sight, and the parts past the cube coming nearer.
         for (a, col, l) in axes {
-            if (inv * a).z >= 0.0 {
-                axis(a, col, l, 1.0);
-            }
+            axis(a, col, l, edge_seen(a), (inv * a).z >= 0.0);
         }
         if let Some(v) = hit {
             resp.clone().on_hover_text(format!("{} view", v.label()));

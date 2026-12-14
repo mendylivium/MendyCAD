@@ -3498,7 +3498,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     // Keep any picks that happened elsewhere this frame.
     cad.pm = Some(pm);
     if ok {
-        commands::commit_pm(cad);
+        commands::ok_pm(cad);
     } else if cancel {
         commands::cancel_pm(cad);
     }
@@ -4818,7 +4818,7 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
             ui.spacing_mut().item_spacing.x = 4.0;
             if in_pm {
                 if icon_button(ui, Icon::Check, 30.0, None, false, true, "OK").clicked() {
-                    commands::commit_pm(cad);
+                    commands::ok_pm(cad);
                 }
                 if icon_button(ui, Icon::Cross, 30.0, None, false, true, "Cancel").clicked() {
                     commands::cancel_pm(cad);
@@ -5392,7 +5392,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             }
             if cad.pm.is_some() {
                 if item(ui, "OK") {
-                    commands::commit_pm(cad);
+                    commands::ok_pm(cad);
                 }
                 if item(ui, "Cancel") {
                     commands::cancel_pm(cad);

@@ -215,8 +215,9 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             if picked.is_empty() && cad.out.bodies.len() == 1 {
                 picked.push(0);
             }
-            // Like SolidWorks, every distance starts at zero.
-            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).filter(|m| !m.surface).collect(), copy: true, count: 1, delta: DVec3::ZERO, origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
+            // Like SolidWorks, every distance starts at zero, and the bodies
+            // are moved (Copy unchecked).
+            FeatureKind::CopyBody { bodies: picked.into_iter().filter_map(|b| cad.body_mark(b)).filter(|m| !m.surface).collect(), copy: false, count: 1, delta: DVec3::ZERO, origin: DVec3::ZERO, angles_deg: DVec3::ZERO }
         }
         CadCmd::Helix => FeatureKind::Helix { sketch: sketch.unwrap_or(NO_SKETCH), pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: true },
         CadCmd::SweepBoss | CadCmd::SweepCut => {
@@ -361,6 +362,7 @@ pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
 
 pub fn cancel_pm(cad: &mut Cad) {
     cad.pm = None;
+    cad.pm_ok_pending = None;
     cad.preview_tool = None;
     cad.preview_lines.clear();
     cad.needs_rebuild = true;
@@ -369,6 +371,18 @@ pub fn cancel_pm(cad: &mut Cad) {
     if let Some(id) = cad.pm_from_sketch.take().filter(|id| cad.doc.get(*id).is_some()) {
         edit_sketch(cad, id);
     }
+}
+
+/// OK in a command's panel. A number typed and taken in the same click
+/// (or a preview still on its way) leaves the preview and its error behind
+/// what is in the panel: the command ends once they have caught up.
+pub fn ok_pm(cad: &mut Cad) {
+    let Some(pm) = &cad.pm else { return };
+    if (pm.preview_dirty || cad.previewing.is_some()) && !cad.in_assembly() {
+        cad.pm_ok_pending.get_or_insert_with(bevy::platform::time::Instant::now);
+        return;
+    }
+    commit_pm(cad);
 }
 
 pub fn commit_pm(cad: &mut Cad) {
@@ -927,6 +941,18 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     cad.lent = busy;
     if busy {
         return;
+    }
+    // OK pressed before the preview caught up with what was typed: done
+    // now that it has (or after a while, whatever it shows).
+    if let Some(since) = cad.pm_ok_pending {
+        match &cad.pm {
+            None => cad.pm_ok_pending = None,
+            Some(pm) if !pm.preview_dirty || since.elapsed().as_secs_f32() > 3.0 => {
+                cad.pm_ok_pending = None;
+                commit_pm(&mut cad);
+            }
+            Some(_) => {}
+        }
     }
     // A command is open: the model is built as it always was, without the
     // window of a long build (an opening that ended under it is done).
@@ -1530,10 +1556,9 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
         Ok(mut doc) => {
             crate::bodies::refresh(&mut doc, file.path.as_deref().and_then(|p| p.parent()), 0);
             fresh_doc(cad);
-            if file.path.is_none() {
-                // It will be saved under the name it has in the browser.
-                doc.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
-            }
+            // Named as its file is (renamed outside, or kept in the browser
+            // under this name), not as it was when last saved.
+            doc.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
             cad.doc = doc;
             cad.path = file.path;
             cad.recent_note = true;

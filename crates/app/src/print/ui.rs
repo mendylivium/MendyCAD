@@ -1115,36 +1115,38 @@ fn filaments(ui: &mut egui::Ui, ws: &mut PrintWs) {
     if n > 1 {
         ui.add(egui::Label::new(RichText::new("Select parts and press 1–9 to print them with that filament.").size(11.0).color(Color32::from_rgb(110, 116, 128))).wrap());
     }
-    look_colors(ui, ws);
 }
 
-/// The colors of the model's appearances (Appearances in the model), each
-/// with the filament it is printed with: a part of several colors is
-/// printed so, as its faces are colored.
-fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
-    let colors = ws.look_colors();
+/// The colors of an item's appearances (Appearances in the model), under
+/// it in Parts on the Plate, each with the filament it is printed with: a
+/// part of several colors is printed so, as its faces are colored.
+fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs, id: u32) {
+    let Some(item) = ws.plate.item(id).cloned() else { return };
+    let colors = ws.item_look_colors(&item);
     if colors.is_empty() {
         return;
     }
-    ui.add_space(6.0);
-    ui.label(RichText::new("Colors of the model").strong().size(12.0)).on_hover_text("The colors of the appearances on the faces and bodies of the model (Appearances). Each is printed with the filament beside it; one with none, with the part's filament.");
     let n = ws.filament_count();
     let names = ws.plate.filaments();
     let swatches: Vec<[f32; 3]> = (0..n).map(|i| ws.colour(i)).collect();
+    let own = item.filament.min(n.saturating_sub(1));
     let mut change: Option<([u8; 3], Option<usize>)> = None;
     for c in &colors {
-        let now = ws.look_filament(*c);
-        let chosen = ws.plate.looks.contains_key(&format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
-        split_row(ui, |ui| {
-            let (r, painter) = ui.allocate_painter(vec2(26.0, ROW), egui::Sense::hover());
-            painter.rect(r.rect.shrink2(vec2(1.0, 3.0)), 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
-            r.on_hover_text(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]));
+        let now = ws.look_filament(&item, *c);
+        let chosen = ws.look_chosen(&item, *c).is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(26.0);
+            let (r, painter) = ui.allocate_painter(vec2(22.0, ROW), egui::Sense::hover());
+            painter.rect(r.rect.shrink2(vec2(1.0, 4.0)), 2.0, Color32::from_rgb(c[0], c[1], c[2]), Stroke::new(1.0, Color32::from_rgb(120, 126, 138)), egui::StrokeKind::Inside);
+            r.on_hover_text(format!("Faces of this color in the model (#{:02X}{:02X}{:02X})", c[0], c[1], c[2]));
             let text = match now {
                 Some(f) => format!("{}  {}", f + 1, names.get(f).cloned().unwrap_or_default()),
-                None => "The part's filament".into(),
+                None => format!("The part's filament ({})", own + 1),
             };
-            egui::ComboBox::from_id_salt(("print_look", *c)).width(ui.available_width()).truncate().selected_text(text).show_ui(ui, |ui| {
-                if ui.selectable_label(now.is_none(), "The part's filament").clicked() {
+            let w = (ui.available_width() - if !chosen && now.is_some() { 16.0 } else { 0.0 }).max(60.0);
+            egui::ComboBox::from_id_salt(("print_look", id, *c)).width(w).truncate().selected_text(text).show_ui(ui, |ui| {
+                if ui.selectable_label(chosen && now.is_none(), format!("The part's filament ({})", own + 1)).clicked() {
                     change = Some((*c, None));
                 }
                 for f in 0..n {
@@ -1152,7 +1154,7 @@ fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
                         let (b, painter) = ui.allocate_painter(vec2(18.0, 16.0), egui::Sense::hover());
                         painter.rect_filled(b.rect, 2.0, rgb(swatches[f]));
                         number_on(&painter, b.rect, f, swatches[f]);
-                        ui.selectable_label(now == Some(f), names.get(f).cloned().unwrap_or_default())
+                        ui.selectable_label(chosen && now == Some(f), names.get(f).cloned().unwrap_or_default())
                     });
                     if r.inner.clicked() {
                         change = Some((*c, Some(f)));
@@ -1160,19 +1162,22 @@ fn look_colors(ui: &mut egui::Ui, ws: &mut PrintWs) {
                 }
             });
             if !chosen && now.is_some() {
-                ui.label(RichText::new("~").weak()).on_hover_text("Taken by its color: the filament nearest to it.");
+                ui.label(RichText::new("~").weak()).on_hover_text("Taken by its color: the filament nearest to it. Choose one to keep it.");
             }
-        }, |_| {});
+        });
     }
     if let Some((c, f)) = change {
-        ws.set_look_filament(c, f);
+        ws.set_look_filament(id, c, f);
     }
-    let missing = colors.iter().filter(|c| ws.look_filament(**c).is_none()).count();
+    let missing = colors.iter().filter(|c| ws.look_chosen(&item, **c).is_none() && ws.look_filament(&item, **c).is_none()).count();
     if missing > 0 && n < doc::MAX_FILAMENTS {
-        let r = ui.add(egui::Button::new(RichText::new(format!("+  Add Filaments for {missing} Color{}", if missing == 1 { "" } else { "s" })).size(12.0)).min_size(vec2(0.0, ROW)));
-        if r.on_hover_text("A filament of each color that has none yet (the preset of the last filament, in that color).").clicked() {
-            ws.add_look_filaments();
-        }
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            let r = ui.add(egui::Button::new(RichText::new(format!("+  Add Filaments for {missing} Color{}", if missing == 1 { "" } else { "s" })).size(12.0)).min_size(vec2(0.0, ROW - 4.0)));
+            if r.on_hover_text("A filament of each color of this part that has none yet (the preset of the last filament, in that color).").clicked() {
+                ws.add_look_filaments_of(Some(id));
+            }
+        });
     }
 }
 
@@ -1711,6 +1716,8 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
             }
             item_actions(ui, ws);
         });
+        // A part of several colors: its colors, each with its filament.
+        look_colors(ui, ws, *id);
     }
     if items.is_empty() {
         ui.label(RichText::new("Nothing on the plate. Add Part puts one on it.").weak());

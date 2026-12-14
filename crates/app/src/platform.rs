@@ -141,9 +141,15 @@ pub fn wake() {
 
 /// Ask for a file to open; it comes to `receive`.
 pub fn open(pick: Pick) {
-    // For tests of the real window: the file that would be picked.
+    // For tests of the real window: the file that would be picked, or
+    // several (a|b|c), one for each time a file is asked for.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = std::env::var("MENDY_PICK").ok().map(PathBuf::from) {
+    if let Some(path) = std::env::var("MENDY_PICK").ok().map(|all| {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let list: Vec<&str> = all.split('|').collect();
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PathBuf::from(list[n.min(list.len() - 1)])
+    }) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let text = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
         deliver(Opened { pick, name, path: Some(path), text, bytes: None });

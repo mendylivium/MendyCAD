@@ -7,7 +7,6 @@ use mendy_document::text::{DEFAULT_FONT, FONTS};
 /// Pixels per capital height in the pictures.
 const CAP: f64 = 15.0;
 const ROW: f32 = 30.0;
-const INK: Color32 = Color32::from_rgb(38, 42, 50);
 
 /// The name of a font written in that font, as a picture; cached.
 fn preview(ctx: &egui::Context, font: &str) -> Option<TextureHandle> {
@@ -59,7 +58,8 @@ fn raster(polys: &[Vec<DVec2>]) -> Option<egui::ColorImage> {
         }
     }
     let full = (S * S) as f32;
-    let pixels: Vec<Color32> = cover.into_iter().map(|c| Color32::from_rgba_unmultiplied(INK.r(), INK.g(), INK.b(), ((c as f32 / full).min(1.0) * 255.0) as u8)).collect();
+    // White, tinted with the theme's text color when drawn.
+    let pixels: Vec<Color32> = cover.into_iter().map(|c| Color32::from_rgba_unmultiplied(255, 255, 255, ((c as f32 / full).min(1.0) * 255.0) as u8)).collect();
     Some(egui::ColorImage::new([w, h], pixels))
 }
 
@@ -85,7 +85,7 @@ fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
     ui.painter().rect(r, 2.0, v.extreme_bg_color, v.widgets.inactive.bg_stroke, egui::StrokeKind::Inside);
     draw_font(ui, r, font);
     let arrow = if open { "⏶" } else { "⏷" };
-    ui.painter().text(pos2(r.right() - 10.0, r.center().y), egui::Align2::CENTER_CENTER, arrow, FontId::proportional(11.0), INK);
+    ui.painter().text(pos2(r.right() - 10.0, r.center().y), egui::Align2::CENTER_CENTER, arrow, FontId::proportional(11.0), v.text_color());
     let clicked = resp.on_hover_text(font.as_str()).clicked();
     let starting = clicked && !open;
     if starting {
@@ -114,7 +114,8 @@ fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
                 let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click());
                 let on = *n == font.as_str();
                 if on || row.hovered() {
-                    ui.painter().rect_filled(r, 2.0, if on { Color32::from_rgb(204, 224, 248) } else { Color32::from_rgb(228, 238, 250) });
+                    let v = ui.visuals();
+                    ui.painter().rect_filled(r, 2.0, if on { v.selection.bg_fill.gamma_multiply(0.45) } else { v.widgets.hovered.weak_bg_fill });
                 }
                 draw_font(ui, r, n);
                 if row.on_hover_text(*n).clicked() {
@@ -147,10 +148,10 @@ fn draw_font(ui: &egui::Ui, r: egui::Rect, name: &str) {
             let w = size.x.min(room);
             let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(w / size.x, 1.0));
             let at = egui::Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - size.y / 2.0), vec2(w, size.y));
-            ui.painter().image(t.id(), at, uv, Color32::WHITE);
+            ui.painter().image(t.id(), at, uv, ui.visuals().text_color());
         }
         None => {
-            ui.painter().text(pos2(r.left() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.0), INK);
+            ui.painter().text(pos2(r.left() + 6.0, r.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(13.0), ui.visuals().text_color());
         }
     }
 }

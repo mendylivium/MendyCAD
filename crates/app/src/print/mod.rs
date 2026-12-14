@@ -408,7 +408,7 @@ impl PrintWs {
         for s in sources {
             let Some(mesh) = self.meshes.get(s) else { continue };
             let name = self.sources.iter().find(|x| x.0 == *s).map(|x| x.1.clone()).unwrap_or_default();
-            let mut item = Item { id: self.plate.new_id(), name, source: s.clone(), pose: Default::default(), scale: 1.0, filament: 0 };
+            let mut item = Item { id: self.plate.new_id(), name, source: s.clone(), pose: Default::default(), scale: 1.0, filament: 0, looks: Default::default() };
             doc::drop_to_bed(&mut item, mesh);
             added.push(item.id);
             self.plate.items.push(item);
@@ -485,7 +485,7 @@ impl PrintWs {
         let Some(source) = together(&mut self.meshes, &mut self.sources, &self.whole, members) else { return };
         let Some(mesh) = self.meshes.get(&source) else { return };
         let name = self.sources.iter().find(|x| x.0 == source).map_or(String::new(), |x| x.1.clone());
-        let mut item = Item { id: self.plate.new_id(), name, source, pose: Default::default(), scale: picked[0].scale, filament: picked[0].filament };
+        let mut item = Item { id: self.plate.new_id(), name, source, pose: Default::default(), scale: picked[0].scale, filament: picked[0].filament, looks: picked[0].looks.clone() };
         doc::drop_to_bed(&mut item, mesh);
         self.plate.items.retain(|i| !ids.contains(&i.id));
         let id = item.id;
@@ -560,13 +560,27 @@ impl PrintWs {
         self.plate.items.iter().filter(|i| self.mesh(i).is_some()).map(|i| if i.filament < n { i.filament } else { 0 }).collect()
     }
 
-    /// The filament a color of the model's appearances is printed with: the
-    /// one chosen for it, else a filament of that color (near enough).
-    pub fn look_filament(&self, c: [u8; 3]) -> Option<usize> {
-        let n = self.filament_count();
-        if let Some(f) = self.plate.looks.get(&hex(c)) {
-            return (*f < n).then_some(*f);
+    /// The filament a color of an item's appearances is printed with: the
+    /// one chosen for it in that item (or, in older files, for the plate),
+    /// else a filament of that color (near enough). None: the item's own.
+    pub fn look_filament(&self, item: &Item, c: [u8; 3]) -> Option<usize> {
+        match self.look_chosen(item, c) {
+            Some(f) if f == doc::PART_FILAMENT => None,
+            Some(f) => Some(f),
+            None => self.look_nearest(c),
         }
+    }
+
+    /// The filament chosen for a color of an item, `PART_FILAMENT` for the
+    /// item's own (None: none chosen, or one no longer there).
+    pub fn look_chosen(&self, item: &Item, c: [u8; 3]) -> Option<usize> {
+        let n = self.filament_count();
+        item.looks.get(&hex(c)).or_else(|| self.plate.looks.get(&hex(c))).copied().filter(|f| *f < n || *f == doc::PART_FILAMENT)
+    }
+
+    /// The filament of a color, near enough.
+    fn look_nearest(&self, c: [u8; 3]) -> Option<usize> {
+        let n = self.filament_count();
         let gap = |f: usize| {
             let k = self.colour(f);
             (0..3).map(|j| (k[j] * 255.0 - c[j] as f32).powi(2)).sum::<f32>().sqrt()
@@ -576,7 +590,7 @@ impl PrintWs {
 
     /// The filament of each triangle of an item: its appearance's, else the item's.
     pub fn triangle_filaments(&self, item: &Item) -> Vec<usize> {
-        self.mesh(item).map(|m| m.filaments(item, &|c| self.look_filament(c))).unwrap_or_default()
+        self.mesh(item).map(|m| m.filaments(item, &|c| self.look_filament(item, c))).unwrap_or_default()
     }
 
     /// The colors of the appearances of the parts on the plate, each once.
@@ -587,20 +601,43 @@ impl PrintWs {
         v
     }
 
-    /// Prints a color of the appearances with filament `f` (None: as it
-    /// would be by itself).
-    pub fn set_look_filament(&mut self, c: [u8; 3], f: Option<usize>) {
+    /// The colors of the appearances of one item, each once.
+    pub fn item_look_colors(&self, item: &Item) -> Vec<[u8; 3]> {
+        self.mesh(item).map(|m| m.look_colors()).unwrap_or_default()
+    }
+
+    /// Prints a color of an item's appearances with filament `f` (None: the
+    /// item's own).
+    pub fn set_look_filament(&mut self, id: u32, c: [u8; 3], f: Option<usize>) {
         self.keep();
-        match f {
-            Some(f) => self.plate.looks.insert(hex(c), f),
-            None => self.plate.looks.remove(&hex(c)),
-        };
+        // The plate's choice of older files becomes the item's own.
+        let old = std::mem::take(&mut self.plate.looks);
+        for i in &mut self.plate.items {
+            for (k, v) in &old {
+                i.looks.entry(k.clone()).or_insert(*v);
+            }
+        }
+        if let Some(i) = self.plate.item_mut(id) {
+            i.looks.insert(hex(c), f.unwrap_or(doc::PART_FILAMENT));
+        }
         self.touch();
     }
 
-    /// A filament for each color of the appearances that has none, of that color.
+    /// A filament for each color of the appearances that has none, of that
+    /// color (all items, or the one `only`).
     pub fn add_look_filaments(&mut self) -> usize {
-        let missing: Vec<[u8; 3]> = self.look_colors().into_iter().filter(|c| self.look_filament(*c).is_none()).collect();
+        self.add_look_filaments_of(None)
+    }
+
+    pub fn add_look_filaments_of(&mut self, only: Option<u32>) -> usize {
+        let mut missing: Vec<[u8; 3]> = vec![];
+        for i in self.plate.items.iter().filter(|i| only.is_none_or(|o| o == i.id)) {
+            for c in self.item_look_colors(i) {
+                if self.look_chosen(i, c).is_none() && self.look_filament(i, c).is_none() && !missing.contains(&c) {
+                    missing.push(c);
+                }
+            }
+        }
         if missing.is_empty() {
             return 0;
         }
@@ -612,7 +649,7 @@ impl PrintWs {
             }
             let f = self.filament_count() - 1;
             self.plate.colours[f] = hex(c);
-            self.plate.looks.insert(hex(c), f);
+            // Found by its color in every item that has not chosen another.
             added += 1;
         }
         self.touch();
@@ -1237,7 +1274,10 @@ fn plate_mesh(ws: &PrintWs, display: DisplayStyle) -> Mesh {
         let c = linear(c, 1.0);
         // A face with an appearance: the color of the filament it is printed
         // with; the rest as parts look in Mendy.
-        let by_look: HashMap<[u8; 3], [f32; 4]> = m.look_colors().into_iter().filter_map(|k| Some((k, linear(ws.colour(ws.look_filament(k)?), 1.0)))).collect();
+        // A part of several colors: the faces printed with the part's own
+        // filament in that filament's color, so the plate shows the print.
+        let own = linear(ws.colour(item.filament.min(ws.filament_count().saturating_sub(1))), 1.0);
+        let by_look: HashMap<[u8; 3], [f32; 4]> = m.look_colors().into_iter().map(|k| (k, ws.look_filament(item, k).map_or(own, |f| linear(ws.colour(f), 1.0)))).collect();
         let off = ws.off_bed(item);
         for (k, t) in m.triangles.iter().enumerate() {
             let p = t.map(|i| to_v(m.points[i]));
@@ -1245,6 +1285,8 @@ fn plate_mesh(ws: &PrintWs, display: DisplayStyle) -> Mesh {
             let c = match m.looks.get(k).copied().flatten().and_then(|l| by_look.get(&l)) {
                 _ if plain && !off => [1.0; 4],
                 Some(l) if !off => *l,
+                // Its faces of no appearance: the part's filament too.
+                None if !off && !by_look.is_empty() && !ws.selected.contains(&item.id) => own,
                 _ => c,
             };
             for v in p {

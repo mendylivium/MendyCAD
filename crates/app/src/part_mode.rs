@@ -76,13 +76,16 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
             return;
         }
         if let Sel::Edge(e) = h {
-            // Which end of the edge is meant, for Up To Vertex.
+            // Which end of the edge is meant, for Up To Vertex. A vertex
+            // only when the pointer is on it (about as near as an edge is
+            // picked): short edges, such as those of gear teeth, are not all
+            // vertices.
             let ends = cad.out.edges.get(e).map(|e| e.edge_ref());
             if let Some(r) = ends {
                 let start = vi.to_screen_d(r.a).distance(cur) <= vi.to_screen_d(r.b).distance(cur);
                 cad.pick_spot = if start { mendy_document::sketch::EdgeSpot::Start } else { mendy_document::sketch::EdgeSpot::End };
             }
-            cad.pick_vertex = cad.out.edges.get(e).and_then(|e| crate::view::edge_spots(e).into_iter().filter(|(k, _)| *k != mendy_document::sketch::EdgeSpot::Mid).map(|(k, p)| (k, vi.to_screen_d(p).distance(cur))).filter(|x| x.1 < 12.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0));
+            cad.pick_vertex = cad.out.edges.get(e).and_then(|e| crate::view::edge_spots(e).into_iter().filter(|(k, _)| *k != mendy_document::sketch::EdgeSpot::Mid).map(|(k, p)| (k, vi.to_screen_d(p).distance(cur))).filter(|x| x.1 < 7.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0));
         }
         if let (true, true, Sel::Edge(e)) = (cad.eval.measure, cad.pm.is_none(), h) {
             // The end of an edge: measure the vertex.
