@@ -1054,7 +1054,7 @@ impl Extra {
 }
 
 /// Materials for mass and appearance: name, density (kg/m³), color.
-pub const MATERIALS: [(&str, f64, [f32; 3]); 26] = [
+pub const MATERIALS: [(&str, f64, [f32; 3]); 28] = [
     ("Plain Carbon Steel", 7800.0, [0.62, 0.64, 0.67]),
     ("AISI 1020 Steel", 7870.0, [0.62, 0.64, 0.67]),
     ("Alloy Steel", 7700.0, [0.60, 0.62, 0.66]),
@@ -1074,6 +1074,8 @@ pub const MATERIALS: [(&str, f64, [f32; 3]); 26] = [
     ("A356-T6 Cast Aluminum", 2680.0, [0.76, 0.77, 0.78]),
     ("Ductile Iron", 7100.0, [0.38, 0.39, 0.41]),
     ("Gray Cast Iron", 7200.0, [0.36, 0.37, 0.39]),
+    ("Cast Alloy Steel", 7300.0, [0.50, 0.52, 0.55]),
+    ("Cast Carbon Steel", 7800.0, [0.52, 0.53, 0.56]),
     ("AISI 4140 Steel", 7850.0, [0.58, 0.60, 0.63]),
     ("20MnCr5 Case-Hardening Steel", 7850.0, [0.57, 0.59, 0.62]),
     ("Leaded Bronze", 8900.0, [0.72, 0.56, 0.34]),

@@ -385,6 +385,12 @@ mod watering_can;
 #[path = "../../showcases/planetary.rs"]
 mod planetary;
 #[cfg(test)]
+#[path = "../../showcases/housing.rs"]
+mod housing;
+#[cfg(test)]
+#[path = "../../showcases/pump.rs"]
+mod pump;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 
@@ -1289,9 +1295,21 @@ mod tests {
         let mut ai = Ai::new();
         base_and_letters(&mut ai);
         let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
-        // The old way: a plate of loose bodies.
+        // Two bodies asked for together: one object, the letters where they
+        // are to each other (as a hinge printed in place); split, two loose.
+        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(2), Source::Body(1)]).unwrap();
+        assert_eq!(items(&ai), [Source::Group(vec![Source::Body(1), Source::Body(2)])]);
+        let ws = ai.0.print.as_mut().unwrap();
+        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
+        assert!((hi - lo - mendy_document::DVec3::new(28.0, 2.0, 8.0)).length() < 1e-6 && lo.y.abs() < 1e-6, "{lo} {hi}");
+        let id = ws.plate.items[0].id;
+        ws.split(&[id]);
+        assert_eq!(ws.plate.items.len(), 2);
+        crate::print::leave(&mut ai.0);
+        // All the bodies of the part: the whole part.
         crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(0), Source::Body(1), Source::Body(2)]).unwrap();
-        assert_eq!(items(&ai).len(), 3);
+        assert_eq!(items(&ai), [Source::Part]);
+        ai.0.print.as_mut().unwrap().undo(true);
         crate::print::leave(&mut ai.0);
         // Whole: one item, the letters still on the base; Undo gives the bodies back.
         crate::print::enter(&mut ai.0, &ai.1, vec![Source::Part]).unwrap();
@@ -1302,7 +1320,7 @@ mod tests {
         assert_eq!(ws.look_colors(), [[255, 0, 0]]);
         assert_eq!(ws.stls().len(), 1);
         ws.undo(true);
-        assert_eq!(ws.plate.items.len(), 3);
+        assert_eq!(ws.plate.items.len(), 2);
         // Split and joined in the workspace.
         ws.whole();
         assert_eq!(ws.plate.items.len(), 1);

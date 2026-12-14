@@ -1644,7 +1644,7 @@ fn sound(s: Solid, what: &str) -> Result<Solid, String> {
     }
     match s.fixed() {
         Ok(mut v) if v.len() == 1 && v[0].volume() > 0.0 => Ok(v.remove(0)),
-        _ => Err(format!("The {what} cannot be made soundly: where it ends, it meets another feature that only touches these edges. Change its size, or pick other edges.")),
+        _ => Err(format!("The {what} cannot be made soundly: where it ends, it meets another feature that only touches these edges, or the edge runs on smoothly into one that turns the other way (an inside corner into an outside one). Change its size, or pick other edges.")),
     }
 }
 

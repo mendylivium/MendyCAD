@@ -401,6 +401,10 @@ pub struct HoleParams {
     /// A plain hole drilled for a tap, not to let a screw through.
     #[serde(default)]
     pub tapped: bool,
+    /// How deep the thread of a tapped blind hole goes; 0 is twice the
+    /// screw's size, as far as the drill goes.
+    #[serde(default)]
+    pub thread_depth: f64,
 }
 
 fn normal_fit() -> u8 {
@@ -409,7 +413,7 @@ fn normal_fit() -> u8 {
 
 impl Default for HoleParams {
     fn default() -> Self {
-        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false }
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false, thread_depth: 0.0 }
     }
 }
 
@@ -425,6 +429,27 @@ impl HoleParams {
         self.cbore_depth = cb_depth;
         self.csk_diameter = cs;
         self.csk_angle_deg = 90.0;
+    }
+
+    /// The screw's size in mm ("M6" is 6), if it has one.
+    pub fn nominal(&self) -> Option<f64> {
+        self.size.trim().strip_prefix(['M', 'm'])?.parse::<f64>().ok().filter(|d| *d > 0.0)
+    }
+
+    /// What a tapped hole's thread is, as a callout gives it: "M6 - 6H" and
+    /// how deep it goes (None: right through). None for a hole that is not
+    /// tapped.
+    pub fn thread(&self) -> Option<(String, Option<f64>)> {
+        if !self.tapped || self.kind != HoleType::Simple {
+            return None;
+        }
+        let d = self.nominal()?;
+        let size = format!("{} - 6H", self.size.trim().to_uppercase());
+        if self.through_all {
+            return Some((size, None));
+        }
+        let deep = if self.thread_depth > 0.0 { self.thread_depth } else { 2.0 * d };
+        Some((size, Some(deep.min(self.depth))))
     }
 }
 

@@ -109,6 +109,9 @@ pub enum Source {
     Body(usize),
     /// A component of the assembly: all of its bodies.
     Component(u32),
+    /// Several bodies or components printed as one object, where they are
+    /// in the model to each other (a hinge printed in place).
+    Group(Vec<Source>),
 }
 
 impl Plate {
@@ -235,6 +238,20 @@ impl Mesh {
     pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
         let first = *self.points.first()?;
         Some(self.points.iter().fold((first, first), |(a, b), p| (a.min(*p), b.max(*p))))
+    }
+
+    /// Another mesh added to it, where that one is.
+    pub fn append(&mut self, other: &Mesh) {
+        let (base, tri0) = (self.points.len(), self.triangles.len());
+        self.points.extend(other.points.iter().copied());
+        self.triangles.extend(other.triangles.iter().map(|t| t.map(|k| k + base)));
+        self.edges.extend(other.edges.iter().map(|e| e.map(|k| k + base)));
+        self.folds.extend(other.folds.iter().map(|&[p, q, s, t]| [p + base, q + base, s + tri0, t + tri0]));
+        if !other.looks.is_empty() || !self.looks.is_empty() {
+            self.looks.resize(tri0, None);
+            self.looks.extend(other.looks.iter().copied());
+            self.looks.resize(self.triangles.len(), None);
+        }
     }
 
     /// Its points moved as the item is.

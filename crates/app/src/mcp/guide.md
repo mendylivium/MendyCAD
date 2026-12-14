@@ -76,7 +76,8 @@ These still make an editable sketch and extrusion.
 
 - `box {"center":[x,y,z] | "corner":[x,y,z], "size":[sx,sy,sz], "cut":false}`
 - `cylinder {"base":[x,y,z], "axis":"z", "diameter":d, "height":h, "cut":false}`. `base` is the centre of its bottom; the cylinder stands along +axis.
-- `hole {"position":[x,y,z] | "positions":[[x,y,z],...], "diameter":d}`. The position(s) lie on one flat face, where the hole starts.
+- `hole {"position":[x,y,z] | "positions":[[x,y,z],...], "diameter":d}`. The position(s) lie on one flat face, or on faces of one plane, where the hole starts.
+  - `size: "M6"` instead of `diameter` sizes it as the Hole Wizard does (clearance, or with `tapped: true` the tap drill). A tapped hole's callout on a drawing reads `M6 - 6H`; `thread_depth` (blind holes) defaults to twice the size.
   - `depth` defaults to through all.
   - `kind` is `simple`, `counterbore` (with `head_diameter`, `head_depth`) or `countersink` (with `head_diameter`, `head_angle_deg`).
 

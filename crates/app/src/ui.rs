@@ -2051,7 +2051,7 @@ fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
         return true;
     }
     let label = if bodies.len() > 1 { format!("3D Printing: Selected Bodies ({})", bodies.len()) } else { "3D Printing: Selected Body".into() };
-    let tip = if bodies.is_empty() { "Select a body first." } else { "Only what is selected, each body standing on the bed by itself." };
+    let tip = if bodies.is_empty() { "Select a body first." } else { "Only what is selected, the bodies as they are in the model to each other (Split to Bodies puts them apart)." };
     if crate::icons::menu_row(ui, icon, !bodies.is_empty(), &label).on_hover_text(tip).clicked() {
         let s = crate::print::sources_of(cad, bodies);
         crate::print::request(cad, s);
@@ -3830,7 +3830,15 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
             });
         });
         if !params.through_all {
-            mm_field(ui, "Depth", &mut params.depth, 0.01);
+            let tap = params.tapped && params.kind == HoleType::Simple;
+            mm_field(ui, if tap { "Tap Drill Depth" } else { "Depth" }, &mut params.depth, 0.01);
+            if tap {
+                // Twice the size unless set, as far as the drill goes.
+                let mut deep = params.thread().and_then(|t| t.1).unwrap_or(params.depth);
+                if mm_field(ui, "Thread Depth", &mut deep, 0.01) {
+                    params.thread_depth = deep.clamp(0.01, params.depth);
+                }
+            }
             ui.checkbox(&mut params.drill_tip, "Drill point at the bottom (118°)");
         }
     });

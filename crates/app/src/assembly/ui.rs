@@ -1252,7 +1252,9 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             }
         })
     });
-    let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !r.response.rect.contains(p));
+    // A press in its Post Process submenu (a popup of its own) is not outside.
+    let in_submenu = |p: egui::Pos2| ctx.layer_id_at(p).is_some_and(|l| l != r.response.layer_id && l.order == egui::Order::Foreground);
+    let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !r.response.rect.contains(p) && !in_submenu(p));
     if close || outside || todo.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if let Some(a) = &mut cad.asm {
             a.menu = None;

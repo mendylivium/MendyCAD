@@ -194,7 +194,10 @@ pub fn view(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         dwg.d.sheet_mut().views.push(w);
         dwg.d.sheet_mut().settle();
         let w = dwg.d.sheet().view(id).cloned().ok_or("The view went missing.")?;
-        Ok(serde_json::json!({ "view": name, "sheet": dwg.d.sheet().name, "scale": dwg.d.sheet().scale_of(&w) }))
+        // Its middle as it ended up (a section keeps in line with its parent).
+        let c = match &w.kind { ViewKind::Detail { region, .. } => region.center, _ => extent(cad, w.right, w.up).1 };
+        let m = w.to_sheet(c, dwg.d.sheet().scale_of(&w));
+        Ok(serde_json::json!({ "view": name, "sheet": dwg.d.sheet().name, "scale": dwg.d.sheet().scale_of(&w), "at": [(m.x * 100.0).round() / 100.0, (m.y * 100.0).round() / 100.0] }))
     })
 }
 
@@ -232,7 +235,12 @@ pub fn summary(cad: &Cad) -> Value {
         "sheets": dwg.d.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
         "paper": s.paper.label(),
         "scale": [s.scale.0, s.scale.1],
-        "views": s.views.iter().map(|v| serde_json::json!({ "name": v.name, "scale": s.scale_of(v), "at": [v.pos.x, v.pos.y] })).collect::<Vec<_>>(),
+        // Where the middle of each view is, as `at` gives it when it is made.
+        "views": s.views.iter().map(|v| {
+            let c = match &v.kind { ViewKind::Detail { region, .. } => region.center, _ => extent(cad, v.right, v.up).1 };
+            let m = v.to_sheet(c, s.scale_of(v));
+            serde_json::json!({ "name": v.name, "scale": s.scale_of(v), "at": [(m.x * 100.0).round() / 100.0, (m.y * 100.0).round() / 100.0] })
+        }).collect::<Vec<_>>(),
     })
 }
 

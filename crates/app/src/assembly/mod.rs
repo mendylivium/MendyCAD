@@ -1500,7 +1500,15 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }
         Do::SaveExternal => save_external(cad, comp),
-        Do::Print => crate::print::request(cad, vec![mendy_document::print::Source::Component(comp)]),
+        Do::Print => {
+            // The components selected, together as they are in the assembly.
+            use mendy_document::print::Source;
+            let mut s: Vec<Source> = cad.selection.iter().filter_map(|x| if let Sel::Comp(c) = x { Some(Source::Component(*c)) } else { None }).collect();
+            if !s.contains(&Source::Component(comp)) {
+                s = vec![Source::Component(comp)];
+            }
+            crate::print::request(cad, s);
+        }
         Do::Config(n) => {
             let Some(asm) = cad.asm.as_ref() else { return };
             let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };

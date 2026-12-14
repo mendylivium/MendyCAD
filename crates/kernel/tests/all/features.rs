@@ -82,7 +82,7 @@ fn hole(kind: HoleType, want: f64) {
     let p = s.add_point(DVec2::new(2., 1.));
     s.add_entity(EntityKind::Point { p }, false);
     let s = sketch(&mut d, s, PlaneRef::Face(top()));
-    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90., drill_tip: false, size: String::new(), fit: 1, tapped: false } });
+    d.add_feature(FeatureKind::Hole { sketch: s, params: HoleParams { kind, diameter: 6., depth: 5., through_all: true, cbore_diameter: 10., cbore_depth: 4., csk_diameter: 12., csk_angle_deg: 90., drill_tip: false, size: String::new(), fit: 1, tapped: false, thread_depth: 0.0 } });
     vol(&d, want);
 }
 #[test] fn hole_simple() { hole(HoleType::Simple, 8000. - 90. * PI) }

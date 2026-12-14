@@ -838,24 +838,36 @@ fn table_place(dwg: &Dwg, sheet: &Sheet, size: DVec2) -> DVec2 {
 }
 
 pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
-    let sheet = dwg.d.sheet().clone();
+    // What is put in one view, the next keeps clear of.
+    let mut sheet = dwg.d.sheet().clone();
     let chosen: Vec<u32> = dwg.sel.iter().filter_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).collect();
     let mut used: Vec<mendy_document::equation::DimKey> = sheet.items.iter().filter_map(|i| if let Kind::ModelDim { key, .. } = i.kind { Some(key) } else { None }).collect();
     let mut new = vec![];
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false };
-    for w in sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }) {
-        for m in layout::model_items(&src, &sheet, w) {
+    let views: Vec<View> = sheet.views.iter().filter(|w| if chosen.is_empty() { !matches!(w.kind, ViewKind::Detail { .. }) } else { chosen.contains(&w.id) }).cloned().collect();
+    // The dimensions of every view first, then the holes' callouts, which
+    // keep clear of them.
+    for (w, holes) in views.iter().map(|w| (w, false)).chain(views.iter().map(|w| (w, true))) {
+        let before = new.len();
+        for m in layout::model_items(&src, &sheet, w, holes) {
             if !used.contains(&m.key) {
                 used.push(m.key);
                 // Those it stands for are not given again in another view.
                 used.extend(&m.same);
-                new.push((w.id, m.at, m.key, 1 + m.same.len() as u32));
+                let kind = match m.hole {
+                    Some(to) => Kind::Callout { to, text: String::new() },
+                    None => Kind::ModelDim { key: m.key, times: 1 + m.same.len() as u32 },
+                };
+                new.push((w.id, m.at, kind));
             }
+        }
+        for (view, pos, kind) in &new[before..] {
+            sheet.items.push(Item { id: 0, view: Some(*view), pos: *pos, kind: kind.clone() });
         }
     }
     cad.set_status(format!("{} dimension(s) added.", new.len()));
-    for (view, pos, key, times) in new {
-        add(dwg, Some(view), pos, Kind::ModelDim { key, times });
+    for (view, pos, kind) in new {
+        add(dwg, Some(view), pos, kind);
     }
     dwg.sel.clear();
 }
