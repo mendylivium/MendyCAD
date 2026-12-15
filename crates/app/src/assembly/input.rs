@@ -4,7 +4,8 @@ use bevy::prelude::*;
 use mendy_document::sketch::EdgeSpot;
 use mendy_document::{DQuat, DVec3};
 
-use super::{Asm, Drag, pm_pick, show, with};
+use super::moving::{How, drag_rule, hold_shift};
+use super::{Asm, Draft, Drag, pm_pick, show, with};
 use crate::state::{Cad, Sel};
 use crate::view::{ViewInfo, pick_part};
 
@@ -93,7 +94,8 @@ fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel
 }
 
 fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<Sel>, right: bool, ctrl: bool) {
-    if asm.pm.is_some() || asm.visible_explode() != 0.0 || cad.needs_rebuild {
+    // Move and Rotate Component drag; the other commands pick.
+    if (asm.pm.is_some() && drag_rule(asm).is_none()) || asm.visible_explode() != 0.0 || cad.needs_rebuild {
         return;
     }
     let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };
@@ -129,17 +131,30 @@ fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
     let mated = asm.a.is_mated(comp) || kid != 0;
     let was = asm.bodies();
     let middle = asm.middle(comp);
+    // Move or Rotate Component: what the drag is held to.
+    let rule = drag_rule(asm);
+    let held = rule.is_some_and(|r| matches!(r.1, How::AlongXyz | How::AlongEntity));
     let Some(c) = asm.a.comp_mut(comp) else { return };
     let mut pull = None;
-    if right {
+    if right || rule.is_some_and(|r| r.0) {
         let by = cur - last;
-        let turn = DQuat::from_axis_angle(vi.up().as_dvec3(), by.x as f64 * 0.008) * DQuat::from_axis_angle(vi.right().as_dvec3(), by.y as f64 * 0.008);
-        c.pose = c.pose.moved(c.pose.point(middle), turn, DVec3::ZERO);
+        match rule {
+            Some((true, How::AlongEntity, Some((p, a, _)))) => c.pose = c.pose.moved(p, DQuat::from_axis_angle(a, by.x as f64 * 0.01), DVec3::ZERO),
+            _ => {
+                let turn = DQuat::from_axis_angle(vi.up().as_dvec3(), by.x as f64 * 0.008) * DQuat::from_axis_angle(vi.right().as_dvec3(), by.y as f64 * 0.008);
+                c.pose = c.pose.moved(c.pose.point(middle), turn, DVec3::ZERO);
+            }
+        }
     } else {
         let size = (vi.scale * vi.magnify(vi.depth(from.as_vec3()))) as f64;
         let shift = |a: Vec2, b: Vec2| vi.right().as_dvec3() * ((b.x - a.x) as f64 * size) - vi.up().as_dvec3() * ((b.y - a.y) as f64 * size);
+        let hold = |v: DVec3| rule.map_or(v, |r| hold_shift(r.1, r.2, v));
         if mated {
-            pull = Some(((comp, kid), grab, from + shift(start, cur), vi.forward().as_dvec3()));
+            pull = Some(((comp, kid), grab, from + hold(shift(start, cur)), vi.forward().as_dvec3()));
+        } else if held {
+            // From where it was taken hold of, so that it stays on the line.
+            let want = from + hold(shift(start, cur));
+            c.pose.t += want - c.pose.point(grab);
         } else {
             c.pose.t += shift(last, cur);
         }
@@ -155,5 +170,9 @@ fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
         }
     }
     asm.drag = Some(Drag::Move { comp, kid, grab, from, start, last: cur, right });
+    // Move Component keeps what it moved.
+    if let Some(pm) = asm.pm.as_mut().filter(|p| matches!(p.draft, Draft::Move(_))) {
+        pm.saved = asm.a.clone();
+    }
     show(asm, cad);
 }

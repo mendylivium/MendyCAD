@@ -23,6 +23,7 @@ pub struct PrintWs {
     pub undo: Vec<()>,
     pub redo: Vec<()>,
     pub lib: Library,
+    pub perspective: bool,
 }
 
 impl PrintWs {

@@ -5,6 +5,7 @@ pub mod pack;
 mod input;
 mod motion;
 mod motion_ui;
+mod moving;
 mod spring;
 mod ui;
 mod video;
@@ -25,6 +26,9 @@ use crate::platform;
 use crate::state::{Cad, Sel};
 
 pub use input::assembly_input;
+pub use moving::start_move;
+#[cfg(test)]
+pub use moving::{How as MoveHow, set_for_tests as move_for_tests};
 pub use motion::{arrows, set_study, sync, tick};
 // For the AI tools and the tests, which the browser does not have.
 #[cfg(not(target_arch = "wasm32"))]
@@ -82,16 +86,73 @@ enum Repeat {
     Linear,
     Circular,
     Mirror,
+    /// Follows a pattern of a part.
+    FeatureDriven,
+    SketchDriven,
+    CurveDriven,
+    Chain,
 }
 
 impl Repeat {
+    const ALL: [Repeat; 7] = [Repeat::Linear, Repeat::Circular, Repeat::FeatureDriven, Repeat::SketchDriven, Repeat::CurveDriven, Repeat::Chain, Repeat::Mirror];
+
     fn of(p: &Pattern) -> Repeat {
-        if p.mirror.is_some() {
-            Repeat::Mirror
-        } else if p.circular {
-            Repeat::Circular
-        } else {
-            Repeat::Linear
+        match &p.driven {
+            Some(Driven::Feature { .. }) => Repeat::FeatureDriven,
+            Some(Driven::Sketch { .. }) => Repeat::SketchDriven,
+            Some(Driven::Curve { .. }) => Repeat::CurveDriven,
+            Some(Driven::Chain { .. }) => Repeat::Chain,
+            None if p.mirror.is_some() => Repeat::Mirror,
+            None if p.circular => Repeat::Circular,
+            None => Repeat::Linear,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Repeat::Linear => "Linear Component Pattern",
+            Repeat::Circular => "Circular Component Pattern",
+            Repeat::Mirror => "Mirror Components",
+            Repeat::FeatureDriven => "Pattern Driven Component Pattern",
+            Repeat::SketchDriven => "Sketch Driven Component Pattern",
+            Repeat::CurveDriven => "Curve Driven Component Pattern",
+            Repeat::Chain => "Chain Component Pattern",
+        }
+    }
+
+    /// The name of the first one made, less its number.
+    fn base(self) -> &'static str {
+        match self {
+            Repeat::Linear => "LocalLPattern",
+            Repeat::Circular => "LocalCirPattern",
+            Repeat::Mirror => "MirrorComponent",
+            Repeat::FeatureDriven => "DerivedPattern",
+            Repeat::SketchDriven => "SketchDrivenPattern",
+            Repeat::CurveDriven => "CurveDrivenPattern",
+            Repeat::Chain => "ChainPattern",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            Repeat::Linear => "Repeats components in one direction.",
+            Repeat::Circular => "Repeats components about an axis.",
+            Repeat::Mirror => "Repeats components on the other side of a plane.",
+            Repeat::FeatureDriven => "Puts a component where each copy of a linear or circular pattern of a part is: a screw in each hole of a pattern.",
+            Repeat::SketchDriven => "Puts a component at each point of a sketch of a part.",
+            Repeat::CurveDriven => "Repeats components along edges or a sketch, turned with the curve or not.",
+            Repeat::Chain => "Links of a chain along a closed or open path, pin to pin; they follow when the path changes.",
+        }
+    }
+
+    fn driven(self) -> Option<Driven> {
+        let none = || PathRef::Edges(vec![]);
+        match self {
+            Repeat::FeatureDriven => Some(Driven::Feature { comp: 0, feature: FeatureId(0) }),
+            Repeat::SketchDriven => Some(Driven::Sketch { comp: 0, sketch: FeatureId(0), origin: false }),
+            Repeat::CurveDriven => Some(Driven::Curve { path: none(), equal: false, turn: true }),
+            Repeat::Chain => Some(Driven::Chain { path: none(), fill: true, pins: None }),
+            _ => None,
         }
     }
 }
@@ -102,6 +163,8 @@ struct PatternDraft {
     p: Pattern,
     /// Clicks choose the direction rather than components.
     axis_focus: bool,
+    /// Clicks choose the first or the second pin of the seed of a chain.
+    pin_focus: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -110,6 +173,8 @@ enum Draft {
     Pattern(PatternDraft),
     Motor(motion_ui::MotorDraft),
     Spring(spring::SpringDraft),
+    /// Move Component, Rotate Component.
+    Move(moving::MoveDraft),
 }
 
 struct Pm {
@@ -349,6 +414,11 @@ impl Asm {
     }
 
     #[cfg(test)]
+    pub fn errors_for_tests(&self) -> &HashMap<u32, String> {
+        &self.errors
+    }
+
+    #[cfg(test)]
     pub fn empty_for_tests() -> Asm {
         Asm::new(Assembly::new("A"))
     }
@@ -577,7 +647,7 @@ impl Asm {
     /// The component a picked item belongs to.
     pub fn comp_of(&self, s: &Sel) -> Option<u32> {
         match s {
-            Sel::Comp(c) | Sel::CompPlane(c, _) | Sel::CompOrigin(c) => Some(*c),
+            Sel::Comp(c) | Sel::CompPlane(c, _) | Sel::CompOrigin(c) | Sel::CompFeature(c, _) => Some(*c),
             _ => self.span_of(s).map(|x| x.comp),
         }
     }
@@ -711,6 +781,110 @@ impl Asm {
         }
     }
 
+    /// A sketch of the part of a component, and its plane in the assembly.
+    fn sketch_of(&self, comp: u32, id: FeatureId) -> Option<(&mendy_document::sketch::Sketch, Frame)> {
+        let c = self.a.comp(comp)?;
+        let doc = &self.a.slot(c.part)?.doc;
+        let FeatureKind::Sketch { sketch, .. } = &doc.get(id)?.kind else { return None };
+        let f = self.shape(c.part)?.frames.get(&id)?;
+        Some((sketch, Frame { origin: c.pose.point(f.origin), x: c.pose.dir(f.x), y: c.pose.dir(f.y) }))
+    }
+
+    /// A path of edges or of a sketch, in the assembly.
+    fn path_of(&self, path: &PathRef) -> Result<mendy_document::assembly::Path, String> {
+        let mut pieces: Vec<Vec<DVec3>> = vec![];
+        match path {
+            PathRef::Edges(v) => {
+                for r in v {
+                    let Geo::Edge(e) = &r.geo else { continue };
+                    let Some(out) = r.comp.and_then(|c| self.shape(self.a.comp(c)?.part)) else { continue };
+                    let Some(hit) = find_edge(out, e) else { continue };
+                    let (kid, pose) = (self.into_kid(r).unwrap_or_default(), self.pose_of(r));
+                    pieces.push(hit.points.iter().map(|p| pose.point(kid.point(*p))).collect());
+                }
+            }
+            PathRef::Sketch { comp, sketch } => {
+                let (sk, f) = self.sketch_of(*comp, *sketch).ok_or("The sketch of the path is gone.")?;
+                for (i, e) in sk.entities.iter().enumerate() {
+                    if e.deleted || e.construction {
+                        continue;
+                    }
+                    let pts = crate::scene::entity_polyline(sk, i);
+                    pieces.push(pts.iter().map(|q| f.origin + f.x * q.x + f.y * q.y).collect());
+                }
+            }
+        }
+        if pieces.is_empty() {
+            return Err("Select the edges of the path, or a sketch (in the tree, under its component).".into());
+        }
+        mendy_document::assembly::Path::join(&pieces).ok_or_else(|| "The path is too short.".into())
+    }
+
+    /// Where the copies of a pattern that follows something go: the move
+    /// of each from where its seed is, in the assembly. Empty for the others.
+    fn driven_moves(&self, p: &Pattern) -> Result<Vec<Pose>, String> {
+        let Some(d) = &p.driven else { return Ok(vec![]) };
+        let seed = p.seeds.first().and_then(|s| self.a.comp(*s)).ok_or("Select the components to pattern.")?;
+        let middle = seed.pose.point(self.middle(seed.id));
+        match d {
+            Driven::Feature { comp, feature } => {
+                let c = self.a.comp(*comp).ok_or("Select a linear or circular pattern of a part: in the tree, under its component.")?;
+                let out = self.shape(c.part).ok_or("The part of that pattern is not built.")?;
+                let moves = out.moves.get(feature).ok_or("That feature is not a linear or circular pattern, or makes no copies.")?;
+                Ok(moves.iter().map(|m| c.pose.then(&move_pose(m)).then(&c.pose.inverse())).collect())
+            }
+            Driven::Sketch { comp, sketch, origin } => {
+                let (sk, f) = self.sketch_of(*comp, *sketch).ok_or("Select a sketch of a part: in the tree, under its component.")?;
+                let from = if *origin { seed.pose.t } else { middle };
+                let mut at: Vec<DVec3> = vec![];
+                for e in sk.entities.iter().filter(|e| !e.deleted) {
+                    let q = match e.kind {
+                        mendy_document::sketch::EntityKind::Point { p } => sk.p(p),
+                        mendy_document::sketch::EntityKind::Circle { center, .. } if !e.construction => sk.p(center),
+                        _ => continue,
+                    };
+                    let w = f.origin + f.x * q.x + f.y * q.y;
+                    // The point the seed is at has the seed already.
+                    if w.distance(from) > 1e-3 && !at.iter().any(|x| x.distance(w) < 1e-6) {
+                        at.push(w);
+                    }
+                }
+                if at.is_empty() {
+                    return Err("The sketch has no points (other than the one of the seed).".into());
+                }
+                Ok(at.into_iter().map(|w| Pose { t: w - from, q: DQuat::IDENTITY }).collect())
+            }
+            Driven::Curve { path, equal, turn } => {
+                let path = self.path_of(path)?;
+                Ok(curve_moves(&path, path.nearest(middle), p.count, p.step, *equal, *turn, p.reverse))
+            }
+            Driven::Chain { path, fill, pins } => {
+                let path = self.path_of(path)?;
+                let on = |x: DVec3| x - path.normal * (x - path.points[0]).dot(path.normal);
+                let (pin, pitch, back) = match pins.and_then(|[a, b]| Some((self.pin_at(&a)?, self.pin_at(&b)?))) {
+                    Some((a, b)) => {
+                        let (a, b) = (on(a), on(b));
+                        let s = path.nearest(a);
+                        (a, a.distance(b), (b - a).dot(path.at(s).1) < 0.0)
+                    }
+                    None => (on(seed.pose.t), p.step, false),
+                };
+                if pitch < 1e-6 {
+                    return Err("The pins of the link are at the same place.".into());
+                }
+                Ok(chain_moves(&path, path.nearest(pin), pitch, p.count, *fill, back != p.reverse))
+            }
+        }
+    }
+
+    /// The middle of a round face or edge (a pin of a chain link).
+    fn pin_at(&self, r: &MateRef) -> Option<DVec3> {
+        match self.geom(r)?.placed(&self.pose_of(r)) {
+            Geom::Cylinder(o, ..) | Geom::Circle(o, ..) | Geom::Point(o) | Geom::Sphere(o, _) => Some(o),
+            _ => None,
+        }
+    }
+
     // ---- solving ----
 
     fn tie(&self, m: &Mate, index: &HashMap<(u32, u64), usize>) -> Result<Tie, String> {
@@ -817,6 +991,32 @@ impl Asm {
 
     fn place_patterns(&mut self, errors: &mut HashMap<u32, String>) {
         for p in self.a.patterns.clone() {
+            if p.driven.is_some() {
+                let moves = match self.driven_moves(&p) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        errors.insert(p.id, e);
+                        continue;
+                    }
+                };
+                // As many as what it follows has now.
+                let want = moves.len() as u32 + 1;
+                if want != p.count {
+                    if let Some(x) = self.a.patterns.iter_mut().find(|x| x.id == p.id) {
+                        x.count = want;
+                    }
+                    self.a.sync_pattern(p.id);
+                }
+                let made: Vec<(u32, Instance)> = self.a.comps.iter().filter_map(|c| Some((c.id, c.made_by.filter(|m| m.pattern == p.id)?))).collect();
+                for (id, m) in made {
+                    let Some(seed) = self.a.comp(m.seed).map(|c| c.pose) else { continue };
+                    let Some(to) = moves.get(m.n as usize - 1) else { continue };
+                    if let Some(c) = self.a.comp_mut(id) {
+                        c.pose = to.then(&seed);
+                    }
+                }
+                continue;
+            }
             if let Some(m) = p.mirror {
                 let Some(Geom::Plane(o, n)) = self.geom(&m.plane).map(|g| g.placed(&self.pose_of(&m.plane))) else {
                     errors.insert(p.id, "The mirror plane no longer exists.".into());
@@ -938,15 +1138,14 @@ impl Asm {
                 }
             }
             Draft::Pattern(d) if !d.p.seeds.is_empty() => {
+                if d.p.driven.is_some() && let Ok(m) = self.driven_moves(&d.p) {
+                    d.p.count = m.len() as u32 + 1;
+                }
                 match d.editing.and_then(|id| self.a.patterns.iter().position(|p| p.id == id)) {
                     Some(i) => self.a.patterns[i] = d.p.clone(),
                     None => {
                         d.p.id = self.a.new_id();
-                        d.p.name = self.a.new_name(match Repeat::of(&d.p) {
-                            Repeat::Linear => "LocalLPattern",
-                            Repeat::Circular => "LocalCirPattern",
-                            Repeat::Mirror => "MirrorComponent",
-                        });
+                        d.p.name = self.a.new_name(Repeat::of(&d.p).base());
                         self.a.patterns.push(d.p.clone());
                     }
                 }
@@ -956,6 +1155,8 @@ impl Asm {
             Draft::Pattern(_) => {}
             Draft::Motor(d) => pm.made = motion_ui::make_motor(self, d),
             Draft::Spring(d) => pm.made = spring::make(self, d),
+            // It moves them at once; nothing waits for OK.
+            Draft::Move(_) => {}
         }
         self.pm = Some(pm);
     }
@@ -1320,11 +1521,26 @@ fn start_pattern(cad: &mut Cad, what: Repeat, editing: Option<u32>) {
         asm.explode = 0.0;
         let old = editing.and_then(|id| asm.a.patterns.iter().find(|p| p.id == id).cloned());
         let seeds: Vec<u32> = selected(asm, cad);
-        let p = old.unwrap_or_else(|| Pattern { id: 0, name: String::new(), circular, along: Along::Std(if circular { StdAxis::Y } else { StdAxis::X }), reverse: false, step: if circular { 90.0 } else { 50.0 }, count: if what == Repeat::Mirror { 2 } else if circular { 4 } else { 3 }, seeds, mirror: (what == Repeat::Mirror).then_some(Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: false, across: StdAxis::X }) });
+        let (step, count) = match what {
+            Repeat::Circular => (90.0, 4),
+            Repeat::Mirror => (1.0, 2),
+            Repeat::CurveDriven => (20.0, 4),
+            Repeat::Chain => (12.7, 10),
+            _ => (50.0, 3),
+        };
+        let p = old.unwrap_or_else(|| Pattern { id: 0, name: String::new(), circular, along: Along::Std(if circular { StdAxis::Y } else { StdAxis::X }), reverse: false, step, count, seeds, mirror: (what == Repeat::Mirror).then_some(Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: false, across: StdAxis::X }), driven: what.driven() });
         let axis_focus = !p.seeds.is_empty();
         cad.selection.clear();
-        asm.pm = Some(Pm { draft: Draft::Pattern(PatternDraft { editing, p, axis_focus }), saved: asm.a.clone(), made: None });
-        cad.set_status("Select the components to pattern, then an edge, axis or face for the direction.");
+        let status = match Repeat::of(&p) {
+            Repeat::FeatureDriven => "Select the components to pattern, then a linear or circular pattern of a part (in the tree, under its component).",
+            Repeat::SketchDriven => "Select the components to pattern, then a sketch of a part with points (in the tree, under its component).",
+            Repeat::CurveDriven => "Select the components to pattern, then the edges of the path or a sketch.",
+            Repeat::Chain => "Select the link to repeat, the edges of the path (or a sketch), then the two pins of the link.",
+            Repeat::Mirror => "Select the components to mirror, then a plane.",
+            _ => "Select the components to pattern, then an edge, axis or face for the direction.",
+        };
+        asm.pm = Some(Pm { draft: Draft::Pattern(PatternDraft { editing, p, axis_focus, pin_focus: None }), saved: asm.a.clone(), made: None });
+        cad.set_status(status);
         cad.needs_rebuild = true;
     });
 }
@@ -1377,6 +1593,9 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
             }
             cad.selection = d.refs.iter().map(|r| r.1).collect();
         }
+        Draft::Pattern(d) if d.pin_focus.is_some() || (d.axis_focus && d.p.driven.is_some()) => {
+            pick_driver(asm, cad, d, s);
+        }
         Draft::Pattern(d) => {
             if d.axis_focus {
                 let r = asm.reference(&s, None);
@@ -1402,6 +1621,7 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
             }
             cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
         }
+        Draft::Move(d) => moving::pick(asm, cad, d, s),
         Draft::Motor(_) | Draft::Spring(_) => {}
     }
     asm.a = preview;
@@ -1413,6 +1633,61 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
     }
     asm.pm = Some(pm);
     cad.needs_rebuild = true;
+}
+
+/// A pick for what drives a pattern: the part pattern, sketch or path it
+/// follows, or a pin of the seed of a chain.
+fn pick_driver(asm: &Asm, cad: &mut Cad, d: &mut PatternDraft, s: Sel) {
+    let feature = |s: &Sel| match *s {
+        Sel::CompFeature(c, f) => asm.a.comp(c).and_then(|x| asm.a.slot(x.part)).and_then(|slot| slot.doc.get(f)).map(|x| (c, f, x.kind.clone())),
+        _ => None,
+    };
+    if let Some(k) = d.pin_focus {
+        let r = asm.reference(&s, None).filter(|r| r.comp.is_some_and(|c| d.p.seeds.first() == Some(&c)) && asm.pin_at(r).is_some());
+        let Some(Driven::Chain { pins, .. }) = &mut d.p.driven else { return };
+        match r {
+            Some(r) => {
+                let mut both = pins.unwrap_or([r, r]);
+                both[k.min(1)] = r;
+                *pins = Some(both);
+                // The other pin next, until both are there.
+                d.pin_focus = if k == 0 && both[1] == r { Some(1) } else { None };
+                cad.set_status("");
+            }
+            None => cad.set_status("Select a round face or edge of the link (a pin), of the component to repeat."),
+        }
+        return;
+    }
+    let found = feature(&s);
+    match &mut d.p.driven {
+        Some(Driven::Feature { comp, feature }) => match found {
+            Some((c, f, FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. })) => (*comp, *feature) = (c, f),
+            _ => cad.set_status("Select a linear or circular pattern of a part: in the tree, under its component."),
+        },
+        Some(Driven::Sketch { comp, sketch, .. }) => match found {
+            Some((c, f, FeatureKind::Sketch { .. })) => (*comp, *sketch) = (c, f),
+            _ => cad.set_status("Select a sketch of a part: in the tree, under its component."),
+        },
+        Some(Driven::Curve { path, .. } | Driven::Chain { path, .. }) => match (found, asm.reference(&s, None)) {
+            (Some((c, f, FeatureKind::Sketch { .. })), _) => *path = PathRef::Sketch { comp: c, sketch: f },
+            (_, Some(r)) if matches!(r.geo, Geo::Edge(_)) => {
+                let mut v = match path {
+                    PathRef::Edges(v) => std::mem::take(v),
+                    PathRef::Sketch { .. } => vec![],
+                };
+                // Picked again: taken off.
+                match v.iter().position(|x| *x == r) {
+                    Some(i) => {
+                        v.remove(i);
+                    }
+                    None => v.push(r),
+                }
+                *path = PathRef::Edges(v);
+            }
+            _ => cad.set_status("Select edges of the path, or a sketch (in the tree, under its component)."),
+        },
+        None => {}
+    }
 }
 
 pub fn commit(cad: &mut Cad) {

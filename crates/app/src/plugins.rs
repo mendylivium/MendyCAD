@@ -786,6 +786,7 @@ fn make_part(cad: &mut Cad, kernel: &mut KernelRes) {
             }
             #[cfg(target_arch = "wasm32")]
             {
+                let _ = &name;
                 built.lock().unwrap().done = Some(Err("Plugins make parts only in the desktop program.".into()));
             }
             job.making = Some(Making { steps, next: 0, end: None, built, stop });

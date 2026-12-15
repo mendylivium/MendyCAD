@@ -75,6 +75,8 @@ struct State {
     members: Vec<weld::Member>,
     /// How the sheet metal bodies are made up.
     sheets: Vec<sheet::Sheet>,
+    /// Where each copy of a pattern goes (see [`BuildOutput::moves`]).
+    moves: HashMap<FeatureId, Vec<[DVec3; 4]>>,
 }
 
 /// A solid body of the part.
@@ -106,7 +108,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone(), moves: self.moves.clone() }
     }
 }
 
@@ -259,6 +261,10 @@ pub struct BuildOutput {
     /// Helices and other curves, for display.
     pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
     pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
+    /// Linear and circular patterns: where each copy goes, as the images of
+    /// the X, Y and Z directions and of the origin (the original left out,
+    /// and the copies skipped). Components follow them in an assembly.
+    pub moves: HashMap<FeatureId, Vec<[DVec3; 4]>>,
     /// Reference points, and coordinate systems.
     pub points: HashMap<FeatureId, DVec3>,
     pub triads: HashMap<FeatureId, Frame>,
@@ -366,6 +372,7 @@ impl Kernel {
             bodies: state.info.iter().chain(&state.surf_info).copied().collect(),
             curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(),
             axes: state.axes.clone(),
+            moves: state.moves.clone(),
             points: state.points.clone(),
             triads: state.triads.clone(),
             members: state.members.clone(),
@@ -1011,7 +1018,7 @@ fn output(state: &State) -> BuildOutput {
 
 /// Without the mesh it is quick. `known` holds bodies shown before.
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
-    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
+    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), moves: state.moves.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
     let mut key = std::collections::hash_map::DefaultHasher::new();
     (mesh, state.body.len()).hash(&mut key);
     for b in state.info.iter().chain(&state.surf_info) {
@@ -2593,6 +2600,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     offsets.push(v * spacing * i as f64 + v2 * s2 * j as f64);
                 }
             }
+            state.moves.insert(f.id, offsets.iter().map(|o| [DVec3::X, DVec3::Y, DVec3::Z, *o]).collect());
             pattern(doc, state, f.id, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
@@ -2608,6 +2616,11 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 total
             };
             let angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
+            let turns = angles.iter().map(|a| {
+                let q = glam::DQuat::from_axis_angle(ax.normalize_or(DVec3::Z), *a);
+                [q * DVec3::X, q * DVec3::Y, q * DVec3::Z, o - q * o]
+            });
+            state.moves.insert(f.id, turns.collect());
             pattern(doc, state, f.id, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
         }
     }

@@ -90,7 +90,7 @@ pub fn window_icon(_main_thread: bevy::ecs::system::NonSendMarker, mut done: Loc
 }
 
 /// Fill the rest of the menu bar: the title in the middle, free space to
-/// drag, Search Commands and the like, and the window buttons.
+/// drag, Support, Search Commands and the like, and the window buttons.
 pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::Cad, title: &str) {
     const W: f32 = 44.0;
     // Gap between the tools and the window buttons.
@@ -105,17 +105,23 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
     // Out to the edges of the panel, past its margins.
     let full = egui::Rect::from_min_max(rect.min - vec2(0.0, 2.0), pos2(rect.right() + 6.0, rect.bottom() + 2.0));
     let tools_at = egui::Rect::from_min_max(pos2(full.right() - buttons - GAP - tools, full.top()), pos2(full.right() - buttons - GAP, full.bottom()));
-    let free = egui::Rect::from_min_max(full.min, pos2(tools_at.left() - 8.0, full.bottom()));
+    // Support sits just left of Search Commands, when there is room for it.
+    let support_w = crate::donate::width(ui);
+    let support = egui::Rect::from_min_size(pos2(tools_at.left() - 8.0 - support_w, rect.top()), vec2(support_w, rect.height()));
+    let support = (support.left() > rect.left() + 40.0).then_some(support);
+    let free = egui::Rect::from_min_max(full.min, pos2(support.map_or(tools_at.left(), |r| r.left()) - 8.0, full.bottom()));
     let ink = Color32::from_rgb(60, 60, 60);
     if free.is_positive() {
         if !web {
             drag_area(ui, bar, free, "titlebar_drag");
         }
-        // In the middle of the window, unless that is under the menus.
+        // In the middle of the space between the AI button and Support.
         let g = ui.painter().layout_no_wrap(title.to_string(), FontId::proportional(12.5), ink);
-        let mid = ui.ctx().content_rect().center().x;
-        let x = (mid - g.size().x / 2.0).clamp(free.left() + 8.0, (free.right() - g.size().x - 8.0).max(free.left() + 8.0));
+        let x = (free.center().x - g.size().x / 2.0).max(free.left() + 8.0);
         ui.painter_at(free).galley(pos2(x, free.center().y - g.size().y / 2.0), g, ink);
+    }
+    if let Some(r) = support {
+        crate::donate::button(ui, cad, r);
     }
     crate::topbar::tools(ui, cad, tools_at);
     if web {

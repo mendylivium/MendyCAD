@@ -168,16 +168,23 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                         }
                     });
                     ui.menu_button("       Component Pattern", |ui| {
-                        if item(ui, "Linear Pattern...") {
-                            start_pattern(cad, Repeat::Linear, None);
-                        }
-                        if item(ui, "Circular Pattern...") {
-                            start_pattern(cad, Repeat::Circular, None);
+                        for (r, l) in Repeat::ALL.into_iter().zip(["Linear Pattern...", "Circular Pattern...", "Pattern Driven...", "Sketch Driven...", "Curve Driven...", "Chain...", ""]) {
+                            if r != Repeat::Mirror && item(ui, l) {
+                                start_pattern(cad, r, None);
+                            }
                         }
                     });
                     if item(ui, "Mirror Components...") {
                         start_pattern(cad, Repeat::Mirror, None);
                     }
+                    ui.menu_button("       Component", |ui| {
+                        if item(ui, "Move...") {
+                            super::start_move(cad, false);
+                        }
+                        if item(ui, "Rotate...") {
+                            super::start_move(cad, true);
+                        }
+                    });
                     if item(ui, "New Motion Study") {
                         motion::create(cad);
                     }
@@ -235,7 +242,6 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
-            crate::donate::button(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, cad, &title);
         });
@@ -245,9 +251,14 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
 fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let evaluate = cad.asm.as_ref().is_some_and(|a| a.evaluate);
     let render = cad.asm.as_ref().is_some_and(|a| a.render_tools);
-    let (mate, linear, circular, mirror, exploded) = cad.asm.as_ref().map_or((false, false, false, false, false), |a| {
-        let pattern = |c: Repeat| matches!(&a.pm, Some(Pm { draft: Draft::Pattern(d), .. }) if Repeat::of(&d.p) == c);
-        (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), pattern(Repeat::Linear), pattern(Repeat::Circular), pattern(Repeat::Mirror), a.explode_open)
+    let (mate, exploded) = cad.asm.as_ref().map_or((false, false), |a| (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), a.explode_open));
+    let open_pattern = cad.asm.as_ref().and_then(|a| match &a.pm {
+        Some(Pm { draft: Draft::Pattern(d), .. }) => Some(Repeat::of(&d.p)),
+        _ => None,
+    });
+    let moving = cad.asm.as_ref().and_then(|a| match &a.pm {
+        Some(Pm { draft: Draft::Move(d), .. }) => Some(d.rotate),
+        _ => None,
     });
     egui::Panel::top("asm_cmdmgr").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
         if cad.asm.as_ref().is_some_and(|a| a.locked()) {
@@ -279,14 +290,17 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         if mate { cancel(cad) } else { start_mate(cad, None) }
                     }
                     ui.separator();
-                    if b(ui, Icon::LinearPattern, "Linear\nPattern", linear, "Repeats components in a direction.") {
-                        if linear { cancel(cad) } else { start_pattern(cad, Repeat::Linear, None) }
+                    // The component patterns, one button with the others below it.
+                    let labels = ["Linear Component\nPattern", "Circular Component\nPattern", "Pattern Driven\nComponent Pattern", "Sketch Driven\nComponent Pattern", "Curve Driven\nComponent Pattern", "Chain Component\nPattern", "Mirror\nComponents"];
+                    let items: Vec<(Icon, &str, &str)> = Repeat::ALL.iter().zip(labels).map(|(r, l)| (repeat_kind_icon(*r), l, r.tip())).collect();
+                    let on: Vec<bool> = Repeat::ALL.iter().map(|r| open_pattern == Some(*r)).collect();
+                    if let Some(i) = crate::ui::flyout_pick(ui, &mut cad.fly, "asm_pattern", true, 30.0, &items, &on) {
+                        if on[i] { cancel(cad) } else { start_pattern(cad, Repeat::ALL[i], None) }
                     }
-                    if b(ui, Icon::CircularPattern, "Circular\nPattern", circular, "Repeats components about an axis.") {
-                        if circular { cancel(cad) } else { start_pattern(cad, Repeat::Circular, None) }
-                    }
-                    if b(ui, Icon::Badged(&Icon::Mirror, Badge::Part), "Mirror\nComponents", mirror, "Repeats components on the other side of a plane.") {
-                        if mirror { cancel(cad) } else { start_pattern(cad, Repeat::Mirror, None) }
+                    let items = [(Icon::Move, "Move\nComponent", "Moves components: dragged, along X, Y, Z or an edge, by distances, or to a place."), (Icon::Rotate, "Rotate\nComponent", "Turns components: dragged, about an edge or axis, or by angles about X, Y and Z.")];
+                    let on = [moving == Some(false), moving == Some(true)];
+                    if let Some(i) = crate::ui::flyout_pick(ui, &mut cad.fly, "asm_move", true, 30.0, &items, &on) {
+                        if on[i] { cancel(cad) } else { super::start_move(cad, i == 1) }
                     }
                     ui.separator();
                     if b(ui, Icon::Eye, "Show\nHidden", false, "Shows all hidden components.") {
@@ -508,6 +522,16 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             if row(ui, Icon::Origin, "Origin", 40.0, s, false, false, &mut hover).clicked() {
                 todo = Some(Row::Pick(s));
             }
+            // Its part's features: a sketch or a pattern there can drive a
+            // component pattern.
+            if !sub && let Some(slot) = asm.a.slot(c.part) {
+                for f in slot.doc.features.iter().filter(|f| !f.suppressed) {
+                    let s = Sel::CompFeature(c.id, f.id);
+                    if row(ui, crate::ui::feature_icon(&f.kind), &f.name, 40.0, s, false, false, &mut hover).clicked() {
+                        todo = Some(Row::Pick(s));
+                    }
+                }
+            }
         }
     }
     for p in &asm.a.patterns {
@@ -582,7 +606,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let busy = asm.busy();
     cad.asm = Some(asm);
     // The tree points at things in the view; leaving it, it stops.
-    if hover.is_some() || matches!(cad.hover, Some(Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
+    if hover.is_some() || matches!(cad.hover, Some(Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::CompFeature(..) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
         cad.hover = hover;
     }
     let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
@@ -619,10 +643,18 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
 }
 
 fn repeat_icon(p: &Pattern) -> Icon {
-    match Repeat::of(p) {
+    repeat_kind_icon(Repeat::of(p))
+}
+
+fn repeat_kind_icon(r: Repeat) -> Icon {
+    match r {
         Repeat::Linear => Icon::LinearPattern,
         Repeat::Circular => Icon::CircularPattern,
-        Repeat::Mirror => Icon::Mirror,
+        Repeat::Mirror => Icon::Badged(&Icon::Mirror, Badge::Part),
+        Repeat::FeatureDriven => Icon::Badged(&Icon::LinearPattern, Badge::Auto),
+        Repeat::SketchDriven => Icon::Badged(&Icon::Point, Badge::Pattern),
+        Repeat::CurveDriven => Icon::Badged(&Icon::Curve, Badge::Pattern),
+        Repeat::Chain => Icon::Badged(&Icon::Slot, Badge::Pattern),
     }
 }
 
@@ -692,11 +724,8 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let error = pm.made.and_then(|id| asm.errors.get(&id).cloned());
     let (title, icon) = match &pm.draft {
         Draft::Mate(_) => ("Mate", Icon::Mate),
-        Draft::Pattern(d) => match Repeat::of(&d.p) {
-            Repeat::Linear => ("Linear Pattern", Icon::LinearPattern),
-            Repeat::Circular => ("Circular Pattern", Icon::CircularPattern),
-            Repeat::Mirror => ("Mirror Components", Icon::Mirror),
-        },
+        Draft::Pattern(d) => (Repeat::of(&d.p).title(), repeat_kind_icon(Repeat::of(&d.p))),
+        Draft::Move(d) => if d.rotate { ("Rotate Component", Icon::Rotate) } else { ("Move Component", Icon::Move) },
         Draft::Motor(_) => ("Motor", Icon::Motor),
         Draft::Spring(_) => ("Spring", Icon::Spring),
     };
@@ -707,9 +736,14 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let changed = match &mut pm.draft {
         Draft::Mate(d) => mate_fields(ui, &asm, d, cad),
         Draft::Pattern(d) => pattern_fields(ui, &asm, d, cad),
+        Draft::Move(d) => super::moving::fields(ui, &mut asm, d, cad),
         Draft::Motor(d) => super::motion_ui::motor_fields(ui, &asm, d, cad),
         Draft::Spring(d) => super::spring::fields(ui, &asm, d, cad),
     };
+    // What Move Component moved stays, whatever is shown next.
+    if changed && matches!(pm.draft, Draft::Move(_)) {
+        pm.saved = asm.a.clone();
+    }
     // Typing a number ends with Enter, too.
     let typing = ui.ctx().memory(|m| m.focused().is_some());
     ui.input(|i| {
@@ -1120,8 +1154,11 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
             }
         });
     }
+    if d.p.driven.is_some() {
+        changed |= driven_fields(ui, asm, d);
+    }
     let directed = d.p.mirror.is_none();
-    if directed {
+    if directed && d.p.driven.is_none() {
     group_opt(ui, "Direction", |ui| {
         let name = match &d.p.along {
             Along::Std(a) => format!("{a:?} axis"),
@@ -1157,9 +1194,10 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
     }
     group_opt(ui, if directed { "Components to Pattern" } else { "Components to Mirror" }, |ui| {
         let names: Vec<String> = d.p.seeds.iter().map(|c| asm.a.comp_name(*c)).collect();
-        let l = sel_list(ui, &names, !d.axis_focus, "Select components");
+        let l = sel_list(ui, &names, !d.axis_focus && d.pin_focus.is_none(), "Select components");
         if l.clicked {
             d.axis_focus = false;
+            d.pin_focus = None;
         }
         match l.removed {
             Some(Removed::One(i)) if i < d.p.seeds.len() => {
@@ -1171,6 +1209,135 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
         cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
         changed = true;
     });
+    changed
+}
+
+/// What a pattern follows: a pattern or sketch of a part, a path; for a
+/// chain, also the pins of its link.
+fn driven_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft) -> bool {
+    let mut changed = false;
+    let feature_name = |c: u32, f: FeatureId| -> Option<String> {
+        let x = asm.a.comp(c).and_then(|x| asm.a.slot(x.part)).and_then(|s| s.doc.get(f).map(|x| x.name.clone()))?;
+        Some(format!("{x}@{}", asm.a.comp_name(c)))
+    };
+    let path_names = |p: &PathRef| -> Vec<String> {
+        match p {
+            PathRef::Edges(v) => v.iter().map(|r| asm.ref_name(r)).collect(),
+            PathRef::Sketch { comp, sketch } => feature_name(*comp, *sketch).into_iter().collect(),
+        }
+    };
+    let focus = d.axis_focus && d.pin_focus.is_none();
+    let copies = |n: u32| format!("{} {}", n.saturating_sub(1), if n == 2 { "copy" } else { "copies" });
+    let count = d.p.count;
+    match &mut d.p.driven {
+        Some(Driven::Feature { comp, feature }) => {
+            group_opt(ui, "Driving Feature", |ui| {
+                let names: Vec<String> = feature_name(*comp, *feature).into_iter().collect();
+                if sel_list(ui, &names, focus, "A pattern of a part (in the tree)").clicked {
+                    d.axis_focus = true;
+                    d.pin_focus = None;
+                }
+                ui.label(egui::RichText::new(copies(count)).weak());
+            });
+        }
+        Some(Driven::Sketch { comp, sketch, origin }) => {
+            group_opt(ui, "Driving Sketch", |ui| {
+                let names: Vec<String> = feature_name(*comp, *sketch).into_iter().collect();
+                if sel_list(ui, &names, focus, "A sketch of a part (in the tree)").clicked {
+                    d.axis_focus = true;
+                    d.pin_focus = None;
+                }
+                ui.label("Reference point:");
+                changed |= ui.radio_value(origin, false, "Bounding box center").changed();
+                changed |= ui.radio_value(origin, true, "Component origin").changed();
+                ui.label(egui::RichText::new(copies(count)).weak());
+            });
+        }
+        Some(Driven::Curve { path, equal, turn }) => {
+            group_opt(ui, "Direction 1", |ui| {
+                let l = sel_list(ui, &path_names(path), focus, "Edges or a sketch of the path");
+                if l.clicked {
+                    d.axis_focus = true;
+                }
+                match (l.removed, &mut *path) {
+                    (Some(Removed::One(i)), PathRef::Edges(v)) if i < v.len() => {
+                        v.remove(i);
+                        changed = true;
+                    }
+                    (Some(_), _) => {
+                        *path = PathRef::Edges(vec![]);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+                changed |= ui.checkbox(&mut d.p.reverse, "Reverse direction").changed();
+                let mut n = d.p.count as f64;
+                if num_field(ui, "Instances", &mut n, 0.1, 2.0..=500.0, "") {
+                    d.p.count = n.round() as u32;
+                    changed = true;
+                }
+                changed |= ui.checkbox(equal, "Equal spacing").changed();
+                if !*equal {
+                    changed |= num_field(ui, "Spacing", &mut d.p.step, 0.5, 0.001..=1e6, "mm");
+                }
+                ui.label("Orientation:");
+                changed |= ui.radio_value(turn, true, "Turn with the curve").changed();
+                changed |= ui.radio_value(turn, false, "Keep as the seed (move only)").changed();
+            });
+        }
+        Some(Driven::Chain { path, fill, pins }) => {
+            group_opt(ui, "Chain Path", |ui| {
+                let l = sel_list(ui, &path_names(path), focus, "Edges or a sketch of the chain");
+                if l.clicked {
+                    d.axis_focus = true;
+                    d.pin_focus = None;
+                }
+                match (l.removed, &mut *path) {
+                    (Some(Removed::One(i)), PathRef::Edges(v)) if i < v.len() => {
+                        v.remove(i);
+                        changed = true;
+                    }
+                    (Some(_), _) => {
+                        *path = PathRef::Edges(vec![]);
+                        changed = true;
+                    }
+                    _ => {}
+                }
+                changed |= ui.checkbox(&mut d.p.reverse, "Reverse direction").changed();
+                changed |= ui.checkbox(fill, "Fill path").changed();
+                if !*fill {
+                    let mut n = d.p.count as f64;
+                    if num_field(ui, "Links", &mut n, 0.1, 2.0..=2000.0, "") {
+                        d.p.count = n.round() as u32;
+                        changed = true;
+                    }
+                } else {
+                    ui.label(egui::RichText::new(format!("{} links", count)).weak());
+                }
+            });
+            group_opt(ui, "Link Pins", |ui| {
+                ui.label("Round faces or edges of the two pins of the link:");
+                for (k, hint) in ["Pin 1", "Pin 2"].into_iter().enumerate() {
+                    let names: Vec<String> = pins.map(|p| asm.ref_name(&p[k])).into_iter().collect();
+                    let l = sel_list(ui, &names, d.pin_focus == Some(k), hint);
+                    if l.clicked {
+                        d.pin_focus = Some(k);
+                    }
+                    if l.removed.is_some() {
+                        *pins = None;
+                        changed = true;
+                    }
+                }
+                match pins.and_then(|[a, b]| Some(asm.pin_at(&a)?.distance(asm.pin_at(&b)?))) {
+                    Some(p) => {
+                        ui.label(format!("Pitch: {}", crate::scene::fmt_mm(p)));
+                    }
+                    None => changed |= num_field(ui, "Pitch", &mut d.p.step, 0.1, 0.01..=1e5, "mm"),
+                }
+            });
+        }
+        None => {}
+    }
     changed
 }
 

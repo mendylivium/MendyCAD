@@ -767,6 +767,14 @@ impl PrintWs {
         let n = s.path.layers.len();
         self.layers = (0, n.saturating_sub(1));
         self.moves = usize::MAX;
+        // Printed in more than one filament: shown in their colors, as the
+        // slicers do; in one, by line type again.
+        let several = s.tools.iter().fold(0u32, |a, b| a | b).count_ones() > 1;
+        if several && self.color_by == ColorBy::Feature {
+            self.color_by = ColorBy::Filament;
+        } else if !several && self.color_by == ColorBy::Filament {
+            self.color_by = ColorBy::Feature;
+        }
         self.sliced = Some(s);
         self.stage = Stage::Preview;
         self.path_version += 1;
@@ -782,6 +790,11 @@ impl PrintWs {
     pub fn nozzle(&self) -> Option<[f32; 3]> {
         let m = self.layer_moves(self.layers.1);
         let n = self.moves.min(m.len());
+        // The whole layer: where it last laid plastic, as the end of a
+        // print travels away from the part.
+        if n == m.len() && let Some(laid) = m.iter().rev().find(|m| m.feature != Feature::Travel) {
+            return Some(laid.to);
+        }
         m.get(n.checked_sub(1)?).map(|m| m.to)
     }
 }
@@ -1262,6 +1275,10 @@ pub struct PathChunk {
 #[derive(Component)]
 pub struct PathCut;
 
+/// The nozzle, where the toolpath shown ends.
+#[derive(Component)]
+pub struct NozzleMesh;
+
 #[derive(Default)]
 pub struct Seen {
     plate: u64,
@@ -1360,6 +1377,51 @@ fn bed_mesh(w: f32, d: f32) -> Mesh {
     mesh
 }
 
+/// How tall the nozzle is drawn, and where its label points to (mm).
+pub const NOZZLE_HEIGHT: f32 = 14.0;
+pub const NOZZLE_SIDE: [f32; 2] = [4.0, 4.6];
+
+/// A hot end's nozzle as made (an M6 one): a cone to the tip, a hexagon for
+/// the wrench, a thread above. Its tip at the origin, Y up; flat faces.
+fn nozzle_mesh() -> Mesh {
+    let mut thread = vec![(2.6, 6.6)];
+    let mut y = 6.6;
+    while y < NOZZLE_HEIGHT - 0.6 {
+        thread.extend([(3.0, y + 0.15), (3.0, y + 0.35), (2.7, y + 0.5)]);
+        y += 0.5;
+    }
+    thread.extend([(2.7, NOZZLE_HEIGHT), (1.0, NOZZLE_HEIGHT)]);
+    // (radius, height) up the outside of each piece, and its sides.
+    let pieces: [(Vec<(f32, f32)>, usize); 3] = [
+        (vec![(0.25, 0.0), (0.55, 0.0), (1.9, 2.0), (2.6, 2.6)], 48),
+        // 7 mm across the flats.
+        (vec![(2.6, 2.6), (4.04, 2.6), (4.04, 6.6), (2.6, 6.6)], 6),
+        (thread, 48),
+    ];
+    let (mut pos, mut nor, mut idx) = (vec![], vec![], vec![]);
+    for (profile, sides) in pieces {
+        let at = |(r, y): (f32, f32), k: usize| {
+            let a = std::f32::consts::TAU * k as f32 / sides as f32 + std::f32::consts::FRAC_PI_6;
+            Vec3::new(r * a.cos(), y, r * a.sin())
+        };
+        for w in profile.windows(2) {
+            for k in 0..sides {
+                let q = [at(w[0], k), at(w[0], k + 1), at(w[1], k + 1), at(w[1], k)];
+                let n = (q[1] - q[0]).cross(q[3] - q[0]).try_normalize().or_else(|| (q[2] - q[1]).cross(q[0] - q[1]).try_normalize()).unwrap_or(Vec3::Y);
+                let b = pos.len() as u32;
+                pos.extend(q.map(|v| v.to_array()));
+                nor.extend([n.to_array(); 4]);
+                idx.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+            }
+        }
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+    mesh.insert_indices(Indices::U32(idx));
+    mesh
+}
+
 /// Blue to red, through cyan, green and yellow.
 pub fn ramp(t: f32) -> [f32; 3] {
     const STOPS: [[f32; 3]; 5] = [[0.04, 0.17, 0.83], [0.0, 0.75, 0.9], [0.1, 0.8, 0.25], [0.98, 0.85, 0.1], [0.9, 0.1, 0.08]];
@@ -1440,6 +1502,7 @@ pub fn sync(
     bed: Query<(Entity, &Mesh3d), (With<BedMesh>, Without<PlateMesh>)>,
     mut chunks: Query<(Entity, &PathChunk, &mut Visibility), (Without<PlateMesh>, Without<PathCut>)>,
     cut: Query<Entity, With<PathCut>>,
+    mut nozzle: Query<(&mut Transform, &mut Visibility), (With<NozzleMesh>, Without<PlateMesh>, Without<PathChunk>)>,
 ) {
     let ws = cad.print.as_ref().filter(|w| w.open);
     let on = ws.is_some();
@@ -1455,6 +1518,23 @@ pub fn sync(
     }
     let Some(ws) = ws else { return };
     let layer = RenderLayers::layer(LAYER);
+    // The nozzle: brass, seen through, at the end of what is shown.
+    let tip = ws.nozzle().filter(|_| ws.stage == Stage::Preview);
+    match nozzle.single_mut() {
+        Ok((mut t, mut vis)) => {
+            let want = if tip.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+            if *vis != want {
+                *vis = want;
+            }
+            if let Some(p) = tip.map(bed_v).filter(|p| *p != t.translation) {
+                t.translation = p;
+            }
+        }
+        Err(_) => {
+            let brass = StandardMaterial { base_color: Color::srgba(0.80, 0.53, 0.25, 0.55), metallic: 0.6, perceptual_roughness: 0.32, reflectance: 0.5, alpha_mode: AlphaMode::Blend, double_sided: true, cull_mode: None, ..default() };
+            commands.spawn((Mesh3d(meshes.add(nozzle_mesh())), MeshMaterial3d(mats.add(brass)), Transform::from_translation(tip.map(bed_v).unwrap_or_default()), layer.clone(), Visibility::Hidden, NozzleMesh));
+        }
+    }
     // The bed.
     let ([w, d, _], _) = ws.bed();
     let size = [w.to_bits(), d.to_bits()];
@@ -1627,15 +1707,6 @@ pub fn draw(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, mut g: Gizmos<PrintGi
             g.cube(Transform::from_translation((a + b) / 2.0).with_scale((b - a).max(Vec3::splat(0.01))), c);
         }
         return;
-    }
-    if let Some(n) = ws.nozzle() {
-        let p = bed_v(n);
-        let c = Color::srgb(1.0, 1.0, 1.0);
-        g.line(p, p + Vec3::new(0.0, 8.0, 0.0), c);
-        g.line(p + Vec3::new(-2.0, 4.0, 0.0), p, c);
-        g.line(p + Vec3::new(2.0, 4.0, 0.0), p, c);
-        g.line(p + Vec3::new(0.0, 4.0, -2.0), p, c);
-        g.line(p + Vec3::new(0.0, 4.0, 2.0), p, c);
     }
     if ws.travel {
         let m = ws.layer_moves(ws.layers.1);

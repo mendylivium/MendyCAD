@@ -29,6 +29,9 @@ pub enum Sel {
     CompOrigin(u32),
     Mate(u32),
     CompPattern(u32),
+    /// A feature of the part of a component (a sketch, a pattern), in the
+    /// tree below it.
+    CompFeature(u32, FeatureId),
 }
 
 /// The ways of Trim Entities.

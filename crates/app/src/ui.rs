@@ -712,7 +712,6 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::ai::toggle(ui, cad);
-            crate::donate::button(ui, cad);
             let title = format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" });
             titlebar::controls(ui, bar, cad, &title);
         });
@@ -1095,23 +1094,34 @@ fn run_act(cad: &mut Cad, a: Act) {
 /// Toolbar button with a dropdown of related tools. The button shows, and
 /// repeats, the one used last.
 fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, size: f32, items: &[(Icon, &str, Act, &str)]) {
-    let idx = cad.fly.get(key).copied().unwrap_or(0).min(items.len() - 1);
-    let (icon, label, act, tip) = items[idx];
-    let active = items.iter().any(|i| act_active(cad, i.2));
+    let shown: Vec<(Icon, &str, &str)> = items.iter().map(|i| (i.0, i.1, i.3)).collect();
+    let active: Vec<bool> = items.iter().map(|i| act_active(cad, i.2)).collect();
+    if let Some(i) = flyout_pick(ui, &mut cad.fly, key, enabled, size, &shown, &active) {
+        run_act(cad, items[i].2);
+    }
+}
+
+/// A button of the CommandManager with a dropdown of others (the last one
+/// chosen shows): the one clicked, if any. `active` says which are on.
+pub fn flyout_pick(ui: &mut egui::Ui, fly: &mut std::collections::HashMap<&'static str, usize>, key: &'static str, enabled: bool, size: f32, items: &[(Icon, &str, &str)], active: &[bool]) -> Option<usize> {
+    let idx = fly.get(key).copied().unwrap_or(0).min(items.len() - 1);
+    let (icon, label, tip) = items[idx];
+    let on = |i: usize| active.get(i).copied().unwrap_or(false);
+    let any = (0..items.len()).any(on);
     let mut chosen = None;
     let old = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 0.0;
     // One frame behind the button and its arrow.
     let frame = ui.painter().add(egui::Shape::Noop);
-    let main = crate::icons::bare_button(ui, icon, size, Some(label), enabled || active, tip);
+    let main = crate::icons::bare_button(ui, icon, size, Some(label), enabled || any, tip);
     // The others of the dropdown can be found by Search Commands as well.
-    for (i, (icon, label, _, tip)) in items.iter().enumerate() {
+    for (i, (icon, label, tip)) in items.iter().enumerate() {
         if i != idx && crate::search::note(Some(label), tip, Some(*icon), enabled) {
             chosen = Some(i);
         }
     }
     let mut whole = main.rect;
-    let mut hot = main.hovered() && (enabled || active);
+    let mut hot = main.hovered() && (enabled || any);
     if items.len() > 1 {
         let (r, arrow) = ui.allocate_exact_size(vec2(13.0, main.rect.height()), egui::Sense::click());
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&arrow));
@@ -1127,11 +1137,11 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
         if enabled {
             egui::Popup::menu(&arrow).show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, (icon, label, act, tip)) in items.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(210.0, 27.0), egui::Sense::click());
+                for (i, (icon, label, tip)) in items.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(vec2(230.0, 27.0), egui::Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 2.0, Color32::from_rgb(214, 230, 248));
-                    } else if act_active(cad, *act) {
+                    } else if on(i) {
                         ui.painter().rect_filled(r, 2.0, Color32::from_rgb(232, 240, 250));
                     }
                     paint(ui.painter(), ERect::from_center_size(pos2(r.left() + 16.0, r.center().y), egui::Vec2::splat(21.0)), *icon, true);
@@ -1144,15 +1154,17 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
             });
         }
     }
-    if let Some(s) = crate::icons::button_frame(whole, active, hot) {
+    if let Some(s) = crate::icons::button_frame(whole, any, hot) {
         ui.painter().set(frame, s);
     }
     ui.spacing_mut().item_spacing.x = old;
     if let Some(i) = chosen {
-        cad.fly.insert(key, i);
-        run_act(cad, items[i].2);
+        fly.insert(key, i);
+        Some(i)
     } else if main.clicked() && enabled {
-        run_act(cad, act);
+        Some(idx)
+    } else {
+        None
     }
 }
 
@@ -1502,7 +1514,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
     }
 }
 
-fn feature_icon(k: &FeatureKind) -> Icon {
+pub fn feature_icon(k: &FeatureKind) -> Icon {
     match k {
         FeatureKind::Extra(e) => extra_icon(e.kind()),
         FeatureKind::Sketch { .. } => Icon::Sketch,

@@ -815,6 +815,133 @@ fn assembly_drags_and_undoes() {
     assert!(r.pose(1).distance(DVec3::new(30.0, 0.0, 0.0)) < 1e-3);
 }
 
+/// Move Component: a drag held to the axis of the assembly nearest to how
+/// the mouse goes, and a move by numbers.
+#[test]
+fn move_component_along_xyz_and_by_delta() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    let second = r.cad().asm.as_ref().unwrap().a.comps[1].id;
+    crate::assembly::start_move(r.cad(), false);
+    r.step();
+    crate::assembly::move_for_tests(r.cad(), crate::assembly::MoveHow::AlongXyz, vec![], [0.0; 3], false);
+    // Mostly up, a little sideways: it goes up only.
+    r.at(DVec3::new(40.0, 5.0, 5.0));
+    r.frame();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    r.frame();
+    for k in 1..=4 {
+        r.at(DVec3::new(40.0, 5.0, 5.0).lerp(DVec3::new(43.0, 25.0, 5.0), k as f64 / 4.0));
+        r.frame();
+    }
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    r.frame();
+    assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 0.0)) < 0.05, "{}", r.pose(1));
+    // By numbers, and it stays when the command closes.
+    assert!(crate::assembly::move_for_tests(r.cad(), crate::assembly::MoveHow::Delta, vec![second], [0.0, 0.0, 7.0], true));
+    r.step();
+    crate::assembly::commit(r.cad());
+    r.frame();
+    assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 7.0)) < 0.05, "{}", r.pose(1));
+    assert_eq!(r.pose(0), DVec3::ZERO);
+}
+
+/// Component patterns that follow a pattern of a part, the points of a
+/// sketch, a curve, and a chain round a square.
+#[test]
+fn driven_component_patterns() {
+    use mendy_document::assembly::*;
+    let mut plate = block_part();
+    plate.name = "Plate".into();
+    let ext = plate.features[1].id;
+    let lp = plate.add_feature(FeatureKind::LinearPattern { features: vec![ext], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 30.0, count: 3, dir2: None, more: Default::default() });
+    let mut s = Sketch::new();
+    for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 40.0)] {
+        let p = s.add_point(DVec2::new(x, y));
+        s.add_entity(EntityKind::Point { p }, false);
+    }
+    let dots = plate.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    let mut s = Sketch::new();
+    let c: Vec<_> = [(0.0, 0.0), (80.0, 0.0), (80.0, 80.0), (0.0, 80.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(c[i], c[(i + 1) % 4], false);
+    }
+    let square = plate.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    let mut a = Assembly::new("Driven");
+    let pp = a.add_part(plate, None);
+    let base = a.add_comp(pp, Pose::default());
+    let pin_part = a.add_part(block_part(), None);
+    let pin = a.add_comp(pin_part, Pose::default());
+    let mut r = Rig::new();
+    crate::assembly::opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: "Driven.mendyasm".into(), path: None, text: Ok(a.to_json()), bytes: None });
+    r.cad().home = false;
+    r.frame();
+    let made = |r: &mut Rig, id: u32| -> Vec<Pose> {
+        let a = &r.cad().asm.as_ref().unwrap().a;
+        let mut v: Vec<(u32, Pose)> = a.comps.iter().filter_map(|c| Some((c.made_by.filter(|m| m.pattern == id)?.n, c.pose))).collect();
+        v.sort_by_key(|x| x.0);
+        v.into_iter().map(|x| x.1).collect()
+    };
+    let add = |r: &mut Rig, driven: Driven, step: f64, count: u32| -> u32 {
+        let a = &mut r.cad().asm.as_mut().unwrap().a;
+        let id = a.new_id();
+        a.patterns.push(Pattern { id, name: format!("P{id}"), circular: false, along: Along::Std(StdAxis::X), reverse: false, step, count, seeds: vec![pin], mirror: None, driven: Some(driven) });
+        a.sync_pattern(id);
+        r.cad().needs_rebuild = true;
+        r.frame();
+        r.frame();
+        id
+    };
+    // Where the part's pattern put its copies: 30 and 60 along X.
+    let p = add(&mut r, Driven::Feature { comp: base, feature: lp }, 0.0, 1);
+    let m = made(&mut r, p);
+    assert_eq!(m.len(), 2, "{:?}", r.cad().asm.as_ref().unwrap().errors_for_tests());
+    assert!(m[0].t.distance(DVec3::new(30.0, 0.0, 0.0)) < 1e-6 && m[1].t.distance(DVec3::new(60.0, 0.0, 0.0)) < 1e-6, "{m:?}");
+    // At the points of the sketch but the one the pin's origin is at.
+    let p = add(&mut r, Driven::Sketch { comp: base, sketch: dots, origin: true }, 0.0, 1);
+    let m = made(&mut r, p);
+    assert_eq!(m.len(), 2, "{:?}", r.cad().asm.as_ref().unwrap().errors_for_tests());
+    let mut far: Vec<f64> = m.iter().map(|x| x.t.length()).collect();
+    far.sort_by(f64::total_cmp);
+    assert!((far[0] - 100.0).abs() < 1e-6 && (far[1] - 100f64.hypot(40.0)).abs() < 1e-6, "{far:?}");
+    // Four spread round the square, each turned a quarter more.
+    let p = add(&mut r, Driven::Curve { path: PathRef::Sketch { comp: base, sketch: square }, equal: true, turn: true }, 10.0, 4);
+    let m = made(&mut r, p);
+    assert_eq!(m.len(), 3, "{:?}", r.cad().asm.as_ref().unwrap().errors_for_tests());
+    for (x, want) in m.iter().zip([90.0, 180.0, 90.0]) {
+        let turned = x.q.angle_between(DQuat::IDENTITY).to_degrees();
+        assert!((turned - want).abs() < 1e-3, "{turned} {want}");
+    }
+    // A chain of pitch 20 round 320 mm: 16 links, each pin on the square.
+    let p = add(&mut r, Driven::Chain { path: PathRef::Sketch { comp: base, sketch: square }, fill: true, pins: None }, 20.0, 2);
+    let m = made(&mut r, p);
+    assert_eq!(m.len() + 1, 16, "{:?}", r.cad().asm.as_ref().unwrap().errors_for_tests());
+    for x in &m {
+        let q = x.t;
+        let on = [q.x.abs(), (q.x - 80.0).abs(), q.z.abs(), (q.z.abs() - 80.0).abs()].into_iter().fold(f64::MAX, f64::min);
+        assert!(on < 1e-6 && q.y.abs() < 1e-6, "{q}");
+    }
+    // The part's pattern made longer: the components follow.
+    let r2 = &mut r;
+    if let Some(a) = r2.cad().asm.as_mut() {
+        let slot = a.a.parts.iter_mut().find(|s| s.id == pp).unwrap();
+        let doc = std::sync::Arc::make_mut(&mut slot.doc);
+        if let FeatureKind::LinearPattern { count, .. } = &mut doc.features.iter_mut().find(|f| f.id == lp).unwrap().kind {
+            *count = 5;
+        }
+    }
+    crate::assembly::forget_built(r.cad());
+    r.cad().needs_rebuild = true;
+    r.frame();
+    r.frame();
+    let first = r.cad().asm.as_ref().unwrap().a.patterns[0].id;
+    assert_eq!(made(&mut r, first).len(), 4);
+}
+
 #[test]
 fn part_edited_in_assembly() {
     let mut r = Rig::new();

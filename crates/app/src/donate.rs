@@ -37,9 +37,19 @@ fn cup(p: &egui::Painter, c: egui::Pos2, w: f32, edge: Color32) {
     p.add(mesh);
 }
 
-pub fn button(ui: &mut egui::Ui, cad: &mut Cad) {
-    let label = ui.painter().layout_no_wrap("Support".into(), FontId::proportional(12.5), Color32::from_rgb(40, 44, 52));
-    let (r, resp) = ui.allocate_exact_size(vec2(31.0 + label.size().x + 8.0, 22.0), egui::Sense::click());
+fn label(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap("Support".into(), FontId::proportional(12.5), Color32::from_rgb(40, 44, 52))
+}
+
+/// How wide the button is.
+pub fn width(ui: &egui::Ui) -> f32 {
+    31.0 + label(ui).size().x + 8.0
+}
+
+/// The button in `r`, which is `width` wide.
+pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
+    let label = label(ui);
+    let resp = ui.interact(r, egui::Id::new("donate_button"), egui::Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, 4.0, Color32::from_rgb(214, 230, 248));
     }

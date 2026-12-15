@@ -6,7 +6,7 @@ use std::sync::Arc;
 use glam::{DMat3, DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
-use crate::document::{Document, EdgeRef, FaceRef, StdAxis, StdPlane};
+use crate::document::{Document, EdgeRef, FaceRef, FeatureId, StdAxis, StdPlane};
 use crate::sketch::EdgeSpot;
 
 pub const EXT: &str = "mendyasm";
@@ -280,6 +280,64 @@ pub struct Pattern {
     /// Mirror Components, instead of a pattern.
     #[serde(default)]
     pub mirror: Option<Mirror>,
+    /// The copies follow something else than `along`: a pattern or sketch
+    /// of a part, a curve, a chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driven: Option<Driven>,
+}
+
+/// What places the copies of the component patterns that follow something
+/// else than a direction and a step.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Driven {
+    /// Pattern Driven: a copy where each copy of a linear or circular
+    /// pattern of the part of component `comp` is.
+    Feature { comp: u32, feature: FeatureId },
+    /// Sketch Driven: a copy at each point of a sketch of the part of
+    /// `comp`; what goes there is the seed's origin, or else the middle of
+    /// its box.
+    Sketch { comp: u32, sketch: FeatureId, origin: bool },
+    /// Curve Driven: `count` along the path, `step` apart (spread over the
+    /// whole of it when `equal`), turned as the curve turns when `turn`.
+    Curve { path: PathRef, equal: bool, turn: bool },
+    /// Chain: links along the path, each the pitch (`step`) from the one
+    /// before, their pins on it; as many as go round when `fill`. `pins`:
+    /// the two pins of the seed link (round faces or edges), which give
+    /// the pitch and where the link sits; else its origin and `step`.
+    Chain {
+        path: PathRef,
+        fill: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pins: Option<[MateRef; 2]>,
+    },
+}
+
+/// The path of a Curve Driven or Chain pattern.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub enum PathRef {
+    /// Edges of components, end to end.
+    Edges(Vec<MateRef>),
+    /// The curves of a sketch of the part of a component.
+    Sketch { comp: u32, sketch: FeatureId },
+}
+
+impl PathRef {
+    pub fn comps(&self) -> Vec<u32> {
+        match self {
+            PathRef::Edges(v) => v.iter().filter_map(|r| r.comp).collect(),
+            PathRef::Sketch { comp, .. } => vec![*comp],
+        }
+    }
+}
+
+impl Driven {
+    /// The components it follows.
+    pub fn comps(&self) -> Vec<u32> {
+        match self {
+            Driven::Feature { comp, .. } | Driven::Sketch { comp, .. } => vec![*comp],
+            Driven::Curve { path, .. } | Driven::Chain { path, .. } => path.comps(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -486,7 +544,7 @@ impl Assembly {
             if matches!(&p.along, Along::Ref(r) if gone_ref(r)) {
                 p.along = Along::Std(StdAxis::X);
             }
-            if p.mirror.is_some_and(|m| gone_ref(&m.plane)) {
+            if p.mirror.is_some_and(|m| gone_ref(&m.plane)) || p.driven.as_ref().is_some_and(|d| d.comps().iter().any(|c| gone.contains(c))) {
                 p.seeds.clear();
             }
         }
@@ -1641,9 +1699,264 @@ pub fn instance_pose(seed: &Pose, axis: (DVec3, DVec3), p: &Pattern, n: u32) -> 
     if p.circular { seed.moved(axis.0, DQuat::from_axis_angle(axis.1, k.to_radians()), DVec3::ZERO) } else { seed.moved(DVec3::ZERO, DQuat::IDENTITY, axis.1 * k) }
 }
 
+/// A rigid move given as the images of X, Y, Z and the origin, as a pose.
+pub fn move_pose(m: &[DVec3; 4]) -> Pose {
+    Pose { t: m[3], q: DQuat::from_mat3(&DMat3::from_cols(m[0], m[1], m[2])).normalize() }
+}
+
+/// A path of curves joined end to end, measured along its length.
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub points: Vec<DVec3>,
+    pub closed: bool,
+    /// Length up to each point.
+    at: Vec<f64>,
+    /// Square to the plane it lies in (any one square to it when straight).
+    pub normal: DVec3,
+}
+
+impl Path {
+    /// The pieces (polylines) joined where their ends meet, nearest first.
+    pub fn join(pieces: &[Vec<DVec3>]) -> Option<Path> {
+        let mut left: Vec<Vec<DVec3>> = pieces.iter().filter(|p| p.len() > 1).cloned().collect();
+        if left.is_empty() {
+            return None;
+        }
+        let mut pts = left.remove(0);
+        let tol = 1e-3 * (1.0 + pts.iter().map(|p| p.length()).fold(0.0, f64::max));
+        while !left.is_empty() {
+            let (head, tail) = (pts[0], *pts.last().unwrap());
+            // The piece whose end is nearest to one end of the path so far.
+            let mut best: Option<(f64, usize, bool, bool)> = None;
+            for (i, q) in left.iter().enumerate() {
+                let (a, b) = (q[0], *q.last().unwrap());
+                for (d, rev, front) in [(tail.distance(a), false, false), (tail.distance(b), true, false), (head.distance(b), false, true), (head.distance(a), true, true)] {
+                    if best.is_none_or(|x| d < x.0) {
+                        best = Some((d, i, rev, front));
+                    }
+                }
+            }
+            let (_, i, rev, front) = best?;
+            let mut q = left.remove(i);
+            if rev {
+                q.reverse();
+            }
+            if front {
+                q.pop();
+                q.extend(pts);
+                pts = q;
+            } else {
+                pts.extend(q.into_iter().skip(1));
+            }
+        }
+        pts.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        let closed = pts.len() > 2 && pts[0].distance(*pts.last().unwrap()) < tol;
+        if closed {
+            pts.pop();
+        }
+        Path::new(pts, closed)
+    }
+
+    pub fn new(points: Vec<DVec3>, closed: bool) -> Option<Path> {
+        if points.len() < 2 {
+            return None;
+        }
+        let n = points.len();
+        let segs = if closed { n } else { n - 1 };
+        let mut at = vec![0.0];
+        for i in 0..segs {
+            at.push(at[i] + points[i].distance(points[(i + 1) % n]));
+        }
+        if *at.last()? < 1e-9 {
+            return None;
+        }
+        // Newell's normal of the polygon; straight: square to the line.
+        let c = points.iter().copied().sum::<DVec3>() / n as f64;
+        let mut normal = DVec3::ZERO;
+        for i in 0..n {
+            normal += (points[i] - c).cross(points[(i + 1) % n] - c);
+        }
+        if normal.length() < 1e-9 * at.last()?.powi(2) {
+            let d = (points[n - 1] - points[0]).normalize_or(DVec3::X);
+            normal = d.any_orthonormal_vector();
+        }
+        Some(Path { points, closed, at, normal: normal.normalize() })
+    }
+
+    pub fn length(&self) -> f64 {
+        *self.at.last().unwrap_or(&0.0)
+    }
+
+    /// The place at length `s` (wrapping round when closed), and the
+    /// direction along it there.
+    pub fn at(&self, s: f64) -> (DVec3, DVec3) {
+        let len = self.length();
+        let s = if self.closed { s.rem_euclid(len) } else { s.clamp(0.0, len) };
+        let n = self.points.len();
+        let i = match self.at.binary_search_by(|x| x.total_cmp(&s)) {
+            Ok(i) => i.min(self.at.len() - 2),
+            Err(i) => i.saturating_sub(1).min(self.at.len() - 2),
+        };
+        let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+        let span = self.at[i + 1] - self.at[i];
+        let t = if span > 0.0 { (s - self.at[i]) / span } else { 0.0 };
+        (a.lerp(b, t), (b - a).normalize_or(DVec3::X))
+    }
+
+    /// The length at the place nearest to `p`.
+    pub fn nearest(&self, p: DVec3) -> f64 {
+        let n = self.points.len();
+        let mut best = (f64::MAX, 0.0);
+        for i in 0..self.at.len() - 1 {
+            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+            let d = p.distance(a + ab * t);
+            if d < best.0 {
+                best = (d, self.at[i] + t * (self.at[i + 1] - self.at[i]));
+            }
+        }
+        best.1
+    }
+
+    /// The first length after `s` (going forward, or back) whose place is
+    /// `chord` away in a straight line from that at `s`: the next pin of a
+    /// chain. None past the end of an open path, or after once round.
+    pub fn chord_step(&self, s: f64, chord: f64, back: bool) -> Option<f64> {
+        let len = self.length();
+        let (p, _) = self.at(s);
+        let dir = if back { -1.0 } else { 1.0 };
+        // Small steps to the first place far enough, then halves of it.
+        let fine = (len / 2000.0).min(chord / 20.0).max(1e-6);
+        let mut prev = 0.0;
+        let mut d = fine;
+        while d <= len + fine {
+            if !self.closed && !(0.0..=len).contains(&(s + dir * d)) {
+                return None;
+            }
+            if self.at(s + dir * d).0.distance(p) >= chord {
+                let (mut lo, mut hi) = (prev, d);
+                for _ in 0..40 {
+                    let mid = (lo + hi) / 2.0;
+                    if self.at(s + dir * mid).0.distance(p) >= chord { hi = mid } else { lo = mid }
+                }
+                return Some(s + dir * hi);
+            }
+            prev = d;
+            d += fine;
+        }
+        None
+    }
+
+    /// A frame at a place: X along `x`, Z as near the normal as it can be.
+    pub fn frame(&self, p: DVec3, x: DVec3) -> Pose {
+        let z0 = self.normal - x * self.normal.dot(x);
+        let z = z0.try_normalize().unwrap_or_else(|| x.any_orthonormal_vector());
+        let y = z.cross(x);
+        Pose { t: p, q: DQuat::from_mat3(&DMat3::from_cols(x, y, z)).normalize() }
+    }
+}
+
+/// The moves of a Curve Driven pattern from the place `s0` on the path:
+/// `count - 1` copies `step` apart (spread over the path when `equal`),
+/// turned as the curve turns when `turn`, else only moved.
+pub fn curve_moves(path: &Path, s0: f64, count: u32, step: f64, equal: bool, turn: bool, back: bool) -> Vec<Pose> {
+    let n = count.max(1);
+    let len = path.length();
+    let step = if equal {
+        if path.closed { len / n as f64 } else { (if back { s0 } else { len - s0 }) / (n.saturating_sub(1)).max(1) as f64 }
+    } else {
+        step
+    };
+    let dir = if back { -1.0 } else { 1.0 };
+    let (p0, d0) = path.at(s0);
+    let f0 = path.frame(p0, d0);
+    (1..n)
+        .map(|k| {
+            let (p, d) = path.at(s0 + dir * step * k as f64);
+            if turn { path.frame(p, d).then(&f0.inverse()) } else { Pose { t: p - p0, q: DQuat::IDENTITY } }
+        })
+        .collect()
+}
+
+/// The moves of a Chain pattern from the pin at `s0`: each link's pins
+/// `pitch` apart on the path, turned along the line between them. `count`
+/// links, or as many as go round once when `fill`.
+pub fn chain_moves(path: &Path, s0: f64, pitch: f64, count: u32, fill: bool, back: bool) -> Vec<Pose> {
+    if pitch <= 1e-9 {
+        return vec![];
+    }
+    let pins = |from: f64| -> Option<(DVec3, DVec3)> {
+        let to = path.chord_step(from, pitch, back)?;
+        let (a, b) = (path.at(from).0, path.at(to).0);
+        Some((a, (b - a).normalize_or(DVec3::X)))
+    };
+    let Some((p0, d0)) = pins(s0) else { return vec![] };
+    let f0 = path.frame(p0, d0);
+    let most = if fill { 2000 } else { count.max(1) as usize };
+    let len = path.length();
+    let mut out = vec![];
+    let mut s = s0;
+    while out.len() + 1 < most {
+        let Some(next) = path.chord_step(s, pitch, back) else { break };
+        // Once round: the last link would run over the first.
+        let gone = (next - s0).abs();
+        if fill && gone + pitch * 0.5 > len {
+            break;
+        }
+        s = next;
+        let Some((p, d)) = pins(s) else { break };
+        out.push(path.frame(p, d).then(&f0.inverse()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_join_and_measure() {
+        let sq = |a: [f64; 2], b: [f64; 2]| vec![DVec3::new(a[0], a[1], 0.0), DVec3::new(b[0], b[1], 0.0)];
+        // A square from its sides, out of order and turned about.
+        let p = Path::join(&[sq([0.0, 0.0], [10.0, 0.0]), sq([10.0, 10.0], [0.0, 10.0]), sq([10.0, 10.0], [10.0, 0.0]), sq([0.0, 10.0], [0.0, 0.0])]).unwrap();
+        assert!(p.closed);
+        assert!((p.length() - 40.0).abs() < 1e-9);
+        assert!(p.normal.z.abs() > 0.999);
+        assert!(p.nearest(DVec3::new(10.0, 4.0, 0.0)) > 0.0);
+        // Four copies spread over it, turned with it: the fourth turns 270°.
+        let m = curve_moves(&p, 5.0, 4, 0.0, true, true, false);
+        assert_eq!(m.len(), 3);
+        for (k, x) in m.iter().enumerate() {
+            let turned = x.dir(DVec3::X);
+            let want = DQuat::from_rotation_z(p.normal.z.signum() * std::f64::consts::FRAC_PI_2 * (k + 1) as f64) * DVec3::X;
+            assert!(turned.distance(want) < 1e-6, "{k} {turned} {want}");
+        }
+        // Moved only: no turn.
+        let m = curve_moves(&p, 0.0, 3, 5.0, false, false, false);
+        assert!(m[1].q.angle_between(DQuat::IDENTITY) < 1e-9 && m[1].t.distance(DVec3::new(10.0, 0.0, 0.0)) < 1e-9);
+    }
+
+    #[test]
+    fn chain_links_round_a_circle() {
+        let r = 50.0;
+        let pts: Vec<DVec3> = (0..720).map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / 720.0;
+            DVec3::new(r * a.cos(), r * a.sin(), 0.0)
+        }).collect();
+        let p = Path::new(pts, true).unwrap();
+        // 12 links of a chord of 2 r sin(15°) go round once.
+        let pitch = 2.0 * r * (15f64).to_radians().sin();
+        let m = chain_moves(&p, 0.0, pitch, 0, true, false);
+        assert_eq!(m.len() + 1, 12, "{}", m.len());
+        // Each pin stays on the circle.
+        let pin = DVec3::new(r, 0.0, 0.0);
+        for x in &m {
+            assert!((x.point(pin).length() - r).abs() < 0.05, "{}", x.point(pin).length());
+        }
+        let m = chain_moves(&p, 0.0, pitch, 5, false, false);
+        assert_eq!(m.len(), 4);
+    }
 
     fn tie(kind: MateKind, ga: Geom, gb: Geom) -> Tie {
         Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
@@ -2123,7 +2436,7 @@ mod tests {
         // Mirrored, the part stays while its opposite is used.
         let id = a.new_id();
         let m = Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: true, across: StdAxis::X };
-        a.patterns.push(Pattern { id, name: "MirrorComponent1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 1.0, count: 2, seeds: vec![c], mirror: Some(m) });
+        a.patterns.push(Pattern { id, name: "MirrorComponent1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 1.0, count: 2, seeds: vec![c], mirror: Some(m), driven: None });
         a.sync_pattern(id);
         assert_eq!((a.comps.len(), a.parts.len()), (2, 2));
         assert_eq!(a.source(a.comps[1].part).map(|s| (s.0.id, s.1)), Some((sub, true)));
@@ -2138,7 +2451,7 @@ mod tests {
         assert_eq!((a.comp_name(x), a.comp_name(y)), ("P<1>".to_string(), "P<2>".to_string()));
         assert!(a.comps[0].fixed && !a.comps[1].fixed);
         let id = a.new_id();
-        a.patterns.push(Pattern { id, name: "LocalLPattern1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 10.0, count: 4, seeds: vec![y], mirror: None });
+        a.patterns.push(Pattern { id, name: "LocalLPattern1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 10.0, count: 4, seeds: vec![y], mirror: None, driven: None });
         a.sync_pattern(id);
         assert_eq!(a.comps.len(), 5);
         assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);

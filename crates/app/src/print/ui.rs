@@ -71,6 +71,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
         Stage::Preview => {
             if ws.sliced.is_some() {
                 legend(&ctx, vp, &mut ws);
+                nozzle_label(&ctx, vp, &ws, vi);
                 layer_slider(&ctx, vp, &mut ws);
                 move_slider(&ctx, vp, &mut ws);
                 keys = preview_keys(&ctx, &mut ws);
@@ -1722,14 +1723,20 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
         crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), vec2(16.0, 16.0)), Icon::Part, true);
         // The filaments it is printed with (several for a part of several colors).
         let used = ws.plate.item(*id).map(|i| ws.item_filaments(i)).unwrap_or_default();
-        if ws.filament_count() > 1 || used.len() > 1 {
-            for (k, f) in used.iter().rev().take(6).enumerate() {
-                swatch(ui, Rect::from_center_size(pos2(rect.right() - 12.0 - 20.0 * k as f32, rect.center().y), vec2(18.0, 16.0)), ws, *f);
-            }
+        let shown = if ws.filament_count() > 1 || used.len() > 1 { used.len().min(6) } else { 0 };
+        for (k, f) in used.iter().rev().take(shown).enumerate() {
+            swatch(ui, Rect::from_center_size(pos2(rect.right() - 12.0 - 20.0 * k as f32, rect.center().y), vec2(18.0, 16.0)), ws, *f);
         }
+        // The name up to the squares, cut short with "…" when it is longer.
         let ink = if *off { WARN } else { Color32::from_rgb(30, 32, 36) };
         let text = if *off { format!("{name}   (off the bed)") } else { name.clone() };
-        ui.painter_at(rect).text(pos2(rect.left() + 26.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.5), ink);
+        let right = if shown > 0 { rect.right() - 12.0 - 20.0 * (shown - 1) as f32 - 9.0 - 6.0 } else { rect.right() - 4.0 };
+        let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(egui::FontId::proportional(12.5), ink));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - rect.left() - 26.0).max(12.0));
+        let g = ui.painter().layout_job(job);
+        let cut = g.elided;
+        ui.painter_at(rect).galley(pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+        let r = if cut { r.on_hover_text(text) } else { r };
         if r.clicked() {
             if ctrl {
                 if picked {
@@ -2278,6 +2285,33 @@ fn legend(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
 }
 
 /// The layers shown: a slider with two handles at the right of the view.
+/// The size of the nozzle, on a tag beside it, a line to its side.
+fn nozzle_label(ctx: &egui::Context, vp: Rect, ws: &PrintWs, vi: &crate::view::ViewInfo) {
+    let Some(tip) = ws.nozzle() else { return };
+    let size = number_of(&ws.value("nozzle_diameter")).filter(|d| *d > 0.0).unwrap_or(0.4);
+    let tip = super::bed_v(tip);
+    let side = |dx: f32| {
+        let q = vi.to_screen(tip + bevy::math::Vec3::new(dx, super::NOZZLE_SIDE[1], 0.0));
+        pos2(q.x, q.y)
+    };
+    // The side of the hexagon that is to the right on the screen.
+    let (a, b) = (side(super::NOZZLE_SIDE[0]), side(-super::NOZZLE_SIDE[0]));
+    let from = if a.x >= b.x { a } else { b };
+    if !vp.shrink(4.0).contains(from) {
+        return;
+    }
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("print_nozzle_tag"))).with_clip_rect(vp);
+    let text = format!("Nozzle {} mm", (size * 100.0).round() / 100.0);
+    let g = p.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::from_rgb(60, 38, 14));
+    let at = from + vec2(34.0, -22.0);
+    let tag = Rect::from_min_size(at, g.size() + vec2(12.0, 6.0));
+    let ink = Color32::from_rgb(150, 98, 40);
+    p.line_segment([from, pos2(tag.left(), tag.center().y)], Stroke::new(1.2, ink));
+    p.circle_filled(from, 2.5, ink);
+    p.rect(tag, 3.0, Color32::from_rgba_unmultiplied(250, 236, 214, 235), Stroke::new(1.0, ink), egui::StrokeKind::Inside);
+    p.galley(at + vec2(6.0, 3.0), g, Color32::from_rgb(60, 38, 14));
+}
+
 fn layer_slider(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs) {
     let Some(s) = ws.sliced.as_ref() else { return };
     let n = s.path.layers.len();

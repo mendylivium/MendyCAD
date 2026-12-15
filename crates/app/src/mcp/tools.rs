@@ -1212,6 +1212,10 @@ pub fn describe(cad: &Cad, s: &Sel) -> (String, Value) {
         Sel::Comp(c) => (comp(c), json!({ "component": comp(c) })),
         Sel::CompPlane(c, p) => (format!("{} of {}", p.name(), comp(c)), json!({ "component": comp(c), "plane": p.name() })),
         Sel::CompOrigin(c) => (format!("Origin of {}", comp(c)), json!({ "component": comp(c), "point": "origin" })),
+        Sel::CompFeature(c, f) => {
+            let n = cad.asm.as_ref().and_then(|a| a.a.comp(*c).and_then(|x| a.a.slot(x.part)).and_then(|s| s.doc.get(*f).map(|x| x.name.clone()))).unwrap_or_default();
+            (format!("{n} of {}", comp(c)), json!({ "component": comp(c), "feature": n }))
+        }
         Sel::Mate(m) => {
             let n = cad.asm.as_ref().and_then(|a| a.a.mates.iter().find(|x| x.id == *m)).map(|m| m.name.clone()).unwrap_or_default();
             (n.clone(), json!({ "mate": n }))
