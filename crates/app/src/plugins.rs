@@ -53,6 +53,41 @@ pub mod panels;
 mod preview;
 pub mod themes;
 pub mod tools;
+
+/// What plugins use of the AI's tools. The browser has none of them, and no
+/// plugin runs there either, so there the same names do nothing.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use crate::mcp;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod mcp {
+    use crate::state::{Cad, Sel};
+    use bevy::math::DVec3;
+    use serde_json::{json, Value};
+
+    const NONE: &str = "Plugins do not run in the browser.";
+
+    pub fn perform(_: &mut Cad, _: &mut mendy_kernel::Kernel, _: &str, _: &Value) -> Value {
+        json!({"isError": true, "content": [{"type": "text", "text": NONE}]})
+    }
+    pub fn describe(_: &Cad, _: &Sel) -> (String, Value) {
+        (String::new(), json!({}))
+    }
+    pub fn model_state(_: &Cad) -> Value {
+        json!({})
+    }
+    pub fn pick_face(_: &Cad, _: &Value) -> Result<usize, String> {
+        Err(NONE.into())
+    }
+    pub fn pick_edge(_: &Cad, _: &Value) -> Result<usize, String> {
+        Err(NONE.into())
+    }
+    pub fn face_distances(_: &Cad, _: DVec3) -> Vec<f64> {
+        Vec::new()
+    }
+    pub fn point_on_face(_: &Cad, _: usize) -> Option<DVec3> {
+        None
+    }
+}
 use crate::state::Cad;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -949,7 +984,7 @@ impl Picks {
                 // A face just clicked: where.
                 if let Some(p) = cad.pick_point.filter(|p| self.seen != Some(*p)) {
                     self.seen = Some(p);
-                    let far = crate::mcp::face_distances(cad, p);
+                    let far = mcp::face_distances(cad, p);
                     if let Some(s) = now.iter().find(|s| matches!(s, crate::state::Sel::Face(f) if far.get(*f).is_some_and(|d| *d < 1e-2))) {
                         self.clicks.retain(|c| c.0 != *s);
                         self.clicks.push((*s, p));
@@ -958,7 +993,7 @@ impl Picks {
                 self.sels.insert(i.id.clone(), now);
             }
             let held = self.sels.get(&i.id).cloned().unwrap_or_default();
-            self.names.insert(i.id.clone(), held.iter().map(|s| crate::mcp::describe(cad, s).0).collect());
+            self.names.insert(i.id.clone(), held.iter().map(|s| mcp::describe(cad, s).0).collect());
             let picked = held.iter().map(|s| {
                 let mut v = edit::value(cad, s);
                 if let Some((_, p)) = self.clicks.iter().find(|c| c.0 == *s) {
@@ -1212,7 +1247,7 @@ pub(crate) fn request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin,
         "mendy_version": env!("CARGO_PKG_VERSION"),
     });
     if edits && !cad.home {
-        request["model"] = crate::mcp::model_state(cad);
+        request["model"] = mcp::model_state(cad);
         request["selection"] = cad.selection.iter().filter(|s| edit::kind(cad, s).is_some()).map(|s| edit::value(cad, s)).collect::<Vec<_>>().into();
     }
     Ok(request)

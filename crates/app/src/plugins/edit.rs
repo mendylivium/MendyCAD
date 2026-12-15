@@ -38,7 +38,7 @@ pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, steps: &[Value]) 
     for (at, step) in steps.iter().enumerate() {
         let tool = step["tool"].as_str().unwrap_or_default();
         let args = if step["args"].is_null() { json!({}) } else { step["args"].clone() };
-        let v = crate::mcp::perform(cad, kernel, tool, &args);
+        let v = super::mcp::perform(cad, kernel, tool, &args);
         if v.get("isError").is_some() {
             let why = v["content"][0]["text"].as_str().unwrap_or("it failed").to_string();
             cad.doc = doc;
@@ -84,7 +84,7 @@ pub fn suits(filter: &[String], kind: &str) -> bool {
 
 /// A pick as a plugin is sent it: kind, name, a point on it, and more.
 pub fn value(cad: &Cad, s: &Sel) -> Value {
-    let (name, about) = crate::mcp::describe(cad, s);
+    let (name, about) = super::mcp::describe(cad, s);
     let kind = kind(cad, s).unwrap_or("other");
     let mut v = match s {
         Sel::Face(_) => about["face"].clone(),
@@ -98,7 +98,7 @@ pub fn value(cad: &Cad, s: &Sel) -> Value {
     v["name"] = name.into();
     match s {
         Sel::Face(i) => {
-            if let Some(p) = crate::mcp::point_on_face(cad, *i) {
+            if let Some(p) = super::mcp::point_on_face(cad, *i) {
                 v["point"] = xyz(p);
             }
         }
@@ -141,16 +141,16 @@ pub fn resolve(cad: &Cad, filter: &[String], v: &Value) -> Result<Sel, String> {
     let sel = if point(v) {
         let edge_first = filter.iter().find(|f| matches!(f.to_lowercase().as_str(), "face" | "edge")).is_some_and(|f| f.eq_ignore_ascii_case("edge"));
         if edge_first {
-            Sel::Edge(crate::mcp::pick_edge(cad, v)?)
+            Sel::Edge(super::mcp::pick_edge(cad, v)?)
         } else {
-            Sel::Face(crate::mcp::pick_face(cad, v)?)
+            Sel::Face(super::mcp::pick_face(cad, v)?)
         }
     } else if let Some(n) = v.as_str() {
         named(n)?
     } else if !v["face"].is_null() {
-        Sel::Face(crate::mcp::pick_face(cad, &v["face"])?)
+        Sel::Face(super::mcp::pick_face(cad, &v["face"])?)
     } else if !v["edge"].is_null() {
-        Sel::Edge(crate::mcp::pick_edge(cad, &v["edge"])?)
+        Sel::Edge(super::mcp::pick_edge(cad, &v["edge"])?)
     } else if let Some(n) = v["feature"].as_str().or(v["body"].as_str()).or(v["plane"].as_str()).or(v["name"].as_str()) {
         named(n)?
     } else {
