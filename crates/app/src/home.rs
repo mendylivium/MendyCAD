@@ -107,6 +107,10 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, bar: &mut TitleBar, quit: &mut
                         cad.about = true;
                         ui.close();
                     }
+                    if !crate::platform::WEB && crate::icons::menu_item(ui, "AI Skills...").clicked() {
+                        cad.mcp_open = true;
+                        ui.close();
+                    }
                 });
             });
             ui.separator();

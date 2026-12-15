@@ -936,7 +936,7 @@ pub fn closest_on_tri(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
 }
 
 /// A selected item as points and triangles.
-fn shape_of(cad: &Cad, s: &Sel) -> Option<(Vec<DVec3>, Vec<[DVec3; 3]>)> {
+pub(crate) fn shape_of(cad: &Cad, s: &Sel) -> Option<(Vec<DVec3>, Vec<[DVec3; 3]>)> {
     match s {
         Sel::Edge(e) => {
             let e = cad.out.edges.get(*e)?;
@@ -962,7 +962,7 @@ fn shape_of(cad: &Cad, s: &Sel) -> Option<(Vec<DVec3>, Vec<[DVec3; 3]>)> {
     }
 }
 
-fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[DVec3; 3]>)) -> Option<f64> {
+pub(crate) fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[DVec3; 3]>)) -> Option<f64> {
     if a.0.len() * b.1.len() + b.0.len() * a.1.len() > 4_000_000 {
         return None;
     }

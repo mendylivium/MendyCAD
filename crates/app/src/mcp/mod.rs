@@ -9,6 +9,7 @@ mod bridge;
 mod args;
 mod pick;
 pub mod png;
+pub mod skills;
 mod tools;
 mod window;
 
@@ -242,8 +243,9 @@ pub fn start_for_chat(wake: Option<EventLoopProxy<WinitUserEvent>>) {
     start(wake);
 }
 
-pub fn instructions() -> &'static str {
-    tools::INSTRUCTIONS
+/// What every AI is told first: how to work, and the skills there are.
+pub fn instructions() -> String {
+    format!("{}\n\nSkills (read the one for the work with the skill tool before starting it):\n{}", tools::INSTRUCTIONS, skills::index())
 }
 
 pub fn allowed() -> bool {
@@ -323,7 +325,10 @@ pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, arg
     let name = cad.path.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(cad, kernel, tool, args))).unwrap_or_else(|_| Err("This is something Mendy CAD cannot do (internal error). Nothing was changed.".into()));
     match result {
-        Ok(v) => v,
+        Ok(mut v) => {
+            note_selection(cad, tool, &mut v);
+            v
+        }
         Err(e) => {
             // Only if it is still the same document.
             if cad.path == name && cad.doc.name == doc.name && cad.asm.is_some() == asm.is_some() {
@@ -347,6 +352,23 @@ pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, arg
             failure(e)
         }
     }
+}
+
+/// What the user has selected, at the end of every answer, so that "this"
+/// and "the selected" can be followed without asking.
+fn note_selection(cad: &Cad, tool: &str, v: &mut Value) {
+    if cad.selection.is_empty() || tool == "get_state" {
+        return;
+    }
+    let Some(list) = v["content"].as_array_mut() else { return };
+    let mut items: Vec<String> = cad.selection.iter().take(8).map(|s| {
+        let (name, what) = tools::describe(cad, s);
+        if what.is_null() { name } else { format!("{name} {what}") }
+    }).collect();
+    if cad.selection.len() > 8 {
+        items.push(format!("and {} more", cad.selection.len() - 8));
+    }
+    list.push(json!({ "type": "text", "text": format!("[Selected in Mendy CAD now: {}]", items.join("; ")) }));
 }
 
 fn finish(mut exit: MessageReader<AppExit>) {
@@ -461,7 +483,7 @@ mod tests {
     /// The worked example of the guide builds as it says, and follows its variables.
     #[test]
     fn guide_example_builds_as_documented() {
-        let g = tools::GUIDE;
+        let g = tools::guide();
         let start = g.find("```json").unwrap() + 7;
         let end = start + g[start..].find("```").unwrap();
         let batch: Value = serde_json::from_str(&g[start..end]).unwrap();
@@ -485,7 +507,7 @@ mod tests {
     /// Every command the guide shows exists.
     #[test]
     fn guide_names_only_real_commands() {
-        let g = tools::GUIDE;
+        let g = tools::guide();
         let mut names = vec![];
         for part in g.split("\"command\":\"").skip(1) {
             names.push(part.split('"').next().unwrap().to_string());
@@ -1785,6 +1807,199 @@ mod tests {
         let r = ai.ok("repair_sketch", json!({ "sketch": "Sketch1" }));
         assert_eq!((&r["fixed"], &r["left"]["count"]), (&json!(1), &json!(0)), "{r}");
         ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5 }));
+    }
+
+    // ---- skills ----
+
+    /// The ```json blocks of a skill's file, with `<folder>` made `dir`.
+    fn skill_blocks(skill: &str, file: &str, dir: &std::path::Path) -> Vec<Value> {
+        let text = skills::file_of(skill, file).unwrap_or_else(|| panic!("{skill}/{file}"));
+        let folder = dir.to_string_lossy().replace('\\', "/");
+        text.split("```json").skip(1).map(|b| {
+            let body = b.split("```").next().unwrap().replace("<folder>", &folder);
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{skill}/{file}: {e}\n{body}"))
+        }).collect()
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mendy-skill-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The plate of the modeling skill, built as it shows.
+    fn skill_plate(ai: &mut Ai) {
+        let dir = scratch("plate");
+        ai.ok("new_document", json!({ "kind": "part" }));
+        for b in skill_blocks("mendy-modeling", "reference.md", &dir) {
+            ai.ok("batch", b);
+        }
+    }
+
+    /// Each folder of the skills is built in, with its name and when to
+    /// read it, and the README lists them all.
+    #[test]
+    fn skills_are_all_built_in_and_described() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        on_disk.sort();
+        let mut built: Vec<String> = skills::SKILLS.iter().map(|s| s.name.to_string()).collect();
+        built.sort();
+        assert_eq!(on_disk, built);
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        for s in skills::SKILLS {
+            let files: Vec<String> = std::fs::read_dir(root.join(s.name)).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(files.len(), s.files.len(), "{}: {files:?}", s.name);
+            assert_eq!(s.files[0].0, "SKILL.md");
+            let head = s.files[0].1.split("\n---").next().unwrap();
+            assert!(head.contains(&format!("name: {}", s.name)), "{}", s.name);
+            let d = skills::description(s);
+            assert!(d.starts_with("Use when") || d.starts_with("Use together"), "{}: {d}", s.name);
+            assert!(readme.contains(&format!("`{}`", s.name)), "README: {}", s.name);
+            assert!(skills::index().contains(s.name));
+            // Written in our own words, about this program only.
+            for f in s.files {
+                for other in ["SolidWorks", "SOLIDWORKS", "SolidCraft"] {
+                    assert!(!f.1.contains(other), "{}/{} names {other}", s.name, f.0);
+                }
+            }
+        }
+    }
+
+    /// Every command the skills show exists.
+    #[test]
+    fn skills_name_only_real_commands() {
+        let mut names = vec![];
+        for s in skills::SKILLS {
+            for (_, g) in s.files {
+                for part in g.split("\"command\":\"").skip(1) {
+                    names.push(part.split('"').next().unwrap().to_string());
+                }
+                for span in g.split('`').skip(1).step_by(2) {
+                    if let Some((w, _)) = span.split_once(" {").filter(|(w, _)| w.chars().all(|c| c.is_ascii_lowercase() || c == '_')) {
+                        names.push(w.to_string());
+                    }
+                }
+            }
+        }
+        assert!(names.len() > 60, "{names:?}");
+        // Keys of batch, not commands.
+        names.retain(|n| n != "expect");
+        for n in names {
+            assert!(tools::exists(&n), "a skill names {n}, which is no command");
+        }
+    }
+
+    #[test]
+    fn skill_tool_lists_and_reads() {
+        let mut ai = Ai::new();
+        let text = |v: Value| v["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        let all = text(ai.raw("skill", json!({})));
+        for s in skills::SKILLS {
+            assert!(all.contains(s.name), "{all}");
+        }
+        let m = text(ai.raw("skill", json!({ "name": "modeling" })));
+        assert!(m.contains("# Modeling a part") && m.contains("# Mendy CAD modeling: reference"), "both files");
+        assert_eq!(text(ai.raw("guide", json!({}))), m);
+        assert!(text(ai.raw("skill", json!({ "name": "mendy-modeling", "file": "reference.md" }))).starts_with("# Mendy CAD modeling"));
+        assert!(text(ai.raw("skill", json!({ "name": "welding" }))).contains("mendy-assembly"));
+        assert!(instructions().contains("mendy-sheetmetal"));
+    }
+
+    #[test]
+    fn skill_editing_example() {
+        let mut ai = Ai::new();
+        skill_plate(&mut ai);
+        for b in skill_blocks("mendy-editing", "SKILL.md", &scratch("editing")) {
+            ai.ok("batch", b);
+        }
+        ai.ok("suppress_feature", json!({ "name": "Holes", "suppressed": false }));
+        assert!((ai.volume() - 30951.79).abs() < 0.5, "{}", ai.volume());
+    }
+
+    #[test]
+    fn skill_checking_example() {
+        let mut ai = Ai::new();
+        skill_plate(&mut ai);
+        let b = skill_blocks("mendy-checking", "SKILL.md", &scratch("checking")).remove(0);
+        let r = ai.ok("batch", b);
+        let step = |i: usize| r["steps"][i]["result"].clone();
+        assert_eq!(step(0)["a"]["diameter"], 3.4, "{r}");
+        assert_eq!(step(1)["axis_distance"], 64.0, "{r}");
+        assert_eq!(step(2)["normal_distance"], 6.0, "{r}");
+        assert_eq!(step(3)["faces"].as_array().unwrap().len(), 4, "{r}");
+        assert_eq!(step(4)["bounding_box"], json!([[-40.0, -25.0, 0.0], [40.0, 25.0, 6.0]]), "{r}");
+        // Two points, and two faces at right angles.
+        let p = ai.ok("measure", json!({ "a": { "point": [0, 0, 0] }, "b": { "point": [3, 4, 0] } }));
+        assert_eq!((p["center_distance"].clone(), p["delta"].clone()), (json!(5.0), json!([3.0, 4.0, 0.0])), "{p}");
+        let a = ai.ok("measure", json!({ "a": { "face": [0, 0, 6] }, "b": { "face": [0, -25, 3] } }));
+        assert_eq!(a["angle_deg"], 90.0, "{a}");
+        assert!(a["distance"].as_f64().unwrap() < 1e-6, "they touch: {a}");
+    }
+
+    #[test]
+    fn skill_assembly_example() {
+        let dir = scratch("assembly");
+        let mut ai = Ai::new();
+        for b in skill_blocks("mendy-assembly", "SKILL.md", &dir) {
+            ai.ok("batch", b);
+        }
+        let s = ai.ok("get_state", json!({}));
+        let pin = s["components"].as_array().unwrap().iter().find(|c| c["name"] == "Pin<1>").unwrap().clone();
+        assert_eq!(pin["position"], json!([0.0, 0.0, -14.0]), "{s}");
+        assert!(s["components"].as_array().unwrap().iter().all(|c| c["fully_defined"] == true), "{s}");
+        let i = ai.ok("check_interference", json!({}));
+        assert!(i["overlaps"].as_array().is_some_and(|o| o.is_empty()), "{i}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skill_drawings_example() {
+        let dir = scratch("drawings");
+        let mut ai = Ai::new();
+        skill_plate(&mut ai);
+        for b in skill_blocks("mendy-drawings", "SKILL.md", &dir) {
+            ai.ok("batch", b);
+        }
+        assert!(std::fs::read(dir.join("Plate.pdf")).unwrap().starts_with(b"%PDF"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skill_sheetmetal_example() {
+        let dir = scratch("sheetmetal");
+        let mut ai = Ai::new();
+        let r = ai.ok("batch", skill_blocks("mendy-sheetmetal", "SKILL.md", &dir).remove(0));
+        let bbox = r["steps"][4]["result"]["bounding_box"].clone();
+        assert_eq!(bbox, json!([[-50.0, 0.0, -30.0], [50.0, 25.0, 30.0]]), "{r}");
+        let dxf = std::fs::read_to_string(dir.join("Channel.dxf")).unwrap();
+        assert!(dxf.contains("CENTER") || dxf.contains("BEND"), "bend lines");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every answer ends with what the user has selected.
+    #[test]
+    fn answers_tell_the_selection() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("box", json!({ "center": [0, 0, 5], "size": [40, 20, 10] }));
+        let top = (0..ai.0.out.faces.len()).find(|f| ai.0.out.faces[*f].center.z > 9.9).unwrap();
+        ai.0.selection = vec![crate::state::Sel::Face(top)];
+        let v = ai.raw("mass_properties", json!({}));
+        let last = v["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap().to_string();
+        assert!(last.starts_with("[Selected in Mendy CAD now: Face<") && last.contains("plane"), "{last}");
+        // Not twice in get_state, which has it already.
+        assert_eq!(ai.raw("get_state", json!({}))["content"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn skills_are_installed_into_a_folder() {
+        let dir = scratch("install");
+        let done = skills::install(&dir).unwrap();
+        assert_eq!(done.len(), skills::SKILLS.len());
+        assert!(std::fs::read_to_string(dir.join("mendy-modeling/reference.md")).unwrap().contains("Worked example"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

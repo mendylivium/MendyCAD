@@ -1,6 +1,6 @@
-# Mendy CAD: how to model with these tools
+# Mendy CAD modeling: reference
 
-Read this once per chat before building anything more than one simple shape. It gives you the command shapes, so you rarely need describe_command.
+The command shapes, axes, picking rules, a worked example, the traps and what errors mean. With this you rarely need `describe_command`. Assemblies, drawings, sheet metal and 3D printing have skills of their own.
 
 ## Workflow
 
@@ -16,7 +16,7 @@ Read this once per chat before building anything more than one simple shape. It 
    3. holes, cuts and patterns
 
    A batch is all-or-nothing: on failure the reply names the step, and nothing is kept. Fix that step and send the batch again.
-4. **Check.** `ok: true` alone proves nothing. A cut that leaves the volume unchanged has missed; that is reported as an error. Use `mass_properties`, or the `expect` of a batch. Look with `render_view` only when the look matters.
+4. **Check.** `ok: true` alone proves nothing. A cut that leaves the volume unchanged has missed; that is reported as an error. Use the `expect` of a batch, `mass_properties` and `measure`. Look with `render_view` only when the look matters.
 5. **Fix, don't rebuild.** To change a feature, use `edit_feature`, `set_dimension` or `set_equations`. Use `undo` to take back the last change.
 
 ## Axes and planes
@@ -124,43 +124,6 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
   - `start` / `end`: `{"kind":"NormalToProfile","length":1}` leaves the profile square to its plane (a rounded tip at a point profile).
   - `thin`: `{"thickness":1, "cap_ends":true}` makes a wall instead of a solid, closed at the first and last profile; `outward: true` puts it outside. Use it for bodies and covers, then cut the opening.
 - **Other features.** Many more (sweep, loft, helix, wrap, thread, sheet metal, surfaces and others) are made with `add_feature`. `list_commands {"filter": word}` finds them, and `describe_command {"commands":["feature:Wrap"]}` gives a working example to change.
-
-## Assemblies: hardware (screws, nuts, washers, pins, bearings)
-
-- **One piece.** `insert_hardware {"kind":"socket head cap screw", "hole":[x,y,z]}` puts standard ISO hardware into a hole.
-  - `hole` is a point on the face around the hole, on the side it goes in from.
-  - The piece is sized for the hole: clearance, tapped, or a bearing's bore.
-  - Its length comes from the material: into a blind hole as long as fits, through a stack with room for a nut.
-  - It is mated (concentric and coincident) and sits in counterbores and countersinks.
-  - Options: `size`, `length`, `top_washer`, `nut`, `bottom_washer`.
-- **Every hole at once.** `smart_fasteners {"top_washer":"plain washer","nut":"hex nut","bottom_washer":"plain washer"}` fills every free round hole.
-  - Countersinks get countersunk screws; counterbores and blind holes get socket head cap screws; plain through holes get hex screws.
-- **Inch.** `"standard":"ansi"` takes ANSI inch sizes (ASME B18.3, B18.2.1, B18.2.2, B18.22.1): `size` like `"1/4-20"` or `"#10-24"`, pins `"1/4"`, bearings `"R8"`. `length` stays in mm, or is written `"1.25 in"`. Left out, the size is whichever fits the hole best.
-- **Kinds:**
-  - socket head cap screw (ISO 4762)
-  - button head screw (ISO 7380)
-  - countersunk screw (ISO 10642)
-  - hex bolt (ISO 4014)
-  - hex screw (ISO 4017)
-  - set screw (ISO 4026)
-  - hex nut (ISO 4032)
-  - nylon lock nut (ISO 10511)
-  - plain washer (ISO 7089)
-  - large washer (ISO 7093)
-  - dowel pin (ISO 8734)
-  - deep groove ball bearing (608, 6201...)
-
-## Drawings
-
-`make_drawing` (paper A4 to A0) puts the standard views of the part or assembly on a sheet; `dimensions: true` adds the part's dimensions, `bill_of_materials: true` a table and balloons for an assembly. Then build the sheets like a draftsman:
-
-- `drawing_sheet {new: true, name, paper, scale: [1, 5], title_block: {title, number, material, drawn}}` adds a sheet and makes it the one in front; `clear: true` empties it.
-- `drawing_view {kind, at: [x, y]}`: `at` is the middle of the view on the paper, in mm from the lower left corner (A3 is 420 x 297, A2 594 x 420, A1 841 x 594). Model views: front, top, right, left, back, bottom, isometric, exploded.
-- A section: `{kind: "section", parent: "Drawing View1", through: [x, y, z], cut: "vertical", at}` cuts the model along a line of the parent through that point, seen from the side `at` is on.
-- A detail: `{kind: "detail", parent, center: [x, y, z], radius, at}`, twice the parent's scale unless `scale`.
-- `drawing_note {text, at, size}` for notes. The reply of each names the view; give those names as `parent`.
-
-Leave room: the title block takes the lower right corner (about 180 x 60 mm), tables and balloons go round the views.
 
 ## Worked example: a plate with four counterbored holes that follows its variables
 

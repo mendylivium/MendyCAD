@@ -105,7 +105,7 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "mendy-cad", "title": "Mendy CAD", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": tools::INSTRUCTIONS,
+                "instructions": super::instructions(),
             })
         }
         "ping" => json!({}),

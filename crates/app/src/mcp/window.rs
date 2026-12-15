@@ -33,8 +33,45 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         let json = serde_json::json!({ "mcpServers": { "mendy-cad": { "command": exe, "args": ["--mcp"] } } });
         snippet(ui, &serde_json::to_string_pretty(&json).unwrap_or_default());
         ui.label(egui::RichText::new("If no window is open, they start one, as long as this is on.").weak());
+        ui.separator();
+        skills(ui);
     });
     cad.mcp_open = open;
+}
+
+/// The skills: what they are for, and copying them where agents find them.
+fn skills(ui: &mut egui::Ui) {
+    let key = egui::Id::new("skills_installed");
+    ui.label(egui::RichText::new("Skills").strong());
+    ui.label(egui::RichText::new("Guides that teach AI agents to model, change, check, assemble, draw, bend sheet metal and print with Mendy CAD. The chat and every MCP client read them through the skill tool; Claude Code can also keep them in its skills folder.").weak());
+    for s in super::skills::SKILLS {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(s.name).monospace().size(11.5));
+            ui.label(egui::RichText::new(s.short).weak().size(11.5)).on_hover_text(super::skills::description(s));
+        });
+    }
+    ui.horizontal(|ui| {
+        let target = super::skills::claude_folder();
+        if ui.add_enabled(target.is_some(), egui::Button::new("Install skills for Claude Code")).on_hover_text("Copies them into ~/.claude/skills").clicked() {
+            let said = target.map(|d| match super::skills::install(&d) {
+                Ok(done) => format!("{} skills copied into {}.", done.len(), d.display()),
+                Err(e) => format!("They could not be copied: {e}"),
+            });
+            ui.ctx().data_mut(|m| m.insert_temp(key, said.unwrap_or_default()));
+        }
+        if ui.button("Save to a folder...").clicked() {
+            if let Some(d) = rfd::FileDialog::new().set_title("Folder for the skills").pick_folder() {
+                let said = match super::skills::install(&d) {
+                    Ok(done) => format!("{} skills saved in {}.", done.len(), d.display()),
+                    Err(e) => format!("They could not be saved: {e}"),
+                };
+                ui.ctx().data_mut(|m| m.insert_temp(key, said));
+            }
+        }
+    });
+    if let Some(said) = ui.ctx().data(|m| m.get_temp::<String>(key)).filter(|s| !s.is_empty()) {
+        ui.label(egui::RichText::new(said).color(Color32::from_rgb(20, 130, 60)));
+    }
 }
 
 fn snippet(ui: &mut egui::Ui, text: &str) {

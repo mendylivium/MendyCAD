@@ -18,7 +18,7 @@ use crate::state::{Cad, Sel};
 
 pub const INSTRUCTIONS: &str = "Mendy CAD is a parametric 3D modeler that works like SolidWorks. Units: millimetres and degrees. The user sees everything you do in an open window and can undo it. When asked to design or build something, do it with these tools straight away.
 
-Start: for anything more than one simple shape, read `guide` first (command shapes, plane axes, a worked example, the traps and what errors mean). Then get_state, to see what is open.
+Start: for anything more than one simple shape, read the skill for that work with `skill` first (mendy-modeling for a new part, mendy-editing to change one, mendy-assembly, mendy-drawings, mendy-sheetmetal, mendy-printing; mendy-checking for the checks): command shapes, plane axes, worked examples, the traps and what errors mean. Then get_state, to see what is open.
 
 Plan as numbers before the first call: the global variables, where the part sits (centred on the origin), each feature with the world point [x, y, z] you will use to pick its edges or faces, and the volume you expect. Then build in a few batch calls, one per stage, each with expect {volume_mm3}: all-or-nothing, the reply names the failing step. Name every feature (name).
 
@@ -44,13 +44,15 @@ const NONE: &str = "{}";
 const FEATURE: &str = r#"{"name":{"type":"string","description":"Name of the feature, as in get_state"}}"#;
 
 const TOOLS: &[Tool] = &[
-    Tool { name: "guide", about: "How to model with these tools: the workflow, plane axes, picking faces and edges by a point, variables and expressions, shapes without a sketch, sketches, features, a worked example, traps and what to do about errors. Read it once per chat, before building anything more than one simple shape.", args: NONE, need: &[], reads: true },
+    Tool { name: "skill", about: "Mendy CAD's skills: how to do a kind of work with these tools, with command shapes, worked examples, checks and traps. Without a name, the list of skills and when to read each; with a name (mendy-modeling, mendy-editing, mendy-checking, mendy-assembly, mendy-drawings, mendy-sheetmetal, mendy-printing, mendy-reporting), the skill and its reference. Read the one for the work before starting it.", args: r#"{"name":{"type":"string","description":"Like mendy-modeling; left out: the list"},"file":{"type":"string","description":"Only this file of the skill: SKILL.md or reference.md"}}"#, need: &[], reads: true },
+    Tool { name: "guide", about: "The same as skill {\"name\": \"mendy-modeling\"}: how to model a part with these tools, with the workflow, plane axes, picking by a point, variables, sketches, features, a worked example, traps and errors.", args: NONE, need: &[], reads: true },
     Tool { name: "get_state", about: "The open document: features with their errors, bodies, components and mates, whether it is saved, and what the user has selected.", args: NONE, need: &[], reads: true },
     Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
     Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]},"radius":{"type":"number","description":"Only round faces of this radius"},"near":{"type":"array","items":{"type":"number"},"description":"[x, y, z]: nearest first"}}"#, need: &[], reads: true },
     Tool { name: "list_edges", about: "The edges of the model: index, kind (line, circle, curve), ends, middle, length, body.", args: r#"{"body":{"type":"integer"},"face":{"type":"integer","description":"Only the edges around this face"},"component":{"type":"string","description":"In an assembly: only those of this component"},"kind":{"type":"string","enum":["line","circle","curve"]}}"#, need: &[], reads: true },
     Tool { name: "get_feature", about: "All parameters of a feature, as they can be given to edit_feature. For a sketch: its points, entities and relations with their numbers.", args: FEATURE, need: &["name"], reads: true },
     Tool { name: "list_dimensions", about: "All dimensions of the part, like D1@Sketch1, with their values.", args: NONE, need: &[], reads: true },
+    Tool { name: "measure", about: "Measure the model. a alone: a face or edge (kind, area or length, center, normal, diameter and axis of round ones). a and b: also the smallest distance between them, the normal distance of parallel flat faces or straight edges, the angle between them, the distance between the axes of parallel round faces, and between centers or points with dX, dY, dZ. Each is {\"face\": [x, y, z] on it, or index}, {\"edge\": ...} or {\"point\": [x, y, z]}.", args: r#"{"a":{"type":"object","description":"{\"face\": [x, y, z] or index}, {\"edge\": ...} or {\"point\": [x, y, z]}"},"b":{"type":"object","description":"The same, to measure between them"}}"#, need: &["a"], reads: true },
     Tool { name: "mass_properties", about: "Volume, area, center of mass, bounding box and, if materials are set, mass.", args: NONE, need: &[], reads: true },
     Tool { name: "check_interference", about: "Bodies or components that overlap. Overlaps of Toolbox fasteners (screws in tapped holes) are listed apart, under fasteners.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
@@ -140,10 +142,13 @@ pub fn list() -> Vec<Value> {
 // ---------------------------------------------------------------------
 
 /// Tools offered whole in the compact way.
-pub const COMPACT: &[&str] = &["guide", "get_state", "render_view", "mass_properties", "undo", "list_faces", "list_edges"];
+pub const COMPACT: &[&str] = &["skill", "get_state", "render_view", "mass_properties", "measure", "undo", "list_faces", "list_edges"];
 
-/// What `guide` answers. Its worked example is built by a test.
-pub const GUIDE: &str = include_str!("guide.md");
+/// The modeling reference, which `guide` answered alone before there were
+/// skills. Its worked example is built by a test.
+pub fn guide() -> &'static str {
+    super::skills::modeling_reference()
+}
 
 /// The tools of the compact way.
 pub fn compact_list() -> Vec<Value> {
@@ -353,7 +358,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         let props: Value = serde_json::from_str(t.args).unwrap_or_default();
         return Err(format!("The argument {n} is missing. {tool} takes: {props}"));
     }
-    if cad.home && !matches!(tool, "guide" | "get_state" | "new_document" | "open_document") {
+    if cad.home && !matches!(tool, "skill" | "guide" | "get_state" | "new_document" | "open_document") {
         return Err("No document is open. Use new_document or open_document.".into());
     }
     if cad.needs_rebuild {
@@ -370,7 +375,9 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     }
     let mut done = match tool {
         "get_state" => state(cad),
-        "guide" => return Ok(text(GUIDE)),
+        "guide" => return Ok(text(super::skills::answer(Some("mendy-modeling"), None)?)),
+        "skill" => return Ok(text(super::skills::answer(a["name"].as_str().or(a["skill"].as_str()), a["file"].as_str())?)),
+        "measure" => measure(cad, a)?,
         "render_view" => return render(cad, kernel, a),
         "list_faces" => faces(cad, a),
         "list_edges" => edges(cad, a),
@@ -1304,6 +1311,122 @@ fn edge(cad: &Cad, i: usize, e: &mendy_kernel::EdgeInfo) -> Value {
         v["kind"] = "curve".into();
     }
     v
+}
+
+/// What measure is given: a face, an edge or a point.
+#[derive(Clone, Copy)]
+enum Spot {
+    Face(usize),
+    Edge(usize),
+    Point(DVec3),
+}
+
+fn measured(cad: &Cad, v: &Value) -> Result<Spot> {
+    if !v["face"].is_null() {
+        return Ok(Spot::Face(super::pick::face(cad, &v["face"])?));
+    }
+    if !v["edge"].is_null() {
+        return Ok(Spot::Edge(super::pick::edge(cad, &v["edge"])?));
+    }
+    super::pick::point(&v["point"]).or_else(|| super::pick::point(v)).map(Spot::Point).ok_or_else(|| "Give {\"face\": [x, y, z]}, {\"edge\": [x, y, z]} or {\"point\": [x, y, z]}.".into())
+}
+
+/// The measure tool: one face or edge, or the distances and the angle
+/// between two of them or points, as Evaluate > Measure shows them.
+fn measure(cad: &Cad, a: Args) -> Result<Value> {
+    if cad.out.faces.is_empty() && cad.out.edges.is_empty() {
+        return Err("There is no model to measure.".into());
+    }
+    let one = measured(cad, &a["a"])?;
+    let two = if a["b"].is_null() { None } else { Some(measured(cad, &a["b"])?) };
+    let about = |s: Spot| -> Value {
+        match s {
+            Spot::Face(i) => {
+                let f = &cad.out.faces[i];
+                let mut v = face(cad, i, f);
+                if let Some(r) = f.radius.filter(|_| f.axis.is_some() || f.ball.is_some()) {
+                    v["diameter"] = round(2.0 * r).into();
+                }
+                v
+            }
+            Spot::Edge(i) => {
+                let mut v = edge(cad, i, &cad.out.edges[i]);
+                if let Some(r) = v["radius"].as_f64() {
+                    v["diameter"] = round(2.0 * r).into();
+                }
+                v
+            }
+            Spot::Point(p) => json!({ "point": xyz(p) }),
+        }
+    };
+    let mut out = json!({ "a": about(one) });
+    let Some(two) = two else { return Ok(out) };
+    out["b"] = about(two);
+    // The smallest distance, from the triangles and lines shown.
+    let shape = |s: Spot| match s {
+        Spot::Point(p) => Some((vec![p], vec![[p, p, p]])),
+        Spot::Face(i) => crate::evaluate::shape_of(cad, &Sel::Face(i)),
+        Spot::Edge(i) => crate::evaluate::shape_of(cad, &Sel::Edge(i)),
+    };
+    if let (Some(x), Some(y)) = (shape(one), shape(two)) {
+        if let Some(d) = crate::evaluate::nearest(&x, &y).filter(|d| d.is_finite()) {
+            out["distance"] = round(d).into();
+        }
+    }
+    // Flat faces by their normals, straight edges by their directions.
+    let flat = |s: Spot| match s {
+        Spot::Face(i) => cad.out.faces.get(i).filter(|f| f.planar).map(|f| (f.center, f.normal.normalize_or_zero())),
+        _ => None,
+    };
+    let line = |s: Spot| match s {
+        Spot::Edge(i) => {
+            let e = cad.out.edges.get(i)?;
+            let r = e.edge_ref();
+            let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+            ((r.a.distance(r.b) - len).abs() < 1e-6 * len.max(1.0) && len > 0.0).then(|| (r.a, (r.b - r.a).normalize_or_zero()))
+        }
+        _ => None,
+    };
+    let pair = match (flat(one), flat(two)) {
+        (Some(x), Some(y)) => Some((x, y, true)),
+        _ => match (line(one), line(two)) {
+            (Some(x), Some(y)) => Some((x, y, false)),
+            _ => None,
+        },
+    };
+    if let Some(((p, n), (q, m), planes)) = pair {
+        if n.cross(m).length() < 1e-6 {
+            let w = q - p;
+            out["normal_distance"] = round(if planes { w.dot(n).abs() } else { (w - n * w.dot(n)).length() }).into();
+        } else {
+            let c = if planes { n.dot(m) } else { n.dot(m).abs() };
+            out["angle_deg"] = round(c.clamp(-1.0, 1.0).acos().to_degrees()).into();
+        }
+    }
+    // Round faces with parallel axes: how far apart the axes are.
+    let axis = |s: Spot| match s {
+        Spot::Face(i) => cad.out.faces.get(i).and_then(|f| f.axis).map(|(o, d)| (o, d.normalize_or_zero())),
+        _ => None,
+    };
+    if let (Some((o1, d1)), Some((o2, d2))) = (axis(one), axis(two)) {
+        if d1.cross(d2).length() < 1e-6 {
+            let w = o2 - o1;
+            out["axis_distance"] = round((w - d1 * w.dot(d1)).length()).into();
+        } else {
+            out["axis_angle_deg"] = round(d1.dot(d2).abs().clamp(0.0, 1.0).acos().to_degrees()).into();
+        }
+    }
+    // Centers of circles, and points.
+    let center = |s: Spot| match s {
+        Spot::Point(p) => Some(p),
+        Spot::Edge(i) => cad.out.edges.get(i).and_then(crate::evaluate::circle).map(|c| c.0),
+        _ => None,
+    };
+    if let (Some(p), Some(q)) = (center(one), center(two)) {
+        out["center_distance"] = round(p.distance(q)).into();
+        out["delta"] = xyz(q - p);
+    }
+    Ok(out)
 }
 
 fn edges(cad: &Cad, a: Args) -> Value {
