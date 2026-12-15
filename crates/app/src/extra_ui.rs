@@ -2,7 +2,7 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
+use mendy_document::extra::{DeformKind, Stiffness, FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
@@ -314,6 +314,21 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                     if x.op == SurfOp::ReplaceFace {
                         x.faces = vec![r];
                         next = 1;
+                    } else if x.op == SurfOp::Freeform {
+                        // The face, then points on it where it is clicked.
+                        let same = x.faces.first().is_some_and(|y| same_face(y, &r));
+                        match (same, clicked) {
+                            (true, Some(p)) => x.add_bump_at(p),
+                            (true, None) => {}
+                            (false, p) => {
+                                x.faces = vec![r];
+                                if let Some(p) = p {
+                                    let [_, _, h, w] = x.bumps.first().copied().unwrap_or([50.0, 50.0, 5.0, 0.0]);
+                                    x.bumps = vec![[50.0, 50.0, h, w]];
+                                    x.at = vec![Some(p)];
+                                }
+                            }
+                        }
                     } else {
                         flip(&mut x.faces, r, |y| same_face(y, &r));
                     }
@@ -338,6 +353,49 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                 None => false,
             }
         }
+        Extra::Deform { kind, bodies, point: at, face: on, dir, from, to, .. } => match (slot, *kind) {
+            // The point: where a face was clicked, or a vertex, an edge's
+            // middle or a reference point.
+            (0, DeformKind::Point) => match (&face, clicked) {
+                (Some(i), Some(p)) => {
+                    *at = Some(PointRef::At(p));
+                    *on = Some(i.face_ref());
+                    true
+                }
+                _ => point.is_some_and(|p| {
+                    *at = Some(p);
+                    *on = None;
+                    true
+                }),
+            },
+            (1, DeformKind::Point) => match (axis, &face, plane) {
+                (Some(a), _, _) => {
+                    *dir = Some(a);
+                    true
+                }
+                (None, Some(i), _) if i.planar => {
+                    *dir = Some(AxisRef::Face(i.face_ref()));
+                    true
+                }
+                _ => false,
+            },
+            (0 | 1, DeformKind::CurveToCurve) => curve.is_some_and(|id| {
+                let list = if slot == 0 { from } else { to };
+                flip(list, id, |y| *y == id);
+                // Each curve, then the one it goes to.
+                if slot == 0 {
+                    next = 1;
+                }
+                true
+            }),
+            _ => match body {
+                Some(m) => {
+                    flip(bodies, m, |t| near(t, &m));
+                    true
+                }
+                None => false,
+            },
+        },
         Extra::Flex { bodies, axis: along, .. } => match (body, axis) {
             (Some(m), _) if slot == 0 => {
                 flip(bodies, m, |t| near(t, &m));
@@ -711,6 +769,16 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 *axis = None;
             }
         }
+        Extra::Deform { kind, bodies, point, face, dir, from, to, .. } => match (slot, *kind) {
+            (0, DeformKind::Point) => {
+                *point = None;
+                *face = None;
+            }
+            (1, DeformKind::Point) => *dir = None,
+            (0, DeformKind::CurveToCurve) => r.from(from),
+            (1, DeformKind::CurveToCurve) => r.from(to),
+            _ => r.from(bodies),
+        },
         Extra::Thicken { bodies, .. } => r.from(bodies),
         Extra::EdgeFlange { edges, .. } => r.from(edges),
         Extra::SweptFlange { sketch, edges, .. } => {
@@ -779,6 +847,8 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
             _ => None,
         },
         Extra::Flex { bodies, .. } if slot == 0 => body(bodies.get(i)),
+        Extra::Deform { bodies, .. } if slot == 2 => body(bodies.get(i)),
+        Extra::Deform { face: f, kind: DeformKind::Point, .. } if slot == 0 => face(f.as_ref()),
         Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::SweptFlange { edges, .. } if slot == 1 => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::TabSlot { edge: Some(r), .. } if slot == 0 => crate::scene::find_edge(cad, r).map(Sel::Edge),
@@ -1341,30 +1411,74 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 SurfOp::Freeform => {
                     let mut gone = None;
-                    for (i, b) in x.bumps.iter_mut().enumerate() {
+                    for i in 0..x.bumps.len() {
+                        let at = x.bump_at(i);
+                        let b = &mut x.bumps[i];
                         ui.push_id(i, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(format!("Point {}", i + 1));
-                                if ui.small_button("x").clicked() {
+                                if ui.small_button("x").on_hover_text("Remove the point").clicked() {
                                     gone = Some(i);
                                 }
                             });
-                            num_field(ui, "Along", &mut b[0], 1.0, 0.0..=100.0, "%");
-                            num_field(ui, "Across", &mut b[1], 1.0, 0.0..=100.0, "%");
+                            match at {
+                                Some(p) => {
+                                    ui.label(egui::RichText::new(format!("On the face at ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)).weak());
+                                }
+                                None => {
+                                    num_field(ui, "Along", &mut b[0], 1.0, 0.0..=100.0, "%");
+                                    num_field(ui, "Across", &mut b[1], 1.0, 0.0..=100.0, "%");
+                                }
+                            }
                             num_field(ui, "Height", &mut b[2], 0.5, -1e5..=1e5, "mm");
                             mm_field(ui, "Radius", &mut b[3], 0.0);
                         });
                     }
                     if let Some(i) = gone {
-                        x.bumps.remove(i);
+                        x.remove_bump(i);
                     }
-                    if ui.button("Add point").clicked() {
+                    if ui.button("Add point in the middle").clicked() {
                         x.bumps.push([50.0, 50.0, 5.0, 0.0]);
                     }
-                    ui.label("A radius of 0 reaches as far as the edges allow.");
+                    ui.label("Click the face to add a point where you click. A radius of 0 reaches as far as the edges allow.");
                 }
                 SurfOp::Boundary | SurfOp::Planar => {}
             }) }
+        }
+        Extra::Deform { kind, bodies, point, dir, distance, radius, reverse, stiffness, from, to, .. } => {
+            group_opt(ui, "Deform Type", |ui| {
+                ui.radio_value(kind, DeformKind::Point, "Point");
+                ui.radio_value(kind, DeformKind::CurveToCurve, "Curve to curve");
+            });
+            match kind {
+                DeformKind::Point => {
+                    group_opt(ui, "Deform Point", |ui| {
+                        boxed(ui, 0, &point.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "Click a place on a face, a vertex or an edge");
+                        ui.checkbox(reverse, "Reverse direction");
+                        mm_field(ui, "Deform distance", distance, 0.0);
+                        boxed(ui, 1, &axis(dir), "Direction: an edge, an axis or a flat face (none = square to the face)");
+                    });
+                }
+                DeformKind::CurveToCurve => {
+                    group_opt(ui, "Deform Curves", |ui| {
+                        boxed(ui, 0, &from.iter().map(|id| cad.feature_name(*id)).collect::<Vec<_>>(), "Initial curves: sketches or curves");
+                        boxed(ui, 1, &to.iter().map(|id| cad.feature_name(*id)).collect::<Vec<_>>(), "Target curves, one for each, in the same order");
+                        if from.len() != to.len() {
+                            ui.label(egui::RichText::new("Give each initial curve a target curve.").color(egui::Color32::from_rgb(200, 90, 0)));
+                        }
+                    });
+                }
+            }
+            group_opt(ui, "Deform Region", |ui| {
+                mm_field(ui, "Deform radius", radius, 0.001);
+                boxed(ui, 2, &bodies.iter().map(body).collect::<Vec<_>>(), "Bodies to deform (none = all of them)");
+            });
+            group_opt(ui, "Shape Options", |ui| {
+                ui.label("Stiffness");
+                ui.radio_value(stiffness, Stiffness::Minimum, "Minimum");
+                ui.radio_value(stiffness, Stiffness::Medium, "Medium");
+                ui.radio_value(stiffness, Stiffness::Maximum, "Maximum");
+            });
         }
         Extra::Flex { bodies, kind, angle_deg, factor, distance, axis: a, turn_deg, trim1, trim2, shift, hold, reverse } => {
             group_opt(ui, "Flex Input", |ui| {

@@ -230,8 +230,9 @@ impl Solid {
 	pub fn surf_pieces(&self, tools: &[Solid]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::surf_pieces(self.inner(), &body_vec(tools)))
 	}
-	/// A face pushed out here and there, its rim staying as it is. Four numbers each: the
-	/// place in its parameters, from 0 to 1, how far, and how widely.
+	/// A face pushed out here and there, its rim staying as it is. Seven numbers each: the
+	/// place in its parameters, from 0 to 1, how far, how widely, and a point on the face
+	/// that, unless NaN, gives the place instead.
 	pub fn freeform(&self, face: u64, bumps: &[f64]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::freeform(self.inner(), &self.pick_faces(&[face]), bumps))
 	}
@@ -251,6 +252,13 @@ impl Solid {
 		let mut p = [0.0; 6];
 		let d = ffi::solid_distance(self.inner(), other.inner(), &mut p).map_err(|e| Error::Sew(e.what().into()))?;
 		Ok((d, DVec3::new(p[0], p[1], p[2]), DVec3::new(p[3], p[4], p[5])))
+	}
+	/// The way out of the body where it comes nearest to `p` (faces around an
+	/// edge or a vertex averaged), and how far that place is.
+	pub fn normal_near(&self, p: DVec3) -> Result<(f64, DVec3), Error> {
+		let mut n = [0.0; 3];
+		let d = ffi::normal_near(self.inner(), &[p.x, p.y, p.z], &mut n).map_err(|e| Error::Sew(e.what().into()))?;
+		Ok((d, DVec3::new(n[0], n[1], n[2])))
 	}
 	/// Projected Curve: the edges carried along `dir` onto the faces of this body.
 	pub fn project_edges<'a>(&self, edges: impl IntoIterator<Item = &'a Edge>, faces: &[u64], dir: DVec3) -> Result<Vec<Edge>, Error> {
@@ -284,6 +292,12 @@ impl Solid {
 	/// planes it happens between, the one that stays, and the amount.
 	pub fn flex(&self, kind: u32, n: &[f64; 15]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::flex(self.inner(), kind, n))
+	}
+	/// 0 point: the point, the push (a vector), the radius and the stiffness power.
+	/// 1 curve to curve: the radius, the power, the spacing of the samples, then
+	/// pairs of samples, six numbers each: where a curve is and where it goes.
+	pub fn deform(&self, kind: u32, n: &[f64]) -> Result<Vec<Solid>, Error> {
+		solids(ffi::deform(self.inner(), kind, n))
 	}
 }
 

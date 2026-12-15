@@ -356,7 +356,12 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
             let info = faces_of(state.all());
             let hit = resolve_face(&info, &s.faces[0]).ok_or(GONE)?;
             let n = state.body.len();
-            let bumps: Vec<f64> = s.bumps.iter().flat_map(|b| [b[0] / 100.0, b[1] / 100.0, b[2] * sign, b[3]]).collect();
+            // Seven numbers each: percent both ways, how far, how wide, and
+            // where it was clicked (NaN: not clicked).
+            let bumps: Vec<f64> = s.bumps.iter().enumerate().flat_map(|(i, b)| {
+                let p = s.bump_at(i).unwrap_or(DVec3::NAN);
+                [b[0] / 100.0, b[1] / 100.0, b[2] * sign, b[3], p.x, p.y, p.z]
+            }).collect();
             let made = state.all()[hit.solid].freeform(hit.id, &bumps).map_err(say("The face could not be deformed"))?;
             let [one] = &made[..] else { return Err("The face could not be deformed.".into()) };
             if hit.solid < n { state.body[hit.solid] = one.share() } else { state.surf[hit.solid - n] = one.share() }

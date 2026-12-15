@@ -84,6 +84,68 @@ pub fn switch(cad: &mut Cad, j: usize) {
     cad.park_kernel = (!home).then_some(kept);
     cad.selection.clear();
     cad.view_requests.push(ViewRequest::Fit);
+    catch_up(cad);
+}
+
+/// What was saved while it waited (in another tab, by its assembly, or by
+/// another program) comes in, unless it was changed here.
+fn catch_up(cad: &mut Cad) {
+    if crate::platform::WEB || cad.home {
+        return;
+    }
+    if cad.asm.is_some() {
+        crate::assembly::reload_parts(cad);
+        return;
+    }
+    if cad.dirty_file || cad.sketch.is_some() || cad.pm.is_some() {
+        return;
+    }
+    let Some(p) = cad.path.clone().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mendy"))) else { return };
+    let Some(mut doc) = std::fs::read_to_string(&p).ok().and_then(|t| mendy_document::Document::from_json(&t).ok()) else { return };
+    crate::bodies::refresh(&mut doc, p.parent(), 0);
+    doc.name = cad.doc.name.clone();
+    // As saved: what is not kept in files (solver reports) does not count.
+    if doc != cad.doc && doc.to_json() != cad.doc.to_json() {
+        // Undo goes back to what it was.
+        cad.undo.push_back(std::mem::replace(&mut cad.doc, doc));
+        cad.redo.clear();
+        cad.needs_rebuild = true;
+        cad.set_status(format!("{} was saved elsewhere and is read again.", cad.doc.name));
+    }
+}
+
+/// The files a document's window has open: the document in front, and the
+/// assemblies or drawing waiting behind it.
+fn files_of(c: &Cad) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<std::path::PathBuf> = vec![];
+    // A drawing holds a copy of its part; the part opens a window of its own.
+    if c.in_drawing {
+        v.extend(c.drawing.as_ref().and_then(|d| d.path.clone()));
+    } else {
+        v.extend(c.path.clone());
+    }
+    if let Some(a) = &c.asm {
+        v.extend(a.waiting_files().into_iter().map(|p| p.to_path_buf()));
+    }
+    v.iter().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect()
+}
+
+/// A file that is open already comes to the front rather than being opened
+/// twice (two copies would each be saved over the other). True when it was.
+pub fn to_open_one(cad: &mut Cad, path: &std::path::Path) -> bool {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !cad.home && files_of(cad).contains(&path) {
+        cad.set_status("It is open already.");
+        return true;
+    }
+    let Some(k) = cad.tabs.iter().position(|t| files_of(t).contains(&path)) else { return false };
+    if !keepable(cad) && !cad.home {
+        cad.set_status("It is open in another tab: close what is open here to go to it.");
+        return true;
+    }
+    let at = if cad.home { cad.tabs.len() } else { cad.tab_at.min(cad.tabs.len()) };
+    switch(cad, if k < at { k } else { k + 1 });
+    true
 }
 
 /// The document in front was closed: the next one comes forward. False when
@@ -103,6 +165,7 @@ pub fn close_front(cad: &mut Cad) -> bool {
     cad.needs_rebuild = true;
     cad.fresh_kernel = true;
     cad.view_requests.push(ViewRequest::Fit);
+    catch_up(cad);
     true
 }
 
@@ -179,5 +242,42 @@ mod tests {
         assert!(close_front(&mut cad));
         assert_eq!(names(&cad), "[C]");
         assert!(!close_front(&mut cad));
+    }
+
+    #[test]
+    fn a_part_saved_elsewhere_is_read_again_and_not_opened_twice() {
+        let dir = std::env::temp_dir().join(format!("mendy-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Plate.mendy");
+        let mut doc = mendy_document::Document::new("Plate");
+        std::fs::write(&file, doc.to_json()).unwrap();
+        let mut cad = Cad::default();
+        named(&mut cad, "Plate");
+        cad.path = Some(file.clone());
+        cad.doc = doc.clone();
+        assert!(keep_front(&mut cad));
+        named(&mut cad, "Other");
+        // The same file again: its tab comes forward.
+        assert!(to_open_one(&mut cad, &file));
+        assert_eq!(cad.doc.name, "Plate");
+        assert!(!to_open_one(&mut cad, &dir.join("Else.mendy")));
+        // Written while it waited (by an assembly that changed it).
+        switch(&mut cad, 1);
+        doc.next_id = 77;
+        std::fs::write(&file, doc.to_json()).unwrap();
+        switch(&mut cad, 0);
+        assert_eq!((cad.doc.next_id, cad.undo.len()), (77, 1));
+        // Nothing new: nothing read again.
+        switch(&mut cad, 1);
+        switch(&mut cad, 0);
+        assert_eq!(cad.undo.len(), 1);
+        // Changed here: kept.
+        switch(&mut cad, 1);
+        cad.tabs[0].dirty_file = true;
+        doc.next_id = 99;
+        std::fs::write(&file, doc.to_json()).unwrap();
+        switch(&mut cad, 0);
+        assert_eq!(cad.doc.next_id, 77);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

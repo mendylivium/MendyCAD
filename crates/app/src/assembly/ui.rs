@@ -118,6 +118,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     }
                     ui.separator();
                     if item(ui, "Rebuild   Ctrl+B") {
+                        super::reload_parts(cad);
                         cad.needs_rebuild = true;
                     }
                     if item(ui, "Delete    Del") {
@@ -241,6 +242,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                 cad.redo();
             }
             if q(ui, Icon::Rebuild, true, "Rebuild (Ctrl+B)") {
+                super::reload_parts(cad);
                 cad.needs_rebuild = true;
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -424,14 +426,15 @@ enum Row {
 
 fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let Some(mut asm) = cad.asm.take() else { return };
-    // F2 on a virtual component names its part.
-    if asm.renaming.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)) && let [Sel::Comp(c)] = cad.selection[..] && super::is_virtual(&asm, c) {
-        asm.renaming = asm.a.comp(c).and_then(|x| asm.a.slot(x.part)).map(|s| (c, s.doc.name.clone()));
+    // F2: a virtual component names its part, others get a name of their own.
+    if asm.renaming.is_none() && ui.input(|i| i.key_pressed(egui::Key::F2)) && let [Sel::Comp(c)] = cad.selection[..] {
+        asm.renaming = super::base_name(&asm, c).map(|n| (c, n));
     }
     let renaming = asm.renaming.clone();
     let mut renamed: Option<Option<(u32, String)>> = None;
     let mut todo: Option<Row> = None;
     let mut hover: Option<Sel> = None;
+    let root = crate::ui::root_row(ui, cad, Icon::Assembly, &asm.a.name, &asm.a.name, !asm.errors.is_empty());
     let row = |ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, sel: Sel, dim: bool, bad: bool, hover: &mut Option<Sel>| {
         let r = tree_row(ui, icon, text, indent, cad.is_selected(sel), cad.hover == Some(sel), dim, bad);
         if r.hovered() {
@@ -439,7 +442,6 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         r
     };
-    tree_row(ui, Icon::Assembly, &asm.a.name, 0.0, false, false, false, !asm.errors.is_empty());
     for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
         if row(ui, Icon::Plane, p.name(), 14.0, Sel::Plane(p), false, false, &mut hover).clicked() {
             todo = Some(Row::Pick(Sel::Plane(p)));
@@ -608,6 +610,9 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     let busy = asm.busy();
     cad.asm = Some(asm);
+    if let Some(n) = root {
+        commands::rename_document(cad, &n);
+    }
     // The tree points at things in the view; leaving it, it stops.
     if hover.is_some() || matches!(cad.hover, Some(Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::CompFeature(..) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
         cad.hover = hover;
@@ -640,7 +645,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }),
         Some(Row::Delete(s)) => delete(cad, vec![s]),
-        Some(Row::Rename(c, text)) => super::rename_part(cad, c, &text),
+        Some(Row::Rename(c, text)) => super::rename(cad, c, &text),
         None => {}
     }
 }
@@ -692,6 +697,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
         (virt && !hw, "Rename Part (F2)", Do::Rename),
+        (!virt || hw, "Rename Component (F2)", Do::Rename),
         (virt && !hw && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
         (own, "Replace Components...", Do::Replace),
         (true, "Copy", Do::Copy),

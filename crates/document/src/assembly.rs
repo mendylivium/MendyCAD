@@ -250,6 +250,9 @@ pub struct Component {
     /// Change Transparency: seen through, to see what is inside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// A name given in the tree, shown instead of its file's ("Name<1>").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -408,7 +411,8 @@ impl Assembly {
     /// "Bracket<2>"
     pub fn comp_name(&self, id: u32) -> String {
         let Some(c) = self.comp(id) else { return "?".into() };
-        format!("{}<{}>", self.slot(c.part).map_or("?", |s| s.doc.name.as_str()), c.number)
+        let base = c.name.as_deref().or_else(|| self.slot(c.part).map(|s| s.doc.name.as_str())).unwrap_or("?");
+        format!("{base}<{}>", c.number)
     }
 
     pub fn add_part(&mut self, doc: Document, path: Option<String>) -> u32 {
@@ -529,7 +533,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, name: None });
         id
     }
 

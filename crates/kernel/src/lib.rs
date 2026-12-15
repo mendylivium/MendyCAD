@@ -8,6 +8,7 @@ pub mod import;
 pub mod hlr;
 pub mod sheet;
 pub mod flex;
+mod deform;
 mod surface;
 mod surfaces;
 pub mod weld;
@@ -427,7 +428,8 @@ impl Kernel {
         }
         let mut mesh = RenderMesh::default();
         let mut lines = vec![];
-        for (solids, keep) in [(&new, &made), (&old, &gone)] {
+        // Faces made are marked usize::MAX, faces gone usize::MAX - 1.
+        for (solids, keep, mark) in [(&new, &made, usize::MAX), (&old, &gone, usize::MAX - 1)] {
             let faces: Vec<&cadrum::Face> = solids.iter().zip(keep).flat_map(|(s, k)| s.iter_face().zip(k).filter(|(_, k)| **k).map(|(f, _)| f)).collect();
             if faces.is_empty() {
                 continue;
@@ -437,7 +439,7 @@ impl Kernel {
             mesh.positions.extend(m.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
             mesh.normals.extend(m.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
             mesh.indices.extend(m.indices.iter().map(|&i| i as u32 + base));
-            mesh.tri_face.extend(std::iter::repeat_n(usize::MAX, m.indices.len() / 3));
+            mesh.tri_face.extend(std::iter::repeat_n(mark, m.indices.len() / 3));
             lines.extend(faces.iter().flat_map(|f| f.iter_edge().map(polyline)).filter(|p| p.len() >= 2));
         }
         Some((mesh, lines))

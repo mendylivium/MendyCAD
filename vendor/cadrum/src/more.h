@@ -45,12 +45,17 @@ Bodies surf_plane(double ox, double oy, double oz, double nx, double ny, double 
 // 0 bend, 1 twist, 2 taper, 3 stretch. `n`: origin, x, z (nine numbers), then the planes
 // it happens between, the one that stays, and the amount.
 Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> n);
+// 0 point: the point, the push, the radius, the stiffness power. 1 curve to curve: the
+// radius, the power, the spacing, then pairs of samples (six numbers: from, to).
+Bodies deform(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> n);
 // Draft: pull direction, a point and the normal of the neutral plane, the angle (radians).
 Bodies draft_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, rust::Slice<const double> n);
 // Split Line: the faces (all if none) divided where `tool` crosses them.
 Bodies split_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, const TopoDS_Solid& tool);
 // The shortest distance between two bodies; the points into `pts` (six numbers).
 double solid_distance(const TopoDS_Solid& a, const TopoDS_Solid& b, rust::Slice<double> pts);
+// The way out of the body at the place nearest `at` (into `out`); the distance to it.
+double normal_near(const TopoDS_Solid& shape, rust::Slice<const double> at, rust::Slice<double> out);
 // Projected Curve: the edges carried along a direction onto the faces.
 std::unique_ptr<std::vector<TopoDS_Edge>> project_edges(const std::vector<TopoDS_Edge>& edges, const std::vector<TopoDS_Face>& faces, double dx, double dy, double dz);
 // Move Face: the faces offset along their normals by `by`, the rest following.

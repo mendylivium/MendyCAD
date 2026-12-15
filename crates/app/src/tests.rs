@@ -780,6 +780,107 @@ impl Rig {
     }
 }
 
+/// The extrusion depth of the part used by the assembly's first part.
+fn block_depth(r: &mut Rig) -> f64 {
+    let a = &r.cad().asm.as_ref().unwrap().a;
+    a.parts[0].doc.features.iter().find_map(|f| match &f.kind { FeatureKind::Extrude { params, .. } => Some(params.depth), _ => None }).unwrap()
+}
+
+fn block_of(depth: f64) -> String {
+    let mut d = block_part();
+    for f in &mut d.features {
+        if let FeatureKind::Extrude { params, .. } = &mut f.kind {
+            params.depth = depth;
+        }
+    }
+    d.to_json()
+}
+
+#[test]
+fn a_part_saved_elsewhere_comes_into_the_assembly() {
+    let dir = std::env::temp_dir().join(format!("mendy-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Block.mendy");
+    std::fs::write(&file, block_of(5.0)).unwrap();
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    let insert = |r: &mut Rig| {
+        let text = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+        crate::assembly::inserted(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Block.mendy".into(), path: Some(file.clone()), text, bytes: None });
+        r.frame();
+    };
+    insert(&mut r);
+    let volume = |r: &mut Rig| r.cad().out.bodies.iter().map(|b| b.volume).sum::<f64>();
+    assert!((volume(&mut r) - 1000.0).abs() < 1.0, "{}", volume(&mut r));
+    // Nothing changed: nothing is read again (and nothing built again).
+    assert!(!crate::assembly::reload_parts(r.cad()));
+    // Saved in another window: Rebuild brings it in.
+    std::fs::write(&file, block_of(12.0)).unwrap();
+    assert!(crate::assembly::reload_parts(r.cad()));
+    r.frame();
+    assert_eq!(block_depth(&mut r), 12.0);
+    assert!((volume(&mut r) - 2400.0).abs() < 1.0, "{}", volume(&mut r));
+    assert!(!crate::assembly::reload_parts(r.cad()));
+    // Saved again, then inserted again: the new component and the old one
+    // are both as saved now.
+    std::fs::write(&file, block_of(8.0)).unwrap();
+    insert(&mut r);
+    assert_eq!(r.cad().asm.as_ref().unwrap().a.parts.len(), 1);
+    assert_eq!(block_depth(&mut r), 8.0);
+    assert!((volume(&mut r) - 3200.0).abs() < 1.0, "{}", volume(&mut r));
+    // Changed in the assembly and not saved: that is kept.
+    r.cad().asm.as_mut().unwrap().a.parts[0].dirty = true;
+    std::fs::write(&file, block_of(3.0)).unwrap();
+    assert!(!crate::assembly::reload_parts(r.cad()));
+    assert_eq!(block_depth(&mut r), 8.0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn components_and_documents_are_renamed() {
+    let dir = std::env::temp_dir().join(format!("mendy-rename-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Block.mendy");
+    std::fs::write(&file, block_of(5.0)).unwrap();
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string());
+    crate::assembly::inserted(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Component, name: "Block.mendy".into(), path: Some(file.clone()), text, bytes: None });
+    r.frame();
+    let comp = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    let name = |r: &mut Rig| r.cad().asm.as_ref().unwrap().a.comp_name(comp);
+    // A component of a file: a name of its own; the file keeps its name.
+    crate::assembly::rename(r.cad(), comp, "Left Block");
+    assert_eq!(name(&mut r), "Left Block<1>");
+    assert!(file.exists());
+    crate::assembly::rename(r.cad(), comp, "");
+    assert_eq!(name(&mut r), "Block<1>");
+    // The assembly, not saved: only its name.
+    commands::rename_document(r.cad(), "Robot");
+    assert_eq!(r.cad().asm.as_ref().unwrap().a.name, "Robot");
+    // The part, opened from it: its file is renamed, and the assembly follows.
+    crate::assembly::open_comp(r.cad(), comp, false);
+    r.step();
+    commands::rename_document(r.cad(), "Base");
+    assert!(!file.exists() && dir.join("Base.mendy").exists());
+    assert_eq!(r.cad().doc.name, "Base");
+    // A name in use is refused.
+    std::fs::write(dir.join("Other.mendy"), block_of(2.0)).unwrap();
+    commands::rename_document(r.cad(), "Other");
+    assert_eq!(r.cad().doc.name, "Base");
+    assert!(crate::assembly::back(r.cad()));
+    r.frame();
+    assert_eq!(name(&mut r), "Base<1>");
+    let path = r.cad().asm.as_ref().unwrap().a.parts[0].path.clone().unwrap();
+    assert!(path.ends_with("Base.mendy"), "{path}");
+    assert!(r.cad().dirty_file, "the assembly has changed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn assembly_drags_and_undoes() {
     let mut r = Rig::new();
@@ -968,6 +1069,46 @@ fn part_edited_in_assembly() {
     // Both components are of the part that changed.
     let vol = r.cad().out.volume;
     assert!((vol - 2.0 * 20.0 * 10.0 * 8.0).abs() < 1e-6, "{vol}");
+}
+
+#[test]
+fn a_new_part_in_an_assembly_takes_the_other_components() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    // A 20 x 10 x 5 block, its top at z = 5 (toward the eye).
+    r.insert_block();
+    crate::assembly::new_part(r.cad());
+    r.step();
+    assert!(!r.cad().in_assembly());
+    assert_eq!(r.cad().ghost.as_ref().unwrap().bodies.len(), 1);
+    // Sketch, then the top face of the block: the sketch is on it.
+    r.cad().awaiting_sketch_plane = true;
+    r.click(14., 3., 5.);
+    let f = r.cad().sketch.as_ref().expect("a sketch on the block").frame;
+    assert!(f.normal().distance(DVec3::Z) < 1e-9 && (f.origin.z - 5.).abs() < 1e-9, "{f:?}");
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    // A line from near its corner: it starts on the corner.
+    r.tool(SketchTool::Line);
+    r.click(20.3, 10.2, 5.);
+    r.click(30., 14., 5.);
+    r.key(KeyCode::Escape);
+    let corner = f.to_local(DVec3::new(20., 10., 5.));
+    let sk = r.cad().active_sketch().unwrap().clone();
+    assert!(sk.live_entities().flat_map(|(i, _)| sk.entity_points(i)).any(|p| sk.p(p).distance(corner) < 1e-9), "no point on the corner");
+    // Convert Entities: an edge of the block, copied where it is.
+    r.tool(SketchTool::Convert);
+    r.click(6., 0.15, 5.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.ghost_convert.len(), 1);
+    sketch_mode::apply_tool(r.cad());
+    let sk = r.cad().active_sketch().unwrap().clone();
+    let (a, b) = (f.to_local(DVec3::new(0., 0., 5.)), f.to_local(DVec3::new(20., 0., 5.)));
+    let copied = sk.live_entities().any(|(_, e)| matches!(e.kind, EntityKind::Line { a: p, b: q } if sk.p(p).distance(a).min(sk.p(p).distance(b)) < 1e-6 && sk.p(q).distance(a).min(sk.p(q).distance(b)) < 1e-6 && sk.points[p].fixed && sk.points[q].fixed));
+    assert!(copied, "the bottom edge of the block was not copied");
+    // Given up: neither the sketch nor its plane stays.
+    commands::exit_sketch(r.cad(), false);
+    assert!(!r.cad().doc.features.iter().any(|f| matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::Extra(_))), "{:?}", r.cad().doc.features.iter().map(|f| f.kind.base_name()).collect::<Vec<_>>());
 }
 
 #[test]

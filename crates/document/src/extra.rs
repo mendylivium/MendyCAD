@@ -181,6 +181,10 @@ pub struct Surf {
     /// far, and how widely (0: as far as the edges allow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bumps: Vec<[f64; 4]>,
+    /// Freeform: where on the face each point was clicked; with one, its
+    /// percent of the face is found from it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<Option<DVec3>>,
 }
 
 impl Surf {
@@ -193,7 +197,31 @@ impl Surf {
             SurfOp::ThickenCut => 2.0,
             _ => 10.0,
         };
-        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false, bumps: if op == SurfOp::Freeform { vec![[50.0, 50.0, 5.0, 0.0]] } else { vec![] } }
+        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false, bumps: if op == SurfOp::Freeform { vec![[50.0, 50.0, 5.0, 0.0]] } else { vec![] }, at: vec![] }
+    }
+
+    /// Freeform: where point `i` was clicked, if it was.
+    pub fn bump_at(&self, i: usize) -> Option<DVec3> {
+        self.at.get(i).copied().flatten()
+    }
+
+    /// Freeform: point `i` removed, with where it was clicked.
+    pub fn remove_bump(&mut self, i: usize) {
+        if i < self.bumps.len() {
+            self.bumps.remove(i);
+        }
+        if i < self.at.len() {
+            self.at.remove(i);
+        }
+    }
+
+    /// Freeform: a point where the face was clicked, as high and wide as the
+    /// last one.
+    pub fn add_bump_at(&mut self, p: DVec3) {
+        let [_, _, h, r] = self.bumps.last().copied().unwrap_or([50.0, 50.0, 5.0, 0.0]);
+        self.at.resize(self.bumps.len(), None);
+        self.bumps.push([50.0, 50.0, h, r]);
+        self.at.push(Some(p));
     }
 
     /// The name of `value`, if it matters.
@@ -236,6 +264,34 @@ pub enum FlexKind {
     Stretching,
 }
 
+/// What a Deform does: push at a point, or carry curves onto others.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DeformKind {
+    #[default]
+    Point,
+    CurveToCurve,
+}
+
+/// How a deformed body gives: the stiffer, the more widely and roundly.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Stiffness {
+    Minimum,
+    #[default]
+    Medium,
+    Maximum,
+}
+
+impl Stiffness {
+    /// The power of the falloff the kernel uses: the higher, the more pointed.
+    pub fn power(self) -> f64 {
+        match self {
+            Stiffness::Minimum => 4.0,
+            Stiffness::Medium => 3.0,
+            Stiffness::Maximum => 2.0,
+        }
+    }
+}
+
 /// Which end stays where it is.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FlexHold {
@@ -275,6 +331,7 @@ pub enum ExtraKind {
     FlatPattern,
     Surf(SurfOp),
     Flex,
+    Deform,
     SurfaceExtrude,
     DeleteFace,
     Stock,
@@ -427,6 +484,36 @@ pub enum Extra {
     FlatPattern {},
     SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
     Surf(Surf),
+    /// Bodies pushed at a point, or carried from curves onto others, and
+    /// smoothly around them.
+    Deform {
+        kind: DeformKind,
+        /// None listed: all of them.
+        #[serde(default)]
+        bodies: Vec<BodyMark>,
+        /// Point: where it is pushed.
+        #[serde(default)]
+        point: Option<PointRef>,
+        /// The face the point was picked on: pushed square to it, unless `dir`.
+        #[serde(default)]
+        face: Option<FaceRef>,
+        #[serde(default)]
+        dir: Option<AxisRef>,
+        #[serde(default)]
+        distance: f64,
+        /// How far around the point, or the curves, the bodies give.
+        radius: f64,
+        #[serde(default)]
+        reverse: bool,
+        #[serde(default)]
+        stiffness: Stiffness,
+        /// Curve to curve: sketches or curves, each carried onto the one of
+        /// `to` in the same place.
+        #[serde(default)]
+        from: Vec<FeatureId>,
+        #[serde(default)]
+        to: Vec<FeatureId>,
+    },
     /// Bodies bent, twisted, tapered or stretched between two planes.
     Flex {
         #[serde(default)]
@@ -596,6 +683,7 @@ impl ExtraKind {
             ExtraKind::FlatPattern => "Flat-Pattern",
             ExtraKind::Surf(op) => op.label(),
             ExtraKind::Flex => "Flex",
+            ExtraKind::Deform => "Deform",
             ExtraKind::SurfaceExtrude => "Surface-Extrude",
             ExtraKind::DeleteFace => "Delete Face",
             ExtraKind::Stock => "Stock",
@@ -652,6 +740,7 @@ impl ExtraKind {
             ExtraKind::SketchedBend => Extra::SketchedBend { sketch: NONE, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
             ExtraKind::FlatPattern => Extra::FlatPattern {},
             ExtraKind::Surf(op) => Extra::Surf(Surf::new(op)),
+            ExtraKind::Deform => Extra::Deform { kind: DeformKind::Point, bodies: vec![], point: None, face: None, dir: None, distance: 10.0, radius: 20.0, reverse: false, stiffness: Stiffness::Medium, from: vec![], to: vec![] },
             ExtraKind::Flex => Extra::Flex { bodies: vec![], kind: FlexKind::Bending, angle_deg: 45.0, factor: 0.2, distance: 10.0, axis: None, turn_deg: 0.0, trim1: 0.0, trim2: 0.0, shift: [0.0; 2], hold: FlexHold::Middle, reverse: false },
             ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
@@ -713,6 +802,7 @@ impl Extra {
             Extra::FlatPattern {} => ExtraKind::FlatPattern,
             Extra::Surf(s) => ExtraKind::Surf(s.op),
             Extra::Flex { .. } => ExtraKind::Flex,
+            Extra::Deform { .. } => ExtraKind::Deform,
             Extra::SurfaceExtrude { .. } => ExtraKind::SurfaceExtrude,
             Extra::DeleteFace { .. } => ExtraKind::DeleteFace,
             Extra::Stock { .. } => ExtraKind::Stock,
@@ -815,6 +905,15 @@ impl Extra {
             Extra::RefPoint { at: Some(PointRef::Feature(id)), .. } | Extra::CoordSys { origin: Some(PointRef::Feature(id)), .. } => plane(&Some(PlaneRef::Feature(*id))),
             _ => {}
         }
+        if let Extra::Deform { from, to, dir, point, .. } = self {
+            out.extend(from.iter().chain(to).copied());
+            if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = dir {
+                out.push(*id);
+            }
+            if let Some(PointRef::Feature(id)) = point {
+                out.push(*id);
+            }
+        }
         if let Extra::CoordSys { x, z, .. } = self {
             for a in [x, z] {
                 if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = a {
@@ -853,6 +952,7 @@ impl Extra {
         match self {
             Extra::Scale { factor, .. } => vec![("Factor", factor)],
             Extra::Surf(s) => s.value_name().map(|n| (n, &mut s.value)).into_iter().collect(),
+            Extra::Deform { distance, radius, .. } => vec![("Distance", distance), ("Radius", radius)],
             Extra::Flex { angle_deg, factor, distance, turn_deg, trim1, trim2, .. } => vec![("Angle", angle_deg), ("Factor", factor), ("Distance", distance), ("Rotation", turn_deg), ("Trim 1", trim1), ("Trim 2", trim2)],
             Extra::Rib { thickness, .. } => vec![("Thickness", thickness)],
             Extra::Thread { pitch, length, .. } => vec![("Pitch", pitch), ("Length", length)],
@@ -945,7 +1045,7 @@ impl Extra {
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
-            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::TrimExtend { bodies, .. } => bodies.clone(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::Deform { bodies, .. } | Extra::TrimExtend { bodies, .. } => bodies.clone(),
             Extra::Surf(s) => s.bodies.iter().chain(&s.tools).copied().collect(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
             _ => vec![],
@@ -959,6 +1059,16 @@ impl Extra {
             Extra::TabSlot { edge, .. } => edge.iter().copied().collect(),
             Extra::Surf(s) => s.edges.clone(),
             Extra::RefPoint { at: Some(PointRef::Edge(e, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Edge(e, _)), .. } => vec![*e],
+            Extra::Deform { point, dir, .. } => {
+                let mut v: Vec<EdgeRef> = vec![];
+                if let Some(PointRef::Edge(e, _)) = point {
+                    v.push(*e);
+                }
+                if let Some(AxisRef::Edge(e)) = dir {
+                    v.push(*e);
+                }
+                v
+            }
             Extra::PlaneThrough { refs, .. } => refs.iter().filter_map(|r| match r {
                 GeoRef::Edge(e) | GeoRef::Point(PointRef::Edge(e, _)) => Some(*e),
                 _ => None,
@@ -974,6 +1084,16 @@ impl Extra {
             Extra::MoveFace { faces, axis, .. } => return faces.iter().copied().chain(if let Some(AxisRef::Face(f)) = axis { Some(*f) } else { None }).collect(),
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
             Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
+            Extra::Deform { face, dir, point, .. } => {
+                let mut v: Vec<FaceRef> = face.iter().copied().collect();
+                if let Some(AxisRef::Face(f)) = dir {
+                    v.push(*f);
+                }
+                if let Some(PointRef::Face(f)) = point {
+                    v.push(*f);
+                }
+                return v;
+            }
             Extra::Gusset { faces, .. } => return faces.iter().flatten().copied().collect(),
             Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => return faces.clone(),
             Extra::TabSlot { face, .. } | Extra::ConvertSheet { face, .. } => return face.iter().copied().collect(),
@@ -1013,6 +1133,8 @@ impl Extra {
             Extra::Combine { target, tools, .. } => target.is_none() || tools.is_empty(),
             Extra::DeleteBody { bodies, .. } => bodies.is_empty(),
             Extra::Scale { .. } | Extra::Curve { .. } | Extra::Flex { .. } => false,
+            Extra::Deform { kind: DeformKind::Point, point, .. } => point.is_none(),
+            Extra::Deform { kind: DeformKind::CurveToCurve, from, to, .. } => from.is_empty() || from.len() != to.len(),
             Extra::Surf(s) => s.unfinished(),
             Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } => *sketch == NONE,
             Extra::Thread { edge, .. } => edge.is_none(),

@@ -549,6 +549,16 @@ impl Asm {
         self.pm.is_some()
     }
 
+    /// The files of the assemblies waiting behind what is in front (a part
+    /// or subassembly opened from them).
+    pub fn waiting_files(&self) -> Vec<&Path> {
+        let mut v: Vec<&Path> = self.path.as_deref().into_iter().collect();
+        if let Some(p) = &self.parent {
+            v.extend(p.waiting_files());
+        }
+        v
+    }
+
     /// After Ctrl+Q nothing the kernel knew is left.
     pub fn forget_shapes(&mut self) {
         self.shapes.clear();
@@ -1816,7 +1826,7 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
         Do::ShowAll => change(cad, |asm| asm.a.comps.iter_mut().for_each(|c| c.hidden = false)),
         Do::Rename => {
             if let Some(asm) = cad.asm.as_mut()
-                && let Some(name) = asm.a.comp(comp).and_then(|c| asm.a.slot(c.part)).map(|s| s.doc.name.clone())
+                && let Some(name) = base_name(asm, comp)
             {
                 asm.renaming = Some((comp, name));
             }
@@ -1864,6 +1874,41 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
 /// Does the component's part live in the assembly only?
 pub fn is_virtual(asm: &Asm, comp: u32) -> bool {
     asm.a.comp(comp).and_then(|c| asm.a.slot(c.part)).is_some_and(|s| s.path.is_none() && s.mirror_of.is_none() && s.sub.is_none())
+}
+
+/// The name in the tree before "<1>".
+pub fn base_name(asm: &Asm, comp: u32) -> Option<String> {
+    let c = asm.a.comp(comp)?;
+    c.name.clone().or_else(|| asm.a.slot(c.part).map(|s| s.doc.name.clone()))
+}
+
+/// Rename in the tree: a virtual part is named; any other component gets a
+/// name of its own, and its file keeps its name.
+pub fn rename(cad: &mut Cad, comp: u32, name: &str) {
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let hw = asm.a.comp(comp).and_then(|c| asm.a.slot(c.part)).is_some_and(|s| s.hardware.is_some());
+    if is_virtual(asm, comp) && !hw { rename_part(cad, comp, name) } else { rename_comp(cad, comp, name) }
+}
+
+/// Rename Component: empty, or its file's name, is back to its file's name.
+pub fn rename_comp(cad: &mut Cad, comp: u32, name: &str) {
+    let name = name.trim().to_string();
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let Some(c) = asm.a.comp(comp) else { return };
+    let file = asm.a.slot(c.part).map(|s| s.doc.name.clone()).unwrap_or_default();
+    let new = (!name.is_empty() && name != file).then_some(name);
+    if c.name == new {
+        return;
+    }
+    if new.as_ref().is_some_and(|n| n.contains(['<', '>', '/', '\\'])) {
+        cad.set_status("A component name cannot have < > / \\ in it.");
+        return;
+    }
+    change(cad, |asm| {
+        if let Some(c) = asm.a.comps.iter_mut().find(|c| c.id == comp) {
+            c.name = new.clone();
+        }
+    });
 }
 
 /// Give the part of a virtual component another name.
@@ -1938,8 +1983,53 @@ fn path_text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// A file was renamed: the parts and subassemblies of this window's
+/// assemblies that use it follow it (and those assemblies have changed).
+pub fn follow_rename(cad: &mut Cad, from: &Path, to: &Path) {
+    fn walk(a: &mut Assembly, from: &str, to: &str, stem: &str) -> bool {
+        let mut changed = false;
+        for s in &mut a.parts {
+            if let Some(sub) = s.sub.as_mut() {
+                let mut inner = (**sub).clone();
+                if walk(&mut inner, from, to, stem) {
+                    *sub = Arc::new(inner);
+                    changed = true;
+                }
+            }
+            if s.path.as_deref() == Some(from) {
+                s.path = Some(to.to_string());
+                if let Some(sub) = s.sub.as_mut() {
+                    Arc::make_mut(sub).name = stem.to_string();
+                }
+                Arc::make_mut(&mut s.doc).name = stem.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+    let (from, to, stem) = (path_text(from), path_text(to), to.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+    let Some(asm) = cad.asm.as_mut() else { return };
+    let in_front = asm.editing.is_none();
+    if walk(&mut asm.a, &from, &to, &stem) {
+        if in_front {
+            cad.dirty_file = true;
+        } else {
+            asm.dirty = true;
+        }
+    }
+    let mut up = asm.parent.as_mut();
+    while let Some(a) = up {
+        if walk(&mut a.a, &from, &to, &stem) {
+            a.dirty = true;
+        }
+        up = a.parent.as_mut();
+    }
+}
+
 /// A part that Insert Components asked for is here.
 pub fn inserted(cad: &mut Cad, file: platform::Opened) {
+    // The same file again is the same part, as it is saved now.
+    reload_parts(cad);
     if let Some(name) = file.name.strip_suffix(&format!(".{EXT}")) {
         let path = file.path.as_deref().map(path_text);
         // An assembly cannot contain itself.
@@ -2012,7 +2102,7 @@ pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
 }
 
 /// A part that exists in this assembly only.
-fn new_part(cad: &mut Cad) {
+pub(crate) fn new_part(cad: &mut Cad) {
     let mut made = None;
     change(cad, |asm| {
         let name = asm.a.new_name("Part");
@@ -2174,6 +2264,10 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
         return missing;
     }
     for s in a.parts.iter_mut().filter(|s| s.mirror_of.is_none()) {
+        // Changed here and not saved yet: that is the one to keep.
+        if s.dirty || s.sub.as_deref().is_some_and(any_dirty) {
+            continue;
+        }
         let p = s.path.clone().map(PathBuf::from);
         // Moved along with the assembly, maybe.
         let near = dir.zip(p.as_ref().and_then(|p| p.file_name())).map(|(d, n)| d.join(n));
@@ -2196,8 +2290,11 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
                 }
             };
             missing.extend(refresh_parts(&mut sub, at.as_deref().and_then(Path::parent).or(dir), depth + 1));
-            s.doc = Arc::new(Document::new(&sub.name));
-            s.sub = Some(Arc::new(sub));
+            // The same as before: kept, so that it is not built again.
+            if s.sub.as_ref().is_none_or(|old| old.to_json() != sub.to_json()) {
+                s.doc = Arc::new(Document::new(&sub.name));
+                s.sub = Some(Arc::new(sub));
+            }
             continue;
         }
         if p.is_none() {
@@ -2214,13 +2311,39 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
                         Err(e) => missing.push(format!("{} ({e})", s.doc.name)),
                     }
                 }
-                s.doc = Arc::new(Document { name: stem(&p), ..doc });
+                let doc = Document { name: stem(&p), ..doc };
+                // As saved: what is not kept in files (solver reports) does not count.
+                if *s.doc != doc && s.doc.to_json() != doc.to_json() {
+                    s.doc = Arc::new(doc);
+                }
                 s.path = Some(path_text(&p));
             }
             None => missing.push(s.doc.name.clone()),
         }
     }
     missing
+}
+
+/// Parts and subassemblies whose files were saved since they were read
+/// (in another tab, or by another program) come in again, unless they were
+/// changed here. True when one did.
+pub fn reload_parts(cad: &mut Cad) -> bool {
+    if platform::WEB {
+        return false;
+    }
+    let dir = cad.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    let Some(asm) = cad.asm.as_mut().filter(|a| a.editing.is_none() && !a.busy()) else { return false };
+    let mut a = asm.a.clone();
+    refresh_parts(&mut a, dir.as_deref(), 0);
+    let moved = |s: &Slot| asm.a.slot(s.id).is_some_and(|o| !Arc::ptr_eq(&o.doc, &s.doc) || o.sub.as_ref().zip(s.sub.as_ref()).is_some_and(|(x, y)| !Arc::ptr_eq(x, y)));
+    let names: Vec<String> = a.parts.iter().filter(|s| moved(s)).map(|s| s.doc.name.clone()).collect();
+    if names.is_empty() {
+        return false;
+    }
+    asm.a = a;
+    cad.needs_rebuild = true;
+    cad.set_status(format!("Read again as saved: {}.", names.join(", ")));
+    true
 }
 
 /// An assembly file that was asked for is here.

@@ -206,6 +206,9 @@ pub struct ToolState {
     pub corners: Vec<(EntityId, EntityId)>,
     /// Convert Entities: model edges and faces.
     pub convert: Vec<Sel>,
+    /// And edges of the other components, while the part is edited in its
+    /// assembly (indices into its `ghost`).
+    pub ghost_convert: Vec<usize>,
     /// Mirror Entities: what to mirror, about which line, and which of the two
     /// selection boxes is active.
     pub mirror_list: Vec<EntityId>,
@@ -250,6 +253,9 @@ pub struct SketchSession {
     pub modify: Option<(ConstraintId, String)>,
     /// Drag in progress (select tool).
     pub drag: Option<DragState>,
+    /// Model points the cursor has rested on, newest last: inference lines
+    /// are drawn from them, as from the points of the sketch.
+    pub woken: Vec<DVec2>,
 }
 
 /// What a dragged point or line will be related to when dropped.
@@ -714,6 +720,8 @@ pub struct Cad {
     pub body_named: Vec<Option<usize>>,
     /// The body whose name is being typed in the tree, and the text so far.
     pub body_rename: Option<(usize, String)>,
+    /// The name of the document, being typed at the root of its tree.
+    pub root_rename: Option<String>,
     pub bodies_open: bool,
     /// Show the tree instead of the PropertyManager.
     pub left_tree: bool,
@@ -922,6 +930,7 @@ impl Default for Cad {
             hidden_elsewhere: vec![],
             body_named: vec![],
             body_rename: None,
+            root_rename: None,
             bodies_open: true,
             left_tree: false,
             flyout_open: false,

@@ -60,6 +60,14 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     if buttons.just_pressed(MouseButton::Left) {
+        // In an assembly: a flat face of another component takes the sketch.
+        if cad.awaiting_sketch_plane && cad.replane.is_none() {
+            let own = crate::view::pick_face(&cad, &vi, cur).map(|f| f.1);
+            if let Some((c, n, _)) = crate::view::pick_ghost_face(&cad, &vi, cur).filter(|g| own.is_none_or(|o| g.2 < o)) {
+                commands::sketch_on_other(&mut cad, c, n);
+                return;
+            }
+        }
         let Some(h) = hit else {
             if cad.eval.measure {
                 cad.eval.points.clear();
@@ -266,6 +274,8 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
                     a.forget_shapes();
                 }
             }
+            // Parts saved elsewhere since come into the assembly.
+            crate::assembly::reload_parts(&mut cad);
             cad.needs_rebuild = true;
             if let Some(pm) = &mut cad.pm {
                 pm.preview_dirty = true;

@@ -976,6 +976,29 @@ pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<Enti
     Some(e)
 }
 
+/// Geometry copied from elsewhere (an edge of another component of the
+/// assembly), fixed where it is: nothing links it to where it came from.
+/// Shares ends with earlier copies.
+pub fn add_fixed(s: &mut Sketch, g: Projected) -> EntityId {
+    let point = |s: &mut Sketch, q: DVec2| {
+        let mine = s.live_entities().filter(|(_, e)| e.converted.is_none()).flat_map(|(i, _)| s.entity_points(i)).find(|p| *p != 0 && s.points[*p].fixed && s.p(*p).distance(q) < 1e-5);
+        mine.unwrap_or_else(|| {
+            let p = s.add_point(q);
+            s.points[p].fixed = true;
+            p
+        })
+    };
+    let kind = match g {
+        Projected::Line(a, b) => EntityKind::Line { a: point(s, a), b: point(s, b) },
+        Projected::Circle(c, r) => EntityKind::Circle { center: point(s, c), radius: r },
+        Projected::Arc(c, a, b) => {
+            let (start, end) = (point(s, a), point(s, b));
+            EntityKind::Arc { center: point(s, c), start, end }
+        }
+    };
+    s.add_entity(kind, false)
+}
+
 /// Breaks an entity's link to the model or to another sketch: it stays
 /// where it is, as geometry of the sketch's own (SolidWorks: the On Edge
 /// relation deleted). Helper geometry that relations and dimensions use

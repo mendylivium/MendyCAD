@@ -35,7 +35,11 @@ pub struct SnapViz {
     pub pos: Option<DVec2>,
     pub snap: Option<Snap>,
     pub rel: Option<AutoRel>,
+    /// Lines to the points the cursor lines up with; no relation is added.
     pub inference: Vec<(DVec2, DVec2)>,
+    /// The horizontal or vertical line from the last click, when that
+    /// relation will be added.
+    pub relation: Option<(DVec2, DVec2)>,
     /// Small squares on the geometry under the cursor; true = being hit.
     pub marks: Vec<(DVec3, bool)>,
 }
@@ -62,7 +66,7 @@ impl Snap {
     }
 }
 
-fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, after_arc: Option<DVec2>) -> (DVec2, Snap, AutoRel, Vec<(DVec2, DVec2)>) {
+fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, after_arc: Option<DVec2>, woken: &[DVec2]) -> (DVec2, Snap, AutoRel, Vec<(DVec2, DVec2)>) {
     let tol = px * 8.0;
     // Points
     let mut best: Option<(usize, f64)> = None;
@@ -145,22 +149,26 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
             }
         }
     }
-    // Inference lines to existing points (no relation is added).
+    // Inference lines to the points of the sketch and to the model points
+    // the cursor has rested on (no relation is added).
     let itol = px * 6.0;
     let mut sx = false;
     let mut sy = false;
-    for p in sk.points.iter().filter(|p| !p.deleted) {
+    // The nearest in line wins, the newest woken point first among equals.
+    let mut anchors: Vec<DVec2> = woken.iter().rev().copied().chain(sk.points.iter().filter(|p| !p.deleted).map(|p| p.pos)).collect();
+    anchors.sort_by(|a, b| (out - *a).abs().min_element().total_cmp(&(out - *b).abs().min_element()));
+    for p in anchors {
         if rel == AutoRel::Tangent {
             break;
         }
-        if !sx && rel != AutoRel::Vertical && (out.x - p.pos.x).abs() < itol && (out.y - p.pos.y).abs() > itol {
-            out.x = p.pos.x;
-            inf.push((p.pos, out));
+        if !sx && rel != AutoRel::Vertical && (out.x - p.x).abs() < itol && (out.y - p.y).abs() > itol {
+            out.x = p.x;
+            inf.push((p, out));
             sx = true;
         }
-        if !sy && rel != AutoRel::Horizontal && (out.y - p.pos.y).abs() < itol && (out.x - p.pos.x).abs() > itol {
-            out.y = p.pos.y;
-            inf.push((p.pos, out));
+        if !sy && rel != AutoRel::Horizontal && (out.y - p.y).abs() < itol && (out.x - p.x).abs() > itol {
+            out.y = p.y;
+            inf.push((p, out));
             sy = true;
         }
     }
@@ -391,7 +399,7 @@ pub fn sketch_input(
     let (mut sp, snp, rel, inf) = match q {
         Some(q) if drawing => {
             let p = crate::prefs::get();
-            match (p.snap, snap(sk, q, px, from, line_tool, after_arc)) {
+            match (p.snap, snap(sk, q, px, from, line_tool, after_arc, &sess.woken)) {
                 (true, s) if p.auto_relations => s,
                 // Ends still join: a profile could not be closed without.
                 (true, (a, s, _, _)) => (a, s, AutoRel::None, vec![]),
@@ -403,7 +411,9 @@ pub fn sketch_input(
         None => (DVec2::ZERO, Snap::None, AutoRel::None, vec![]),
     };
     cad.cursor_sk = q.map(|_| sp);
-    *viz = SnapViz { pos: q.map(|_| sp), snap: Some(snp), rel: Some(rel), inference: inf, marks: vec![] };
+    // A horizontal or vertical line from the last click.
+    let relation = from.filter(|_| matches!(rel, AutoRel::Horizontal | AutoRel::Vertical)).map(|f| (f, sp));
+    *viz = SnapViz { pos: q.map(|_| sp), snap: Some(snp), rel: Some(rel), inference: inf, relation, marks: vec![] };
 
     // Hover
     let hover = match (q, cursor) {
@@ -438,7 +448,34 @@ pub fn sketch_input(
             hover.is_none()
         }
     });
+    // In an assembly: the other components, seen through, are snapped to
+    // as well (where they are now; nothing refers to them).
+    let ghost = match cursor {
+        Some(c) if model.is_none() && over && drawing && q.is_some() && sess.drag.is_none() && matches!(snp, Snap::None) => crate::view::pick_ghost(&cad, &vi, c, &sess.frame),
+        _ => None,
+    };
     let mut marks: Vec<(DVec3, bool)> = vec![];
+    let wake = |cad: &mut Cad, p: DVec2| {
+        if let Some(s) = cad.sketch.as_mut() {
+            s.woken.retain(|w| w.distance(p) > 1e-9);
+            s.woken.push(p);
+            if s.woken.len() > 8 {
+                s.woken.remove(0);
+            }
+        }
+    };
+    if let Some((pos, spot, m, _)) = &ghost {
+        sp = *pos;
+        cad.cursor_sk = Some(sp);
+        viz.pos = Some(sp);
+        viz.rel = Some(AutoRel::None);
+        viz.inference.clear();
+        viz.relation = None;
+        if *spot {
+            wake(&mut *cad, sp);
+        }
+        marks.extend(m.iter().copied());
+    }
     let mut model_rel = AutoRel::None;
     if let Some(m) = &model {
         if drawing {
@@ -455,10 +492,15 @@ pub fn sketch_input(
             viz.snap = Some(Snap::None);
             viz.rel = Some(model_rel);
             viz.inference.clear();
+            viz.relation = from.filter(|_| matches!(model_rel, AutoRel::Horizontal | AutoRel::Vertical)).map(|f| (f, sp));
+        }
+        // A vertex, middle or center rested on wakes it for inference lines.
+        if m.spot != EdgeSpot::Edge {
+            wake(&mut *cad, m.pos);
         }
         marks.extend(crate::view::edge_spots(&cad.out.edges[m.edge]).into_iter().map(|(spot, p)| (p, spot == m.spot)));
     }
-    let rel = if model.is_some() { model_rel } else { rel };
+    let rel = if model.is_some() { model_rel } else if ghost.is_some() { AutoRel::None } else { rel };
     let on = |p: DVec2| sess.frame.to_world(p);
     let entity_marks = |e: usize, marks: &mut Vec<(DVec3, bool)>| {
         if let EntityKind::Line { a, b } = sk.entities[e].kind {
@@ -470,7 +512,7 @@ pub fn sketch_input(
             marks.extend(quadrants(sk, e).into_iter().map(|(_, m)| (on(m), q.is_some_and(|q| q.distance(m) < px * 7.0))));
         }
     };
-    if over && sess.drag.is_none() && model.is_none() {
+    if over && sess.drag.is_none() && model.is_none() && ghost.is_none() {
         match (drawing, snp, hover) {
             (true, Snap::Point(p), _) => marks.push((on(sk.p(p)), true)),
             (true, Snap::Midpoint(e), _) | (true, Snap::OnEntity(e), _) | (true, Snap::Quadrant(e, _), _) => entity_marks(e, &mut marks),
@@ -813,7 +855,25 @@ pub fn sketch_input(
             show_picks(&mut cad);
         }
         SketchTool::Convert => {
-            let Some(h) = hover.filter(|h| pressed && matches!(h, Sel::Edge(_) | Sel::Face(_))) else { return };
+            let Some(h) = hover.filter(|h| pressed && matches!(h, Sel::Edge(_) | Sel::Face(_))) else {
+                // In an assembly: edges of the other components, copied where they are.
+                let picked = cursor.filter(|_| pressed).and_then(|c| crate::view::pick_ghost(&cad, &vi, c, &sess.frame)).map(|g| g.3);
+                if let Some(i) = picked {
+                    if let Some(Err(m)) = cad.ghost.as_ref().and_then(|g| g.edges.get(i)).map(|e| sketch_ops::project_edge(&e.fine, &sess.frame)) {
+                        cad.set_status(m);
+                        return;
+                    }
+                    let list = &mut cad.sketch.as_mut().unwrap().ts.ghost_convert;
+                    match list.iter().position(|x| *x == i) {
+                        Some(k) => {
+                            list.remove(k);
+                        }
+                        None => list.push(i),
+                    }
+                    cad.set_status("");
+                }
+                return;
+            };
             // Some edges cannot be converted at all: say so at once.
             if let Sel::Edge(e) = h {
                 if let Err(m) = sketch_ops::project_edge(&cad.out.edges[e].fine, &sess.frame) {
@@ -1616,7 +1676,8 @@ fn apply_convert(cad: &mut Cad) {
         edges.extend(more.into_iter().filter(|e| !edges.contains(e)).collect::<Vec<_>>());
     }
     let shapes: Vec<_> = edges.iter().filter_map(|e| cad.out.edges.get(*e)).map(|e| (sketch_ops::project_edge(&e.fine, &frame), e.edge_ref())).collect();
-    if shapes.is_empty() {
+    let others: Vec<_> = s.ts.ghost_convert.iter().filter_map(|i| cad.ghost.as_ref()?.edges.get(*i)).filter_map(|e| sketch_ops::project_edge(&e.fine, &frame).ok()).collect();
+    if shapes.is_empty() && others.is_empty() {
         cad.set_status("Click model edges, or faces for all of their edges.");
         return;
     }
@@ -1625,6 +1686,10 @@ fn apply_convert(cad: &mut Cad) {
     cad.checkpoint();
     let Some(sk) = cad.active_sketch_mut() else { return };
     let n = shapes.into_iter().filter_map(|(g, r)| sketch_ops::add_converted(sk, g.ok()?, r)).count();
+    let n = n + others.len();
+    for g in others {
+        sketch_ops::add_fixed(sk, g);
+    }
     sk.solve();
     if n == 0 {
         cad.undo.pop_back();
@@ -2722,5 +2787,27 @@ mod quadrant_tests {
         let q = quadrant_helper(&mut sk, e, 0, DVec2::new(16.0, 5.0));
         assert!(drop_unused_quadrants(&mut sk, |_, _| false));
         assert!(sk.points[q].deleted && !sk.points[p].deleted);
+    }
+}
+
+#[cfg(test)]
+mod inference_tests {
+    use super::*;
+
+    #[test]
+    fn the_cursor_lines_up_with_sketch_and_woken_model_points() {
+        let mut sk = Sketch::new();
+        sk.add_point(DVec2::new(20.0, 30.0));
+        // Near x = 20 of the sketch point: it lines up, and a line is shown.
+        let (p, s, rel, inf) = snap(&sk, DVec2::new(20.03, 10.0), 0.01, None, false, None, &[]);
+        assert_eq!((p, s, rel), (DVec2::new(20.0, 10.0), Snap::None, AutoRel::None));
+        assert_eq!(inf, vec![(DVec2::new(20.0, 30.0), DVec2::new(20.0, 10.0))]);
+        // A model vertex rested on counts too, and both ways make a crossing.
+        let (p, _, _, inf) = snap(&sk, DVec2::new(20.04, -7.96), 0.01, None, false, None, &[DVec2::new(50.0, -8.0)]);
+        assert_eq!(p, DVec2::new(20.0, -8.0));
+        assert_eq!(inf.len(), 2);
+        // Far from all of them: nothing.
+        let (p, _, _, inf) = snap(&sk, DVec2::new(26.0, 12.0), 0.01, None, false, None, &[DVec2::new(50.0, -8.0)]);
+        assert_eq!((p, inf.len()), (DVec2::new(26.0, 12.0), 0));
     }
 }

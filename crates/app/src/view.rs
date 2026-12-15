@@ -137,6 +137,29 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     best.filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
 }
 
+/// While a part is edited in its assembly: the flat face of another
+/// component under the cursor, as its center and outward normal, and its
+/// depth as [`pick_face`] gives it.
+pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec3, f32)> {
+    let g = cad.ghost.as_ref()?;
+    let (o, d) = vi.ray(s);
+    let back = vi.eye.unwrap_or(1e5);
+    let o = o - d * back;
+    let m = &g.mesh;
+    let mut best: Option<(usize, f32)> = None;
+    for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
+        let v = |i: u32| Vec3::from(m.positions[i as usize]);
+        if let Some(t) = ray_tri(o, d, v(tri[0]), v(tri[1]), v(tri[2])) {
+            if t > 0.0 && best.is_none_or(|b| t < b.1) {
+                best = Some((m.tri_face[ti], t));
+            }
+        }
+    }
+    let (f, t) = best?;
+    let face = g.faces.get(f).filter(|f| f.planar)?;
+    Some((face.center, face.normal, t - back))
+}
+
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
     let ab = b - a;
     let t = if ab.length_squared() < 1e-9 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
@@ -327,6 +350,37 @@ pub fn edge_spots(e: &mendy_kernel::EdgeInfo) -> Vec<(EdgeSpot, DVec3)> {
     } else {
         vec![(EdgeSpot::Start, r.a), (EdgeSpot::End, r.b), (EdgeSpot::Mid, r.mid)]
     }
+}
+
+/// While a part is edited in its assembly, the other components (seen
+/// through): the vertex, middle or center, else the point of an edge, near
+/// the cursor, on the sketch plane. Whether it is a vertex, middle or center,
+/// the marks to show on that edge, and the edge (into the ghost's edges).
+pub fn pick_ghost(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<(DVec2, bool, Vec<(DVec3, bool)>, usize)> {
+    let g = cad.ghost.as_ref()?;
+    let mut spot: Option<(f32, usize, DVec3)> = None;
+    let mut near: Option<(f32, usize, DVec3)> = None;
+    for (i, e) in g.edges.iter().enumerate() {
+        for (_, p) in edge_spots(e) {
+            let d = vi.to_screen_d(p).distance(s);
+            if d < 9.0 && spot.is_none_or(|b| d < b.0) {
+                spot = Some((d, i, p));
+            }
+        }
+        for w in e.fine.windows(2) {
+            let (d, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
+            if d < 9.0 && near.is_none_or(|b| d < b.0) {
+                near = Some((d, i, w[0].lerp(w[1], t as f64)));
+            }
+        }
+    }
+    let (is_spot, (_, i, p)) = match (spot, near) {
+        (Some(b), _) => (true, b),
+        (None, Some(b)) => (false, b),
+        _ => return None,
+    };
+    let marks = edge_spots(&g.edges[i]).into_iter().map(|(_, m)| (m, is_spot && m.distance(p) < 1e-9)).collect();
+    Some((f.to_local(p), is_spot, marks, i))
 }
 
 /// `through`: when nothing visible is near, take edges behind the faces too.

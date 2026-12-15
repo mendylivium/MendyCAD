@@ -5,6 +5,8 @@
 
 #include <BOPTools_AlgoTools3D.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
@@ -880,7 +882,14 @@ static std::vector<double> stations(const std::vector<double>& breaks, int per) 
 
 class FlexChange : public BRepTools_Modification {
 public:
-    explicit FlexChange(const Flexing& m, double size) : m_(m), tol_(std::max(size * 1e-6, 2e-6)) {}
+    using Map = std::function<gp_Pnt(const gp_Pnt&)>;
+    // Which faces and edges the map moves at all: the rest stay as they are.
+    using Moves = std::function<bool(const TopoDS_Shape&)>;
+
+    explicit FlexChange(const Map& m, double size) : m_(m), tol_(std::max(size * 1e-6, 2e-6)) {}
+    // A map that moves only a region: what lies there is followed at least
+    // every `step`, so that a small bump in a large face is not missed.
+    FlexChange(const Map& m, double size, const Moves& moves, double step, double tol) : m_(m), moves_(moves), step_(step), tol_(std::max(size * 1e-6, tol)) {}
 
     bool NewSurface(const TopoDS_Face& f, H<Geom_Surface>& s, TopLoc_Location& l, double& tol, bool& rw, bool& rf) override {
         rw = rf = false;
@@ -897,12 +906,21 @@ public:
         double a = 0, b = 0;
         const H<Geom_Curve> old = BRep_Tool::Curve(e, a, b);
         if (old.IsNull()) return false;
+        if (moves_ && !moves_(e)) {
+            c = H<Geom_Curve>::DownCast(old->Copy());
+            return true;
+        }
         const auto at = [&](double t) { return m_(old->Value(t)); };
         std::vector<double> breaks{a, b};
         if (H<Geom_BSplineCurve> sp = H<Geom_BSplineCurve>::DownCast(old); !sp.IsNull()) breaks = knots_of(a, b, sp->NbKnots(), [&](int i) { return sp->Knot(i); });
         H<Geom_BSplineCurve> made;
         double off = 0;
-        for (int per = breaks.size() > 8 ? 1 : breaks.size() > 2 ? 4 : 12; per <= 192; per *= 2) {
+        int least = breaks.size() > 8 ? 1 : breaks.size() > 2 ? 4 : 12;
+        if (step_ > 0) {
+            const double length = GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(e));
+            least = std::max(least, std::min(192, int(std::ceil(length / step_ / double(breaks.size() - 1)))));
+        }
+        for (int per = least; per <= 192; per *= 2) {
             const std::vector<double> t = stations(breaks, std::max(per, 8 / int(breaks.size() - 1) + 1));
             made = curve_through(at, t, degree_for(breaks));
             off = 0;
@@ -995,6 +1013,11 @@ private:
         BRepTools::UVBounds(f, u0, u1, v0, v1);
         const auto at = [&](double u, double v) { return m_(was->Value(u, v)); };
         New n;
+        const bool moved = moves_ && moves_(f);
+        if (moves_ && !moved) {
+            n.surface = was;
+            return made_.emplace(key, n).first->second;
+        }
         // Does it only move as a whole?
         gp_Pnt p, q;
         gp_Vec du, dv;
@@ -1021,7 +1044,8 @@ private:
             }
         }
         const gp_Vec ab(from[a], from[b]), ac(from[a], from[c]), AB(to[a], to[b]), AC(to[a], to[c]);
-        bool rigid = tall > 1e-18 && AB.Crossed(AC).Magnitude() > 1e-10;
+        // What a region map reaches is followed point by point.
+        bool rigid = !moved && tall > 1e-18 && AB.Crossed(AC).Magnitude() > 1e-10;
         bool flat = rigid;
         if (rigid) {
             gp_Trsf move;
@@ -1061,6 +1085,12 @@ private:
             }
             // Not more than it takes: what is flexed may be flexed again.
             int pu = bu.size() > 8 ? 1 : bu.size() > 4 ? 2 : 8, pv = bv.size() > 8 ? 1 : bv.size() > 4 ? 2 : 8;
+            if (step_ > 0) {
+                BRepAdaptor_Surface ad(f, false);
+                const double ru = ad.UResolution(step_), rv = ad.VResolution(step_);
+                if (ru > 0) pu = std::max(pu, std::min(128, int(std::ceil((u1 - u0) / ru / double(bu.size() - 1)))));
+                if (rv > 0) pv = std::max(pv, std::min(128, int(std::ceil((v1 - v0) / rv / double(bv.size() - 1)))));
+            }
             for (;;) {
                 const std::vector<double> us = stations(bu, pu), vs = stations(bv, pv);
                 const H<Geom_BSplineSurface> s = surface_through(at, us, vs, degree_for(bu), degree_for(bv));
@@ -1083,7 +1113,9 @@ private:
         return made_.emplace(key, n).first->second;
     }
 
-    Flexing m_;
+    Map m_;
+    Moves moves_;
+    double step_ = 0;
     double tol_;
     std::map<std::pair<const void*, size_t>, New> made_;
 };
@@ -1239,10 +1271,17 @@ Bodies freeform(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& picke
         const TopoDS_Edge e = TopoDS::Edge(x.Current());
         if (!BRep_Tool::Degenerated(e) && !BRep_Tool::IsClosed(e, face)) builder.Add(rim, e);
     }
-    for (size_t i = 0; i + 3 < bumps.size(); i += 4) {
+    for (size_t i = 0; i + 6 < bumps.size(); i += 7) {
         Bump b;
         gp_Vec du, dv;
-        was->D1(u0 + (u1 - u0) * bumps[i], v0 + (v1 - v0) * bumps[i + 1], b.c, du, dv);
+        double u = u0 + (u1 - u0) * bumps[i], v = v0 + (v1 - v0) * bumps[i + 1];
+        // Clicked on the face: where on it.
+        if (!std::isnan(bumps[i + 4])) {
+            GeomAPI_ProjectPointOnSurf on(gp_Pnt(bumps[i + 4], bumps[i + 5], bumps[i + 6]), was, u0, u1, v0, v1, 1e-7);
+            if (on.NbPoints() < 1) throw std::runtime_error("a point is not on the face");
+            on.LowerDistanceParameters(u, v);
+        }
+        was->D1(u, v, b.c, du, dv);
         b.by = du.Crossed(dv);
         if (b.by.Magnitude() < 1e-12) throw std::runtime_error("a point lies where the face is singular");
         b.by.Normalize();
@@ -1253,8 +1292,8 @@ Bodies freeform(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& picke
         b.r = bumps[i + 3] > 1e-9 ? std::min(bumps[i + 3], far) : far;
         if (b.r < 1e-4) throw std::runtime_error("a point lies on the rim of the face");
         if (b.r > 1e8) throw std::runtime_error("enter how widely the face is pushed");
-        BRepBuilderAPI_MakeVertex v(b.c);
-        BRepExtrema_DistShapeShape on(v.Vertex(), face);
+        BRepBuilderAPI_MakeVertex at(b.c);
+        BRepExtrema_DistShapeShape on(at.Vertex(), face);
         if (on.IsDone() && on.Value() > 1e-5) throw std::runtime_error("a point lies in a hole of the face, or beside it");
         all.push_back(b);
     }
@@ -1367,6 +1406,105 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
         out->push_back(body);
     }
     if (out->empty()) throw std::runtime_error("the body could not be flexed");
+    return out;
+}
+
+// ---------------------------------------------------------------------
+// Deform
+// ---------------------------------------------------------------------
+
+// How much of a push is left at `s` of the radius (0 at the middle, 1 at the
+// rim), smooth at both: the higher `k`, the more pointed.
+static double falloff(double s, double k) {
+    if (s >= 1) return 0;
+    return std::pow(1 - s * s, k);
+}
+
+Bodies deform(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> n) {
+    Bnd_Box box;
+    BRepBndLib::Add(shape, box, false);
+    const double size = std::sqrt(box.SquareExtent());
+    FlexChange::Map map;
+    Bnd_Box reach;
+    double radius = 0;
+    if (kind == 0) {
+        // n: the point, the push (a vector), the radius, the stiffness power.
+        if (n.size() < 8) throw std::runtime_error("too few numbers");
+        const gp_Pnt c(n[0], n[1], n[2]);
+        const gp_Vec v(n[3], n[4], n[5]);
+        radius = n[6];
+        const double k = n[7];
+        if (radius <= 1e-9) throw std::runtime_error("enter a radius");
+        map = [=](const gp_Pnt& p) { return p.Translated(v * falloff(p.Distance(c) / radius, k)); };
+        reach.Add(c);
+    } else if (kind == 1) {
+        // n: the radius, the stiffness power, the spacing of the samples, then
+        // pairs of samples: where a curve is, and where it goes.
+        if (n.size() < 3) throw std::runtime_error("too few numbers");
+        radius = n[0];
+        const double k = n[1], spacing = n[2];
+        if (radius <= 1e-9) throw std::runtime_error("enter a radius");
+        std::vector<gp_Pnt> from;
+        std::vector<gp_Vec> by;
+        for (size_t i = 3; i + 5 < n.size(); i += 6) {
+            from.emplace_back(n[i], n[i + 1], n[i + 2]);
+            by.emplace_back(n[i + 3] - n[i], n[i + 4] - n[i + 1], n[i + 5] - n[i + 2]);
+            reach.Add(from.back());
+        }
+        if (from.empty()) throw std::runtime_error("select the curves");
+        const double s2 = std::max(spacing * spacing * 4, 1e-12);
+        map = [=](const gp_Pnt& p) {
+            double least = 1e300;
+            for (const gp_Pnt& a : from) least = std::min(least, p.SquareDistance(a));
+            if (least >= radius * radius) return p;
+            // Nearby samples count most: a smooth average of their moves.
+            gp_Vec sum(0, 0, 0);
+            double weight = 0;
+            for (size_t i = 0; i < from.size(); ++i) {
+                const double w = std::exp(-(p.SquareDistance(from[i]) - least) / s2);
+                if (w < 1e-12) continue;
+                sum += by[i] * w;
+                weight += w;
+            }
+            return p.Translated(sum * (falloff(std::sqrt(least) / radius, k) / weight));
+        };
+    } else {
+        throw std::runtime_error("unknown kind of deform");
+    }
+    reach.Enlarge(radius);
+    // What lies within the radius: for a point, exactly; for curves, by box.
+    const bool point = kind == 0;
+    const gp_Pnt middle(n[0], n[1], n[2]);
+    const FlexChange::Moves moves = [reach, point, middle, radius](const TopoDS_Shape& s) {
+        Bnd_Box b;
+        BRepBndLib::Add(s, b, false);
+        if (b.IsOut(reach)) return false;
+        if (!point) return true;
+        BRepExtrema_DistShapeShape d(BRepBuilderAPI_MakeVertex(middle).Vertex(), s);
+        return !d.IsDone() || d.NbSolution() < 1 || d.Value() < radius;
+    };
+    const double step = radius / 6;
+    auto out = std::make_unique<std::vector<TopoDS_Solid>>();
+    for (TopExp_Explorer x(shape, TopAbs_SHELL); x.More(); x.Next()) {
+        const TopoDS_Shape own = BRepBuilderAPI_Copy(x.Current(), true, false).Shape();
+        // Followed to two micrometres: closer only took longer.
+        const H<BRepTools_Modification> change = new FlexChange(map, size, moves, step, 2e-3);
+        BRepTools_Modifier mod(own, change);
+        if (!mod.IsDone()) throw std::runtime_error("the body could not be deformed");
+        TopoDS_Shape made = mod.ModifiedShape(own);
+        BRepLib::SameParameter(made, 1e-6, true);
+        BRepLib::UpdateTolerances(made);
+        TopoDS_Shell shell = TopoDS::Shell(made);
+        shell.Closed(BRep_Tool::IsClosed(shell));
+        TopoDS_Solid body = carried(shell);
+        if (!BRepCheck_Analyzer(body).IsValid()) {
+            ShapeFix_Shape fix(body);
+            fix.Perform();
+            for (TopExp_Explorer y(fix.Shape(), TopAbs_SOLID); y.More(); y.Next()) body = TopoDS::Solid(y.Current());
+        }
+        out->push_back(body);
+    }
+    if (out->empty()) throw std::runtime_error("the body could not be deformed");
     return out;
 }
 
@@ -1510,6 +1648,54 @@ namespace cadrum {
 
 // Mendy CAD: Clearance Verification. The shortest distance between two
 // bodies, and the two points where it is (six numbers into `pts`).
+double normal_near(const TopoDS_Solid& shape, rust::Slice<const double> at, rust::Slice<double> out) {
+    if (at.size() < 3 || out.size() < 3) throw std::runtime_error("too few numbers");
+    const gp_Pnt p(at[0], at[1], at[2]);
+    BRepExtrema_DistShapeShape d(BRepBuilderAPI_MakeVertex(p).Vertex(), shape);
+    d.Perform();
+    if (!d.IsDone() || d.NbSolution() < 1) throw std::runtime_error("the body is not found there");
+    // A point on an edge or a vertex: the faces around it, averaged.
+    gp_Vec sum(0, 0, 0);
+    const auto add = [&](const TopoDS_Face& f, double u, double v) {
+        BRepAdaptor_Surface s(f);
+        gp_Pnt q;
+        gp_Vec du, dv;
+        s.D1(u, v, q, du, dv);
+        gp_Vec n = du.Crossed(dv);
+        if (n.Magnitude() < 1e-12) return;
+        n.Normalize();
+        if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+        sum += n;
+    };
+    for (int i = 1; i <= d.NbSolution(); ++i) {
+        if (d.SupportTypeShape2(i) == BRepExtrema_IsInFace) {
+            double u = 0, v = 0;
+            d.ParOnFaceS2(i, u, v);
+            add(TopoDS::Face(d.SupportOnShape2(i)), u, v);
+        }
+    }
+    if (sum.Magnitude() < 1e-12) {
+        const gp_Pnt q = d.PointOnShape2(1);
+        // Every face the place touches, on its rim too.
+        for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+            const TopoDS_Face f = TopoDS::Face(x.Current());
+            BRepExtrema_DistShapeShape on(BRepBuilderAPI_MakeVertex(q).Vertex(), f);
+            if (!on.IsDone() || on.NbSolution() < 1 || on.Value() > 1e-5) continue;
+            GeomAPI_ProjectPointOnSurf onto(q, BRep_Tool::Surface(f));
+            if (onto.NbPoints() < 1) continue;
+            double u = 0, v = 0;
+            onto.LowerDistanceParameters(u, v);
+            add(f, u, v);
+        }
+    }
+    if (sum.Magnitude() < 1e-12) throw std::runtime_error("there is no face there");
+    sum.Normalize();
+    out[0] = sum.X();
+    out[1] = sum.Y();
+    out[2] = sum.Z();
+    return d.Value();
+}
+
 double solid_distance(const TopoDS_Solid& a, const TopoDS_Solid& b, rust::Slice<double> pts) {
     BRepExtrema_DistShapeShape d(a, b);
     d.Perform();

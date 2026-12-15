@@ -504,6 +504,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Dome...", CadCmd::Extra(mendy_document::extra::ExtraKind::Dome));
                         cmd_item(ui, cad, "Tab and Slot...", CadCmd::Extra(mendy_document::extra::ExtraKind::TabSlot));
                         cmd_item(ui, cad, "Flex...", CadCmd::Extra(mendy_document::extra::ExtraKind::Flex));
+                        cmd_item(ui, cad, "Deform...", CadCmd::Extra(mendy_document::extra::ExtraKind::Deform));
+                        cmd_item(ui, cad, "Freeform...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::Freeform)));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
                         if crate::icons::menu_item(ui, "Save Bodies...").clicked() {
@@ -884,7 +886,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body."), (Icon::Dome, "Dome", Act::Cmd(C::Extra(X::Dome)), "Adds a dome on flat faces, or presses one in.")]);
             flyout(ui, cad, "fasten", on, big, &[(Icon::Boss, "Mounting\nBoss", Act::Cmd(C::Extra(X::MountingBoss)), "Plastic parts: a boss for a screw, with a hole and fins, on a flat face."), (Icon::SnapHook, "Snap Hook", Act::Cmd(C::Extra(X::SnapHook)), "Plastic parts: a beam with a hook, to snap two parts together."), (Icon::Vent, "Vent", Act::Cmd(C::Extra(X::Vent)), "Plastic parts: rows of slots through a wall, for air."), (Icon::Lip, "Lip/Groove", Act::Cmd(C::Extra(X::LipGroove)), "Plastic parts: a lip along the rim of a shelled part, or the groove it fits in.")]);
             flyout(ui, cad, "draft", on, big, &[(Icon::Draft, "Draft", Act::Cmd(C::Extra(X::Draft)), "Tapers faces by an angle from a neutral plane, so a part comes out of its mold.")]);
-            flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies.")]);
+            flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies."), (Icon::Deform, "Deform", Act::Cmd(C::Extra(X::Deform)), "Pushes bodies at a point, or carries curves onto others, smoothly around them."), (Icon::Freeform, "Freeform", Act::Cmd(C::Extra(X::Surf(mendy_document::extra::SurfOp::Freeform))), "Pushes a face out, or in, at points of it; its edges stay.")]);
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
             ui.separator();
             flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Plane, "Plane Through\nReferences", Act::Cmd(C::Extra(X::PlaneThrough)), "A plane through three points, an edge and a point, two edges, or a point or edge and a plane."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
@@ -1504,6 +1506,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::LoftedBend => Icon::LoftedBend,
         X::FlatPattern => Icon::Flatten,
         X::Flex => Icon::Flex,
+        X::Deform => Icon::Deform,
         X::Surf(op) => {
             use mendy_document::extra::SurfOp as S;
             match op {
@@ -1621,12 +1624,46 @@ fn folder_row(ui: &mut egui::Ui, cad: &mut Cad, k: usize, act: &mut Option<(usiz
     });
 }
 
+/// The root of a tree: a double-click, or Rename on its menu, renames the
+/// document (and its file, when it has one). The name typed, once done.
+pub fn root_row(ui: &mut egui::Ui, cad: &mut Cad, icon: Icon, label: &str, name: &str, bad: bool) -> Option<String> {
+    if let Some(mut text) = cad.root_rename.clone() {
+        let resp = ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 8.0))
+        });
+        match rename_field(ui, &resp.inner, &text, 9 << 40) {
+            Some(true) => {
+                cad.root_rename = None;
+                return Some(text);
+            }
+            Some(false) => cad.root_rename = None,
+            None => cad.root_rename = Some(text),
+        }
+        return None;
+    }
+    let r = tree_row(ui, icon, label, 0.0, false, false, false, bad);
+    if r.double_clicked() {
+        cad.root_rename = Some(name.to_string());
+    }
+    let saved = cad.path.is_some() && !crate::platform::WEB;
+    r.on_hover_text(if saved { "Double-click to rename it, and its file." } else { "Double-click to rename it." }).context_menu(|ui| {
+        if crate::icons::menu_item(ui, "Rename Document").clicked() {
+            cad.root_rename = Some(name.to_string());
+            ui.close();
+        }
+    });
+    None
+}
+
 fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
     let mut hover: Option<Sel> = None;
     let name = cad.doc.name.clone();
     let config = cad.doc.config_name().to_string();
-    tree_row(ui, Icon::Part, &format!("{name}  ({config}<<{config}>_Display State 1>)"), 0.0, false, false, false, false);
+    if let Some(n) = root_row(ui, cad, Icon::Part, &format!("{name}  ({config}<<{config}>_Display State 1>)"), &name, false) {
+        commands::rename_document(cad, &n);
+    }
     tree_row(ui, Icon::Folder, "History", 14.0, false, false, true, false);
     tree_row(ui, Icon::Folder, "Annotations", 14.0, false, false, true, false);
     let material = cad.doc.material.clone();
@@ -3644,7 +3681,7 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
             Sel::Face(f) => format!("Face<{}>", f + 1),
             Sel::Edge(e) => format!("Edge<{}>", e + 1),
             _ => String::new(),
-        }).collect()),
+        }).chain(ts.ghost_convert.iter().map(|e| format!("Edge<{}> of another component", e + 1))).collect()),
         SketchTool::Fillet => ("Corners to Fillet", "Click corners, or two lines", ts.corners.iter().map(|c| format!("{}, {}", name(c.0), name(c.1))).collect()),
         _ => ("Corners to Chamfer", "Click corners, or two lines", ts.corners.iter().map(|c| format!("{}, {}", name(c.0), name(c.1))).collect()),
     };
@@ -3669,7 +3706,17 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
                     r => r.from(&mut ts.offset_picks),
                 }
             }
-            SketchTool::Convert => r.from(&mut s.ts.convert),
+            SketchTool::Convert => {
+                let (n, ts) = (s.ts.convert.len(), &mut s.ts);
+                match r {
+                    Removed::One(i) if i >= n => Removed::One(i - n).from(&mut ts.ghost_convert),
+                    Removed::All => {
+                        ts.ghost_convert.clear();
+                        ts.convert.clear();
+                    }
+                    r => r.from(&mut ts.convert),
+                }
+            }
             _ => r.from(&mut s.ts.corners),
         }
     }
@@ -4528,6 +4575,27 @@ fn sketch3d_ribbon(ui: &mut egui::Ui, cad: &mut Cad, big: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The line through `a` and `b`, as far as it lies in `r`.
+fn across(r: ERect, a: egui::Pos2, b: egui::Pos2) -> Option<[egui::Pos2; 2]> {
+    let d = b - a;
+    if d.length() < 0.5 {
+        return None;
+    }
+    let (mut lo, mut hi) = (f32::NEG_INFINITY, f32::INFINITY);
+    for (p, v, min, max) in [(a.x, d.x, r.min.x, r.max.x), (a.y, d.y, r.min.y, r.max.y)] {
+        if v.abs() < 1e-6 {
+            if p < min || p > max {
+                return None;
+            }
+            continue;
+        }
+        let (t1, t2) = ((min - p) / v, (max - p) / v);
+        lo = lo.max(t1.min(t2));
+        hi = hi.min(t1.max(t2));
+    }
+    (lo < hi).then(|| [a + d * lo, a + d * hi])
+}
+
 fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &mut Cad, vi: &ViewInfo, viz: &SnapViz, labels: &mut DimLabels) {
     crate::sketch3d::overlay(painter, cad, vi);
     crate::spline_ui::draw(painter, cad, vi);
@@ -4737,8 +4805,17 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
     // Snap feedback + inference lines
     if let Some(cur) = viz.pos {
         let cs = to_s(cur);
+        // Inference lines run across the view: yellow where the cursor only
+        // lines up, blue where a relation will be added.
         for (a, b) in &viz.inference {
-            painter.add(egui::Shape::dashed_line(&[to_s(*a), to_s(*b)], Stroke::new(1.0, Color32::from_rgb(0, 120, 220)), 4.0, 3.0));
+            if let Some(ends) = across(vp, to_s(*a), to_s(*b)) {
+                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.2, Color32::from_rgb(225, 185, 0)), 3.0, 3.0));
+            }
+        }
+        if let Some((a, b)) = viz.relation {
+            if let Some(ends) = across(vp, to_s(a), to_s(b)) {
+                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.2, Color32::from_rgb(0, 120, 220)), 3.0, 3.0));
+            }
         }
         let glyph = match (viz.snap, viz.rel) {
             (_, Some(AutoRel::Horizontal)) => Some("—"),

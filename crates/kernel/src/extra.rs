@@ -24,7 +24,7 @@ fn b(s: &Solid) -> Boolean<Solid> {
     Boolean::<Solid>::from(s)
 }
 
-fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<Vec<DVec3>, String> {
+pub(super) fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<Vec<DVec3>, String> {
     if let Some(p) = state.paths.get(&id) {
         return Ok(p.iter().flat_map(polyline).collect());
     }
@@ -286,6 +286,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::TabSlot { edge, face, count, length, height, clearance, through } => crate::dome::tab_slot(state, edge, face, *count, *length, *height, *clearance, *through),
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
         Extra::Flex { .. } => flex::apply(doc, f, e, state),
+        Extra::Deform { .. } => crate::deform::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
         Extra::Draft { neutral, faces, angle_deg, reverse } => draft(doc, state, neutral, faces, *angle_deg, *reverse),
         Extra::MoveFace { faces, how, distance, reverse, delta, axis, angle_deg } => move_face(doc, state, faces, *how, *distance, *reverse, *delta, axis, *angle_deg),

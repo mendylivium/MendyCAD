@@ -9,6 +9,7 @@ mod drawing;
 mod equations_text;
 mod features;
 mod features_with_text;
+mod deform;
 mod flex;
 mod hardware;
 mod high_value;

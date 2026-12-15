@@ -704,7 +704,7 @@ pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
     cad.pm = None;
     // What it asked for has been done; the tool has a hint of its own.
     cad.set_status("");
-    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None });
+    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None, woken: vec![] });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
     if crate::prefs::get().normal_to {
@@ -735,7 +735,7 @@ pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
     if let Some(s) = cad.doc.sketch_mut(id) {
         s.solve();
     }
-    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: false, before, after: AfterSketch::None, modify: None, drag: None });
+    cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: false, before, after: AfterSketch::None, modify: None, drag: None, woken: vec![] });
     cad.cm_tab = CmTab::Sketch;
     cad.needs_rebuild = true;
     if crate::prefs::get().normal_to {
@@ -751,6 +751,98 @@ pub fn start_replane(cad: &mut Cad, id: FeatureId) {
     cad.awaiting_sketch_plane = true;
     cad.selection.clear();
     cad.set_status(format!("Select a plane or a planar face for {}.", cad.feature_name(id)));
+}
+
+/// Rename the document in front (its root in the tree). A saved one is
+/// renamed on disk too, and the assemblies and drawings open with it that
+/// use it follow it; those not open look for it by its old name.
+pub fn rename_document(cad: &mut Cad, name: &str) {
+    let name = name.trim().to_string();
+    if cad.in_drawing {
+        return;
+    }
+    let assembly = cad.in_assembly();
+    let old = if assembly { cad.asm.as_ref().map_or(String::new(), |a| a.a.name.clone()) } else { cad.doc.name.clone() };
+    if name.is_empty() || name == old {
+        return;
+    }
+    if name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        cad.set_status("A name cannot have / \\ : * ? \" < > | in it.");
+        return;
+    }
+    let mut note = String::new();
+    if let Some(from) = cad.path.clone().filter(|_| !platform::WEB) {
+        let ext = from.extension().map_or(String::new(), |e| e.to_string_lossy().into_owned());
+        let to = from.with_file_name(format!("{name}.{ext}"));
+        if to.exists() {
+            cad.set_status(format!("There is a file named {name}.{ext} there already."));
+            return;
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            cad.set_status(format!("Could not rename the file: {e}"));
+            return;
+        }
+        cad.path = Some(to.clone());
+        // The assemblies and drawings open now follow it.
+        crate::assembly::follow_rename(cad, &from, &to);
+        for t in cad.tabs.iter_mut() {
+            crate::assembly::follow_rename(t, &from, &to);
+            follow_drawing(t, &from, &to, &name);
+        }
+        follow_drawing(cad, &from, &to, &name);
+        note = format!(" (the file too: {name}.{ext})");
+    }
+    if assembly {
+        if let Some(a) = cad.asm.as_mut() {
+            a.a.name = name.clone();
+        }
+    } else {
+        cad.doc.name = name.clone();
+    }
+    cad.set_status(format!("Renamed {old} to {name}{note}."));
+}
+
+/// A drawing that shows a renamed file follows it.
+fn follow_drawing(c: &mut Cad, from: &std::path::Path, to: &std::path::Path, name: &str) {
+    let (f, t) = (from.to_string_lossy().into_owned(), to.to_string_lossy().into_owned());
+    if c.in_drawing && c.path.as_deref() == Some(from) {
+        c.path = Some(to.to_path_buf());
+        c.doc.name = name.to_string();
+    }
+    let Some(d) = c.drawing.as_mut() else { return };
+    if d.d.part_path.as_deref() == Some(f.as_str()) {
+        d.d.part_path = Some(t.clone());
+        d.dirty = true;
+    }
+    for m in d.d.models.iter_mut().filter(|m| m.path.as_deref() == Some(f.as_str())) {
+        m.path = Some(t.clone());
+        m.name = name.to_string();
+        d.dirty = true;
+    }
+}
+
+/// A sketch on the flat face of another component of the assembly the part
+/// is edited in: on a plane where that face is now (it does not follow the
+/// component when it moves).
+pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3) {
+    use mendy_document::extra::{Extra, GeoRef, PointRef};
+    let n = normal.normalize();
+    let x = Frame::from_normal(center, n).x;
+    let y = n.cross(x);
+    // Through three points, in this order, the plane faces the way the face does.
+    let refs = [center, center + x * 10.0, center + y * 10.0].map(|p| GeoRef::Point(PointRef::At(p))).to_vec();
+    cad.awaiting_sketch_plane = false;
+    let before = cad.doc.clone();
+    cad.checkpoint();
+    let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false }));
+    // As the build will make it, for the sketch to start on now.
+    cad.out.frames.insert(id, Frame { origin: center, x, y });
+    start_sketch(cad, PlaneRef::Feature(id), AfterSketch::None);
+    // One step to undo: the plane and the sketch; given up, neither stays.
+    cad.undo.pop_back();
+    if let Some(s) = cad.sketch.as_mut() {
+        s.before = before;
+    }
 }
 
 /// A plane picked while one is awaited: a new sketch, or the new plane of one.
@@ -1232,6 +1324,9 @@ pub struct PreviewJob {
     plane: bool,
     axis: bool,
     curve: bool,
+    /// A face or body pushed about a little (Deform, Freeform): the faces
+    /// changed, with a grid of sections across them to make out the shape.
+    grid: bool,
     /// Half the model's size, for planes and axes.
     h: f64,
 }
@@ -1276,7 +1371,8 @@ pub fn preview_job(cad: &mut Cad) -> PreviewJob {
         }
     };
     let axis = matches!(&pm.draft, FeatureKind::Extra(e) if e.kind() == mendy_document::extra::ExtraKind::Axis);
-    PreviewJob { doc, idx, id, skip: unfinished(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), h: cad.model_extent() as f64 * 0.5 }
+    let grid = matches!(&pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Deform { .. })) || matches!(&pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Surf(s)) if s.op == mendy_document::extra::SurfOp::Freeform);
+    PreviewJob { doc, idx, id, skip: unfinished(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), grid, h: cad.model_extent() as f64 * 0.5 }
 }
 
 impl PreviewJob {
@@ -1292,7 +1388,7 @@ impl PreviewJob {
 /// another thread while the window goes on.
 pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
     let began = bevy::platform::time::Instant::now();
-    let PreviewJob { doc, idx, id, skip, flexing, plane, axis, curve, h } = job;
+    let PreviewJob { doc, idx, id, skip, flexing, plane, axis, curve, grid, h } = job;
     let upto = if skip { idx } else { idx + 1 };
     // Only what is shown is worked out: the faces, edges and mesh of the
     // whole result are not, which on a big model took most of the time.
@@ -1300,7 +1396,12 @@ pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
     let err = full.errors.get(&id).is_some();
     let (mut tool, mut lines) = (None, vec![]);
     if !skip && !err && !curve {
-        if let Some(m) = kernel.tool_mesh(id) {
+        let pushed = if grid { kernel.changed(&doc, idx) } else { None };
+        if let Some((m, l)) = pushed {
+            lines = l;
+            lines.extend(section_grid(&m, 14));
+            tool = Some(m);
+        } else if let Some(m) = kernel.tool_mesh(id) {
             tool = Some(m);
             lines = kernel.tool_lines(id);
         } else if let Some((m, l)) = kernel.changed(&doc, idx) {
@@ -1332,6 +1433,50 @@ pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
     // Picks must refer to the model as it is before this feature.
     let out = kernel.rebuild(&doc, Some(idx));
     PreviewOut { job_id: id, skip, flexing, full, tool, lines, split_edges, out, ms: began.elapsed().as_secs_f64() * 1000.0 }
+}
+
+/// Lines where planes at even steps cross a mesh, two ways across its
+/// widest sides: a shape pushed about a little can be made out by them.
+fn section_grid(m: &mendy_kernel::RenderMesh, n: usize) -> Vec<Vec<DVec3>> {
+    let p = |i: u32| DVec3::from_array(m.positions[i as usize].map(f64::from));
+    let (lo, hi) = m.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), q| {
+        let q = DVec3::from_array(q.map(f64::from));
+        (a.min(q), b.max(q))
+    });
+    let size = hi - lo;
+    if !size.is_finite() {
+        return vec![];
+    }
+    // The two widest ways.
+    let mut ways = [0usize, 1, 2];
+    ways.sort_by(|a, b| size[*b].total_cmp(&size[*a]));
+    let mut out = vec![];
+    for &w in &ways[..2] {
+        if size[w] < 1e-9 {
+            continue;
+        }
+        for k in 1..n {
+            let at = lo[w] + size[w] * k as f64 / n as f64;
+            for (i, t) in m.indices.chunks_exact(3).enumerate() {
+                // Not across the faces taken away.
+                if m.tri_face.get(i) == Some(&(usize::MAX - 1)) {
+                    continue;
+                }
+                let v = [p(t[0]), p(t[1]), p(t[2])];
+                let mut cut = vec![];
+                for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+                    let (da, db) = (a[w] - at, b[w] - at);
+                    if (da < 0.0) != (db < 0.0) {
+                        cut.push(a.lerp(b, da / (da - db)));
+                    }
+                }
+                if cut.len() == 2 {
+                    out.push(cut);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Show a preview worked out.
@@ -1547,6 +1692,11 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
         };
         crate::import_ui::open_later(cad, &file.name, file.path.as_deref(), bytes);
         return;
+    }
+    if let Some(p) = file.path.as_deref().filter(|_| !platform::WEB) {
+        if crate::tabs::to_open_one(cad, p) {
+            return;
+        }
     }
     if file.name.ends_with(mendy_document::drawing::EXT) {
         crate::drawing::opened(cad, file);

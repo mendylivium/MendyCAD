@@ -117,6 +117,7 @@ pub enum Icon {
     ReplaceFace,
     Knit,
     Flex,
+    Deform,
     DeleteFace,
     MoveFace,
     Assembly,
@@ -600,6 +601,12 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Flex => {
             poly(painter, r, &[(0.06, 0.76), (0.22, 0.4), (0.5, 0.24), (0.78, 0.4), (0.94, 0.76), (0.72, 0.86), (0.6, 0.6), (0.5, 0.54), (0.4, 0.6), (0.28, 0.86)], YELLOW, ink);
             line(painter, r, (0.5, 0.04), (0.5, 0.2), Stroke::new(1.5, RED));
+        }
+        Icon::Deform => {
+            // A slab pushed up at a point.
+            poly(painter, r, &[(0.04, 0.62), (0.3, 0.6), (0.42, 0.4), (0.5, 0.34), (0.58, 0.4), (0.7, 0.6), (0.96, 0.62), (0.96, 0.84), (0.04, 0.84)], YELLOW, ink);
+            arrow(painter, r, (0.5, 0.3), (0.5, 0.02), GREEN, 2.0);
+            painter.circle(p(r, 0.5, 0.34), r.width() * 0.06, RED, Stroke::NONE);
         }
         Icon::SurfExtrude => {
             poly(painter, r, &[(0.08, 0.5), (0.5, 0.65), (0.5, 0.95), (0.08, 0.8)], YELLOW, ink);
@@ -1459,6 +1466,8 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
         _ if has("thread") => Icon::Thread,
         _ if has("wrap") => Icon::Wrap,
         _ if has("indent") => Icon::Indent,
+        _ if has("deform") => Icon::Deform,
+        _ if has("freeform") => Icon::Freeform,
         _ if has("flex") => Icon::Flex,
         _ if has("scale") => Icon::Scale,
         _ if has("combine") => Icon::Combine,

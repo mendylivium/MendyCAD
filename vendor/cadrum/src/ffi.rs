@@ -193,6 +193,7 @@ mod ffi_bridge {
 		fn draft_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn split_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, tool: &TopoDS_Solid) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn solid_distance(a: &TopoDS_Solid, b: &TopoDS_Solid, pts: &mut [f64]) -> Result<f64>;
+		fn normal_near(shape: &TopoDS_Solid, at: &[f64], out: &mut [f64]) -> Result<f64>;
 		fn project_edges(edges: &CxxVector<TopoDS_Edge>, faces: &CxxVector<TopoDS_Face>, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Edge>>>;
 		fn offset_faces(shape: &TopoDS_Solid, faces: &CxxVector<TopoDS_Face>, by: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_prism(shape: &TopoDS_Solid, dx: f64, dy: f64, dz: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
@@ -201,6 +202,7 @@ mod ffi_bridge {
 		fn solid_fixed(shape: &TopoDS_Solid) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn surf_plane(ox: f64, oy: f64, oz: f64, nx: f64, ny: f64, nz: f64, size: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn flex(shape: &TopoDS_Solid, kind: u32, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
+		fn deform(shape: &TopoDS_Solid, kind: u32, n: &[f64]) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn thicken(shape: &TopoDS_Solid, thickness: f64) -> Result<UniquePtr<CxxVector<TopoDS_Solid>>>;
 		fn make_wrapped(ox: f64, oy: f64, oz: f64, zx: f64, zy: f64, zz: f64, xx: f64, xy: f64, xz: f64, r1: f64, r2: f64, data: &[f64]) -> Result<UniquePtr<TopoDS_Solid>>;
 
