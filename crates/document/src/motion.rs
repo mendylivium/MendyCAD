@@ -137,6 +137,9 @@ pub struct Spring {
     pub stiffness: f64,
     #[serde(default)]
     pub suppressed: bool,
+    /// Its color, red, green, blue from 0 to 1; steel if none.
+    #[serde(default)]
+    pub color: Option<[f32; 3]>,
 }
 
 /// Where a spring is held on a face, an edge or a vertex.
@@ -648,7 +651,7 @@ mod spring_tests {
 
     fn spring() -> Spring {
         let end = MateRef { comp: None, geo: Geo::Origin };
-        Spring { id: 1, name: "Spring1".into(), a: end, b: end, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 60.0, stiffness: 1.5, suppressed: false }
+        Spring { id: 1, name: "Spring1".into(), a: end, b: end, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 60.0, stiffness: 1.5, suppressed: false, color: None }
     }
 
     #[test]

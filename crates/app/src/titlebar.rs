@@ -125,8 +125,7 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
     }
     crate::topbar::tools(ui, cad, tools_at);
     if web {
-        // The browser has its own window buttons. The browser version is still being tried out.
-        ui.painter_at(full).text(full.right_center() - vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "BETA", FontId::proportional(10.5), Color32::from_rgb(178, 92, 0));
+        // The browser has its own window buttons.
         return;
     }
     for i in 0..3 {

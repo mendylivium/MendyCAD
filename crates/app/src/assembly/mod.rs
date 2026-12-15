@@ -37,7 +37,7 @@ pub use motion::{add_key, add_motor, calculate_now, motor_ref, show_time};
 pub use motion::places_at;
 pub use motion_ui::{motion_panel, tabs};
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-pub use spring::{add as add_spring, fresh as new_spring, state as springs_now};
+pub use spring::{STEEL as SPRING_STEEL, add as add_spring, fresh as new_spring, state as springs_now};
 pub use video::record;
 
 /// Bring the first motion study to the front (automation).
@@ -1470,7 +1470,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     // Moved components: always drawn again.
     cad.out.shape_key = 0;
     cad.out_changed();
-    cad.springs = spring::mesh(asm);
+    (cad.springs, cad.spring_colors) = spring::mesh(asm).map_or((None, vec![]), |(m, c)| (Some(m), c));
     cad.springs_version += 1;
     asm.spans = spans;
 }

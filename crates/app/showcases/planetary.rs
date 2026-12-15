@@ -70,7 +70,7 @@ fn polar(deg: f64, r: f64) -> [f64; 2] {
 /// A spur gear of `z` teeth about `c`, a tooth's middle at `phase` degrees:
 /// involute flanks from the base circle, radial below it (the sun's 12
 /// teeth reach below it), each flank THIN thinner.
-fn gear_outline(c: [f64; 2], z: usize, phase: f64) -> Vec<[f64; 2]> {
+pub(super) fn gear_outline(c: [f64; 2], z: usize, phase: f64) -> Vec<[f64; 2]> {
     let zf = z as f64;
     let rp = M * zf / 2.0;
     let rb = rp * PRESSURE.to_radians().cos();
@@ -102,7 +102,7 @@ fn gear_outline(c: [f64; 2], z: usize, phase: f64) -> Vec<[f64; 2]> {
 /// the teeth of a spur gear (involute, narrowing outwards), THIN wider each
 /// side; the middle of a tooth at `phase` degrees. Tips on the circle
 /// m (z − 2), roots on m (z + 2.5).
-fn ring_outline(z: usize, phase: f64) -> Vec<[f64; 2]> {
+pub(super) fn ring_outline(z: usize, phase: f64) -> Vec<[f64; 2]> {
     let zf = z as f64;
     let rp = M * zf / 2.0;
     let rb = rp * PRESSURE.to_radians().cos();

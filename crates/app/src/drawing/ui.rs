@@ -724,11 +724,21 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
     let list = layout::bodies(&src);
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
+    let table = layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85);
     if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
-        let at = table_place(dwg, &sheet, layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85));
+        let at = table_place(dwg, &sheet, table);
         add(dwg, None, at, Kind::BodyTable);
     }
+    // Balloons keep off the table and the title block.
+    let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
+    keep_off.extend(block_box(&sheet));
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
+        // And off the view's own name and scale, under it.
+        if let Some(shown) = dwg.views.get(&w.id) {
+            let (a, b) = layout::bounds(&sheet, w, shown);
+            let (mid, th) = ((a.x + b.x) / 2.0, dwg.d.text * 1.2);
+            keep_off.push((DVec2::new(mid - 22.0, a.y - th * 3.2 - 2.0), DVec2::new(mid + 22.0, a.y - 1.0)));
+        }
         // Auto Balloon: the numbers this view has already keep their balloons.
         let had: Vec<String> = sheet.items.iter().filter(|i| i.view == Some(w.id)).filter_map(|i| if let Kind::Balloon { text, .. } = &i.kind { Some(text.clone()) } else { None }).collect();
         let k = sheet.scale_of(w);
@@ -784,7 +794,9 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         let paper = sheet.paper.size();
         let inside = |p: DVec2| {
             let s = w.to_sheet(p, k);
-            s.x > 16.0 && s.y > 16.0 && s.x < paper.x - 16.0 && s.y < paper.y - 16.0
+            // A balloon is some 8 mm across.
+            let clear = keep_off.iter().all(|(a, b)| s.x < a.x - 6.0 || s.x > b.x + 6.0 || s.y < a.y - 6.0 || s.y > b.y + 6.0);
+            s.x > 16.0 && s.y > 16.0 && s.x < paper.x - 16.0 && s.y < paper.y - 16.0 && clear
         };
         // Where it lands at an angle: on the ring, or nearer where the sheet ends.
         let land = |angle: f64| {
@@ -810,13 +822,27 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     dwg.sel.clear();
 }
 
+/// The box of the title block's lines, if it is shown.
+fn block_box(sheet: &Sheet) -> Option<(DVec2, DVec2)> {
+    let lines: Vec<(DVec2, Kind)> = match (&sheet.format, sheet.title.shown) {
+        (_, false) => vec![],
+        (Some(f), _) => f.iter().map(|i| (i.pos, i.kind.clone())).collect(),
+        (None, _) => sheet.standard_format(),
+    };
+    lines.iter().filter_map(|(pos, k)| if let Kind::Line { pts, .. } = k { Some(pts.iter().map(move |q| *pos + *q)) } else { None }).flatten().fold(None, |b: Option<(DVec2, DVec2)>, q| Some(b.map_or((q, q), |(lo, hi)| (lo.min(q), hi.max(q)))))
+}
+
 /// Where a table of this size goes: the upper left corner of the sheet, or
 /// another corner, whichever covers no view (the least of them, if all do).
 fn table_place(dwg: &Dwg, sheet: &Sheet, size: DVec2) -> DVec2 {
     let paper = sheet.paper.size();
     let m = 14.0;
-    // Upper left corners of the table.
-    let spots = [DVec2::new(m, paper.y - m), DVec2::new(paper.x - m - size.x, paper.y - m), DVec2::new(m, m + size.y), DVec2::new(paper.x - m - size.x, m + size.y + 60.0)];
+    // A table on the title block is far worse than on a view.
+    let block = block_box(sheet);
+    let above = block.map_or(m + 60.0, |b| b.1.y + 4.0);
+    // Upper left corners of the table: the corners of the sheet, and over
+    // the title block's height at either side.
+    let spots = [DVec2::new(m, paper.y - m), DVec2::new(paper.x - m - size.x, paper.y - m), DVec2::new(m, m + size.y), DVec2::new(paper.x - m - size.x, above + size.y), DVec2::new(m, above + size.y)];
     let views: Vec<(DVec2, DVec2)> = sheet
         .views
         .iter()
@@ -827,9 +853,11 @@ fn table_place(dwg: &Dwg, sheet: &Sheet, size: DVec2) -> DVec2 {
             Some((a.min(b), a.max(b)))
         })
         .collect();
+    let overlap = |lo: DVec2, hi: DVec2, a: DVec2, b: DVec2| ((hi.x.min(b.x) - lo.x.max(a.x)).max(0.0)) * ((hi.y.min(b.y) - lo.y.max(a.y)).max(0.0));
     let covered = |at: DVec2| -> f64 {
         let (lo, hi) = (DVec2::new(at.x, at.y - size.y), DVec2::new(at.x + size.x, at.y));
-        views.iter().map(|(a, b)| ((hi.x.min(b.x) - lo.x.max(a.x)).max(0.0)) * ((hi.y.min(b.y) - lo.y.max(a.y)).max(0.0))).sum()
+        let on_block = block.map_or(0.0, |(a, b)| overlap(lo, hi, a, b));
+        views.iter().map(|(a, b)| overlap(lo, hi, *a, *b)).sum::<f64>() + on_block * 1000.0
     };
     spots.into_iter().min_by(|a, b| covered(*a).total_cmp(&covered(*b)).then(std::cmp::Ordering::Equal)).unwrap_or(spots[0])
 }

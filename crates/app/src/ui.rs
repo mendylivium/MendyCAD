@@ -4974,7 +4974,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(egui::RichText::new(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"))).strong());
             if crate::platform::WEB {
-                ui.label("Browser version (Beta). The desktop program is faster and saves to your folders.");
+                ui.label("Browser version. The desktop program is faster and saves to your folders.");
             }
             ui.label("Parametric part modeling with a SolidWorks-style workflow.");
             ui.separator();

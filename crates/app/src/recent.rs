@@ -413,6 +413,15 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
         let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(mesh.normals[t[i] as usize])).dot(sun).abs());
         c.triangle([0, 1, 2].map(|i| put(pos[t[i] as usize])), light, color);
     }
+    // The springs of the motion study, as the window shows them.
+    if let Some(s) = cad.springs.as_ref().filter(|_| cad.asm.is_some() && cad.sketch.is_none()) {
+        let steel = crate::assembly::SPRING_STEEL;
+        for t in s.indices.chunks_exact(3) {
+            let color = cad.spring_colors.get(t[0] as usize).map_or(steel, |c| [c[0], c[1], c[2]]);
+            let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(s.normals[t[i] as usize])).dot(sun).abs());
+            c.triangle([0, 1, 2].map(|i| put(rot * Vec3::from(s.positions[t[i] as usize]))), light, color);
+        }
+    }
     for (i, e) in out.edges.iter().enumerate().filter(|e| e.1.solid != usize::MAX && shown(e.1.solid)) {
         let lit = on.contains(&Sel::Edge(i));
         let pts: Vec<Vec3> = e.points.iter().map(|p| put(rot * p.as_vec3())).collect();

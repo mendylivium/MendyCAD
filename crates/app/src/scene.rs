@@ -94,7 +94,7 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     ));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
-        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::srgb(0.62, 0.64, 0.68), perceptual_roughness: 0.3, metallic: 0.6, reflectance: 0.5, double_sided: true, cull_mode: None, ..default() })),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.3, metallic: 0.6, reflectance: 0.5, double_sided: true, cull_mode: None, ..default() })),
         Transform::IDENTITY,
         Visibility::Hidden,
         SpringMesh,
@@ -130,7 +130,14 @@ pub fn sync_springs(cad: Res<Cad>, mut seen: Local<u64>, mut q: Query<(&Mesh3d, 
     if *seen != cad.springs_version {
         *seen = cad.springs_version;
         if let (Some(mut m), Some(s)) = (meshes.get_mut(&h.0), &cad.springs) {
-            *m = non_empty(to_bevy_mesh(s, None, None));
+            let mut mesh = to_bevy_mesh(s, None, None);
+            // Each spring in its own color; vertex colors are linear.
+            let c = crate::assembly::SPRING_STEEL;
+            let mut colors = cad.spring_colors.clone();
+            colors.resize(s.positions.len(), [c[0], c[1], c[2], 1.0]);
+            let colors: Vec<[f32; 4]> = colors.into_iter().map(|c| Color::srgba(c[0], c[1], c[2], c[3]).to_linear().to_f32_array()).collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+            *m = non_empty(mesh);
         }
     }
 }

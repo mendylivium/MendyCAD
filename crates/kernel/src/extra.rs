@@ -865,6 +865,10 @@ pub struct Clash {
     pub a: usize,
     pub b: usize,
     pub volume: f64,
+    /// Where the overlap is: its centre, and its box (lowest, highest).
+    pub center: DVec3,
+    pub lo: DVec3,
+    pub hi: DVec3,
 }
 
 impl Kernel {
@@ -1115,8 +1119,19 @@ fn near_pairs(v: &[Solid], margin: f64) -> Vec<(usize, usize)> {
 
 /// How much bodies `i` and `j` of `v` overlap, if they do.
 fn clash(v: &[Solid], i: usize, j: usize) -> Result<Option<Clash>, String> {
-    let volume: f64 = bodies_of(b(&v[i]) * b(&v[j]))?.iter().map(|s| s.mass().map_or_else(|_| s.volume(), |m| m.0)).sum();
-    Ok((volume > 1e-6).then_some(Clash { a: i, b: j, volume }))
+    let common = bodies_of(b(&v[i]) * b(&v[j]))?;
+    let (mut volume, mut moment) = (0.0, DVec3::ZERO);
+    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for s in &common {
+        let (w, c) = s.volume_and_center();
+        let w = s.mass().map_or(w, |m| m.0);
+        volume += w;
+        moment += d(c) * w;
+        let [p, q] = s.bounding_box();
+        (lo, hi) = (lo.min(d(p)), hi.max(d(q)));
+    }
+    let center = if volume > 0.0 { moment / volume } else { DVec3::ZERO };
+    Ok((volume > 1e-6).then_some(Clash { a: i, b: j, volume, center, lo, hi }))
 }
 
 /// How near bodies `i` and `j` of `v` are, if nearer than `min`.

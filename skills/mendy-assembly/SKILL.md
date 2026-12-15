@@ -15,6 +15,7 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
    - a pin in a hole: `concentric`, plus a `coincident` of a shoulder or end face
    - a plate on a plate: `coincident` faces, plus two more mates (two `concentric` holes, or planes)
    - a wheel on an axle that turns: `concentric` and `coincident`, turning left free
+   - a ball joint: `concentric` between a ball (sphere face) on one part and a round socket (a sphere cut) in the other; it turns every way
 4. **The checks.** Where each component ends up, which are `fully_defined`, and no overlaps (`mendy-checking`).
 
 ## Components
@@ -71,7 +72,7 @@ Make the holes with `hole {"size": "M6"}` in the parts (clearance, or `tapped: t
 A motion study moves the components the mates leave free. It is kinematic: positions and speeds follow the motors and keys; springs do not push.
 
 - `add_motor {"kind": "rotary" | "linear", "on": {"face": [x, y, z]}, "profile": "constant", "value": 60}`: RPM or mm/s. Profiles: `constant`, `distance` (`value` degrees or mm over `duration`), `oscillating` (`value` to either side, `hz`), `table` (`points` [[seconds, degrees or mm], ...]).
-- `add_spring {"a": ..., "b": ...}` draws a coil spring between two components; `run_motion` gives its length and force.
+- `add_spring {"a": ..., "b": ...}` draws a coil spring between two components; `run_motion` gives its length and force. `color: [r, g, b]` (0 to 1) paints it; steel if left out. A circular edge holds an end at its centre: pick the edge of a spring seat.
 - `add_motion_key {"time": 2, "mate": "Distance1", "value": 40}` sets a distance or angle mate, or a component's `position`, at a time.
 - `run_motion {"duration": 4, "times": [0, 1, 2]}` calculates the study and gives where the components are at those times. Check them against the motion you planned: a gear ratio, a stroke, a stop.
 

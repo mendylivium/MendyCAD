@@ -47,7 +47,7 @@ Pick checks the request actually implies. A bracket for an M6 screw needs the ho
 - `get_state` shows an error on any feature, even one you did not touch
 - a sketch is `over defined`
 - a hole count, a distance or an angle differs from the plan by more than its tolerance
-- `check_interference` lists an overlap you did not intend (screws in tapped holes are listed apart, under `fasteners`)
+- `check_interference` lists an overlap you did not intend (screws in tapped holes are listed apart, under `fasteners`); its `center` and `box` say where it is, which tells which feature to look at
 
 Find the cause (`get_feature`, `measure`, `render_view`), fix that feature, and measure again. Do not report the part as done while a check fails: say which check fails and by how much.
 

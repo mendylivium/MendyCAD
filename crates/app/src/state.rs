@@ -491,6 +491,8 @@ pub struct Cad {
     pub preview_version: u64,
     /// The springs of the motion study, as they are drawn now.
     pub springs: Option<RenderMesh>,
+    /// The color of each point of `springs`.
+    pub spring_colors: Vec<[f32; 4]>,
     pub springs_version: u64,
     /// The sketch a feature command was started from: cancelling the
     /// command goes back into it, as in SolidWorks.
@@ -767,6 +769,7 @@ impl Default for Cad {
             preview_lines: vec![],
             preview_version: 0,
             springs: None,
+            spring_colors: vec![],
             springs_version: 0,
             pm_from_sketch: None,
             sketch: None,

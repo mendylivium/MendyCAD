@@ -58,6 +58,14 @@ fn tri_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
 
 /// The face nearest a point, with its distance; and the next nearest face.
 fn nearest_faces(cad: &Cad, p: DVec3) -> Vec<(usize, f64)> {
+    let mut out: Vec<(usize, f64)> = face_distances(cad, p).into_iter().enumerate().filter(|x| x.1 < f64::MAX).collect();
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out.truncate(2);
+    out
+}
+
+/// How far each face is from p (as drawn); f64::MAX for hidden ones.
+pub fn face_distances(cad: &Cad, p: DVec3) -> Vec<f64> {
     let m = &cad.out.mesh;
     let q = p.as_vec3();
     let mut best: Vec<f64> = vec![f64::MAX; cad.out.faces.len()];
@@ -72,10 +80,7 @@ fn nearest_faces(cad: &Cad, p: DVec3) -> Vec<(usize, f64)> {
             best[f] = d;
         }
     }
-    let mut out: Vec<(usize, f64)> = best.into_iter().enumerate().filter(|x| x.1 < f64::MAX).collect();
-    out.sort_by(|a, b| a.1.total_cmp(&b.1));
-    out.truncate(2);
-    out
+    best
 }
 
 /// A face: its index, or a point on it.

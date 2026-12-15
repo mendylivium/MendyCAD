@@ -24,7 +24,7 @@ pub struct SpringDraft {
 /// A new spring, before its ends are picked.
 pub fn fresh() -> Spring {
     let none = MateRef { comp: None, geo: Geo::Origin };
-    Spring { id: 0, name: String::new(), a: none, b: none, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 50.0, stiffness: 1.0, suppressed: false }
+    Spring { id: 0, name: String::new(), a: none, b: none, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 50.0, stiffness: 1.0, suppressed: false, color: None }
 }
 
 /// Where an end is in the picture now.
@@ -55,8 +55,12 @@ pub(super) fn length(asm: &Asm, s: &Spring) -> Option<f64> {
     ends(asm, s).map(|(a, b)| a.distance(b))
 }
 
-/// The springs of the open study, as one mesh: the wire swept along its coil.
-pub(super) fn mesh(asm: &Asm) -> Option<RenderMesh> {
+/// Steel, for a spring without a color of its own.
+pub const STEEL: [f32; 3] = [0.62, 0.64, 0.68];
+
+/// The springs of the open study, as one mesh: the wire swept along its
+/// coil; and the color of each of its points.
+pub(super) fn mesh(asm: &Asm) -> Option<(RenderMesh, Vec<[f32; 4]>)> {
     let study = asm.study()?;
     let mut springs: Vec<Spring> = study.springs.iter().filter(|s| !s.suppressed).cloned().collect();
     if let Some(Pm { draft: Draft::Spring(d), .. }) = &asm.pm {
@@ -64,12 +68,15 @@ pub(super) fn mesh(asm: &Asm) -> Option<RenderMesh> {
         springs.push(d.s.clone());
     }
     let mut out = RenderMesh::default();
+    let mut colors = vec![];
     for s in &springs {
         if let Some((a, b)) = ends(asm, s) {
             tube(&mut out, &s.path(a, b, 32), s.wire / 2.0, 10);
+            let c = s.color.unwrap_or(STEEL);
+            colors.resize(out.positions.len(), [c[0], c[1], c[2], 1.0]);
         }
     }
-    (!out.indices.is_empty()).then_some(out)
+    (!out.indices.is_empty()).then_some((out, colors))
 }
 
 /// A round wire of radius `r` along `path`, `sides` round.
@@ -206,6 +213,16 @@ pub(super) fn fields(ui: &mut egui::Ui, asm: &Asm, d: &mut SpringDraft, cad: &mu
         num_field(ui, "Active coils", &mut d.s.coils, 1.0, 1.0..=200.0, "");
         num_field(ui, "Free length", &mut d.s.free_length, 1.0, 0.01..=100000.0, "mm");
         num_field(ui, "Spring rate", &mut d.s.stiffness, 0.1, 0.0..=1e7, "N/mm");
+        ui.horizontal(|ui| {
+            let mut c = d.s.color.unwrap_or(STEEL);
+            ui.label("Color");
+            if ui.color_edit_button_rgb(&mut c).changed() {
+                d.s.color = Some(c);
+            }
+            if d.s.color.is_some() && ui.small_button("Steel").on_hover_text("The color of steel again").clicked() {
+                d.s.color = None;
+            }
+        });
         d.s.wire = d.s.wire.min(d.s.diameter * 0.9);
     });
     if let Some(l) = length(asm, &d.s) {

@@ -416,6 +416,12 @@ mod pump;
 #[path = "../../showcases/pump_housing.rs"]
 mod pump_housing;
 #[cfg(test)]
+#[path = "../../showcases/ebike_hub.rs"]
+mod ebike_hub;
+#[cfg(test)]
+#[path = "../../showcases/suspension.rs"]
+mod suspension;
+#[cfg(test)]
 #[path = "../../showcases/showcase.rs"]
 mod showcase;
 

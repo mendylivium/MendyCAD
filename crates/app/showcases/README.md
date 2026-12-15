@@ -1,7 +1,8 @@
 # Showcases
 
 Models built only through the AI (MCP) tools: drone, wind turbine, Orange Pi
-case, engine, jeepney, rotary engine, manual transmission, mini 4WD, watering can, planetary gear. They are not part
+case, engine, jeepney, rotary engine, manual transmission, mini 4WD, watering can, planetary gear,
+e-bike geared hub motor, double-wishbone suspension. They are not part
 of the app. `src/mcp/mod.rs` pulls them in with `#[path]` as `#[cfg(test)]`
 modules marked `#[ignore]`, so they never reach the binary and only run by hand:
 
