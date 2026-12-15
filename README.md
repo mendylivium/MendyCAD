@@ -20,102 +20,123 @@
 ---
 
 Mendy CAD lets you draw a constrained sketch, turn it into a solid, and go back
-to change any dimension later. Put parts together in an assembly, and make
-drawings of them. If you have used SolidWorks, the workflow will
+to change any dimension later. Put parts together in an assembly, make them move,
+and make drawings of them. If you have used SolidWorks, the workflow will
 feel familiar: a feature tree, a PropertyManager, smart dimensions and the same
 mouse and keyboard habits.
 
-![A coupling that is moved and then exploded](docs/images/assembly.webp)
+![A planetary gear turning in a motion study](docs/images/hero.webp)
 
-> **Early software.** Mendy CAD is at version 0.6.0. Save often, and keep a STEP
+> **Early software.** Mendy CAD is at version 0.12. Save often, and keep a STEP
 > export of anything important.
 
 ## Showcase
 
-### Sketch with relations and dimensions
+### Parts with a history
+
+Every feature stays in the tree, to be edited, reordered, suppressed, put in
+folders or rolled back.
+
+![A cast pump body and its feature tree](docs/images/part.webp)
+
+### Sketches with relations and dimensions
 
 Sketches turn fully defined as you add relations and driving dimensions.
 Double-click a dimension to change it, or drive it with an equation.
 
-![A sketch with two dimensioned circles](docs/images/sketch.webp)
-
-### Features with a live preview
-
-Set the parameters in the PropertyManager, or drag the arrow in the view.
-Nothing is built until you press the check mark.
-
-![Boss-Extrude with its preview](docs/images/extrude.webp)
-
-### Parts with a history
-
-Every feature stays in the tree, to be edited, reordered, suppressed or rolled
-back. The section view looks inside.
-
-| Part | Section view |
-|---|---|
-| ![A flange and its feature tree](docs/images/part.webp) | ![Section view of the flange](docs/images/section.webp) |
+![Editing a sketch of the pump body](docs/images/sketch.webp)
 
 ### Assemblies
 
-Mates decide what may move. Drag a component, look for interference, or explode
-the assembly.
+Mates decide what may move: standard mates, gear, cam, screw, rack and pinion,
+hinge and slot mates, with limits. Screws, nuts, washers, pins and bearings come
+from the Hardware library and drop into holes.
 
-![An exploded coupling](docs/images/exploded.webp)
+![A planetary gear and its mates](docs/images/assembly.webp)
+
+### Motion studies
+
+Motors, springs and keys over time, played in the window and saved as video.
+
+![A rotary engine turning](docs/images/motion.webp)
 
 ### Drawings
 
-Standard views and sections come from the model, and follow it.
+Standard, section and detail views come from the model and follow it. Drag
+views from the View Palette, add dimensions, notes and a title block, and
+export PDF or DXF.
 
-![A drawing of a flange with section A-A](docs/images/drawing.webp)
+![A drawing of a pump housing with the View Palette](docs/images/drawing.webp)
 
-### Appearances and scenes
+### Realistic renders
 
-![A flange in blue plastic in the Rooftop scene](docs/images/looks.webp)
+Render Tools trace light on the CPU, with the appearances, a floor, shadows and
+reflections.
 
-### Indent
+![A rendered FPV quad drone](docs/images/render.webp)
 
-Forms a body around another one.
+### 3D printing
 
-![Section through an indent](docs/images/indent.webp)
+Place parts on a printer's bed, slice them with OrcaSlicer, and send the job to a
+Bambu, Klipper or OctoPrint printer. Each color of the model can have its own
+filament.
+
+![A pump body on the bed of a printer](docs/images/printing.webp)
 
 ### AI Assistant
 
-A chat beside the model that builds what you describe, with your own API key or
-a local model.
+A chat beside the model that builds and changes what you describe. It works with
+your Claude subscription through Claude Code, or with your own API key.
 
-![The AI Assistant panel](docs/images/ai.webp)
+![The AI Assistant panel beside a part](docs/images/ai.webp)
+
+### AI skills and access
+
+A built-in MCP server lets Claude Code, Claude Desktop, Cursor and other AI
+programs work in the open window, if you allow it. Eight skills teach them how
+to model, change, check, assemble, draw, bend sheet metal and print with
+Mendy CAD (Help → AI Skills). The skills are in [`skills`](skills).
+
+![The skills in the AI Access window](docs/images/skills.webp)
 
 ### Start page
 
-![Start page](docs/images/home.webp)
+![Start page with recent parts, assemblies and drawings](docs/images/home.webp)
 
-An example is included as [examples/flange.mendy](examples/flange.mendy).
+Examples are included in [examples](examples). The models in these pictures
+were built through the MCP commands by the programs in
+[crates/app/showcases](crates/app/showcases).
 
 ## Features
 
 | Area | What you can do |
 |---|---|
-| **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines and text; trim, extend, offset (with an outer silhouette of letters and faces, for keychain bases), mirror, fillet, chamfer, convert entities |
+| **Sketch** | Lines, arcs, circles, rectangles, slots, polygons, ellipses, splines with tangent handles, and text; trim, extend, offset (with an outer silhouette of letters and faces, for keychain bases), mirror, fillet, chamfer, linked patterns, convert entities, intersection curves; pictures and DXF in a sketch; 3D sketches |
 | **Relations** | Coincident, horizontal, vertical, parallel, perpendicular, collinear, tangent, concentric, equal, midpoint, symmetric, fix |
-| **Boss and cut** | Extrude, revolve, sweep, loft; draft, thin walls, two directions, up to a surface or vertex |
-| **Applied features** | Fillet, chamfer, shell, rib, thread, wrap, indent, Hole Wizard, scale, flex (bend, twist, taper, stretch) |
+| **Boss and cut** | Extrude, revolve, sweep, loft (with guides, centerline and end constraints); draft, thin walls, two directions, up to a surface or vertex |
+| **Applied features** | Fillet (also variable), chamfer, shell, rib, draft, dome, thread, wrap, indent, Hole Wizard, Move Face, split line, scale, flex (bend, twist, taper, stretch); mounting bosses, snap hooks, vents, lips and grooves for plastic parts |
 | **Patterns** | Linear, circular, curve driven, sketch driven, fill, mirror |
 | **Bodies** | Multibody parts, split, combine, move/copy, delete/keep, hide/show, Feature Scope |
-| **Surfaces** | Extruded, revolved, swept, lofted, boundary, filled, planar, offset, mid and ruled surfaces, Freeform; knit, extend, trim, untrim; thicken and thickened cut, cut with surface, replace face; fillet, chamfer, patterns and mirror, delete face, STEP and STL export |
-| **Sheet metal** | Base flange (plate, bent or rolled strip), lofted bends (hoods, transitions), edge and miter flanges, hems, sketched bends, jogs, reliefs and corner holes, louvers, beads, dimples and forming tools of your own, K-factor, Flatten, flat pattern as DXF with its bend lines |
-| **Reference geometry** | Planes, axes, helices, curves through points |
-| **Equations** | Global variables, text variables, equations that drive dimensions |
-| **Evaluate** | Measure, mass properties, section view, interference detection, geometry check, draft and thickness analysis |
-| **Assemblies** | Insert parts, drag and rotate them; rigid or flexible subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear and cam mates, with limits; linear and circular component patterns, mirrored components (also opposite hand); edit a part among its neighbours; Save Bodies, which turns the bodies of a part into linked parts and an assembly; exploded view, interference, drawings with a bill of materials |
-| **Motion studies** | Rotary and linear motors (constant speed, distance, oscillating, data points), also relative to another component; keys over time for positions, distance and angle mates, appearance, exploded view and camera; Autokey; animation wizard; video (MP4, needs ffmpeg), animated GIF or pictures. No forces, gravity or contact yet: the mates decide what moves |
-| **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision and body tables; title block, several sheets |
-| **Start page** | Recent parts, assemblies and drawings, each with a picture |
-| **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access) |
-| **AI assistant** | Chat beside the model: say what to build, and it does it. With your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
-| **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, background, graphics, mouse, sketch and drawing defaults; type any unit anywhere (1in, 3/8", 2.5cm) |
-| **Appearance** | DisplayManager: a library of appearances for parts, bodies and faces (metal, plastic, wood, glass, textures), decals, scenes with lights and reflections; shaded, hidden lines removed or visible, wireframe |
-| **Import** | STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
-| **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings; PDF and DXF of drawings; STEP and STL export, including one STL per body |
+| **Surfaces** | Extruded, revolved, swept, lofted, boundary, filled, planar, offset, mid and ruled surfaces, Freeform; knit, extend, trim, untrim; thicken and thickened cut, cut with surface, replace face; fillet, chamfer, patterns and mirror, delete face |
+| **Sheet metal** | Base flange (plate, bent or rolled strip), lofted bends (hoods, transitions), edge, miter and swept flanges, hems, sketched bends, jogs, closed corners, reliefs and corner holes, tabs and slots, louvers, beads, dimples and forming tools of your own, K-factor and bend tables, Convert to Sheet Metal, Flatten, flat pattern as DXF with its bend lines |
+| **Weldments** | Structural members from ISO profiles (tubes, pipes, angles, channels, beams, bars), trim and extend, gussets, end caps, cut list |
+| **Reference geometry** | Planes, axes, points, coordinate systems, helices, curves through points, projected curves |
+| **Equations and configurations** | Global variables, text variables, equations that drive dimensions, also typed into any field; configurations, design tables and custom properties |
+| **Evaluate** | Measure, mass properties, section view, interference and clearance, geometry check, draft and thickness analysis, zebra stripes and curvature, compare documents |
+| **Assemblies** | Insert parts, drag and rotate them, Move and Rotate Component; rigid or flexible subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear, cam, screw, rack and pinion, hinge and slot mates, with limits; linear, circular and feature, sketch, curve or chain driven component patterns; mirrored components (also opposite hand); edit a part among its neighbours; replace components, Pack and Go; Save Bodies; exploded view, interference, drawings with a bill of materials |
+| **Hardware** | ISO and inch screws, nuts, washers, pins and bearings; drag them into holes, or let Smart Fasteners fill every hole |
+| **Motion studies** | Rotary and linear motors (constant speed, distance, oscillating, data points), also relative to another component; springs; keys over time for positions, distance and angle mates, appearance, exploded view and camera; Autokey; animation wizard; video (MP4, needs ffmpeg), animated GIF or pictures. No gravity or contact yet: the mates decide what moves |
+| **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views, of the open model or any other; View Palette; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision, body and cut list tables; title block, several sheets |
+| **Appearance** | A library of appearances (metal, plastic, wood, glass, textures) for parts, bodies, features and faces, dragged onto the model or picked; decals, scenes with lights and reflections; shaded, hidden lines removed or visible, wireframe |
+| **Render** | Final Render: a path tracer with a floor, shadows, reflections and denoising; saved as PNG |
+| **3D printing** | Printer profiles, filaments and process settings from OrcaSlicer; several parts and colors on a plate; layer preview, print time and filament; G-code, 3MF, and sending to Bambu (with AMS), Klipper and OctoPrint printers |
+| **Plugins** | Programs that add commands, such as the included Gear Generator; more from the plugin catalog under Options |
+| **AI assistant** | Chat beside the model: say what to build, and it does it. With Claude Code (your Claude subscription), or your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
+| **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access), with skills that teach them Mendy CAD |
+| **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, light or dark theme, floor grid and view cube, background, graphics, mouse, sketch and drawing defaults; type any unit anywhere (1in, 3/8", 2.5cm) |
+| **Import** | STEP, BREP, STL, OBJ and 3MF as solids; meshes converted into real faces (Convert Mesh); DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
+| **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings, in tabs; PDF and DXF of drawings; STEP, STL, OBJ, 3MF and IFC export, including one STL per body |
+| **Updates** | Click the version in the title bar to download and install a new one |
 
 A new document starts in millimeters. Equations are always in millimeters.
 
@@ -127,6 +148,8 @@ Freeform pushes a face at points and leaves its edges where they are. A sheet me
 body that is mirrored joins its mirror image in the flat pattern only where their
 first panels meet. A part for the forming tool must have one body that can be made
 thicker by the sheet, so round its edges. Scale is the same in all directions.
+Motion studies have no gravity, forces or contact. IGES files are not read or
+written.
 
 ## Install
 
