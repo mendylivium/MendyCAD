@@ -1,0 +1,7 @@
+{
+  "format": "mendy-theme/1",
+  "name": "Paper",
+  "base": "light",
+  "colors": { "panel": "#f7f2e7", "text": "#2b2118", "accent": "#b5542c" },
+  "viewport": { "top": "#d9cfbd", "bottom": "#faf6ee", "edges": "#2b2118" }
+}

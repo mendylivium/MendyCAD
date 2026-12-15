@@ -47,12 +47,14 @@ pub struct Draft {
     before: Prefs,
     units: Units,
     color: [f32; 3],
+    /// The plugin's theme chosen, when theme is 2.
+    custom: String,
 }
 
 pub fn open(cad: &mut Cad, page: Page) {
     let mut p = prefs::get();
     p.reverse_wheel = cad.reverse_wheel;
-    cad.options = Some(Box::new(Draft { page, p, before: p, units: cad.units(), color: cad.doc.color }));
+    cad.options = Some(Box::new(Draft { page, p, before: p, units: cad.units(), color: cad.doc.color, custom: crate::theme::chosen() }));
 }
 
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {
@@ -118,6 +120,9 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
 
 /// OK.
 pub fn finish(cad: &mut Cad, d: &Draft) {
+    if d.p.theme == 2 {
+        crate::theme::choose(&d.custom);
+    }
     if let Err(e) = prefs::set(d.p) {
         cad.set_status(format!("The options could not be saved: {e}"));
     }
@@ -152,7 +157,7 @@ fn reset(d: &mut Draft) {
             p.recent = n.recent;
             if p.theme != n.theme {
                 p.theme = n.theme;
-                prefs::follow_theme(p);
+                prefs::follow_theme(p, "");
             }
         }
         Page::Display => {
@@ -254,18 +259,37 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
     match d.page {
         Page::General => {
             head(ui, "Color theme");
-            let was = p.theme;
+            let was = (p.theme, d.custom.clone());
+            // Light and Dark, then the themes of plugins, by plugin.
+            let themes = crate::plugins::themes::all();
+            let now = match p.theme {
+                0 => "Light".to_string(),
+                1 => "Dark".to_string(),
+                _ => themes.iter().find(|t| t.id == d.custom).map_or_else(|| "Light (its plugin is gone)".to_string(), |t| t.name.clone()),
+            };
             ui.horizontal(|ui| {
                 ui.label("Theme");
-                egui::ComboBox::from_id_salt("theme").width(140.0).selected_text(["Light", "Dark"][p.theme.min(1) as usize]).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("theme").width(180.0).selected_text(now).show_ui(ui, |ui| {
                     ui.selectable_value(&mut p.theme, 0, "Light");
                     ui.selectable_value(&mut p.theme, 1, "Dark");
+                    let mut last = String::new();
+                    for t in &themes {
+                        if t.plugin != last {
+                            ui.separator();
+                            ui.label(egui::RichText::new(&t.plugin).weak().size(11.0));
+                            last = t.plugin.clone();
+                        }
+                        if ui.selectable_label(p.theme == 2 && d.custom == t.id, &t.name).clicked() {
+                            p.theme = 2;
+                            d.custom = t.id.clone();
+                        }
+                    }
                 });
             });
-            if p.theme != was {
-                prefs::follow_theme(p);
+            if (p.theme, d.custom.clone()) != was {
+                prefs::follow_theme(p, &d.custom);
             }
-            note(ui, "Dark is easier on the eyes in a dim room. The viewport background follows; it can be set apart on the Colors page.");
+            note(ui, "Dark is easier on the eyes in a dim room. The viewport background follows; it can be set apart on the Colors page. Plugins may bring themes of their own, listed after these.");
             head(ui, "Start page");
             ui.horizontal(|ui| {
                 ui.label("Recent documents to show");

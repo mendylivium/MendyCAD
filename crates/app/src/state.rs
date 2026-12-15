@@ -408,10 +408,26 @@ pub enum CmTab {
     Weldments,
     Evaluate,
     Render,
+    /// The plugins' buttons; shown when there are some.
+    Plugins,
 }
 
 impl CmTab {
-    pub const ALL: [CmTab; 7] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Weldments, CmTab::Evaluate, CmTab::Render];
+    pub const ALL: [CmTab; 8] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Weldments, CmTab::Evaluate, CmTab::Render, CmTab::Plugins];
+
+    /// Its name on the tab.
+    pub fn name(self) -> &'static str {
+        match self {
+            CmTab::Features => "Features",
+            CmTab::Sketch => "Sketch",
+            CmTab::Surfaces => "Surfaces",
+            CmTab::Sheet => "Sheet Metal",
+            CmTab::Weldments => "Weldments",
+            CmTab::Evaluate => "Evaluate",
+            CmTab::Render => "Render Tools",
+            CmTab::Plugins => "Plugins",
+        }
+    }
 }
 
 /// A long build, done a little at a time so that the window stays alive.

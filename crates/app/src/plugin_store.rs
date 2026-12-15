@@ -67,9 +67,21 @@ struct Store {
     said: Option<Result<String, String>>,
     /// The plugins changed: read the folders again.
     changed: bool,
+    /// A plugin downloaded or picked, shown with what it asks for before
+    /// it is installed.
+    review: Option<Review>,
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store { catalog: Catalog::Idle, icons: std::collections::BTreeMap::new(), busy: None, said: None, changed: false });
+#[derive(Clone)]
+struct Review {
+    bytes: Vec<u8>,
+    id: Option<String>,
+    manifest: crate::plugins::Manifest,
+    /// Its commands may be used by the AI.
+    ai: bool,
+}
+
+static STORE: Mutex<Store> = Mutex::new(Store { catalog: Catalog::Idle, icons: std::collections::BTreeMap::new(), busy: None, said: None, changed: false, review: None });
 
 fn store<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(&mut STORE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -171,22 +183,21 @@ fn install(e: Entry) {
             if !d.sha256.is_empty() && !sha256(&bytes).eq_ignore_ascii_case(&d.sha256) {
                 return Err(format!("The download of {} is not the one the catalog lists (its checksum differs). Nothing was installed.", e.name));
             }
-            let root = crate::plugins::folder().ok_or("There is no folder for plugins.")?;
-            install_zip(&bytes, &root, Some(&e.id))
+            let manifest = manifest_of(&bytes)?;
+            Ok(Review { bytes, id: Some(e.id.clone()), manifest, ai: true })
         })();
         store(|s| {
             s.busy = None;
-            s.changed = true;
-            s.said = Some(r.map(|(name, _)| format!("{name} is installed. Its commands are in the menus now.")));
+            match r {
+                Ok(review) => s.review = Some(review),
+                Err(e) => s.said = Some(Err(e)),
+            }
         });
     });
 }
 
-/// Unpacks a plugin's ZIP into `root`, in a folder named `id` (or after the
-/// plugin): its plugin.json may be at the top or in one folder. Gives its
-/// name and folder.
-pub fn install_zip(bytes: &[u8], root: &Path, id: Option<&str>) -> Result<(String, PathBuf), String> {
-    let files = mendy_document::import::zip::files(bytes, "").ok_or("This is not a ZIP file that can be read.")?;
+/// The plugin.json of a plugin's ZIP: where it is in it, and what it says.
+fn zip_manifest(files: &[(String, Vec<u8>)]) -> Result<(String, crate::plugins::Manifest), String> {
     let manifest = files
         .iter()
         .filter(|(n, _)| n == "plugin.json" || n.ends_with("/plugin.json"))
@@ -197,6 +208,30 @@ pub fn install_zip(bytes: &[u8], root: &Path, id: Option<&str>) -> Result<(Strin
     if m.run.is_empty() {
         return Err("Its plugin.json names no program to run.".into());
     }
+    Ok((prefix, m))
+}
+
+/// What a plugin's ZIP says it is, to be shown before it is installed.
+pub fn manifest_of(bytes: &[u8]) -> Result<crate::plugins::Manifest, String> {
+    let files = mendy_document::import::zip::files(bytes, "").ok_or("This is not a ZIP file that can be read.")?;
+    Ok(zip_manifest(&files)?.1)
+}
+
+/// Installs a plugin the user agreed to, and keeps what was agreed.
+fn install_reviewed(r: &Review) -> Result<String, String> {
+    let root = crate::plugins::folder().ok_or("There is no folder for plugins.")?;
+    let (name, dir) = install_zip(&r.bytes, &root, r.id.as_deref())?;
+    let key = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    crate::plugins::grants::grant(&key, &r.manifest, r.ai);
+    Ok(name)
+}
+
+/// Unpacks a plugin's ZIP into `root`, in a folder named `id` (or after the
+/// plugin): its plugin.json may be at the top or in one folder. Gives its
+/// name and folder.
+pub fn install_zip(bytes: &[u8], root: &Path, id: Option<&str>) -> Result<(String, PathBuf), String> {
+    let files = mendy_document::import::zip::files(bytes, "").ok_or("This is not a ZIP file that can be read.")?;
+    let (prefix, m) = zip_manifest(&files)?;
     let slug = |s: &str| -> String {
         let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
         t.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
@@ -321,19 +356,55 @@ pub fn page(ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_enabled(busy.is_none(), egui::Button::new("Install from File…")).on_hover_text("A plugin's ZIP, with its plugin.json").clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("Plugin (ZIP)", &["zip"]).pick_file() {
-                    let r = std::fs::read(&f).map_err(|e| e.to_string()).and_then(|b| {
-                        let root = crate::plugins::folder().ok_or("There is no folder for plugins.")?;
-                        install_zip(&b, &root, None)
-                    });
-                    store(|s| {
-                        s.changed = true;
-                        s.said = Some(r.map(|(name, _)| format!("{name} is installed. Its commands are in the menus now.")));
+                    let r = std::fs::read(&f).map_err(|e| e.to_string()).and_then(|bytes| manifest_of(&bytes).map(|manifest| Review { bytes, id: None, manifest, ai: true }));
+                    store(|s| match r {
+                        Ok(review) => s.review = Some(review),
+                        Err(e) => s.said = Some(Err(e)),
                     });
                 }
             }
         });
     });
     ctx.data_mut(|d| d.insert_temp(tab_id, tab));
+    // Before it is installed: what it asks for.
+    if let Some(mut r) = store(|s| s.review.clone()) {
+        let (mut yes, mut no) = (false, false);
+        egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let m = &r.manifest;
+            let by = [m.version.as_str(), m.author.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            ui.label(egui::RichText::new(format!("Install {}?", m.name)).strong().size(15.0));
+            if !by.is_empty() {
+                ui.label(egui::RichText::new(by).weak().size(11.0));
+            }
+            if !m.about.is_empty() {
+                ui.label(&m.about);
+            }
+            ui.add_space(4.0);
+            ui.label("It asks to:");
+            crate::plugins::grants::review(ui, m);
+            if m.commands.iter().any(|c| c.ai) {
+                ui.checkbox(&mut r.ai, "Let the AI assistant use its commands");
+            }
+            ui.horizontal(|ui| {
+                yes = ui.add(egui::Button::new(egui::RichText::new("Install and Allow").strong()).fill(ui.visuals().selection.bg_fill)).clicked();
+                no = ui.button("Cancel").clicked();
+            });
+        });
+        if yes {
+            let done = install_reviewed(&r);
+            store(|s| {
+                s.review = None;
+                s.changed = true;
+                s.said = Some(done.map(|name| format!("{name} is installed. Its commands are in the menus now.")));
+            });
+        } else if no {
+            store(|s| s.review = None);
+        } else {
+            store(|s| s.review = Some(r));
+        }
+        ui.add_space(6.0);
+    }
     if let Some(said) = &said {
         let (text, color) = match said {
             Ok(t) => (t.as_str(), egui::Color32::from_rgb(70, 170, 90)),
@@ -372,6 +443,9 @@ pub fn page(ui: &mut egui::Ui) {
                     |ui| {
                         if removable(p) && ui.add_enabled(busy.is_none(), egui::Button::new("Remove")).clicked() {
                             let r = std::fs::remove_dir_all(&p.dir).map_err(|e| format!("{} could not be removed: {e}", m.name));
+                            if r.is_ok() {
+                                crate::plugins::grants::forget(&crate::plugins::grants::key(p));
+                            }
                             store(|s| {
                                 s.changed = true;
                                 s.said = Some(r.map(|_| format!("{} is removed.", m.name)));
@@ -388,6 +462,20 @@ pub fn page(ui: &mut egui::Ui) {
                     let menu = if c.post_process() { "Post Process" } else { "Tools > Plugins" };
                     ui.label(egui::RichText::new(format!("    {}   ({menu})", c.title)).weak().size(11.0));
                 }
+                // What it may do, and whether the AI may use it.
+                let granted = crate::plugins::grants::granted(p);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    if !granted {
+                        ui.label(egui::RichText::new("Not allowed yet: asked the first time it is used.").weak().size(11.0));
+                    } else if m.commands.iter().any(|c| c.ai) {
+                        let mut ai = crate::plugins::grants::ai(p);
+                        if ui.checkbox(&mut ai, egui::RichText::new("The AI assistant may use its commands").size(11.0)).changed() {
+                            crate::plugins::grants::set_ai(p, ai);
+                        }
+                    }
+                });
+                egui::CollapsingHeader::new(egui::RichText::new("What it asks for").size(11.0)).id_salt(("plugin_asks", &p.dir)).show(ui, |ui| crate::plugins::grants::review(ui, m));
                 ui.add_space(4.0);
             }
             crate::plugins::broken_list(ui);
@@ -469,7 +557,7 @@ pub fn page(ui: &mut egui::Ui) {
         }
     }
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("A plugin is a program of its own. Mendy writes the model to a file, starts the program with a line of JSON and shows what it answers. Only add plugins you trust.").weak().size(11.0));
+    ui.label(egui::RichText::new("A plugin is a program of its own. Mendy writes the model to a file, starts the program with a line of JSON and shows what it answers. What it asks for is shown before it is installed or first used. Only add plugins you trust.").weak().size(11.0));
 }
 
 #[cfg(test)]

@@ -1346,6 +1346,21 @@ pub fn button_frame(rect: Rect, selected: bool, hovered: bool) -> Option<Shape> 
 
 /// A toolbar button without its background.
 pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, enabled: bool, tip: &str) -> egui::Response {
+    bare_button_with(ui, icon, size, label, enabled, tip, |p, r| paint(p, r, icon, enabled))
+}
+
+/// A toolbar button with a picture of its own (a plugin's), framed as the others.
+pub fn picture_button(ui: &mut egui::Ui, search_icon: Icon, size: f32, label: Option<&str>, selected: bool, enabled: bool, tip: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
+    let frame = ui.painter().add(Shape::Noop);
+    let resp = bare_button_with(ui, search_icon, size, label, enabled, tip, picture);
+    if let Some(s) = button_frame(resp.rect, selected, resp.hovered() && enabled) {
+        ui.painter().set(frame, s);
+    }
+    resp
+}
+
+/// A toolbar button without its background; `picture` draws its icon.
+fn bare_button_with(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>, enabled: bool, tip: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
     // As wide as its text, which is centered under the icon.
     let color = if enabled { Color32::from_rgb(30, 30, 30) } else { Color32::GRAY };
     let galley = label.map(|l| {
@@ -1361,7 +1376,7 @@ pub fn bare_button(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str>
     crate::search::click_if(&mut resp, chosen);
     let painter = ui.painter_at(rect);
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
-    paint(&painter, icon_rect, icon, enabled);
+    picture(&painter, icon_rect);
     if let Some(g) = galley {
         painter.galley(pos2(rect.center().x, rect.top() + size + 5.0), g, color);
     }

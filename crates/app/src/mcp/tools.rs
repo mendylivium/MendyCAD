@@ -111,7 +111,7 @@ const TOOLS: &[Tool] = &[
 ];
 
 pub fn exists(name: &str) -> bool {
-    compact_own(name) || TOOLS.iter().any(|t| t.name == name)
+    compact_own(name) || TOOLS.iter().any(|t| t.name == name) || crate::plugins::tools::find(name).is_some()
 }
 
 pub fn only_reads(name: &str) -> bool {
@@ -119,7 +119,7 @@ pub fn only_reads(name: &str) -> bool {
 }
 
 pub fn list() -> Vec<Value> {
-    TOOLS
+    let mut all: Vec<Value> = TOOLS
         .iter()
         .map(|t| {
             let props: Value = serde_json::from_str(t.args).unwrap_or_default();
@@ -130,7 +130,10 @@ pub fn list() -> Vec<Value> {
                 "annotations": { "readOnlyHint": t.reads, "destructiveHint": matches!(t.name, "new_document" | "open_document" | "save_document" | "export" | "delete_feature" | "delete_component" | "delete_mate"), "openWorldHint": false },
             })
         })
-        .collect()
+        .collect();
+    // The commands of the plugins the user allowed for the AI.
+    all.extend(crate::plugins::tools::list());
+    all
 }
 
 // ---------------------------------------------------------------------
@@ -178,6 +181,8 @@ fn list_commands(a: Args) -> Value {
         .filter(|t| hit(t.name, t.about))
         .map(|t| format!("{}: {}", t.name, t.about.split(". ").next().unwrap_or(t.about)))
         .collect();
+    // The plugins' commands.
+    lines.extend(crate::plugins::tools::lines(|n, a| hit(n, a)));
     // The features made with add_feature: all their names, or with a filter
     // those it finds, with what they do.
     let cat = catalog();
@@ -348,6 +353,9 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             return call(cad, kernel, name, &params);
         }
         _ => {}
+    }
+    if let Some(r) = crate::plugins::tools::call(cad, kernel, tool, a) {
+        return r;
     }
     let Some(t) = TOOLS.iter().find(|t| t.name == tool) else { return Err(format!("There is no tool or command {tool}. See list_commands.")) };
     let prep = super::args::prepare(cad, tool, t.args, a)?;
@@ -1158,7 +1166,7 @@ fn mate_part(cad: &Cad, v: &Value) -> Result<Sel> {
 // Looking
 // ---------------------------------------------------------------------
 
-fn state(cad: &Cad) -> Value {
+pub fn state(cad: &Cad) -> Value {
     if cad.home {
         return json!({ "document": null, "hint": "No document is open. Use new_document or open_document." });
     }

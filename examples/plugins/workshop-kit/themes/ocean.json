@@ -1,0 +1,7 @@
+{
+  "format": "mendy-theme/1",
+  "name": "Ocean",
+  "base": "dark",
+  "colors": { "panel": "#16222e", "text": "#e3edf5", "accent": "#2bb0a6" },
+  "viewport": { "top": "#0f1720", "bottom": "#24384a", "edges": "#02050a" }
+}

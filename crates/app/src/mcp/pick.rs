@@ -141,3 +141,17 @@ pub fn edge(cad: &Cad, v: &Value) -> Result<usize> {
     }
     Ok(i)
 }
+
+/// A point on a face, inside it: the middle of its biggest triangle as
+/// drawn (its centre may be in a hole of it).
+pub fn point_on_face(cad: &Cad, face: usize) -> Option<DVec3> {
+    let m = &cad.out.mesh;
+    let v = |i: u32| Vec3::from(m.positions[i as usize]);
+    m.indices
+        .chunks_exact(3)
+        .enumerate()
+        .filter(|(t, _)| m.tri_face.get(*t) == Some(&face))
+        .map(|(_, t)| (v(t[0]), v(t[1]), v(t[2])))
+        .max_by(|a, b| (a.1 - a.0).cross(a.2 - a.0).length().total_cmp(&(b.1 - b.0).cross(b.2 - b.0).length()))
+        .map(|(a, b, c)| ((a + b + c) / 3.0).as_dvec3())
+}

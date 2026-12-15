@@ -1532,6 +1532,10 @@ pub fn open_doc(cad: &mut Cad) {
 
 /// The part that was asked for is here.
 pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
+    // A kind of file a plugin opens.
+    if crate::plugins::formats::opened(cad, &file) {
+        return;
+    }
     if mendy_document::import::foreign(&file.name) {
         // Read again, as bytes.
         let bytes = match &file.path {

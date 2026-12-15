@@ -33,10 +33,13 @@ pub enum Pick {
     DrawingModel,
 }
 
+/// What File > Open reads itself (plugins may open more).
+pub const OPENS: &[&str] = &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"];
+
 impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Pick::Part => ("All that can be opened", &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"]),
+            Pick::Part => ("All that can be opened", OPENS),
             Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
             Pick::Press => ("Mendy CAD Part", &["mendy"]),
             Pick::Equations => ("Equations", &["txt"]),
@@ -160,9 +163,18 @@ pub fn open(pick: Pick) {
         let (_filter, exts) = pick.filter();
         let mut dialog = rfd::FileDialog::new();
         if pick == Pick::Part {
-            let upper: Vec<String> = exts.iter().map(|e| e.to_uppercase()).collect();
-            let both: Vec<&str> = exts.iter().copied().chain(upper.iter().map(String::as_str)).collect();
+            // And what plugins open.
+            let plugin = crate::plugins::formats::open_extensions();
+            let mut all: Vec<String> = exts.iter().map(|e| e.to_string()).collect();
+            all.extend(plugin.iter().flat_map(|p| p.1.iter().cloned()));
+            let upper: Vec<String> = all.iter().map(|e| e.to_uppercase()).collect();
+            let both: Vec<&str> = all.iter().map(String::as_str).chain(upper.iter().map(String::as_str)).collect();
             dialog = dialog.add_filter(_filter, &both);
+            for (n, e) in &plugin {
+                let upper: Vec<String> = e.iter().map(|x| x.to_uppercase()).collect();
+                let both: Vec<&str> = e.iter().map(String::as_str).chain(upper.iter().map(String::as_str)).collect();
+                dialog = dialog.add_filter(n.as_str(), &both);
+            }
             for (n, e) in [("Mendy CAD", &["mendy", "mendyasm", "mendydrw"][..]), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
                 dialog = dialog.add_filter(n, e);
             }
@@ -183,6 +195,13 @@ pub fn open(pick: Pick) {
     } else {
         pick_from_computer(pick);
     }
+}
+
+/// Opens a file of the computer as File > Open does.
+pub fn open_path(path: PathBuf) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = if mendy_document::import::foreign(&name) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+    deliver(Opened { pick: Pick::Part, name, path: Some(path), text, bytes: None });
 }
 
 /// In the browser: let the user pick a file of the computer.

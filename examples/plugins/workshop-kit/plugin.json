@@ -1,0 +1,42 @@
+{
+  "name": "Workshop Kit",
+  "version": "1.0",
+  "author": "Mendy CAD",
+  "about": "An example plugin with every kind of part a plugin can have: a command that changes the open part, a file format, a panel and two color themes.",
+  "run": ["python3", "kit.py"],
+  "commands": [
+    {
+      "id": "round",
+      "title": "Round Edges",
+      "about": "Rounds the edges picked, each with the same radius, as one step to undo.",
+      "icon": "fillet",
+      "edits": true,
+      "ribbon": "Features",
+      "inputs": [
+        { "id": "edges", "label": "Edges", "kind": "selection", "filters": ["edge"], "min": 1,
+          "about": "Pick the edges to round in the window." },
+        { "id": "radius", "label": "Radius", "default": 2, "min": 0.1, "max": 100, "unit": "mm" }
+      ]
+    },
+    {
+      "id": "pad",
+      "title": "Pad on Face",
+      "about": "A round pad standing on each face picked, at the point picked.",
+      "icon": "extrude",
+      "edits": true,
+      "inputs": [
+        { "id": "faces", "label": "Faces", "kind": "selection", "filters": ["face"], "min": 1 },
+        { "id": "diameter", "label": "Diameter", "default": 10, "min": 1, "unit": "mm" },
+        { "id": "height", "label": "Height", "default": 3, "min": 0.1, "unit": "mm" }
+      ]
+    }
+  ],
+  "formats": [
+    { "id": "boxes", "name": "Box List", "extensions": ["boxes"], "import": true, "export": true, "via": "stl" }
+  ],
+  "panels": [
+    { "id": "info", "title": "Model Info", "format": "stl", "refresh": true,
+      "about": "Size, volume and mass of the model, kept up to date." }
+  ],
+  "themes": ["themes/ocean.json", "themes/paper.json"]
+}

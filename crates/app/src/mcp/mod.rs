@@ -214,6 +214,31 @@ pub fn describe(cad: &Cad, s: &crate::state::Sel) -> (String, Value) {
     tools::describe(cad, s)
 }
 
+/// The open document as get_state gives it.
+pub fn model_state(cad: &Cad) -> Value {
+    tools::state(cad)
+}
+
+/// A face by a point on it [x, y, z], or its index.
+pub fn pick_face(cad: &Cad, v: &Value) -> Result<usize, String> {
+    pick::face(cad, v)
+}
+
+/// An edge by a point on it [x, y, z], or its index.
+pub fn pick_edge(cad: &Cad, v: &Value) -> Result<usize, String> {
+    pick::edge(cad, v)
+}
+
+/// How far each face is from a point (as drawn).
+pub fn face_distances(cad: &Cad, p: bevy::math::DVec3) -> Vec<f64> {
+    pick::face_distances(cad, p)
+}
+
+/// A point inside a face.
+pub fn point_on_face(cad: &Cad, face: usize) -> Option<bevy::math::DVec3> {
+    pick::point_on_face(cad, face)
+}
+
 /// A picture as text, with its kind.
 pub fn png_of(w: usize, h: usize, rgb: &[u8]) -> (String, String) {
     ("image/png".into(), png::base64(&png::encode(w, h, rgb)))

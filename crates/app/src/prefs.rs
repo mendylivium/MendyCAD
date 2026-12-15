@@ -20,7 +20,7 @@ pub enum Back {
 #[serde(default)]
 pub struct Prefs {
     // ---- general ----
-    /// Color theme: 0 Light, 1 Dark.
+    /// Color theme: 0 Light, 1 Dark, 2 a plugin's (`theme::chosen`).
     pub theme: u8,
     // ---- display ----
     pub style: u8,
@@ -138,14 +138,21 @@ pub const SCHEMES: [(&str, Back, Rgb, Rgb, Rgb, Rgb); 6] = [
 ];
 
 /// The viewport goes with the theme, unless its colors were chosen apart.
-pub fn follow_theme(p: &mut Prefs) {
-    let named = SCHEMES.iter().any(|s| (s.1, s.2, s.3, s.4, s.5) == (p.back, p.top, p.bottom, p.edge, p.under));
+/// `custom`: the plugin's theme chosen, for theme 2.
+pub fn follow_theme(p: &mut Prefs, custom: &str) {
+    let themes = crate::plugins::themes::all();
+    let named = SCHEMES.iter().any(|s| (s.1, s.2, s.3, s.4) == (p.back, p.top, p.bottom, p.edge)) || themes.iter().filter_map(|t| t.viewport).any(|v| v == (p.back, p.top, p.bottom, p.edge));
     if !named {
         return;
     }
-    let s = if p.theme == 1 { SCHEMES[5] } else { SCHEMES[0] };
+    let theme = themes.iter().find(|t| p.theme == 2 && t.id == custom);
+    let dark = p.theme == 1 || theme.is_some_and(|t| t.palette.dark);
+    let s = if dark { SCHEMES[5] } else { SCHEMES[0] };
     (p.back, p.top, p.bottom, p.edge, p.under) = (s.1, s.2, s.3, s.4, s.5);
-    p.fully = if p.theme == 1 { [1.0; 3] } else { DEFAULT.fully };
+    if let Some(v) = theme.and_then(|t| t.viewport) {
+        (p.back, p.top, p.bottom, p.edge) = v;
+    }
+    p.fully = if dark { [1.0; 3] } else { DEFAULT.fully };
 }
 
 static NOW: Mutex<Option<Prefs>> = Mutex::new(None);
@@ -191,7 +198,7 @@ impl Prefs {
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
         self.quality = self.quality.min(2);
-        self.theme = self.theme.min(1);
+        self.theme = self.theme.min(2);
         c(&mut self.zoom_speed, 0.2, 4.0, 1.0);
         c(&mut self.rotate_speed, 0.2, 4.0, 1.0);
         c(&mut self.transition, 0.0, 2.0, 0.35);
