@@ -528,6 +528,9 @@ pub struct Cad {
     /// The feature that made the face or edge last selected or right-clicked
     /// (lit in the tree), and what it was found for.
     pub traced: Option<FeatureId>,
+    /// The features that made faces, for appearances on features, and the
+    /// `out_version` they were found for.
+    pub face_owner: (u64, std::collections::HashMap<usize, Option<FeatureId>>),
     pub traced_for: Option<(Sel, u64)>,
     /// The trace the tree was last scrolled to.
     pub trace_seen: Option<(Sel, u64)>,
@@ -791,6 +794,7 @@ impl Default for Cad {
             orientation_popup: false,
             context_menu: None,
             traced: None,
+            face_owner: Default::default(),
             traced_for: None,
             trace_seen: None,
             mass_props: false,

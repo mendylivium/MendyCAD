@@ -272,6 +272,9 @@ pub struct BuildOutput {
     pub members: Vec<weld::Member>,
     /// Time each feature took to build (ms), as last measured.
     pub times: HashMap<FeatureId, f64>,
+    /// For each feature that has an appearance of its own: the faces (into
+    /// `faces`) that it made. Every such feature is here, if with none.
+    pub made: HashMap<FeatureId, Vec<usize>>,
     /// The same for two outputs whose bodies, faces and mesh are the very
     /// same (a sketch edited, say), so that what is drawn of them need not
     /// be made again. 0: not known.
@@ -341,6 +344,7 @@ impl Kernel {
         let state = self.build(doc, &hashes(doc, n));
         let mut out = output_with(&state, &mut self.parts, true);
         out.times = self.times.clone();
+        out.made = self.made_faces(doc, n, &state, &out);
         self.last = state;
         self.props.take();
         out
@@ -437,6 +441,61 @@ impl Kernel {
             lines.extend(faces.iter().flat_map(|f| f.iter_edge().map(polyline)).filter(|p| p.len() >= 2));
         }
         Some((mesh, lines))
+    }
+
+    /// The faces of `out` (built from `state`, the first `n` features) that
+    /// were made by the features with appearances of their own: those on a
+    /// surface that no face lay on before the feature. When two such
+    /// features made the same surface, the later one has it.
+    fn made_faces(&self, doc: &Document, n: usize, state: &State, out: &BuildOutput) -> HashMap<FeatureId, Vec<usize>> {
+        let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
+        for p in &doc.paints {
+            if let looks::Target::Feature(id) = p.on {
+                made.insert(id, vec![]);
+            }
+        }
+        if made.is_empty() {
+            return made;
+        }
+        let n = n.min(doc.features.len());
+        let hs = hashes(doc, n);
+        let now = state.all();
+        let now_keys = keys_of(&now);
+        let ids: Vec<Vec<u64>> = now.iter().map(|s| s.iter_face().map(|f| f.id()).collect()).collect();
+        // (solid, face id) -> (place of the feature, the feature).
+        let mut owner: HashMap<(usize, u64), (usize, FeatureId)> = HashMap::new();
+        for id in made.keys().copied().collect::<Vec<_>>() {
+            let Some(i) = doc.features[..n].iter().position(|f| f.id == id) else { continue };
+            let keys_at = |k: usize| -> Option<Vec<Vec<Key>>> {
+                if k == 0 {
+                    return Some(vec![]);
+                }
+                Some(keys_of(&self.cache.get(&hs[k - 1])?.1.all()))
+            };
+            let (Some(before), Some(after)) = (keys_at(i), keys_at(i + 1)) else { continue };
+            let old: Vec<&Key> = before.iter().flatten().collect();
+            let new: Vec<Key> = after.into_iter().flatten().filter(|k| !old.iter().any(|o| o.same(k))).collect();
+            if new.is_empty() {
+                continue;
+            }
+            for (si, ks) in now_keys.iter().enumerate() {
+                for (fi, k) in ks.iter().enumerate() {
+                    let Some(&face) = ids.get(si).and_then(|v| v.get(fi)) else { continue };
+                    if new.iter().any(|x| x.same(k)) {
+                        let e = owner.entry((si, face)).or_insert((i, id));
+                        if i >= e.0 {
+                            *e = (i, id);
+                        }
+                    }
+                }
+            }
+        }
+        for (k, f) in out.faces.iter().enumerate() {
+            if let Some((_, id)) = owner.get(&(f.solid, f.id)) {
+                made.entry(*id).or_default().push(k);
+            }
+        }
+        made
     }
 
     /// What [`Self::feature_of_face`] needs of every cached step, found now

@@ -278,6 +278,7 @@ pub fn ui_system(
         crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
         if !cad.in_assembly() {
             crate::select::trace(&mut cad, &kernel.0);
+            crate::looks_ui::find_owners(&mut cad, &kernel.0);
         }
         crate::sketch3d::intersect_pending(&mut cad, &kernel.0);
         if cad.intersect_now {

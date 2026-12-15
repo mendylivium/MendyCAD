@@ -73,7 +73,11 @@ impl Kernel {
     /// Build a part for use in an assembly. Only its solid bodies count.
     pub fn assembly_shape(&mut self, doc: &Document, flip: bool) -> BuildOutput {
         let state = self.part_state(doc, flip);
-        output_with(&state, &mut self.parts, true)
+        let mut out = output_with(&state, &mut self.parts, true);
+        if !flip {
+            out.made = self.made_faces(doc, doc.active_len(), &state, &out);
+        }
+        out
     }
 
     /// Remember the solids of a component, which may be a whole subassembly,

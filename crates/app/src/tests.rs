@@ -2502,3 +2502,39 @@ fn saving_is_all_or_nothing() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An appearance on a feature goes on the faces it made, not on the plate
+/// it stands on, and follows them when the plate is made thicker.
+#[test] fn appearance_on_a_feature() {
+    use mendy_document::looks::Target;
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Circle);
+    r.click(0., 0., 10.);
+    r.click(4., 0.3, 10.);
+    r.extrude();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    let boss = r.cad().doc.features.last().unwrap().id;
+    let red = mendy_document::looks::find("red high gloss plastic").unwrap();
+    crate::looks_ui::paint(r.cad(), Target::Feature(boss), red.clone());
+    crate::looks::resolve(r.cad());
+    assert!(r.cad().needs_rebuild, "the faces of the feature are found by a rebuild");
+    r.step();
+    let check = |r: &mut Rig, top: f64| {
+        crate::looks::resolve(r.cad());
+        let cad = r.cad();
+        let red_faces: Vec<usize> = (0..cad.out.faces.len()).filter(|f| cad.looks.of(*f).is_some_and(|a| a.name == red.name)).collect();
+        let above: Vec<usize> = (0..cad.out.faces.len()).filter(|f| cad.out.faces[*f].center.z > top + 0.01).collect();
+        assert!(red_faces.len() >= 2, "boss side and top: {red_faces:?}");
+        assert_eq!(red_faces, above, "only the boss is red");
+    };
+    check(&mut r, 10.);
+    // The plate thicker: the boss moves up, and stays red alone.
+    let FeatureKind::Extrude { params, .. } = &mut r.cad().doc.features[1].kind else { panic!("the plate") };
+    params.depth = 14.;
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    check(&mut r, 14.);
+}

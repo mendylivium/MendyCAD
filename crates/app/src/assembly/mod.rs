@@ -2512,6 +2512,7 @@ pub fn paint_part(cad: &mut Cad, face: usize, level: crate::looks_ui::Level, loo
             let t = crate::looks::body_target(&out, f.solid).ok_or("That body is not found.")?;
             crate::looks_ui::paint_doc(&mut doc, &out, t, look);
         }
+        Level::Feature => return Err("Open the part to put an appearance on a feature.".into()),
     }
     let name = doc.name.clone();
     cad.checkpoint();

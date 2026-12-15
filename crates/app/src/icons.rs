@@ -135,6 +135,10 @@ pub enum Icon {
     Options,
     Drawing,
     Body,
+    /// One face of a body: what an appearance goes on.
+    PickFace,
+    /// A boss on a block: the faces a feature made.
+    PickFeature,
     Config,
     Table,
     Props,
@@ -1039,6 +1043,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         }
         Icon::Part => cube(painter, r, (0.5, 0.5), 0.47, GOLD, ink),
         Icon::Body => cube(painter, r, (0.5, 0.5), 0.42, STEEL, ink),
+        Icon::PickFace => {
+            let (x, y, s) = (0.5, 0.52, 0.42);
+            let (w, h) = (s * 0.88, s * 0.5);
+            cube(painter, r, (x, y), s, STEEL, ink);
+            // The top face, picked.
+            poly(painter, r, &[(x, y - s), (x + w, y - h), (x, y), (x - w, y - h)], AZURE[1], Stroke::new(ink.width * 1.3, AZURE[2]));
+        }
+        Icon::PickFeature => {
+            // A plate, and the boss standing on it that the feature made.
+            block(painter, r, 0.04, 0.5, 0.66, 0.2, 0.26, STEEL[0], STEEL[1]);
+            block(painter, r, 0.24, 0.16, 0.3, 0.38, 0.16, AZURE[0], AZURE[1]);
+        }
         Icon::Drawing => {
             poly(painter, r, &[(0.06, 0.12), (0.76, 0.12), (0.95, 0.31), (0.95, 0.88), (0.06, 0.88)], Color32::WHITE, ink);
             poly(painter, r, &[(0.76, 0.12), (0.95, 0.31), (0.76, 0.31)], Color32::from_rgb(190, 226, 208), ink);

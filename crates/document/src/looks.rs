@@ -1,6 +1,6 @@
 //! How a part looks: appearances, decals, and the scene around it.
 
-use crate::document::{BodyMark, FaceRef};
+use crate::document::{BodyMark, FaceRef, FeatureId};
 use crate::import::Blob;
 use crate::DVec3;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,8 @@ pub struct Appearance {
 pub enum Target {
     Face(FaceRef),
     Body(BodyMark),
+    /// Every face the feature made, as it is rebuilt.
+    Feature(FeatureId),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -23,7 +23,7 @@ pub struct Looks {
     pub face: Vec<u16>,
     /// Changes whenever they do.
     pub stamp: u64,
-    key: Option<(u64, Option<Appearance>, Vec<Paint>, [f32; 3])>,
+    key: Option<(u64, u64, Option<Appearance>, Vec<Paint>, [f32; 3])>,
 }
 
 impl Looks {
@@ -74,16 +74,22 @@ fn put(doc: &Document, out: &BuildOutput, first: usize, list: &mut Vec<Appearanc
         let n = add(&Appearance { color: doc.color, ..l.clone() });
         face[first..first + out.faces.len()].fill(n);
     }
-    // Faces are stronger than bodies.
-    for (body, p) in [true, false].into_iter().flat_map(|b| doc.paints.iter().map(move |p| (b, p))) {
-        match (&p.on, body) {
-            (Target::Body(m), true) => {
+    // Faces are stronger than features, features than bodies.
+    for (rank, p) in [0, 1, 2].into_iter().flat_map(|r| doc.paints.iter().map(move |p| (r, p))) {
+        match (&p.on, rank) {
+            (Target::Body(m), 0) => {
                 if let Some(b) = body_for(out, m) {
                     let n = add(&p.look);
                     out.faces.iter().enumerate().filter(|f| f.1.solid == b).for_each(|f| face[first + f.0] = n);
                 }
             }
-            (Target::Face(r), false) => {
+            (Target::Feature(id), 1) => {
+                if let Some(made) = out.made.get(id).filter(|m| !m.is_empty()) {
+                    let n = add(&p.look);
+                    made.iter().filter(|f| **f < out.faces.len()).for_each(|f| face[first + f] = n);
+                }
+            }
+            (Target::Face(r), 2) => {
                 if let Some(f) = face_for(out, r) {
                     face[first + f] = add(&p.look);
                 }
@@ -93,10 +99,28 @@ fn put(doc: &Document, out: &BuildOutput, first: usize, list: &mut Vec<Appearanc
     }
 }
 
+/// Features with an appearance whose faces the last rebuild did not find:
+/// the appearance was put on after it.
+pub fn needs_made(doc: &Document, out: &BuildOutput) -> bool {
+    doc.paints.iter().any(|p| matches!(p.on, Target::Feature(id) if !out.made.contains_key(&id)))
+}
+
+/// Which faces the features with appearances made, in a number.
+fn made_key(out: &BuildOutput) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut ids: Vec<_> = out.made.iter().collect();
+    ids.sort_unstable_by_key(|x| x.0 .0);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (id, faces) in ids {
+        (id.0, faces).hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Find out again, if something changed.
 pub fn resolve(cad: &mut Cad) {
     let assembly = cad.in_assembly();
-    let now = (cad.shape_version, if assembly { None } else { cad.doc.look.clone() }, if assembly { vec![] } else { cad.doc.paints.clone() }, cad.doc.color);
+    let now = (cad.shape_version, if assembly { 0 } else { made_key(&cad.out) }, if assembly { None } else { cad.doc.look.clone() }, if assembly { vec![] } else { cad.doc.paints.clone() }, cad.doc.color);
     if cad.looks.key.as_ref() == Some(&now) {
         return;
     }
@@ -109,6 +133,9 @@ pub fn resolve(cad: &mut Cad) {
             }
         }
     } else {
+        if needs_made(&cad.doc, &cad.out) && !cad.out.faces.is_empty() {
+            cad.needs_rebuild = true;
+        }
         put(&cad.doc, &cad.out, 0, &mut list, &mut face);
     }
     cad.looks = Looks { list, face, stamp: cad.looks.stamp + 1, key: Some(now) };
@@ -199,6 +226,9 @@ pub fn image(w: usize, h: usize, data: Vec<u8>, levels: u32, repeat: bool) -> Im
     i
 }
 
+/// How much what is not metal mirrors: 0.25 is 1 % head on.
+const DIELECTRIC: f32 = 0.25;
+
 fn material(a: &Appearance, texture: Option<Handle<Image>>) -> StandardMaterial {
     let [r, g, b] = a.color;
     StandardMaterial {
@@ -206,7 +236,10 @@ fn material(a: &Appearance, texture: Option<Handle<Image>>) -> StandardMaterial 
         base_color_texture: texture,
         metallic: a.metallic,
         perceptual_roughness: a.roughness.clamp(0.03, 1.0),
-        reflectance: 0.5,
+        // Plastics and paints mirror less than the usual 4 %: the bright
+        // room around them washed glossy colors out to pink and grey.
+        // Metals take theirs from their color and do not see this.
+        reflectance: DIELECTRIC,
         emissive: Color::srgb(r, g, b).to_linear() * (a.glow * 1400.0),
         double_sided: true,
         cull_mode: None,
