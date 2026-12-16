@@ -635,7 +635,10 @@ impl<'a> Scope<'a> {
     }
 
     fn template(&mut self, src: &str) -> Result<String, String> {
-        eval_template(src, &mut |n: &str| self.get(n))
+        let text = eval_template(src, &mut |n: &str| self.get(n))?;
+        // Custom properties: `$PRP:"Name"` or `$PRP:Name`.
+        let doc = self.doc;
+        Ok(crate::drawing::expand(&text, &|n| doc.prop(n)))
     }
 }
 
@@ -983,5 +986,25 @@ mod error_place_tests {
         assert_eq!(doc.equation_error_feature("Sketch1 cannot be solved with the values from its equations."), id("Sketch1"));
         assert_eq!(doc.equation_error_feature("\"D2@Boss-Extrude1\" cannot be -3."), id("Boss-Extrude1"));
         assert_eq!(doc.equation_error_feature("\"width\": unknown \"y\""), None);
+    }
+
+    #[test]
+    fn sketch_text_reads_custom_properties() {
+        let mut doc = Document::default();
+        let mut sk = crate::sketch::Sketch::new();
+        let p = sk.add_point(glam::DVec2::ZERO);
+        let anchor = sk.add_entity(crate::sketch::EntityKind::Point { p }, true);
+        let mut t = crate::text::SketchText::new(anchor);
+        t.text = "$PRP:Owner / $PRP:\"Part No\" / $PRP:Missing".into();
+        sk.texts.push(t);
+        let id = doc.add_feature(FeatureKind::Sketch { sketch: sk, plane: PlaneRef::Std(StdPlane::Front) });
+        doc.set_prop("Owner", "Rommel");
+        doc.set_prop("Part No", "CP-02");
+        assert!(doc.apply_equations().is_empty());
+        assert_eq!(doc.sketch(id).unwrap().texts[0].resolved, "Rommel / CP-02 / $PRP:Missing");
+        // A changed property shows at the next rebuild.
+        doc.set_prop("Owner", "Mendy");
+        doc.apply_equations();
+        assert_eq!(doc.sketch(id).unwrap().texts[0].resolved, "Mendy / CP-02 / $PRP:Missing");
     }
 }

@@ -377,7 +377,7 @@ fn props_window(ctx: &egui::Context, cad: &mut Cad) {
     let (mut ok, mut cancel) = (false, false);
     egui::Window::new("Summary Information").default_pos(egui::pos2(420.0, 220.0)).open(&mut open).collapsible(false).resizable(true).default_size(vec2(560.0, 320.0)).show(ctx, |ui| {
         ui.label(RichText::new("Custom").strong());
-        ui.label(RichText::new("They fill the Bill of Materials, and notes that say $PRP:\"Name\". Description and part number can differ per configuration (ConfigurationManager > Properties).").weak());
+        ui.label(RichText::new("They fill the Bill of Materials, and notes and sketch text that say $PRP:\"Name\" (or $PRP:Name). Description and part number can differ per configuration (ConfigurationManager > Properties).").weak());
         ui.add_space(4.0);
         let mut remove = None;
         egui::Grid::new("custom_props").striped(true).num_columns(3).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
@@ -428,6 +428,8 @@ fn props_window(ctx: &egui::Context, cad: &mut Cad) {
             for (n, v) in bufs {
                 cad.doc.set_prop(&n, &v);
             }
+            // Sketch text that says $PRP:"Name" changes with them.
+            cad.needs_rebuild = true;
         }
     }
     if ok || cancel || !open {

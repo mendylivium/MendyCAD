@@ -86,14 +86,49 @@ static LOADED: LazyLock<Mutex<HashMap<String, Arc<Vec<u8>>>>> = LazyLock::new(De
 /// Fonts that are not installed but come with something (a plugin's own).
 static EXTRA: LazyLock<Mutex<BTreeMap<String, PathBuf>>> = LazyLock::new(Default::default);
 
+/// Fonts given as their contents: uploaded in the browser, which has no
+/// font files to read.
+static GIVEN: LazyLock<Mutex<BTreeMap<String, Arc<Vec<u8>>>>> = LazyLock::new(Default::default);
+
 /// Makes a font file known by a name, beside the installed ones.
 pub fn add_font(name: &str, path: PathBuf) {
     EXTRA.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), path);
+    // Not the built-in font kept in its place from before: read it anew.
+    LOADED.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+}
+
+/// Makes a font known by a name from the contents of its file (.ttf or
+/// .otf). False if they are not a font.
+pub fn add_font_data(name: &str, data: Vec<u8>) -> bool {
+    if ttf_parser::Face::parse(&data, 0).is_err() {
+        return false;
+    }
+    let data = Arc::new(data);
+    GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), data.clone());
+    LOADED.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), data);
+    true
+}
+
+/// The fonts that were added, by file or by contents, by name.
+pub fn added_fonts() -> Vec<String> {
+    let mut out: Vec<String> = EXTRA.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+    out.extend(GIVEN.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned());
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The file of a font: an installed one, or one added.
 pub fn font_file(name: &str) -> Option<PathBuf> {
     FONTS.get(name).cloned().or_else(|| EXTRA.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned())
+}
+
+/// The contents of a font that is known, if it is.
+fn known_data(name: &str) -> Option<Arc<Vec<u8>>> {
+    if let Some(d) = GIVEN.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+        return Some(d.clone());
+    }
+    font_file(name).and_then(|p| std::fs::read(p).ok()).filter(|d| ttf_parser::Face::parse(d, 0).is_ok()).map(Arc::new)
 }
 
 /// Font file contents; an unknown font falls back to the built-in one.
@@ -102,14 +137,13 @@ fn font_data(name: &str) -> Arc<Vec<u8>> {
     if let Some(d) = cache.get(name) {
         return d.clone();
     }
-    let data = font_file(name).and_then(|p| std::fs::read(p).ok()).filter(|d| ttf_parser::Face::parse(d, 0).is_ok()).unwrap_or_else(|| DEFAULT_DATA.to_vec());
-    let data = Arc::new(data);
+    let data = known_data(name).unwrap_or_else(|| Arc::new(DEFAULT_DATA.to_vec()));
     cache.insert(name.to_string(), data.clone());
     data
 }
 
 pub fn font_exists(name: &str) -> bool {
-    name == DEFAULT_FONT || font_file(name).is_some()
+    name == DEFAULT_FONT || GIVEN.lock().unwrap_or_else(|e| e.into_inner()).contains_key(name) || font_file(name).is_some()
 }
 
 // ---------------------------------------------------------------------
@@ -202,8 +236,8 @@ pub fn sample(font: &str, text: &str) -> Vec<Vec<DVec2>> {
     let data = if font == DEFAULT_FONT {
         DEFAULT_DATA.to_vec()
     } else {
-        match font_file(font).and_then(|p| std::fs::read(p).ok()) {
-            Some(d) => d,
+        match known_data(font) {
+            Some(d) => d.to_vec(),
             None => return vec![],
         }
     };

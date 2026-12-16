@@ -2,7 +2,138 @@
 
 use bevy_egui::egui::{self, Color32, FontId, TextureHandle, TextureOptions, pos2, vec2};
 use mendy_document::DVec2;
-use mendy_document::text::{DEFAULT_FONT, FONTS};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use mendy_document::text::{DEFAULT_FONT, FONTS, add_font, add_font_data, added_fonts, font_exists};
+
+use crate::platform::{self, Opened, Pick};
+use crate::state::Cad;
+
+/// A font was added since text was last built.
+static CHANGED: AtomicBool = AtomicBool::new(false);
+/// The picker that asked for a font file, and the font that came.
+static ASKED: Mutex<Option<egui::Id>> = Mutex::new(None);
+static ARRIVED: Mutex<Option<String>> = Mutex::new(None);
+/// How fonts are named among the files the browser keeps.
+pub const KEPT: &str = "font:";
+
+/// True once after a font was added: text is built anew.
+pub fn take_changed() -> bool {
+    CHANGED.swap(false, Ordering::Relaxed)
+}
+
+/// A font file picked with Add Font File: known from now on, by its file's
+/// name as the installed ones are, and kept for the next time.
+pub fn font_opened(cad: &mut Cad, f: Opened) {
+    let file = f.name.clone();
+    let name = std::path::Path::new(&file).file_stem().and_then(|s| s.to_str()).unwrap_or("Font").to_string();
+    let bytes = match crate::picture_ui::bytes_of(f) {
+        Ok(b) => b,
+        Err(e) => {
+            cad.set_status(format!("{file} could not be read: {e}"));
+            return;
+        }
+    };
+    if !add_font_data(&name, bytes.clone()) {
+        cad.set_status(format!("{file} is not a font (TrueType .ttf or OpenType .otf)."));
+        return;
+    }
+    keep(&name, &file, &bytes);
+    CHANGED.store(true, Ordering::Relaxed);
+    *ARRIVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
+    cad.set_status(format!("Font {name} added."));
+}
+
+/// Keeps an added font: in the app's folder, or in the browser.
+fn keep(name: &str, file: &str, bytes: &[u8]) {
+    if platform::WEB {
+        let n = name.to_string();
+        platform::with_host(|h| (h.files_put)(&format!("{KEPT}{name}"), &base64(bytes), Box::new(move |r| {
+            if let Err(e) = r {
+                bevy::log::warn!("font {n} not kept in the browser: {e}");
+            }
+        })));
+        return;
+    }
+    let Some(dir) = crate::recent::dir().map(|d| d.join("fonts")) else { return };
+    let path = dir.join(file);
+    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bytes)).is_ok() {
+        add_font(name, path);
+    }
+}
+
+/// At start: the fonts added before, from the app's folder.
+pub fn load_kept() {
+    let Some(dir) = crate::recent::dir().map(|d| d.join("fonts")) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let font = p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf"));
+        if let (true, Some(n)) = (font, p.file_stem().and_then(|s| s.to_str())) {
+            add_font(n, p.clone());
+        }
+    }
+}
+
+/// In the browser: the kept fonts that are not known yet, read back.
+pub fn load_from_browser(names: &[String]) {
+    for key in names {
+        let Some(name) = key.strip_prefix(KEPT).map(str::to_string) else { continue };
+        if font_exists(&name) {
+            continue;
+        }
+        platform::with_host(|h| (h.files_get)(key, Box::new(move |r| {
+            if let Some(data) = r.ok().and_then(|t| unbase64(&t)) {
+                if add_font_data(&name, data) {
+                    CHANGED.store(true, Ordering::Relaxed);
+                    platform::wake();
+                }
+            }
+        })));
+    }
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for b in text.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'=') {
+        acc = acc << 6 | B64.iter().position(|&x| x == b)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_both_ways() {
+        for n in 0..10 {
+            let data: Vec<u8> = (0..n * 7 + n).map(|i| (i * 37 + n) as u8).collect();
+            assert_eq!(super::unbase64(&super::base64(&data)).as_deref(), Some(&data[..]));
+        }
+        assert_eq!(super::base64(b"Man"), "TWFu");
+        assert_eq!(super::base64(b"Ma"), "TWE=");
+    }
+}
 
 /// Pixels per capital height in the pictures.
 const CAP: f64 = 15.0;
@@ -100,7 +231,21 @@ fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
             edit.request_focus();
         }
         let q = query.trim().to_lowercase();
-        let names: Vec<&str> = first.iter().map(String::as_str).chain(FONTS.keys().map(String::as_str).filter(|n| !first.iter().any(|f| f == n))).filter(|n| q.is_empty() || n.to_lowercase().contains(&q)).collect();
+        // The added fonts after the first ones, then the installed ones.
+        let added = added_fonts();
+        for n in &added {
+            // A picture made before the font came would stay blank.
+            let pid = egui::Id::new(("font_preview", n.as_str()));
+            if ui.data(|d| d.get_temp::<Option<TextureHandle>>(pid)).is_some_and(|t| t.is_none()) {
+                ui.data_mut(|d| d.remove::<Option<TextureHandle>>(pid));
+            }
+        }
+        let mut seen: Vec<&str> = vec![];
+        let names: Vec<&str> = first.iter().map(String::as_str).chain(added.iter().map(String::as_str)).chain(FONTS.keys().map(String::as_str)).filter(|n| {
+            let new = !seen.contains(n);
+            seen.push(n);
+            new
+        }).filter(|n| q.is_empty() || n.to_lowercase().contains(&q)).collect();
         if names.is_empty() {
             ui.label(egui::RichText::new("No font has this in its name.").weak());
         }
@@ -123,6 +268,12 @@ fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
                 }
             }
         });
+        // The browser cannot see the computer's fonts: a font file can be added.
+        let add = ui.button("Add Font File...").on_hover_text("A TrueType (.ttf) or OpenType (.otf) font file, kept for next time.");
+        if add.clicked() {
+            *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+            platform::open(Pick::Font);
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
         }
@@ -131,6 +282,14 @@ fn pick(ui: &mut egui::Ui, font: &mut String, first: &[String]) -> bool {
             *font = p;
             open = false;
         }
+    }
+    // The font file this picker asked for came: it is the font now.
+    let mine = *ASKED.lock().unwrap_or_else(|e| e.into_inner()) == Some(id);
+    if mine && let Some(p) = ARRIVED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        changed = *font != p;
+        *font = p;
+        open = false;
     }
     ui.data_mut(|d| {
         d.insert_temp(id, open);

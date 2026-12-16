@@ -79,6 +79,8 @@ use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use commands::KernelRes;
 
 pub fn run() {
+    // Font files added before (in the browser they come with its kept files).
+    font_pick::load_kept();
     // The desktop's splash box: its dark from the first frame.
     let clear = if splash::CARD { Color::srgb_u8(20, 26, 34) } else { Color::srgb_u8(splash::BACK[0], splash::BACK[1], splash::BACK[2]) };
     App::new()

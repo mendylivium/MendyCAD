@@ -852,15 +852,24 @@ pub fn prop(name: &str) -> String {
 }
 
 /// The text of a note with its properties (`$PRP:"..."`, `$PRPSHEET:"..."`)
-/// replaced. Those that are not known stay as they were typed.
+/// replaced. A name without quotes runs over letters, digits, `_`, `-` and
+/// `.` (`$PRP:PartNo`). Those that are not known stay as they were typed.
 pub fn expand(text: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(n) = rest.find("$PRP") {
         out += &rest[..n];
         rest = &rest[n..];
-        let found = ["$PRPSHEET:\"", "$PRP:\""].iter().find_map(|p| rest.strip_prefix(p)).and_then(|t| {
-            let end = t.find('"')?;
-            Some((get(&t[..end])?, &t[end + 1..]))
+        let found = ["$PRPSHEET:", "$PRP:"].iter().find_map(|p| rest.strip_prefix(p)).and_then(|t| {
+            if let Some(q) = t.strip_prefix('"') {
+                let end = q.find('"')?;
+                Some((get(&q[..end])?, &q[end + 1..]))
+            } else {
+                let end = t.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(t.len());
+                // A sentence may end right after the name.
+                let name = t[..end].trim_end_matches('.');
+                (!name.is_empty()).then_some(())?;
+                Some((get(name)?, &t[name.len()..]))
+            }
         });
         match found {
             Some((value, after)) => {
@@ -1076,6 +1085,8 @@ mod tests {
         let get = |n: &str| (n == "Title").then(|| "Lid $PRP".to_string());
         assert_eq!(expand("A $PRPSHEET:\"Title\" B $PRP:\"Title\"!", &get), "A Lid $PRP B Lid $PRP!");
         assert_eq!(expand("$PRP:\"Nothing\" $PRP:\"Title", &get), "$PRP:\"Nothing\" $PRP:\"Title");
+        // Without quotes: the name ends at a space or other punctuation.
+        assert_eq!(expand("By $PRP:Title. $PRP:Title,x $PRP:Nope $PRP:", &get), "By Lid $PRP. Lid $PRP,x $PRP:Nope $PRP:");
     }
 
     #[test]

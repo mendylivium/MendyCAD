@@ -15,7 +15,7 @@ use crate::platform::{self, Opened, Pick};
 use crate::state::{Cad, Sel};
 
 /// The bytes of a picked file, wherever they are.
-fn bytes_of(f: Opened) -> Result<Vec<u8>, String> {
+pub(crate) fn bytes_of(f: Opened) -> Result<Vec<u8>, String> {
     match (f.path, f.bytes) {
         (Some(p), _) => std::fs::read(p).map_err(|e| e.to_string()),
         (None, Some(b)) => Ok(b),

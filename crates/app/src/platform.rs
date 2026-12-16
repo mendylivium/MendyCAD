@@ -31,6 +31,8 @@ pub enum Pick {
     Compare,
     /// A part to draw, from the drawing's View Palette.
     DrawingModel,
+    /// A font file to add (the browser has no fonts of the computer).
+    Font,
 }
 
 /// What File > Open reads itself (plugins may open more).
@@ -49,6 +51,7 @@ impl Pick {
             Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
             Pick::Compare => ("Mendy CAD Part", &["mendy"]),
             Pick::DrawingModel => ("Mendy CAD Part", &["mendy"]),
+            Pick::Font => ("Fonts", &["ttf", "otf", "TTF", "OTF"]),
         }
     }
 }
@@ -174,7 +177,7 @@ pub fn open(pick: Pick) {
         PathBuf::from(list[n.min(list.len() - 1)])
     }) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+        let text = if mendy_document::import::foreign(&name) || matches!(pick, Pick::Picture | Pick::Font) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
         deliver(Opened { pick, name, path: Some(path), text, bytes: None });
         return;
     }
@@ -204,7 +207,7 @@ pub fn open(pick: Pick) {
         if let Some(path) = dialog.pick_file() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // Others are read where they are needed.
-            let text = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
+            let text = if mendy_document::import::foreign(&name) || matches!(pick, Pick::Picture | Pick::Font) { Ok(String::new()) } else { std::fs::read_to_string(&path).map_err(|e| e.to_string()) };
             deliver(Opened { pick, name, path: Some(path), text, bytes: None });
         }
     }
@@ -234,7 +237,7 @@ pub fn pick_from_computer(pick: Pick) {
         // Phones do not know ".mendy" and would refuse to pick such files.
         let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| {
-            let o = if mendy_document::import::foreign(&name) || pick == Pick::Picture { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
+            let o = if mendy_document::import::foreign(&name) || matches!(pick, Pick::Picture | Pick::Font) { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
             deliver(o)
         }));
     }
@@ -402,6 +405,7 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::SketchDxf => crate::picture_ui::dxf_opened(&mut cad, f),
             Pick::Compare => crate::evaluate::compare_opened(&mut cad, f),
             Pick::DrawingModel => crate::drawing::models::file_opened(&mut cad, f),
+            Pick::Font => crate::font_pick::font_opened(&mut cad, f),
         }
     }
     if RECOVERED.swap(false, Ordering::Relaxed) {

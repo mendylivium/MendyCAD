@@ -102,7 +102,13 @@ pub fn receive(cad: &mut Cad) {
     let events = std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
     for e in events {
         match e {
-            Event::Listed(l) => *LIST.lock().unwrap_or_else(|e| e.into_inner()) = Some(l),
+            Event::Listed(mut l) => {
+                // Added fonts are kept here too, but are not documents.
+                let fonts: Vec<String> = l.iter().filter(|f| f.name.starts_with(crate::font_pick::KEPT)).map(|f| f.name.clone()).collect();
+                l.retain(|f| !f.name.starts_with(crate::font_pick::KEPT));
+                crate::font_pick::load_from_browser(&fonts);
+                *LIST.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
+            }
             Event::Saved(name) => cad.set_status(format!("Saved {name} in this browser.")),
             Event::Failed(name, why) => {
                 cad.set_status(format!("{name} was not saved: {why}. Use File > Download a Copy to keep it."));

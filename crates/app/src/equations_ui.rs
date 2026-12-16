@@ -711,6 +711,16 @@ pub fn text_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             }
         });
+        egui::ComboBox::from_id_salt("text_prop").selected_text("Link to property...").show_ui(ui, |ui| {
+            if cad.doc.props.is_empty() {
+                ui.label("No custom properties yet (File > Properties).");
+            }
+            for p in &cad.doc.props {
+                if ui.selectable_label(false, format!("{} = {}", p.name, p.value)).clicked() {
+                    t.text.push_str(&format!("$PRP:\"{}\"", p.name.trim()));
+                }
+            }
+        });
         match cad.doc.eval_text(&t.text) {
             Ok(s) if s != t.text => {
                 ui.label(egui::RichText::new(format!("= {s}")).color(Color32::from_rgb(30, 120, 30)));

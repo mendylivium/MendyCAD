@@ -689,9 +689,9 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     if shown && !in_sketch && !cad.asm.as_ref().is_some_and(|a| a.recording()) {
         let l = vi.scale * 28.0;
         let oc = if cad.hover == Some(Sel::Origin) { crate::prefs::hover() } else { Color::srgb(0.3, 0.35, 0.6) };
-        ov.arrow(Vec3::ZERO, Vec3::X * l, oc).with_tip_length(l * 0.25);
-        ov.arrow(Vec3::ZERO, Vec3::Y * l, oc).with_tip_length(l * 0.25);
-        ov.arrow(Vec3::ZERO, Vec3::Z * l, oc).with_tip_length(l * 0.25);
+        for d in [Vec3::X, Vec3::Y, Vec3::Z] {
+            solid_arrow(&mut ov, Vec3::ZERO, d * l, l * 0.25, oc, &vi);
+        }
     }
 
     // Sketches: unconsumed ones in part mode, the active one in sketch mode.
@@ -739,10 +739,31 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         // Sketch origin: red arrows.
         let l = vi.scale * 30.0;
         let o = s.frame.origin.as_vec3();
-        ov.arrow(o, o + s.frame.x.as_vec3() * l, Color::srgb(0.85, 0.1, 0.1)).with_tip_length(l * 0.25);
-        ov.arrow(o, o + s.frame.y.as_vec3() * l, Color::srgb(0.85, 0.1, 0.1)).with_tip_length(l * 0.25);
+        for d in [s.frame.x.as_vec3(), s.frame.y.as_vec3()] {
+            solid_arrow(&mut ov, o, o + d * l, l * 0.25, Color::srgb(0.85, 0.1, 0.1), &vi);
+        }
         draw_rubber_band(&cad, s, &vi, &mut ov, &mut dash);
     }
+}
+
+/// A filled arrowhead. Gizmos draw only lines, so a fan of lines from the
+/// tip, closer together than a pixel at the base, fills the triangle.
+/// `back` runs from the tip to the middle of the base, `side` is half the base.
+pub fn solid_head<G: GizmoConfigGroup>(g: &mut Gizmos<G>, tip: Vec3, back: Vec3, side: Vec3, px: f32, color: Color) {
+    let n = ((side.length() * 2.0 / px.max(1e-9)).ceil() as usize * 2 + 2).clamp(4, 64);
+    for i in 0..=n {
+        let k = i as f32 / n as f32 * 2.0 - 1.0;
+        g.line(tip, tip + back + side * k, color);
+    }
+}
+
+/// An arrow with a filled head, its head facing the eye.
+pub fn solid_arrow<G: GizmoConfigGroup>(g: &mut Gizmos<G>, from: Vec3, to: Vec3, tip: f32, color: Color, vi: &ViewInfo) {
+    let d = (to - from).normalize_or_zero();
+    g.line(from, to - d * tip * 0.5, color);
+    let side = d.cross(vi.forward());
+    let side = if side.length() < 1e-3 { d.any_orthonormal_vector() } else { side.normalize() };
+    solid_head(g, to, -d * tip, side * tip * 0.32, vi.scale, color);
 }
 
 pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
@@ -852,9 +873,8 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
                 }
                 for (tip, dir) in &g.arrows {
                     let n = DVec2::new(-dir.y, dir.x);
-                    let base = *tip - *dir * s;
-                    dims.line(w(*tip), w(base + n * s * 0.3), col);
-                    dims.line(w(*tip), w(base - n * s * 0.3), col);
+                    let (t3, b3) = (w(*tip), w(*tip - *dir * s));
+                    solid_head(dims, t3, b3 - t3, w(*tip + n * s * 0.32) - t3, vi.scale, col);
                 }
             }
         }
@@ -1160,7 +1180,7 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
                 let dirs = if x.dir2_on { &x.dirs[..] } else { &x.dirs[..1] };
                 for d in dirs {
                     let u = crate::sketch_mode::pattern_dir(sk, d);
-                    ov.arrow(w(o), w(o + u * l), Color::srgb(0.85, 0.1, 0.1)).with_tip_length((l * 0.2) as f32);
+                    solid_arrow(ov, w(o), w(o + u * l), (l * 0.2) as f32, Color::srgb(0.85, 0.1, 0.1), vi);
                 }
             } else {
                 let c = crate::sketch_mode::pattern_center(sk, x);

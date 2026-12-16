@@ -210,6 +210,14 @@ fn drag_handle(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<Mo
 /// SolidWorks default shortcuts.
 #[allow(clippy::too_many_arguments)]
 pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>, vi: Res<ViewInfo>, mut kernel: NonSendMut<KernelRes>) {
+    // A font file was added: text in that font is built anew.
+    if !cad.lent && !cad.in_drawing && crate::font_pick::take_changed() {
+        kernel.0 = mendy_kernel::Kernel::new();
+        if let Some(a) = &mut cad.asm {
+            a.forget_shapes();
+        }
+        cad.needs_rebuild = true;
+    }
     // Drawings have their own; nothing while the model is built elsewhere.
     if !layout.keyboard_free || cad.in_drawing || cad.lent || crate::print::printing(&cad) {
         return;

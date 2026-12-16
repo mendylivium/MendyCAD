@@ -52,3 +52,15 @@ fn text_alone_keeps_its_angle() {
     let (lo, hi) = pts.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
     assert!(hi.y - lo.y > 3.0 * (hi.x - lo.x), "{lo} {hi}");
 }
+
+#[test]
+fn fonts_given_by_their_contents() {
+    use mendy_document::text::{DEFAULT_DATA, add_font_data, added_fonts, font_exists, sample};
+    assert!(!font_exists("Uploaded Sans"));
+    assert!(!add_font_data("Not A Font", b"hello".to_vec()));
+    assert!(!font_exists("Not A Font"));
+    assert!(add_font_data("Uploaded Sans", DEFAULT_DATA.to_vec()));
+    assert!(font_exists("Uploaded Sans"));
+    assert!(added_fonts().contains(&"Uploaded Sans".to_string()));
+    assert!(!sample("Uploaded Sans", "A").is_empty());
+}
