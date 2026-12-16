@@ -32,6 +32,10 @@ pub struct Dashed;
 /// them is seen.
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct Behind;
+/// Dimension lines and arrows: on top, thinner than the sketch, so that they
+/// are not taken for its lines or the model's edges.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct Dims;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct BehindDashed;
 
@@ -114,6 +118,9 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     let (cfg, _) = store.config_mut::<Behind>();
     cfg.line.width = 1.4;
     cfg.depth_bias = -0.99;
+    let (cfg, _) = store.config_mut::<Dims>();
+    cfg.line.width = 1.0;
+    cfg.depth_bias = -1.0;
     let (cfg, _) = store.config_mut::<BehindDashed>();
     cfg.line.width = 1.1;
     cfg.depth_bias = -0.99;
@@ -495,7 +502,7 @@ fn sketch_missing(pm: &crate::state::PmState) -> bool {
 // Gizmo drawing
 // ---------------------------------------------------------------------
 
-pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks::Rims>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>, mut behind: Gizmos<Behind>, mut behind_dash: Gizmos<BehindDashed>) {
+pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks::Rims>, mut g: Gizmos, mut ov: Gizmos<Overlay>, mut dash: Gizmos<Dashed>, mut behind: Gizmos<Behind>, mut behind_dash: Gizmos<BehindDashed>, mut dims: Gizmos<Dims>) {
     let edge_col = crate::prefs::edge();
     // Model edges
     if cad.display != DisplayStyle::Shaded {
@@ -692,22 +699,31 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     for f in &cad.doc.features[..cad.doc.active_len()] {
         let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
         let is_active = Some(f.id) == active;
+        // Pointed at or picked (in the tree, or on the model): shown, even
+        // one that a feature has used up and hidden.
+        let lit = if cad.is_selected(Sel::Feature(f.id)) {
+            Some(crate::prefs::select())
+        } else if cad.hover == Some(Sel::Feature(f.id)) {
+            Some(crate::prefs::hover())
+        } else {
+            None
+        };
         // Visible sketches stay in sight, in gray, while another is edited.
-        if !is_active && !crate::extra_ui::sketch_shown(&cad, f.id) {
+        if !is_active && lit.is_none() && !crate::extra_ui::sketch_shown(&cad, f.id) {
             continue;
         }
         let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
-        let feature_selected = cad.is_selected(Sel::Feature(f.id)) || cad.hover == Some(Sel::Feature(f.id));
-        if !is_active && cad.sketch.is_some() {
-            draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut behind, &mut behind_dash);
+        // A lit one is drawn on top, so that it is found in the model.
+        if !is_active && cad.sketch.is_some() && lit.is_none() {
+            draw_sketch(&cad, sketch, &frame, is_active, lit, &vi, &mut behind, &mut behind_dash, &mut dims);
         } else {
-            draw_sketch(&cad, sketch, &frame, is_active, feature_selected, &vi, &mut ov, &mut dash);
+            draw_sketch(&cad, sketch, &frame, is_active, lit, &vi, &mut ov, &mut dash, &mut dims);
         }
     }
     if let Some(s) = &cad.sketch {
         if cad.out.frames.get(&s.feature).is_none() {
             if let Some(sk) = cad.doc.sketch(s.feature) {
-                draw_sketch(&cad, sk, &s.frame, true, false, &vi, &mut ov, &mut dash);
+                draw_sketch(&cad, sk, &s.frame, true, None, &vi, &mut ov, &mut dash, &mut dims);
             }
         }
         if let Some(r) = &cad.repair {
@@ -747,12 +763,14 @@ pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, feature_selected: bool, vi: &ViewInfo, ov: &mut Gizmos<A>, dash: &mut Gizmos<B>) {
+fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, lit: Option<Color>, vi: &ViewInfo, ov: &mut Gizmos<A>, dash: &mut Gizmos<B>, dims: &mut Gizmos<Dims>) {
     let w = |p: DVec2| frame.to_world(p).as_vec3();
     for (_, t) in sk.live_texts() {
         let p = sk.text_point(t);
         let picked = |list: &[Sel]| list.contains(&Sel::SkPoint(p)) || list.contains(&Sel::SkEntity(t.anchor));
-        let c = if feature_selected || (active && picked(&cad.selection)) {
+        let c = if let Some(l) = lit {
+            l
+        } else if active && picked(&cad.selection) {
             crate::prefs::select()
         } else if active && cad.hover == Some(Sel::SkPoint(p)) {
             crate::prefs::hover()
@@ -771,8 +789,8 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
     }
     for (i, e) in sk.live_entities() {
         let mut c = entity_color(cad, sk, i, active);
-        if feature_selected {
-            c = crate::prefs::select();
+        if let Some(l) = lit {
+            c = l;
         } else if !active && cad.sketch.is_some() {
             c = OTHER;
         }
@@ -801,7 +819,7 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
     }
     if active || cad.sketch.is_none() {
         for (ci, c) in sk.live_constraints() {
-            if !c.kind.is_dimension() || (!active && !feature_selected) {
+            if !c.kind.is_dimension() || (!active && lit.is_none()) {
                 continue;
             }
             let col = if active && (cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci))) {
@@ -810,15 +828,12 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
                 crate::prefs::over()
             } else if c.driven {
                 Color::srgb(0.5, 0.5, 0.5)
-            } else if crate::theme::dark() {
-                // As light as the value written on it.
-                Color::srgb(0.82, 0.84, 0.87)
             } else {
-                Color::srgb(0.1, 0.1, 0.1)
+                crate::prefs::dims()
             };
             if let Some(mut g) = dim_geometry(sk, &c.kind, c.label) {
                 for (a, b) in &g.lines {
-                    ov.line(w(*a), w(*b), col);
+                    dims.line(w(*a), w(*b), col);
                 }
                 let s = vi.px() * 9.0;
                 // No room between them: the arrows come from outside.
@@ -832,14 +847,14 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
                         *dir = -*dir;
                     }
                     for (a, b) in &g.lines[g.lines.len() - 2..] {
-                        ov.line(w(*a), w(*b), col);
+                        dims.line(w(*a), w(*b), col);
                     }
                 }
                 for (tip, dir) in &g.arrows {
                     let n = DVec2::new(-dir.y, dir.x);
                     let base = *tip - *dir * s;
-                    ov.line(w(*tip), w(base + n * s * 0.3), col);
-                    ov.line(w(*tip), w(base - n * s * 0.3), col);
+                    dims.line(w(*tip), w(base + n * s * 0.3), col);
+                    dims.line(w(*tip), w(base - n * s * 0.3), col);
                 }
             }
         }

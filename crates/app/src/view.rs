@@ -19,6 +19,8 @@ pub struct ViewInfo {
     pub viewport: Rect,
     pub cursor: Option<Vec2>,
     pub over_viewport: bool,
+    /// How much farther than a mouse picks and snaps reach: a finger.
+    pub reach: f32,
 }
 
 impl ViewInfo {
@@ -78,6 +80,10 @@ impl ViewInfo {
     pub fn px(&self) -> f64 {
         self.scale as f64
     }
+    /// Size of one pixel in mm for picks and snaps: larger for a finger.
+    pub fn tol(&self) -> f64 {
+        self.scale as f64 * self.reach.max(1.0) as f64
+    }
 }
 
 pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, touch: Res<crate::touch::TouchNav>, window: Single<&Window, With<PrimaryWindow>>, q: Query<&CadCamera>) {
@@ -89,6 +95,7 @@ pub fn update_view_info(mut vi: ResMut<ViewInfo>, layout: Res<UiLayout>, touch: 
     vi.viewport = layout.viewport;
     vi.cursor = touch.cursor.or(window.cursor_position());
     vi.over_viewport = vi.cursor.is_some_and(|c| layout.viewport.contains(c)) && !layout.pointer_over_ui;
+    vi.reach = if touch.finger() { 2.0 } else { 1.0 };
 }
 
 pub fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
@@ -179,7 +186,7 @@ pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option
             }
             let (a, b) = (w[0].as_vec3(), w[1].as_vec3());
             let (dist, t) = seg_dist(s, vi.to_screen(a), vi.to_screen(b));
-            if dist < tol && best.is_none_or(|bb| dist < bb.1) {
+            if dist < tol * vi.reach.max(1.0) && best.is_none_or(|bb| dist < bb.1) {
                 // Occlusion: the edge must not be behind the face under the cursor.
                 let depth = vi.depth(a.lerp(b, t));
                 let visible = face_depth.is_none_or(|fd| depth <= fd + cad.model_extent() * 0.01 + 0.05);
@@ -258,13 +265,13 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
                     .live_entities()
                     .filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. }) && e.reference.is_none())
                     .map(|(i, _)| (i, sketch.distance_to_entity(i, q)))
-                    .filter(|x| x.1 < vi.px() * 6.0)
+                    .filter(|x| x.1 < vi.tol() * 6.0)
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((e, _)) = near {
                     return Some(Sel::SketchLine(f.id, e));
                 }
             }
-            if sketch.live_entities().any(|(i, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none() && sketch.distance_to_entity(i, q) < vi.px() * 5.0) {
+            if sketch.live_entities().any(|(i, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none() && sketch.distance_to_entity(i, q) < vi.tol() * 5.0) {
                 return Some(Sel::Feature(f.id));
             }
         }
@@ -363,13 +370,13 @@ pub fn pick_ghost(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<(DVec2
     for (i, e) in g.edges.iter().enumerate() {
         for (_, p) in edge_spots(e) {
             let d = vi.to_screen_d(p).distance(s);
-            if d < 9.0 && spot.is_none_or(|b| d < b.0) {
+            if d < 9.0 * vi.reach.max(1.0) && spot.is_none_or(|b| d < b.0) {
                 spot = Some((d, i, p));
             }
         }
         for w in e.fine.windows(2) {
             let (d, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
-            if d < 9.0 && near.is_none_or(|b| d < b.0) {
+            if d < 9.0 * vi.reach.max(1.0) && near.is_none_or(|b| d < b.0) {
                 near = Some((d, i, w[0].lerp(w[1], t as f64)));
             }
         }
@@ -403,7 +410,7 @@ fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>
         }
         for (spot, p) in edge_spots(e) {
             let dist = vi.to_screen_d(p).distance(s);
-            if dist < 9.0 && visible(p) {
+            if dist < 9.0 * vi.reach.max(1.0) && visible(p) {
                 spots.push((dist, i, spot, p));
             }
         }
@@ -411,7 +418,7 @@ fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>
         for w in e.fine.windows(2) {
             let (dist, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
             let p = w[0].lerp(w[1], t as f64);
-            if dist < 9.0 && near.is_none_or(|n| dist < n.0) && visible(p) {
+            if dist < 9.0 * vi.reach.max(1.0) && near.is_none_or(|n| dist < n.0) && visible(p) {
                 near = Some((dist, p));
             }
         }

@@ -22,6 +22,9 @@ pub struct Prefs {
     // ---- general ----
     /// Color theme: 0 Light, 1 Dark, 2 a plugin's (`theme::chosen`).
     pub theme: u8,
+    /// Tablet mode (fingers on a touch screen): 0 Auto (when the browser
+    /// says fingers are the pointer), 1 On, 2 Off.
+    pub tablet: u8,
     // ---- display ----
     pub style: u8,
     pub perspective: bool,
@@ -50,6 +53,8 @@ pub struct Prefs {
     pub under: Rgb,
     pub fully: Rgb,
     pub over: Rgb,
+    /// Sketch dimensions: their lines, arrows and values.
+    pub dims: Rgb,
     pub part: Rgb,
     // ---- view ----
     pub reverse_wheel: bool,
@@ -79,6 +84,7 @@ pub struct Prefs {
 
 pub const DEFAULT: Prefs = Prefs {
     theme: 0,
+    tablet: 0,
     style: 0,
     perspective: false,
     planes: false,
@@ -102,6 +108,7 @@ pub const DEFAULT: Prefs = Prefs {
     under: [0.0, 0.1, 0.95],
     fully: [0.0, 0.0, 0.0],
     over: [0.9, 0.0, 0.0],
+    dims: [0.05, 0.45, 0.55],
     part: [0.78, 0.80, 0.84],
     reverse_wheel: false,
     zoom_to_cursor: true,
@@ -274,6 +281,11 @@ pub fn under() -> Color {
 pub fn fully() -> Color {
     color(get().fully)
 }
+/// Dimensions in the sketch; lighter on the dark theme, unless chosen.
+pub fn dims() -> Color {
+    let c = get().dims;
+    if c == DEFAULT.dims && crate::theme::dark() { Color::srgb(0.45, 0.82, 0.90) } else { color(c) }
+}
 pub fn over() -> Color {
     color(get().over)
 }
@@ -310,6 +322,7 @@ pub fn apply(
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
     gizmos.config_mut::<crate::scene::Behind>().0.line.width = p.sketch_width * 0.7;
     gizmos.config_mut::<crate::scene::BehindDashed>().0.line.width = p.sketch_width * 0.55;
+    gizmos.config_mut::<crate::scene::Dims>().0.line.width = (p.sketch_width * 0.5).max(1.0);
     for m in &body {
         if let Some(mut m) = mats.get_mut(&m.0) {
             m.perceptual_roughness = 1.0 - p.shine.min(0.95);

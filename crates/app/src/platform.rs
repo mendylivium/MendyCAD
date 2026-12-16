@@ -95,6 +95,16 @@ pub struct Host {
     pub files_get: fn(&str, Box<dyn FnOnce(Result<String, String>)>),
     /// and forget one.
     pub files_remove: fn(&str, Box<dyn FnOnce()>),
+    /// The screen is mostly touched with fingers (a tablet or phone with no
+    /// mouse): the page's `pointer: coarse`.
+    pub coarse: fn() -> bool,
+    /// A stylus is on or just above the screen: touches now are the palm.
+    pub pen_near: fn() -> bool,
+    /// Full screen on or off.
+    pub fullscreen: fn(),
+    /// The screen keyboard may come up for text fields (false: the app's
+    /// own number pad types instead).
+    pub soft_keyboard: fn(bool),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -105,6 +115,16 @@ static RECOVERED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_host(host: Host) {
     let _ = HOST.set(host);
+}
+
+/// Fingers are the pointer of this screen (never on the desktop).
+pub fn coarse() -> bool {
+    HOST.get().is_some_and(|h| (h.coarse)())
+}
+
+/// A stylus is near the screen (the browser says so; never on the desktop).
+pub fn pen_near() -> bool {
+    HOST.get().is_some_and(|h| (h.pen_near)())
 }
 
 /// For the page: is there work that closing it would lose?

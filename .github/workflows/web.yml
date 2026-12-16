@@ -54,6 +54,8 @@ jobs:
           "$bindgen" --target web --no-typescript --out-dir dist --out-name mendy-web $out/mendy-web.wasm
           cp index.html dist/
           cp ../packaging/linux/icons/256.png dist/icon.png
+          cp ../packaging/linux/icons/512.png dist/icon-512.png
+          cp manifest.webmanifest dist/
           python3 pack.py
           ls -la dist
 

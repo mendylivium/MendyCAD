@@ -155,6 +155,7 @@ fn reset(d: &mut Draft) {
     match d.page {
         Page::General => {
             p.recent = n.recent;
+            p.tablet = n.tablet;
             if p.theme != n.theme {
                 p.theme = n.theme;
                 prefs::follow_theme(p, "");
@@ -164,7 +165,7 @@ fn reset(d: &mut Draft) {
             (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality);
             (p.floor_grid, p.view_cube) = (n.floor_grid, n.view_cube);
         }
-        Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.part),
+        Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.dims, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.dims, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
         Page::Sketch => (p.auto_relations, p.snap, p.normal_to, p.input_value) = (n.auto_relations, n.snap, n.normal_to, n.input_value),
         Page::Drawings => (p.third_angle, p.paper, p.text) = (n.third_angle, n.paper, n.text),
@@ -290,6 +291,17 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
                 prefs::follow_theme(p, &d.custom);
             }
             note(ui, "Dark is easier on the eyes in a dim room. The viewport background follows; it can be set apart on the Colors page. Plugins may bring themes of their own, listed after these.");
+            head(ui, "Tablet mode");
+            ui.horizontal(|ui| {
+                ui.label("Tablet mode");
+                let names = ["Auto", "On", "Off"];
+                egui::ComboBox::from_id_salt("tablet").width(120.0).selected_text(names[p.tablet.min(2) as usize]).show_ui(ui, |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut p.tablet, i as u8, *n);
+                    }
+                });
+            });
+            note(ui, "For fingers on a touch screen: bigger buttons, a touch toolbar and a number pad. While a sketch tool draws, the finger aims with a magnifier and clicks where it is lifted; a finger on a sketch point or line drags it. Two fingers move and zoom the view. A stylus works as a mouse. Auto turns it on in the browser of a tablet or phone.");
             head(ui, "Start page");
             ui.horizontal(|ui| {
                 ui.label("Recent documents to show");
@@ -384,6 +396,7 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             swatch(ui, "Under defined", &mut p.under);
             swatch(ui, "Fully defined", &mut p.fully);
             swatch(ui, "Over defined", &mut p.over);
+            swatch(ui, "Dimensions", &mut p.dims);
             head(ui, "New parts");
             swatch(ui, "Color", &mut p.part);
         }

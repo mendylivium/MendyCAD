@@ -12,7 +12,7 @@ use crate::ui::UiLayout;
 
 /// Distance the camera sits behind its target. With an orthographic
 /// projection this only has to clear the model.
-const BACKOFF: f32 = 50_000.0;
+pub const BACKOFF: f32 = 50_000.0;
 
 #[derive(Component)]
 pub struct CadCamera {
@@ -105,7 +105,8 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
         bevy_egui::PrimaryEguiContext,
         Camera2d,
         bevy::camera::visibility::RenderLayers::none(),
-        Camera { order: 1, clear_color: ClearColorConfig::None, ..default() },
+        // Over the model and the magnifier (`tablet::Lens`).
+        Camera { order: 2, clear_color: ClearColorConfig::None, ..default() },
     ));
     let rot = StdView::Trimetric.rotation();
     let cam = commands

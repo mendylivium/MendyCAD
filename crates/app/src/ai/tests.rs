@@ -306,7 +306,7 @@ fn markdown_text() {
 
 fn view() -> crate::view::ViewInfo {
     use bevy::prelude::*;
-    crate::view::ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true }
+    crate::view::ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 }
 }
 
 fn png_size(b64: &str) -> bool {

@@ -55,6 +55,7 @@ mod plugins;
 mod plugin_store;
 mod select;
 mod tabs;
+mod tablet;
 mod sketch_mode;
 mod sketch3d;
 mod spline_ui;
@@ -110,6 +111,7 @@ pub fn run() {
         .init_gizmo_group::<view_aids::FloorGrid>()
         .init_gizmo_group::<scene::Dashed>()
         .init_gizmo_group::<scene::Behind>()
+        .init_gizmo_group::<scene::Dims>()
         .init_gizmo_group::<scene::BehindDashed>()
         .init_gizmo_group::<print::PrintGizmos>()
         .init_gizmo_group::<print::PrintEdges>()
@@ -126,13 +128,15 @@ pub fn run() {
         .add_systems(First, units::sync)
         .add_plugins(looks::plugin)
         .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
-        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup))
+        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup, tablet::spawn_lens))
+        .add_systems(Update, tablet::lens.after(camera::navigate).after(view::update_view_info))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(PostUpdate, theme::darken.after(bevy_egui::EguiPostUpdateSet::ProcessOutput).before(bevy_egui::EguiPostUpdateSet::PostProcessOutput))
         .add_systems(
             Update,
             (
                 platform::receive,
+                tablet::keys,
                 touch::touch_input,
                 camera::update_viewport,
                 assembly::tick,

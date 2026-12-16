@@ -371,7 +371,8 @@ pub fn sketch_input(
     }
     let Some(sk_owned) = cad.doc.sketch(sess.feature).cloned() else { return };
     let sk = &sk_owned;
-    let px = vi.px();
+    // Snaps and picks reach farther for a finger.
+    let px = vi.tol();
     let cursor = vi.cursor;
     let q = cursor.and_then(|c| vi.on_frame(c, &sess.frame));
     let over = vi.over_viewport;
@@ -531,7 +532,10 @@ pub fn sketch_input(
             _ => hover.or(model.map(|m| Sel::Edge(m.edge))),
         },
     };
-    cad.hover = hover;
+    // Off the view, what the tree points at (a feature) is the tree's to say.
+    if over || hover.is_some() || !matches!(cad.hover, Some(Sel::Feature(_))) {
+        cad.hover = hover;
+    }
 
     // Arc sweep tracking.
     if sess.tool == SketchTool::Arc && sess.ts.clicks.len() == 2 {
@@ -602,7 +606,9 @@ pub fn sketch_input(
     // ---- double click detection ----
     let now = time.elapsed_secs_f64();
     let pressed = buttons.just_pressed(MouseButton::Left) && over;
-    let double = pressed && now - timer.last_time < 0.35 && timer.last_pos.distance(cur) < 5.0;
+    // A finger taps slower and less on the spot than a mouse clicks.
+    let finger = vi.reach > 1.0;
+    let double = pressed && now - timer.last_time < if finger { 0.5 } else { 0.35 } && timer.last_pos.distance(cur) < if finger { 20.0 } else { 5.0 };
     if pressed {
         timer.last_time = now;
         timer.last_pos = cur;

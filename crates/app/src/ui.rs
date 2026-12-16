@@ -122,6 +122,8 @@ pub fn ui_system(
         exit.write(AppExit::Success);
     }
     crate::platform::recover_window(&ctx, &mut cad);
+    let touch_bar = !cad.home;
+    crate::tablet::frame(&ctx, &mut cad, layout.viewport, touch.lens, touch_bar);
     if cad.home {
         crate::home::menu_bar(&mut root, &mut cad, &mut bar, &mut quit);
         status_bar(&mut root, &mut cad);
@@ -313,6 +315,12 @@ pub fn ui_system(
     let pos = ctx.pointer_latest_pos();
     let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(is_ui_layer);
     layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || cad.donate || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
+    // A tree row pointed at before: the pointer is now elsewhere off the
+    // view, and the sketch it lit goes dark again.
+    let tree_hover = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("tree_hover"))).unwrap_or(false);
+    if layout.pointer_over_ui && !tree_hover && matches!(cad.hover, Some(Sel::Feature(_))) {
+        cad.hover = None;
+    }
     layout.keyboard_free = !ctx.egui_wants_keyboard_input() && cad.prompt.is_none() && !cad.donate;
     if buttons.just_pressed(MouseButton::Middle) {
         layout.mid_drag_started_in_vp = !layout.pointer_over_ui;
@@ -1778,8 +1786,11 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         let hideable = can_hide(cad, f.id);
         // The feature of the face or edge picked is lit as well.
-        let traced = cad.traced == Some(f.id);
-        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 } + deeper, cad.is_selected(sel) || traced, cad.hover == Some(sel), rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
+        // A sketch line picked or pointed at on the model lights its sketch.
+        let line_of = |s: &Sel| matches!(s, Sel::SketchLine(id, _) if *id == f.id);
+        let traced = cad.traced == Some(f.id) || cad.selection.iter().any(line_of);
+        let hovered = cad.hover == Some(sel) || cad.hover.as_ref().is_some_and(line_of);
+        let r = tree_row(ui, feature_icon(&f.kind), &label, if is_top { 14.0 } else { 30.0 } + deeper, cad.is_selected(sel) || traced, hovered, rolled || f.suppressed || (hideable && !cad.doc.visible(f.id)), err.is_some());
         if traced && cad.trace_seen != cad.traced_for {
             r.scroll_to_me(None);
             cad.trace_seen = cad.traced_for;
@@ -1971,6 +1982,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     if hover.is_none() && matches!(cad.hover, Some(Sel::Body(_))) {
         cad.hover = None;
+    }
+    // Told to the input routing, which lets go of a row pointed at before.
+    if hover.is_some() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("tree_hover"), true));
     }
     if let Some(h) = hover {
         cad.hover = Some(h);
@@ -4737,7 +4752,9 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         } else if hovered {
             Color32::from_rgb(255, 120, 0)
         } else {
-            Color32::from_rgb(10, 10, 10)
+            // The color of its lines, a little darker, on the light label.
+            let d = crate::prefs::get().dims.map(|x| (x * 0.8 * 255.0) as u8);
+            Color32::from_rgb(d[0], d[1], d[2])
         };
         let galley = painter.layout_no_wrap(g.text.clone(), FontId::proportional(14.0), col);
         let rect = ERect::from_center_size(pos, galley.size() + vec2(6.0, 2.0));

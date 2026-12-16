@@ -111,6 +111,33 @@ export function files_remove(name, done) {
     i.delete(name);
   }).then(() => done(), () => done());
 }
+// Tablet mode: what points at the screen. A stylus near the screen (hovering
+// or down) makes touches the palm resting on it.
+let penAt = -1e9, penDown = false;
+for (const kind of ["pointerdown", "pointermove", "pointerover", "pointerup", "pointercancel", "pointerleave"]) {
+  addEventListener(kind, (e) => {
+    if (e.pointerType !== "pen") return;
+    penAt = performance.now();
+    if (kind === "pointerdown") penDown = true;
+    else if (kind !== "pointermove" && kind !== "pointerover") penDown = false;
+  }, { capture: true, passive: true });
+}
+const coarseQuery = matchMedia("(pointer: coarse)");
+export function coarse() {
+  return coarseQuery.matches;
+}
+export function pen_near() {
+  return penDown || performance.now() - penAt < 500;
+}
+export function fullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+// The text field egui types through: with "none", no screen keyboard comes
+// up for it (the app's number pad types instead).
+export function soft_keyboard(on) {
+  document.getElementById("egui_text_agent")?.setAttribute("inputmode", on ? "text" : "none");
+}
 // As JSON, ["name", "text", "when"], or "" when nothing was kept.
 export function kept() {
   try {
@@ -134,6 +161,10 @@ extern "C" {
     fn files_list(done: JsValue);
     fn files_get(name: &str, done: JsValue);
     fn files_remove(name: &str, done: JsValue);
+    fn coarse() -> bool;
+    fn pen_near() -> bool;
+    fn fullscreen();
+    fn soft_keyboard(on: bool);
 }
 
 fn main() {
@@ -150,6 +181,10 @@ fn main() {
         files_list: |done| files_list(Closure::once_into_js(move |json: String| done(json))),
         files_get: |name, done| files_get(name, Closure::once_into_js(move |ok: bool, text: String| done(if ok { Ok(text) } else { Err(text) }))),
         files_remove: |name, done| files_remove(name, Closure::once_into_js(move || done())),
+        coarse: || coarse(),
+        pen_near: || pen_near(),
+        fullscreen: || fullscreen(),
+        soft_keyboard: |on| soft_keyboard(on),
     });
     // The constructors of OpenCASCADE must run exactly once. Bevy runs all
     // there are when it collects its reflected types in App::new(), so they

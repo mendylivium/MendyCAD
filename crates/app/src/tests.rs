@@ -23,7 +23,7 @@ impl Rig {
         w.init_resource::<SnapViz>();
         w.init_resource::<ClickTimer>();
         w.init_resource::<Time>();
-        w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true });
+        w.insert_resource(ViewInfo { target: Vec3::ZERO, rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 });
         w.insert_non_send(KernelRes::new());
         Rig(w)
     }
@@ -729,7 +729,7 @@ impl Rig {
 
 #[test]
 fn perspective_round_trip() {
-    let vi = ViewInfo { target: Vec3::new(1., 2., 3.), rot: Quat::from_rotation_y(0.4), scale: 0.1, eye: Some(250.), viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true };
+    let vi = ViewInfo { target: Vec3::new(1., 2., 3.), rot: Quat::from_rotation_y(0.4), scale: 0.1, eye: Some(250.), viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 };
     let s = Vec2::new(120., 640.);
     let (o, d) = vi.ray(s);
     for t in [-100., 0., 300.] {
