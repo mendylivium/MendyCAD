@@ -362,6 +362,8 @@ pub enum PmFocus {
     Extra(u8),
     /// Nothing is being picked (the Hole Wizard's Type tab).
     Idle,
+    /// Areas of the sketch, for Selected Contours.
+    Contours,
 }
 
 #[derive(Clone, Debug)]
@@ -493,6 +495,15 @@ pub enum EqRow {
     Global(usize),
     Feature(FeatureId),
     Dim(equation::DimKey),
+}
+
+/// The Confirm Delete dialog.
+#[derive(Clone, Debug)]
+pub struct ConfirmDelete {
+    pub ids: Vec<FeatureId>,
+    /// Sketches used by a feature that goes: they go too.
+    pub absorbed: bool,
+    pub children: bool,
 }
 
 #[derive(Resource)]
@@ -750,6 +761,16 @@ pub struct Cad {
     pub print: Option<Box<crate::print::PrintWs>>,
     /// Post Process ▸ 3D Printing asked for: what goes on the plate.
     pub print_req: Option<Vec<mendy_document::print::Source>>,
+    /// This document is the 3D Printing tab (its beds, saved as a 3MF).
+    pub print_tab: bool,
+    /// The areas of the sketch picked in Selected Contours, kept while it
+    /// does not change: (sketch, its key, the areas).
+    pub contour_areas: Option<(FeatureId, u64, std::sync::Arc<mendy_document::profile::Areas>)>,
+    /// The area under the pointer while areas are picked.
+    pub contour_hot: Option<usize>,
+    /// Delete asked for and waiting for Yes: what goes, with or without the
+    /// absorbed sketches.
+    pub confirm_delete: Option<ConfirmDelete>,
     /// One color per triangle (assemblies).
     pub tint: Vec<[f32; 4]>,
     /// A part on its way into the assembly, and its file.
@@ -948,6 +969,10 @@ impl Default for Cad {
             asm: None,
             print: None,
             print_req: None,
+            print_tab: false,
+            contour_areas: None,
+            contour_hot: None,
+            confirm_delete: None,
             tint: vec![],
             insert_next: None,
             repair: None,

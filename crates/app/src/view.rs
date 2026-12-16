@@ -200,18 +200,41 @@ pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option
 }
 
 /// Planes that are currently drawn in the viewport, with their frames.
+/// What the mates selected or pointed at in the tree are made of, to be
+/// lit in the view: (what, pointed at rather than selected).
+pub fn mate_lit(cad: &Cad) -> Vec<(Sel, bool)> {
+    cad.asm.as_ref().map(|a| a.mates_lit(&cad.selection, cad.hover)).unwrap_or_default()
+}
+
+/// Lit as selected or as pointed at, through a mate too.
+pub fn lit(cad: &Cad, mates: &[(Sel, bool)], sel: Sel) -> Option<bool> {
+    if cad.is_selected(sel) || mates.contains(&(sel, false)) {
+        Some(false)
+    } else if cad.hover == Some(sel) || mates.contains(&(sel, true)) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f32)> {
+    let mates = mate_lit(cad);
     let ext = cad.model_extent();
     let mut v = vec![];
     for p in [StdPlane::Front, StdPlane::Top, StdPlane::Right] {
         let sel = Sel::Plane(p);
-        if cad.show_planes || waiting_for_plane || cad.is_selected(sel) || cad.hover == Some(sel) {
+        if cad.show_planes || waiting_for_plane || lit(cad, &mates, sel).is_some() {
             v.push((sel, p.frame(), ext));
         }
     }
     if let Some(a) = cad.asm.as_ref().filter(|a| a.editing.is_none()) {
         // Planes of components show while they are pointed at or selected.
-        for s in cad.selection.iter().chain(&cad.hover) {
+        let mut seen = vec![];
+        for s in cad.selection.iter().chain(&cad.hover).chain(mates.iter().map(|m| &m.0)) {
+            if seen.contains(s) {
+                continue;
+            }
+            seen.push(*s);
             if let Sel::CompPlane(c, p) = s {
                 v.extend(a.plane_frame(*c, *p).map(|f| (*s, f, ext * 0.6)));
             }

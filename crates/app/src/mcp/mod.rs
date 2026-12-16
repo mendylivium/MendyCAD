@@ -1194,6 +1194,18 @@ mod tests {
         let s = ai.ok("get_state", json!({}));
         let y = s["components"].as_array().unwrap().iter().find(|c| c["name"] == "Tappet<1>").unwrap()["position"][1].as_f64().unwrap();
         assert!((y - 19.0).abs() < 0.2, "{y}");
+        // A mate picked or pointed at in the tree lights what it holds (#10).
+        use crate::state::Sel;
+        use mendy_document::StdPlane;
+        let asm = ai.0.asm.as_ref().unwrap();
+        let cam = asm.a.mates.iter().find(|m| m.kind == mendy_document::assembly::MateKind::Cam).unwrap().id;
+        let face = |v: &Value| Sel::Face(v["index"].as_u64().unwrap() as usize);
+        let lit = asm.mates_lit(&[Sel::Mate(cam)], None);
+        assert_eq!(lit, vec![(face(side), false), (face(foot), false)]);
+        let plane = asm.a.mates[0].id;
+        let tappet = asm.a.comps.iter().find(|c| asm.a.comp_name(c.id) == "Tappet<1>").unwrap().id;
+        let hot = asm.mates_lit(&[], Some(Sel::Mate(plane)));
+        assert_eq!(hot, vec![(Sel::CompPlane(tappet, StdPlane::Front), true), (Sel::Plane(StdPlane::Front), true)]);
     }
 
     #[test]
@@ -1284,6 +1296,70 @@ mod tests {
         let v = ai.ok("mass_properties", json!({}))["volume_mm3"].as_f64().unwrap();
         assert!((v - solid).abs() < 0.005 * solid, "{v} vs {solid}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "printing")]
+    fn parts_go_to_one_printing_tab_of_several_beds() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        // 120 wide, 100 deep: two fit on a 220 mm bed, one behind the other.
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [120, 30, 100] }));
+        // Sent: the 3D Printing tab comes to the front, the part behind it.
+        crate::print::post_process(&mut ai.0, &ai.1, vec![]).unwrap();
+        assert!(ai.0.print_tab && ai.0.dirty_file);
+        assert_eq!(ai.0.tabs.len(), 1);
+        assert_eq!(crate::tabs::title(&ai.0).0, "3D Printing *");
+        // Sent again, twice: the same tab, beside what is there, then on a
+        // new bed when the first is full.
+        for n in 2..=3 {
+            crate::tabs::switch(&mut ai.0, 0);
+            assert!(!ai.0.print_tab);
+            crate::print::post_process(&mut ai.0, &ai.1, vec![]).unwrap();
+            assert!(ai.0.print_tab);
+            assert_eq!(ai.0.tabs.len(), 1, "one 3D Printing tab");
+            assert_eq!(ai.0.print.as_ref().unwrap().plate.items.len(), n);
+        }
+        let ws = ai.0.print.as_mut().unwrap();
+        let beds: Vec<Option<usize>> = ws.plate.items.iter().map(|i| ws.bed_of(i)).collect();
+        assert_eq!(beds, [Some(0), Some(0), Some(1)]);
+        assert_eq!((ws.plate.bed_count(), ws.active()), (2, 1));
+        assert!(ws.plate.items.iter().all(|i| !ws.off_bed(i) && !ws.overlaps(i)));
+        // The bed worked on is what is sliced: one object, from its corner.
+        assert_eq!(ws.stls().len(), 1);
+        ws.plate.active = 0;
+        assert_eq!(ws.stls().len(), 2);
+        // Saved as a 3MF and opened again: the same beds.
+        let dir = std::env::temp_dir().join(format!("mendy-print-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Beds.3mf");
+        ai.0.path = Some(file.clone());
+        crate::print::save_project(&mut ai.0, false);
+        assert!(!ai.0.dirty_file);
+        // To try in a slicer by hand.
+        if let Ok(to) = std::env::var("MENDY_KEEP_PROJECT") {
+            std::fs::copy(&file, to).ok();
+        }
+        assert_eq!(ai.0.doc.name, "Beds");
+        let bytes = std::fs::read(&file).unwrap();
+        let mut other = Cad::default();
+        assert!(crate::print::open_project(&mut other, "Beds.3mf", Some(file.clone()), &bytes));
+        assert!(other.print_tab && !other.dirty_file);
+        let (a, b) = (ai.0.print.as_ref().unwrap(), other.print.as_ref().unwrap());
+        assert_eq!(b.plate.items, a.plate.items);
+        assert_eq!(b.plate.bed_count(), 2);
+        assert_eq!(b.plate.items.iter().map(|i| b.bed_of(i)).collect::<Vec<_>>(), beds);
+        assert_eq!(b.mesh(&b.plate.items[2]).unwrap().triangles.len(), a.mesh(&a.plate.items[2]).unwrap().triangles.len());
+        // A 3MF of parts alone is not a project.
+        assert!(!crate::print::open_project(&mut other, "Parts.3mf", None, &mendy_document::export::three_mf(&[])));
+        // A bed taken away with what is on it; Undo puts it back.
+        let ws = ai.0.print.as_mut().unwrap();
+        ws.delete_bed(0);
+        assert_eq!((ws.plate.bed_count(), ws.plate.items.len()), (1, 1));
+        assert_eq!(ws.bed_of(&ws.plate.items[0]), Some(0), "the second bed moved up");
+        ws.undo(true);
+        assert_eq!((ws.plate.bed_count(), ws.plate.items.len()), (2, 3));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

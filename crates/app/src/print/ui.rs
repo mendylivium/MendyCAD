@@ -24,7 +24,6 @@ const WARN: Color32 = Color32::from_rgb(200, 40, 30);
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     None,
-    Leave,
     Slice,
     ExportGcode,
     Export3mf,
@@ -43,12 +42,27 @@ fn num(v: f64) -> String {
 /// 3D view, and whether the arrow keys are taken (by the preview's sliders).
 pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo) -> (Rect, bool) {
     let ctx = root.ctx().clone();
-    // A command of the model (from the menus) goes back to the model.
+    // A command of the model (from the menus) goes back to the model; in
+    // the 3D Printing tab there is no model for it.
     if cad.pm.is_some() || cad.sketch.is_some() {
-        super::leave(cad);
-        return (root.available_rect_before_wrap(), false);
+        if cad.print_tab {
+            cad.pm = None;
+            if cad.sketch.is_some() {
+                crate::commands::exit_sketch(cad, false);
+            }
+            cad.set_status("That is for a part: open its tab.");
+        } else {
+            super::leave(cad);
+            return (root.available_rect_before_wrap(), false);
+        }
     }
     let Some(mut ws) = cad.print.take() else { return (root.available_rect_before_wrap(), false) };
+    ws.fix_pitch();
+    // Zoom to Fit (and coming to this tab): the bed worked on.
+    if cad.view_requests.iter().any(|r| matches!(r, crate::commands::ViewRequest::Fit)) {
+        cad.view_requests.retain(|r| !matches!(r, crate::commands::ViewRequest::Fit));
+        ws.fit = true;
+    }
     poll(&mut ws, cad);
     let leave = side_panel(root, &mut ws, cad);
     let vp = root.available_rect_before_wrap();
@@ -90,6 +104,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
         }
     }
     heads_up(&ctx, vp, &mut ws, cad);
+    bed_labels(&ctx, vp, &ws, vi);
     editor(&ctx, vp, &mut ws, cad);
     poll_reading(&mut ws, cad);
     manager_window(&ctx, &mut ws, cad);
@@ -99,12 +114,53 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
     if act == Act::Slice {
         slice(&mut ws, cad, After::Nothing);
     }
+    let tab = ws.is_tab();
     cad.print = Some(ws);
     super::keep_in_document(cad);
-    if leave {
+    if leave && !tab {
         super::leave(cad);
     }
+    if tab {
+        tab_keys(&ctx, cad);
+    }
     (vp, keys)
+}
+
+/// The document keys in the 3D Printing tab (the model's are not
+/// listened to while printing).
+fn tab_keys(ctx: &egui::Context, cad: &mut Cad) {
+    if ctx.egui_wants_keyboard_input() || cad.prompt.is_some() || cad.notice.is_some() {
+        return;
+    }
+    let (c, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+    if !c {
+        return;
+    }
+    let key = |k: egui::Key| ctx.input(|i| i.key_pressed(k));
+    if key(egui::Key::S) {
+        crate::commands::save_doc(cad, shift);
+    } else if key(egui::Key::W) {
+        crate::commands::close_doc(cad);
+    } else if key(egui::Key::O) {
+        crate::commands::open_doc(cad);
+    } else if key(egui::Key::N) {
+        crate::commands::new_doc(cad);
+    }
+}
+
+/// "Bed 1", "Bed 2"… at the front left corner of each, when there are several.
+fn bed_labels(ctx: &egui::Context, vp: Rect, ws: &PrintWs, vi: &crate::view::ViewInfo) {
+    let n = ws.plate.bed_count();
+    if n < 2 {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("print_bed_labels"))).with_clip_rect(vp);
+    for k in 0..n {
+        let at = vi.to_screen_d(DVec3::new(ws.bed_x(k), 0.0, 6.0));
+        let on = k == ws.active();
+        let c = if on { Color32::from_rgb(60, 140, 255) } else { Color32::from_rgb(150, 156, 166) };
+        painter.text(pos2(at.x, at.y), egui::Align2::LEFT_TOP, format!("Bed {}", k + 1), egui::FontId::proportional(if on { 15.0 } else { 13.0 }), c);
+    }
 }
 
 /// The CommandManager while printing: one tab, "3D Printing", whose buttons
@@ -122,7 +178,6 @@ pub fn ribbon(root: &mut egui::Ui, cad: &mut Cad) {
     }
     cad.print = Some(ws);
     match act {
-        Act::Leave => super::leave(cad),
         Act::Options => crate::prefs_ui::open(cad, crate::prefs_ui::Page::Printing),
         _ => {}
     }
@@ -135,10 +190,6 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
     let parts = !ws.plate.items.is_empty();
     let ids = ws.selected.clone();
     let b = |ui: &mut egui::Ui, icon: Icon, label: &str, on: bool, enabled: bool, tip: &str| icon_button(ui, icon, big, Some(label), on, enabled, tip).clicked();
-    if b(ui, Icon::Part, "Back to\nModel", false, true, "Closes 3D Printing. The plate is kept in the document.") {
-        *act = Act::Leave;
-    }
-    ui.separator();
     if b(ui, Icon::Prepare, "Prepare", ws.stage == Stage::Prepare, true, "Places the parts on the printer's bed.") {
         ws.stage = Stage::Prepare;
     }
@@ -152,7 +203,7 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
         }
     }
     ui.separator();
-    if b(ui, Icon::Slice, "Slice\nPlate", false, free && parts, "Turns the plate into G-code with OrcaSlicer.") {
+    if b(ui, Icon::Slice, "Slice\nPlate", false, free && parts, "Turns the bed worked on into G-code with OrcaSlicer.") {
         *act = Act::Slice;
     }
     if b(ui, Icon::Gcode, "Export\nG-code", false, free && parts, "Saves the G-code for the printer (its SD card, or to send to it).") {
@@ -165,9 +216,24 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
         *act = Act::SendWindow;
     }
     ui.separator();
-    // The parts of the model not on the plate yet.
+    // Beds: another one, or the one worked on taken away.
+    if ws.is_tab() {
+        if b(ui, Icon::Badged(&Icon::Printer, Badge::Plus), "Add\nBed", false, true, "Another bed beside the others, to put more parts on. Click a bed to work on it.") {
+            ws.add_bed();
+            ws.stage = Stage::Prepare;
+        }
+        let n = ws.plate.bed_count();
+        let k = ws.active();
+        if b(ui, Icon::Badged(&Icon::Printer, Badge::Minus), "Delete\nBed", false, n > 1, &format!("Takes bed {} away, with what is on it.", k + 1)) {
+            ws.delete_bed(k);
+            ws.stage = Stage::Prepare;
+        }
+        ui.separator();
+    }
+    // The parts of the model not on the plate yet (in the tab, parts come
+    // from their own tabs: Post Process ▸ 3D Printing).
     let off: Vec<(mendy_document::print::Source, String)> = ws.sources.iter().filter(|s| !ws.plate.items.iter().any(|i| i.source == s.0)).cloned().collect();
-    let r = icon_button(ui, Icon::AddPart, big, Some("Add\nPart"), false, true, "Puts another part of the model on the plate.");
+    let r = icon_button(ui, Icon::AddPart, big, Some("Add\nPart"), false, !ws.is_tab(), "Puts another part of the model on the plate.");
     egui::Popup::menu(&r).show(|ui| {
         if off.is_empty() {
             ui.label(RichText::new("All are on the plate; use Copy for more.").weak());
@@ -181,7 +247,7 @@ fn buttons(ui: &mut egui::Ui, ws: &mut PrintWs, act: &mut Act) {
             }
         }
     });
-    if b(ui, Icon::Arrange, "Arrange", false, parts, "Places the parts side by side in the middle of the bed.") {
+    if b(ui, Icon::Arrange, "Arrange", false, parts, "Places the parts of the bed worked on side by side in its middle.") {
         ws.keep();
         ws.arrange(None);
         ws.stage = Stage::Prepare;
@@ -292,7 +358,8 @@ pub fn status_right(ui: &mut egui::Ui, cad: &mut Cad) {
         }
     }
     ui.separator();
-    ui.label(RichText::new(format!("3D Printing {}", name_of(cad))).size(12.0));
+    let words = if cad.print_tab { format!("Bed {} of {}", cad.print.as_ref().map_or(1, |w| w.active() + 1), cad.print.as_ref().map_or(1, |w| w.plate.bed_count())) } else { format!("3D Printing {}", name_of(cad)) };
+    ui.label(RichText::new(words).size(12.0));
 }
 
 /// What the slicing thread made, once it is done.
@@ -344,11 +411,11 @@ fn slice(ws: &mut PrintWs, cad: &mut Cad, after: After) {
     if ws.job.is_some() {
         return;
     }
-    if ws.plate.items.is_empty() {
-        cad.status = "There is nothing on the plate.".into();
+    if ws.printed().next().is_none() {
+        cad.status = if ws.plate.bed_count() > 1 { format!("There is nothing on bed {}.", ws.active() + 1) } else { "There is nothing on the plate.".into() };
         return;
     }
-    if let Some(i) = ws.plate.items.iter().find(|i| ws.off_bed(i)) {
+    if let Some(i) = ws.printed().find(|i| ws.off_bed(i)) {
         cad.notice = Some(crate::import_ui::Notice { title: "Off the bed".into(), text: format!("{} is not all on the bed (it is red). Move it, turn it, make it smaller, or click Arrange.", i.name), convert: None });
         return;
     }
@@ -701,13 +768,12 @@ fn export_3mf(ws: &mut PrintWs, cad: &mut Cad) {
         return;
     }
     let (_, origin) = ws.bed();
+    let x0 = ws.bed_x(ws.active());
     let bodies: Vec<mendy_document::export::MeshBody> = ws
-        .plate
-        .items
-        .iter()
+        .printed()
         .filter_map(|i| {
             let m = ws.mesh(i)?.placed(i);
-            let points = m.points.iter().map(|p| mendy_document::print::to_bed(*p) + DVec3::new(origin[0], origin[1], 0.0)).collect();
+            let points = m.points.iter().map(|p| mendy_document::print::to_bed(*p) + DVec3::new(origin[0] - x0, origin[1], 0.0)).collect();
             Some(mendy_document::export::MeshBody { name: i.name.clone(), points, triangles: m.triangles })
         })
         .collect();
@@ -723,8 +789,12 @@ fn export_3mf(ws: &mut PrintWs, cad: &mut Cad) {
 fn side_panel(root: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) -> bool {
     let mut leave = false;
     egui::Panel::left("print_panel").resizable(true).default_size(340.0).min_size(290.0).max_size(560.0).frame(egui::Frame::new().fill(SIDE).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
-        let (ok, cancel) = crate::ui::pm_header(ui, "3D Printing", Icon::Printer);
-        leave = ok || cancel;
+        if ws.is_tab() {
+            crate::ui::pm_title(ui, "3D Printing", Icon::Printer);
+        } else {
+            let (ok, cancel) = crate::ui::pm_header(ui, "3D Printing", Icon::Printer);
+            leave = ok || cancel;
+        }
         egui::ScrollArea::vertical().id_salt("print_side_scroll").auto_shrink([false, false]).show(ui, |ui| {
             for kind in [Kind::Machine, Kind::Filament, Kind::Process] {
                 let icon = match kind {
@@ -1710,8 +1780,24 @@ fn generic_for(p: &mendy_document::print::presets::Preset, m: &mendy_document::p
 
 fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
     let ctrl = ui.input(|i| i.modifiers.command);
-    let items: Vec<(u32, String, bool)> = ws.plate.items.iter().map(|i| (i.id, i.name.clone(), ws.off_bed(i))).collect();
-    for (id, name, off) in &items {
+    let mut items: Vec<(u32, String, bool, Option<usize>)> = ws.plate.items.iter().map(|i| (i.id, i.name.clone(), ws.off_bed(i), ws.bed_of(i))).collect();
+    // By bed, under its name, when there are several (those on none last).
+    let several = ws.plate.bed_count() > 1;
+    if several {
+        items.sort_by_key(|i| i.3.unwrap_or(usize::MAX));
+    }
+    let mut last: Option<Option<usize>> = None;
+    for (id, name, off, bed) in &items {
+        if several && last != Some(*bed) {
+            last = Some(*bed);
+            let title = bed.map_or("On no bed".to_string(), |k| format!("Bed {}", k + 1));
+            let on = *bed == Some(ws.active());
+            let r = ui.add(egui::Label::new(RichText::new(title).size(11.5).strong().color(if on { ACCENT } else { Color32::from_rgb(110, 116, 126) })).sense(egui::Sense::click()));
+            if let (true, Some(k)) = (r.clicked(), bed) {
+                ws.plate.active = *k;
+                ws.fit = true;
+            }
+        }
         let picked = ws.selected.contains(id);
         // A row as in the FeatureManager tree: the whole width, an icon.
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click());
@@ -1758,7 +1844,8 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
         });
     }
     if items.is_empty() {
-        ui.label(RichText::new("Nothing on the plate. Add Part puts one on it.").weak());
+        let hint = if ws.is_tab() { "Nothing on the beds. In a part, right-click a body ▸ Post Process ▸ 3D Printing to send it here." } else { "Nothing on the plate. Add Part puts one on it." };
+        ui.label(RichText::new(hint).weak());
     }
     if ws.selected.is_empty() {
         return;
@@ -1774,13 +1861,15 @@ fn objects(ui: &mut egui::Ui, ws: &mut PrintWs, cad: &mut Cad) {
     let Some((a, b)) = all else { return };
     ui.add_space(6.0);
     let mid = (a + b) / 2.0;
-    let (mut x, mut y) = (mid.x, -mid.z);
+    // On the bed it is on (the first picked's).
+    let x0 = ws.plate.items.iter().filter(|i| ids.contains(&i.id)).find_map(|i| ws.bed_of(i)).map_or(0.0, |k| ws.bed_x(k));
+    let (mut x, mut y) = (mid.x - x0, -mid.z);
     let dim = |t: &str| RichText::new(t).color(Color32::from_rgb(30, 32, 36));
     let cx = field_row(ui, dim("Position X"), None, "Where the middle of the selected parts is on the bed", |ui| field_box(ui, |ui| spin(ui, "pos_x", &mut x, 1.0, -10000.0..=10000.0, "mm")));
     let cy = field_row(ui, dim("Position Y"), None, "Where the middle of the selected parts is on the bed", |ui| field_box(ui, |ui| spin(ui, "pos_y", &mut y, 1.0, -10000.0..=10000.0, "mm")));
     if cx || cy {
         ws.keep();
-        let shift = DVec3::new(x - mid.x, 0.0, -y - mid.z);
+        let shift = DVec3::new(x + x0 - mid.x, 0.0, -y - mid.z);
         for i in ws.plate.items.iter_mut().filter(|i| ids.contains(&i.id)) {
             i.pose.t += shift;
         }
@@ -1895,6 +1984,29 @@ fn item_actions(ui: &mut egui::Ui, ws: &mut PrintWs) {
         ws.join(&ids);
         ui.close();
     }
+    // To another bed (a new one: where there is room).
+    if ws.is_tab() {
+        let now: Vec<Option<usize>> = ws.plate.items.iter().filter(|i| ids.contains(&i.id)).map(|i| ws.bed_of(i)).collect();
+        let n = ws.plate.bed_count();
+        ui.separator();
+        for k in 0..=n {
+            if k < n && now.iter().all(|b| *b == Some(k)) {
+                continue;
+            }
+            let label = if k == n { "Move to a New Bed".to_string() } else { format!("Move to Bed {}", k + 1) };
+            if crate::icons::menu_item(ui, &label).clicked() {
+                ws.keep();
+                if k == n {
+                    ws.plate.beds = n + 1;
+                }
+                for id in &ids {
+                    ws.place(*id, k);
+                }
+                ws.fit = true;
+                ui.close();
+            }
+        }
+    }
     let names = ws.plate.filaments();
     if names.len() > 1 {
         ui.separator();
@@ -1995,6 +2107,10 @@ fn draw_stand(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, vi: &crate::view:
 fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &crate::view::ViewInfo) {
     let (pos, pressed, down, released, secondary, ctrl) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.secondary_clicked(), i.modifiers.command || i.modifiers.shift));
     if released || !down {
+        // Moved onto another bed: that one is worked on.
+        if ws.drag.as_ref().is_some_and(|d| d.moved) && let Some(k) = ws.selected.first().and_then(|id| ws.plate.item(*id)).and_then(|i| ws.bed_of(i)) {
+            ws.plate.active = k;
+        }
         ws.drag = None;
     }
     let Some(p) = pos else { return };
@@ -2042,6 +2158,10 @@ fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &cr
                     ws.selected.clear();
                     ws.version += 1;
                 }
+                // A bed clicked: the one worked on.
+                if let Some(k) = super::on_level(vi, s, 0.0).and_then(|q| ws.bed_at(q)) {
+                    ws.plate.active = k;
+                }
             }
         }
     }
@@ -2066,6 +2186,9 @@ fn mouse(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad, vi: &cr
     }
     if secondary {
         let hit = super::pick(ws, vi, s).map(|h| h.0);
+        if hit.is_none() && let Some(k) = super::on_level(vi, s, 0.0).and_then(|q| ws.bed_at(q)) {
+            ws.plate.active = k;
+        }
         if let Some(id) = hit {
             if !ws.selected.contains(&id) {
                 ws.selected = vec![id];
@@ -2089,9 +2212,19 @@ fn item_menu(ctx: &egui::Context, ws: &mut PrintWs) {
                 item_actions(ui, ws);
                 close = ws.plate != before || ws.lay_face != lay;
             } else {
-                if crate::icons::menu_item(ui, "Arrange").clicked() {
+                let several = ws.plate.bed_count() > 1;
+                let k = ws.active();
+                if crate::icons::menu_item(ui, if several { "Arrange this Bed" } else { "Arrange" }).clicked() {
                     ws.keep();
                     ws.arrange(None);
+                    close = true;
+                }
+                if ws.is_tab() && crate::icons::menu_item(ui, "Add Bed").clicked() {
+                    ws.add_bed();
+                    close = true;
+                }
+                if several && crate::icons::menu_item(ui, &format!("Delete Bed {}", k + 1)).clicked() {
+                    ws.delete_bed(k);
                     close = true;
                 }
                 if crate::icons::menu_item(ui, "Select All   Ctrl+A").clicked() {

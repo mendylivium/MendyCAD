@@ -2679,3 +2679,76 @@ fn saving_is_all_or_nothing() {
     assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
     check(&mut r, 14.);
 }
+
+/// Issue 9: a circle on a corner of a rectangle. Its contours cross, so
+/// Extrude asks for areas; the areas picked are extruded; deleting the
+/// extrude keeps its sketch unless asked.
+#[test] fn crossing_contours_are_picked_and_the_sketch_stays_when_deleted() {
+    let mut r = Rig::new();
+    let mut d = Document::new("Corner");
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let c = s.add_point(DVec2::ZERO);
+    s.add_entity(mendy_document::sketch::EntityKind::Circle { center: c, radius: 10.0 }, false);
+    let sk = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    let ex = d.add_feature(FeatureKind::Extrude { sketch: sk, cut: false, params: ExtrudeParams { depth: 10.0, ..Default::default() } });
+    // A copy to try by hand.
+    if let Ok(p) = std::env::var("MENDY_KEEP_CORNER") {
+        let mut only = d.clone();
+        only.features.retain(|f| f.id == sk);
+        std::fs::write(p, only.to_json()).unwrap();
+    }
+    r.cad().doc = d;
+    r.cad().needs_rebuild = true;
+    r.step();
+    let err = r.cad().out.errors.get(&ex).cloned().unwrap_or_default();
+    assert!(err.contains("Selected Contours"), "{err}");
+    let volume = |r: &mut Rig| r.cad().out.bodies.iter().map(|b| b.volume).sum::<f64>();
+    let pick = |r: &mut Rig, picks: Vec<[f64; 2]>| {
+        if let Some(FeatureKind::Extrude { params, .. }) = r.cad().doc.get_mut(ex).map(|f| &mut f.kind) {
+            params.contours = picks;
+        }
+        r.cad().needs_rebuild = true;
+        r.step();
+        assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    };
+    // The rectangle and the quarter of the circle in it: the rectangle.
+    pick(&mut r, vec![[30.0, 10.0], [3.0, 3.0]]);
+    assert!((volume(&mut r) - 8000.0).abs() < 1.0, "{}", volume(&mut r));
+    // With the rest of the circle.
+    pick(&mut r, vec![[30.0, 10.0], [3.0, 3.0], [-3.0, -3.0]]);
+    let want = (800.0 + 0.75 * std::f64::consts::PI * 100.0) * 10.0;
+    assert!((volume(&mut r) - want).abs() < 2.0, "{} {want}", volume(&mut r));
+    // Only the quarter.
+    pick(&mut r, vec![[3.0, 3.0]]);
+    assert!((volume(&mut r) - 0.25 * std::f64::consts::PI * 1000.0).abs() < 1.0, "{}", volume(&mut r));
+    // A new extrude of the sketch asks for its areas first.
+    r.cad().selection = vec![Sel::Feature(sk)];
+    crate::commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    assert_eq!(r.cad().pm.as_ref().map(|p| p.focus), Some(PmFocus::Contours));
+    crate::commands::cancel_pm(r.cad());
+    // Delete asks first; the sketch stays unless absorbed features go too.
+    r.cad().selection = vec![Sel::Feature(ex)];
+    r.cad().home = false;
+    r.0.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Delete);
+    r.0.run_system_once(crate::part_mode::shortcuts).unwrap();
+    r.0.resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::Delete);
+    r.0.resource_mut::<ButtonInput<KeyCode>>().clear();
+    let c = r.cad().confirm_delete.clone().expect("Confirm Delete");
+    assert!(!c.absorbed && c.children);
+    assert_eq!(r.cad().doc.going_with(&[ex], true, true).0, vec![sk]);
+    r.cad().confirm_delete = None;
+    crate::commands::delete_features_with(r.cad(), &[ex], false, true);
+    assert!(r.cad().doc.get(sk).is_some() && r.cad().doc.get(ex).is_none());
+    r.cad().undo();
+    crate::commands::delete_features_with(r.cad(), &[ex], true, true);
+    assert!(r.cad().doc.get(sk).is_none());
+    // A sketch deleted takes its extrude along only as a child feature.
+    r.cad().undo();
+    assert_eq!(r.cad().doc.going_with(&[sk], false, true).1, vec![ex]);
+    crate::commands::delete_features_with(r.cad(), &[sk], false, false);
+    assert!(r.cad().doc.get(ex).is_some());
+}

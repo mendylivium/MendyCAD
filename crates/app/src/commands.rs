@@ -300,6 +300,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     } else if cmd.needs_sketch() && sketch.is_none() {
         cad.set_status("Select a plane, planar face, or an existing sketch to create the feature's cross-section.");
     }
+    crate::contours::ask_if_crossing(cad);
 }
 
 pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
@@ -474,13 +475,26 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     let feature = if let Sel::Feature(id) = s { cad.doc.get(id).cloned() } else { None };
 
     // Extrude/revolve with no sketch yet: picking a plane starts a sketch.
-    if focus == PmFocus::Sketch {
+    if matches!(focus, PmFocus::Sketch | PmFocus::Contours) {
         if let Some(f) = &feature {
             if let FeatureKind::Sketch { .. } = f.kind {
                 let pm = cad.pm.as_mut().unwrap();
+                let mut changed = false;
                 if let FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Helix { sketch, .. } = &mut pm.draft {
+                    changed = *sketch != f.id;
                     *sketch = f.id;
                     pm.preview_dirty = true;
+                }
+                // Areas picked belong to the sketch they were picked on.
+                if changed {
+                    match &mut pm.draft {
+                        FeatureKind::Extrude { params, .. } => params.contours.clear(),
+                        FeatureKind::Revolve { more, .. } => more.contours.clear(),
+                        _ => {}
+                    }
+                    if pm.focus == PmFocus::Contours {
+                        pm.focus = PmFocus::Sketch;
+                    }
                 }
                 // With no centerline, the axis is asked for next.
                 if let FeatureKind::Revolve { axis: None, edge_axis: None, .. } = &pm.draft {
@@ -489,6 +503,9 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                             pm.focus = PmFocus::Axis;
                         }
                     }
+                }
+                if changed && cad.pm.as_ref().is_some_and(|p| p.focus != PmFocus::Axis) {
+                    crate::contours::ask_if_crossing(cad);
                 }
                 return true;
             }
@@ -882,16 +899,29 @@ pub struct Deleted {
 
 /// Delete features (and what goes with them) as one step. The rebuild after
 /// it rolls back to the first feature that broke (`rebuild`).
+/// Delete with no questions, absorbed sketches too (the AI and tests).
+#[allow(dead_code)]
 pub fn delete_features(cad: &mut Cad, ids: &[FeatureId]) -> Vec<String> {
+    delete_features_with(cad, ids, true, true)
+}
+
+/// Ask first, as the Delete key and the menu do: the Confirm Delete dialog.
+pub fn ask_delete(cad: &mut Cad, ids: Vec<FeatureId>) {
+    let ids: Vec<FeatureId> = ids.into_iter().filter(|id| cad.doc.get(*id).is_some()).collect();
+    if !ids.is_empty() {
+        cad.confirm_delete = Some(ConfirmDelete { ids, absorbed: false, children: true });
+    }
+}
+
+/// Delete features; with the sketches only they use (absorbed) and with
+/// the features built on them (children), if asked.
+pub fn delete_features_with(cad: &mut Cad, ids: &[FeatureId], absorbed: bool, children: bool) -> Vec<String> {
     if ids.is_empty() {
         return vec![];
     }
     cad.checkpoint();
     let order: Vec<FeatureId> = cad.doc.features.iter().map(|f| f.id).collect();
-    let mut names = vec![];
-    for id in ids {
-        names.extend(cad.doc.delete(*id));
-    }
+    let names = cad.doc.delete_opts(ids, absorbed, children);
     // What is below the first that went: only that can have broken.
     let first = order.iter().position(|id| cad.doc.get(*id).is_none()).unwrap_or(order.len());
     let from = order[first..].iter().find_map(|id| cad.doc.index_of(*id)).unwrap_or(cad.doc.features.len());
@@ -1690,6 +1720,10 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
                 None => file.text.map(String::into_bytes),
             },
         };
+        // A 3D printing project of ours: in the 3D Printing tab.
+        if file.name.to_lowercase().ends_with(".3mf") && let Ok(b) = &bytes && crate::print::open_project(cad, &file.name, file.path.clone(), b) {
+            return;
+        }
         crate::import_ui::open_later(cad, &file.name, file.path.as_deref(), bytes);
         return;
     }
@@ -1725,6 +1759,11 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
 }
 
 pub fn save_doc(cad: &mut Cad, save_as: bool) {
+    // The 3D Printing tab: its beds, as a 3MF.
+    if cad.print_tab {
+        crate::print::save_project(cad, save_as);
+        return;
+    }
     if cad.in_assembly() {
         crate::assembly::save(cad, save_as);
         return;

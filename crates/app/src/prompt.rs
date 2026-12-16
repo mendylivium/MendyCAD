@@ -138,3 +138,71 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         answer(cad, a);
     }
 }
+
+/// SolidWorks' Confirm Delete: what goes, and whether the sketches the
+/// features absorbed and the features built on them go too.
+pub fn confirm_delete(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(mut c) = cad.confirm_delete.clone() else { return };
+    let (taken, kids) = cad.doc.going_with(&c.ids, c.absorbed, c.children);
+    // What the boxes would add, to show only those that do something.
+    let (could_take, could_kids) = cad.doc.going_with(&c.ids, true, true);
+    let name = |id: &mendy_document::FeatureId| cad.feature_name(*id);
+    let mut rows: Vec<(String, &str)> = c.ids.iter().map(|i| (name(i), "")).collect();
+    rows.extend(taken.iter().map(|i| (name(i), "Absorbed")));
+    rows.extend(kids.iter().map(|i| (name(i), "Child")));
+    let mut out = None;
+    modal(ctx, "confirm_delete", "Confirm Delete", 420.0, |ui| {
+        ui.label(RichText::new("Delete these items?").size(13.5).strong());
+        ui.add_space(4.0);
+        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(170, 176, 186))).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (n, kind) in &rows {
+                    ui.horizontal(|ui| {
+                        ui.label(n.as_str());
+                        if !kind.is_empty() {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(*kind).weak());
+                            });
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.add_enabled_ui(!could_take.is_empty(), |ui| {
+            ui.checkbox(&mut c.absorbed, "Delete absorbed features");
+        });
+        ui.add_enabled_ui(!could_kids.is_empty(), |ui| {
+            ui.checkbox(&mut c.children, "Delete child features");
+        });
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if button(ui, "Cancel", false) {
+                out = Some(false);
+            }
+            if button(ui, "Yes", true) {
+                out = Some(true);
+            }
+        });
+    });
+    ctx.input(|i| {
+        if i.key_pressed(egui::Key::Escape) {
+            out = Some(false);
+        } else if i.key_pressed(egui::Key::Enter) && out.is_none() {
+            out = Some(true);
+        }
+    });
+    match out {
+        Some(true) => {
+            cad.confirm_delete = None;
+            let names = crate::commands::delete_features_with(cad, &c.ids, c.absorbed, c.children);
+            if !names.is_empty() {
+                cad.set_status(format!("Deleted: {}", names.join(", ")));
+            }
+        }
+        Some(false) => cad.confirm_delete = None,
+        None => cad.confirm_delete = Some(c),
+    }
+}

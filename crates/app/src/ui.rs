@@ -748,10 +748,7 @@ fn cmd_item(ui: &mut egui::Ui, cad: &mut Cad, label: &str, c: CadCmd) {
 
 fn delete_selected_features(cad: &mut Cad) {
     let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
-    let names = commands::delete_features(cad, &feats);
-    if !names.is_empty() {
-        cad.set_status(format!("Deleted: {}", names.join(", ")));
-    }
+    commands::ask_delete(cad, feats);
 }
 
 pub fn set_tool(cad: &mut Cad, t: SketchTool) {
@@ -1978,8 +1975,12 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 cad.rename = Some((id, cad.feature_name(id)));
             }
             "delete" => {
-                let names = commands::delete_features(cad, &[id]);
-                cad.set_status(format!("Deleted: {}", names.join(", ")));
+                // The row clicked, with the others selected if it is one of them.
+                let mut ids: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
+                if !ids.contains(&id) {
+                    ids = vec![id];
+                }
+                commands::ask_delete(cad, ids);
             }
             _ => {}
         }
@@ -2377,11 +2378,7 @@ pub fn triangle(p: &egui::Painter, c: Pos2, open: bool) {
 }
 
 pub fn pm_header(ui: &mut egui::Ui, title: &str, icon: Icon) -> (bool, bool) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, HEADER_BG);
-    paint(ui.painter(), ERect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), egui::Vec2::splat(20.0)), icon, true);
-    bold(&ui.painter_at(rect), pos2(rect.left() + 34.0, rect.center().y), title, 14.0, Color32::from_rgb(25, 40, 70));
+    pm_title(ui, title, icon);
     let (mut ok, mut cancel) = (false, false);
     ui.horizontal(|ui| {
         ui.add_space(6.0);
@@ -2389,6 +2386,15 @@ pub fn pm_header(ui: &mut egui::Ui, title: &str, icon: Icon) -> (bool, bool) {
         cancel = icon_button(ui, Icon::Cross, 18.0, None, false, true, "Cancel").clicked();
     });
     (ok, cancel)
+}
+
+/// The PropertyManager's title bar alone (a panel with no OK or Cancel).
+pub fn pm_title(ui: &mut egui::Ui, title: &str, icon: Icon) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, HEADER_BG);
+    paint(ui.painter(), ERect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), egui::Vec2::splat(20.0)), icon, true);
+    bold(&ui.painter_at(rect), pos2(rect.left() + 34.0, rect.center().y), title, 14.0, Color32::from_rgb(25, 40, 70));
 }
 
 /// A SolidWorks-style group box: a full-width title bar that folds.
@@ -2936,6 +2942,41 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
     });
 }
 
+/// The Selected Contours box of Extrude and Revolve: the sketch, or the
+/// areas of it picked in the graphics area.
+fn contours_box(ui: &mut egui::Ui, cad: &mut Cad, focus: &mut PmFocus, sketch: &mut FeatureId, picks: &mut Vec<[f64; 2]>) {
+    group_opt(ui, "Selected Contours", |ui| {
+        let name = (*sketch != NO_SKETCH).then(|| cad.feature_name(*sketch));
+        let items: Vec<String> = match &name {
+            None => vec![],
+            Some(n) if picks.is_empty() => vec![n.clone()],
+            Some(n) => (1..=picks.len()).map(|i| format!("{n}-Region<{i}>")).collect(),
+        };
+        let l = sel_list(ui, &items, matches!(*focus, PmFocus::Sketch | PmFocus::Contours), "Select a sketch, or a plane/face to sketch on");
+        if l.clicked {
+            *focus = if *sketch == NO_SKETCH { PmFocus::Sketch } else { PmFocus::Contours };
+        }
+        let clear = !items.is_empty() && ui.small_button("Clear Selections").clicked();
+        let removed = l.removed.or(clear.then_some(Removed::All));
+        if let Some(r) = removed {
+            if picks.is_empty() {
+                *sketch = NO_SKETCH;
+                *focus = PmFocus::Sketch;
+            } else {
+                r.from(picks);
+                *focus = PmFocus::Contours;
+            }
+        }
+        if *focus == PmFocus::Contours && *sketch != NO_SKETCH {
+            // Found now, so that the areas are shaded before the pointer
+            // comes over them.
+            crate::contours::areas(cad, *sketch);
+            let tip = if picks.is_empty() { "Click the areas of the sketch to use." } else { "Click an area again to leave it out." };
+            ui.label(egui::RichText::new(tip).size(11.5).color(Color32::from_rgb(70, 80, 95)));
+        }
+    });
+}
+
 /// Where picks go when the Feature Scope no longer takes them.
 fn first_focus(k: &FeatureKind) -> PmFocus {
     match k {
@@ -3138,17 +3179,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 mm_field(ui, "Thickness", &mut thin.thickness, 0.01);
             });
             params.thin = thin_on.then_some(thin);
-            group_opt(ui, "Selected Contours", |ui| {
-                let items = if *sketch == NO_SKETCH { vec![] } else { vec![cad.feature_name(*sketch)] };
-                let l = sel_list(ui, &items, pm.focus == PmFocus::Sketch, "Select a sketch, or a plane/face to sketch on");
-                if l.clicked {
-                    pm.focus = PmFocus::Sketch;
-                }
-                if l.removed.is_some() || (!items.is_empty() && ui.small_button("Clear Selections").clicked()) {
-                    *sketch = NO_SKETCH;
-                    pm.focus = PmFocus::Sketch;
-                }
-            });
+            contours_box(ui, cad, &mut pm.focus, sketch, &mut params.contours);
         }
         FeatureKind::Revolve { sketch, angle_deg, reverse, mid_plane, axis, edge_axis, more, .. } => {
             group_opt(ui, "Axis of Revolution", |ui| {
@@ -3202,17 +3233,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 mm_field(ui, "Thickness", &mut thin.thickness, 0.01);
             });
             more.thin = thin_on.then_some(thin);
-            group_opt(ui, "Selected Contours", |ui| {
-                let items = if *sketch == NO_SKETCH { vec![] } else { vec![cad.feature_name(*sketch)] };
-                let l = sel_list(ui, &items, pm.focus == PmFocus::Sketch, "Select a sketch, or a plane/face to sketch on");
-                if l.clicked {
-                    pm.focus = PmFocus::Sketch;
-                }
-                if l.removed.is_some() || (!items.is_empty() && ui.small_button("Clear Selections").clicked()) {
-                    *sketch = NO_SKETCH;
-                    pm.focus = PmFocus::Sketch;
-                }
-            });
+            contours_box(ui, cad, &mut pm.focus, sketch, &mut more.contours);
         }
         FeatureKind::Fillet { radius, edges, faces, more } => {
             // SolidWorks' Fillet: Constant or Variable Size, and Multiple Radius.
@@ -5104,6 +5125,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::import_ui::convert_window(ctx, cad);
     crate::plugins::window(ctx, cad);
     crate::prompt::window(ctx, cad);
+    crate::prompt::confirm_delete(ctx, cad);
     loading_window(ctx, cad);
     crate::stored::window(ctx, cad);
     crate::stored::name_window(ctx, cad);

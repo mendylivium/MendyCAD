@@ -12,6 +12,7 @@
 pub mod gcode;
 pub mod opc;
 pub mod presets;
+pub mod project;
 pub mod settings;
 
 use std::collections::BTreeMap;
@@ -52,6 +53,18 @@ pub struct Plate {
     /// its color, if there is one; else the part's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub looks: BTreeMap<String, usize>,
+    /// How many beds there are (0 is one, as in files before several).
+    /// They lie side by side along x, `pitch` apart; an item is on the
+    /// bed its middle is over.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub beds: usize,
+    /// The bed worked on: what is added goes there, and it is sliced.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub active: usize,
+    /// From one bed to the next (mm) when the items were placed: they move
+    /// with their beds when the printer (its bed) changes.
+    #[serde(default, skip_serializing_if = "is_nought")]
+    pub pitch: f64,
 }
 
 /// One object on the plate.
@@ -82,6 +95,49 @@ fn one() -> f64 {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+fn is_nought(x: &f64) -> bool {
+    *x == 0.0
+}
+
+/// The gap between beds side by side, as a part of a bed's width (as
+/// OrcaSlicer leaves between its plates).
+pub const BED_GAP: f64 = 0.2;
+
+/// From one bed to the next, for beds `width` wide.
+pub fn bed_pitch(width: f64) -> f64 {
+    width * (1.0 + BED_GAP)
+}
+
+/// Where an outline `size` (x, y on the bed) fits on a bed `bed` among the
+/// outlines `taken` ([x0, y0, x1, y1] on the bed), `gap` from them and from
+/// the edges when there is room: its front left corner, the spot nearest
+/// the middle of the bed. None when it does not fit.
+pub fn free_spot(taken: &[[f64; 4]], size: (f64, f64), bed: (f64, f64), gap: f64) -> Option<(f64, f64)> {
+    let (w, d) = size;
+    if w > bed.0 + 1e-9 || d > bed.1 + 1e-9 {
+        return None;
+    }
+    let step = (bed.0.max(bed.1) / 120.0).max(1.0);
+    let span = |room: f64, len: f64| -> Vec<f64> {
+        let (lo, hi) = (gap.min((room - len) / 2.0).max(0.0), (room - len - gap).max((room - len) / 2.0));
+        let mut v = vec![];
+        let mut x = lo;
+        while x < hi {
+            v.push(x);
+            x += step;
+        }
+        v.push(hi);
+        v.push((room - len) / 2.0);
+        v
+    };
+    let (xs, ys) = (span(bed.0, w), span(bed.1, d));
+    let mid = (bed.0 / 2.0, bed.1 / 2.0);
+    let mut spots: Vec<(f64, f64)> = xs.iter().flat_map(|x| ys.iter().map(move |y| (*x, *y))).collect();
+    let far = |p: &(f64, f64)| (p.0 + w / 2.0 - mid.0).powi(2) + (p.1 + d / 2.0 - mid.1).powi(2);
+    spots.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    spots.into_iter().find(|&(x, y)| taken.iter().all(|t| x >= t[2] + gap - 1e-9 || x + w <= t[0] - gap + 1e-9 || y >= t[3] + gap - 1e-9 || y + d <= t[1] - gap + 1e-9))
 }
 
 /// In `Item::looks`: the color is printed with the item's own filament.
@@ -124,6 +180,11 @@ pub enum Source {
 }
 
 impl Plate {
+    /// How many beds there are.
+    pub fn bed_count(&self) -> usize {
+        self.beds.max(1)
+    }
+
     pub fn new_id(&mut self) -> u32 {
         self.next_id = self.next_id.max(self.items.iter().map(|i| i.id).max().unwrap_or(0)) + 1;
         self.next_id
@@ -618,6 +679,24 @@ mod tests {
             let (x, y, z) = (f(84 + 12 + k * 12), f(84 + 16 + k * 12), f(84 + 20 + k * 12));
             assert!((10.0..=20.0).contains(&x) && (10.0..=30.0).contains(&y) && (0.0..=10.0).contains(&z), "{x} {y} {z}");
         }
+    }
+
+    #[test]
+    fn a_free_spot_is_found_beside_what_is_there() {
+        let bed = (220.0, 200.0);
+        // Nothing there: in the middle.
+        assert_eq!(free_spot(&[], (20.0, 10.0), bed, 5.0), Some((100.0, 95.0)));
+        // Too large for the bed.
+        assert_eq!(free_spot(&[], (230.0, 10.0), bed, 5.0), None);
+        // One in the middle: beside it, apart by the gap at least.
+        let taken = [[90.0, 90.0, 130.0, 110.0]];
+        let (x, y) = free_spot(&taken, (20.0, 10.0), bed, 5.0).unwrap();
+        let apart = x >= 135.0 - 1e-9 || x + 20.0 <= 85.0 + 1e-9 || y >= 115.0 - 1e-9 || y + 10.0 <= 85.0 + 1e-9;
+        assert!(apart, "{x} {y}");
+        assert!(x >= 5.0 - 1e-9 && x + 20.0 <= 215.0 + 1e-9 && y >= 5.0 - 1e-9 && y + 10.0 <= 195.0 + 1e-9);
+        // The bed full: none.
+        assert_eq!(free_spot(&[[0.0, 0.0, 220.0, 200.0]], (20.0, 10.0), bed, 5.0), None);
+        assert_eq!(bed_pitch(250.0), 300.0);
     }
 
     #[test]

@@ -99,6 +99,18 @@ pub enum After {
     Send(usize),
 }
 
+/// The owner of the 3D Printing tab's workspace.
+pub const TAB: &str = "3D Printing tab";
+
+/// An object sent to the 3D Printing tab: its pieces as they are in the
+/// model to each other, with their names.
+pub struct Sent {
+    pub name: String,
+    pub pieces: Vec<(String, doc::Mesh)>,
+    pub filament: usize,
+    pub looks: BTreeMap<String, usize>,
+}
+
 /// Moving parts with the mouse.
 #[derive(Clone, Debug)]
 pub struct Drag {
@@ -175,6 +187,275 @@ pub struct PrintWs {
 }
 
 impl PrintWs {
+    /// A workspace with nothing on its plate yet.
+    pub fn blank(owner: String, plate: Plate, lib: Library) -> PrintWs {
+        let mut ws = PrintWs {
+            open: true,
+            perspective: true,
+            owner,
+            plate,
+            meshes: HashMap::new(),
+            sources: vec![],
+            whole: vec![],
+            assembly: false,
+            lib,
+            stage: Stage::Prepare,
+            tab: doc::settings::Tab::Quality,
+            advanced: false,
+            search: String::new(),
+            filter: String::new(),
+            selected: vec![],
+            lay_face: false,
+            stand: None,
+            job: None,
+            after: After::Nothing,
+            sliced: None,
+            color_by: ColorBy::Feature,
+            hidden: HashSet::new(),
+            travel: false,
+            layers: (0, 0),
+            moves: usize::MAX,
+            version: 1,
+            path_version: 1,
+            editor: None,
+            save_name: String::new(),
+            missing: false,
+            send: None,
+            device: None,
+            watch: None,
+            reading: None,
+            trays: vec![],
+            drag: None,
+            menu: None,
+            undo: vec![],
+            redo: vec![],
+            dirty: false,
+            fit: true,
+            key: 0,
+            key_of: (0, BTreeMap::new(), vec![]),
+        };
+        ws.open = true;
+        ws
+    }
+
+    /// Is it the 3D Printing tab's (not a model's, as a program slices it)?
+    pub fn is_tab(&self) -> bool {
+        self.owner == TAB
+    }
+
+    /// From one bed to the next.
+    pub fn pitch(&self) -> f64 {
+        doc::bed_pitch(self.bed().0[0])
+    }
+
+    /// Where bed `k` starts along x.
+    pub fn bed_x(&self, k: usize) -> f64 {
+        k as f64 * self.pitch()
+    }
+
+    /// The bed worked on.
+    pub fn active(&self) -> usize {
+        self.plate.active.min(self.plate.bed_count() - 1)
+    }
+
+    /// The bed an item is on: the one its middle is over (or near, within
+    /// half the gap between beds). None: on none.
+    pub fn bed_of(&self, item: &Item) -> Option<usize> {
+        let (lo, hi) = self.bounds(item)?;
+        self.bed_at((lo + hi) / 2.0)
+    }
+
+    /// The bed a point of the model's space is over.
+    pub fn bed_at(&self, c: DVec3) -> Option<usize> {
+        let ([w, d, _], _) = self.bed();
+        let pitch = doc::bed_pitch(w);
+        let gap = pitch - w;
+        let k = ((c.x + gap / 2.0) / pitch).floor();
+        if k < 0.0 || k as usize >= self.plate.bed_count() || c.z > gap / 2.0 || c.z < -d - gap / 2.0 {
+            return None;
+        }
+        Some(k as usize)
+    }
+
+    /// The items of the bed worked on, which are sliced.
+    pub fn printed(&self) -> impl Iterator<Item = &Item> {
+        let k = self.active();
+        self.plate.items.iter().filter(move |i| self.bed_of(i) == Some(k))
+    }
+
+    /// Beds move with a bed of another size, and what is on them too.
+    pub fn fix_pitch(&mut self) {
+        let now = self.pitch();
+        let was = self.plate.pitch;
+        if was <= 0.0 {
+            self.plate.pitch = now;
+            return;
+        }
+        if (now - was).abs() < 1e-6 {
+            return;
+        }
+        let gap = was - was / (1.0 + doc::BED_GAP);
+        let moves: Vec<(u32, f64)> = self.plate.items.iter().filter_map(|i| {
+            let (lo, hi) = self.bounds(i)?;
+            let k = (((lo.x + hi.x) / 2.0 + gap / 2.0) / was).floor().max(0.0);
+            Some((i.id, k * (now - was)))
+        }).collect();
+        for (id, dx) in moves {
+            if let Some(i) = self.plate.item_mut(id) {
+                i.pose.t.x += dx;
+            }
+        }
+        self.plate.pitch = now;
+        self.touch();
+    }
+
+    /// Puts an item where there is room: on bed `k`, else (something being
+    /// there) on a new bed; too large for a bed, in the middle of it. That
+    /// bed becomes the one worked on.
+    pub fn place(&mut self, id: u32, k: usize) {
+        let ([w, d, _], _) = self.bed();
+        let Some((lo, hi)) = self.plate.item(id).and_then(|i| self.bounds(i)) else { return };
+        let size = (hi.x - lo.x, hi.z - lo.z);
+        let spot = |ws: &PrintWs, k: usize| {
+            let x0 = ws.bed_x(k);
+            let taken: Vec<[f64; 4]> = ws.plate.items.iter().filter(|i| i.id != id && ws.bed_of(i) == Some(k)).filter_map(|i| ws.bounds(i)).map(|(a, b)| [a.x - x0, -b.z, b.x - x0, -a.z]).collect();
+            (taken.is_empty(), doc::free_spot(&taken, size, (w, d), 6.0))
+        };
+        let mut k = k.min(self.plate.bed_count() - 1);
+        let (empty, mut at) = spot(self, k);
+        if at.is_none() && !empty {
+            // Room when the bed is arranged again, as Arrange does.
+            if self.arrange_with(k, id) {
+                self.plate.active = k;
+                self.touch();
+                return;
+            }
+            k = self.plate.bed_count();
+            self.plate.beds = k + 1;
+            at = spot(self, k).1;
+        }
+        let (x, y) = at.unwrap_or(((w - size.0) / 2.0, (d - size.1) / 2.0));
+        let x0 = self.bed_x(k);
+        if let Some(item) = self.plate.item_mut(id) {
+            // Its front left corner (lowest x, highest z) to (x, y) on the bed.
+            item.pose.t += DVec3::new(x0 + x - lo.x, 0.0, -y - hi.z);
+        }
+        self.plate.active = k;
+        self.touch();
+    }
+
+    /// The items of bed `k` and item `id` arranged on that bed, if they
+    /// all fit there; else nothing moves (false).
+    fn arrange_with(&mut self, k: usize, id: u32) -> bool {
+        let ([w, d, _], _) = self.bed();
+        let ids: Vec<u32> = self.plate.items.iter().filter(|i| i.id == id || self.bed_of(i) == Some(k)).map(|i| i.id).collect();
+        let outlines: Vec<(u32, (DVec3, DVec3))> = ids.iter().filter_map(|x| Some((*x, self.bounds(self.plate.item(*x)?)?))).collect();
+        let mut items: Vec<Item> = outlines.iter().filter_map(|o| self.plate.item(o.0).cloned()).collect();
+        {
+            let mut pairs: Vec<(&mut Item, (DVec3, DVec3))> = items
+                .iter_mut()
+                .map(|i| {
+                    let b = outlines.iter().find(|o| o.0 == i.id).map(|o| o.1).unwrap_or_default();
+                    (i, b)
+                })
+                .collect();
+            doc::arrange(&mut pairs, (w, d), 6.0);
+        }
+        let e = 1e-6;
+        let fits = items.iter().all(|i| self.mesh(i).and_then(|m| m.placed(i).bounds()).is_some_and(|(a, b)| a.x >= -e && b.x <= w + e && b.z <= e && a.z >= -d - e));
+        if !fits {
+            return false;
+        }
+        let x0 = self.bed_x(k);
+        for mut i in items {
+            i.pose.t.x += x0;
+            if let Some(x) = self.plate.item_mut(i.id) {
+                *x = i;
+            }
+        }
+        self.center_on(&ids, k);
+        true
+    }
+
+    /// Another bed, after the others; it is the one worked on.
+    pub fn add_bed(&mut self) {
+        self.keep();
+        self.plate.beds = self.plate.bed_count() + 1;
+        self.plate.active = self.plate.beds - 1;
+        self.fit = true;
+        self.touch();
+    }
+
+    /// A bed taken away with what is on it; those after it move up.
+    pub fn delete_bed(&mut self, k: usize) {
+        let n = self.plate.bed_count();
+        if n < 2 || k >= n {
+            return;
+        }
+        self.keep();
+        let pitch = self.pitch();
+        let on: Vec<(u32, Option<usize>)> = self.plate.items.iter().map(|i| (i.id, self.bed_of(i))).collect();
+        self.plate.items.retain(|i| !on.iter().any(|o| o.0 == i.id && o.1 == Some(k)));
+        for (id, b) in on {
+            if b.is_some_and(|b| b > k) && let Some(i) = self.plate.item_mut(id) {
+                i.pose.t.x -= pitch;
+            }
+        }
+        self.selected.retain(|id| self.plate.item(*id).is_some());
+        self.plate.beds = n - 1;
+        if self.plate.active > k || self.plate.active >= n - 1 {
+            self.plate.active = self.plate.active.saturating_sub(1);
+        }
+        self.fit = true;
+        self.touch();
+    }
+
+    /// Objects sent from a model put on the bed worked on (or new beds when
+    /// it is full), as copies: each piece of the model a mesh of its own.
+    pub fn receive(&mut self, sent: Vec<Sent>) -> Vec<u32> {
+        self.keep();
+        let mut next = self.meshes.keys().filter_map(|s| if let Source::Body(b) = s { Some(*b + 1) } else { None }).max().unwrap_or(0);
+        let mut ids = vec![];
+        for s in sent {
+            let mut members = vec![];
+            for (name, mesh) in s.pieces {
+                let src = Source::Body(next);
+                next += 1;
+                self.meshes.insert(src.clone(), mesh);
+                self.sources.push((src.clone(), name));
+                members.push(src);
+            }
+            let source = match members.len() {
+                0 => continue,
+                1 => members.remove(0),
+                _ => {
+                    let mut mesh = doc::Mesh::default();
+                    for m in &members {
+                        mesh.append(&self.meshes[m]);
+                    }
+                    let g = Source::Group(members);
+                    self.meshes.insert(g.clone(), mesh);
+                    self.sources.push((g.clone(), s.name.clone()));
+                    g
+                }
+            };
+            let mut item = Item { id: self.plate.new_id(), name: s.name, source, pose: Default::default(), scale: 1.0, filament: s.filament.min(self.filament_count() - 1), looks: s.looks };
+            if let Some(m) = self.meshes.get(&item.source) {
+                doc::drop_to_bed(&mut item, m);
+            }
+            let id = item.id;
+            self.plate.items.push(item);
+            let k = self.active();
+            self.place(id, k);
+            ids.push(id);
+        }
+        self.selected = ids.clone();
+        self.stage = Stage::Prepare;
+        self.version += 1;
+        self.touch();
+        ids
+    }
+
     pub fn preset(&self, kind: Kind) -> Option<&Preset> {
         let name = match kind {
             Kind::Machine => &self.plate.printer,
@@ -240,12 +521,14 @@ impl PrintWs {
         self.mesh(item)?.placed(item).bounds()
     }
 
-    /// Partly off the bed, or too tall for the printer.
+    /// Partly off its bed (or on none), or too tall for the printer.
     pub fn off_bed(&self, item: &Item) -> bool {
         let ([w, d, h], _) = self.bed();
         let Some((lo, hi)) = self.bounds(item) else { return false };
+        let Some(k) = self.bed_at((lo + hi) / 2.0) else { return true };
+        let x0 = self.bed_x(k);
         let e = 1e-3;
-        lo.x < -e || hi.x > w + e || hi.z > e || lo.z < -d - e || hi.y > h + e
+        lo.x < x0 - e || hi.x > x0 + w + e || hi.z > e || lo.z < -d - e || hi.y > h + e
     }
 
     /// Keeps the plate as it is, for Undo.
@@ -304,10 +587,12 @@ impl PrintWs {
         }
     }
 
-    /// Every item put side by side, the group in the middle of the bed.
+    /// The items of the bed worked on (and those on no bed) put side by
+    /// side, the group in the middle of the bed.
     pub fn arrange(&mut self, only: Option<&[u32]>) {
         let ([w, d, _], _) = self.bed();
-        let outlines: Vec<(u32, (DVec3, DVec3))> = self.plate.items.iter().filter(|i| only.is_none_or(|o| o.contains(&i.id))).filter_map(|i| Some((i.id, self.bounds(i)?))).collect();
+        let k = self.active();
+        let outlines: Vec<(u32, (DVec3, DVec3))> = self.plate.items.iter().filter(|i| only.is_none_or(|o| o.contains(&i.id))).filter(|i| self.bed_of(i).is_none_or(|b| b == k)).filter_map(|i| Some((i.id, self.bounds(i)?))).collect();
         let mut items: Vec<Item> = self.plate.items.iter().filter(|i| outlines.iter().any(|o| o.0 == i.id)).cloned().collect();
         {
             let mut pairs: Vec<(&mut Item, (DVec3, DVec3))> = items.iter_mut().map(|i| {
@@ -323,13 +608,21 @@ impl PrintWs {
         }
         // The whole group in the middle.
         let ids: Vec<u32> = outlines.iter().map(|o| o.0).collect();
-        self.center(&ids);
+        self.center_on(&ids, k);
         self.touch();
     }
 
-    /// Moved together so that their outline is in the middle of the bed.
+    /// Moved together so that their outline is in the middle of their bed
+    /// (that of the first on one, else the one worked on).
     pub fn center(&mut self, ids: &[u32]) {
+        let k = self.plate.items.iter().filter(|i| ids.contains(&i.id)).find_map(|i| self.bed_of(i)).unwrap_or(self.active());
+        self.center_on(ids, k);
+    }
+
+    /// Moved together so that their outline is in the middle of bed `k`.
+    pub fn center_on(&mut self, ids: &[u32], k: usize) {
         let ([w, d, _], _) = self.bed();
+        let x0 = self.bed_x(k);
         let mut all: Option<(DVec3, DVec3)> = None;
         for i in self.plate.items.iter().filter(|i| ids.contains(&i.id)) {
             if let Some((a, b)) = self.bounds(i) {
@@ -338,7 +631,7 @@ impl PrintWs {
         }
         let Some((a, b)) = all else { return };
         let mid = (a + b) / 2.0;
-        let shift = DVec3::new(w / 2.0 - mid.x, 0.0, -d / 2.0 - mid.z);
+        let shift = DVec3::new(x0 + w / 2.0 - mid.x, 0.0, -d / 2.0 - mid.z);
         for i in self.plate.items.iter_mut().filter(|i| ids.contains(&i.id)) {
             i.pose.t += shift;
         }
@@ -385,17 +678,27 @@ impl PrintWs {
         for id in ids {
             let Some(item) = self.plate.item(*id).cloned() else { continue };
             let w = self.bounds(&item).map_or(10.0, |(a, b)| b.x - a.x);
+            let k = self.bed_of(&item).unwrap_or(self.active());
             let mut c = item.clone();
             c.id = self.plate.new_id();
             c.pose.t.x += w + 6.0;
-            new.push(c.id);
+            let cid = c.id;
+            new.push(cid);
             self.plate.items.push(c);
-        }
-        if new.iter().any(|id| self.plate.item(*id).is_some_and(|i| self.off_bed(i))) {
-            self.arrange(None);
+            // No room beside it: where there is (on another bed if need be).
+            let clash = self.plate.item(cid).is_some_and(|c| self.off_bed(c) || self.overlaps(c));
+            if clash {
+                self.place(cid, k);
+            }
         }
         self.selected = new;
         self.touch();
+    }
+
+    /// Does its outline (on the bed) meet another item's?
+    pub fn overlaps(&self, item: &Item) -> bool {
+        let Some((a, b)) = self.bounds(item) else { return false };
+        self.plate.items.iter().filter(|i| i.id != item.id).filter_map(|i| self.bounds(i)).any(|(c, d)| a.x < d.x && b.x > c.x && a.z < d.z && b.z > c.z)
     }
 
     pub fn delete(&mut self, ids: &[u32]) {
@@ -433,6 +736,10 @@ impl PrintWs {
         let wholes: Vec<Item> = self.plate.items.iter().filter(|i| ids.contains(&i.id) && matches!(i.source, Source::Part | Source::Group(_))).cloned().collect();
         if wholes.is_empty() {
             return;
+        }
+        // Arranged on the bed they were on.
+        if let Some(k) = wholes.iter().find_map(|w| self.bed_of(w)) {
+            self.plate.active = k;
         }
         self.plate.items.retain(|i| !wholes.iter().any(|w| w.id == i.id));
         let mut new = vec![];
@@ -473,6 +780,9 @@ impl PrintWs {
         let picked: Vec<Item> = self.plate.items.iter().filter(|i| ids.contains(&i.id)).cloned().collect();
         if picked.len() < 2 {
             return;
+        }
+        if let Some(k) = picked.iter().find_map(|i| self.bed_of(i)) {
+            self.plate.active = k;
         }
         let mut members: Vec<Source> = vec![];
         for s in picked.iter().flat_map(|i| match &i.source {
@@ -559,7 +869,7 @@ impl PrintWs {
     /// The filament of each item (0: the first), in the order of `stls`.
     pub fn filament_ids(&self) -> Vec<usize> {
         let n = self.filament_count();
-        self.plate.items.iter().filter(|i| self.mesh(i).is_some()).map(|i| if i.filament < n { i.filament } else { 0 }).collect()
+        self.printed().filter(|i| self.mesh(i).is_some()).map(|i| if i.filament < n { i.filament } else { 0 }).collect()
     }
 
     /// The filament a color of an item's appearances is printed with: the
@@ -687,17 +997,19 @@ impl PrintWs {
     /// filament per file with a 3MF among them.
     pub fn stls(&self) -> Vec<(String, Vec<u8>)> {
         let (_, origin) = self.bed();
-        let filaments: Vec<Vec<usize>> = self.plate.items.iter().map(|i| self.triangle_filaments(i)).collect();
-        let several = self.plate.items.iter().zip(&filaments).any(|(i, f)| f.iter().any(|f| *f != i.filament));
-        self.plate
-            .items
+        // The bed worked on, from its own corner.
+        let x0 = self.bed_x(self.active());
+        let items: Vec<&Item> = self.printed().collect();
+        let filaments: Vec<Vec<usize>> = items.iter().map(|i| self.triangle_filaments(i)).collect();
+        let several = items.iter().zip(&filaments).any(|(i, f)| f.iter().any(|f| *f != i.filament));
+        items
             .iter()
             .zip(&filaments)
             .filter_map(|(i, f)| {
                 let mut m = self.mesh(i)?.placed(i);
                 // In the slicer's numbers: the printable area may not start at 0.
                 for p in &mut m.points {
-                    p.x += origin[0];
+                    p.x += origin[0] - x0;
                     p.z -= origin[1];
                 }
                 Some((i.name.clone(), if several { m.three_mf_on_bed(i, f) } else { m.stl_on_bed() }))
@@ -707,7 +1019,7 @@ impl PrintWs {
 
     /// The plate and settings as they are now, as a number.
     pub fn key_now(&mut self) -> u64 {
-        let mut names = vec![self.plate.printer.clone(), self.plate.process.clone()];
+        let mut names = vec![self.plate.printer.clone(), self.plate.process.clone(), self.active().to_string()];
         names.extend(self.plate.filaments());
         names.extend((0..self.filament_count()).map(|i| doc::hex_of(self.colour(i))));
         names.extend(self.filament_ids().iter().map(|i| i.to_string()));
@@ -753,6 +1065,7 @@ impl PrintWs {
             project,
             origin,
             key,
+            bed: self.active(),
         }
     }
 
@@ -792,10 +1105,17 @@ impl PrintWs {
         let n = self.moves.min(m.len());
         // The whole layer: where it last laid plastic, as the end of a
         // print travels away from the part.
+        let x0 = self.sliced_x() as f32;
+        let at = |p: [f32; 3]| [p[0] + x0, p[1], p[2]];
         if n == m.len() && let Some(laid) = m.iter().rev().find(|m| m.feature != Feature::Travel) {
-            return Some(laid.to);
+            return Some(at(laid.to));
         }
-        m.get(n.checked_sub(1)?).map(|m| m.to)
+        m.get(n.checked_sub(1)?).map(|m| at(m.to))
+    }
+
+    /// Where the bed of what was sliced starts along x.
+    pub fn sliced_x(&self) -> f64 {
+        self.sliced.as_ref().map_or(0.0, |s| self.bed_x(s.bed))
     }
 }
 
@@ -867,10 +1187,11 @@ fn store_plate(cad: &mut Cad, plate: Plate) {
     }
 }
 
-/// Opens the workspace once the model is built.
+/// Sends what was asked for to the 3D Printing tab once the model is built.
 pub fn enter_system(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
     // Another document came to the front (or none): the workspace closes.
-    let gone = cad.bypass_change_detection().print.as_ref().is_some_and(|w| w.open) && (cad.home || cad.in_drawing || owner(&cad) != cad.print.as_ref().map(|w| w.owner.clone()).unwrap_or_default());
+    let tab = cad.bypass_change_detection().print_tab;
+    let gone = !tab && cad.bypass_change_detection().print.as_ref().is_some_and(|w| w.open) && (cad.home || cad.in_drawing || owner(&cad) != cad.print.as_ref().map(|w| w.owner.clone()).unwrap_or_default());
     if gone {
         if let Some(w) = cad.print.as_mut() {
             if let Some(j) = &w.job {
@@ -888,8 +1209,209 @@ pub fn enter_system(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
         return;
     }
     let want = cad.print_req.take().unwrap_or_default();
-    if let Err(e) = enter(&mut cad, &kernel.0, want) {
+    if tab {
+        cad.set_status("Parts come here from their own tab: right-click a body ▸ Post Process ▸ 3D Printing.");
+        return;
+    }
+    if let Err(e) = post_process(&mut cad, &kernel.0, want) {
         cad.notice = Some(crate::import_ui::Notice { title: "3D Printing".into(), text: e, convert: None });
+    }
+}
+
+/// Post Process ▸ 3D Printing in a model: what is asked for (none: the
+/// whole model) goes to the 3D Printing tab, which comes to the front.
+pub fn post_process(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) -> Result<(), String> {
+    // Only what is asked for goes (a plate kept in the model by older
+    // versions is not sent again; its presets are the tab's first ones).
+    let kept = take_stored_plate(cad);
+    let r = enter(cad, kernel, want);
+    put_stored_plate(cad, kept.clone());
+    r?;
+    if let Some(src) = cad.print.take() {
+        send_to_tab(cad, *src, kept);
+    }
+    Ok(())
+}
+
+fn take_stored_plate(cad: &mut Cad) -> Option<Plate> {
+    if cad.in_assembly() { cad.asm.as_mut()?.a.plate.take() } else { cad.doc.plate.take() }
+}
+
+fn put_stored_plate(cad: &mut Cad, plate: Option<Plate>) {
+    let asm = cad.in_assembly();
+    match &mut cad.asm {
+        Some(a) if asm => a.a.plate = plate,
+        _ => cad.doc.plate = plate,
+    }
+}
+
+/// The objects of a model's plate as copies, to send to the tab.
+fn sent_of(src: &PrintWs) -> Vec<Sent> {
+    let name_of = |s: &Source| src.sources.iter().find(|x| x.0 == *s).map_or(String::new(), |x| x.1.clone());
+    src.plate
+        .items
+        .iter()
+        .map(|i| {
+            let members = match &i.source {
+                Source::Group(m) => m.clone(),
+                Source::Part => src.whole.clone(),
+                s => vec![s.clone()],
+            };
+            let pieces = members.iter().filter_map(|s| Some((name_of(s), src.meshes.get(s)?.clone()))).collect();
+            Sent { name: i.name.clone(), pieces, filament: i.filament, looks: i.looks.clone() }
+        })
+        .collect()
+}
+
+/// The 3D Printing tab, brought to the front (made when there is none).
+/// False when the document in front cannot be kept aside for it.
+fn to_tab(cad: &mut Cad, seed: impl FnOnce() -> Plate, lib: impl FnOnce() -> Library) -> bool {
+    if cad.print_tab {
+        return true;
+    }
+    if let Some(k) = cad.tabs.iter().position(|t| t.print_tab) {
+        if !crate::tabs::keepable(cad) && !cad.home {
+            return false;
+        }
+        let at = if cad.home { cad.tabs.len() } else { cad.tab_at.min(cad.tabs.len()) };
+        crate::tabs::switch(cad, if k < at { k } else { k + 1 });
+        return cad.print_tab;
+    }
+    if cad.home {
+        crate::commands::reset_doc(cad);
+    } else if !crate::tabs::keep_front(cad) {
+        return false;
+    }
+    cad.print_tab = true;
+    cad.doc = mendy_document::Document::new("3D Printing");
+    cad.needs_rebuild = true;
+    let mut plate = seed();
+    plate.items.clear();
+    (plate.beds, plate.active, plate.pitch, plate.next_id) = (0, 0, 0.0, 0);
+    let lib = lib();
+    fit_presets(&mut plate, &lib);
+    cad.print = Some(Box::new(PrintWs::blank(TAB.into(), plate, lib)));
+    true
+}
+
+/// What a model asked to print goes to the 3D Printing tab: on its bed
+/// worked on, beside what is there, or on a new bed when that is full.
+fn send_to_tab(cad: &mut Cad, src: PrintWs, kept: Option<Plate>) {
+    let sent = sent_of(&src);
+    let from = if cad.in_assembly() { cad.asm.as_ref().map(|a| a.a.name.clone()).unwrap_or_default() } else { cad.doc.name.clone() };
+    let lib = src.lib.clone();
+    let seed = kept.unwrap_or_else(|| src.plate.clone());
+    if !to_tab(cad, || seed, || lib) {
+        cad.set_status("Close what is open in this document first (a sketch or a command), then try again.");
+        return;
+    }
+    let Some(ws) = cad.print.as_mut() else { return };
+    let beds = ws.plate.bed_count();
+    let n = ws.receive(sent).len();
+    ws.fit = true;
+    let k = ws.active() + 1;
+    let more = if ws.plate.bed_count() > beds { " (a new bed: the others were full)" } else { "" };
+    cad.dirty_file = true;
+    cad.set_status(format!("{from}: {n} {} put on bed {k}{more}.", if n == 1 { "object" } else { "objects" }));
+}
+
+/// A 3D printing project (a 3MF saved by Mendy CAD) opens in the 3D
+/// Printing tab. False when it is not one.
+pub fn open_project(cad: &mut Cad, name: &str, path: Option<std::path::PathBuf>, bytes: &[u8]) -> bool {
+    if !doc::project::is_project(bytes) {
+        return false;
+    }
+    let project = match doc::project::read(bytes) {
+        Ok(p) => p,
+        Err(e) => {
+            cad.notice = Some(crate::import_ui::Notice { title: "3D Printing".into(), text: e, convert: None });
+            return true;
+        }
+    };
+    // One 3D Printing tab: its changes are not thrown away for another.
+    let open = cad.print_tab || cad.tabs.iter().any(|t| t.print_tab);
+    let lib = || Library::load(slicer::own_presets().as_deref());
+    if !to_tab(cad, Plate::default, lib) {
+        cad.set_status("Close what is open in this document first (a sketch or a command), then open the project.");
+        return true;
+    }
+    if open && cad.dirty_file {
+        cad.notice = Some(crate::import_ui::Notice { title: "3D Printing".into(), text: format!("The 3D Printing tab has changes that are not saved. Save or close it first, then open {name}."), convert: None });
+        return true;
+    }
+    let lib = cad.print.as_ref().map(|w| w.lib.clone()).unwrap_or_else(lib);
+    let mut plate = project.plate;
+    fit_presets(&mut plate, &lib);
+    let mut ws = PrintWs::blank(TAB.into(), plate, lib);
+    for (s, n, m) in project.pieces {
+        ws.meshes.insert(s.clone(), m);
+        ws.sources.push((s, n));
+    }
+    // Objects of several pieces: their mesh made again.
+    let groups: Vec<(Source, String)> = ws.plate.items.iter().filter(|i| matches!(i.source, Source::Group(_))).map(|i| (i.source.clone(), i.name.clone())).collect();
+    for (g, n) in groups {
+        let Source::Group(members) = &g else { continue };
+        if ws.meshes.contains_key(&g) || !members.iter().all(|m| ws.meshes.contains_key(m)) {
+            continue;
+        }
+        let mut mesh = doc::Mesh::default();
+        for m in members {
+            mesh.append(&ws.meshes[m]);
+        }
+        ws.meshes.insert(g.clone(), mesh);
+        ws.sources.push((g, n));
+    }
+    ws.plate.items.retain(|i| ws.meshes.contains_key(&i.source));
+    ws.fit = true;
+    cad.print = Some(Box::new(ws));
+    cad.doc.name = name.strip_suffix(".3mf").or_else(|| name.strip_suffix(".3MF")).unwrap_or(name).to_string();
+    cad.path = path;
+    cad.dirty_file = false;
+    cad.set_status(format!("Opened {name}."));
+    true
+}
+
+/// Save (As) in the 3D Printing tab: the beds and what is on them, as a 3MF
+/// that OrcaSlicer opens too.
+pub fn save_project(cad: &mut Cad, save_as: bool) {
+    let Some(ws) = cad.print.as_mut() else { return };
+    let path = match cad.path.clone().filter(|p| !save_as && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("3mf"))) {
+        Some(p) => p,
+        None => {
+            let Some(p) = crate::platform::save_path("3MF Project", "3mf", &cad.doc.name) else { return };
+            p
+        }
+    };
+    ws.fix_pitch();
+    let mut pieces: Vec<(Source, String, &doc::Mesh)> = vec![];
+    for i in &ws.plate.items {
+        let members = match &i.source {
+            Source::Group(m) => m.clone(),
+            s => vec![s.clone()],
+        };
+        for m in members {
+            if pieces.iter().any(|p| p.0 == m) {
+                continue;
+            }
+            if let Some(mesh) = ws.meshes.get(&m) {
+                let name = ws.sources.iter().find(|x| x.0 == m).map_or(String::new(), |x| x.1.clone());
+                pieces.push((m, name, mesh));
+            }
+        }
+    }
+    let placed: Vec<doc::project::Placed> = ws.plate.items.iter().filter_map(|i| Some(doc::project::Placed { item: i, mesh: ws.mesh(i)?, bed: ws.bed_of(i) })).collect();
+    let ([w, d, _], origin) = ws.bed();
+    let bytes = doc::project::write(&ws.plate, &pieces, &placed, (w, d), origin, ws.pitch());
+    match crate::platform::write_atomic(&path, bytes) {
+        Ok(()) => {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                cad.doc.name = stem.to_string();
+            }
+            cad.set_status(format!("Saved {}", path.display()));
+            cad.path = Some(path);
+            cad.dirty_file = false;
+        }
+        Err(e) => cad.set_status(format!("Save failed: {e}")),
     }
 }
 
@@ -962,20 +1484,8 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     }
     let own = slicer::own_presets();
     let lib = Library::load(own.as_deref());
-    let chosen = slicer::chosen();
     let mut plate = stored_plate(cad).unwrap_or_default();
-    let pick = |kind: Kind, now: &str, last: &str, fallback: &str, machine: Option<&Preset>| -> String {
-        for n in [now, last, fallback] {
-            if !n.is_empty() && lib.find(kind, n).is_some_and(|p| machine.is_none_or(|m| p.fits(m))) {
-                return n.to_string();
-            }
-        }
-        lib.pick(kind, "", machine).map(|p| p.name.clone()).unwrap_or_default()
-    };
-    plate.printer = pick(Kind::Machine, &plate.printer, &chosen.printer, "Generic 220 mm (Marlin)", None);
-    let m = lib.find(Kind::Machine, &plate.printer).cloned();
-    plate.filament = pick(Kind::Filament, &plate.filament, &chosen.filament, "Generic PLA", m.as_ref());
-    plate.process = pick(Kind::Process, &plate.process, &chosen.process, "0.20mm Standard @Generic", m.as_ref());
+    fit_presets(&mut plate, &lib);
     let mut want = want;
     if let Some(b) = &only {
         for s in plate.items.iter_mut().map(|i| &mut i.source).chain(want.iter_mut()).filter(|s| **s == Source::Part) {
@@ -1006,51 +1516,12 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     plate.items.retain(|i| meshes.contains_key(&i.source));
     let key = owner(cad);
     let old = cad.print.take().filter(|w| w.owner == key);
-    let mut ws = PrintWs {
-        open: true,
-        perspective: old.as_ref().map_or(true, |o| o.perspective),
-        owner: key,
-        plate,
-        meshes,
-        sources,
-        whole,
-        assembly,
-        lib,
-        stage: Stage::Prepare,
-        tab: doc::settings::Tab::Quality,
-        advanced: false,
-        search: String::new(),
-        filter: String::new(),
-        selected: vec![],
-        lay_face: false,
-        stand: None,
-        job: None,
-        after: After::Nothing,
-        sliced: None,
-        color_by: ColorBy::Feature,
-        hidden: HashSet::new(),
-        travel: false,
-        layers: (0, 0),
-        moves: usize::MAX,
-        version: 1,
-        path_version: 1,
-        editor: None,
-        save_name: String::new(),
-        missing: false,
-        send: None,
-        device: None,
-        watch: None,
-        reading: None,
-        trays: vec![],
-        drag: None,
-        menu: None,
-        undo: vec![],
-        redo: vec![],
-        dirty: false,
-        fit: true,
-        key: 0,
-        key_of: (0, BTreeMap::new(), vec![]),
-    };
+    let mut ws = PrintWs::blank(key, plate, lib);
+    ws.perspective = old.as_ref().map_or(true, |o| o.perspective);
+    ws.meshes = meshes;
+    ws.sources = sources;
+    ws.whole = whole;
+    ws.assembly = assembly;
     // What was sliced before is kept while it is still what is on the plate.
     if let Some(mut o) = old {
         if let Some(s) = o.sliced.take() {
@@ -1095,6 +1566,24 @@ pub fn enter(cad: &mut Cad, kernel: &mendy_kernel::Kernel, want: Vec<Source>) ->
     // Starts looking for the slicer now, so that it is known by Slice.
     let _ = slicer::found();
     Ok(())
+}
+
+/// The plate's presets: its own when they are there, else the last ones
+/// chosen, else generic ones.
+fn fit_presets(plate: &mut Plate, lib: &Library) {
+    let chosen = slicer::chosen();
+    let pick = |kind: Kind, now: &str, last: &str, fallback: &str, machine: Option<&Preset>| -> String {
+        for n in [now, last, fallback] {
+            if !n.is_empty() && lib.find(kind, n).is_some_and(|p| machine.is_none_or(|m| p.fits(m))) {
+                return n.to_string();
+            }
+        }
+        lib.pick(kind, "", machine).map(|p| p.name.clone()).unwrap_or_default()
+    };
+    plate.printer = pick(Kind::Machine, &plate.printer, &chosen.printer, "Generic 220 mm (Marlin)", None);
+    let m = lib.find(Kind::Machine, &plate.printer).cloned();
+    plate.filament = pick(Kind::Filament, &plate.filament, &chosen.filament, "Generic PLA", m.as_ref());
+    plate.process = pick(Kind::Process, &plate.process, &chosen.process, "0.20mm Standard @Generic", m.as_ref());
 }
 
 /// Pieces as one object, their mesh made when it is not there yet: one
@@ -1174,6 +1663,11 @@ pub fn leave(cad: &mut Cad) {
 pub fn keep_in_document(cad: &mut Cad) {
     let Some(ws) = cad.print.as_mut().filter(|w| w.open && w.dirty) else { return };
     ws.dirty = false;
+    // The tab's plate is its own document, saved as a 3MF.
+    if ws.is_tab() {
+        cad.dirty_file = true;
+        return;
+    }
     let p = ws.plate.clone();
     store_plate(cad, p);
 }
@@ -1183,7 +1677,8 @@ pub fn pivot(cad: &Cad) -> Option<Vec3> {
     let ws = cad.print.as_ref().filter(|w| w.open)?;
     let ([w, d, h], _) = ws.bed();
     let top = ws.plate.items.iter().filter_map(|i| ws.bounds(i)).map(|b| b.1.y).fold(0.0f64, f64::max).min(h);
-    Some(Vec3::new(w as f32 / 2.0, top as f32 / 2.0, -d as f32 / 2.0))
+    let x0 = ws.bed_x(ws.active());
+    Some(Vec3::new((x0 + w / 2.0) as f32, top as f32 / 2.0, -d as f32 / 2.0))
 }
 
 pub fn to_v(p: DVec3) -> Vec3 {
@@ -1282,7 +1777,7 @@ pub struct NozzleMesh;
 #[derive(Default)]
 pub struct Seen {
     plate: u64,
-    bed: Option<[u64; 2]>,
+    bed: Option<[u64; 4]>,
     path: u64,
     cut: Option<(u64, usize, usize, ColorBy, usize)>,
     path_mat: Option<Handle<StandardMaterial>>,
@@ -1352,23 +1847,26 @@ fn plate_mesh(ws: &PrintWs, display: DisplayStyle) -> Mesh {
     mesh
 }
 
-/// The bed: a dark slab under y = 0.
-fn bed_mesh(w: f32, d: f32) -> Mesh {
+/// The beds: dark slabs under y = 0, `pitch` apart.
+fn beds_mesh(w: f32, d: f32, n: usize, pitch: f32) -> Mesh {
     let (top, bottom) = (-0.06f32, -3.0f32);
-    let c = |x: f32, y: f32, z: f32| [x, y, z];
-    let quads: [([[f32; 3]; 4], [f32; 3]); 5] = [
-        ([c(0.0, top, 0.0), c(w, top, 0.0), c(w, top, -d), c(0.0, top, -d)], [0.0, 1.0, 0.0]),
-        ([c(0.0, bottom, 0.0), c(w, bottom, 0.0), c(w, top, 0.0), c(0.0, top, 0.0)], [0.0, 0.0, 1.0]),
-        ([c(w, bottom, -d), c(0.0, bottom, -d), c(0.0, top, -d), c(w, top, -d)], [0.0, 0.0, -1.0]),
-        ([c(0.0, bottom, -d), c(0.0, bottom, 0.0), c(0.0, top, 0.0), c(0.0, top, -d)], [-1.0, 0.0, 0.0]),
-        ([c(w, bottom, 0.0), c(w, bottom, -d), c(w, top, -d), c(w, top, 0.0)], [1.0, 0.0, 0.0]),
-    ];
-    let (mut pos, mut nor, mut idx) = (vec![], vec![], vec![]);
-    for (q, n) in quads {
-        let b = pos.len() as u32;
-        pos.extend(q);
-        nor.extend([n; 4]);
-        idx.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+    let (mut pos, mut nor, mut idx): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u32>) = (vec![], vec![], vec![]);
+    for k in 0..n.max(1) {
+        let x0 = k as f32 * pitch;
+        let c = |x: f32, y: f32, z: f32| [x0 + x, y, z];
+        let quads: [([[f32; 3]; 4], [f32; 3]); 5] = [
+            ([c(0.0, top, 0.0), c(w, top, 0.0), c(w, top, -d), c(0.0, top, -d)], [0.0, 1.0, 0.0]),
+            ([c(0.0, bottom, 0.0), c(w, bottom, 0.0), c(w, top, 0.0), c(0.0, top, 0.0)], [0.0, 0.0, 1.0]),
+            ([c(w, bottom, -d), c(0.0, bottom, -d), c(0.0, top, -d), c(w, top, -d)], [0.0, 0.0, -1.0]),
+            ([c(0.0, bottom, -d), c(0.0, bottom, 0.0), c(0.0, top, 0.0), c(0.0, top, -d)], [-1.0, 0.0, 0.0]),
+            ([c(w, bottom, 0.0), c(w, bottom, -d), c(w, top, -d), c(w, top, 0.0)], [1.0, 0.0, 0.0]),
+        ];
+        for (q, nrm) in quads {
+            let b = pos.len() as u32;
+            pos.extend(q);
+            nor.extend([nrm; 4]);
+            idx.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
     }
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
@@ -1535,12 +2033,12 @@ pub fn sync(
             commands.spawn((Mesh3d(meshes.add(nozzle_mesh())), MeshMaterial3d(mats.add(brass)), Transform::from_translation(tip.map(bed_v).unwrap_or_default()), layer.clone(), Visibility::Hidden, NozzleMesh));
         }
     }
-    // The bed.
+    // The beds.
     let ([w, d, _], _) = ws.bed();
-    let size = [w.to_bits(), d.to_bits()];
+    let size = [w.to_bits(), d.to_bits(), ws.plate.bed_count() as u64, ws.pitch().to_bits()];
     if seen.bed != Some(size) {
         seen.bed = Some(size);
-        let m = bed_mesh(w as f32, d as f32);
+        let m = beds_mesh(w as f32, d as f32, ws.plate.bed_count(), ws.pitch() as f32);
         match bed.single() {
             Ok((_, h)) => {
                 if let Some(mut x) = meshes.get_mut(&h.0) {
@@ -1599,9 +2097,11 @@ pub fn sync(
             commands.entity(e).despawn();
         }
         if let Some(s) = &ws.sliced {
+            // On the bed that was sliced.
+            let on = Transform::from_translation(Vec3::X * ws.sliced_x() as f32);
             for (l, layer_of) in s.path.layers.iter().enumerate() {
                 for m in path_meshes(&s.path.moves[layer_of.start..layer_of.end], ws.color_by, range, &ws.hidden, &s.colours) {
-                    commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone()), Transform::IDENTITY, layer.clone(), Visibility::Hidden, PathChunk { layer: l }));
+                    commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone()), on, layer.clone(), Visibility::Hidden, PathChunk { layer: l }));
                 }
             }
         }
@@ -1628,8 +2128,9 @@ pub fn sync(
         if want_cut.is_some() {
             let m = ws.layer_moves(hi);
             let colours = ws.sliced.as_ref().map(|s| s.colours.clone()).unwrap_or_default();
+            let on = Transform::from_translation(Vec3::X * ws.sliced_x() as f32);
             for mesh in path_meshes(&m[..ws.moves.min(m.len())], ws.color_by, range, &ws.hidden, &colours) {
-                commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), Transform::IDENTITY, layer.clone(), PathCut));
+                commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), on, layer.clone(), PathCut));
             }
         }
     }
@@ -1673,27 +2174,36 @@ pub fn draw(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, mut g: Gizmos<PrintGi
     let y = -0.04;
     let minor = Color::srgb(0.36, 0.37, 0.40);
     let major = Color::srgb(0.5, 0.51, 0.55);
-    let mut x = 0.0;
-    while x <= w + 1e-3 {
-        let c = if (x as i32) % 50 == 0 { major } else { minor };
-        g.line(Vec3::new(x, y, 0.0), Vec3::new(x, y, -d), c);
-        x += 10.0;
+    let several = ws.plate.bed_count() > 1;
+    for k in 0..ws.plate.bed_count() {
+        let x0 = ws.bed_x(k) as f32;
+        let mut x = 0.0;
+        while x <= w + 1e-3 {
+            let c = if (x as i32) % 50 == 0 { major } else { minor };
+            g.line(Vec3::new(x0 + x, y, 0.0), Vec3::new(x0 + x, y, -d), c);
+            x += 10.0;
+        }
+        let mut z = 0.0;
+        while z <= d + 1e-3 {
+            let c = if (z as i32) % 50 == 0 { major } else { minor };
+            g.line(Vec3::new(x0, y, -z), Vec3::new(x0 + w, y, -z), c);
+            z += 10.0;
+        }
+        // The space the printer can reach, faintly; the bed worked on
+        // outlined in blue when there are several.
+        let on = several && k == ws.active();
+        let edge = if on { Color::srgba(0.2, 0.55, 1.0, 0.9) } else { Color::srgba(0.3, 0.35, 0.45, 0.35) };
+        for (a, b) in [((0.0, 0.0), (w, 0.0)), ((w, 0.0), (w, -d)), ((w, -d), (0.0, -d)), ((0.0, -d), (0.0, 0.0))] {
+            g.line(Vec3::new(x0 + a.0, h, a.1), Vec3::new(x0 + b.0, h, b.1), edge);
+            g.line(Vec3::new(x0 + a.0, 0.0, a.1), Vec3::new(x0 + a.0, h, a.1), edge);
+            if on {
+                g.line(Vec3::new(x0 + a.0, 0.05, a.1), Vec3::new(x0 + b.0, 0.05, b.1), edge);
+            }
+        }
+        // The front: an arrow under the bed's front edge.
+        g.line(Vec3::new(x0 + w / 2.0 - 8.0, y, 4.0), Vec3::new(x0 + w / 2.0, y, 10.0), major);
+        g.line(Vec3::new(x0 + w / 2.0 + 8.0, y, 4.0), Vec3::new(x0 + w / 2.0, y, 10.0), major);
     }
-    let mut z = 0.0;
-    while z <= d + 1e-3 {
-        let c = if (z as i32) % 50 == 0 { major } else { minor };
-        g.line(Vec3::new(0.0, y, -z), Vec3::new(w, y, -z), c);
-        z += 10.0;
-    }
-    // The space the printer can reach, faintly.
-    let edge = Color::srgba(0.3, 0.35, 0.45, 0.35);
-    for (a, b) in [((0.0, 0.0), (w, 0.0)), ((w, 0.0), (w, -d)), ((w, -d), (0.0, -d)), ((0.0, -d), (0.0, 0.0))] {
-        g.line(Vec3::new(a.0, h, a.1), Vec3::new(b.0, h, b.1), edge);
-        g.line(Vec3::new(a.0, 0.0, a.1), Vec3::new(a.0, h, a.1), edge);
-    }
-    // The front: an arrow under the bed's front edge.
-    g.line(Vec3::new(w / 2.0 - 8.0, y, 4.0), Vec3::new(w / 2.0, y, 10.0), major);
-    g.line(Vec3::new(w / 2.0 + 8.0, y, 4.0), Vec3::new(w / 2.0, y, 10.0), major);
     if ws.stage == Stage::Prepare || ws.sliced.is_none() {
         for item in &ws.plate.items {
             let picked = ws.selected.contains(&item.id);
@@ -1711,8 +2221,9 @@ pub fn draw(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, mut g: Gizmos<PrintGi
     if ws.travel {
         let m = ws.layer_moves(ws.layers.1);
         let c = Color::srgba(0.2, 0.3, 0.9, 0.8);
+        let on = Vec3::X * ws.sliced_x() as f32;
         for t in m[..ws.moves.min(m.len())].iter().filter(|m| m.feature == Feature::Travel) {
-            g.line(bed_v(t.from), bed_v(t.to), c);
+            g.line(bed_v(t.from) + on, bed_v(t.to) + on, c);
         }
     }
 }
@@ -1722,7 +2233,8 @@ pub fn bed_view(ws: &PrintWs, vp: Vec2) -> (Vec3, Quat, f32) {
     let ([w, d, h], _) = ws.bed();
     let rot = Quat::from_rotation_x(-32f32.to_radians());
     let top = ws.plate.items.iter().filter_map(|i| ws.bounds(i)).map(|b| b.1.y).fold(10.0f64, f64::max).min(h) as f32;
-    let (t, s) = crate::camera::fit_scale(Vec3::new(0.0, 0.0, -d as f32), Vec3::new(w as f32, top, 0.0), rot, vp);
+    let x0 = ws.bed_x(ws.active()) as f32;
+    let (t, s) = crate::camera::fit_scale(Vec3::new(x0, 0.0, -d as f32), Vec3::new(x0 + w as f32, top, 0.0), rot, vp);
     (t, rot, s * 1.08)
 }
 

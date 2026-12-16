@@ -303,12 +303,16 @@ pub struct Input {
     pub origin: [f64; 2],
     /// Of the plate and settings, to know later if it is out of date.
     pub key: u64,
+    /// Which bed it is.
+    pub bed: usize,
 }
 
 /// What came of it.
 #[derive(Clone, Debug)]
 pub struct Sliced {
     pub key: u64,
+    /// The bed sliced.
+    pub bed: usize,
     pub gcode: Option<PathBuf>,
     /// The sliced project (`.gcode.3mf`), when it was asked for.
     pub gcode_3mf: Option<PathBuf>,
@@ -495,7 +499,7 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     };
     if !input.slice {
         let _ = std::fs::remove_dir_all(&dir);
-        return Ok(Sliced { key: input.key, gcode: None, gcode_3mf: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone(), tools: vec![] });
+        return Ok(Sliced { key: input.key, bed: input.bed, gcode: None, gcode_3mf: None, path: Default::default(), stats: None, project, features: vec![], ranges: vec![], colours: input.colours.clone(), tools: vec![] });
     }
     tell("Reading the G-code");
     let g = out.join("plate_1.gcode");
@@ -515,7 +519,7 @@ pub fn run(s: &Slicer, input: Input, stop: &AtomicBool, told: &Mutex<String>) ->
     let ranges = super::ColorBy::ALL.iter().map(|c| path.range(|m| c.of(m))).collect();
     let gcode_3mf = Some(out.join("project.3mf")).filter(|p| input.gcode_3mf && p.is_file());
     let tools = path.layer_tools();
-    Ok(Sliced { key: input.key, gcode: Some(g), gcode_3mf, path, stats, project, features, ranges, colours: input.colours.clone(), tools })
+    Ok(Sliced { key: input.key, bed: input.bed, gcode: Some(g), gcode_3mf, path, stats, project, features, ranges, colours: input.colours.clone(), tools })
 }
 
 /// A short word on what the slicer is doing, from its notes.

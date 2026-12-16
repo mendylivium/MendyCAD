@@ -8,6 +8,7 @@ mod capture;
 mod commands;
 mod compact;
 mod config_ui;
+mod contours;
 mod donate;
 mod drawing;
 mod equations_ui;

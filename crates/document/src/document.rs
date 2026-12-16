@@ -198,6 +198,10 @@ pub struct ExtrudeParams {
     /// Surface); less than 0 goes beyond it.
     #[serde(default)]
     pub up_to_offset: f64,
+    /// Selected Contours: a point of the sketch in each area picked. None:
+    /// the whole sketch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contours: Vec<[f64; 2]>,
 }
 
 fn yes() -> bool {
@@ -206,7 +210,7 @@ fn yes() -> bool {
 
 impl Default for ExtrudeParams {
     fn default() -> Self {
-        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0 }
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0, contours: vec![] }
     }
 }
 
@@ -364,6 +368,9 @@ pub struct RevolveMore {
     /// Thin Feature: a wall along the sketch.
     #[serde(default)]
     pub thin: Option<Thin>,
+    /// Selected Contours, as in Extrude.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contours: Vec<[f64; 2]>,
 }
 
 impl RevolveMore {
@@ -950,20 +957,46 @@ impl Document {
 
     /// Delete a feature and everything that depends on it.
     pub fn delete(&mut self, id: FeatureId) -> Vec<String> {
-        let mut doomed = vec![id];
-        // Consumed sketch goes with its feature, like SolidWorks offers.
-        // Only when nothing else uses it: deleting a sketch that another
-        // feature still needs would take that feature, and the model, along.
+        self.delete_opts(&[id], true, true)
+    }
+
+    /// What deleting `ids` takes along: the absorbed sketches (used by
+    /// nothing else) and the child features, in that order, each only when
+    /// asked for.
+    pub fn going_with(&self, ids: &[FeatureId], absorbed: bool, children: bool) -> (Vec<FeatureId>, Vec<FeatureId>) {
+        let mut doomed: Vec<FeatureId> = ids.iter().copied().filter(|id| self.get(*id).is_some()).collect();
+        let mut taken = vec![];
+        // A consumed sketch goes with its feature only when nothing else
+        // uses it: deleting a sketch that another feature still needs would
+        // take that feature, and the model, along.
         let mut i = 0;
-        while i < doomed.len() {
+        while absorbed && i < doomed.len() {
             for s in self.get(doomed[i]).map(|f| f.kind.inputs()).unwrap_or_default() {
                 let shared = self.features.iter().any(|f| !doomed.contains(&f.id) && f.id != s && f.kind.inputs().contains(&s));
                 if !doomed.contains(&s) && !shared {
                     doomed.push(s);
+                    taken.push(s);
                 }
             }
             i += 1;
         }
+        let before = doomed.len();
+        if children {
+            self.add_children(&mut doomed);
+        }
+        (taken, doomed[before..].to_vec())
+    }
+
+    /// Delete features. Absorbed: with the sketches only they use.
+    /// Children: with the features built on them (else those are left to
+    /// fail, and show why).
+    pub fn delete_opts(&mut self, ids: &[FeatureId], absorbed: bool, children: bool) -> Vec<String> {
+        let (taken, kids) = self.going_with(ids, absorbed, children);
+        let doomed: Vec<FeatureId> = ids.iter().copied().chain(taken).chain(kids).collect();
+        self.remove(doomed)
+    }
+
+    fn add_children(&self, doomed: &mut Vec<FeatureId>) {
         loop {
             let before = doomed.len();
             for f in &self.features {
@@ -989,6 +1022,9 @@ impl Document {
                 break;
             }
         }
+    }
+
+    fn remove(&mut self, doomed: Vec<FeatureId>) -> Vec<String> {
         let names = self.features.iter().filter(|f| doomed.contains(&f.id)).map(|f| f.name.clone()).collect();
         for f in self.features.iter_mut() {
             match &mut f.kind {

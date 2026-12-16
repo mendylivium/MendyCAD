@@ -2191,7 +2191,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                     return Err(format!("axis_line {n} is not a line of the sketch: give the number create_sketch gave the line (drawn[].entities, from 0)."));
                 }
             }
-            FeatureKind::Revolve { sketch: sketch(cad, a)?, cut: flag(a, "cut"), angle_deg: or(a, "angle_deg", 360.0)?, axis, reverse: flag(a, "reverse"), mid_plane: false, edge_axis: None, more: RevolveMore { angle2_deg, thin } }
+            FeatureKind::Revolve { sketch: sketch(cad, a)?, cut: flag(a, "cut"), angle_deg: or(a, "angle_deg", 360.0)?, axis, reverse: flag(a, "reverse"), mid_plane: false, edge_axis: None, more: RevolveMore { angle2_deg, thin, ..Default::default() } }
         }
         "fillet" | "chamfer" => {
             let (edges, faces) = (all_of(cad, &a["edges"], edge_at)?, all_of(cad, &a["faces"], face_at)?);

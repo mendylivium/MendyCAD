@@ -34,6 +34,13 @@ pub fn printing(_cad: &Cad) -> bool {
     false
 }
 
+/// No 3D Printing tab here: a 3MF opens as parts.
+pub fn open_project(_cad: &mut Cad, _name: &str, _path: Option<std::path::PathBuf>, _bytes: &[u8]) -> bool {
+    false
+}
+
+pub fn save_project(_cad: &mut Cad, _save_as: bool) {}
+
 /// Post Process ▸ 3D Printing: the model is saved as a 3MF once it is built.
 pub fn request(cad: &mut Cad, sources: Vec<Source>) {
     cad.print_req = Some(sources);

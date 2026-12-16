@@ -1860,6 +1860,19 @@ fn crosses_itself(regions: &[Region]) -> Result<(), String> {
     Ok(())
 }
 
+/// The regions of a sketch for Extrude or Revolve: the areas picked in
+/// Selected Contours, or else the whole sketch, which must then not have
+/// loops that cross one another.
+fn profile_regions(s: &Sketch, contours: &[[f64; 2]]) -> Result<Vec<Region>, String> {
+    if !contours.is_empty() {
+        return profile::selected_regions(s, contours);
+    }
+    if let Some(p) = profile::contours_cross_holes(s) {
+        return Err(format!("Contours of the sketch cross at ({:.2}, {:.2}). Pick the areas to use in Selected Contours.", p.x, p.y));
+    }
+    Ok(profile::regions(s))
+}
+
 fn thin_regions(s: &Sketch, regions: Vec<Region>, t: &Thin) -> Result<Vec<Region>, String> {
     let (lo, hi) = if t.mid_plane {
         (-t.thickness / 2.0, t.thickness / 2.0)
@@ -2116,7 +2129,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
         FeatureKind::Extrude { sketch, cut, params } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
             let frame = frame.offset(params.start_offset);
-            let mut regions = profile::regions(s);
+            let mut regions = profile_regions(s, &params.contours)?;
             if let Some(t) = params.thin {
                 regions = thin_regions(s, regions, &t)?;
             }
@@ -2238,8 +2251,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             };
             // A thin feature is a wall along the sketch, open or closed.
             let regions = match more.thin {
-                Some(t) => thin_regions(s, profile::regions(s), &t)?,
-                None => profile::regions(closed.as_ref().unwrap_or(s)),
+                Some(t) => thin_regions(s, profile_regions(s, &more.contours)?, &t)?,
+                None => profile_regions(closed.as_ref().unwrap_or(s), &more.contours)?,
             };
             if regions.is_empty() {
                 return Err(open_ends_message(s));

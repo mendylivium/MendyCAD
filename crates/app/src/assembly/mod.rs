@@ -641,6 +641,42 @@ impl Asm {
         }
     }
 
+    /// What a reference of a mate is in the view: a face, an edge, a plane
+    /// or the component.
+    fn sel_of(&self, r: &MateRef) -> Option<Sel> {
+        let Some(c) = r.comp else {
+            return match r.geo {
+                Geo::Plane(p) => Some(Sel::Plane(p)),
+                _ => Some(Sel::Origin),
+            };
+        };
+        let span = self.spans.iter().find(|s| s.comp == c);
+        let out = span.and_then(|s| self.shape(s.part));
+        match (&r.geo, span, out) {
+            (Geo::Plane(p), ..) => Some(Sel::CompPlane(c, *p)),
+            (Geo::Origin, ..) => Some(Sel::Comp(c)),
+            (Geo::Face(f), Some(s), Some(out)) => find_face(out, f).map(|i| Sel::Face(s.face + i)),
+            (Geo::Edge(e) | Geo::Vertex(e, _), Some(s), Some(out)) => {
+                let hit = find_edge(out, e)?;
+                out.edges.iter().position(|x| std::ptr::eq(x, hit)).map(|i| Sel::Edge(s.edge + i))
+            }
+            _ => Some(Sel::Comp(c)),
+        }
+    }
+
+    /// The faces, edges, planes and components of the mates selected or
+    /// pointed at in the tree, to light them in the view: (what, pointed at).
+    pub fn mates_lit(&self, selection: &[Sel], hover: Option<Sel>) -> Vec<(Sel, bool)> {
+        let mut out = vec![];
+        let ids = selection.iter().map(|s| (s, false)).chain(hover.as_ref().map(|s| (s, true)));
+        for (s, hot) in ids {
+            let Sel::Mate(id) = s else { continue };
+            let Some(m) = self.a.mates.iter().find(|m| m.id == *id) else { continue };
+            out.extend(m.refs().iter().filter_map(|r| self.sel_of(r)).map(|x| (x, hot)));
+        }
+        out
+    }
+
     /// The components 3D Printing prints from the popup of `comp`: those of
     /// what is selected (in the tree, or faces and bodies picked in the
     /// model) when it is one of them, else it alone.

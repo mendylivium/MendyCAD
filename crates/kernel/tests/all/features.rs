@@ -234,8 +234,8 @@ fn ring() -> Sketch {
 }
 #[test] fn revolve_two_directions() {
     let full = PI * 75. * 20.;
-    vol(&revolve_doc(ring(), 90., RevolveMore { angle2_deg: Some(90.), thin: None }, false), full / 2.);
-    vol(&revolve_doc(ring(), 60., RevolveMore { angle2_deg: Some(30.), thin: None }, false), full / 4.);
+    vol(&revolve_doc(ring(), 90., RevolveMore { angle2_deg: Some(90.), thin: None, contours: vec![] }, false), full / 2.);
+    vol(&revolve_doc(ring(), 60., RevolveMore { angle2_deg: Some(30.), thin: None, contours: vec![] }, false), full / 4.);
 }
 #[test] fn revolve_thin() {
     // An open line, made a wall of 1 mm around x = 5: a tube.
@@ -244,7 +244,7 @@ fn ring() -> Sketch {
     s.add_line(p, q, false);
     let (a, b) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::new(0., 10.)));
     s.add_line(a, b, true);
-    vol(&revolve_doc(s, 360., RevolveMore { angle2_deg: None, thin: Some(Thin { thickness: 1., mid_plane: true, reverse: false }) }, false), PI * (5.5f64.powi(2) - 4.5f64.powi(2)) * 20.);
+    vol(&revolve_doc(s, 360., RevolveMore { angle2_deg: None, thin: Some(Thin { thickness: 1., mid_plane: true, reverse: false }), contours: vec![] }, false), PI * (5.5f64.powi(2) - 4.5f64.powi(2)) * 20.);
 }
 #[test] fn patterns_skip_instances() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);

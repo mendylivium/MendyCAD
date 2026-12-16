@@ -32,6 +32,15 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         }
         return;
     }
+    // Areas of the sketch for Selected Contours take the pointer first.
+    if crate::contours::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left)) {
+        cad.hover = None;
+        return;
+    }
+    if cad.contour_hot.is_some() {
+        cad.hover = None;
+        return;
+    }
     let waiting = waiting_for_plane(&cad);
     let hit = pick_part(&cad, &vi, cur, waiting);
     cad.hover = hit;
@@ -359,9 +368,8 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         }
     } else if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
         let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
-        let names = commands::delete_features(&mut cad, &feats);
-        if !names.is_empty() {
-            cad.set_status(format!("Deleted: {}", names.join(", ")));
+        if cad.confirm_delete.is_none() {
+            commands::ask_delete(&mut cad, feats);
         }
     }
     if keys.just_pressed(KeyCode::KeyZ) {

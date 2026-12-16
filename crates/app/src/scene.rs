@@ -283,6 +283,13 @@ pub fn sync_meshes(
                 faces.push((f, rgba(crate::prefs::select(), 0.45)));
             }
         }
+        // The faces of a mate selected or pointed at in the tree.
+        let mates = crate::view::mate_lit(&cad);
+        for (m, hot) in &mates {
+            if let Sel::Face(f) = m {
+                faces.push((*f, if *hot { rgba(crate::prefs::hover(), 0.5) } else { rgba(crate::prefs::select(), 0.45) }));
+            }
+        }
         if let Some(Sel::Face(f)) = cad.hover {
             if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| matches!(s.tool, SketchTool::Convert | SketchTool::Offset)) {
                 faces.push((f, rgba(crate::prefs::hover(), 0.35)));
@@ -292,6 +299,11 @@ pub fn sync_meshes(
         let mut comps: Vec<(u32, [f32; 4])> = cad.selection.iter().filter_map(|s| if let Sel::Comp(c) = s { Some((*c, rgba(crate::prefs::select(), 0.45))) } else { None }).collect();
         if let Some(Sel::Comp(c)) = cad.hover {
             comps.push((c, rgba(crate::prefs::hover(), 0.35)));
+        }
+        for (m, hot) in &mates {
+            if let Sel::Comp(c) = m {
+                comps.push((*c, if *hot { rgba(crate::prefs::hover(), 0.35) } else { rgba(crate::prefs::select(), 0.45) }));
+            }
         }
         let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter(|_| cad.look_edit.is_none()).filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(crate::prefs::select(), 0.45))) } else { None }).collect();
         if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
@@ -372,6 +384,7 @@ pub fn sync_meshes(
     if let Ok(h) = planes.single() {
         let waiting = waiting_for_plane(&cad);
         let vp = visible_planes(&cad, waiting);
+        let mates = crate::view::mate_lit(&cad);
         // The sketch being edited: its closed contours are filled, as in
         // SolidWorks, so that it shows when a contour is closed.
         let fill_of = cad.sketch.as_ref().and_then(|s| cad.doc.sketch(s.feature).map(|sk| (sk, s.frame)));
@@ -387,15 +400,21 @@ pub fn sync_meshes(
             (sk.texts.len(), f.origin.x.to_bits(), f.origin.z.to_bits()).hash(&mut h);
             h.finish()
         });
-        let key = format!("{:?}{:?}{:?}{}{:?}", vp.iter().map(|p| (p.0, p.2 as i32)).collect::<Vec<_>>(), cad.hover, cad.selection, cad.out_version, fill_key);
+        // Areas of a sketch being picked for Selected Contours.
+        let areas_of = crate::contours::picking(&cad)
+            .then(|| crate::contours::picks(&cad))
+            .flatten()
+            .and_then(|(id, picks)| cad.contour_areas.as_ref().filter(|a| a.0 == id).and_then(|a| cad.out.frames.get(&id).map(|f| (a.2.clone(), a.1, *f, picks.to_vec()))));
+        let areas_key = areas_of.as_ref().map(|(_, k, _, picks)| (*k, format!("{picks:?}"), cad.contour_hot));
+        let key = format!("{:?}{:?}{:?}{}{:?}{:?}", vp.iter().map(|p| (p.0, p.2 as i32)).collect::<Vec<_>>(), cad.hover, cad.selection, cad.out_version, fill_key, areas_key);
         if key != cache.planes_key {
             cache.planes_key = key;
             let mut pos: Vec<[f32; 3]> = vec![];
             let mut col: Vec<[f32; 4]> = vec![];
             for (sel, f, ext) in vp {
-                let c = if cad.is_selected(sel) {
+                let c = if crate::view::lit(&cad, &mates, sel) == Some(false) {
                     rgba(crate::prefs::select(), 0.25)
-                } else if cad.hover == Some(sel) {
+                } else if crate::view::lit(&cad, &mates, sel) == Some(true) {
                     rgba(crate::prefs::hover(), 0.22)
                 } else {
                     rgba(Color::srgb(0.55, 0.72, 0.95), 0.16)
@@ -409,8 +428,33 @@ pub fn sync_meshes(
             }
             if let Some((sk, f)) = fill_of {
                 let c = rgba(Color::srgb(0.55, 0.62, 0.78), 0.28);
-                for r in mendy_document::profile::regions(sk) {
+                // Where contours cross, each area they bound is filled.
+                let regions = if mendy_document::profile::contours_cross(sk).is_some() {
+                    let a = mendy_document::profile::Areas::of(sk);
+                    (0..a.len()).map(|k| a.region(k)).collect()
+                } else {
+                    mendy_document::profile::regions(sk)
+                };
+                for r in regions {
                     for t in mendy_document::profile::fill_triangles(&r) {
+                        for p in t {
+                            pos.push(f.to_world(p).as_vec3().to_array());
+                            col.push(c);
+                        }
+                    }
+                }
+            }
+            if let Some((a, _, f, picks)) = &areas_of {
+                let picked = crate::contours::picked(a, picks);
+                for k in 0..a.len() {
+                    let c = if picked.contains(&k) {
+                        rgba(crate::prefs::select(), 0.45)
+                    } else if cad.contour_hot == Some(k) {
+                        rgba(crate::prefs::hover(), 0.35)
+                    } else {
+                        rgba(Color::srgb(0.55, 0.62, 0.78), 0.18)
+                    };
+                    for t in mendy_document::profile::fill_triangles(&a.region(k)) {
                         for p in t {
                             pos.push(f.to_world(p).as_vec3().to_array());
                             col.push(c);
@@ -648,6 +692,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     if let Some(Sel::Edge(e)) = cad.hover {
         hl_edges.push((e, crate::prefs::hover()));
     }
+    for (m, hot) in crate::view::mate_lit(&cad) {
+        if let Sel::Edge(e) = m {
+            hl_edges.push((e, if hot { crate::prefs::hover() } else { crate::prefs::select() }));
+        }
+    }
     if let Some(Sel::Face(f)) = cad.hover {
         let _ = f;
     }
@@ -670,10 +719,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
 
     // Planes outlines + names drawn in UI overlay.
     let waiting = waiting_for_plane(&cad);
+    let mates = crate::view::mate_lit(&cad);
     for (sel, f, ext) in visible_planes(&cad, waiting) {
-        let c = if cad.is_selected(sel) {
+        let c = if crate::view::lit(&cad, &mates, sel) == Some(false) {
             crate::prefs::select()
-        } else if cad.hover == Some(sel) {
+        } else if crate::view::lit(&cad, &mates, sel) == Some(true) {
             crate::prefs::hover()
         } else {
             Color::srgb(0.35, 0.5, 0.75)

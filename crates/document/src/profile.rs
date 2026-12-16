@@ -12,6 +12,9 @@ use std::f64::consts::TAU;
 
 use crate::sketch::{EntityKind, Sketch, angle_of};
 
+mod areas;
+pub use areas::{Areas, contours_cross, contours_cross_holes, selected_regions};
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seg {
     Line(DVec2, DVec2),
@@ -186,8 +189,9 @@ pub fn loop_polygon(l: &Loop) -> Vec<DVec2> {
     out
 }
 
-/// Extract closed regions from all non-construction sketch geometry.
-pub fn regions(s: &Sketch) -> Vec<Region> {
+/// The closed loops of the sketch: outer boundaries of its connected
+/// lines and arcs, circles, closed curves and text.
+fn loops_of(s: &Sketch) -> Vec<Loop> {
     let tol = 1e-6;
     let mut verts: Vec<DVec2> = vec![];
     let vid = |p: DVec2, verts: &mut Vec<DVec2>| -> usize {
@@ -363,7 +367,21 @@ pub fn regions(s: &Sketch) -> Vec<Region> {
     }
 
     loops.extend(s.text_loops());
+    loops
+}
 
+/// Extract closed regions from all non-construction sketch geometry.
+pub fn regions(s: &Sketch) -> Vec<Region> {
+    nest(loops_of(s))
+}
+
+/// How many loops each loop lies in.
+fn depths(polys: &[Vec<DVec2>]) -> Vec<usize> {
+    (0..polys.len()).map(|i| (0..polys.len()).filter(|&k| k != i && point_in_poly(polys[i][0], &polys[k]) && signed_area(&polys[k]).abs() > signed_area(&polys[i]).abs()).count()).collect()
+}
+
+/// Loops nested at even depth are solids, at odd depth holes.
+fn nest(loops: Vec<Loop>) -> Vec<Region> {
     // Nesting.
     let polys: Vec<Vec<DVec2>> = loops.iter().map(loop_polygon).collect();
     let probe: Vec<DVec2> = polys
@@ -374,10 +392,8 @@ pub fn regions(s: &Sketch) -> Vec<Region> {
             if point_in_poly(c, p) { c } else { p[0] + (p[1 % p.len()] - p[0]) * 0.5 }
         })
         .collect();
-    let depth: Vec<usize> = (0..loops.len())
-        .map(|i| (0..loops.len()).filter(|&k| k != i && point_in_poly(polys[i][0], &polys[k]) && signed_area(&polys[k]).abs() > signed_area(&polys[i]).abs()).count())
-        .collect();
     let _ = probe;
+    let depth = depths(&polys);
     let mut out = vec![];
     for i in 0..loops.len() {
         if depth[i] % 2 != 0 {
