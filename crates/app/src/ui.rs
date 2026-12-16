@@ -1766,6 +1766,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             (!mine.is_empty()).then(|| format!("Equation error: {}", mine.iter().map(|e| e.as_str()).collect::<Vec<_>>().join("\n")))
         });
         let name = if f.suppressed { format!("{} (suppressed)", f.name) } else { f.name.clone() };
+        let name = match definition(cad, f.id) {
+            Some(mark) => format!("{mark} {name}"),
+            None => name,
+        };
         let editing = cad.sketch.as_ref().is_some_and(|s| s.feature == f.id);
         let label = if editing { format!("{name}  (editing)") } else { name };
         if cad.rename.as_ref().is_some_and(|r| r.0 == f.id) {
@@ -1991,6 +1995,29 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         cad.hover = Some(h);
     } else if matches!(cad.hover, Some(Sel::Feature(_)) | Some(Sel::Plane(_))) && !ui.ui_contains_pointer() {
         // keep viewport-driven hover
+    }
+}
+
+/// What the tree shows before a sketch's name: (-) under defined, (+) over
+/// defined, (?) not solved; nothing when fully defined. A sketch not solved
+/// since it was opened is solved once, in a copy, for its report only: its
+/// points stay where they were saved.
+fn definition(cad: &mut Cad, id: FeatureId) -> Option<&'static str> {
+    let sk = cad.doc.sketch(id)?;
+    if sk.report.point_defined.is_empty() {
+        let mut copy = sk.clone();
+        copy.solve();
+        let report = copy.report;
+        if let Some(s) = cad.doc.sketch_mut(id) {
+            s.report = report;
+        }
+    }
+    let r = &cad.doc.sketch(id)?.report;
+    match r.state {
+        DefinitionState::OverDefined => Some("(+)"),
+        _ if !r.converged => Some("(?)"),
+        DefinitionState::UnderDefined => Some("(-)"),
+        DefinitionState::FullyDefined => None,
     }
 }
 
