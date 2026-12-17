@@ -508,12 +508,41 @@ pub struct ConfirmDelete {
     pub children: bool,
 }
 
+/// Components dragged in an assembly, each drawn by itself and moved as a
+/// whole: the picture is not put together again for each move of the mouse.
+pub struct Moving {
+    /// A new one for each drag: its pieces are made again.
+    pub id: u64,
+    pub comps: Vec<MovingComp>,
+}
+
+/// One component in [`Moving`]: its part of `Cad::out`, and how it has
+/// moved since `out` was made (turn, then shift).
+pub struct MovingComp {
+    pub comp: u32,
+    pub verts: std::ops::Range<usize>,
+    pub tris: std::ops::Range<usize>,
+    pub edges: std::ops::Range<usize>,
+    pub faces: std::ops::Range<usize>,
+    pub delta: (DQuat, DVec3),
+}
+
+pub fn next_moving() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Resource)]
 pub struct Cad {
     pub doc: Document,
     pub out: BuildOutput,
     /// Bumped whenever `out` changes.
     pub out_version: u64,
+    /// Boxes over `out` for picking, made again when `out` changes.
+    pub pick_index: crate::view::PickCache,
+    /// Components dragged in an assembly, drawn moved as pieces until the
+    /// drag ends (`out` stays where they were before it).
+    pub moving: Option<Moving>,
     /// Bumped when the bodies shown change (not when only a sketch did), so
     /// the viewport re-uploads meshes, shadows and the like.
     pub shape_version: u64,
@@ -814,6 +843,8 @@ impl Default for Cad {
             doc: Document { units: crate::prefs::get().units, color: crate::prefs::get().part, ..Document::new("Part1") },
             out: BuildOutput::default(),
             out_version: 0,
+            pick_index: Default::default(),
+            moving: None,
             shape_version: 0,
             shape_key: 0,
             needs_rebuild: true,

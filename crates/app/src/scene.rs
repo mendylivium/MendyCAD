@@ -2,7 +2,9 @@
 //! sketch geometry.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::gizmos::config::{GizmoConfigGroup, GizmoConfigStore, GizmoLineStyle};
+use bevy::gizmos::config::{DefaultGizmoConfigGroup, GizmoConfigGroup, GizmoConfigStore, GizmoLineStyle};
+use bevy::gizmos::retained::Gizmo;
+use bevy::gizmos::GizmoAsset;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EntityKind, OffsetItem, Sketch, angle_of};
@@ -54,16 +56,28 @@ pub struct SeeThroughMesh;
 #[derive(Component)]
 pub struct SpringMesh;
 
+/// The model's edges, kept on the GPU and made again only when they change
+/// (drawn a frame at a time, they were all sent again for every frame).
+#[derive(Component)]
+pub struct EdgeLines;
+/// A component dragged in an assembly, drawn by itself: its faces or its
+/// edges, the `n`th of [`crate::state::Moving::comps`].
+#[derive(Component)]
+pub struct MovingPiece(usize);
+
 #[derive(Resource, Default)]
 pub struct SceneCache {
     body_version: u64,
     preview_version: u64,
     highlight_key: u64,
     planes_key: String,
+    /// The first and last face lit, when the lit faces were made.
+    highlight_faces: Option<(usize, usize)>,
 }
 
-pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut store: ResMut<GizmoConfigStore>) {
+pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut store: ResMut<GizmoConfigStore>, mut lines: ResMut<Assets<GizmoAsset>>) {
     let empty = || non_empty(Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()));
+    commands.spawn((Gizmo { handle: lines.add(GizmoAsset::new()), line_config: default(), depth_bias: -0.00001 }, EdgeLines));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
         MeshMaterial3d(mats.add(StandardMaterial { base_color: BODY, perceptual_roughness: 0.45, metallic: 0.05, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
@@ -149,6 +163,158 @@ pub fn sync_springs(cad: Res<Cad>, mut seen: Local<u64>, mut q: Query<(&Mesh3d, 
     }
 }
 
+/// The model edges drawn in this style by [`sync_edges`] (the others are drawn
+/// a frame at a time: dashes that follow the zoom, and wireframe on top).
+fn kept_edges(cad: &Cad) -> bool {
+    cad.moving.is_none() && matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::HiddenRemoved | DisplayStyle::HiddenVisible)
+}
+
+/// Lines kept on the GPU drawn as the frame-at-a-time model edges are:
+/// their width, and how far in front of the faces.
+fn like_edges(g: &mut Mut<Gizmo>, store: &GizmoConfigStore) {
+    let (cfg, _) = store.config::<DefaultGizmoConfigGroup>();
+    if g.depth_bias != cfg.depth_bias || g.line_config.width != cfg.line.width || g.line_config.perspective != cfg.line.perspective {
+        g.depth_bias = cfg.depth_bias;
+        g.line_config = cfg.line.clone();
+    }
+}
+
+/// The model edges, made again only when the model, the style, what is
+/// hidden or the edge color changed.
+pub fn sync_edges(cad: Res<Cad>, store: Res<GizmoConfigStore>, mut lines: ResMut<Assets<GizmoAsset>>, mut q: Query<&mut Gizmo, With<EdgeLines>>, mut key: Local<u64>) {
+    let Ok(mut g) = q.single_mut() else { return };
+    like_edges(&mut g, &store);
+    let kept = kept_edges(&cad);
+    let col = crate::prefs::edge();
+    let k = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (cad.uid, cad.out_version, kept, cad.eval.version, cad.eval.section.is_some(), &cad.hidden).hash(&mut h);
+        col.to_srgba().to_f32_array().map(f32::to_bits).hash(&mut h);
+        h.finish()
+    };
+    if *key == k {
+        return;
+    }
+    *key = k;
+    let mut a = GizmoAsset::new();
+    if kept {
+        let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
+        for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
+            a.linestrip(e.points.iter().map(|p| p.as_vec3()), col);
+        }
+    }
+    if let Some(mut x) = lines.get_mut(&g.handle) {
+        *x = a;
+    }
+}
+
+/// Components dragged in an assembly: each drawn by itself, made once when
+/// the drag starts and then only moved; the lit faces move with the
+/// component they are on.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_moving(
+    cad: Res<Cad>,
+    cache: Res<SceneCache>,
+    store: Res<GizmoConfigStore>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut lines: ResMut<Assets<GizmoAsset>>,
+    body: Query<&MeshMaterial3d<StandardMaterial>, With<BodyMesh>>,
+    mut pieces: Query<(Entity, &MovingPiece, &mut Transform, Option<&mut Gizmo>), Without<HighlightMesh>>,
+    mut lit: Query<(&mut Transform, &mut Visibility), (With<HighlightMesh>, Without<MovingPiece>)>,
+    mut made: Local<u64>,
+) {
+    let place = |d: &(DQuat, DVec3)| Transform { translation: d.1.as_vec3(), rotation: d.0.as_quat(), ..default() };
+    let Some(m) = &cad.moving else {
+        if *made != 0 {
+            *made = 0;
+            for (e, ..) in &pieces {
+                commands.entity(e).despawn();
+            }
+        }
+        if let Ok((mut t, mut v)) = lit.single_mut() {
+            if *t != Transform::IDENTITY {
+                *t = Transform::IDENTITY;
+            }
+            if *v != Visibility::Inherited {
+                *v = Visibility::Inherited;
+            }
+        }
+        return;
+    };
+    if *made != m.id {
+        *made = m.id;
+        for (e, ..) in &pieces {
+            commands.entity(e).despawn();
+        }
+        let material = body.single().ok().cloned();
+        let col = crate::prefs::edge();
+        let out = &cad.out;
+        let colored = cad.tint.len() == out.mesh.tri_face.len();
+        for (n, mc) in m.comps.iter().enumerate() {
+            let at = place(&mc.delta);
+            let v0 = mc.verts.start as u32;
+            let tris: Vec<usize> = mc.tris.clone().filter(|t| !out.faces.get(out.mesh.tri_face[*t]).is_some_and(|f| cad.body_hidden(f.solid))).filter(|t| out.mesh.indices[t * 3..t * 3 + 3].iter().all(|i| mc.verts.contains(&(*i as usize)))).collect();
+            if let (false, Some(material)) = (tris.is_empty(), &material) {
+                let sub = RenderMesh {
+                    positions: out.mesh.positions[mc.verts.clone()].to_vec(),
+                    normals: out.mesh.normals[mc.verts.clone()].to_vec(),
+                    indices: tris.iter().flat_map(|t| out.mesh.indices[t * 3..t * 3 + 3].iter().map(|i| i - v0)).collect(),
+                    tri_face: tris.iter().map(|t| out.mesh.tri_face[*t]).collect(),
+                };
+                let mesh = if colored {
+                    let colors: Vec<[f32; 4]> = tris.iter().map(|t| cad.tint[*t]).collect();
+                    indexed_colored(&sub, None, &colors).unwrap_or_else(|| {
+                        let all: Vec<usize> = (0..colors.len()).collect();
+                        let mut mesh = to_bevy_mesh(&sub, Some(&all), None);
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.iter().flat_map(|c| [*c; 3]).collect::<Vec<[f32; 4]>>());
+                        mesh
+                    })
+                } else {
+                    to_bevy_mesh(&sub, None, None)
+                };
+                commands.spawn((Mesh3d(meshes.add(mesh)), material.clone(), at, MovingPiece(n)));
+            }
+            if cad.display == DisplayStyle::ShadedEdges {
+                let mut a = GizmoAsset::new();
+                for e in out.edges[mc.edges.clone()].iter().filter(|e| !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
+                    // Where they were shown; the piece's place moves them.
+                    a.linestrip(e.points.iter().map(|p| p.as_vec3()), col);
+                }
+                let (cfg, _) = store.config::<DefaultGizmoConfigGroup>();
+                commands.spawn((Gizmo { handle: lines.add(a), line_config: cfg.line.clone(), depth_bias: cfg.depth_bias }, at, MovingPiece(n)));
+            }
+        }
+    }
+    for (_, p, mut t, g) in &mut pieces {
+        if let Some(mc) = m.comps.get(p.0) {
+            let want = place(&mc.delta);
+            if *t != want {
+                *t = want;
+            }
+        }
+        if let Some(mut g) = g {
+            like_edges(&mut g, &store);
+        }
+    }
+    // The lit faces: with their component, or not at all while it moves.
+    if let Ok((mut t, mut v)) = lit.single_mut() {
+        let on = cache.highlight_faces.map(|(a, b)| m.comps.iter().find(|c| c.faces.contains(&a) && c.faces.contains(&b)));
+        let (want_t, want_v) = match on {
+            None => (Transform::IDENTITY, Visibility::Inherited),
+            Some(Some(c)) => (place(&c.delta), Visibility::Inherited),
+            Some(None) => (Transform::IDENTITY, Visibility::Hidden),
+        };
+        if *t != want_t {
+            *t = want_t;
+        }
+        if *v != want_v {
+            *v = want_v;
+        }
+    }
+}
+
 /// wgpu dislikes zero-sized buffers: give empty meshes one degenerate triangle.
 fn non_empty(mut m: Mesh) -> Mesh {
     let n = m.attribute(Mesh::ATTRIBUTE_POSITION).map_or(0, |a| a.len());
@@ -195,6 +361,38 @@ fn to_bevy_mesh(m: &RenderMesh, tris: Option<&[usize]>, color: Option<[f32; 4]>)
     mesh
 }
 
+/// The model with a color for each triangle, keeping its vertices shared:
+/// a third of the vertices a triangle each would take. None when a vertex
+/// is shared by triangles of two colors (then each triangle needs its own).
+pub(crate) fn indexed_colored(m: &RenderMesh, tris: Option<&[usize]>, colors: &[[f32; 4]]) -> Option<Mesh> {
+    let mut col: Vec<Option<[f32; 4]>> = vec![None; m.positions.len()];
+    let mut idx: Vec<u32> = Vec::with_capacity(tris.map_or(m.indices.len(), |t| t.len() * 3));
+    let mut take = |t: usize| {
+        for &i in &m.indices[t * 3..t * 3 + 3] {
+            match &mut col[i as usize] {
+                Some(c) if *c != colors[t] => return false,
+                c => *c = Some(colors[t]),
+            }
+            idx.push(i);
+        }
+        true
+    };
+    let all = match tris {
+        Some(t) => t.iter().all(|t| take(*t)),
+        None => (0..colors.len()).all(&mut take),
+    };
+    // Nothing shown: the empty mesh is made where it always was.
+    if !all || idx.is_empty() {
+        return None;
+    }
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, m.positions.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, m.normals.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, col.into_iter().map(|c| c.unwrap_or([1.0; 4])).collect::<Vec<[f32; 4]>>());
+    mesh.insert_indices(Indices::U32(idx));
+    Some(mesh)
+}
+
 fn rgba(c: Color, a: f32) -> [f32; 4] {
     let s = c.to_srgba();
     // Vertex colors are linear.
@@ -229,11 +427,16 @@ pub fn sync_meshes(
                 *m = non_empty(if let Some(s) = &cad.eval.section {
                     to_bevy_mesh(&s.mesh, None, None)
                 } else if !colors.is_empty() && colors.len() == cad.out.mesh.tri_face.len() {
-                    let all: Vec<usize> = (0..colors.len()).collect();
-                    let tris = shown.unwrap_or(all);
-                    let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
-                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| [colors[*t]; 3]).collect::<Vec<[f32; 4]>>());
-                    mesh
+                    match indexed_colored(&cad.out.mesh, shown.as_deref(), colors) {
+                        Some(mesh) => mesh,
+                        None => {
+                            let all: Vec<usize> = (0..colors.len()).collect();
+                            let tris = shown.unwrap_or(all);
+                            let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
+                            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| [colors[*t]; 3]).collect::<Vec<[f32; 4]>>());
+                            mesh
+                        }
+                    }
                 } else {
                     to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None)
                 });
@@ -252,7 +455,9 @@ pub fn sync_meshes(
                 *g = non_empty(mesh);
             }
         }
-        let want = if matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let shown = matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some();
+        // Components being dragged are drawn as pieces (`sync_moving`).
+        let want = if shown && cad.moving.is_none() { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
@@ -346,6 +551,7 @@ pub fn sync_meshes(
         };
         if key != cache.highlight_key {
             cache.highlight_key = key;
+            cache.highlight_faces = faces.iter().map(|f| f.0).fold(None, |r, f| Some(r.map_or((f, f), |(a, b): (usize, usize)| (a.min(f), b.max(f)))));
             let m = &cad.out.mesh;
             let mut all = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
             let mut pos: Vec<[f32; 3]> = vec![];
@@ -553,16 +759,16 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
         for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
             let pts = e.points.iter().map(|p| p.as_vec3());
+            // The lines themselves are kept on the GPU (`sync_edges`).
             match cad.display {
                 DisplayStyle::Wireframe => ov.linestrip(pts, edge_col),
                 DisplayStyle::HiddenVisible => {
                     // What is in front covers its dashes with a line.
-                    for (a, b) in dashes(&pts.clone().collect::<Vec<_>>(), vi.scale) {
+                    for (a, b) in dashes(&pts.collect::<Vec<_>>(), vi.scale) {
                         ov.line(a, b, edge_col.with_alpha(0.45));
                     }
-                    g.linestrip(pts, edge_col);
                 }
-                _ => g.linestrip(pts, edge_col),
+                _ => {}
             }
         }
         // The outline of what is round.

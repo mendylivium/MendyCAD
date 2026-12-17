@@ -2855,3 +2855,205 @@ fn saving_is_all_or_nothing() {
     crate::commands::delete_features_with(r.cad(), &[sk], false, false);
     assert!(r.cad().doc.get(ex).is_some());
 }
+
+// ---------------------------------------------------------------------
+// Picking with boxes
+// ---------------------------------------------------------------------
+
+/// A ball of `n` × `n/2` quads, a box, two triangles on top of each other
+/// (two faces as near), and one of no face in front of the box; edges along
+/// the ball's parallels and the box's corners.
+fn pick_model(n: usize) -> mendy_kernel::BuildOutput {
+    let mut m = mendy_kernel::RenderMesh::default();
+    let tri = |m: &mut mendy_kernel::RenderMesh, p: [Vec3; 3], face: usize| {
+        let at = m.positions.len() as u32;
+        let nrm = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        for q in p {
+            m.positions.push(q.into());
+            m.normals.push(nrm.into());
+        }
+        m.indices.extend([at, at + 1, at + 2]);
+        m.tri_face.push(face);
+    };
+    let ball = |i: usize, j: usize| {
+        let (a, b) = (i as f32 / n as f32 * std::f32::consts::TAU, j as f32 / (n / 2) as f32 * std::f32::consts::PI);
+        Vec3::new(a.cos() * b.sin(), a.sin() * b.sin(), b.cos()) * 20.0
+    };
+    for i in 0..n {
+        for j in 0..n / 2 {
+            let face = j * 4 / (n / 2);
+            tri(&mut m, [ball(i, j), ball(i + 1, j), ball(i + 1, j + 1)], face);
+            tri(&mut m, [ball(i, j), ball(i + 1, j + 1), ball(i, j + 1)], face);
+        }
+    }
+    let c = Vec3::new(40., 0., 0.);
+    for (k, ax) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        let (u, v) = (ax.any_orthonormal_pair().0 * 5., ax.any_orthonormal_pair().1 * 5.);
+        for side in [-1., 1.] {
+            let o = c + ax * 5. * side;
+            tri(&mut m, [o - u - v, o + u - v, o + u + v], 10 + k);
+            tri(&mut m, [o - u - v, o + u + v, o - u + v], 10 + k);
+        }
+    }
+    let q = [Vec3::new(-10., -10., 30.), Vec3::new(10., -10., 30.), Vec3::new(0., 10., 30.)];
+    tri(&mut m, q, 20);
+    tri(&mut m, q, 21);
+    tri(&mut m, [Vec3::new(30., -8., 12.), Vec3::new(50., -8., 12.), Vec3::new(40., 8., 12.)], usize::MAX);
+    let mut edges = vec![];
+    for j in 1..n / 2 {
+        edges.push(mendy_kernel::EdgeInfo { points: (0..=n).map(|i| ball(i, j).as_dvec3()).collect(), fine: vec![], solid: 0, index: edges.len() });
+    }
+    for k in 0..8 {
+        let s = |b: usize| if k & b == 0 { -5. } else { 5. };
+        let p = c.as_dvec3() + DVec3::new(s(1), s(2), s(4));
+        edges.push(mendy_kernel::EdgeInfo { points: vec![p, p + DVec3::new(0., 0., -2. * s(4))], fine: vec![], solid: 0, index: edges.len() });
+    }
+    mendy_kernel::BuildOutput { mesh: m, edges, bbox: Some((DVec3::splat(-25.), DVec3::new(50., 25., 35.))), ..Default::default() }
+}
+
+#[test]
+fn picks_with_boxes_match_picks_of_every_triangle() {
+    let mut cad = Cad::default();
+    cad.out = pick_model(48);
+    cad.out_changed();
+    let mut seed = 7u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as f32 / (1u64 << 31) as f32
+    };
+    let (mut faces, mut edges) = (0, 0);
+    for k in 0..400 {
+        let rot = Quat::from_euler(EulerRot::YXZ, rnd() * 6.3, rnd() * 6.3, rnd() * 6.3);
+        let eye = (k % 2 == 1).then(|| 60. + rnd() * 300.);
+        let vi = ViewInfo { target: Vec3::new(rnd() * 40. - 10., rnd() * 20. - 10., rnd() * 20. - 10.), rot, scale: 0.05 + rnd() * 0.1, eye, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 };
+        for _ in 0..5 {
+            let s = Vec2::new(rnd() * 1000., rnd() * 800.);
+            let (fast, slow) = (crate::view::pick_face(&cad, &vi, s), crate::view::pick_face_slowly(&cad, &vi, s));
+            assert_eq!(fast, slow, "view {k}, cursor {s}");
+            faces += fast.is_some() as usize;
+            for depth in [None, fast.map(|f| f.1)] {
+                let tol = 2. + rnd() * 30.;
+                let (fast, slow) = (crate::view::pick_edge(&cad, &vi, s, tol, depth), crate::view::pick_edge_slowly(&cad, &vi, s, tol, depth));
+                assert_eq!(fast, slow, "view {k}, cursor {s}, tolerance {tol}");
+                edges += fast.is_some() as usize;
+            }
+        }
+    }
+    // Most rays met something, so that the test means something.
+    assert!(faces > 300 && edges > 300, "{faces} faces, {edges} edges hit");
+    // Two faces as near: the first, as before.
+    let top = ViewInfo { target: Vec3::new(0., -2., 0.), rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 };
+    let s = top.to_screen(Vec3::new(0., -2., 30.));
+    assert_eq!(crate::view::pick_face(&cad, &top, s).map(|f| f.0), Some(20));
+    // A triangle of no face in front hides what is behind it.
+    let s = top.to_screen(Vec3::new(40., -2., 12.));
+    assert_eq!(crate::view::pick_face(&cad, &top, s), None);
+    assert_eq!(crate::view::pick_face_slowly(&cad, &top, s), None);
+}
+
+/// How much quicker the boxes are on a ball of 160 000 triangles; the
+/// numbers are printed (`--nocapture`).
+#[test]
+fn picks_with_boxes_are_quicker() {
+    let mut cad = Cad::default();
+    cad.out = pick_model(400);
+    cad.out_changed();
+    let vi = ViewInfo { target: Vec3::ZERO, rot: Quat::from_rotation_x(0.6), scale: 0.06, eye: Some(200.), viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 };
+    let spots: Vec<Vec2> = (0..20).map(|i| Vec2::new(300. + i as f32 * 20., 250. + i as f32 * 15.)).collect();
+    let t = std::time::Instant::now();
+    let _ = crate::view::pick_face(&cad, &vi, spots[0]);
+    let build = t.elapsed();
+    let t = std::time::Instant::now();
+    let fast: Vec<_> = spots.iter().map(|s| (crate::view::pick_face(&cad, &vi, *s), crate::view::pick_edge(&cad, &vi, *s, 5., None))).collect();
+    let quick = t.elapsed() / spots.len() as u32;
+    let t = std::time::Instant::now();
+    let slow: Vec<_> = spots.iter().map(|s| (crate::view::pick_face_slowly(&cad, &vi, *s), crate::view::pick_edge_slowly(&cad, &vi, *s, 5., None))).collect();
+    let before = t.elapsed() / spots.len() as u32;
+    assert_eq!(fast, slow);
+    println!("{} triangles: boxes made in {build:?}; a pick (face and edge) {before:?} before, {quick:?} with the boxes", cad.out.mesh.tri_face.len());
+    assert!(quick < before, "{quick:?} against {before:?}");
+}
+
+#[test]
+fn colored_model_keeps_its_vertices_shared() {
+    let out = pick_model(8);
+    let m = &out.mesh;
+    // A color for each face: every vertex keeps one color.
+    let colors: Vec<[f32; 4]> = m.tri_face.iter().map(|f| [(*f % 7) as f32 / 7., 0.5, 0.5, 1.]).collect();
+    let mesh = crate::scene::indexed_colored(m, None, &colors).expect("shared");
+    assert_eq!(mesh.count_vertices(), m.positions.len());
+    assert_eq!(mesh.indices().unwrap().len(), m.indices.len());
+    // Some triangles left out: only theirs are drawn.
+    let some: Vec<usize> = (0..m.tri_face.len()).step_by(3).collect();
+    let mesh = crate::scene::indexed_colored(m, Some(&some), &colors).expect("shared");
+    assert_eq!(mesh.indices().unwrap().len(), some.len() * 3);
+    // Two triangles sharing a vertex in two colors: each needs its own.
+    let mut m2 = m.clone();
+    m2.indices[3] = m2.indices[0];
+    let mut two = colors.clone();
+    two[1] = [1., 0., 0., 1.];
+    two[0] = [0., 1., 0., 1.];
+    assert!(crate::scene::indexed_colored(&m2, None, &two).is_none());
+}
+
+/// A middle click picks what the view turns about: a vertex, a straight
+/// edge as an axis, or the point of a face; nothing, the middle again.
+#[test]
+fn middle_click_pivots() {
+    use crate::view::Pivot;
+    let mut r = Rig::new();
+    r.block();
+    let vi = r.0.resource::<ViewInfo>().clone();
+    let cad = r.0.resource::<Cad>();
+    let at = |p: DVec3| vi.to_screen_d(p);
+    match crate::view::pick_pivot(cad, &vi, at(DVec3::new(5., 3., 10.))) {
+        Some(Pivot::Point(p)) => assert!(p.distance(Vec3::new(5., 3., 10.)) < 0.05, "{p}"),
+        other => panic!("{other:?}"),
+    }
+    match crate::view::pick_pivot(cad, &vi, at(DVec3::new(5., -10., 10.))) {
+        Some(Pivot::Axis(p, d)) => assert!((p.y + 10.).abs() < 1e-3 && d.abs().distance(Vec3::X) < 1e-4, "{p} {d}"),
+        other => panic!("{other:?}"),
+    }
+    match crate::view::pick_pivot(cad, &vi, at(DVec3::new(20., 10., 10.))) {
+        Some(Pivot::Point(p)) => assert!(p.distance(Vec3::new(20., 10., 10.)) < 1e-3, "{p}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(crate::view::pick_pivot(cad, &vi, at(DVec3::new(60., 60., 10.))), None);
+}
+
+/// A component dragged is drawn moved as a piece: the whole assembly is not
+/// put together again for each move, only when the drag ends.
+#[test]
+fn dragged_component_moves_as_a_piece() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    let before = r.cad().out_version;
+    let top = |r: &mut Rig| r.cad().out.bbox.unwrap().1.y;
+    assert!((top(&mut r) - 10.0).abs() < 1e-3);
+    let (from, to) = (DVec3::new(40.0, 5.0, 5.0), DVec3::new(40.0, 25.0, 5.0));
+    r.at(from);
+    r.frame();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    r.frame();
+    for k in 1..=4 {
+        r.at(from.lerp(to, k as f64 / 4.0));
+        r.frame();
+    }
+    // Moved as a piece; the picture itself is where it was.
+    let m = r.cad().moving.as_ref().expect("drawn as pieces");
+    assert_eq!(m.comps.len(), 2);
+    assert!(m.comps[0].delta.1.length() < 1e-9, "the fixed one stays");
+    assert!(m.comps[1].delta.1.distance(DVec3::new(0.0, 20.0, 0.0)) < 0.05, "{}", m.comps[1].delta.1);
+    assert!((top(&mut r) - 10.0).abs() < 1e-3);
+    assert_eq!(r.cad().out_version, before);
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    r.frame();
+    // Put together again where it is now.
+    assert!(r.cad().moving.is_none());
+    assert!((top(&mut r) - 30.0).abs() < 0.05, "{}", top(&mut r));
+    assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 0.0)) < 0.05, "{}", r.pose(1));
+}

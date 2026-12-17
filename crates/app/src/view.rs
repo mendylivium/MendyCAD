@@ -123,13 +123,28 @@ pub fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 /// Closest face under the cursor: (face index, ray parameter / depth).
 pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let (o, d) = vi.ray(s);
-    // Start the ray far in front of the target so every visible face is hit.
-    let back = vi.eye.unwrap_or(1e5);
+    let index = cad.pick_index.get(&cad.out, cad.out_version);
+    // Start the ray in front of every face, so that each can be hit.
+    let back = index.ray_back(vi);
+    let o = o - d * back;
+    let m = &cad.out.mesh;
+    // Hidden, or seen through: clicks go past it (Change Transparency).
+    let skip = |ti: usize| cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid));
+    let cut = |t: f32| cad.eval.section.as_ref().is_some_and(|s| s.removed((o + d * t).as_dvec3()));
+    let best = index.nearest_hit(m, o, d, |ti, t| !skip(ti) && !cut(t));
+    best.map(|(ti, t)| (m.tri_face[ti], t)).filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
+}
+
+/// The same as [`pick_face`], one triangle after another: what the boxes
+/// must agree with.
+#[cfg(test)]
+pub fn pick_face_slowly(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
+    let (o, d) = vi.ray(s);
+    let back = cad.pick_index.get(&cad.out, cad.out_version).ray_back(vi);
     let o = o - d * back;
     let m = &cad.out.mesh;
     let mut best: Option<(usize, f32)> = None;
     for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
-        // Hidden, or seen through: clicks go past it (Change Transparency).
         if cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid)) {
             continue;
         }
@@ -142,6 +157,197 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
         }
     }
     best.filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
+}
+
+/// [`PickIndex`] of the model shown, made when it is first wanted after the
+/// model changed.
+#[derive(Default)]
+pub struct PickCache(std::sync::Mutex<Option<std::sync::Arc<PickIndex>>>);
+
+impl PickCache {
+    pub fn get(&self, out: &mendy_kernel::BuildOutput, version: u64) -> std::sync::Arc<PickIndex> {
+        let key = PickIndex::key_of(out, version);
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref().filter(|i| i.key == key) {
+            Some(i) => i.clone(),
+            None => {
+                let i = std::sync::Arc::new(PickIndex::new(out, key));
+                *slot = Some(i.clone());
+                i
+            }
+        }
+    }
+}
+
+/// A box tree over the triangles of the model, and a box around each edge,
+/// so that a pick looks only at what is near the ray or the cursor instead
+/// of at every triangle and every edge segment.
+pub struct PickIndex {
+    key: (u64, usize, usize, usize, usize),
+    nodes: Vec<BoxNode>,
+    /// Triangles in the order of the leaves.
+    tris: Vec<u32>,
+    edges: Vec<(Vec3, Vec3)>,
+}
+
+/// A leaf (`n > 0`) holds `tris[first..first + n]`; an inner node has its
+/// two children at `first` and `first + 1`.
+struct BoxNode {
+    lo: Vec3,
+    hi: Vec3,
+    first: u32,
+    n: u32,
+}
+
+impl PickIndex {
+    fn key_of(out: &mendy_kernel::BuildOutput, version: u64) -> (u64, usize, usize, usize, usize) {
+        (version, out.mesh.positions.as_ptr() as usize, out.mesh.positions.len(), out.mesh.indices.len(), out.edges.len())
+    }
+
+    fn new(out: &mendy_kernel::BuildOutput, key: (u64, usize, usize, usize, usize)) -> PickIndex {
+        let m = &out.mesh;
+        let n = m.indices.len() / 3;
+        let v = |i: u32| Vec3::from(m.positions[i as usize]);
+        let boxes: Vec<(Vec3, Vec3)> = m.indices.chunks_exact(3).map(|t| (v(t[0]).min(v(t[1])).min(v(t[2])), v(t[0]).max(v(t[1])).max(v(t[2])))).collect();
+        let mid: Vec<Vec3> = boxes.iter().map(|b| (b.0 + b.1) * 0.5).collect();
+        let mut tris: Vec<u32> = (0..n as u32).collect();
+        let mut nodes = vec![BoxNode { lo: Vec3::ZERO, hi: Vec3::ZERO, first: 0, n: 0 }];
+        let mut todo = vec![(0usize, 0usize, n)];
+        while let Some((at, s, e)) = todo.pop() {
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            let (mut clo, mut chi) = (lo, hi);
+            for &t in &tris[s..e] {
+                lo = lo.min(boxes[t as usize].0);
+                hi = hi.max(boxes[t as usize].1);
+                clo = clo.min(mid[t as usize]);
+                chi = chi.max(mid[t as usize]);
+            }
+            // A little larger than the triangles, so that rounding never
+            // turns away a ray that the triangle test takes.
+            let pad = (hi - lo).max_element() * 1e-4 + lo.abs().max(hi.abs()).max_element() * 1e-5 + 1e-9;
+            let (lo, hi) = (lo - Vec3::splat(pad), hi + Vec3::splat(pad));
+            let spread = chi - clo;
+            let axis = if spread.x >= spread.y && spread.x >= spread.z { 0 } else if spread.y >= spread.z { 1 } else { 2 };
+            if e - s <= 4 || spread[axis] <= 0.0 {
+                nodes[at] = BoxNode { lo, hi, first: s as u32, n: (e - s) as u32 };
+                continue;
+            }
+            let half = (s + e) / 2;
+            tris[s..e].select_nth_unstable_by(half - s, |a, b| mid[*a as usize][axis].total_cmp(&mid[*b as usize][axis]));
+            let kids = nodes.len();
+            nodes.push(BoxNode { lo: Vec3::ZERO, hi: Vec3::ZERO, first: 0, n: 0 });
+            nodes.push(BoxNode { lo: Vec3::ZERO, hi: Vec3::ZERO, first: 0, n: 0 });
+            nodes[at] = BoxNode { lo, hi, first: kids as u32, n: 0 };
+            todo.push((kids, s, half));
+            todo.push((kids + 1, half, e));
+        }
+        if n == 0 {
+            nodes.clear();
+        }
+        let edges = out
+            .edges
+            .iter()
+            .map(|e| e.points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(p.as_vec3()), hi.max(p.as_vec3()))))
+            .collect();
+        PickIndex { key, nodes, tris, edges }
+    }
+
+    /// How far before the target plane a ray starts so that it is in front
+    /// of every triangle: from the eye in a perspective view; in a parallel
+    /// one just before the nearest corner of the model, not so far that the
+    /// sums lose their precision (from 100 000 away, a ray could meet a
+    /// triangle it passes by).
+    pub fn ray_back(&self, vi: &ViewInfo) -> f32 {
+        if let Some(e) = vi.eye {
+            return e;
+        }
+        let Some(root) = self.nodes.first() else { return 1.0 };
+        let near = (0..8)
+            .map(|k| Vec3::new(if k & 1 == 0 { root.lo.x } else { root.hi.x }, if k & 2 == 0 { root.lo.y } else { root.hi.y }, if k & 4 == 0 { root.lo.z } else { root.hi.z }))
+            .map(|p| -vi.depth(p))
+            .fold(0.0f32, f32::max);
+        near + 1.0 + (root.hi - root.lo).length() * 0.01
+    }
+
+    /// The nearest triangle the ray `o + d·t` meets at `t > 0` that `take`
+    /// lets through: (triangle, t). Of two as near, the first triangle, as a
+    /// scan of all of them in order would give.
+    pub fn nearest_hit(&self, m: &mendy_kernel::RenderMesh, o: Vec3, d: Vec3, take: impl Fn(usize, f32) -> bool) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32)> = None;
+        let Some(root) = self.nodes.first() else { return None };
+        let mut todo: Vec<&BoxNode> = Vec::with_capacity(64);
+        if ray_box(o, d, root.lo, root.hi, f32::INFINITY).is_some() {
+            todo.push(root);
+        }
+        let v = |i: u32| Vec3::from(m.positions[i as usize]);
+        while let Some(node) = todo.pop() {
+            let far = best.map_or(f32::INFINITY, |b| b.1);
+            if node.n > 0 {
+                for &t in &self.tris[node.first as usize..(node.first + node.n) as usize] {
+                    let ti = t as usize;
+                    let tri = &m.indices[ti * 3..ti * 3 + 3];
+                    let Some(h) = ray_tri(o, d, v(tri[0]), v(tri[1]), v(tri[2])) else { continue };
+                    let nearer = best.is_none_or(|b| h < b.1 || (h == b.1 && ti < b.0));
+                    if h > 0.0 && nearer && take(ti, h) {
+                        best = Some((ti, h));
+                    }
+                }
+                continue;
+            }
+            let a = &self.nodes[node.first as usize];
+            let b = &self.nodes[node.first as usize + 1];
+            let (ta, tb) = (ray_box(o, d, a.lo, a.hi, far), ray_box(o, d, b.lo, b.hi, far));
+            // The nearer box last, so that it is looked at first.
+            match (ta, tb) {
+                (Some(x), Some(y)) if x <= y => todo.extend([b, a]),
+                (Some(_), Some(_)) => todo.extend([a, b]),
+                (Some(_), None) => todo.push(a),
+                (None, Some(_)) => todo.push(b),
+                (None, None) => {}
+            }
+        }
+        best
+    }
+
+    /// Whether no segment of edge `e` can come within `reach` pixels of `s`:
+    /// its box, seen from the camera, is that far away. Never true for a box
+    /// that reaches to or behind the eye.
+    pub fn edge_far(&self, e: usize, vi: &ViewInfo, s: Vec2, reach: f32) -> bool {
+        let Some(&(lo, hi)) = self.edges.get(e) else { return false };
+        if lo.x > hi.x {
+            return true;
+        }
+        let (mut a, mut b) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for k in 0..8 {
+            let p = Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            if vi.eye.is_some_and(|e| 1.0 + vi.depth(p) / e <= 2e-3) {
+                return false;
+            }
+            let q = vi.to_screen(p);
+            a = a.min(q);
+            b = b.max(q);
+        }
+        let gap = Vec2::new((a.x - s.x).max(s.x - b.x).max(0.0), (a.y - s.y).max(s.y - b.y).max(0.0));
+        gap.length() >= reach
+    }
+}
+
+/// Where the ray `o + d·t` enters the box, if it meets it at a `t` below `far`
+/// (and not wholly behind its start).
+fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Option<f32> {
+    let (mut t0, mut t1) = (f32::NEG_INFINITY, far);
+    for k in 0..3 {
+        if d[k] == 0.0 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0 <= t1 && t1 >= 0.0).then_some(t0)
 }
 
 /// While a part is edited in its assembly: the flat face of another
@@ -176,6 +382,75 @@ fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
 /// Closest visible edge within `tol` pixels.
 pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option<f32>) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
+    let index = cad.pick_index.get(&cad.out, cad.out_version);
+    let reach = tol * vi.reach.max(1.0);
+    for (ei, e) in cad.out.edges.iter().enumerate() {
+        if cad.body_hidden(e.solid) || cad.body_see_through(e.solid) {
+            continue;
+        }
+        // Too far from the cursor, or from what is already nearer.
+        if index.edge_far(ei, vi, s, best.map_or(reach, |b| b.1.min(reach))) {
+            continue;
+        }
+        for w in e.points.windows(2) {
+            if cad.eval.section.as_ref().is_some_and(|s| s.removed(w[0].lerp(w[1], 0.5))) {
+                continue;
+            }
+            let (a, b) = (w[0].as_vec3(), w[1].as_vec3());
+            let (dist, t) = seg_dist(s, vi.to_screen(a), vi.to_screen(b));
+            if dist < reach && best.is_none_or(|bb| dist < bb.1) {
+                // Occlusion: the edge must not be behind the face under the cursor.
+                let depth = vi.depth(a.lerp(b, t));
+                let visible = face_depth.is_none_or(|fd| depth <= fd + cad.model_extent() * 0.01 + 0.05);
+                if visible {
+                    best = Some((ei, dist));
+                }
+            }
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// What the view turns about, picked with a middle click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pivot {
+    Point(Vec3),
+    /// A straight edge: a point of it and its direction.
+    Axis(Vec3, Vec3),
+}
+
+/// The pivot under the cursor: a vertex, a straight edge (turned about as
+/// an axis), the nearest point of a curved edge, or the point of a face.
+pub fn pick_pivot(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<Pivot> {
+    let face = pick_face(cad, vi, s);
+    if let Some(e) = pick_edge(cad, vi, s, 6.0, face.map(|f| f.1)).and_then(|e| cad.out.edges.get(e)) {
+        let (Some(a), Some(b)) = (e.points.first(), e.points.last()) else { return None };
+        for p in [a, b] {
+            if vi.to_screen_d(*p).distance(s) < 8.0 * vi.reach {
+                return Some(Pivot::Point(p.as_vec3()));
+            }
+        }
+        let len = a.distance(*b);
+        let straight = len > 1e-9 && e.points.iter().all(|p| (*p - *a).cross(*b - *a).length() <= 1e-6 * len * len);
+        if straight {
+            return Some(Pivot::Axis(a.as_vec3(), (*b - *a).normalize().as_vec3()));
+        }
+        let near = e.points.windows(2).map(|w| {
+            let (d, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
+            (d, w[0].lerp(w[1], t as f64))
+        });
+        return near.min_by(|x, y| x.0.total_cmp(&y.0)).map(|n| Pivot::Point(n.1.as_vec3()));
+    }
+    let (_, t) = face?;
+    let (o, d) = vi.ray(s);
+    Some(Pivot::Point(o + d * t))
+}
+
+/// The same as [`pick_edge`], every segment of every edge: what the boxes
+/// must agree with.
+#[cfg(test)]
+pub fn pick_edge_slowly(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option<f32>) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
     for (ei, e) in cad.out.edges.iter().enumerate() {
         if cad.body_hidden(e.solid) || cad.body_see_through(e.solid) {
             continue;
@@ -187,7 +462,6 @@ pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option
             let (a, b) = (w[0].as_vec3(), w[1].as_vec3());
             let (dist, t) = seg_dist(s, vi.to_screen(a), vi.to_screen(b));
             if dist < tol * vi.reach.max(1.0) && best.is_none_or(|bb| dist < bb.1) {
-                // Occlusion: the edge must not be behind the face under the cursor.
                 let depth = vi.depth(a.lerp(b, t));
                 let visible = face_depth.is_none_or(|fd| depth <= fd + cad.model_extent() * 0.01 + 0.05);
                 if visible {

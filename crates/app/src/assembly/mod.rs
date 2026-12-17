@@ -203,6 +203,11 @@ struct Span {
     face: usize,
     edge: usize,
     body: usize,
+    /// Its first vertex and triangle in the picture.
+    vert: usize,
+    tri: usize,
+    /// Where it was shown (exploded too).
+    pose: Pose,
 }
 
 /// A part or subassembly as it was built last.
@@ -1533,7 +1538,9 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     let centers: Vec<DVec3> = comps.iter().map(|c| c.pose.point(asm.middle(c.id))).collect();
     let middle = centers.iter().copied().sum::<DVec3>() / centers.len().max(1) as f64;
     let mut spans = vec![];
-    let (mut face, mut edge, mut body) = (0, 0, 0);
+    let (mut face, mut edge, mut body, mut vert, mut tri) = (0, 0, 0, 0, 0);
+    // Shown whole again: no longer moved as pieces.
+    cad.moving = None;
     cad.tint.clear();
     cad.hidden.clear();
     cad.see_through.clear();
@@ -1543,7 +1550,18 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     for (c, at) in comps.iter().zip(&centers) {
         let Some(shape) = asm.shapes.get(&c.part) else { continue };
         let out = &shape.out;
-        spans.push(Span { comp: c.id, part: c.part, face, edge, body });
+        let pose = Pose { t: c.pose.t + (*at - middle) * asm.visible_explode(), ..c.pose };
+        spans.push(Span { comp: c.id, part: c.part, face, edge, body, vert, tri, pose });
+        match asm.flexed(c.id) {
+            Some((_, shape, _)) => {
+                vert += shape.kids.iter().map(|k| k.out.mesh.positions.len()).sum::<usize>();
+                tri += shape.kids.iter().map(|k| k.out.mesh.tri_face.len()).sum::<usize>();
+            }
+            None => {
+                vert += out.mesh.positions.len();
+                tri += out.mesh.tri_face.len();
+            }
+        }
         face += out.faces.len();
         edge += out.edges.len();
         body += out.bodies.len();
@@ -1560,7 +1578,6 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
         cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
         cad.see_through.extend(std::iter::repeat_n(c.transparent, out.bodies.len()));
-        let pose = Pose { t: c.pose.t + (*at - middle) * asm.visible_explode(), ..c.pose };
         let label = Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None };
         match asm.flexed(c.id) {
             Some((_, shape, inner)) => items.extend(shape.kids.iter().map(|k| (&*k.out, pose.then(&asm.kid_pose(c, inner, k.id)), label.clone()))),
@@ -1577,6 +1594,64 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     (cad.springs, cad.spring_colors) = spring::mesh(asm).map_or((None, vec![]), |(m, c)| (Some(m), c));
     cad.springs_version += 1;
     asm.spans = spans;
+}
+
+/// While components are dragged: each where it is now, by moving what was
+/// shown of it as a whole (see [`crate::state::Moving`]) instead of putting
+/// the whole assembly together again at every move of the mouse. The drag's
+/// end shows it the long way. What cannot be shown so (a flexible
+/// subassembly, a section, appearances, see-through components, edges
+/// drawn by other styles) goes the long way at once.
+fn show_moved(asm: &mut Asm, cad: &mut Cad) {
+    let comps: Vec<&Component> = asm.visible().iter().filter(|c| !c.suppressed && asm.shapes.contains_key(&c.part)).collect();
+    let quick = matches!(cad.display, crate::state::DisplayStyle::ShadedEdges | crate::state::DisplayStyle::Shaded)
+        && cad.eval.section.is_none()
+        && cad.eval.tri_colors.is_empty()
+        && !cad.see_through.contains(&true)
+        && cad.looks.list.is_empty()
+        && comps.len() == asm.spans.len()
+        && comps.iter().zip(&asm.spans).all(|(c, s)| c.id == s.comp && c.part == s.part && asm.flexed(c.id).is_none());
+    if !quick {
+        show(asm, cad);
+        return;
+    }
+    let centers: Vec<DVec3> = comps.iter().map(|c| c.pose.point(asm.middle(c.id))).collect();
+    let middle = centers.iter().copied().sum::<DVec3>() / centers.len().max(1) as f64;
+    let deltas: Vec<(DQuat, DVec3)> = comps
+        .iter()
+        .zip(&centers)
+        .zip(&asm.spans)
+        .map(|((c, at), s)| {
+            let now = Pose { t: c.pose.t + (*at - middle) * asm.visible_explode(), ..c.pose };
+            let q = (now.q * s.pose.q.conjugate()).normalize();
+            (q, now.t - q * s.pose.t)
+        })
+        .collect();
+    let (v, t, e, f) = (cad.out.mesh.positions.len(), cad.out.mesh.tri_face.len(), cad.out.edges.len(), cad.out.faces.len());
+    let m = cad.moving.get_or_insert_with(|| {
+        let ends = |i: usize, f: fn(&Span) -> usize, total: usize| asm.spans.get(i + 1).map_or(total, f);
+        crate::state::Moving {
+            id: crate::state::next_moving(),
+            comps: asm
+                .spans
+                .iter()
+                .enumerate()
+                .map(|(i, s)| crate::state::MovingComp {
+                    comp: s.comp,
+                    verts: s.vert..ends(i, |x| x.vert, v),
+                    tris: s.tri..ends(i, |x| x.tri, t),
+                    edges: s.edge..ends(i, |x| x.edge, e),
+                    faces: s.face..ends(i, |x| x.face, f),
+                    delta: (DQuat::IDENTITY, DVec3::ZERO),
+                })
+                .collect(),
+        }
+    });
+    for (mc, d) in m.comps.iter_mut().zip(deltas) {
+        mc.delta = d;
+    }
+    (cad.springs, cad.spring_colors) = spring::mesh(asm).map_or((None, vec![]), |(m, c)| (Some(m), c));
+    cad.springs_version += 1;
 }
 
 // ---------------------------------------------------------------------

@@ -41,6 +41,12 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         cad.hover = None;
         return;
     }
+    // While the view turns, pans or zooms, nothing under the cursor is
+    // looked for or lit.
+    if buttons.pressed(MouseButton::Middle) {
+        cad.hover = None;
+        return;
+    }
     let waiting = waiting_for_plane(&cad);
     let hit = pick_part(&cad, &vi, cur, waiting);
     cad.hover = hit;

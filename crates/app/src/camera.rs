@@ -24,6 +24,12 @@ pub struct CadCamera {
     pub eye: Option<f32>,
     pub anim: Option<ViewAnim>,
     pub previous: Vec<(Vec3, Quat, f32)>,
+    /// Picked with a middle click: what the view turns about (in the
+    /// document of this `Cad::uid`) instead of the middle of the model.
+    pub pivot: Option<(u64, crate::view::Pivot)>,
+    /// The middle button down: where, and how far the mouse went since,
+    /// to tell a click from a drag.
+    pub mid: Option<(Vec2, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -118,7 +124,7 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             // Colors as they are: no tonemapping, so no dithering to go with it.
             bevy::render::view::DebandDither::Disabled,
             Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
-            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![] },
+            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None },
         ))
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
@@ -181,6 +187,7 @@ pub fn navigate(
     mut q: Query<(&mut CadCamera, &mut Transform, &mut Projection)>,
     mut gizmos: ResMut<GizmoConfigStore>,
     mut bg: Query<&mut Transform, (With<Background>, Without<CadCamera>)>,
+    vi: Res<crate::view::ViewInfo>,
 ) {
     let Ok((mut cam, mut tf, mut proj)) = q.single_mut() else { return };
     let cursor = window.cursor_position();
@@ -191,14 +198,33 @@ pub fn navigate(
 
     let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
-    let pivot = match (crate::print::pivot(&cad), cad.out.bbox) {
+    let middle = match (crate::print::pivot(&cad), cad.out.bbox) {
         (Some(p), _) => p,
         (None, Some((lo, hi))) => ((lo + hi) * 0.5).as_vec3(),
         (None, None) => Vec3::ZERO,
     };
-
-    let mid = buttons.pressed(MouseButton::Middle) && (layout.mid_drag_started_in_vp || over_vp);
     let delta = motion.delta;
+    // A middle click on a vertex, an edge or a face: the view turns about
+    // it from now on; on nothing, about the middle of the model again.
+    if buttons.just_pressed(MouseButton::Middle) && over_vp && !ctrl && !shift && !alt {
+        cam.mid = cursor.map(|c| (c, 0.0));
+    }
+    if let Some(m) = cam.mid.as_mut() {
+        m.1 += delta.length();
+    }
+    if !buttons.pressed(MouseButton::Middle) {
+        if let (Some((_, moved)), Some(c)) = (cam.mid.take(), cursor) {
+            if moved < 3.0 && over_vp && crate::print::pivot(&cad).is_none() {
+                cam.pivot = crate::view::pick_pivot(&cad, &vi, c).map(|p| (cad.uid, p));
+            }
+        }
+    }
+    let chosen = cam.pivot.filter(|p| p.0 == cad.uid && crate::print::pivot(&cad).is_none()).map(|p| p.1);
+    let pivot = match chosen {
+        Some(crate::view::Pivot::Point(p) | crate::view::Pivot::Axis(p, _)) => p,
+        None => middle,
+    };
+    let mid = buttons.pressed(MouseButton::Middle) && (layout.mid_drag_started_in_vp || over_vp);
     if mid && delta != Vec2::ZERO {
         cam.anim = None;
         if ctrl {
@@ -214,6 +240,12 @@ pub fn navigate(
         } else if alt {
             // Roll about the view direction.
             let r = Quat::from_axis_angle(cam.forward(), delta.x * 0.005);
+            cam.rot = (r * cam.rot).normalize();
+        } else if let Some(crate::view::Pivot::Axis(p, d)) = chosen {
+            // About an edge: the larger of the two motions turns it.
+            let m = if delta.x.abs() >= delta.y.abs() { delta.x } else { delta.y };
+            let r = Quat::from_axis_angle(d, -m * 0.008 * prefs.rotate_speed);
+            cam.target = p + r * (cam.target - p);
             cam.rot = (r * cam.rot).normalize();
         } else {
             let up = cam.rot * Vec3::Y;
@@ -326,7 +358,7 @@ pub fn navigate(
     // 3D Printing has its own, on at first.
     let perspective = cad.print.as_ref().filter(|w| w.open).map_or(cad.perspective, |w| w.perspective);
     cam.eye = perspective.then(|| {
-        let in_front = (cam.target - pivot).dot(cam.forward()).max(0.0);
+        let in_front = (cam.target - middle).dot(cam.forward()).max(0.0);
         (cad.model_extent() * 5.0 + in_front).max(vp.y * cam.scale / (2.0 * 22.5f32.to_radians().tan()))
     });
     let was_perspective = matches!(*proj, Projection::Perspective(_));
@@ -363,6 +395,27 @@ pub fn navigate(
     for mut b in bg.iter_mut() {
         b.translation.z = -back;
         b.scale = Vec3::new(vp.x * cam.scale * 1.05 * grow + 1.0, vp.y * cam.scale * 1.05 * grow + 1.0, 1.0);
+    }
+}
+
+/// The mark of the pivot picked with a middle click, red as in SolidWorks.
+pub fn draw_pivot(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, q: Query<&CadCamera>, mut ov: Gizmos<crate::scene::Overlay>) {
+    let Ok(cam) = q.single() else { return };
+    let Some(c) = cam.pivot.filter(|p| p.0 == cad.uid && crate::print::pivot(&cad).is_none()).map(|p| p.1) else { return };
+    let red = Color::srgb(0.9, 0.1, 0.1);
+    let at = |p: Vec3| vi.scale * vi.magnify(vi.depth(p));
+    match c {
+        crate::view::Pivot::Point(p) => {
+            let r = at(p) * 7.0;
+            ov.circle(Isometry3d::new(p, cam.rot), r, red);
+            ov.line(p - cam.rot * Vec3::X * r * 1.6, p + cam.rot * Vec3::X * r * 1.6, red);
+            ov.line(p - cam.rot * Vec3::Y * r * 1.6, p + cam.rot * Vec3::Y * r * 1.6, red);
+        }
+        crate::view::Pivot::Axis(p, d) => {
+            let l = cad.model_extent() * 0.6;
+            ov.line(p - d * l, p + d * l, red);
+            ov.circle(Isometry3d::new(p, cam.rot), at(p) * 5.0, red);
+        }
     }
 }
 

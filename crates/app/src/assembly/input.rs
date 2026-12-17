@@ -10,6 +10,17 @@ use crate::state::{Cad, Sel};
 use crate::view::{ViewInfo, pick_part};
 
 pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
+    // Drawn moved as pieces, but no longer dragged (the drag ended some
+    // other way): shown whole again.
+    if cad.moving.is_some() {
+        match cad.asm.as_ref().map(|a| matches!(a.drag, Some(Drag::Move { .. }))) {
+            Some(true) => {}
+            Some(false) => {
+                with(&mut cad, |asm, cad| show(asm, cad));
+            }
+            None => cad.moving = None,
+        }
+    }
     // Measuring selects as in a part (see `part_input`).
     if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home || crate::print::printing(&cad) {
         return;
@@ -30,6 +41,10 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
                 follow(asm, cad, vi, cur);
             } else {
                 asm.drag = None;
+                // Moved as pieces while dragged: put together again.
+                if cad.moving.is_some() {
+                    show(asm, cad);
+                }
                 if super::motion::drop(asm, cad, comp, kid) {
                     show(asm, cad);
                     return;
@@ -62,6 +77,12 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         if cad.hover.is_some_and(|h| matches!(h, Sel::Face(_) | Sel::Edge(_) | Sel::Origin)) {
             cad.hover = None;
         }
+        return;
+    }
+    // While the view turns, pans or zooms, nothing under the cursor is
+    // looked for or lit.
+    if buttons.pressed(MouseButton::Middle) {
+        cad.hover = None;
         return;
     }
     let hit = pick_part(cad, vi, cur, false);
@@ -174,5 +195,5 @@ fn follow(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2) {
     if let Some(pm) = asm.pm.as_mut().filter(|p| matches!(p.draft, Draft::Move(_))) {
         pm.saved = asm.a.clone();
     }
-    show(asm, cad);
+    super::show_moved(asm, cad);
 }

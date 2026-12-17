@@ -509,13 +509,18 @@ fn lin_solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
         }
         a.swap(col, piv);
         b.swap(col, piv);
-        for row in col + 1..n {
-            let f = a[row][col] / a[col][col];
+        // Only the pivot row's nonzero entries change the rows below: the
+        // others would take away exact zeros.
+        let nz: Vec<usize> = (col..n).filter(|&k| a[col][k] != 0.0).collect();
+        let (top, below) = a.split_at_mut(col + 1);
+        let p = &top[col];
+        for (i, r) in below.iter_mut().enumerate() {
+            let f = r[col] / p[col];
             if f != 0.0 {
-                for k in col..n {
-                    a[row][k] -= f * a[col][k];
+                for &k in &nz {
+                    r[k] -= f * p[k];
                 }
-                b[row] -= f * b[col];
+                b[col + 1 + i] -= f * b[col];
             }
         }
     }
@@ -605,13 +610,17 @@ fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
         for k in 0..n {
             j[row][k] /= d;
         }
-        for r in 0..m {
-            if r != row {
-                let f = j[r][col];
-                if f != 0.0 {
-                    for k in 0..n {
-                        j[r][k] -= f * j[row][k];
-                    }
+        // Only the pivot row's nonzero entries change the other rows: the
+        // others would take away exact zeros. A long chain of geometry has
+        // a few in each row, so this is no longer cubic in its size.
+        let nz: Vec<usize> = (0..n).filter(|&k| j[row][k] != 0.0).collect();
+        let (above, rest) = j.split_at_mut(row);
+        let (p, below) = rest.split_first_mut().expect("pivot row");
+        for r in above.iter_mut().chain(below.iter_mut()) {
+            let f = r[col];
+            if f != 0.0 {
+                for &k in &nz {
+                    r[k] -= f * p[k];
                 }
             }
         }
@@ -924,6 +933,144 @@ mod pieces_tests {
         assert!((s.p(1).y - s.p(2).y).abs() < 1e-9 && s.p(1) != before.p(1));
         assert_eq!(s.report.dof, 3 * n);
         assert_eq!(s.state(), DefinitionState::UnderDefined);
+    }
+
+    /// The row reduction as it was, over every entry.
+    fn rref_dense(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
+        let m = j.len();
+        let mut pivots = vec![];
+        let mut row = 0;
+        for col in 0..n {
+            if row >= m {
+                break;
+            }
+            let piv = (row..m).max_by(|&a, &b| j[a][col].abs().total_cmp(&j[b][col].abs())).unwrap();
+            if j[piv][col].abs() < 1e-7 {
+                continue;
+            }
+            j.swap(row, piv);
+            let d = j[row][col];
+            for k in 0..n {
+                j[row][k] /= d;
+            }
+            for r in 0..m {
+                if r != row {
+                    let f = j[r][col];
+                    if f != 0.0 {
+                        for k in 0..n {
+                            j[r][k] -= f * j[row][k];
+                        }
+                    }
+                }
+            }
+            pivots.push(col);
+            row += 1;
+        }
+        (j, pivots)
+    }
+
+    /// A chain of `n` lines end to end, each with a length.
+    fn chain(n: usize) -> (Sketch, Vec<PointId>) {
+        let mut s = Sketch::new();
+        let mut ids = vec![s.add_point(DVec2::new(0.0, 5.0))];
+        for i in 0..n {
+            let a = ids[i];
+            let b = s.add_point(DVec2::new((i + 1) as f64 * 10.0, if i % 2 == 0 { 8.0 } else { 5.0 }));
+            s.add_line(a, b, false);
+            s.add_constraint(Constraint::Distance { a, b, value: 10.5, orient: DistOrient::Aligned }, DVec2::ZERO);
+            ids.push(b);
+        }
+        (s, ids)
+    }
+
+    /// Skipping the zeros gives the same numbers as going over every entry.
+    #[test]
+    fn sparse_row_reduction_matches_the_dense_one() {
+        let mut seed = 11u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for t in 0..200 {
+            let (m, n) = (1 + t % 13, 1 + (t * 7) % 17);
+            let j: Vec<Vec<f64>> = (0..m).map(|_| (0..n).map(|_| if rnd() < 0.6 { 0.0 } else { rnd() * 4.0 - 2.0 }).collect()).collect();
+            // Some rows repeated, so that the rank falls short.
+            let mut j = j;
+            if m > 2 {
+                j[m - 1] = j[0].iter().map(|v| v * 2.0).collect();
+            }
+            assert_eq!(rref(j.clone(), n), rref_dense(j.clone(), n), "case {t}");
+            if m == n {
+                let b: Vec<f64> = (0..m).map(|_| rnd()).collect();
+                let dense = {
+                    // The elimination as it was, over every entry.
+                    let (mut a, mut b) = (j.clone(), b.clone());
+                    let mut ok = true;
+                    for col in 0..m {
+                        let piv = (col..m).max_by(|&i, &k| a[i][col].abs().total_cmp(&a[k][col].abs())).unwrap();
+                        if a[piv][col].abs() < 1e-300 {
+                            ok = false;
+                            break;
+                        }
+                        a.swap(col, piv);
+                        b.swap(col, piv);
+                        for row in col + 1..m {
+                            let f = a[row][col] / a[col][col];
+                            if f != 0.0 {
+                                for k in col..m {
+                                    a[row][k] -= f * a[col][k];
+                                }
+                                b[row] -= f * b[col];
+                            }
+                        }
+                    }
+                    ok.then(|| {
+                        let mut y = vec![0.0; m];
+                        for i in (0..m).rev() {
+                            let mut s = b[i];
+                            for k in i + 1..m {
+                                s -= a[i][k] * y[k];
+                            }
+                            y[i] = s / a[i][i];
+                        }
+                        y
+                    })
+                };
+                assert_eq!(lin_solve(j.clone(), b), dense, "case {t}");
+            }
+        }
+        // And on a sketch's own equations.
+        let (s, _) = chain(40);
+        let sys = System::build(&s);
+        let x = sys.read(&s);
+        let plan = Plan::new(&s, &sys, &x, &[], sources(&s, 0));
+        let m = eval(&s, &sys, &x, &[], &plan.srcs, None).len();
+        let j = jacobian(&s, &sys, &x, &[], &plan, m);
+        assert_eq!(rref(j.clone(), x.len()), rref_dense(j, x.len()));
+    }
+
+    /// A long chain of lengths solves and drags as before, and the time
+    /// each size takes is printed (`--nocapture`); the release build is
+    /// some ten times quicker than these.
+    #[test]
+    fn long_chain_drags() {
+        for n in [25, 50, 100, 200, 400] {
+            let (mut s, ids) = chain(n);
+            assert!(s.solve());
+            assert_eq!(s.state(), DefinitionState::UnderDefined);
+            let mut times = vec![];
+            for k in 0..5 {
+                let p = s.p(ids[n / 2]) + DVec2::new(0.5 + k as f64 * 0.1, 0.7);
+                let at = std::time::Instant::now();
+                assert!(s.solve_with_drag(&[(ids[n / 2], p)]), "chain of {n}, drag {k}");
+                times.push(at.elapsed());
+            }
+            times.sort();
+            for i in 0..n {
+                assert!((s.p(ids[i]).distance(s.p(ids[i + 1])) - 10.5).abs() < 1e-6, "chain of {n}: length {i}");
+            }
+            println!("chain of {n} lengths: a drag takes {:?} (median of 5)", times[2]);
+        }
     }
 
     /// One relation between fixed points only: it is redundant, as it was

@@ -153,10 +153,10 @@ pub fn run() {
                 assembly::assembly_input,
                 commands::rebuild_system,
                 recent::update,
-                scene::sync_meshes,
+                (scene::sync_meshes, scene::sync_edges, scene::sync_moving).chain(),
                 scene::sync_ghost,
                 scene::sync_springs,
-                scene::draw_scene,
+                (scene::draw_scene, camera::draw_pivot).chain(),
                 body_color,
             )
                 .chain(),
