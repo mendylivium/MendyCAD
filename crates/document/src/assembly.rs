@@ -134,6 +134,37 @@ impl MateKind {
     }
 }
 
+/// Two concentric mates between the same two components whose holes are not
+/// quite as far apart on the one as on the other: where the difference goes.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Misalign {
+    /// Half to each.
+    Symmetric,
+    /// This mate is exact; the linked one takes it all.
+    AlignThis,
+    /// The linked mate is exact; this one takes it all.
+    AlignLinked,
+}
+
+impl Misalign {
+    pub const ALL: [Misalign; 3] = [Misalign::Symmetric, Misalign::AlignThis, Misalign::AlignLinked];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Misalign::Symmetric => "Symmetric",
+            Misalign::AlignThis => "Align this mate",
+            Misalign::AlignLinked => "Align linked mate",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Misaligned {
+    /// The other concentric mate, which then holds through this one.
+    pub linked: u32,
+    pub how: Misalign,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Mate {
     pub id: u32,
@@ -162,6 +193,9 @@ pub struct Mate {
     pub teeth: (f64, f64),
     #[serde(default)]
     pub suppressed: bool,
+    /// Concentric: holes slightly out of line with those of another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub misaligned: Option<Misaligned>,
 }
 
 fn one_to_one() -> (f64, f64) {
@@ -773,8 +807,11 @@ pub struct Tie {
     pub value: f64,
     pub limit: Option<(f64, f64)>,
     pub held: Option<Pose>,
-    /// Width: the other face of either body.
+    /// Width: the other face of either body. Concentric, misaligned: the
+    /// axes of the linked mate, of the first body and of the second.
     pub more: Option<(Geom, Geom)>,
+    /// Concentric: where the difference between the two pairs goes.
+    pub misalign: Option<Misalign>,
     /// Gear: turns count from these poses.
     pub teeth: (f64, f64),
     pub from: (Pose, Pose),
@@ -878,6 +915,18 @@ impl Sum<'_> {
     }
 }
 
+/// Two pairs of holes, the first of each on one component (`a`, `c`) and the
+/// second on the other (`b`, `d`): how much farther apart they are on the
+/// one than on the other. None unless all four are round.
+pub fn misalignment(a: &Geom, b: &Geom, c: &Geom, d: &Geom) -> Option<f64> {
+    let (x, y, u, v) = (a.line()?, b.line()?, c.line()?, d.line()?);
+    let apart = |p: DVec3, w: DVec3| {
+        let w = w.normalize();
+        (p - w * p.dot(w)).length()
+    };
+    Some((apart(u.0 - x.0, x.1) - apart(v.0 - y.0, y.1)).abs())
+}
+
 fn off_line(p: DVec3, (o, d): (DVec3, DVec3)) -> DVec3 {
     (p - o) - d * (p - o).dot(d)
 }
@@ -949,6 +998,24 @@ impl Tie {
             }
             MateKind::Cam => return matches!(b, Geom::Plane(..) | Geom::Cylinder(..) | Geom::Sphere(..) | Geom::Point(_)),
             MateKind::Concentric => match (a.line(), b.line(), a.dot(), b.dot()) {
+                (Some(x), Some(y), ..) if self.misalign.is_some() => {
+                    let Some((u, v)) = self.more.and_then(|(c, d)| Some((c.line()?, d.line()?))) else { return false };
+                    s.same(x.1, y.1, self.align);
+                    let (near, far) = (off_line(y.0, x), off_line(v.0, u));
+                    s.vec(match self.misalign {
+                        Some(Misalign::AlignThis) => near,
+                        Some(Misalign::AlignLinked) => far,
+                        _ => near + far,
+                    });
+                    // The line from hole to hole on the one along that on the other.
+                    let w = x.1.normalize();
+                    let flat = |p: DVec3| p - w * p.dot(w);
+                    let (p, q) = (flat(u.0 - x.0), flat(v.0 - y.0));
+                    if p.length() < 1e-6 || q.length() < 1e-6 {
+                        return false;
+                    }
+                    s.add(p.normalize().cross(q.normalize()).dot(w) * s.l);
+                }
                 (Some(x), Some(y), ..) => {
                     s.same(x.1, y.1, self.align);
                     s.vec(off_line(y.0, x));
@@ -1216,6 +1283,10 @@ impl System<'_> {
                 let turn = turned(pb, &t.from.1, v);
                 let side = if t.flip { -1.0 } else { 1.0 };
                 out.push(travel - side * t.value / 2.0 * turn);
+            }
+            _ if t.misalign.is_some() => {
+                let more = t.more.map(|(c, d)| (c.placed(pa.unwrap_or(&still)), d.placed(pb.unwrap_or(&still))));
+                Tie { more, ..t.clone() }.residual(&a, &b, &mut Sum { v: out, l: self.l });
             }
             _ => {
                 t.residual(&a, &b, &mut Sum { v: out, l: self.l });
@@ -1963,7 +2034,7 @@ mod tests {
     }
 
     fn tie(kind: MateKind, ga: Geom, gb: Geom) -> Tie {
-        Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
+        Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, misalign: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
     }
 
     fn pair() -> Vec<Rigid> {
@@ -1974,6 +2045,33 @@ mod tests {
     fn held(bodies: &mut [Rigid], ties: &[Tie]) {
         let e = solve(bodies, ties, &[]);
         assert!(e.iter().all(|x| *x < HOLDS), "{e:?}");
+    }
+
+    /// Holes 30 mm apart on the one, 30.4 on the other: as two concentric
+    /// mates they cannot both hold; misaligned, the difference goes where
+    /// it is asked to, and the axes stay parallel.
+    #[test]
+    fn misaligned_holes() {
+        let hole = |x: f64| Geom::Cylinder(DVec3::X * x, DVec3::Z, 3.0);
+        assert!((misalignment(&hole(0.0), &hole(0.0), &hole(30.0), &hole(30.4)).unwrap() - 0.4).abs() < 1e-9);
+        let both = [tie(MateKind::Concentric, hole(0.0), hole(0.0)), tie(MateKind::Concentric, hole(30.0), hole(30.4))];
+        let mut b = pair();
+        let e = solve(&mut b, &both, &[]);
+        assert!(e.iter().any(|x| *x >= HOLDS), "{e:?}");
+        for (how, first) in [(Misalign::Symmetric, -0.2), (Misalign::AlignThis, 0.0), (Misalign::AlignLinked, -0.4)] {
+            let one = Tie { misalign: Some(how), more: Some((hole(30.0), hole(30.4))), ..tie(MateKind::Concentric, hole(0.0), hole(0.0)) };
+            assert!(one.suits());
+            let mut b = pair();
+            held(&mut b, &[one.clone()]);
+            let p = b[1].pose;
+            // The axes parallel; the first hole where asked, the line between them along X.
+            assert!(p.q.mul_vec3(DVec3::Z).distance(DVec3::Z) < 1e-6, "{how:?} {p:?}");
+            let (h1, h2) = (p.point(DVec3::ZERO), p.point(DVec3::X * 30.4));
+            assert!((h1.x - first).abs() < 1e-6 && h1.y.abs() < 1e-6, "{how:?} {h1}");
+            assert!((h2.x - first - 30.4).abs() < 1e-6 && h2.y.abs() < 1e-6, "{how:?} {h2}");
+            // Free only along the axes.
+            assert_eq!(defined(&b, &[one]), [true, false]);
+        }
     }
 
     /// Three faces of a box against three others: it cannot move.

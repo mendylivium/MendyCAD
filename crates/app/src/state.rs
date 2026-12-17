@@ -128,7 +128,7 @@ pub enum PatPick {
 impl ToolState {
     /// Has anything been picked for a tool that waits for OK?
     pub fn pending(&self) -> bool {
-        !self.offset_picks.is_empty() || !self.offset_shapes.is_empty() || !self.corners.is_empty() || !self.convert.is_empty() || !self.mirror_list.is_empty() || self.mirror_axis.is_some()
+        !self.offset_picks.is_empty() || !self.offset_shapes.is_empty() || !self.corners.is_empty() || !self.convert.is_empty() || !self.ghost_convert.is_empty() || !self.mirror_list.is_empty() || self.mirror_axis.is_some()
     }
 }
 

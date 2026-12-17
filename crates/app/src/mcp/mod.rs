@@ -1158,6 +1158,56 @@ mod tests {
         assert_eq!(sheet.items.iter().filter(|i| matches!(i.kind, mendy_document::drawing::Kind::Balloon { .. })).count(), 2);
     }
 
+    /// Issue #12: holes 30 mm apart on one plate, 30.4 on the other. The
+    /// second concentric mate cannot hold until it is misaligned; then the
+    /// difference is split, or goes to the one asked.
+    #[test]
+    fn misaligned_concentric_mates() {
+        // MENDY_KEEP_MISALIGNED=<folder>: the parts and the assembly stay there.
+        let keep = std::env::var("MENDY_KEEP_MISALIGNED").ok();
+        let dir = keep.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join(format!("mendy-misaligned-{}", std::process::id())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        for (name, apart) in [("A", 30.0), ("B", 30.4)] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("box", json!({ "corner": [-10, -10, 0], "size": [50, 20, 5] }));
+            for x in [0.0, apart] {
+                ai.ok("cylinder", json!({ "base": [x, 0, 0], "axis": "z", "diameter": 6, "height": 5, "cut": true }));
+            }
+            ai.ok("save_document", json!({ "path": file(&format!("{name}.mendy")) }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [0, 0, 20] }));
+        let wall = |x: f64, z: f64| json!({ "face": [x + 3.0, 0, z + 2.5] });
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": wall(0.0, 0.0), "b": wall(0.0, 20.0) }));
+        let second = json!({ "kind": "concentric", "a": wall(30.0, 0.0), "b": wall(30.4, 20.0) });
+        ai.fails("add_mate", second.clone());
+        let b_x = |ai: &mut Ai| {
+            let s = ai.ok("get_state", json!({}));
+            s["components"].as_array().unwrap().iter().find(|c| c["name"] == "B<1>").unwrap()["position"][0].as_f64().unwrap()
+        };
+        let mut misaligned = second.clone();
+        misaligned["misaligned"] = json!({ "linked": "Concentric1" });
+        ai.ok("add_mate", misaligned);
+        assert!((b_x(&mut ai) + 0.2).abs() < 1e-4, "{}", b_x(&mut ai));
+        // Saved and read again, it holds the same.
+        ai.ok("save_document", json!({ "path": file("Asm.mendyasm") }));
+        ai.ok("open_document", json!({ "path": file("Asm.mendyasm"), "discard_changes": true }));
+        assert!(ai.0.asm.as_ref().unwrap().a.mates.iter().any(|m| m.misaligned.is_some()));
+        assert!((b_x(&mut ai) + 0.2).abs() < 1e-4);
+        // This mate exact: the first one takes all of it.
+        ai.ok("delete_mate", json!({ "name": "Concentric2" }));
+        let mut exact = second.clone();
+        exact["misaligned"] = json!({ "split": "this" });
+        ai.ok("add_mate", exact);
+        assert!((b_x(&mut ai) + 0.4).abs() < 1e-4, "{}", b_x(&mut ai));
+        if keep.is_none() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn cam_mate_by_its_side_face() {
         let dir = std::env::temp_dir().join(format!("mendy-cam-{}", std::process::id()));

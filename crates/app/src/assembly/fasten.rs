@@ -507,7 +507,7 @@ pub fn put(cad: &mut Cad, kernel: &mut Kernel, fits: Vec<Fit>) -> Result<Vec<u32
                 };
                 let align = dir(&a).zip(dir(&b)).is_some_and(|(x, y)| x.dot(y) > 0.0);
                 let (id, name) = (asm.a.new_id(), asm.a.new_name(kind.label()));
-                asm.a.mates.push(Mate { id, name, kind: *kind, a, b, align, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), suppressed: false });
+                asm.a.mates.push(Mate { id, name, kind: *kind, a, b, align, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), suppressed: false, misaligned: None });
             }
         }
     });

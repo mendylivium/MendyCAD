@@ -413,6 +413,23 @@ pub fn pick_ghost(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<(DVec2
     Some((f.to_local(p), is_spot, marks, i))
 }
 
+/// An edge of the other components right under the cursor (on its line, not
+/// at a center): over a face of the part edited it is the edge that is meant.
+pub fn ghost_edge_at(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<usize> {
+    let g = cad.ghost.as_ref()?;
+    let reach = 6.0 * vi.reach.max(1.0);
+    let mut best: Option<(f32, usize)> = None;
+    for (i, e) in g.edges.iter().enumerate() {
+        for w in e.fine.windows(2) {
+            let d = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1])).0;
+            if d < reach && best.is_none_or(|b| d < b.0) {
+                best = Some((d, i));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
 /// `through`: when nothing visible is near, take edges behind the faces too.
 pub fn pick_model(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, through: bool) -> Option<ModelHit> {
     // In wireframe nothing is hidden.

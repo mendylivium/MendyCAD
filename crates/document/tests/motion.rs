@@ -11,7 +11,7 @@ fn body(t: DVec3, fixed: bool) -> Rigid {
 }
 
 fn tie(a: usize, b: usize, kind: MateKind, ga: Geom, gb: Geom) -> Tie {
-    Tie { a: Some(a), b: Some(b), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
+    Tie { a: Some(a), b: Some(b), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, misalign: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
 }
 
 fn pin(a: usize, p: DVec3, b: usize, q: DVec3) -> [Tie; 2] {

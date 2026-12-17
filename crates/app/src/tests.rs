@@ -1101,6 +1101,7 @@ fn a_new_part_in_an_assembly_takes_the_other_components() {
     r.tool(SketchTool::Convert);
     r.click(6., 0.15, 5.);
     assert_eq!(r.cad().sketch.as_ref().unwrap().ts.ghost_convert.len(), 1);
+    assert!(r.cad().sketch.as_ref().unwrap().ts.pending(), "OK would do nothing");
     sketch_mode::apply_tool(r.cad());
     let sk = r.cad().active_sketch().unwrap().clone();
     let (a, b) = (f.to_local(DVec3::new(0., 0., 5.)), f.to_local(DVec3::new(20., 0., 5.)));
@@ -1109,6 +1110,44 @@ fn a_new_part_in_an_assembly_takes_the_other_components() {
     // Given up: neither the sketch nor its plane stays.
     commands::exit_sketch(r.cad(), false);
     assert!(!r.cad().doc.features.iter().any(|f| matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::Extra(_))), "{:?}", r.cad().doc.features.iter().map(|f| f.kind.base_name()).collect::<Vec<_>>());
+}
+
+/// Issue #11: Edit in Place, a sketch on a face of the part, Convert
+/// Entities on an edge of another component, OK (Enter): the edge is copied.
+#[test]
+fn an_edge_of_another_component_converts_when_editing_in_place() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    r.insert_block();
+    // The second block apart from the first, in front of it and aside.
+    r.cad().asm.as_mut().unwrap().a.comps[1].pose.t = DVec3::new(5., 3., 10.);
+    let id = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    crate::assembly::open_comp(r.cad(), id, true);
+    r.step();
+    assert_eq!(r.cad().ghost.as_ref().unwrap().bodies.len(), 1);
+    // A sketch on the top face of the part edited, clear of the other block.
+    r.cad().awaiting_sketch_plane = true;
+    r.click(2., 8., 5.);
+    let f = r.cad().sketch.as_ref().expect("a sketch on the face").frame;
+    assert!((f.origin.z - 5.).abs() < 1e-9, "{f:?}");
+    r.step();
+    // Its bottom edge lies over that face: the edge is taken, not the face.
+    r.tool(SketchTool::Convert);
+    r.click(10., 3., 15.);
+    let ts = &r.cad().sketch.as_ref().unwrap().ts;
+    assert!(ts.convert.is_empty(), "{:?}", ts.convert);
+    assert_eq!(ts.ghost_convert.len(), 1);
+    r.key(KeyCode::Enter);
+    let sk = r.cad().active_sketch().unwrap().clone();
+    let (a, b) = (f.to_local(DVec3::new(5., 3., 5.)), f.to_local(DVec3::new(25., 3., 5.)));
+    let copied = sk.live_entities().any(|(_, e)| matches!(e.kind, EntityKind::Line { a: p, b: q } if sk.p(p).distance(a).min(sk.p(p).distance(b)) < 1e-6 && sk.p(q).distance(a).min(sk.p(q).distance(b)) < 1e-6));
+    assert!(copied, "the edge of the other block was not copied: {}", r.cad().status);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    assert!(r.cad().doc.features.iter().any(|f| matches!(&f.kind, FeatureKind::Sketch { sketch, .. } if sketch.live_entities().count() == 1)));
 }
 
 #[test]

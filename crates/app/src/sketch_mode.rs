@@ -861,9 +861,12 @@ pub fn sketch_input(
             show_picks(&mut cad);
         }
         SketchTool::Convert => {
-            let Some(h) = hover.filter(|h| pressed && matches!(h, Sel::Edge(_) | Sel::Face(_))) else {
+            // An edge of another component over a face of this part: the edge.
+            let over_face = hover.filter(|h| pressed && matches!(h, Sel::Face(_))).and_then(|_| cursor).and_then(|c| crate::view::ghost_edge_at(&cad, &vi, c))
+                .filter(|i| cad.ghost.as_ref().and_then(|g| g.edges.get(*i)).is_some_and(|e| sketch_ops::project_edge(&e.fine, &sess.frame).is_ok()));
+            let Some(h) = hover.filter(|h| pressed && over_face.is_none() && matches!(h, Sel::Edge(_) | Sel::Face(_))) else {
                 // In an assembly: edges of the other components, copied where they are.
-                let picked = cursor.filter(|_| pressed).and_then(|c| crate::view::pick_ghost(&cad, &vi, c, &sess.frame)).map(|g| g.3);
+                let picked = over_face.or_else(|| cursor.filter(|_| pressed).and_then(|c| crate::view::pick_ghost(&cad, &vi, c, &sess.frame)).map(|g| g.3));
                 if let Some(i) = picked {
                     if let Some(Err(m)) = cad.ghost.as_ref().and_then(|g| g.edges.get(i)).map(|e| sketch_ops::project_edge(&e.fine, &sess.frame)) {
                         cad.set_status(m);

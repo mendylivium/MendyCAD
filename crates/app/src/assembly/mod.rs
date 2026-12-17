@@ -76,6 +76,8 @@ struct MateDraft {
     teeth: (f64, f64),
     /// Concentric: it may not turn about the axis.
     lock_rot: bool,
+    /// Concentric: holes out of line with those of another concentric mate.
+    misaligned: Option<Misaligned>,
     /// The pop-up toolbar near the mouse, once both are picked in the view.
     pop: Option<bevy_egui::egui::Pos2>,
     pop_ask: bool,
@@ -947,8 +949,22 @@ impl Asm {
             Some((c, d)) => Some((self.geom(c).ok_or(gone)?, self.geom(d).ok_or(gone)?)),
             None => None,
         };
+        // Misaligned: the axes of the linked mate, of the same two components.
+        let (more, misalign) = match self.linked(m) {
+            Some(l) => {
+                let (c, d) = if (at(&l.a)?, at(&l.b)?) == (a, b) {
+                    (l.a, l.b)
+                } else if (at(&l.b)?, at(&l.a)?) == (a, b) {
+                    (l.b, l.a)
+                } else {
+                    return Err("The linked mate is not between the same two components.".into());
+                };
+                (Some((self.geom(&c).ok_or(gone)?, self.geom(&d).ok_or(gone)?)), m.misaligned.map(|x| x.how))
+            }
+            None => (more, None),
+        };
         let from = |r: &MateRef| r.comp.and_then(|c| self.turn_from.get(&(c, self.kid_of(r))).copied()).unwrap_or(self.pose_of(r));
-        let t = Tie { a, b, ga, gb: self.geom(&m.b).ok_or(gone)?, kind: m.kind, align: m.align, flip: m.flip, value: m.value, limit: m.limit, held: m.held, more, teeth: m.teeth, from: (from(&m.a), from(&m.b)), outline: if cam { self.outline(&m.a).map(Arc::new) } else { None } };
+        let t = Tie { a, b, ga, gb: self.geom(&m.b).ok_or(gone)?, kind: m.kind, align: m.align, flip: m.flip, value: m.value, limit: m.limit, held: m.held, more, misalign, teeth: m.teeth, from: (from(&m.a), from(&m.b)), outline: if cam { self.outline(&m.a).map(Arc::new) } else { None } };
         if t.suits() { Ok(t) } else { Err(format!("{} does not suit these selections.", m.kind.label())) }
     }
 
@@ -973,7 +989,8 @@ impl Asm {
         let (_, _, inner) = self.flexed(comp)?;
         let own = *index.get(&(comp, 0))?;
         let map: HashMap<(u32, u64), usize> = inner.bodies().0.into_iter().filter_map(|(k, inside)| Some(((k, inside), *index.get(&(comp, kid_id(k, inside)))?))).collect();
-        for m in inner.a.mates.iter().filter(|m| !m.suppressed) {
+        let away = inner.held_through();
+        for m in inner.a.mates.iter().filter(|m| !m.suppressed && !away.contains(&m.id)) {
             let Ok(mut t) = inner.tie(m, &map) else { continue };
             t.a = t.a.or(Some(own));
             t.b = t.b.or(Some(own));
@@ -999,10 +1016,51 @@ impl Asm {
         Some(())
     }
 
+    /// The concentric mate a misaligned one is linked to, if it still is one.
+    fn linked(&self, m: &Mate) -> Option<&Mate> {
+        let x = m.misaligned.filter(|_| m.kind == MateKind::Concentric)?;
+        self.a.mates.iter().find(|l| l.id == x.linked && l.id != m.id && l.kind == MateKind::Concentric)
+    }
+
+    /// Concentric mates that hold through the misaligned one linked to them.
+    fn held_through(&self) -> HashSet<u32> {
+        let mut away = HashSet::new();
+        for m in self.a.mates.iter().filter(|m| !m.suppressed) {
+            if away.contains(&m.id) {
+                continue;
+            }
+            if let Some(l) = self.linked(m) {
+                away.insert(l.id);
+            }
+        }
+        away
+    }
+
+    /// Other concentric mates between the same two components, which a new
+    /// misaligned one can link to: with how far their holes are out of line.
+    /// `made`: the mate being made, as it is shown.
+    fn linkable(&self, d: &MateDraft, made: Option<u32>) -> Vec<(u32, String, f64)> {
+        let Some((a, b, _)) = chosen(d) else { return vec![] };
+        let (Some(ga), Some(gb)) = (self.geom(&a), self.geom(&b)) else { return vec![] };
+        let side = |r: &MateRef| (r.comp, self.kid_of(r));
+        self.a.mates.iter().filter(|l| l.kind == MateKind::Concentric && Some(l.id) != d.editing && Some(l.id) != made && !l.suppressed).filter_map(|l| {
+            let (c, e) = if (side(&l.a), side(&l.b)) == (side(&a), side(&b)) {
+                (l.a, l.b)
+            } else if (side(&l.b), side(&l.a)) == (side(&a), side(&b)) {
+                (l.b, l.a)
+            } else {
+                return None;
+            };
+            let off = misalignment(&ga, &gb, &self.geom(&c)?, &self.geom(&e)?)?;
+            Some((l.id, l.name.clone(), off))
+        }).collect()
+    }
+
     /// All that holds, and the mate or flexible subassembly it is from.
     fn ties(&self, index: &HashMap<(u32, u64), usize>, bodies: &[Rigid], errors: &mut HashMap<u32, String>) -> (Vec<Tie>, Vec<u32>) {
         let (mut ties, mut owners) = (vec![], vec![]);
-        for m in self.a.mates.iter().filter(|m| !m.suppressed) {
+        let away = self.held_through();
+        for m in self.a.mates.iter().filter(|m| !m.suppressed && !away.contains(&m.id)) {
             match self.tie(m, index) {
                 Ok(t) => {
                     ties.push(t);
@@ -1175,7 +1233,7 @@ impl Asm {
                         Some(i) => (self.a.mates[i].id, self.a.mates[i].name.clone()),
                         None => (self.a.new_id(), self.a.new_name(d.kind.label())),
                     };
-                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false };
+                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false, misaligned: d.misaligned.filter(|_| d.kind == MateKind::Concentric) };
                     match old {
                         Some(i) => self.a.mates[i] = m,
                         None => self.a.mates.push(m),
@@ -1297,7 +1355,7 @@ fn chosen(d: &MateDraft) -> Option<Chosen> {
 
 /// Just to see whether a kind suits two geometries.
 fn probe(ga: Geom, gb: Geom, kind: MateKind) -> Tie {
-    Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
+    Tie { a: Some(0), b: Some(1), ga, gb, kind, align: true, flip: false, value: 0.0, limit: None, held: None, more: None, misalign: None, teeth: (1.0, 1.0), from: Default::default(), outline: None }
 }
 
 fn find_face(out: &BuildOutput, f: &FaceRef) -> Option<usize> {
@@ -1542,10 +1600,10 @@ fn start_mate(cad: &mut Cad, editing: Option<u32>) {
     with(cad, |asm, cad| {
         asm.cancel();
         asm.explode = 0.0;
-        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0), lock_rot: false, pop: None, pop_ask: false };
+        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0), lock_rot: false, misaligned: None, pop: None, pop_ask: false };
         if let Some(m) = editing.and_then(|id| asm.a.mates.iter().find(|m| m.id == id)) {
             let shown = |r: &MateRef| r.comp.map_or(Sel::Origin, Sel::Comp);
-            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), pop: None, pop_ask: false };
+            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), misaligned: m.misaligned, pop: None, pop_ask: false };
         }
         let picked = std::mem::take(&mut cad.selection);
         asm.pm = Some(Pm { draft: Draft::Mate(d), saved: asm.a.clone(), made: None });
@@ -2204,7 +2262,8 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, more: &[Sel], value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool, ratio: Option<(f64, f64)>) -> Result<String, String> {
+pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: Sel, more: &[Sel], value: Option<f64>, align: Option<bool>, flip: Option<bool>, lock_rot: bool, ratio: Option<(f64, f64)>, misaligned: Option<(Option<&str>, Misalign)>) -> Result<String, String> {
+    let mut wrong = None;
     cad.selection.clear();
     start_mate(cad, None);
     with(cad, |asm, cad| {
@@ -2240,6 +2299,18 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
             if let Some(r) = ratio.filter(|r| kind == MateKind::Gear && r.0 > 0.0 && r.1 > 0.0) {
                 d.teeth = r;
             }
+            // Holes out of line: linked to the concentric mate named, or the one most out of line.
+            if let Some((name, how)) = misaligned.filter(|_| kind == MateKind::Concentric) {
+                let others = asm.linkable(d, pm.made);
+                let found = match name {
+                    Some(n) => others.iter().find(|o| o.1 == n),
+                    None => others.iter().max_by(|a, b| a.2.total_cmp(&b.2)),
+                };
+                match found {
+                    Some(o) => d.misaligned = Some(Misaligned { linked: o.0, how }),
+                    None => wrong = Some(format!("There is no other concentric mate between these two components{}.", name.map_or(String::new(), |n| format!(" named {n}")))),
+                }
+            }
         }
         asm.pm = Some(pm);
         cad.needs_rebuild = true;
@@ -2249,6 +2320,11 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
         let id = x.pm.as_ref()?.made?;
         Some((x.a.mates.iter().find(|m| m.id == id)?.name.clone(), x.pm_error().cloned()))
     });
+    if let Some(e) = wrong {
+        cancel(cad);
+        rebuild(cad, kernel);
+        return Err(e);
+    }
     match made {
         Some((name, None)) => {
             commit(cad);

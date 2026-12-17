@@ -743,7 +743,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         ui.label(egui::RichText::new(e.as_str()).color(RED));
     }
     let changed = match &mut pm.draft {
-        Draft::Mate(d) => mate_fields(ui, &asm, d, cad),
+        Draft::Mate(d) => mate_fields(ui, &asm, d, cad, pm.made),
         Draft::Pattern(d) => pattern_fields(ui, &asm, d, cad),
         Draft::Move(d) => super::moving::fields(ui, &mut asm, d, cad),
         Draft::Motor(d) => super::motion_ui::motor_fields(ui, &asm, d, cad),
@@ -1039,7 +1039,60 @@ fn mate_glyph(p: &egui::Painter, r: egui::Rect, k: MateKind) {
     }
 }
 
-fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -> bool {
+/// Concentric with holes slightly out of line: another concentric mate
+/// between the same two components, and where the difference goes.
+fn misaligned_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, made: Option<u32>) -> bool {
+    let others = asm.linkable(d, made);
+    if others.is_empty() {
+        if d.misaligned.take().is_some() {
+            return true;
+        }
+        return false;
+    }
+    let mut changed = false;
+    let mut on = d.misaligned.is_some();
+    let tip = "The holes are not quite as far apart on the one component as on the other: this mate and another concentric mate between them share the difference.";
+    if ui.checkbox(&mut on, "Misaligned").on_hover_text(tip).changed() {
+        // The one that is most out of line is likely the one meant.
+        let worst = others.iter().max_by(|a, b| a.2.total_cmp(&b.2)).map(|o| o.0).unwrap_or(others[0].0);
+        d.misaligned = on.then_some(Misaligned { linked: worst, how: Misalign::Symmetric });
+        changed = true;
+    }
+    let Some(m) = &mut d.misaligned else {
+        if let Some((_, name, off)) = others.iter().filter(|o| o.2 > 1e-4).max_by(|a, b| a.2.total_cmp(&b.2)) {
+            ui.label(egui::RichText::new(format!("Out of line with {name} by {off:.3} mm. Turn on Misaligned to allow it.")).weak());
+        }
+        return changed;
+    };
+    if !others.iter().any(|o| o.0 == m.linked) {
+        m.linked = others[0].0;
+        changed = true;
+    }
+    ui.indent("misaligned", |ui| {
+        let now = others.iter().find(|o| o.0 == m.linked).map_or(String::new(), |o| o.1.clone());
+        ui.label("Linked concentric mate");
+        egui::ComboBox::from_id_salt("linked mate").selected_text(now).width(180.0).show_ui(ui, |ui| {
+            for (id, name, _) in &others {
+                changed |= ui.selectable_value(&mut m.linked, *id, name).changed();
+            }
+        });
+        for how in Misalign::ALL {
+            changed |= ui.radio_value(&mut m.how, how, how.label()).changed();
+        }
+        if let Some((_, _, off)) = others.iter().find(|o| o.0 == m.linked) {
+            let (this, other) = match m.how {
+                Misalign::Symmetric => (off / 2.0, off / 2.0),
+                Misalign::AlignThis => (0.0, *off),
+                Misalign::AlignLinked => (*off, 0.0),
+            };
+            ui.label(format!("Deviation: {off:.3} mm"));
+            ui.label(egui::RichText::new(format!("This mate {this:.3} mm, the linked one {other:.3} mm")).weak());
+        }
+    });
+    changed
+}
+
+fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad, made: Option<u32>) -> bool {
     let mut changed = false;
     group_opt(ui, "Mate Selections", |ui| {
         let names: Vec<String> = d.refs.iter().map(|r| asm.ref_name(&r.0)).collect();
@@ -1072,6 +1125,9 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad) -
     if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").on_hover_text("It may not turn about the axis.").changed() {
         d.held = None;
         changed = true;
+    }
+    if d.kind == MateKind::Concentric {
+        changed |= misaligned_fields(ui, asm, d, made);
     }
     group_opt(ui, "Advanced and Mechanical Mates", |ui| {
         kinds(ui, d, &MateKind::ADVANCED);
