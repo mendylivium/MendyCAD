@@ -68,12 +68,32 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         crate::sketch3d::input(&mut cad, &vi, cur, &buttons, k, hit);
         return;
     }
+    // In an assembly: a flat face of another component, nearer than this
+    // part's (an edge of this part comes first).
+    let clicked = buttons.just_pressed(MouseButton::Left) || buttons.just_pressed(MouseButton::Right);
+    let other = if clicked && cad.ghost.is_some() && cad.replane.is_none() && cad.sketch.is_none() && !matches!(hit, Some(Sel::Edge(_))) {
+        let own = crate::view::pick_face(&cad, &vi, cur).map(|f| f.1);
+        crate::view::pick_ghost_face(&cad, &vi, cur).filter(|g| own.is_none_or(|o| g.2 < o)).map(|g| (g.3, g.0, g.1))
+    } else {
+        None
+    };
     if buttons.just_pressed(MouseButton::Left) {
-        // In an assembly: a flat face of another component takes the sketch.
-        if cad.awaiting_sketch_plane && cad.replane.is_none() {
-            let own = crate::view::pick_face(&cad, &vi, cur).map(|f| f.1);
-            if let Some((c, n, _)) = crate::view::pick_ghost_face(&cad, &vi, cur).filter(|g| own.is_none_or(|o| g.2 < o)) {
-                commands::sketch_on_other(&mut cad, c, n);
+        cad.ghost_face = None;
+        if let Some((f, c, n)) = other {
+            if cad.awaiting_sketch_plane {
+                commands::sketch_on_other(&mut cad, c, n, AfterSketch::None);
+                return;
+            }
+            // Extrude or revolve waiting for a sketch: on that face.
+            if let Some(cmd) = commands::awaits_sketch(&cad) {
+                cad.pm = None;
+                commands::sketch_on_other(&mut cad, c, n, AfterSketch::Command(cmd));
+                return;
+            }
+            if cad.pm.is_none() {
+                cad.selection.clear();
+                cad.ghost_face = Some((f, c, n));
+                cad.set_status("A face of another component: Sketch, Extruded Boss/Base or Revolved Boss/Base starts a sketch on it.");
                 return;
             }
         }
@@ -129,7 +149,8 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         cad.toggle_select(h, additive);
     }
     if buttons.just_pressed(MouseButton::Right) && !assembly {
-        cad.context_menu = Some((cur, hit));
+        cad.context_ghost = other;
+        cad.context_menu = Some((cur, if other.is_some() { None } else { hit }));
     }
 }
 

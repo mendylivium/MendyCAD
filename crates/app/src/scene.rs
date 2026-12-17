@@ -586,8 +586,10 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     if let Some(ghost) = &cad.ghost {
         // Picked for Convert Entities.
         let picked = cad.sketch.as_ref().map_or(&[][..], |s| &s.ts.ghost_convert[..]);
+        // A face of another component picked to sketch on: its outline.
+        let face = cad.ghost_face.and_then(|g| ghost.faces.get(g.0)).map_or(&[][..], |f| &f.edges[..]);
         for (i, e) in ghost.edges.iter().enumerate() {
-            if picked.contains(&i) {
+            if picked.contains(&i) || face.contains(&i) {
                 ov.linestrip(e.points.iter().map(|p| p.as_vec3()), crate::prefs::select());
             } else {
                 g.linestrip(e.points.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.6, 0.7));

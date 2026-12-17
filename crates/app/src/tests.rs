@@ -1112,6 +1112,45 @@ fn a_new_part_in_an_assembly_takes_the_other_components() {
     assert!(!r.cad().doc.features.iter().any(|f| matches!(f.kind, FeatureKind::Sketch { .. } | FeatureKind::Extra(_))), "{:?}", r.cad().doc.features.iter().map(|f| f.kind.base_name()).collect::<Vec<_>>());
 }
 
+/// In a new part of an assembly, a face of another component takes a
+/// sketch however it is asked for: picked, then Sketch; right-click, Sketch;
+/// Extruded Boss/Base, then the face.
+#[test]
+fn a_face_of_another_component_takes_a_sketch() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    crate::assembly::new_part(r.cad());
+    r.step();
+    let on_top = |r: &mut Rig| {
+        let f = r.cad().sketch.as_ref().expect("a sketch on the block").frame;
+        assert!(f.normal().distance(DVec3::Z) < 1e-9 && (f.origin.z - 5.).abs() < 1e-9, "{f:?}");
+    };
+    // Picked, then the Sketch button.
+    r.click(14., 3., 5.);
+    assert!(r.cad().ghost_face.is_some(), "{}", r.cad().status);
+    crate::ui::sketch_button(r.cad());
+    on_top(&mut r);
+    assert!(r.cad().ghost_face.is_none());
+    commands::exit_sketch(r.cad(), false);
+    r.step();
+    // Right-clicked: its menu is for that face.
+    r.at(DVec3::new(14., 3., 5.));
+    r.step();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    r.step();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Right);
+    r.step();
+    assert!(r.cad().context_ghost.is_some() && r.cad().context_menu.is_some_and(|m| m.1.is_none()));
+    r.cad().context_menu = None;
+    // Extruded Boss/Base first, then the face: the sketch, then the extrusion.
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.click(14., 3., 5.);
+    on_top(&mut r);
+    assert!(matches!(r.cad().sketch.as_ref().unwrap().after, AfterSketch::Command(CadCmd::ExtrudeBoss)));
+}
+
 /// Issue #11: Edit in Place, a sketch on a face of the part, Convert
 /// Entities on an edge of another component, OK (Enter): the edge is copied.
 #[test]

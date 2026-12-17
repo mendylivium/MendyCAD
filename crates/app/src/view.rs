@@ -147,7 +147,7 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
 /// While a part is edited in its assembly: the flat face of another
 /// component under the cursor, as its center and outward normal, and its
 /// depth as [`pick_face`] gives it.
-pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec3, f32)> {
+pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec3, f32, usize)> {
     let g = cad.ghost.as_ref()?;
     let (o, d) = vi.ray(s);
     let back = vi.eye.unwrap_or(1e5);
@@ -163,8 +163,8 @@ pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec
         }
     }
     let (f, t) = best?;
-    let face = g.faces.get(f).filter(|f| f.planar)?;
-    Some((face.center, face.normal, t - back))
+    let face = g.faces.get(f).filter(|x| x.planar)?;
+    Some((face.center, face.normal, t - back, f))
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {

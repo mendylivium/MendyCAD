@@ -300,7 +300,20 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     } else if cmd.needs_sketch() && sketch.is_none() {
         cad.set_status("Select a plane, planar face, or an existing sketch to create the feature's cross-section.");
     }
+    // A face of another component picked beforehand: the sketch goes on it.
+    if let (Some(cmd), Some((_, c, n))) = (awaits_sketch(cad), cad.ghost_face) {
+        cad.pm = None;
+        sketch_on_other(cad, c, n, AfterSketch::Command(cmd));
+        return;
+    }
     crate::contours::ask_if_crossing(cad);
+}
+
+/// An extrusion or revolve that waits for its sketch: the command.
+pub fn awaits_sketch(cad: &Cad) -> Option<CadCmd> {
+    let pm = cad.pm.as_ref()?;
+    let waiting = matches!(pm.focus, PmFocus::Sketch | PmFocus::Contours) && matches!(pm.draft, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. });
+    waiting.then_some(pm.cmd)
 }
 
 pub fn edit_feature(cad: &mut Cad, id: FeatureId) {
@@ -841,7 +854,7 @@ fn follow_drawing(c: &mut Cad, from: &std::path::Path, to: &std::path::Path, nam
 /// A sketch on the flat face of another component of the assembly the part
 /// is edited in: on a plane where that face is now (it does not follow the
 /// component when it moves).
-pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3) {
+pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3, after: AfterSketch) {
     use mendy_document::extra::{Extra, GeoRef, PointRef};
     let n = normal.normalize();
     let x = Frame::from_normal(center, n).x;
@@ -854,7 +867,8 @@ pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3) {
     let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false }));
     // As the build will make it, for the sketch to start on now.
     cad.out.frames.insert(id, Frame { origin: center, x, y });
-    start_sketch(cad, PlaneRef::Feature(id), AfterSketch::None);
+    cad.ghost_face = None;
+    start_sketch(cad, PlaneRef::Feature(id), after);
     // One step to undo: the plane and the sketch; given up, neither stays.
     cad.undo.pop_back();
     if let Some(s) = cad.sketch.as_mut() {

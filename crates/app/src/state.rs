@@ -795,6 +795,11 @@ pub struct Cad {
     pub recent_note: bool,
     /// What is around the part that is edited in its assembly.
     pub ghost: Option<std::sync::Arc<BuildOutput>>,
+    /// A flat face of another component picked (into `ghost`'s faces, its
+    /// center and normal): Sketch starts a sketch on it.
+    pub ghost_face: Option<(usize, DVec3, DVec3)>,
+    /// The same, right-clicked: its menu.
+    pub context_ghost: Option<(usize, DVec3, DVec3)>,
 }
 
 /// Each open document's uid.
@@ -987,6 +992,8 @@ impl Default for Cad {
             open_next: None,
             recent_note: false,
             ghost: None,
+            ghost_face: None,
+            context_ghost: None,
             save_bodies: None,
         }
     }

@@ -777,6 +777,10 @@ pub fn sketch_button(cad: &mut Cad) {
         commands::edit_sketch(cad, id);
         return;
     }
+    if let Some((_, c, n)) = cad.ghost_face {
+        commands::sketch_on_other(cad, c, n, AfterSketch::None);
+        return;
+    }
     let plane = cad.selection.iter().find_map(|s| commands::sel_to_plane(cad, s));
     match plane {
         Some(p) => commands::start_sketch(cad, p, AfterSketch::None),
@@ -5436,6 +5440,16 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     }
                 }
                 ui.separator();
+            }
+            // A face of another component of the assembly.
+            if let Some((_, c, n)) = cad.context_ghost.filter(|_| hit.is_none() && cad.pm.is_none() && cad.sketch.is_none()) {
+                ui.label(egui::RichText::new("Face of another component").weak());
+                if item(ui, "Sketch") {
+                    commands::sketch_on_other(cad, c, n, AfterSketch::None);
+                }
+                if item(ui, "Normal To") {
+                    cad.view_requests.push(ViewRequest::NormalToggle(mendy_document::Frame::from_normal(c, n)));
+                }
             }
             match hit {
                 Some(Sel::Face(f)) => {
