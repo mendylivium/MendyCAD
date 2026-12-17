@@ -112,10 +112,10 @@ fn points_planes_and_coordinate_systems() {
     let end = d.add_feature(FeatureKind::Extra(Extra::RefPoint { at: Some(PointRef::Edge(bottom, EdgeSpot::End)), offset: DVec3::ZERO }));
     let top = d.add_feature(FeatureKind::Extra(Extra::RefPoint { at: Some(PointRef::Face(face(p(20., 10., 10.), DVec3::Z))), offset: DVec3::ZERO }));
     let at = |q: DVec3| GeoRef::Point(PointRef::At(q));
-    let three = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![at(p(0., 0., 10.)), at(p(40., 0., 10.)), at(p(0., 20., 10.))], offset: 0.0, flip: false }));
-    let edge_point = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Edge(bottom), at(p(0., 20., 10.))], offset: 0.0, flip: false }));
-    let parallel = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Point(PointRef::Feature(pt)), GeoRef::Plane(front())], offset: 0.0, flip: false }));
-    let square = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Edge(bottom), GeoRef::Plane(front())], offset: 3.0, flip: false }));
+    let three = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![at(p(0., 0., 10.)), at(p(40., 0., 10.)), at(p(0., 20., 10.))], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
+    let edge_point = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Edge(bottom), at(p(0., 20., 10.))], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
+    let parallel = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Point(PointRef::Feature(pt)), GeoRef::Plane(front())], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
+    let square = d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![GeoRef::Edge(bottom), GeoRef::Plane(front())], offset: 3.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
     let csys = d.add_feature(FeatureKind::Extra(Extra::CoordSys { origin: Some(PointRef::Feature(end)), x: Some(AxisRef::Edge(edge(p(0., 0., 0.), p(0., 20., 0.)))), z: None, flip_x: false, flip_z: false }));
     let o = out(&d);
     near3(o.points[&pt], p(20., 0., 5.));
@@ -146,7 +146,56 @@ fn points_planes_and_coordinate_systems() {
     near(m.volume, 8000.0 + 100.0 + 32.0, 1e-3);
     // Refused: points in a line, and too few references.
     let mut bad = block();
-    bad.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![at(p(0., 0., 0.)), at(p(1., 0., 0.)), at(p(2., 0., 0.))], offset: 0.0, flip: false }));
+    bad.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs: vec![at(p(0., 0., 0.)), at(p(1., 0., 0.)), at(p(2., 0., 0.))], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
     assert!(!Kernel::new().rebuild(&bad, None).errors.is_empty());
     assert!(plane_through_ready(&[at(p(0., 0., 0.))]).is_err());
+}
+
+/// Issue 13: planes on a sketch line that is tangent to a cylinder.
+#[test]
+fn planes_on_a_sketch_line() {
+    use mendy_document::planes::PlaneRel;
+    let mut d = Document::new("t");
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::ZERO);
+    s.add_entity(EntityKind::Circle { center: c, radius: 10.0 }, false);
+    let s = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 30., ..Default::default() } });
+    // On the top face, touching its edge at x = 10.
+    let mut t = Sketch::new();
+    let (a, b) = (t.add_point(DVec2::new(10., -15.)), t.add_point(DVec2::new(10., 15.)));
+    let l = t.add_line(a, b, false);
+    let t = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(face(p(0., 0., 30.), DVec3::Z)), sketch: t });
+    let wall = out(&d).faces.iter().find(|f| f.axis.is_some()).unwrap().face_ref();
+    let line = GeoRef::Line(AxisRef::Sketch(t, l));
+    let mut plane = |refs: Vec<GeoRef>, rels: Vec<Option<PlaneRel>>, offset: f64, angle_deg: f64| d.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset, flip: false, rels, angle_deg, other: false }));
+    let alone = plane(vec![line], vec![None], 0., 0.);
+    let square = plane(vec![line], vec![Some(PlaneRel::Perpendicular)], 0., 0.);
+    let end = plane(vec![line, GeoRef::Point(PointRef::Sketch(t, b))], vec![None, None], 0., 0.);
+    let tangent = plane(vec![GeoRef::Round(wall), line], vec![None, None], 0., 0.);
+    let off = plane(vec![GeoRef::Plane(front())], vec![None], 12., 0.);
+    let tilted = plane(vec![GeoRef::Plane(PlaneRef::Face(face(p(0., 0., 30.), DVec3::Z))), line], vec![Some(PlaneRel::Angle), None], 0., 30.);
+    let curve = plane(vec![GeoRef::Curve(t)], vec![None], 0., 0.);
+    // And a sketch on one of them is built upon.
+    let on = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(end), sketch: rect(-5., -5., 10., 10.) });
+    d.add_feature(FeatureKind::Extrude { sketch: on, cut: false, params: ExtrudeParams { depth: 2., merge: false, ..Default::default() } });
+    let o = out(&d);
+    for (id, n, at) in [(alone, DVec3::X, p(10., 0., 0.)), (square, DVec3::Y, p(0., -15., 0.)), (end, DVec3::Y, p(0., 15., 0.)), (tangent, DVec3::X, p(10., 0., 0.)), (off, DVec3::Z, p(0., 0., 12.)), (curve, DVec3::Y, p(0., -15., 0.))] {
+        let f = o.frames[&id];
+        near(f.normal().dot(n).abs(), 1.0, 1e-9);
+        near((at - f.origin).dot(n), 0.0, 1e-9);
+    }
+    let f = o.frames[&tilted];
+    near(f.normal().z.abs(), 30f64.to_radians().cos(), 1e-9);
+    near((p(10., 3., 30.) - f.origin).dot(f.normal()), 0.0, 1e-9);
+    // Saved and opened again: the same. What goes with the sketch goes.
+    let again: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+    near3(out(&again).frames[&end].origin, o.frames[&end].origin);
+    let (before, gone) = (d.features.len(), d.delete(t).len());
+    assert!(gone >= 7 && d.features.len() == before - gone && d.get(off).is_some() && d.get(end).is_none(), "{gone}");
+    // A plane from before relations could be chosen.
+    let old: Extra = serde_json::from_str(r#"{"PlaneThrough":{"refs":[{"Point":"Origin"},{"Plane":{"Std":"Front"}}],"offset":4.0,"flip":false}}"#).unwrap();
+    let mut d = block();
+    let id = d.add_feature(FeatureKind::Extra(old));
+    near(out(&d).frames[&id].origin.z, 4.0, 1e-9);
 }

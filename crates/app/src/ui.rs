@@ -572,10 +572,6 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     });
                     ui.menu_button("       Reference Geometry", |ui| {
                         cmd_item(ui, cad, "Plane...", CadCmd::RefPlane);
-                        cmd_item(ui, cad, "Plane Through Points or Edges...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneThrough));
-                        cmd_item(ui, cad, "Plane at Angle...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneAngle));
-                        cmd_item(ui, cad, "Mid Plane...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneMid));
-                        cmd_item(ui, cad, "Plane Normal to Curve...", CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneNormal));
                         cmd_item(ui, cad, "Axis...", CadCmd::Extra(mendy_document::extra::ExtraKind::Axis));
                         cmd_item(ui, cad, "Coordinate System...", CadCmd::Extra(mendy_document::extra::ExtraKind::CoordSys));
                         cmd_item(ui, cad, "Point...", CadCmd::Extra(mendy_document::extra::ExtraKind::RefPoint));
@@ -898,7 +894,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies."), (Icon::Deform, "Deform", Act::Cmd(C::Extra(X::Deform)), "Pushes bodies at a point, or carries curves onto others, smoothly around them."), (Icon::Freeform, "Freeform", Act::Cmd(C::Extra(X::Surf(mendy_document::extra::SurfOp::Freeform))), "Pushes a face out, or in, at points of it; its edges stay.")]);
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
             ui.separator();
-            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Reference\nGeometry", Act::Cmd(C::RefPlane), "Creates an offset reference plane."), (Icon::Plane, "Plane at\nAngle", Act::Cmd(C::Extra(X::PlaneAngle)), "A plane turned about an edge or an axis."), (Icon::Plane, "Mid Plane", Act::Cmd(C::Extra(X::PlaneMid)), "A plane halfway between two others."), (Icon::Plane, "Plane Normal\nto Curve", Act::Cmd(C::Extra(X::PlaneNormal)), "A plane square to the end of a curve."), (Icon::Plane, "Plane Through\nReferences", Act::Cmd(C::Extra(X::PlaneThrough)), "A plane through three points, an edge and a point, two edges, or a point or edge and a plane."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
+            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Plane", Act::Cmd(C::Extra(X::PlaneThrough)), "Creates a reference plane from up to three planes, faces, edges, sketch lines or points: offset, parallel, perpendicular, at an angle, tangent or halfway."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
             flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
@@ -2836,13 +2832,15 @@ pub fn mm_field(ui: &mut egui::Ui, label: &str, v: &mut f64, min: f64) -> bool {
 }
 
 /// Small green square with a relation symbol.
-fn relation_badge(p: &egui::Painter, c: Pos2, name: &str, bad: bool) {
+pub(crate) fn relation_badge(p: &egui::Painter, c: Pos2, name: &str, bad: bool) {
     let glyph = match name {
         "Horizontal" => "—",
         "Vertical" => "|",
         "Parallel" => "//",
         "Perpendicular" => "L",
         "Collinear" => "C",
+        "Angle" => "A",
+        "Mid Plane" => "M",
         "Equal" => "=",
         "Tangent" => "T",
         "Symmetric" => "S",
@@ -3059,7 +3057,9 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             busy_bar(ui, ui.available_width(), 4.0);
         });
     }
-    if let Some(e) = &pm.error {
+    // A plane says itself what is missing.
+    let says = matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::PlaneThrough { .. })) && crate::extra_ui::plane_state(cad, &pm.draft).is_some_and(|r| r.is_err());
+    if let Some(e) = pm.error.as_ref().filter(|_| !says) {
         egui::Frame::new().fill(Color32::from_rgb(255, 235, 235)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(format!("(!) {e}")).color(Color32::from_rgb(170, 0, 0)));

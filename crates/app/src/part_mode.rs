@@ -243,6 +243,37 @@ fn drag_handle(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<Mo
 }
 
 
+/// With Num Lock off, the keys of the number pad are Delete, the arrows and
+/// so on, and its Enter is always Enter: they work as those keys do.
+pub fn keypad(mut events: MessageReader<bevy::input::keyboard::KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    use bevy::input::keyboard::Key;
+    for e in events.read() {
+        let meant = match (e.key_code, &e.logical_key) {
+            (KeyCode::NumpadDecimal, Key::Delete) => KeyCode::Delete,
+            (KeyCode::NumpadEnter, _) => KeyCode::Enter,
+            (KeyCode::Numpad4, Key::ArrowLeft) => KeyCode::ArrowLeft,
+            (KeyCode::Numpad6, Key::ArrowRight) => KeyCode::ArrowRight,
+            (KeyCode::Numpad8, Key::ArrowUp) => KeyCode::ArrowUp,
+            (KeyCode::Numpad2, Key::ArrowDown) => KeyCode::ArrowDown,
+            // Let go after Num Lock was changed.
+            (k, _) if !e.state.is_pressed() => match k {
+                KeyCode::NumpadDecimal => KeyCode::Delete,
+                KeyCode::Numpad4 => KeyCode::ArrowLeft,
+                KeyCode::Numpad6 => KeyCode::ArrowRight,
+                KeyCode::Numpad8 => KeyCode::ArrowUp,
+                KeyCode::Numpad2 => KeyCode::ArrowDown,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if e.state.is_pressed() {
+            keys.press(meant);
+        } else {
+            keys.release(meant);
+        }
+    }
+}
+
 /// SolidWorks default shortcuts.
 #[allow(clippy::too_many_arguments)]
 pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>, vi: Res<ViewInfo>, mut kernel: NonSendMut<KernelRes>) {

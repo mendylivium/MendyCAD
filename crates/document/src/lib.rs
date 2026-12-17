@@ -12,6 +12,7 @@ pub mod hardware;
 pub mod import;
 pub mod looks;
 pub mod motion;
+pub mod planes;
 pub mod plot;
 pub mod print;
 pub mod profile;

@@ -394,14 +394,22 @@ pub enum PointRef {
     Face(crate::document::FaceRef),
     /// A reference point.
     Feature(FeatureId),
+    /// A point of a sketch: the end of a line, a center.
+    Sketch(FeatureId, crate::sketch::PointId),
 }
 
-/// What a plane can go through.
+/// What a plane can be made from.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum GeoRef {
     Point(PointRef),
     Edge(EdgeRef),
     Plane(PlaneRef),
+    /// A sketch line, or a reference axis.
+    Line(AxisRef),
+    /// A cylinder or cone.
+    Round(FaceRef),
+    /// A sketch, or a curve: the plane stands at one end of it.
+    Curve(FeatureId),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -570,7 +578,23 @@ pub enum Extra {
     /// A plane through points, edges and planes: three points; an edge and a
     /// point; two edges; a point and a plane (parallel to it); an edge and a
     /// plane (square to it).
-    PlaneThrough { refs: Vec<GeoRef>, offset: f64, flip: bool },
+    PlaneThrough {
+        refs: Vec<GeoRef>,
+        /// How far from the reference it has that relation to. Without `rels`:
+        /// how far from where the references put it.
+        offset: f64,
+        /// It faces the other way.
+        flip: bool,
+        /// How it stands to each reference; None: as the others suggest.
+        /// Empty in documents from before there was a choice.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rels: Vec<Option<crate::planes::PlaneRel>>,
+        #[serde(default = "forty_five")]
+        angle_deg: f64,
+        /// The other plane, where two would do.
+        #[serde(default)]
+        other: bool,
+    },
     /// A coordinate system: an origin, and the directions of X and Z.
     CoordSys { origin: Option<PointRef>, x: Option<AxisRef>, z: Option<AxisRef>, flip_x: bool, flip_z: bool },
     /// Weldments: a profile along every line of the sketches, a body each.
@@ -692,7 +716,7 @@ impl ExtraKind {
             ExtraKind::SplitLine => "Split Line",
             ExtraKind::ProjectedCurve => "Projected Curve",
             ExtraKind::RefPoint => "Point",
-            ExtraKind::PlaneThrough => "Plane Through References",
+            ExtraKind::PlaneThrough => "Plane",
             ExtraKind::CoordSys => "Coordinate System",
             ExtraKind::Member => "Structural Member",
             ExtraKind::TrimExtend => "Trim/Extend",
@@ -751,7 +775,7 @@ impl ExtraKind {
             ExtraKind::SplitLine => Extra::SplitLine { sketch: NONE, faces: vec![] },
             ExtraKind::ProjectedCurve => Extra::ProjectedCurve { sketch: NONE, faces: vec![] },
             ExtraKind::RefPoint => Extra::RefPoint { at: None, offset: DVec3::ZERO },
-            ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false },
+            ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false },
             ExtraKind::CoordSys => Extra::CoordSys { origin: None, x: None, z: None, flip_x: false, flip_z: false },
             ExtraKind::Member => Extra::Member { sketches: vec![], profile: crate::weld::Profile::new(crate::weld::Shape::SquareTube, "40 x 40 x 3"), corner: Corner::Miter, angle_deg: 0.0, mirror: false },
             ExtraKind::TrimExtend => Extra::TrimExtend { bodies: vec![], boundary: None },
@@ -897,12 +921,12 @@ impl Extra {
                 for r in refs {
                     match r {
                         GeoRef::Plane(p) => plane(&Some(*p)),
-                        GeoRef::Point(PointRef::Feature(id)) => plane(&Some(PlaneRef::Feature(*id))),
+                        GeoRef::Point(PointRef::Feature(id) | PointRef::Sketch(id, _)) | GeoRef::Curve(id) | GeoRef::Line(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) => plane(&Some(PlaneRef::Feature(*id))),
                         _ => {}
                     }
                 }
             }
-            Extra::RefPoint { at: Some(PointRef::Feature(id)), .. } | Extra::CoordSys { origin: Some(PointRef::Feature(id)), .. } => plane(&Some(PlaneRef::Feature(*id))),
+            Extra::RefPoint { at: Some(PointRef::Feature(id) | PointRef::Sketch(id, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Feature(id) | PointRef::Sketch(id, _)), .. } => plane(&Some(PlaneRef::Feature(*id))),
             _ => {}
         }
         if let Extra::Deform { from, to, dir, point, .. } = self {
@@ -910,7 +934,7 @@ impl Extra {
             if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = dir {
                 out.push(*id);
             }
-            if let Some(PointRef::Feature(id)) = point {
+            if let Some(PointRef::Feature(id) | PointRef::Sketch(id, _)) = point {
                 out.push(*id);
             }
         }
@@ -975,7 +999,7 @@ impl Extra {
                 let DVec3 { x, y, z } = offset;
                 vec![("Offset X", x), ("Offset Y", y), ("Offset Z", z)]
             }
-            Extra::PlaneThrough { offset, .. } => vec![("Offset", offset)],
+            Extra::PlaneThrough { offset, angle_deg, .. } => vec![("Offset", offset), ("Angle", angle_deg)],
             Extra::Member { angle_deg, .. } => vec![("Rotation", angle_deg)],
             Extra::Gusset { d1, d2, thickness, .. } => vec![("D1", d1), ("D2", d2), ("Thickness", thickness)],
             Extra::EndCap { thickness, inset, .. } => vec![("Thickness", thickness), ("Offset", inset)],
@@ -1070,7 +1094,7 @@ impl Extra {
                 v
             }
             Extra::PlaneThrough { refs, .. } => refs.iter().filter_map(|r| match r {
-                GeoRef::Edge(e) | GeoRef::Point(PointRef::Edge(e, _)) => Some(*e),
+                GeoRef::Edge(e) | GeoRef::Point(PointRef::Edge(e, _)) | GeoRef::Line(AxisRef::Edge(e)) => Some(*e),
                 _ => None,
             }).collect(),
             Extra::Axis { along: Some(AxisRef::Edge(e)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Edge(e)), .. } | Extra::Flex { axis: Some(AxisRef::Edge(e)), .. } | Extra::MoveFace { axis: Some(AxisRef::Edge(e)), .. } => vec![*e],
@@ -1100,7 +1124,7 @@ impl Extra {
             Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => return face.iter().copied().collect(),
             Extra::TrimExtend { boundary: Some(PlaneRef::Face(f)), .. } => return vec![*f],
             Extra::PlaneThrough { refs, .. } => return refs.iter().filter_map(|r| match r {
-                GeoRef::Plane(PlaneRef::Face(f)) | GeoRef::Point(PointRef::Face(f)) => Some(*f),
+                GeoRef::Plane(PlaneRef::Face(f)) | GeoRef::Point(PointRef::Face(f)) | GeoRef::Round(f) | GeoRef::Line(AxisRef::Face(f)) => Some(*f),
                 _ => None,
             }).collect(),
             Extra::Surf(s) => {
@@ -1157,7 +1181,7 @@ impl Extra {
             Extra::SplitLine { sketch, .. } => *sketch == NONE,
             Extra::ProjectedCurve { sketch, faces } => *sketch == NONE || faces.is_empty(),
             Extra::RefPoint { at, .. } => at.is_none(),
-            Extra::PlaneThrough { refs, .. } => crate::extra::plane_through_ready(refs).is_err(),
+            Extra::PlaneThrough { refs, .. } => refs.is_empty(),
             Extra::CoordSys { origin, .. } => origin.is_none(),
             Extra::Member { sketches, .. } => sketches.is_empty(),
             Extra::TrimExtend { bodies, boundary } => bodies.is_empty() || boundary.is_none(),
@@ -1243,6 +1267,16 @@ pub const HOLE_SIZES: [(&str, f64, f64, f64, f64, f64); 11] = [
     ("M20", 22.0, 17.5, 33.0, 20.0, 40.0),
 ];
 
+fn forty_five() -> f64 {
+    45.0
+}
+
+/// A plane as documents had it before each reference had its own relation:
+/// it is made as it was then, so that sketches on it stay where they are.
+pub fn old_plane(refs: &[GeoRef], rels: &[Option<crate::planes::PlaneRel>]) -> bool {
+    rels.is_empty() && plane_through_ready(refs).is_ok()
+}
+
 /// Whether the picks are enough for a plane, and if not what is still wanted.
 pub fn plane_through_ready(refs: &[GeoRef]) -> Result<(), &'static str> {
     let (mut points, mut edges, mut planes) = (0, 0, 0);
@@ -1251,6 +1285,7 @@ pub fn plane_through_ready(refs: &[GeoRef]) -> Result<(), &'static str> {
             GeoRef::Point(_) => points += 1,
             GeoRef::Edge(_) => edges += 1,
             GeoRef::Plane(_) => planes += 1,
+            _ => return Err("Not one of these."),
         }
     }
     match (points, edges, planes) {

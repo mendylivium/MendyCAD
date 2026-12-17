@@ -26,7 +26,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
     let power = stiffness.power();
     let (way, n): (u32, Vec<f64>) = match kind {
         DeformKind::Point => {
-            let p = resolve_point(state, point.as_ref().ok_or("Select the point to push.")?)?;
+            let p = resolve_point(doc, state, point.as_ref().ok_or("Select the point to push.")?)?;
             if distance.abs() < 1e-9 {
                 return Err("Enter how far to push it.".into());
             }

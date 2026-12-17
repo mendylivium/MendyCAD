@@ -549,6 +549,9 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     // The Selection Filter: only what it lets through (planes always when one is asked for).
     let flt = cad.filter;
     let other = flt.takes_other() || waiting_for_plane || lines;
+    let points = crate::extra_ui::wants_point(cad);
+    // The Plane command takes planes, and edges, axes and points as well.
+    let only_planes = waiting_for_plane && !crate::extra_ui::wants_any(cad);
     // Visible sketches are drawn on top, so they are picked first.
     if other && cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for f in &cad.doc.features[..cad.doc.active_len()] {
@@ -557,6 +560,13 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
                 continue;
             }
             let Some(q) = cad.out.frames.get(&f.id).and_then(|fr| vi.on_frame(s, fr)) else { continue };
+            if points {
+                // The ends and centers of what is drawn, and points.
+                let near = sketch.live_entities().filter(|(_, e)| e.reference.is_none()).flat_map(|(i, _)| sketch.entity_points(i)).map(|p| (p, sketch.p(p).distance(q))).filter(|x| x.1 < vi.tol() * 7.0).min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((p, _)) = near {
+                    return Some(Sel::SketchPoint(f.id, p));
+                }
+            }
             if lines {
                 let near = sketch
                     .live_entities()
@@ -582,7 +592,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
     }
     // Reference points, and the arrows of coordinate systems.
-    if other && cad.sketch.is_none() && !waiting_for_plane {
+    if other && cad.sketch.is_none() && !only_planes {
         for (id, p) in &cad.out.points {
             if cad.doc.visible(*id) && vi.to_screen_d(*p).distance(s) < 8.0 {
                 return Some(Sel::Feature(*id));
@@ -597,7 +607,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         }
     }
     // Reference axes
-    if other && cad.sketch.is_none() && !waiting_for_plane {
+    if other && cad.sketch.is_none() && !only_planes {
         let l = cad.model_extent() as f64 * 0.5;
         for (id, (p, dir)) in &cad.out.axes {
             if !cad.doc.visible(*id) {
@@ -615,7 +625,7 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         if let Some(e) = pick_edge(cad, vi, s, if flt.only_vertices() { 10.0 } else { 6.0 }, face.map(|f| f.1)) {
             // Vertices only: near one end of the edge.
             let at_end = cad.out.edges.get(e).is_some_and(|x| edge_spots(x).iter().any(|(k, p)| *k != EdgeSpot::Mid && vi.to_screen_d(*p).distance(s) < 10.0));
-            if !waiting_for_plane && (!flt.only_vertices() || at_end) {
+            if !only_planes && (!flt.only_vertices() || at_end) {
                 return Some(Sel::Edge(e));
             }
         }
@@ -624,10 +634,18 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
         return None;
     }
     let plane = if other { pick_plane(cad, vi, s, waiting_for_plane) } else { None };
+    if waiting_for_plane && !only_planes {
+        // The outline of a plane, where it is drawn over the model; inside
+        // it the model comes first.
+        let edge = |f: &Frame, ext: f32| vi.on_frame(s, f).is_some_and(|p| (p.x.abs().max(p.y.abs()) - ext as f64 * 0.5).abs() < vi.tol() * 5.0);
+        if let Some((sel, ..)) = visible_planes(cad, true).into_iter().find(|(_, f, ext)| edge(f, *ext)) {
+            return Some(sel);
+        }
+    }
     match (face, plane) {
         (Some(f), Some(p)) => {
             // Planes are drawn translucent: prefer the face unless the plane is in front.
-            if p.1 < f.1 - 0.01 && waiting_for_plane { Some(p.0) } else { Some(Sel::Face(f.0)) }
+            if p.1 < f.1 - 0.01 && only_planes { Some(p.0) } else { Some(Sel::Face(f.0)) }
         }
         (Some(f), None) => Some(Sel::Face(f.0)),
         (None, Some(p)) => Some(p.0),

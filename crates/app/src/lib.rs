@@ -129,6 +129,7 @@ pub fn run() {
         .init_resource::<sketch_mode::DimLabels>()
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
+        .add_systems(PreUpdate, part_mode::keypad.after(bevy::input::InputSystems))
         .add_plugins(looks::plugin)
         .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup, tablet::spawn_lens))

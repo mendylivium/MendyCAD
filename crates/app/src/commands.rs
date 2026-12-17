@@ -178,6 +178,9 @@ fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
 }
 
 pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
+    // One command for every plane; the old offset planes are still edited
+    // as they were made.
+    let cmd = if cmd == CadCmd::RefPlane { CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneThrough) } else { cmd };
     // Feature commands from inside a sketch exit the sketch first.
     let mut from = None;
     if cad.sketch.is_some() {
@@ -864,7 +867,7 @@ pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3, after: After
     cad.awaiting_sketch_plane = false;
     let before = cad.doc.clone();
     cad.checkpoint();
-    let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false }));
+    let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
     // As the build will make it, for the sketch to start on now.
     cad.out.frames.insert(id, Frame { origin: center, x, y });
     cad.ghost_face = None;

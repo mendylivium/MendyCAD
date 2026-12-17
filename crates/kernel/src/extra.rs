@@ -40,6 +40,30 @@ pub(super) fn chain_of(doc: &Document, state: &State, id: FeatureId) -> Result<V
     Ok(pts)
 }
 
+/// The two ends of a sketch chain or a curve, and which way it runs there.
+fn curve_ends(doc: &Document, state: &State, curve: FeatureId) -> Result<[(DVec3, DVec3); 2], String> {
+    let pts = chain_of(doc, state, curve)?;
+    let n = pts.len();
+    if n < 2 {
+        return Err("The curve is too short.".into());
+    }
+    let mut ends = [(pts[0], pts[1] - pts[0]), (pts[n - 1], pts[n - 1] - pts[n - 2])];
+    // A spline leaves its end along its tangent, not along the chord to the
+    // next point it passes through.
+    if let Ok((edges, _)) = sweep_path(doc, state, curve, DVec3::ZERO) {
+        for (o, t) in &mut ends {
+            for e in &edges {
+                for (p, tan) in [(d(e.start_point()), d(e.start_tangent())), (d(e.end_point()), d(e.end_tangent()))] {
+                    if p.distance(*o) < 1e-5 && tan.length() > 1e-12 {
+                        *t = if tan.dot(*t) < 0.0 { -tan } else { tan };
+                    }
+                }
+            }
+        }
+    }
+    Ok(ends)
+}
+
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
         Extra::Imported { data, .. } => {
@@ -218,31 +242,14 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::PlaneNormal { curve, at_end, line } => {
-            let pts = match line {
+            let ends = match line {
                 Some(e) => {
                     let (a, b) = sketch_line(doc, state, *curve, *e)?;
-                    vec![a, b]
+                    [(a, b - a), (b, b - a)]
                 }
-                None => chain_of(doc, state, *curve)?,
+                None => curve_ends(doc, state, *curve)?,
             };
-            let n = pts.len();
-            if n < 2 {
-                return Err("The curve is too short.".into());
-            }
-            let (o, mut t) = if *at_end { (pts[n - 1], pts[n - 1] - pts[n - 2]) } else { (pts[0], pts[1] - pts[0]) };
-            // A spline leaves its end along its tangent, not along the
-            // chord to the next point it passes through.
-            if line.is_none() {
-                if let Ok((edges, _)) = sweep_path(doc, state, *curve, DVec3::ZERO) {
-                    for e in &edges {
-                        for (p, tan) in [(d(e.start_point()), d(e.start_tangent())), (d(e.end_point()), d(e.end_tangent()))] {
-                            if p.distance(o) < 1e-5 && tan.length() > 1e-12 {
-                                t = if tan.dot(t) < 0.0 { -tan } else { tan };
-                            }
-                        }
-                    }
-                }
-            }
+            let (o, t) = ends[*at_end as usize];
             let dir = t.try_normalize().ok_or("The curve is too short.")?;
             state.frames.insert(f.id, Frame::from_normal(o, dir));
             Ok(())
@@ -349,12 +356,19 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::RefPoint { at, offset } => {
-            let p = resolve_point(state, at.as_ref().ok_or("Select where the point is: a vertex, edge, face, or the origin.")?)?;
+            let p = resolve_point(doc, state, at.as_ref().ok_or("Select where the point is: a vertex, edge, face, or the origin.")?)?;
             state.points.insert(f.id, p + *offset);
             Ok(())
         }
-        Extra::PlaneThrough { refs, offset, flip } => {
-            let mut frame = plane_through(doc, state, refs)?.offset(*offset);
+        Extra::PlaneThrough { refs, offset, flip, rels, angle_deg, other } => {
+            let mut frame = if mendy_document::extra::old_plane(refs, rels) {
+                plane_through(doc, state, refs)?.offset(*offset)
+            } else {
+                let found = refs.iter().enumerate().map(|(i, r)| Ok((plane_geo(doc, state, r)?, rels.get(i).copied().flatten()))).collect::<Result<Vec<_>, String>>()?;
+                let how = mendy_document::planes::relations(&found);
+                let refs: Vec<_> = found.into_iter().zip(how).map(|((g, _), k)| (g, k)).collect();
+                mendy_document::planes::solve(&refs, *offset, *angle_deg, *other)?
+            };
             if *flip {
                 frame.x = -frame.x;
             }
@@ -362,7 +376,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::CoordSys { origin, x, z, flip_x, flip_z } => {
-            let o = resolve_point(state, origin.as_ref().ok_or("Select the origin: a vertex, an edge's end or middle, a point, or the part origin.")?)?;
+            let o = resolve_point(doc, state, origin.as_ref().ok_or("Select the origin: a vertex, an edge's end or middle, a point, or the part origin.")?)?;
             let mut zd = match z {
                 Some(a) => resolve_axis(doc, state, a)?.1,
                 None => DVec3::Z,
@@ -574,14 +588,35 @@ fn split_line(doc: &Document, state: &mut State, sketch: FeatureId, faces: &[Fac
     Ok(())
 }
 
-/// A plane through points, edges and a plane.
+/// What a reference of a plane is, in the model as it is now.
+fn plane_geo(doc: &Document, state: &State, r: &mendy_document::extra::GeoRef) -> Result<mendy_document::planes::PlaneGeo, String> {
+    use mendy_document::extra::GeoRef;
+    use mendy_document::planes::PlaneGeo;
+    Ok(match r {
+        GeoRef::Point(p) => PlaneGeo::Point(resolve_point(doc, state, p)?),
+        GeoRef::Plane(p) => PlaneGeo::Plane(plane_frame(doc, state, p)?),
+        GeoRef::Edge(e) => PlaneGeo::edge(&edge_points(state, e)?).ok_or("The edge is too short.")?,
+        GeoRef::Line(a) => {
+            let (at, dir) = resolve_axis(doc, state, a)?;
+            let sketch = if let AxisRef::Sketch(id, _) = a { Some(get_sketch(doc, state, *id)?.1.normal()) } else { None };
+            PlaneGeo::Line { at, dir, sketch }
+        }
+        GeoRef::Round(r) => {
+            let faces = faces_like(state.all(), r);
+            resolve_face(&faces, r).and_then(|f| f.round()).ok_or("The face no longer exists. Edit the feature and reselect it.")?
+        }
+        GeoRef::Curve(id) => PlaneGeo::Curve(curve_ends(doc, state, *id)?.map(|(p, t)| (p, t.normalize_or_zero()))),
+    })
+}
+
+/// A plane through points, edges and a plane, as [`mendy_document::extra::old_plane`] says.
 fn plane_through(doc: &Document, state: &State, refs: &[mendy_document::extra::GeoRef]) -> Result<Frame, String> {
     use mendy_document::extra::GeoRef;
     mendy_document::extra::plane_through_ready(refs)?;
     let (mut pts, mut lines, mut plane) = (vec![], vec![], None);
     for r in refs {
         match r {
-            GeoRef::Point(p) => pts.push(resolve_point(state, p)?),
+            GeoRef::Point(p) => pts.push(resolve_point(doc, state, p)?),
             GeoRef::Edge(e) => {
                 let ps = edge_points(state, e)?;
                 let (a, b) = (ps[0], *ps.last().unwrap());
@@ -595,6 +630,7 @@ fn plane_through(doc: &Document, state: &State, refs: &[mendy_document::extra::G
                 }
             }
             GeoRef::Plane(p) => plane = Some(plane_frame(doc, state, p)?),
+            _ => {}
         }
     }
     let frame = |o: DVec3, x: DVec3, n: DVec3| -> Result<Frame, String> {

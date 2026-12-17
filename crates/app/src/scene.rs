@@ -924,6 +924,10 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
             ov.line(a.as_vec3(), b.as_vec3(), c);
         }
     }
+    // And the points.
+    for (p, hot) in crate::extra_ui::point_marks(&cad) {
+        ov.sphere(p.as_vec3(), vi.scale * 4.0, if hot { crate::prefs::hover() } else { crate::prefs::select() });
+    }
 
     // Planes outlines + names drawn in UI overlay.
     let waiting = waiting_for_plane(&cad);

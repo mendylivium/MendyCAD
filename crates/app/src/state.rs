@@ -14,6 +14,8 @@ pub enum Sel {
     Feature(FeatureId),
     /// A line of a sketch that is not being edited.
     SketchLine(FeatureId, EntityId),
+    /// A point of such a sketch: the end of a line, a center.
+    SketchPoint(FeatureId, PointId),
     /// Index into the current [`BuildOutput::faces`].
     Face(usize),
     /// Index into the current [`BuildOutput::edges`].

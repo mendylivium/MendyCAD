@@ -3,6 +3,7 @@
 
 use bevy_egui::egui;
 use mendy_document::extra::{DeformKind, Stiffness, FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
+use mendy_document::planes::{PlaneGeo, PlaneRel};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
@@ -28,6 +29,7 @@ pub fn point_of(cad: &Cad, s: &Sel, faces: bool) -> Option<PointRef> {
         Sel::Origin => Some(PointRef::Origin),
         Sel::Feature(id) if cad.out.points.contains_key(id) || cad.out.triads.contains_key(id) => Some(PointRef::Feature(*id)),
         Sel::Edge(e) => cad.out.edges.get(*e).map(|e| PointRef::Edge(e.edge_ref(), cad.pick_vertex.unwrap_or(mendy_document::sketch::EdgeSpot::Mid))),
+        Sel::SketchPoint(id, p) => Some(PointRef::Sketch(*id, *p)),
         Sel::Face(f) if faces => cad.out.faces.get(*f).map(|f| PointRef::Face(f.face_ref())),
         _ => None,
     }
@@ -44,7 +46,124 @@ fn point_name(cad: &Cad, p: &PointRef) -> String {
         PointRef::Edge(..) => "Middle of Edge<1>".into(),
         PointRef::Face(_) => "Center of Face<1>".into(),
         PointRef::Feature(id) => cad.feature_name(*id),
+        PointRef::Sketch(id, p) => format!("Point{}@{}", p, cad.feature_name(*id)),
     }
+}
+
+/// Where a point reference is, in the model as it is shown.
+fn point_at(cad: &Cad, p: &PointRef) -> Option<DVec3> {
+    Some(match p {
+        PointRef::Origin => DVec3::ZERO,
+        PointRef::At(v) => *v,
+        PointRef::Feature(id) => cad.out.points.get(id).copied().or_else(|| cad.out.triads.get(id).map(|f| f.origin))?,
+        PointRef::Face(r) => cad.out.faces.get(crate::scene::find_face(cad, r)?)?.center,
+        PointRef::Edge(r, spot) => crate::view::edge_spots(cad.out.edges.get(crate::scene::find_edge(cad, r)?)?).into_iter().find(|x| x.0 == *spot)?.1,
+        PointRef::Sketch(id, n) => {
+            let (sk, f) = (cad.doc.sketch(*id)?, cad.out.frames.get(id)?);
+            f.to_world(sk.points.get(*n).filter(|p| !p.deleted)?.pos)
+        }
+    })
+}
+
+/// Points the open command is made from, and the one pointed at: (where,
+/// pointed at).
+pub fn point_marks(cad: &Cad) -> Vec<(DVec3, bool)> {
+    let Some(FeatureKind::Extra(e)) = cad.pm.as_ref().map(|p| &p.draft) else { return vec![] };
+    let at: Vec<PointRef> = match e {
+        Extra::PlaneThrough { refs, .. } => refs.iter().filter_map(|r| if let GeoRef::Point(p) = r { Some(*p) } else { None }).collect(),
+        Extra::RefPoint { at, .. } | Extra::CoordSys { origin: at, .. } => at.iter().copied().collect(),
+        _ => vec![],
+    };
+    let hot = if let Some(Sel::SketchPoint(id, p)) = cad.hover { point_at(cad, &PointRef::Sketch(id, p)) } else { None };
+    at.iter().filter_map(|p| point_at(cad, p)).map(|p| (p, false)).chain(hot.map(|p| (p, true))).collect()
+}
+
+/// What the references of a plane are, in the model as it is shown.
+fn plane_geos(cad: &Cad, refs: &[GeoRef]) -> Option<Vec<PlaneGeo>> {
+    refs.iter()
+        .map(|r| {
+            Some(match r {
+                GeoRef::Point(p) => PlaneGeo::Point(point_at(cad, p)?),
+                GeoRef::Plane(p) => PlaneGeo::Plane(cad.plane_ref_frame(p).or_else(|| if let PlaneRef::Feature(id) = p { cad.out.triads.get(id).copied() } else { None })?),
+                GeoRef::Edge(e) => PlaneGeo::edge(&cad.out.edges.get(crate::scene::find_edge(cad, e)?)?.fine)?,
+                GeoRef::Line(AxisRef::Sketch(id, e)) => {
+                    let (a, b) = line_ends(cad, *id, *e)?;
+                    PlaneGeo::Line { at: a, dir: (b - a).try_normalize()?, sketch: cad.out.frames.get(id).map(|f| f.normal()) }
+                }
+                GeoRef::Line(AxisRef::Feature(id)) => {
+                    let (at, dir) = *cad.out.axes.get(id)?;
+                    PlaneGeo::Line { at, dir: dir.try_normalize()?, sketch: None }
+                }
+                GeoRef::Round(f) => cad.out.faces.get(crate::scene::find_face(cad, f)?)?.round()?,
+                // Only the kernel knows where these end.
+                GeoRef::Curve(_) => PlaneGeo::Curve([(DVec3::ZERO, DVec3::X); 2]),
+                GeoRef::Line(_) => return None,
+            })
+        })
+        .collect()
+}
+
+/// Whether the references of the plane being made say where it is: the plane,
+/// or what is missing. None: only the kernel can tell.
+pub fn plane_state(cad: &Cad, k: &FeatureKind) -> Option<Result<Frame, String>> {
+    let FeatureKind::Extra(Extra::PlaneThrough { refs, rels, offset, angle_deg, other, .. }) = k else { return None };
+    if mendy_document::extra::old_plane(refs, rels) || refs.iter().any(|r| matches!(r, GeoRef::Curve(_))) {
+        return None;
+    }
+    let given: Vec<_> = plane_geos(cad, refs)?.into_iter().enumerate().map(|(i, g)| (g, rels.get(i).copied().flatten())).collect();
+    let how = mendy_document::planes::relations(&given);
+    let given: Vec<_> = given.into_iter().zip(how).map(|((g, _), k)| (g, k)).collect();
+    Some(mendy_document::planes::solve(&given, *offset, *angle_deg, *other))
+}
+
+/// What is picked, for a plane to be made from.
+fn plane_pick(cad: &Cad, s: &Sel) -> Option<GeoRef> {
+    use mendy_document::sketch::{EdgeSpot, EntityKind};
+    if let Sel::Edge(e) = s {
+        // A vertex clicked is a point; the rest of an edge is the edge.
+        return match point_of(cad, s, false) {
+            Some(p @ PointRef::Edge(_, spot)) if spot != EdgeSpot::Mid => Some(GeoRef::Point(p)),
+            _ => cad.out.edges.get(*e).map(|e| GeoRef::Edge(e.edge_ref())),
+        };
+    }
+    if let Some(p) = point_of(cad, s, false) {
+        return Some(GeoRef::Point(p));
+    }
+    if let Some(p) = sel_to_plane(cad, s) {
+        return Some(GeoRef::Plane(p));
+    }
+    match (axis_of(cad, s), s) {
+        (Some(AxisRef::Face(f)), _) => return Some(GeoRef::Round(f)),
+        (Some(a), _) => return Some(GeoRef::Line(a)),
+        (None, Sel::Feature(id)) => {
+            // A sketch of a single line is that line; others are curves.
+            if let Some(sk) = cad.doc.sketch(*id) {
+                let drawn: Vec<_> = sk.live_entities().filter(|(_, e)| e.reference.is_none()).collect();
+                if let [(i, e)] = drawn[..] {
+                    if matches!(e.kind, EntityKind::Line { .. }) {
+                        return Some(GeoRef::Line(AxisRef::Sketch(*id, i)));
+                    }
+                }
+                return (!drawn.is_empty()).then_some(GeoRef::Curve(*id));
+            }
+            cad.doc.get(*id).filter(|f| f.kind.is_curve()).map(|_| GeoRef::Curve(*id))
+        }
+        _ => None,
+    }
+}
+
+/// Is the Plane command open? It takes planes and everything else.
+pub fn wants_any(cad: &Cad) -> bool {
+    cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Extra(_)) && matches!(p.draft, FeatureKind::Extra(Extra::PlaneThrough { .. })))
+}
+
+/// Can the open command use a point of a sketch?
+pub fn wants_point(cad: &Cad) -> bool {
+    cad.pm.as_ref().is_some_and(|p| match (&p.draft, p.focus) {
+        (FeatureKind::Extra(Extra::PlaneThrough { .. } | Extra::RefPoint { .. }), PmFocus::Extra(_)) => true,
+        (FeatureKind::Extra(Extra::CoordSys { .. }), PmFocus::Extra(slot)) => slot == 0,
+        _ => false,
+    })
 }
 
 /// Can the open command use one line of a sketch?
@@ -52,7 +171,7 @@ pub fn wants_line(cad: &Cad) -> bool {
     cad.pm.as_ref().is_some_and(|p| match p.focus {
         PmFocus::Axis | PmFocus::Axis2 => true,
         PmFocus::Plane => matches!(p.draft, FeatureKind::RefPlane { .. }),
-        PmFocus::Extra(_) => matches!(p.draft, FeatureKind::Extra(Extra::Axis { .. } | Extra::PlaneAngle { .. } | Extra::PlaneNormal { .. } | Extra::CoordSys { .. })),
+        PmFocus::Extra(_) => matches!(p.draft, FeatureKind::Extra(Extra::Axis { .. } | Extra::PlaneAngle { .. } | Extra::PlaneNormal { .. } | Extra::PlaneThrough { .. } | Extra::CoordSys { .. })),
         _ => false,
     })
 }
@@ -73,6 +192,7 @@ pub fn line_refs(k: &FeatureKind) -> Vec<(FeatureId, usize)> {
         };
     }
     let axes = match k {
+        FeatureKind::Extra(Extra::PlaneThrough { refs, .. }) => refs.iter().map(|r| if let GeoRef::Line(a) = r { Some(*a) } else { None }).collect(),
         FeatureKind::LinearPattern { dir, dir2, .. } => vec![Some(*dir), dir2.map(|d| d.0)],
         FeatureKind::CircularPattern { axis, .. } => vec![Some(*axis)],
         FeatureKind::Extra(Extra::Axis { along, .. }) => vec![*along],
@@ -151,6 +271,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
     let solid = feature.filter(|f| f.kind.is_tool_feature()).map(|f| f.id);
     let face = if let Sel::Face(i) = s { cad.out.faces.get(i).cloned() } else { None };
     let clicked = cad.pick_point;
+    let for_plane = if wants_any(cad) { plane_pick(cad, &s) } else { None };
     let point = point_of(cad, &s, matches!(cad.pm.as_ref().map(|p| &p.draft), Some(FeatureKind::Extra(Extra::RefPoint { .. }))));
     // Without a sketch, a plane starts one.
     if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::Surf(x)), cmd, .. }) = &cad.pm {
@@ -581,23 +702,29 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::PlaneThrough { refs, .. } => {
-            // A vertex clicked is a point; the rest of an edge is the edge.
-            let picked = match (s, point, plane) {
-                (Sel::Edge(_), Some(p @ PointRef::Edge(_, spot)), _) if spot != mendy_document::sketch::EdgeSpot::Mid => Some(GeoRef::Point(p)),
-                (Sel::Edge(_), _, _) => edge.map(GeoRef::Edge),
-                (_, Some(p), _) => Some(GeoRef::Point(p)),
-                (_, None, Some(p)) => Some(GeoRef::Plane(p)),
-                _ => None,
-            };
-            match picked {
-                Some(g) => {
-                    flip(refs, g, |x| *x == g);
-                    true
+        Extra::PlaneThrough { refs, rels, offset, .. } => match for_plane {
+            Some(g) => {
+                rels.resize(refs.len(), None);
+                let i = slot as usize;
+                if let Some(at) = refs.iter().position(|x| *x == g) {
+                    // Picked again: taken out.
+                    refs.remove(at);
+                    rels.remove(at);
+                } else if i < refs.len() {
+                    refs[i] = g;
+                    rels[i] = None;
+                } else if refs.len() < 3 {
+                    refs.push(g);
+                    rels.push(None);
                 }
-                None => false,
+                if *offset == 0.0 && matches!(refs[..], [GeoRef::Plane(_)]) {
+                    *offset = 10.0;
+                }
+                next = refs.len().min(2) as u8;
+                true
             }
-        }
+            None => false,
+        },
         Extra::CoordSys { origin, x, z, .. } => match (slot, point, axis) {
             (0, Some(p), _) => {
                 *origin = Some(p);
@@ -746,7 +873,16 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         }
         Extra::Gusset { faces, .. } => faces[if slot == 0 { 0 } else { 1 }] = None,
         Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => *face = None,
-        Extra::PlaneThrough { refs, .. } => r.from(refs),
+        // The box is emptied; those after it move up.
+        Extra::PlaneThrough { refs, rels, .. } => {
+            let i = slot as usize;
+            if i < refs.len() {
+                refs.remove(i);
+            }
+            if i < rels.len() {
+                rels.remove(i);
+            }
+        }
         Extra::CoordSys { origin, x, z, .. } => match slot {
             0 => *origin = None,
             1 => *x = None,
@@ -868,6 +1004,98 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::FillPattern { face: f, .. } if slot == 0 => face(f.as_ref()),
         _ => None,
     }
+}
+
+/// The Plane command: up to three references, and under each how the plane
+/// stands to it.
+fn plane_panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, boxed: &mut dyn FnMut(&mut egui::Ui, u8, &[String], &str)) {
+    let state = plane_state(cad, &FeatureKind::Extra(e.clone()));
+    let Extra::PlaneThrough { refs, offset, flip, rels, angle_deg, other } = e else { return };
+    let old = mendy_document::extra::old_plane(refs, rels);
+    group_opt(ui, "Message", |ui| {
+        let (text, fill) = match &state {
+            _ if refs.is_empty() => ("Select references and constraints: planes, faces, edges, sketch lines or points.", egui::Color32::from_rgb(255, 252, 214)),
+            Some(Err(e)) => (e.as_str(), egui::Color32::from_rgb(255, 252, 214)),
+            _ => ("Fully defined", egui::Color32::from_rgb(226, 244, 226)),
+        };
+        egui::Frame::new().fill(fill).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(text).color(egui::Color32::from_rgb(40, 44, 50)));
+        });
+    });
+    let geos = plane_geos(cad, refs);
+    let how = geos.as_ref().map(|g| mendy_document::planes::relations(&g.iter().cloned().enumerate().map(|(i, g)| (g, rels.get(i).copied().flatten())).collect::<Vec<_>>()));
+    let mut chosen = None;
+    for (slot, title) in ["First Reference", "Second Reference", "Third Reference"].into_iter().enumerate() {
+        group_opt(ui, title, |ui| {
+            let name = refs.get(slot).map(|r| match r {
+                GeoRef::Point(p) => point_name(cad, p),
+                GeoRef::Edge(_) => "Edge<1>".into(),
+                GeoRef::Plane(PlaneRef::Std(s)) => s.name().to_string(),
+                GeoRef::Plane(PlaneRef::Feature(id)) | GeoRef::Curve(id) | GeoRef::Line(AxisRef::Feature(id)) => cad.feature_name(*id),
+                GeoRef::Plane(PlaneRef::Face(_)) | GeoRef::Round(_) | GeoRef::Line(AxisRef::Face(_)) => "Face<1>".into(),
+                GeoRef::Line(AxisRef::Sketch(id, n)) => format!("Line{}@{}", n + 1, cad.feature_name(*id)),
+                GeoRef::Line(_) => "Edge<1>".into(),
+            });
+            // Not the same twice: a box is known by its hint.
+            let hint = ["A plane, face, edge, sketch line or point", "A second one, if needed", "A third one, if needed"][slot];
+            boxed(ui, slot as u8, &name.into_iter().collect::<Vec<_>>(), hint);
+            let (Some(geo), Some(now)) = (geos.as_ref().and_then(|g| g.get(slot)), how.as_ref().and_then(|h| h.get(slot)).copied()) else { return };
+            for rel in geo.choices() {
+                // Half of a Mid Plane is nothing.
+                if *rel == PlaneRel::Mid && geos.as_ref().is_some_and(|g| g.len() != 2 || g.iter().any(|g| !matches!(g, PlaneGeo::Plane(_)))) {
+                    continue;
+                }
+                if relation_row(ui, rel.label(), *rel == now) {
+                    chosen = Some((slot, *rel));
+                }
+            }
+            match now {
+                PlaneRel::Distance => {
+                    mm_field(ui, "Offset", offset, -1e6);
+                    ui.checkbox(other, "Flip offset");
+                }
+                PlaneRel::Angle => {
+                    num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
+                    ui.checkbox(other, "Flip direction");
+                }
+                PlaneRel::Tangent | PlaneRel::Mid if slot == 0 || now == PlaneRel::Tangent => {
+                    ui.checkbox(other, "Other side");
+                }
+                _ if matches!(geo, PlaneGeo::Curve(_)) => {
+                    ui.checkbox(other, "Other end");
+                }
+                _ => {}
+            }
+        });
+    }
+    if let Some((slot, rel)) = chosen {
+        rels.resize(refs.len(), None);
+        rels[slot] = Some(rel);
+        if rel == PlaneRel::Mid {
+            rels.fill(Some(rel));
+        }
+        if rel == PlaneRel::Distance && *offset == 0.0 {
+            *offset = 10.0;
+        }
+    }
+    group_opt(ui, "Options", |ui| {
+        ui.checkbox(flip, "Flip normal");
+        if old {
+            mm_field(ui, "Offset", offset, -1e6);
+        }
+    });
+}
+
+/// A relation that can be chosen, with its symbol. True when clicked.
+fn relation_row(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 21.0), egui::Sense::click());
+    if on || resp.hovered() {
+        ui.painter().rect_filled(r, 2.0, if on { egui::Color32::from_rgb(198, 220, 245) } else { egui::Color32::from_rgb(229, 241, 251) });
+    }
+    crate::ui::relation_badge(ui.painter(), egui::pos2(r.left() + 13.0, r.center().y), label, false);
+    ui.painter().text(egui::pos2(r.left() + 28.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.5), egui::Color32::from_rgb(20, 20, 20));
+    resp.clicked()
 }
 
 /// Returns the item pointed at in one of the selection boxes.
@@ -1219,29 +1447,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 mm_field(ui, "Z", &mut offset.z, -1e6);
             });
         }
-        Extra::PlaneThrough { refs, offset, flip } => {
-            group_opt(ui, "References", |ui| {
-                let items: Vec<String> = refs
-                    .iter()
-                    .map(|r| match r {
-                        GeoRef::Point(p) => point_name(cad, p),
-                        GeoRef::Edge(_) => "Edge<1>".into(),
-                        GeoRef::Plane(p) => plane(&Some(*p)).join(""),
-                    })
-                    .collect();
-                boxed(ui, 0, &items, "Three points; an edge and a point; two edges; a point and a plane; or an edge and a plane");
-                if let Err(e) = mendy_document::extra::plane_through_ready(refs) {
-                    ui.label(egui::RichText::new(e).weak());
-                }
-                if ui.small_button("Clear Selections").clicked() {
-                    refs.clear();
-                }
-            });
-            group_opt(ui, "Options", |ui| {
-                mm_field(ui, "Offset", offset, -1e6);
-                ui.checkbox(flip, "Flip");
-            });
-        }
+        Extra::PlaneThrough { .. } => plane_panel(ui, cad, e, &mut boxed),
         Extra::CoordSys { origin, x, z, flip_x, flip_z } => {
             group_opt(ui, "Origin", |ui| boxed(ui, 0, &origin.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "A vertex, an edge's middle, a point, or the origin"));
             group_opt(ui, "X Axis", |ui| {

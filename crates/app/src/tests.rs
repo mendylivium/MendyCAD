@@ -3070,3 +3070,118 @@ fn rollback_bar_snaps_between_rows() {
     assert_eq!(crate::ui::rollback_target(&rows, 40., 7), (5, 43.5));
     assert_eq!(crate::ui::rollback_target(&rows, 90., 7), (7, 71.));
 }
+
+/// Issue 13: the Plane command on a sketch line tangent to a cylinder, with
+/// what is clicked in the view.
+#[test]
+fn plane_on_a_sketch_line() {
+    use mendy_document::extra::{Extra, GeoRef, PointRef};
+    use mendy_document::planes::PlaneRel;
+    let mut r = Rig::new();
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::ZERO);
+    s.add_entity(EntityKind::Circle { center: c, radius: 10.0 }, false);
+    let s = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    r.cad().doc.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 30.0, ..Default::default() } });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let top = r.cad().out.faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
+    let mut s = Sketch::new();
+    let (a, b) = (s.add_point(DVec2::new(10., -15.)), s.add_point(DVec2::new(10., 15.)));
+    let l = s.add_line(a, b, false);
+    let t = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
+    r.cad().needs_rebuild = true;
+    r.step();
+    r.cad().selection.clear();
+    let plane = |r: &mut Rig| match &r.cad().pm.as_ref().expect("the command is open").draft {
+        FeatureKind::Extra(Extra::PlaneThrough { refs, rels, .. }) => (refs.clone(), rels.clone()),
+        k => panic!("{k:?}"),
+    };
+    let state = |r: &mut Rig| {
+        let k = r.cad().pm.as_ref().unwrap().draft.clone();
+        crate::extra_ui::plane_state(r.cad(), &k)
+    };
+    commands::start_command(r.cad(), CadCmd::RefPlane);
+    r.step();
+    assert!(plane(&mut r).0.is_empty());
+    // The line, then its end: square to it there.
+    r.click(10., 8., 30.);
+    assert_eq!(plane(&mut r).0, [GeoRef::Line(AxisRef::Sketch(t, l))]);
+    r.click(10., 15., 30.);
+    assert_eq!(plane(&mut r).0[1], GeoRef::Point(PointRef::Sketch(t, b)));
+    let f = state(&mut r).unwrap().unwrap();
+    assert!(f.normal().y.abs() > 1.0 - 1e-9 && (f.origin.y - 15.0).abs() < 1e-9, "{f:?}");
+    assert_eq!(crate::extra_ui::point_marks(r.cad()).iter().filter(|p| !p.1).count(), 1);
+    r.step();
+    assert!(r.cad().pm.as_ref().unwrap().error.is_none() && !r.cad().split_edges.is_empty(), "shown before it is made");
+    commands::commit_pm(r.cad());
+    r.step();
+    let made = r.cad().doc.features.last().unwrap().id;
+    let o = &r.cad().out;
+    assert!(o.errors.is_empty() && o.frames[&made].normal().y.abs() > 1.0 - 1e-9 && (o.frames[&made].origin.y - 15.0).abs() < 1e-9);
+    // A second one: the round edge is picked too (planes are not in its way).
+    r.cad().doc.set_visible(t, false);
+    r.cad().doc.set_visible(made, false);
+    r.cad().show_ref_planes = false;
+    commands::start_command(r.cad(), CadCmd::RefPlane);
+    r.step();
+    r.click(-10., 0., 30.);
+    assert!(matches!(plane(&mut r).0[..], [GeoRef::Edge(_)]), "{:?}", plane(&mut r));
+    assert!(state(&mut r).unwrap().unwrap().normal().z.abs() > 1.0 - 1e-9);
+    // Picked again it is taken out; the face on top, and the wall.
+    r.click(-10., 0., 30.);
+    assert!(plane(&mut r).0.is_empty());
+    r.click(3., 3., 30.);
+    assert!(matches!(plane(&mut r).0[..], [GeoRef::Plane(PlaneRef::Face(_))]));
+    assert!((state(&mut r).unwrap().unwrap().origin.z - 40.0).abs() < 1e-6, "10 off it");
+    // Tangent to the wall, and parallel to the Right plane once told so.
+    commands::cancel_pm(r.cad());
+    commands::start_command(r.cad(), CadCmd::RefPlane);
+    let wall = r.cad().out.faces.iter().position(|f| f.axis.is_some()).unwrap();
+    commands::pm_pick(r.cad(), Sel::Face(wall));
+    assert!(state(&mut r).unwrap().is_err(), "not enough yet");
+    commands::pm_pick(r.cad(), Sel::Plane(StdPlane::Right));
+    assert!(state(&mut r).unwrap().unwrap().normal().y.abs() > 1.0 - 1e-9);
+    if let FeatureKind::Extra(Extra::PlaneThrough { rels, .. }) = &mut r.cad().pm.as_mut().unwrap().draft {
+        rels[1] = Some(PlaneRel::Parallel);
+    }
+    let f = state(&mut r).unwrap().unwrap();
+    assert!(f.normal().x.abs() > 1.0 - 1e-9 && (f.origin.x.abs() - 10.0).abs() < 1e-6, "{f:?}");
+    // A selected sketch of one line is that line.
+    commands::cancel_pm(r.cad());
+    r.cad().selection = vec![Sel::Feature(t)];
+    commands::start_command(r.cad(), CadCmd::RefPlane);
+    assert_eq!(plane(&mut r).0, [GeoRef::Line(AxisRef::Sketch(t, l))]);
+}
+
+/// Issue 14: with Num Lock off the Del of the number pad is Delete, and its
+/// Enter is Enter; with Num Lock on it types a point.
+#[test]
+fn number_pad_keys() {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+    let mut r = Rig::new();
+    r.block();
+    r.cad().home = false;
+    r.0.init_resource::<Messages<KeyboardInput>>();
+    let send = |r: &mut Rig, key_code: KeyCode, logical_key: Key, state: ButtonState| {
+        r.0.resource_mut::<Messages<KeyboardInput>>().clear();
+        r.0.write_message(KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window: bevy::prelude::Entity::PLACEHOLDER });
+        r.0.run_system_once(crate::part_mode::keypad).unwrap();
+    };
+    let just = |r: &mut Rig, k: KeyCode| r.0.resource::<ButtonInput<KeyCode>>().just_pressed(k);
+    send(&mut r, KeyCode::NumpadDecimal, Key::Character(".".into()), ButtonState::Pressed);
+    assert!(!just(&mut r, KeyCode::Delete));
+    send(&mut r, KeyCode::NumpadEnter, Key::Enter, ButtonState::Pressed);
+    assert!(just(&mut r, KeyCode::Enter));
+    r.0.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+    // It deletes what is selected, as the other Delete does.
+    let last = r.cad().doc.features.last().unwrap().id;
+    r.cad().selection = vec![Sel::Feature(last)];
+    send(&mut r, KeyCode::NumpadDecimal, Key::Delete, ButtonState::Pressed);
+    assert!(just(&mut r, KeyCode::Delete));
+    r.0.run_system_once(crate::part_mode::shortcuts).unwrap();
+    assert_eq!(r.cad().confirm_delete.clone().expect("Confirm Delete").ids, vec![last]);
+    send(&mut r, KeyCode::NumpadDecimal, Key::Character(".".into()), ButtonState::Released);
+    assert!(!r.0.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Delete));
+}

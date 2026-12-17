@@ -128,12 +128,19 @@ pub struct FaceInfo {
     pub planar: bool,
     /// Axis for cylinders / cones: (origin, direction).
     pub axis: Option<(DVec3, DVec3)>,
+    /// A cone: its radius is not the same all along.
+    pub cone: bool,
     /// Center, for spheres.
     pub ball: Option<DVec3>,
     pub solid: usize,
 }
 
 impl FaceInfo {
+    /// A cylinder or cone, for a plane to be tangent to or go through.
+    pub fn round(&self) -> Option<mendy_document::planes::PlaneGeo> {
+        let (at, axis) = self.axis?;
+        Some(mendy_document::planes::PlaneGeo::Round { at, axis: axis.try_normalize()?, radius: self.radius.filter(|_| !self.cone) })
+    }
     pub fn face_ref(&self) -> FaceRef {
         FaceRef { point: self.center, normal: if self.planar { self.normal } else { DVec3::ZERO }, radius: self.radius.unwrap_or(0.0) }
     }
@@ -1011,7 +1018,8 @@ fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(us
             });
             let ball = surf.and_then(|s| if let SurfaceKind::Sphere { .. } = s.kind { Some(d(s.origin)) } else { None });
             let center = if planar { d(p) } else { c };
-            faces.push(FaceInfo { id: f.id(), center, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, ball, solid: si });
+            let cone = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Cone { .. }));
+            faces.push(FaceInfo { id: f.id(), center, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, cone, ball, solid: si });
         }
     }
     faces
@@ -1311,11 +1319,16 @@ fn edge_points(state: &State, r: &EdgeRef) -> Result<Vec<DVec3>, String> {
 }
 
 /// Where a point reference is.
-fn resolve_point(state: &State, p: &mendy_document::extra::PointRef) -> Result<DVec3, String> {
+fn resolve_point(doc: &Document, state: &State, p: &mendy_document::extra::PointRef) -> Result<DVec3, String> {
     use mendy_document::extra::PointRef;
     match p {
         PointRef::Origin => Ok(DVec3::ZERO),
         PointRef::At(v) => Ok(*v),
+        PointRef::Sketch(id, n) => {
+            let (s, f) = get_sketch(doc, state, *id)?;
+            let at = s.points.get(*n).filter(|p| !p.deleted).ok_or("The sketch point no longer exists. Edit the feature and reselect it.")?;
+            Ok(f.to_world(at.pos))
+        }
         PointRef::Feature(id) => state.points.get(id).copied().or_else(|| state.triads.get(id).map(|f| f.origin)).ok_or_else(|| "The reference point is missing.".into()),
         PointRef::Face(r) => {
             let faces = faces_like(state.all(), r);

@@ -243,7 +243,7 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::Draft => "Draft: taper faces by angle_deg about the neutral plane (\"front\", a plane's name, or {\"face\": [x,y,z]}), for molding; faces are points on them.",
             K::SplitLine => "Split Line: divide faces where a sketch, projected along its normal, crosses them (faces: points; none = all it crosses).",
             K::RefPoint => "A reference point: at {\"At\": [x,y,z]}, \"Origin\", or {\"Feature\": id}; plus offset [x,y,z].",
-            K::PlaneThrough => "A plane through refs: three {\"Point\":{\"At\":[x,y,z]}}; an {\"Edge\": [x,y,z]} and a point; two edges; a point and {\"Plane\": \"front\"} (parallel); or an edge and a plane (square to it).",
+            K::PlaneThrough => "A plane from one to three refs: {\"Point\":{\"At\":[x,y,z]}} (or {\"Point\":{\"Sketch\":[\"Sketch1\", point]}}), {\"Edge\":[x,y,z]}, {\"Plane\":\"front\"}, {\"Line\":{\"Sketch\":[\"Sketch1\", entity]}}, {\"Round\":[x,y,z]} (a cylinder), {\"Curve\":\"Sketch1\"} (at its end). rels, one per ref: null (chosen to suit the others) or \"Parallel\", \"Perpendicular\", \"Coincident\", \"Angle\" (angle_deg), \"Distance\" (offset), \"Mid\", \"Tangent\". A line and a point on it: square to the line there. other: the other of two solutions.",
             K::Member => "Weldments: structural members along every line of the sketches (frames, racks, tables): profile {\"shape\": \"SquareTube\"|\"RectTube\"|\"Pipe\"|\"Angle\"|\"Channel\"|\"Beam\"|\"FlatBar\"|\"RoundBar\", \"size\": \"40 x 40 x 3\" (or \"IPE 100\", \"UPN 80\", \"48.3 x 3.2\")}, corner Miter|Butt|None. A body each.",
             K::TrimExtend => "Weldments: members (bodies) cut back to a plane or flat face (boundary), or run on to it.",
             K::Gusset => "Weldments: a triangular plate between two flat faces that meet (faces: [point, point]), d1, d2, thickness.",
@@ -1021,13 +1021,14 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
             "faces" if x.is_u64() => Some(json!(face_at(cad, x)?)),
             "edges" if x.is_u64() => Some(json!(edge_at(cad, x)?)),
             "bodies" | "body" | "target" | "tools" if x.is_u64() => Some(body(x)?),
-            "sketch" | "sketches" | "sketches2" | "profile" | "path" | "from" | "to" | "curve" | "features" | "guides" | "centerline" if x.is_string() => Some(id(x)?),
+            "sketch" | "sketches" | "sketches2" | "profile" | "path" | "from" | "to" | "curve" | "features" | "guides" | "centerline" | "Sketch" | "Curve" if x.is_string() => Some(id(x)?),
             "plane" | "base" | "neutral" | "boundary" | "Plane" if x.is_string() || x["face"].is_u64() || x["feature"].is_string() => Some(json!(plane(cad, x)?)),
             // Coordinate System: "x", "y" or "z" is that axis; [x, y, z] an edge there.
             "x" | "z" if x.as_str().is_some_and(|a| ["x", "y", "z"].contains(&a.to_lowercase().as_str())) => Some(json!({ "Std": x.as_str().unwrap().to_uppercase() })),
             "x" | "z" if super::pick::point(x).is_some() => Some(json!({ "Edge": edge_at(cad, x)? })),
             // Plane Through: {"Edge": [x, y, z]} is an edge at that point.
             "Edge" if super::pick::point(x).is_some() => Some(json!(edge_at(cad, x)?)),
+            "Round" if super::pick::point(x).is_some() => Some(json!(face_at(cad, x)?)),
             _ => None,
         })
     };
@@ -1241,6 +1242,7 @@ pub fn describe(cad: &Cad, s: &Sel) -> (String, Value) {
         Sel::Body(i) => (cad.body_name(*i), json!({ "body": i, "name": cad.body_name(*i) })),
         Sel::Feature(id) => (cad.feature_name(*id), json!({ "feature": cad.feature_name(*id) })),
         Sel::SketchLine(f, e) => (format!("Line{} of {}", e + 1, cad.feature_name(*f)), json!({ "sketch": cad.feature_name(*f), "entity": e })),
+        Sel::SketchPoint(f, p) => (format!("Point{} of {}", p + 1, cad.feature_name(*f)), json!({ "sketch": cad.feature_name(*f), "point": p })),
         Sel::Plane(p) => (p.name().into(), json!({ "plane": p.name() })),
         Sel::Origin => ("Origin".into(), json!("origin")),
         Sel::SkEntity(e) => (format!("Entity{} of {}", e + 1, sketch()), json!({ "sketch": sketch(), "entity": e })),
