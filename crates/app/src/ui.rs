@@ -1734,6 +1734,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut row_rects: Vec<(usize, ERect)> = vec![];
     let mut action: Option<(FeatureId, &'static str)> = None;
     let mut rollback_drawn = false;
+    let mut bar: Option<egui::Response> = None;
     // Folders (Add to New Folder): a row before their first feature, the
     // features under it, hidden while it is closed.
     if !cad.doc.folders.is_empty() {
@@ -1745,7 +1746,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     for (i, parent) in rows {
         let is_top = parent.is_none();
         if is_top && i >= active && !rollback_drawn {
-            rollback_bar(ui, cad, &mut rollback_drawn, &row_rects);
+            bar = Some(rollback_bar(ui, &mut rollback_drawn));
         }
         let owner = cad.doc.features[parent.unwrap_or(i)].id;
         let folder = cad.doc.folder_of(owner);
@@ -1896,7 +1897,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         });
     }
     if !rollback_drawn {
-        rollback_bar(ui, cad, &mut rollback_drawn, &row_rects);
+        bar = Some(rollback_bar(ui, &mut rollback_drawn));
+    }
+    if let Some(b) = bar {
+        rollback_drop(ui, cad, &b, &row_rects);
     }
     let _ = n;
     match folder_act {
@@ -2329,8 +2333,9 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
     }
 }
 
-/// The blue rollback bar; drag it up or down to roll the model back.
-fn rollback_bar(ui: &mut egui::Ui, cad: &mut Cad, drawn: &mut bool, rows: &[(usize, ERect)]) {
+/// The blue rollback bar; drag it up or down to roll the model back (see
+/// [`rollback_drop`], once every row is laid out).
+fn rollback_bar(ui: &mut egui::Ui, drawn: &mut bool) -> egui::Response {
     *drawn = true;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 7.0), egui::Sense::drag());
@@ -2340,25 +2345,42 @@ fn rollback_bar(ui: &mut egui::Ui, cad: &mut Cad, drawn: &mut bool, rows: &[(usi
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
-    if resp.drag_stopped() {
-        if let Some(p) = ui.ctx().pointer_latest_pos() {
-            // New position: before the first top-level row below the pointer.
-            let mut idx = cad.doc.features.len();
-            for (i, r) in rows {
-                if p.y < r.center().y {
-                    idx = *i;
-                    break;
-                }
-            }
-            if p.y > rect.bottom() {
-                // dragged downwards past rolled-back rows
-                idx = cad.doc.features.len();
-                let below: Vec<_> = cad.doc.features.iter().enumerate().skip(cad.doc.active_len()).collect();
-                let step = ((p.y - rect.bottom()) / 20.0).floor() as usize;
-                idx = (cad.doc.active_len() + step + 1).min(idx);
-                let _ = below;
-            }
-            cad.doc.rollback = if idx >= cad.doc.features.len() { None } else { Some(idx) };
+    resp
+}
+
+/// Where the rollback bar dragged to `y` lands: before the first top-level
+/// row whose middle is below it (the feature count: after them all), and the
+/// height of that gap between rows.
+pub(crate) fn rollback_target(rows: &[(usize, ERect)], y: f32, count: usize) -> (usize, f32) {
+    match rows.iter().position(|(_, r)| y < r.center().y) {
+        Some(k) => {
+            let top = rows[k].1.top();
+            let gap = if k > 0 { (rows[k - 1].1.bottom() + top) * 0.5 } else { top - 3.0 };
+            (rows[k].0, gap)
+        }
+        None => (count, rows.last().map_or(y, |r| r.1.bottom() + 4.0)),
+    }
+}
+
+/// While the rollback bar is dragged, a faint bar shows the gap it will
+/// snap into when let go; letting go rolls the model back to there.
+fn rollback_drop(ui: &mut egui::Ui, cad: &mut Cad, bar: &egui::Response, rows: &[(usize, ERect)]) {
+    if !(bar.dragged() || bar.drag_stopped()) {
+        return;
+    }
+    let Some(p) = ui.ctx().pointer_latest_pos() else { return };
+    let (idx, y) = rollback_target(rows, p.y, cad.doc.features.len());
+    if bar.dragged() {
+        // The bar itself, faint, in the gap it snaps to; and a line.
+        let r = ERect::from_center_size(pos2(bar.rect.center().x, y), bar.rect.size());
+        ui.painter().rect_filled(r.shrink2(vec2(6.0, 1.5)), 2.0, Color32::from_rgba_unmultiplied(0, 90, 220, 190));
+        ui.painter().hline(r.x_range(), y, egui::Stroke::new(2.0, Color32::from_rgb(0, 90, 220)));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        ui.ctx().request_repaint();
+    } else {
+        let to = if idx >= cad.doc.features.len() { None } else { Some(idx) };
+        if to != cad.doc.rollback {
+            cad.doc.rollback = to;
             cad.needs_rebuild = true;
         }
     }

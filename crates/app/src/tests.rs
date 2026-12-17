@@ -3057,3 +3057,16 @@ fn dragged_component_moves_as_a_piece() {
     assert!((top(&mut r) - 30.0).abs() < 0.05, "{}", top(&mut r));
     assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 0.0)) < 0.05, "{}", r.pose(1));
 }
+
+/// The rollback bar dragged snaps to the gap before the first row whose
+/// middle is below the pointer, or after the last row.
+#[test]
+fn rollback_bar_snaps_between_rows() {
+    let row = |i: usize, top: f32| (i, bevy_egui::egui::Rect::from_min_size(bevy_egui::egui::pos2(0., top), bevy_egui::egui::vec2(200., 20.)));
+    // Features 0, 2 and 5 are top-level rows (the others under them).
+    let rows = [row(0, 0.), row(2, 20.), row(5, 47.)];
+    assert_eq!(crate::ui::rollback_target(&rows, 5., 7), (0, -3.));
+    assert_eq!(crate::ui::rollback_target(&rows, 25., 7), (2, 20.));
+    assert_eq!(crate::ui::rollback_target(&rows, 40., 7), (5, 43.5));
+    assert_eq!(crate::ui::rollback_target(&rows, 90., 7), (7, 71.));
+}
