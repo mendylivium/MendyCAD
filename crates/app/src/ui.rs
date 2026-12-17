@@ -3739,11 +3739,11 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
     };
     let ts = &sess.ts;
     let (title, hint, items): (&str, &str, Vec<String>) = match sess.tool {
-        SketchTool::Offset => ("Entities to Offset", "Click entities, faces or text", ts.offset_picks.iter().map(|e| name(*e)).chain(ts.offset_shapes.iter().map(|s| match s {
+        SketchTool::Offset => ("Entities to Offset", "Click entities, model edges, faces or text", ts.offset_picks.iter().map(|e| name(*e)).chain(ts.offset_shapes.iter().map(|s| match s {
             Sel::Face(f) => format!("Face<{}>", f + 1),
             Sel::SkPoint(p) => sk.live_texts().find(|(_, t)| sk.text_point(t) == *p).map_or("Text".into(), |(_, t)| format!("Text \"{}\"", t.resolved)),
             _ => String::new(),
-        })).collect()),
+        })).chain(ts.offset_edges.iter().map(|e| format!("Edge<{}>", e + 1))).collect()),
         SketchTool::Convert => ("Entities to Convert", "Click model edges or faces", ts.convert.iter().map(|s| match s {
             Sel::Face(f) => format!("Face<{}>", f + 1),
             Sel::Edge(e) => format!("Edge<{}>", e + 1),
@@ -3763,12 +3763,14 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
     if let (Some(r), Some(s)) = (removed, &mut cad.sketch) {
         match sess.tool {
             SketchTool::Offset => {
-                let (n, ts) = (s.ts.offset_picks.len(), &mut s.ts);
+                let (n, m, ts) = (s.ts.offset_picks.len(), s.ts.offset_shapes.len(), &mut s.ts);
                 match r {
+                    Removed::One(i) if i >= n + m => Removed::One(i - n - m).from(&mut ts.offset_edges),
                     Removed::One(i) if i >= n => Removed::One(i - n).from(&mut ts.offset_shapes),
                     Removed::All => {
                         ts.offset_shapes.clear();
                         ts.offset_picks.clear();
+                        ts.offset_edges.clear();
                     }
                     r => r.from(&mut ts.offset_picks),
                 }

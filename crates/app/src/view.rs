@@ -382,6 +382,21 @@ pub fn edge_spots(e: &mendy_kernel::EdgeInfo) -> Vec<(EdgeSpot, DVec3)> {
     }
 }
 
+/// The points of an edge worth snapping to from a sketch: those above, and
+/// the quadrants of a round one, as the sketch's axes see them.
+pub fn sketch_spots(e: &mendy_kernel::EdgeInfo, f: &Frame) -> Vec<(EdgeSpot, DVec3)> {
+    let mut v = edge_spots(e);
+    let r = e.edge_ref();
+    // At the height of the edge, which may be off the sketch plane.
+    let up = e.points.first().map_or(0.0, |p| (*p - f.origin).dot(f.normal()));
+    for k in 0..4 {
+        if let Some(p) = mendy_document::sketch_ops::reference_point(EdgeSpot::Quadrant(k), &r, &e.fine, f) {
+            v.push((EdgeSpot::Quadrant(k), f.to_world(p) + f.normal() * up));
+        }
+    }
+    v
+}
+
 /// While a part is edited in its assembly, the other components (seen
 /// through): the vertex, middle or center, else the point of an edge, near
 /// the cursor, on the sketch plane. Whether it is a vertex, middle or center,
@@ -448,7 +463,7 @@ fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>
         if cad.body_hidden(e.solid) {
             continue;
         }
-        for (spot, p) in edge_spots(e) {
+        for (spot, p) in sketch_spots(e, f) {
             let dist = vi.to_screen_d(p).distance(s);
             if dist < 9.0 * vi.reach.max(1.0) && visible(p) {
                 spots.push((dist, i, spot, p));

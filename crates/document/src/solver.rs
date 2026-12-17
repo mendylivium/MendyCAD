@@ -253,6 +253,7 @@ fn residuals(c: &Constraint, ctx: &Ctx, out: &mut Vec<f64>) {
                             out.extend([c.x - k.x, c.y - k.y, ctx.r(dst) - ctx.r(src) - sign * value]);
                         }
                     }
+                    OffsetItem::Gap { src, dst, sign } => out.push(ctx.r(dst) - ctx.r(src) - sign * value),
                     OffsetItem::Foot { src, src_p, p } => {
                         if let Some((a, b)) = ctx.line(src) {
                             out.push((ctx.p(p) - ctx.p(src_p)).dot((b - a).normalize_or_zero()));

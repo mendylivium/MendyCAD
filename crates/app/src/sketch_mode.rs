@@ -2,7 +2,7 @@
 //! Dimension, Power Trim, selection and dragging.
 
 use bevy::prelude::*;
-use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EdgeSpot, EntityKind, PointId, Sketch, angle_of};
+use mendy_document::sketch::{Constraint, DefinitionState, DistOrient, EdgeSpot, EntityKind, OffsetItem, PointId, Sketch, angle_of};
 use mendy_document::silhouette;
 use mendy_document::sketch_ops::{self, RefHit};
 use mendy_document::*;
@@ -424,10 +424,18 @@ pub fn sketch_input(
     let hover = if sess.tool == SketchTool::Convert && over {
         // Convert picks model geometry instead of sketch entities.
         cursor.and_then(|c| crate::view::pick_part(&cad, &vi, c, false)).filter(|h| matches!(h, Sel::Edge(_) | Sel::Face(_)))
-    } else if sess.tool == SketchTool::Offset && over && hover.is_none_or(|h| !matches!(h, Sel::SkEntity(_))) && offset_takes_shapes(&cad, &sess.ts) {
-        let text = q.and_then(|q| sk.text_at(q)).map(Sel::SkPoint);
-        let face = cursor.and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|f| Sel::Face(f.0));
-        text.or(face)
+    } else if sess.tool == SketchTool::Offset && over && hover.is_none_or(|h| !matches!(h, Sel::SkEntity(_))) {
+        // A model edge first (the outer silhouette goes around faces and
+        // text only); then, while they may be picked, text and faces.
+        let edge = cursor.filter(|_| !cad.offset_silhouette).and_then(|c| crate::view::pick_part(&cad, &vi, c, false)).filter(|h| matches!(h, Sel::Edge(_)));
+        let shapes = offset_takes_shapes(&cad, &sess.ts).then(|| {
+            let text = q.and_then(|q| sk.text_at(q)).map(Sel::SkPoint);
+            text.or_else(|| cursor.and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|f| Sel::Face(f.0)))
+        });
+        edge.or(match shapes {
+            Some(s) => s,
+            None => hover,
+        })
     } else {
         hover
     };
@@ -499,7 +507,7 @@ pub fn sketch_input(
         if m.spot != EdgeSpot::Edge {
             wake(&mut *cad, m.pos);
         }
-        marks.extend(crate::view::edge_spots(&cad.out.edges[m.edge]).into_iter().map(|(spot, p)| (p, spot == m.spot)));
+        marks.extend(crate::view::sketch_spots(&cad.out.edges[m.edge], &sess.frame).into_iter().map(|(spot, p)| (p, spot == m.spot)));
     }
     let rel = if model.is_some() { model_rel } else if ghost.is_some() { AutoRel::None } else { rel };
     let on = |p: DVec2| sess.frame.to_world(p);
@@ -810,6 +818,24 @@ pub fn sketch_input(
                             return;
                         }
                     }
+                    // A model edge: offset as the sketch sees it.
+                    if let (true, Some(Sel::Edge(e))) = (start.distance(cur) < 5.0, hover) {
+                        if let Some(Err(m)) = cad.out.edges.get(e).map(|x| sketch_ops::project_edge(&x.fine, &sess.frame)) {
+                            cad.sketch.as_mut().unwrap().drag = None;
+                            cad.set_status(m);
+                            return;
+                        }
+                        let s = cad.sketch.as_mut().unwrap();
+                        s.drag = None;
+                        match s.ts.offset_edges.iter().position(|x| *x == e) {
+                            Some(i) => {
+                                s.ts.offset_edges.remove(i);
+                            }
+                            None => s.ts.offset_edges.push(e),
+                        }
+                        show_picks(&mut cad);
+                        return;
+                    }
                     let ts = &mut cad.sketch.as_mut().unwrap().ts;
                     if let (true, Some(h)) = (start.distance(cur) < 5.0, shape) {
                         match ts.offset_shapes.iter().position(|x| *x == h) {
@@ -820,7 +846,7 @@ pub fn sketch_input(
                         }
                     } else if start.distance(cur) < 5.0 {
                         // Beside what is picked: the side to offset towards.
-                        if !ts.offset_picks.is_empty() {
+                        if !ts.offset_picks.is_empty() || !ts.offset_edges.is_empty() {
                             (ts.offset_side, ts.offset_flip) = (Some(qraw), false);
                         }
                     } else {
@@ -1384,7 +1410,7 @@ pub fn show_picks(cad: &mut Cad) {
                 let whole = if cad.offset_chain { sketch_ops::chain(sk, e).0.into_iter().map(|c| c.0).collect() } else { vec![e] };
                 all.extend(whole.into_iter().filter(|x| !all.contains(x)).collect::<Vec<_>>());
             }
-            all.into_iter().map(Sel::SkEntity).chain(ts.offset_shapes.iter().copied()).collect()
+            all.into_iter().map(Sel::SkEntity).chain(ts.offset_shapes.iter().copied()).chain(ts.offset_edges.iter().map(|e| Sel::Edge(*e))).collect()
         }
         SketchTool::Fillet | SketchTool::Chamfer => {
             let mut all: Vec<Sel> = ts.dim_picks.clone();
@@ -1501,7 +1527,29 @@ fn offset_groups(cad: &Cad, sk: &Sketch, ts: &ToolState) -> Vec<(usize, DVec2)> 
 /// May model faces and texts be picked? While sketch entities are offset, a
 /// click beside them chooses the side instead.
 fn offset_takes_shapes(cad: &Cad, ts: &ToolState) -> bool {
-    cad.offset_silhouette || ts.offset_picks.is_empty()
+    cad.offset_silhouette || (ts.offset_picks.is_empty() && ts.offset_edges.is_empty())
+}
+
+/// Model edges picked for Offset: in the sketch as construction geometry
+/// that follows the model (as Convert Entities makes it), and offset from
+/// there, so that the offset follows the model too.
+fn with_model_edges(cad: &Cad, sk: &Sketch, ts: &ToolState, frame: &Frame) -> (Sketch, ToolState) {
+    let (mut sk, mut ts) = (sk.clone(), ts.clone());
+    for e in ts.offset_edges.clone() {
+        let Some(edge) = cad.out.edges.get(e) else { continue };
+        let Ok(g) = sketch_ops::project_edge(&edge.fine, frame) else { continue };
+        let r = edge.edge_ref();
+        let have = sk.live_entities().find(|(_, x)| x.converted == Some(r) && !matches!(x.kind, EntityKind::Point { .. })).map(|x| x.0);
+        let made = have.or_else(|| {
+            let i = sketch_ops::add_converted(&mut sk, g, r)?;
+            sk.entities[i].construction = true;
+            Some(i)
+        });
+        if let Some(i) = made.filter(|i| !ts.offset_picks.contains(i)) {
+            ts.offset_picks.push(i);
+        }
+    }
+    (sk, ts)
 }
 
 /// A picked face or text as a shape in the sketch.
@@ -1522,14 +1570,14 @@ fn offset_shape(cad: &Cad, sk: &Sketch, frame: &Frame, pick: Sel) -> Option<silh
 
 /// Offset what is picked, into `out`. Is it linked to the originals, and how
 /// many outlines does the silhouette have?
-fn offset_into(cad: &Cad, sk: &Sketch, sess: &SketchSession, out: &mut Sketch) -> Result<(bool, usize), String> {
-    let (ts, d) = (&sess.ts, cad.offset_dist);
+fn offset_into(cad: &Cad, sk: &Sketch, ts: &ToolState, frame: &Frame, out: &mut Sketch) -> Result<(bool, usize), String> {
+    let d = cad.offset_dist;
     if d <= 0.0 {
         return Err("Enter a positive offset distance.".into());
     }
     let allow = |i: usize| cad.offset_chain || ts.offset_picks.contains(&i);
     let groups = offset_groups(cad, sk, ts);
-    let mut shapes: Vec<_> = ts.offset_shapes.iter().filter_map(|p| offset_shape(cad, sk, &sess.frame, *p)).collect();
+    let mut shapes: Vec<_> = ts.offset_shapes.iter().filter_map(|p| offset_shape(cad, sk, frame, *p)).collect();
     if groups.is_empty() && shapes.is_empty() {
         return Err("Click the entities or faces to offset.".into());
     }
@@ -1597,12 +1645,13 @@ pub fn offset_preview(cad: &Cad, sk: &Sketch, sess: &SketchSession) -> std::rc::
     }
     let points: Vec<DVec2> = sk.points.iter().map(|p| p.pos).collect();
     let options = (cad.offset_dist, cad.offset_chain, cad.offset_both, cad.offset_silhouette, cad.offset_cap, cad.offset_cap_arcs, cad.out_version, sess.feature);
-    let key = format!("{options:?} {:?} {:?} {:?} {:?} {:?} {:?}", ts.offset_picks, ts.offset_side, ts.offset_flip, ts.offset_shapes, sk.texts, sk.entities.iter().map(|e| e.deleted).collect::<Vec<_>>()) + &format!("{points:?} {:?}", sess.frame);
+    let key = format!("{options:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}", ts.offset_picks, ts.offset_side, ts.offset_flip, ts.offset_shapes, ts.offset_edges, sk.texts, sk.entities.iter().map(|e| e.deleted).collect::<Vec<_>>()) + &format!("{points:?} {:?}", sess.frame);
     if let Some(v) = LAST.with_borrow(|l| l.as_ref().filter(|l| l.0 == key).map(|l| l.1.clone())) {
         return v;
     }
+    let (sk, ts) = with_model_edges(cad, sk, ts, &sess.frame);
     let mut copy = sk.clone();
-    let lines = match offset_into(cad, sk, sess, &mut copy) {
+    let lines = match offset_into(cad, &sk, &ts, &sess.frame, &mut copy) {
         Ok(_) => (sk.entities.len()..copy.entities.len()).map(|i| crate::scene::entity_polyline(&copy, i)).filter(|p| p.len() > 1).collect(),
         Err(_) => vec![],
     };
@@ -1615,8 +1664,9 @@ pub fn offset_preview(cad: &Cad, sk: &Sketch, sess: &SketchSession) -> std::rc::
 pub fn apply_offset(cad: &mut Cad) {
     let (Some(s), Some(sk)) = (&cad.sketch, cad.active_sketch()) else { return };
     // On a copy: when one fails, none is made.
+    let (sk, ts) = with_model_edges(cad, sk, &s.ts, &s.frame);
     let mut next = sk.clone();
-    let (linked, outlines) = match offset_into(cad, sk, s, &mut next) {
+    let (linked, outlines) = match offset_into(cad, &sk, &ts, &s.frame, &mut next) {
         Ok(r) => r,
         Err(e) => {
             cad.set_status(e);
@@ -2083,6 +2133,17 @@ pub fn dim_for(sk: &Sketch, picks: &[Sel], label: DVec2) -> Option<Constraint> {
                 (Some(l), None) => Constraint::PointLineDistance { p: point_of(y)?, line: l, value: 0.0 },
                 (None, Some(l)) => Constraint::PointLineDistance { p: point_of(x)?, line: l, value: 0.0 },
                 (None, None) => {
+                    // Two circles or arcs about the same center: the gap between them.
+                    let round = |s: &Sel| match s {
+                        Sel::SkEntity(e) if matches!(sk.entities[*e].kind, EntityKind::Circle { .. } | EntityKind::Arc { .. }) => Some((*e, sk.p(sk.center(*e)?), sk.radius(*e)?)),
+                        _ => None,
+                    };
+                    if let (Some(u), Some(v)) = (round(x), round(y)) {
+                        if u.1.distance(v.1) < 1e-6 * u.2.max(v.2).max(1.0) && (u.2 - v.2).abs() > 1e-9 {
+                            let (small, big) = if u.2 < v.2 { (u, v) } else { (v, u) };
+                            return Some(Constraint::Offset { items: vec![OffsetItem::Gap { src: small.0, dst: big.0, sign: 1.0 }], value: big.2 - small.2 });
+                        }
+                    }
                     let (a, b) = (point_of(x)?, point_of(y)?);
                     if a == b {
                         return None;

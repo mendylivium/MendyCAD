@@ -1100,7 +1100,7 @@ pub fn dim_geometry(sk: &Sketch, c: &Constraint, label: DVec2) -> Option<DimGeom
                         dim_linear(&mut g, foot, sk.p(p), u.perp() * sign, u, label);
                         return Some(g);
                     }
-                    OffsetItem::Round { src, dst, sign } => {
+                    OffsetItem::Round { src, dst, sign } | OffsetItem::Gap { src, dst, sign } => {
                         let c0 = sk.p(sk.center(src)?);
                         let d = (label - c0).normalize_or(DVec2::X);
                         let (r, k) = (c0 + d * sk.radius(src)?, c0 + d * sk.radius(dst)?);

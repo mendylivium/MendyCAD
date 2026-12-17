@@ -1068,6 +1068,20 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
             Projected::Circle(c, _) | Projected::Arc(c, _, _) => Some(c),
             Projected::Line(..) => None,
         },
+        EdgeSpot::Quadrant(k) => {
+            let dir = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][(k % 4) as usize];
+            match project_edge(fine, f).ok()? {
+                Projected::Circle(c, r) => Some(c + dir * r),
+                // Only where the arc is.
+                Projected::Arc(c, s, e) => {
+                    let turn = |v: DVec2| v.y.atan2(v.x).rem_euclid(std::f64::consts::TAU);
+                    let (from, to, at) = (turn(s - c), turn(e - c), turn(dir));
+                    let span = (to - from).rem_euclid(std::f64::consts::TAU);
+                    ((at - from).rem_euclid(std::f64::consts::TAU) <= span + 1e-9).then(|| c + dir * (s - c).length())
+                }
+                Projected::Line(..) => None,
+            }
+        }
         EdgeSpot::Edge => None,
     }
 }
@@ -1497,6 +1511,44 @@ pub fn add_plane_reference(s: &mut Sketch, plane: PlaneRef, pf: &Frame, f: &Fram
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A round model edge has four quadrant points, along the sketch's axes;
+    /// an arc only those it passes through.
+    #[test]
+    fn quadrants_of_round_edges() {
+        let f = Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y };
+        let ring = |from: f64, to: f64, n: usize| -> Vec<DVec3> { (0..=n).map(|i| from + (to - from) * i as f64 / n as f64).map(|a| DVec3::new(3.0 + 5.0 * a.cos(), 5.0 * a.sin(), 2.0)).collect() };
+        let circle = ring(0.0, TAU, 96);
+        let r = EdgeRef { mid: circle[48], a: circle[0], b: circle[96] };
+        let q = |k: u8, fine: &[DVec3], r: &EdgeRef| reference_point(EdgeSpot::Quadrant(k), r, fine, &f);
+        for (k, want) in [(0, DVec2::new(8.0, 0.0)), (1, DVec2::new(3.0, 5.0)), (2, DVec2::new(-2.0, 0.0)), (3, DVec2::new(3.0, -5.0))] {
+            assert!(q(k, &circle, &r).unwrap().distance(want) < 1e-6, "{k}");
+        }
+        // A quarter, from +X to +Y: those two only.
+        let arc = ring(0.0, TAU / 4.0, 24);
+        let r = EdgeRef { mid: arc[12], a: arc[0], b: arc[24] };
+        assert!(q(0, &arc, &r).is_some() && q(1, &arc, &r).is_some());
+        assert!(q(2, &arc, &r).is_none() && q(3, &arc, &r).is_none());
+    }
+
+    /// Two circles about the same center: the dimension between them is the
+    /// gap, and it holds with the Concentric relation that keeps them there.
+    #[test]
+    fn gap_between_concentric_circles() {
+        let mut s = Sketch::new();
+        let (c1, c2) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::new(0.001, 0.0)));
+        let small = s.add_entity(EntityKind::Circle { center: c1, radius: 10.0 }, false);
+        let big = s.add_entity(EntityKind::Circle { center: c2, radius: 15.0 }, false);
+        s.add_constraint(Constraint::Concentric(small, big), DVec2::ZERO);
+        s.add_constraint(Constraint::Diameter { e: small, value: 20.0 }, DVec2::ZERO);
+        s.solve();
+        let gap = Constraint::Offset { items: vec![OffsetItem::Gap { src: small, dst: big, sign: 1.0 }], value: 8.0 };
+        assert!((s.measure(&gap).unwrap() - 5.0).abs() < 1e-3);
+        s.add_constraint(gap, DVec2::new(20.0, 0.0));
+        s.solve();
+        assert!((s.radius(big).unwrap() - 18.0).abs() < 1e-6, "{:?}", s.radius(big));
+        assert_ne!(s.state(), crate::sketch::DefinitionState::OverDefined);
+    }
 
     /// An edge bending out of the sketch plane projects to a straight line:
     /// its Mid reference is the middle of that line, the same place as the

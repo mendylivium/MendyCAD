@@ -128,7 +128,7 @@ pub enum PatPick {
 impl ToolState {
     /// Has anything been picked for a tool that waits for OK?
     pub fn pending(&self) -> bool {
-        !self.offset_picks.is_empty() || !self.offset_shapes.is_empty() || !self.corners.is_empty() || !self.convert.is_empty() || !self.ghost_convert.is_empty() || !self.mirror_list.is_empty() || self.mirror_axis.is_some()
+        !self.offset_picks.is_empty() || !self.offset_shapes.is_empty() || !self.offset_edges.is_empty() || !self.corners.is_empty() || !self.convert.is_empty() || !self.ghost_convert.is_empty() || !self.mirror_list.is_empty() || self.mirror_axis.is_some()
     }
 }
 
@@ -196,6 +196,8 @@ pub struct ToolState {
     pub offset_flip: bool,
     /// Model faces and sketch texts (by their points) to offset.
     pub offset_shapes: Vec<Sel>,
+    /// Model edges to offset (into the build output's edges).
+    pub offset_edges: Vec<usize>,
     /// Trim: the boundaries, the first of two for a corner and where it was
     /// clicked, and the way of the mouse (Power trim).
     pub trim_bounds: Vec<EntityId>,

@@ -471,6 +471,31 @@ impl Rig {
     r.vol(20. * PI * rad * rad);
 }
 
+/// Offset Entities on a model edge: the edge comes into the sketch as
+/// construction geometry that follows the model, and the offset is made
+/// from it on the side clicked.
+#[test] fn offset_of_a_model_edge() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.cad().offset_dist = 2.0;
+    r.tool(SketchTool::Offset);
+    // The front edge of the top face (y = -10), away from its middle.
+    r.click(5., -10., 10.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.offset_edges.len(), 1, "{}", r.cad().status);
+    // Beside it, inwards: the side.
+    r.click(5., -3., 10.);
+    let ts = &r.cad().sketch.as_ref().unwrap().ts;
+    assert!(ts.offset_shapes.is_empty() && ts.offset_side.is_some() && ts.offset_edges.len() == 1);
+    r.key(KeyCode::Enter);
+    let sk = r.sk().clone();
+    let f = r.cad().sketch.as_ref().unwrap().frame;
+    let w = |p: usize| f.to_world(sk.p(p));
+    let line_at = |y: f64, construction: bool| sk.live_entities().any(|(_, e)| e.construction == construction && matches!(e.kind, EntityKind::Line { a, b } if (w(a).y - y).abs() < 1e-6 && (w(b).y - y).abs() < 1e-6 && (w(a).x - w(b).x).abs() > 39.9));
+    assert!(line_at(-10., true), "the edge, as construction geometry");
+    assert!(line_at(-8., false), "the offset, 2 mm inwards");
+}
+
 #[test] fn convert_face_then_extrude_follows_the_model() {
     let mut r = Rig::new();
     r.block();

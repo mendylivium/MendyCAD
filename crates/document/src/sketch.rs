@@ -92,6 +92,9 @@ pub enum EdgeSpot {
     Mid,
     Center,
     Edge,
+    /// Of a round edge, as the sketch sees it: 0 on its +X side, then +Y,
+    /// -X and -Y.
+    Quadrant(u8),
 }
 
 /// One equation (group) of an Offset Entities relation.
@@ -101,6 +104,9 @@ pub enum OffsetItem {
     Line { src: EntityId, p: PointId, sign: f64 },
     /// Same center, radius differs by `sign * value`.
     Round { src: EntityId, dst: EntityId, sign: f64 },
+    /// Radius differs by `sign * value`, the centers left to other
+    /// relations: the gap between two circles about the same center.
+    Gap { src: EntityId, dst: EntityId, sign: f64 },
     /// `p` stays square to the end `src_p` of line `src`.
     Foot { src: EntityId, src_p: PointId, p: PointId },
     /// `p` stays on the ray from the center of arc `src` through `src_p`.
@@ -216,7 +222,7 @@ impl Constraint {
                 .iter()
                 .flat_map(|i| match *i {
                     OffsetItem::Line { p, .. } => vec![p],
-                    OffsetItem::Round { .. } => vec![],
+                    OffsetItem::Round { .. } | OffsetItem::Gap { .. } => vec![],
                     OffsetItem::Foot { src_p, p, .. } | OffsetItem::Radial { src_p, p, .. } => vec![src_p, p],
                 })
                 .collect(),
@@ -237,7 +243,7 @@ impl Constraint {
             Constraint::Offset { items, .. } => items
                 .iter()
                 .flat_map(|i| match *i {
-                    OffsetItem::Round { src, dst, .. } => vec![src, dst],
+                    OffsetItem::Round { src, dst, .. } | OffsetItem::Gap { src, dst, .. } => vec![src, dst],
                     OffsetItem::Line { src, .. } | OffsetItem::Foot { src, .. } | OffsetItem::Radial { src, .. } => vec![src],
                 })
                 .collect(),
@@ -592,6 +598,10 @@ impl Sketch {
             }
             Constraint::Diameter { e, .. } => self.radius(*e)? * 2.0,
             Constraint::Radius { e, .. } => self.radius(*e)?,
+            Constraint::Offset { items, .. } => match items[..] {
+                [OffsetItem::Gap { src, dst, sign }] => (self.radius(dst)? - self.radius(src)?) * sign,
+                _ => return None,
+            },
             Constraint::Angle { l1, l2, .. } => {
                 let u = self.line_dir(*l1)?;
                 let v = self.line_dir(*l2)?;
