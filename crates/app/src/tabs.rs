@@ -19,6 +19,7 @@ fn carry(from: &mut Cad, to: &mut Cad) {
     to.answers = std::mem::take(&mut from.answers);
     to.pending = from.pending.take();
     to.quit = from.quit;
+    to.side = from.side;
     to.out_version = to.out_version.max(from.out_version) + 1;
     to.shape_version = to.shape_version.max(from.shape_version) + 1;
     to.preview_version = to.preview_version.max(from.preview_version) + 1;

@@ -3185,3 +3185,98 @@ fn number_pad_keys() {
     send(&mut r, KeyCode::NumpadDecimal, Key::Character(".".into()), ButtonState::Released);
     assert!(!r.0.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Delete));
 }
+
+/// Isolate in a part: only the body picked is left, and leaving it shows
+/// what was shown before, not everything.
+#[test]
+fn isolate_bodies_and_exit() {
+    let mut r = Rig::new();
+    let mut d = Document::new("Three");
+    for x in [0.0, 30.0, 60.0] {
+        let mut s = Sketch::new();
+        let p: Vec<_> = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)].into_iter().map(|(a, y)| s.add_point(DVec2::new(x + a, y))).collect();
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4], false);
+        }
+        let id = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+        d.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
+    }
+    r.cad().doc = d;
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert_eq!(r.cad().out.bodies.len(), 3);
+    r.cad().set_hidden(|i| i == 2);
+    assert!(!r.cad().is_isolated());
+    r.cad().isolate(&[0]);
+    assert!(r.cad().is_isolated());
+    assert_eq!(r.cad().hidden, [false, true, true]);
+    // Another one in its place: the way back is still the first.
+    r.cad().isolate(&[1]);
+    assert_eq!(r.cad().hidden, [true, false, true]);
+    r.cad().exit_isolate();
+    assert!(!r.cad().is_isolated());
+    assert_eq!(r.cad().hidden, [false, false, true]);
+    // Undo goes back into it, with its way out; redo out again.
+    r.cad().undo();
+    r.step();
+    assert!(r.cad().is_isolated());
+    assert_eq!(r.cad().hidden, [true, false, true]);
+    r.cad().redo();
+    r.step();
+    assert!(!r.cad().is_isolated());
+    assert_eq!(r.cad().hidden, [false, false, true]);
+    // All shown again by hand: nothing is isolated any more.
+    r.cad().isolate(&[0]);
+    r.cad().set_hidden(|_| false);
+    assert!(!r.cad().is_isolated());
+}
+
+#[test]
+fn isolate_components_and_exit() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    for _ in 0..3 {
+        r.insert_block();
+    }
+    let ids: Vec<u32> = r.cad().asm.as_ref().unwrap().a.comps.iter().map(|c| c.id).collect();
+    let hidden = |r: &mut Rig| r.cad().asm.as_ref().unwrap().a.comps.iter().map(|c| c.hidden).collect::<Vec<_>>();
+    crate::assembly::place(r.cad(), ids[2], None, None, None, Some(true), None);
+    r.frame();
+    assert!(!r.cad().is_isolated());
+    crate::assembly::isolate(r.cad(), &ids[..1]);
+    r.frame();
+    assert!(r.cad().is_isolated());
+    assert_eq!(hidden(&mut r), [false, true, true]);
+    r.cad().exit_isolate();
+    r.frame();
+    assert!(!r.cad().is_isolated());
+    assert_eq!(hidden(&mut r), [false, false, true]);
+    // Shown again one by one: nothing is isolated any more.
+    crate::assembly::isolate(r.cad(), &ids[1..]);
+    assert!(r.cad().is_isolated());
+    crate::assembly::place(r.cad(), ids[0], None, None, None, Some(false), None);
+    assert!(!r.cad().is_isolated());
+}
+
+/// The side panel folded away comes back for a command, and only for it.
+#[test]
+fn side_panel_folds_away() {
+    use crate::side::{is_shown, shown, toggle};
+    let mut cad = Cad::default();
+    assert!(shown(&mut cad, false));
+    toggle(&mut cad);
+    assert!(!shown(&mut cad, false));
+    // A command opens: there while it is.
+    assert!(shown(&mut cad, true) && is_shown(&cad));
+    assert!(!shown(&mut cad, false));
+    // Folded away during the command: it stays so until the next one.
+    assert!(shown(&mut cad, true));
+    toggle(&mut cad);
+    assert!(!shown(&mut cad, true));
+    assert!(!shown(&mut cad, false));
+    assert!(shown(&mut cad, true));
+    assert!(!shown(&mut cad, false));
+    toggle(&mut cad);
+    assert!(shown(&mut cad, false));
+}

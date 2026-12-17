@@ -234,7 +234,7 @@ With `import`, File ▸ Open lists the extensions, and such a file is given to
 the program: `"command": "boxes", "action": "import", "input": "/…/file.boxes"`.
 It answers with a part, or with files of a kind Mendy opens itself (STEP,
 STL…), the first of which is opened. A plugin cannot take over a kind Mendy
-opens itself. With `export`, File ▸ Export has **Export Box List (BOXES)...**:
+opens itself. With `export`, File ▸ Export has **Box List (BOXES)...**:
 Mendy asks where to save it, writes the model as `via` (`step`, the default,
 `stl`, `3mf` or `obj`) and sends `"action": "export", "input": the model,
 "output": where to write`.

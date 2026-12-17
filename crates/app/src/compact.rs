@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Color32, vec2};
 
 use crate::camera::StdView;
 use crate::commands::{self, KernelRes, ViewRequest};
-use crate::state::{Cad, DisplayStyle};
+use crate::state::Cad;
 
 /// Narrower than this, the full interface does not fit.
 pub const WIDTH: f32 = 700.0;
@@ -45,16 +45,14 @@ pub fn bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
             });
             ui.menu_button("View", |ui| {
                 for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric] {
-                    if crate::icons::menu_row(ui, Some(crate::icons::Icon::ViewCube), true, v.label()).clicked() {
+                    if crate::icons::menu_row(ui, Some(v.icon()), true, v.label()).clicked() {
                         cad.view_requests.push(ViewRequest::Std(v));
                         ui.close();
                     }
                 }
                 ui.separator();
-                for (d, t) in DisplayStyle::ALL {
-                    ui.radio_value(&mut cad.display, d, t);
-                }
-                ui.checkbox(&mut cad.perspective, "Perspective");
+                crate::icons::display_styles(ui, &mut cad.display);
+                crate::icons::menu_check(ui, &mut cad.perspective, crate::icons::Icon::Perspective, "Perspective");
             });
             ui.menu_button("Evaluate", |ui| {
                 if ui.checkbox(&mut cad.eval.measure, "Measure").changed() {

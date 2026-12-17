@@ -64,7 +64,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
         ws.fit = true;
     }
     poll(&mut ws, cad);
-    let leave = side_panel(root, &mut ws, cad);
+    let leave = crate::side::shown(cad, false) && side_panel(root, &mut ws, cad);
     let vp = root.available_rect_before_wrap();
     if ws.fit && vp.width() > 10.0 {
         ws.fit = false;
@@ -104,6 +104,7 @@ pub fn workspace(root: &mut egui::Ui, cad: &mut Cad, vi: &crate::view::ViewInfo)
         }
     }
     heads_up(&ctx, vp, &mut ws, cad);
+    crate::side::handle(&ctx, vp, cad);
     bed_labels(&ctx, vp, &ws, vi);
     editor(&ctx, vp, &mut ws, cad);
     poll_reading(&mut ws, cad);
@@ -315,12 +316,10 @@ fn heads_up(ctx: &egui::Context, vp: Rect, ws: &mut PrintWs, cad: &mut Cad) {
                 let r = icon_button(ui, Icon::Display, 20.0, None, false, true, "Display Style");
                 egui::Popup::menu(&r).show(|ui| {
                     // The model's: what is chosen here is chosen there.
-                    for (d, t) in crate::state::DisplayStyle::ALL {
-                        ui.radio_value(&mut cad.display, d, t);
-                    }
+                    crate::icons::display_styles(ui, &mut cad.display);
                     ui.separator();
                     // The plate's own: on at first, as slicers show it.
-                    ui.checkbox(&mut ws.perspective, "Perspective");
+                    crate::icons::menu_check(ui, &mut ws.perspective, Icon::Perspective, "Perspective");
                 });
             });
         });

@@ -724,6 +724,9 @@ pub struct Document {
     /// Hidden solid bodies.
     #[serde(default)]
     pub hidden: Vec<BodyMark>,
+    /// While some bodies are isolated: those hidden before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated: Option<Vec<BodyMark>>,
     /// Bodies given a name of their own, in place of that of their feature.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body_names: Vec<(BodyMark, String)>,
@@ -800,7 +803,7 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![] }
     }
 
     /// The folder a feature is in.

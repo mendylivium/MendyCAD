@@ -116,8 +116,11 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::ai::panel(root, cad);
-    side_panel(root, &mut dwg, cad, &kernel.0);
+    if crate::side::shown(cad, false) {
+        side_panel(root, &mut dwg, cad, &kernel.0);
+    }
     super::palette::panel(root, &mut dwg, cad);
+    crate::side::handle(&root.ctx().clone(), root.available_rect_before_wrap(), cad);
     canvas(root, &mut dwg, cad, &kernel.0);
     keyboard(root.ctx(), &mut dwg, &mut act);
     if dwg.format && !super::format::allowed(dwg.tool) {
@@ -285,6 +288,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                     }
                 });
                 ui.menu_button("View", |ui| {
+                    crate::side::menu_row(ui, cad);
                     if crate::icons::menu_item(ui, "Zoom to Fit    F").clicked() {
                         dwg.fit = true;
                         ui.close();

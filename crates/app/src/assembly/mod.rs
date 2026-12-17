@@ -1429,6 +1429,9 @@ fn change(cad: &mut Cad, f: impl FnOnce(&mut Asm)) {
         asm.checkpoint();
         f(asm);
         asm.a.clean_studies();
+        if !asm.a.comps.iter().any(|c| c.hidden) {
+            asm.a.isolated = None;
+        }
         cad.dirty_file = true;
         cad.needs_rebuild = true;
         cad.selection.clear();
@@ -1941,6 +1944,9 @@ enum Do {
     Edit,
     Fix,
     Hide,
+    /// Only the components selected are shown.
+    Isolate,
+    ExitIsolate,
     Suppress,
     Flexible,
     Copy,
@@ -1992,7 +1998,16 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
                 asm.a.add_comp(c.part, pose);
             }
         }),
-        Do::ShowAll => change(cad, |asm| asm.a.comps.iter_mut().for_each(|c| c.hidden = false)),
+        Do::ShowAll => change(cad, |asm| {
+            asm.a.comps.iter_mut().for_each(|c| c.hidden = false);
+            asm.a.isolated = None;
+        }),
+        Do::Isolate => {
+            let Some(asm) = cad.asm.as_ref() else { return };
+            let picked = asm.print_picks(&cad.selection, comp);
+            isolate(cad, &picked);
+        }
+        Do::ExitIsolate => exit_isolate(cad),
         Do::Rename => {
             if let Some(asm) = cad.asm.as_mut()
                 && let Some(name) = base_name(asm, comp)
@@ -2038,6 +2053,29 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }),
     }
+}
+
+/// Isolate: only these components are shown, until Exit Isolate.
+pub fn isolate(cad: &mut Cad, comps: &[u32]) {
+    change(cad, |asm| {
+        let before: Vec<u32> = asm.a.comps.iter().filter(|c| c.hidden).map(|c| c.id).collect();
+        asm.a.comps.iter_mut().for_each(|c| c.hidden = !comps.contains(&c.id));
+        // Isolated again while isolated: the way back is still the first.
+        if asm.a.comps.iter().any(|c| c.hidden) {
+            asm.a.isolated.get_or_insert(before);
+        }
+    });
+}
+
+/// Exit Isolate: what was shown before is shown again.
+pub fn exit_isolate(cad: &mut Cad) {
+    if !cad.asm.as_ref().is_some_and(|a| a.a.isolated.is_some()) {
+        return;
+    }
+    change(cad, |asm| {
+        let before = asm.a.isolated.take().unwrap_or_default();
+        asm.a.comps.iter_mut().for_each(|c| c.hidden = before.contains(&c.id));
+    });
 }
 
 /// Does the component's part live in the assembly only?

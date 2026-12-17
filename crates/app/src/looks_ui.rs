@@ -811,7 +811,13 @@ fn scene_panel(ui: &mut egui::Ui, cad: &mut Cad) {
     }
 }
 
-fn swatch(ui: &egui::Ui, r: egui::Rect, s: &Scene) {
+/// A scene in a menu: its background, as small as an icon.
+fn scene_swatch(painter: &egui::Painter, r: egui::Rect, s: &Scene) {
+    backdrop(painter, r, s);
+    painter.rect_stroke(r, 1.0, Stroke::new(1.0, Color32::from_rgb(120, 128, 142)), egui::StrokeKind::Inside);
+}
+
+fn backdrop(painter: &egui::Painter, r: egui::Rect, s: &Scene) {
     let p = crate::prefs::get();
     let c = |c: [f32; 3]| Color32::from_rgb((c[0].min(1.0) * 255.0) as u8, (c[1].min(1.0) * 255.0) as u8, (c[2].min(1.0) * 255.0) as u8);
     let (a, b) = match s.back {
@@ -825,7 +831,11 @@ fn swatch(ui: &egui::Ui, r: egui::Rect, s: &Scene) {
     }
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
-    ui.painter().add(m);
+    painter.add(m);
+}
+
+fn swatch(ui: &egui::Ui, r: egui::Rect, s: &Scene) {
+    backdrop(ui.painter(), r, s);
     if s.floor_shadow {
         ui.painter().add(egui::Shape::ellipse_filled(pos2(r.center().x, r.bottom() - 5.0), vec2(11.0, 2.5), Color32::from_black_alpha(60)));
     }
@@ -1040,7 +1050,8 @@ pub fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
         for (g, list) in scenes() {
             ui.label(RichText::new(g).weak());
             for s in list {
-                if ui.selectable_label(now == s.name, &s.name).clicked() {
+                let name = s.name.clone();
+                if crate::icons::menu_toggle_with(ui, now == name, &name, |p, r| scene_swatch(p, r, &s)).clicked() {
                     looks::set_scene(cad, s);
                     ui.close();
                 }

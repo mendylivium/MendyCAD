@@ -250,10 +250,11 @@ fn color(c: Rgb) -> Color {
 /// Menu items: what is always in the view, in every document.
 pub fn show_items(ui: &mut bevy_egui::egui::Ui, word: &str) {
     let mut p = get();
-    let a = ui.checkbox(&mut p.origin, format!("{word}Origin")).changed();
-    let b = ui.checkbox(&mut p.triad, format!("{word}Reference Triad")).changed();
-    let c = ui.checkbox(&mut p.floor_grid, format!("{word}Floor Grid")).changed();
-    let d = ui.checkbox(&mut p.view_cube, format!("{word}View Cube")).changed();
+    use crate::icons::{Icon, menu_check};
+    let a = menu_check(ui, &mut p.origin, Icon::Origin, &format!("{word}Origin")).changed();
+    let b = menu_check(ui, &mut p.triad, Icon::CoordSys, &format!("{word}Reference Triad")).changed();
+    let c = menu_check(ui, &mut p.floor_grid, Icon::Grid, &format!("{word}Floor Grid")).changed();
+    let d = menu_check(ui, &mut p.view_cube, Icon::ViewCube, "View Cube").changed();
     if a || b || c || d {
         let _ = set(p);
     }

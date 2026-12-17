@@ -82,6 +82,21 @@ impl StdView {
         }
     }
 
+    /// A cube with the side that is looked at lit.
+    pub fn icon(self) -> crate::icons::Icon {
+        use crate::icons::{Icon, Side};
+        match self {
+            StdView::Front => Icon::CubeSide(Side::Front),
+            StdView::Back => Icon::CubeSide(Side::Back),
+            StdView::Left => Icon::CubeSide(Side::Left),
+            StdView::Right => Icon::CubeSide(Side::Right),
+            StdView::Top => Icon::CubeSide(Side::Top),
+            StdView::Bottom => Icon::CubeSide(Side::Bottom),
+            StdView::Isometric => Icon::Isometric,
+            StdView::Trimetric => Icon::Trimetric,
+        }
+    }
+
     pub fn rotation(self) -> Quat {
         // Camera looks along its local -Z. look_to gives a camera rotation.
         let look = |dir: Vec3, up: Vec3| Transform::IDENTITY.looking_to(dir, up).rotation;

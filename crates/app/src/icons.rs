@@ -66,6 +66,16 @@ pub enum Icon {
     PrevView,
     ViewCube,
     Display,
+    /// The display styles.
+    Style(crate::state::DisplayStyle),
+    Perspective,
+    /// A cube with one side lit: the standard views.
+    CubeSide(Side),
+    Isometric,
+    Trimetric,
+    NormalTo,
+    /// The floor's grid.
+    Grid,
     Eye,
     Appearance,
     Decal,
@@ -179,6 +189,17 @@ pub enum Icon {
     /// commands that would look alike can be told apart (Printer with a
     /// cog is Printer Settings, with an arrow it is Send to Printer).
     Badged(&'static Icon, Badge),
+}
+
+/// The sides of a cube seen from its upper right corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 /// The small sign of a badged icon.
@@ -390,6 +411,27 @@ fn block(painter: &egui::Painter, r: Rect, x0: f32, y0: f32, w: f32, h: f32, d: 
     poly(painter, r, &[(x0, y0 + d), (x0 + d, y0), (x0 + w + d, y0), (x0 + w, y0 + d)], top, s);
     // side face
     poly(painter, r, &[(x0 + w, y0 + d), (x0 + w + d, y0), (x0 + w + d, y0 + h), (x0 + w, y0 + d + h)], BODY_DARK, s);
+}
+
+/// The same cube with its edges only; those behind as `behind` says.
+fn cube_lines(painter: &egui::Painter, r: Rect, (x, y): (f32, f32), s: f32, edge: Stroke, behind: Option<(Stroke, bool)>) {
+    let (w, h) = (s * 0.88, s * 0.5);
+    let round = [(x, y - s), (x + w, y - h), (x + w, y + h), (x, y + s), (x - w, y + h), (x - w, y - h)];
+    if let Some((st, dashed)) = behind {
+        for to in [round[0], round[2], round[4]] {
+            if dashed {
+                painter.extend(Shape::dashed_line(&[p(r, x, y), p(r, to.0, to.1)], st, r.width() * 0.12, r.width() * 0.09));
+            } else {
+                line(painter, r, (x, y), to, st);
+            }
+        }
+    }
+    for i in 0..6 {
+        line(painter, r, round[i], round[(i + 1) % 6], edge);
+    }
+    for to in [round[1], round[3], round[5]] {
+        line(painter, r, (x, y), to, edge);
+    }
 }
 
 pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
@@ -976,6 +1018,69 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             block(painter, r, 0.12, 0.2, 0.5, 0.5, 0.25, BODY, Color32::from_rgb(220, 222, 228));
             line(painter, r, (0.12, 0.45), (0.62, 0.45), Stroke::new(2.0, INK));
         }
+        Icon::Style(style) => {
+            use crate::state::DisplayStyle::*;
+            let (at, s) = ((0.5, 0.5), 0.47);
+            let thin = Stroke::new(ink.width, ink.color);
+            match style {
+                ShadedEdges => cube(painter, r, at, s, STEEL, thin),
+                Shaded => cube(painter, r, at, s, STEEL, Stroke::NONE),
+                HiddenRemoved => {
+                    cube(painter, r, at, s, [Color32::WHITE; 3], Stroke::NONE);
+                    cube_lines(painter, r, at, s, thin, None);
+                }
+                HiddenVisible => {
+                    cube(painter, r, at, s, [Color32::WHITE; 3], Stroke::NONE);
+                    cube_lines(painter, r, at, s, thin, Some((Stroke::new(thin.width, Color32::from_rgb(130, 138, 152)), true)));
+                }
+                Wireframe => cube_lines(painter, r, at, s, thin, Some((thin, false))),
+            }
+        }
+        Icon::Perspective => {
+            // A box that gets smaller farther away.
+            let s = Stroke::new(1.0, INK);
+            poly(painter, r, &[(0.06, 0.4), (0.62, 0.4), (0.92, 0.14), (0.58, 0.14)], AZURE[0], s);
+            poly(painter, r, &[(0.62, 0.4), (0.92, 0.14), (0.92, 0.48), (0.62, 0.94)], AZURE[2], s);
+            poly(painter, r, &[(0.06, 0.4), (0.62, 0.4), (0.62, 0.94), (0.06, 0.94)], AZURE[1], s);
+        }
+        Icon::CubeSide(side) => {
+            let ((x, y), s) = ((0.5, 0.5), 0.47);
+            let (w, h) = (s * 0.88, s * 0.5);
+            cube(painter, r, (x, y), s, [Color32::WHITE; 3], Stroke::NONE);
+            let face = match side {
+                Side::Top => [(x, y - s), (x + w, y - h), (x, y), (x - w, y - h)],
+                Side::Front => [(x - w, y - h), (x, y), (x, y + s), (x - w, y + h)],
+                Side::Right => [(x, y), (x + w, y - h), (x + w, y + h), (x, y + s)],
+                Side::Left => [(x, y), (x, y - s), (x - w, y - h), (x - w, y + h)],
+                Side::Back => [(x, y), (x, y - s), (x + w, y - h), (x + w, y + h)],
+                Side::Bottom => [(x, y), (x + w, y + h), (x, y + s), (x - w, y + h)],
+            };
+            let front = matches!(side, Side::Top | Side::Front | Side::Right);
+            poly(painter, r, &face, if front { AZURE[1] } else { AZURE[0] }, Stroke::NONE);
+            // Seen through the cube when it is on the far side.
+            let faint = Stroke::new(ink.width, Color32::from_rgb(90, 130, 200));
+            cube_lines(painter, r, (x, y), s, ink, (!front).then_some((faint, true)));
+        }
+        Icon::Isometric => cube(painter, r, (0.5, 0.5), 0.47, AZURE, ink),
+        Icon::Trimetric => {
+            // Turned a little more to the front.
+            poly(painter, r, &[(0.05, 0.3), (0.4, 0.08), (0.95, 0.2), (0.62, 0.44)], AZURE[0], ink);
+            poly(painter, r, &[(0.05, 0.3), (0.62, 0.44), (0.62, 0.94), (0.05, 0.76)], AZURE[1], ink);
+            poly(painter, r, &[(0.62, 0.44), (0.95, 0.2), (0.95, 0.66), (0.62, 0.94)], AZURE[2], ink);
+        }
+        Icon::NormalTo => {
+            paint(painter, rect, Icon::Plane, enabled);
+            arrow(painter, r, (0.5, 0.02), (0.5, 0.5), RED, r.width() / 14.0);
+        }
+        Icon::Grid => {
+            let s = Stroke::new(1.0, Color32::from_rgb(90, 110, 150));
+            poly(painter, r, &[(0.02, 0.8), (0.28, 0.25), (0.98, 0.25), (0.72, 0.8)], Color32::from_rgb(226, 234, 246), s);
+            for t in [1.0 / 3.0, 2.0 / 3.0] {
+                let (a, b) = (0.26 * t, 0.55 * t);
+                line(painter, r, (0.02 + a, 0.8 - b), (0.72 + a, 0.8 - b), s);
+                line(painter, r, (0.02 + 0.7 * t, 0.8), (0.28 + 0.7 * t, 0.25), s);
+            }
+        }
         Icon::Eye => {
             painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.5), vec2(r.width() * 0.42, r.height() * 0.22), ink));
             painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.13, BLUE);
@@ -1411,10 +1516,19 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
         _ if t.starts_with("rebuild") => Icon::Rebuild,
         _ if t.starts_with("delete") || t.starts_with("remove") || t == "clear" || has("clear list") || has("clear selections") => Icon::Cross,
         _ if has("comment for ai") || t.starts_with("ai ") || t == "ai assistant" => Icon::Wizard,
-        _ if t.starts_with("hide") || t.starts_with("show") || t.starts_with("isolate") => Icon::Eye,
+        _ if t.starts_with("hide") || t.starts_with("show") || has("isolate") => Icon::Eye,
         _ if has("suppress") => Icon::Body,
         _ if has("zoom to fit") => Icon::Fit,
-        _ if has("normal to") || has("view orientation") || t == "front" || t == "back" || t == "top" || t == "bottom" || t == "left" || t == "right" || t == "isometric" || t == "trimetric" || t == "dimetric" => Icon::ViewCube,
+        "front" => Icon::CubeSide(Side::Front),
+        "back" => Icon::CubeSide(Side::Back),
+        "left" => Icon::CubeSide(Side::Left),
+        "right" => Icon::CubeSide(Side::Right),
+        "top" => Icon::CubeSide(Side::Top),
+        "bottom" => Icon::CubeSide(Side::Bottom),
+        "isometric" => Icon::Isometric,
+        "trimetric" | "dimetric" => Icon::Trimetric,
+        _ if has("normal to") => Icon::NormalTo,
+        _ if has("view orientation") => Icon::ViewCube,
         _ if has("edit sketch plane") || t.starts_with("plane") || has("mid plane") => Icon::Plane,
         _ if has("exit sketch") => Icon::ExitSketch,
         _ if has("sketch") && !has("pattern") && !has("repair") => Icon::Sketch,
@@ -1525,6 +1639,61 @@ pub fn menu_row(ui: &mut egui::Ui, icon: Option<Icon>, enabled: bool, text: &str
 
 /// A menu item whose picture is drawn by `picture` in a 16 × 16 square.
 pub fn menu_row_with(ui: &mut egui::Ui, enabled: bool, text: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
+    row(ui, enabled, text, 0.0, picture)
+}
+
+/// A menu item that is on or off: its icon is framed and it has a check at
+/// the right while it is on.
+pub fn menu_toggle(ui: &mut egui::Ui, on: bool, icon: Icon, text: &str) -> egui::Response {
+    menu_toggle_with(ui, on, text, |p, r| paint(p, r, icon, true))
+}
+
+pub fn menu_toggle_with(ui: &mut egui::Ui, on: bool, text: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
+    let resp = row(ui, true, text, 22.0, |p, r| {
+        if on {
+            p.rect(r.expand(2.5), 3.0, Color32::from_rgb(204, 228, 247), Stroke::new(1.0, Color32::from_rgb(120, 175, 225)), StrokeKind::Inside);
+        }
+        picture(p, r);
+    });
+    if on {
+        let c = pos2(resp.rect.right() - 13.0, resp.rect.center().y);
+        ui.painter().add(Shape::line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -4.0)], Stroke::new(1.8, Color32::from_rgb(0, 102, 204))));
+    }
+    resp
+}
+
+/// Such an item for a setting.
+pub fn menu_check(ui: &mut egui::Ui, on: &mut bool, icon: Icon, text: &str) -> egui::Response {
+    let mut r = menu_toggle(ui, *on, icon, text);
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r
+}
+
+/// The display styles, one of them on, in every menu that has them.
+pub fn display_styles(ui: &mut egui::Ui, now: &mut crate::state::DisplayStyle) {
+    for (d, t) in crate::state::DisplayStyle::ALL {
+        if menu_toggle(ui, *now == d, Icon::Style(d), t).clicked() {
+            *now = d;
+        }
+    }
+}
+
+/// A row of an egui menu that opens another, with an icon.
+pub fn submenu(ui: &mut egui::Ui, icon: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::SubMenuButton;
+    // As the other rows: no frame, as wide as the rows above it.
+    let wide = ui.min_rect().width().max(150.0);
+    egui::containers::menu::menu_style(ui.style_mut());
+    let button = egui::Button::new(format!("       {label}")).right_text(SubMenuButton::RIGHT_ARROW).min_size(vec2(wide, 22.0));
+    let (r, _) = SubMenuButton::from_button(button).ui(ui, add);
+    paint(ui.painter(), Rect::from_center_size(pos2(r.rect.left() + 13.0, r.rect.center().y), vec2(16.0, 16.0)), icon, true);
+}
+
+/// `room`: kept free at the right.
+fn row(ui: &mut egui::Ui, enabled: bool, text: &str, room: f32, picture: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
     // "Save        Ctrl+S": the shortcut goes to the right.
     let (label, keys) = match text.find("   ") {
         Some(i) => (text[..i].trim(), text[i..].trim().trim_start_matches('(').trim_end_matches(')')),
@@ -1536,7 +1705,7 @@ pub fn menu_row_with(ui: &mut egui::Ui, enabled: bool, text: &str, picture: impl
     let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), ink);
     let k = ui.painter().layout_no_wrap(keys.to_string(), font, vis.weak_text_color());
     let gutter = 26.0;
-    let w = gutter + g.size().x + if keys.is_empty() { 10.0 } else { 28.0 + k.size().x + 8.0 };
+    let w = room + gutter + g.size().x + if keys.is_empty() { 10.0 } else { 28.0 + k.size().x + 8.0 };
     let h = (g.size().y + 6.0).max(22.0);
     let resp = ui.allocate_response(vec2(w, h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let r = resp.rect;

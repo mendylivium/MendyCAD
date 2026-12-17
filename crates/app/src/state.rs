@@ -581,6 +581,8 @@ pub struct Cad {
     pub home: bool,
     /// Small screens: show the tree.
     pub compact_tree: bool,
+    /// The panel at the left, folded away or not.
+    pub side: crate::side::Side,
     /// Item pointed at in a PropertyManager list.
     pub pm_hot: Option<Sel>,
     pub show_planes: bool,
@@ -871,6 +873,7 @@ impl Default for Cad {
             perspective: crate::prefs::get().perspective,
             home: true,
             compact_tree: false,
+            side: Default::default(),
             pm_hot: None,
             show_ref_planes: true,
             show_planes: crate::prefs::get().planes,
@@ -1319,8 +1322,45 @@ impl Cad {
         self.hidden = (0..self.out.bodies.len()).map(hide).collect();
         if !self.hidden.contains(&true) {
             self.hidden_elsewhere.clear();
+            self.doc.isolated = None;
         }
         self.doc.hidden = self.marks();
+        self.selection.clear();
+        self.hover = None;
+        self.out_version += 1;
+        self.shape_version += 1;
+    }
+
+    /// Isolate: only these bodies are shown, until Exit Isolate.
+    pub fn isolate(&mut self, bodies: &[usize]) {
+        let before = self.marks();
+        self.set_hidden(|i| !bodies.contains(&i));
+        // Isolated again while isolated: the way back is still the first.
+        if self.hidden.contains(&true) {
+            self.doc.isolated.get_or_insert(before);
+        }
+    }
+
+    /// Are some bodies (or components) isolated?
+    pub fn is_isolated(&self) -> bool {
+        match &self.asm {
+            Some(a) if self.in_assembly() => a.a.isolated.is_some(),
+            _ => self.doc.isolated.is_some(),
+        }
+    }
+
+    /// Exit Isolate: what was shown before is shown again.
+    pub fn exit_isolate(&mut self) {
+        if self.in_assembly() {
+            crate::assembly::exit_isolate(self);
+            return;
+        }
+        if self.doc.isolated.is_none() {
+            return;
+        }
+        self.checkpoint();
+        self.doc.hidden = self.doc.isolated.take().unwrap_or_default();
+        self.refresh_hidden();
         self.selection.clear();
         self.hover = None;
         self.out_version += 1;

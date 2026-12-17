@@ -627,8 +627,16 @@ fn fill(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(),
     let deep = if *through { through_len(state, far) } else { *depth };
     let eps = 0.01;
     let edges = region_edges(&Region { outer, holes: vec![] }, &frame, dir * -eps)?;
-    let one = Solid::extrude(&edges, k(dir * (deep + eps))).map_err(|e| format!("{e:?}"))?;
-    let tool: Vec<Solid> = pts.iter().map(|p| one.clone().translate(k(world(p)))).collect();
+    let make = |deep: f64| -> Result<Vec<Solid>, String> {
+        let one = Solid::extrude(&edges, k(dir * (deep + eps))).map_err(|e| format!("{e:?}"))?;
+        Ok(pts.iter().map(|p| one.clone().translate(k(world(p)))).collect())
+    };
+    let tool = make(deep)?;
+    if *through {
+        let t = model_reach(state, frame.origin, dir).max(*size);
+        let s = make(t + past(t))?;
+        state.shown.insert(f.id, Rc::new(s));
+    }
     apply_to(state, &tool, Op::Cut)?;
     state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
     Ok(())

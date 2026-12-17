@@ -131,7 +131,7 @@ pub fn export_items(ui: &mut egui::Ui, cad: &mut Cad) {
     for p in super::plugins() {
         for f in p.manifest.formats.iter().filter(|f| f.export) {
             let exts = f.exts().iter().map(|e| e.to_uppercase()).collect::<Vec<_>>().join(", ");
-            let row = crate::icons::menu_item_on(ui, !super::busy(), &format!("Export {} ({exts})...", f.name));
+            let row = crate::icons::menu_row(ui, Some(crate::icons::Icon::Save), !super::busy(), &format!("{} ({exts})...", f.name));
             if row.on_hover_text(format!("Plugin: {}", p.manifest.name)).clicked() {
                 export(cad, &p.manifest.name, &f.id);
                 ui.close();

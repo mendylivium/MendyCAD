@@ -57,6 +57,9 @@ struct State {
     apart: usize,
     separate: bool,
     tools: HashMap<FeatureId, Rc<Tool>>,
+    /// Tools that go far past the model (Through All), as they are shown:
+    /// only as long as the model is.
+    shown: HashMap<FeatureId, Rc<Vec<Solid>>>,
     frames: HashMap<FeatureId, Frame>,
     errors: HashMap<FeatureId, String>,
     /// Bodies produced by each Split: center and volume.
@@ -98,6 +101,14 @@ impl State {
         self.body.iter().chain(&self.surf).collect()
     }
 
+    /// The tool body of a feature, as it is shown.
+    fn tool_shown(&self, id: FeatureId) -> Option<&[Solid]> {
+        match self.shown.get(&id) {
+            Some(s) => Some(s),
+            None => self.tools.get(&id).map(|t| t.solids.as_slice()),
+        }
+    }
+
     /// A copy that shares its geometry with this one.
     fn share(&self) -> State {
         self.with_bodies(self.body.iter().map(Solid::share).collect(), self.surf.iter().map(Solid::share).collect())
@@ -109,7 +120,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone(), moves: self.moves.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), shown: self.shown.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone(), moves: self.moves.clone() }
     }
 }
 
@@ -404,8 +415,8 @@ impl Kernel {
     /// The edges of a feature's tool body from the last rebuild, drawn over
     /// the yellow preview so that its shape can be seen.
     pub fn tool_lines(&self, id: FeatureId) -> Vec<Vec<DVec3>> {
-        let Some(t) = self.last.tools.get(&id) else { return vec![] };
-        t.solids.iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+        let Some(t) = self.last.tool_shown(id) else { return vec![] };
+        t.iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
     }
 
     /// For a feature that has no tool body (fillet, chamfer, shell...): the
@@ -790,9 +801,9 @@ impl Kernel {
 
     /// Tessellated tool body of a feature from the last rebuild (yellow preview).
     pub fn tool_mesh(&self, id: FeatureId) -> Option<RenderMesh> {
-        let t = self.last.tools.get(&id)?;
-        let faces = faces_of(&t.solids);
-        RenderMesh::from_solids(&t.solids.iter().collect::<Vec<_>>(), &faces).ok()
+        let t = self.last.tool_shown(id)?;
+        let faces = faces_of(t);
+        RenderMesh::from_solids(&t.iter().collect::<Vec<_>>(), &faces).ok()
     }
 
     pub fn body(&self) -> &[Solid] {
@@ -2110,6 +2121,31 @@ fn through_len(state: &State, sketch_extent: f64) -> f64 {
     ext * 4.0 + 100.0
 }
 
+/// How far the bodies go from a point in a direction; 0 when they are all
+/// behind it.
+fn model_reach(state: &State, from: DVec3, dir: DVec3) -> f64 {
+    let q = glam::DQuat::from_rotation_arc(dir, DVec3::Z);
+    let (axis, angle) = q.to_axis_angle();
+    let at = (q * from).z;
+    let mut far: f64 = 0.0;
+    for s in &state.body {
+        // Turned so that the box is square to the direction.
+        let t = d(s.share().rotate(k(DVec3::ZERO), k(axis), angle).bounding_box()[1]).z - at;
+        if t <= far {
+            continue;
+        }
+        // A box is a little loose: the corner it belongs to is exact, so
+        // that what is made up to there ends flush with the body.
+        far = s.iter_edge().map(|e| (d(e.start_point()) - from).dot(dir)).filter(|v| (v - t).abs() < 1e-4).max_by(f64::total_cmp).unwrap_or(t);
+    }
+    if far < 1e-4 { 0.0 } else { far }
+}
+
+/// How far a cut that goes through everything is shown past the model.
+fn past(len: f64) -> f64 {
+    (len * 0.02).clamp(0.1, 5.0)
+}
+
 fn sketch_extent(s: &Sketch, f: &Frame) -> f64 {
     s.bounds().map_or(10.0, |(lo, hi)| f.to_world(lo).length().max(f.to_world(hi).length()) + (hi - lo).length())
 }
@@ -2157,9 +2193,25 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             // Extent along `dir`: [start, end], and a plane to stop at.
             let mut stop: Option<Frame> = None;
             let behind = || "The target lies behind the sketch. Reverse the direction.".to_string();
+            // Through All: a boss ends with the model. A cut goes far past it,
+            // so that its copies in a pattern or mirror go through wherever
+            // they are, and is shown as long as the model is.
+            let both = matches!(params.dir2, Some((EndCondition::ThroughAll, _)));
+            let (mut ahead, mut behind_by) = (0.0, 0.0);
+            if params.end == EndCondition::ThroughAll {
+                ahead = model_reach(state, frame.origin, dir);
+            }
+            if both {
+                behind_by = model_reach(state, frame.origin, -dir);
+            }
+            if params.end == EndCondition::ThroughAll && ahead + behind_by == 0.0 {
+                // Nothing there to go through: about as long as the sketch is wide.
+                ahead = s.bounds().map_or(10.0, |(lo, hi)| (hi - lo).length().max(1.0));
+            }
             let end = match params.end {
                 EndCondition::Blind => params.depth,
-                EndCondition::ThroughAll => big,
+                EndCondition::ThroughAll if *cut => big,
+                EndCondition::ThroughAll => ahead,
                 EndCondition::MidPlane => params.depth / 2.0,
                 EndCondition::UpToVertex => {
                     let Some(UpTo::Vertex(edge, spot)) = params.up_to else { return Err("Select the vertex to extrude up to.".into()) };
@@ -2192,29 +2244,47 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             };
             let start = match (params.end, params.dir2) {
                 (EndCondition::MidPlane, _) => -params.depth / 2.0,
-                (_, Some((EndCondition::ThroughAll, _))) => -big,
+                (_, Some((EndCondition::ThroughAll, _))) if *cut => -big,
+                (_, Some((EndCondition::ThroughAll, _))) => -behind_by,
                 (_, Some((_, d2))) => -d2,
                 _ => 0.0,
             };
             if end - start < 1e-9 {
                 return Err("Depth must be greater than zero".into());
             }
-            let mut tool = vec![];
-            for r in &regions {
-                if params.draft_deg == 0.0 {
-                    let edges = region_edges(r, &frame, dir * start)?;
-                    tool.push(Solid::extrude(&edges, k(dir * (end - start))).map_err(|e| format!("{e:?}"))?);
-                } else {
-                    // Each side tapers away from the sketch plane.
-                    if end > 1e-9 {
-                        tool.extend(drafted(r, &frame, dir * end, params)?);
-                    }
-                    if start < -1e-9 {
-                        tool.extend(drafted(r, &frame, dir * start, params)?);
+            let make = |start: f64, end: f64| -> Result<Vec<Solid>, String> {
+                let mut tool = vec![];
+                for r in &regions {
+                    if params.draft_deg == 0.0 {
+                        let edges = region_edges(r, &frame, dir * start)?;
+                        tool.push(Solid::extrude(&edges, k(dir * (end - start))).map_err(|e| format!("{e:?}"))?);
+                    } else {
+                        // Each side tapers away from the sketch plane.
+                        if end > 1e-9 {
+                            tool.extend(drafted(r, &frame, dir * end, params)?);
+                        }
+                        if start < -1e-9 {
+                            tool.extend(drafted(r, &frame, dir * start, params)?);
+                        }
                     }
                 }
-            }
-            let mut tool = union_all(tool)?;
+                Ok(tool)
+            };
+            let shown = if *cut && (both || params.end == EndCondition::ThroughAll) {
+                let more = past(ahead + behind_by);
+                let by = |t: f64| if t > 0.0 { t + more } else { 0.0 };
+                let a = if both { -by(behind_by) } else { start };
+                let b = if params.end == EndCondition::ThroughAll { by(ahead) } else { end };
+                (b - a > 1e-9 && stop.is_none()).then(|| make(a, b)).transpose()?
+            } else {
+                None
+            };
+            let mut tool = match (make(start, end), &shown) {
+                (Ok(t), _) => union_all(t)?,
+                // A taper that closes before the far end.
+                (Err(_), Some(s)) => union_all(s.clone())?,
+                (Err(e), None) => return Err(e),
+            };
             if let Some(pf) = stop {
                 // Cut off everything beyond the target plane.
                 let away = if pf.normal().dot(dir) > 0.0 { pf.normal() } else { -pf.normal() };
@@ -2243,6 +2313,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 apply_to(state, &tool, op)?;
             }
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
+            if let Some(s) = shown {
+                state.shown.insert(f.id, Rc::new(s));
+            }
             Ok(())
         }
         FeatureKind::Revolve { sketch, cut, angle_deg, axis, reverse, mid_plane, edge_axis, more } => {
@@ -2305,36 +2378,44 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if pts.is_empty() {
                 return Err("Place at least one hole position (sketch point)".into());
             }
-            let big = through_len(state, sketch_extent(s, &frame));
-            let depth = if params.through_all { big } else { params.depth };
+            let depth = if params.through_all { through_len(state, sketch_extent(s, &frame)) } else { params.depth };
             let r = params.diameter / 2.0;
             let eps = 0.01;
-            let mut tool = vec![];
-            for p in pts {
-                let top = p + n * eps;
-                let mut parts = vec![Solid::cylinder(r, k(-n * (depth + eps))).translate(k(top))];
-                if params.drill_tip && !params.through_all {
-                    // 118 degree point
-                    let h = r / 59f64.to_radians().tan();
-                    parts.push(Solid::cone(r, 0.0, k(-n * h)).translate(k(p - n * depth)));
-                }
-                match params.kind {
-                    HoleType::Simple => {}
-                    HoleType::Counterbore => {
-                        parts.push(Solid::cylinder(params.cbore_diameter / 2.0, k(-n * (params.cbore_depth + eps))).translate(k(top)));
+            let make = |depth: f64| -> Result<Vec<Solid>, String> {
+                let mut tool = vec![];
+                for &p in &pts {
+                    let top = p + n * eps;
+                    let mut parts = vec![Solid::cylinder(r, k(-n * (depth + eps))).translate(k(top))];
+                    if params.drill_tip && !params.through_all {
+                        // 118 degree point
+                        let h = r / 59f64.to_radians().tan();
+                        parts.push(Solid::cone(r, 0.0, k(-n * h)).translate(k(p - n * depth)));
                     }
-                    HoleType::Countersink => {
-                        let rc = params.csk_diameter / 2.0;
-                        if rc > r {
-                            let h = (rc - r) / (params.csk_angle_deg.to_radians() / 2.0).tan();
-                            // cone: base radius at origin, apex direction along height vector
-                            parts.push(Solid::cone(rc, r, k(-n * h)).translate(k(p)));
+                    match params.kind {
+                        HoleType::Simple => {}
+                        HoleType::Counterbore => {
+                            parts.push(Solid::cylinder(params.cbore_diameter / 2.0, k(-n * (params.cbore_depth + eps))).translate(k(top)));
+                        }
+                        HoleType::Countersink => {
+                            let rc = params.csk_diameter / 2.0;
+                            if rc > r {
+                                let h = (rc - r) / (params.csk_angle_deg.to_radians() / 2.0).tan();
+                                // cone: base radius at origin, apex direction along height vector
+                                parts.push(Solid::cone(rc, r, k(-n * h)).translate(k(p)));
+                            }
                         }
                     }
+                    tool.extend(union_all(parts)?);
                 }
-                tool.extend(union_all(parts)?);
+                Ok(tool)
+            };
+            let tool = union_all(make(depth)?)?;
+            if params.through_all {
+                let deepest = if params.kind == HoleType::Counterbore { params.cbore_depth } else { 0.0 };
+                let t = model_reach(state, frame.origin, -n).max(deepest).max(params.diameter);
+                let s = make(t + past(t))?;
+                state.shown.insert(f.id, Rc::new(s));
             }
-            let tool = union_all(tool)?;
             apply_to(state, &tool, Op::Cut)?;
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
             Ok(())
@@ -2650,6 +2731,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let mut made: Vec<Solid> = vec![];
             let mut ops = vec![];
+            let seen = shown_copies(state, features, |s| vec![s.clone().mirror(o, nrm)]);
             for id in features {
                 let tool = state.tools.get(id).cloned().ok_or("feature to mirror has no geometry")?;
                 let m: Vec<Solid> = tool.solids.iter().map(|s| s.clone().mirror(o, nrm)).collect();
@@ -2660,6 +2742,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             // Kept, to be mirrored or repeated in turn.
             if let Some(op) = ops.first().copied().filter(|op| ops.iter().all(|x| x == op)) {
                 state.tools.insert(f.id, Rc::new(Tool { solids: made, op }));
+                if let Some(s) = seen {
+                    state.shown.insert(f.id, Rc::new(s));
+                }
             }
             Ok(())
         }
@@ -2719,6 +2804,7 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
     }
     // What the pattern made, so that it can be mirrored or repeated in turn.
     let mut made: Option<Tool> = None;
+    let seen = shown_copies(state, features, &instances);
     for id in features {
         let tool = state.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
         let mut all = vec![];
@@ -2741,8 +2827,16 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
     }
     if let Some(m) = made.filter(|m| !m.solids.is_empty()) {
         state.tools.insert(own, Rc::new(m));
+        if let Some(s) = seen {
+            state.shown.insert(own, Rc::new(s));
+        }
     }
     Ok(())
+}
+
+/// The copies of features as they are shown; None when that is how they are.
+fn shown_copies(state: &State, features: &[FeatureId], copies: impl Fn(&Solid) -> Vec<Solid>) -> Option<Vec<Solid>> {
+    features.iter().any(|id| state.shown.contains_key(id)).then(|| features.iter().filter_map(|id| state.tool_shown(*id)).flatten().flat_map(copies).collect())
 }
 
 #[cfg(test)]

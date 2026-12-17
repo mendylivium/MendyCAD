@@ -137,7 +137,7 @@ pub fn recent_menu(ui: &mut egui::Ui, open: &mut Option<PathBuf>) {
     if list.is_empty() {
         return;
     }
-    ui.menu_button("       Open Recent", |ui| {
+    crate::icons::submenu(ui, Icon::Open, "Open Recent", |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for e in list.iter().filter(|e| !e.missing).take(10) {
             let (r, resp) = ui.allocate_exact_size(vec2(270.0, 28.0), egui::Sense::click());

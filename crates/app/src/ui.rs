@@ -241,8 +241,15 @@ pub fn ui_system(
         if cad.in_assembly() {
             crate::assembly::panel(&mut root, &mut cad);
         }
-    } else if !compact || cad.compact_tree || pm_wanted(&cad) {
-        left_panel(&mut root, &mut cad);
+    } else if compact {
+        if cad.compact_tree || pm_wanted(&cad) {
+            left_panel(&mut root, &mut cad);
+        }
+    } else {
+        let wanted = cad.pm.is_some() || cad.look_edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool.waits());
+        if crate::side::shown(&mut cad, wanted) {
+            left_panel(&mut root, &mut cad);
+        }
     }
 
     let vp = root.available_rect_before_wrap();
@@ -256,8 +263,12 @@ pub fn ui_system(
         heads_up_toolbar(&ctx, vp, &mut cad);
     }
     confirmation_corner(&ctx, vp, &mut cad);
+    if !recording {
+        isolate_corner(&ctx, vp, &mut cad);
+    }
     if !compact && !recording {
         crate::task_pane::buttons(&ctx, vp, &mut cad);
+        crate::side::handle(&ctx, vp, &mut cad);
     }
     if assembly && cad.in_assembly() && !recording {
         crate::assembly::overlays(&ctx, vp, &mut cad);
@@ -393,35 +404,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         ui.close();
                     }
                     ui.separator();
-                    if crate::icons::menu_item(ui, "Export STEP...").clicked() {
-                        commands::export(cad, kernel, true);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export STL per Body...").clicked() {
-                        commands::export_bodies(cad, kernel);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export Flat Pattern DXF...").clicked() {
-                        commands::export_flat(cad, kernel);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export STL...").clicked() {
-                        commands::export(cad, kernel, false);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export 3MF (3D printing)...").clicked() {
-                        commands::export_as(cad, kernel, commands::Format::ThreeMf);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export OBJ...").clicked() {
-                        commands::export_as(cad, kernel, commands::Format::Obj);
-                        ui.close();
-                    }
-                    if crate::icons::menu_item(ui, "Export IFC (Revit, BIM)...").on_hover_text("IFC 4 for Revit, ArchiCAD and other BIM programs: each body a Generic Model with its color and material. In Revit: Open > IFC, or Insert > Link IFC.").clicked() {
-                        commands::export_as(cad, kernel, commands::Format::Ifc);
-                        ui.close();
-                    }
-                    crate::plugins::formats::export_items(ui, cad);
+                    export_menu(ui, cad, kernel);
                     if !crate::platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
@@ -460,21 +443,12 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     });
                 });
                 ui.menu_button("View", |ui| {
-                    ui.label(egui::RichText::new("Display").weak());
-                    for (d, t) in DisplayStyle::ALL {
-                        ui.radio_value(&mut cad.display, d, t);
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut cad.perspective, "Perspective");
-                    ui.separator();
-                    ui.label(egui::RichText::new("Hide/Show").weak());
-                    ui.checkbox(&mut cad.show_planes, "Planes");
-                    ui.checkbox(&mut cad.show_ref_planes, "Created Planes");
-                    crate::prefs::show_items(ui, "");
-                    ui.checkbox(&mut cad.show_relations, "Sketch Relations");
+                    display_menu(ui, cad);
+                    crate::icons::submenu(ui, Icon::Eye, "Hide/Show", |ui| hide_show(ui, cad, ""));
+                    crate::side::menu_row(ui, cad);
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
-                        if crate::icons::menu_row(ui, Some(Icon::ViewCube), true, v.label()).clicked() {
+                        if crate::icons::menu_row(ui, Some(v.icon()), true, v.label()).clicked() {
                             cad.view_requests.push(ViewRequest::Std(v));
                             ui.close();
                         }
@@ -2237,24 +2211,63 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
 /// Whether a layer under the mouse is the user interface rather than the
 /// viewport: any but the background, and the panels kept in it.
 pub fn is_ui_layer(l: egui::LayerId) -> bool {
-    l.order != egui::Order::Background || crate::print::ui::OVERLAYS.iter().any(|n| l.id == egui::Id::new(*n))
+    l.order != egui::Order::Background || l.id == egui::Id::new(crate::side::ID) || crate::print::ui::OVERLAYS.iter().any(|n| l.id == egui::Id::new(*n))
+}
+
+/// File ▸ Export: every format the model can be written as.
+pub fn export_menu(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
+    use crate::icons::{Badge, menu_row, submenu};
+    let part = !cad.in_assembly();
+    submenu(ui, Icon::Badged(&Icon::Save, Badge::Send), "Export", |ui| {
+        let row = |ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str| {
+            let r = menu_row(ui, Some(icon), true, text);
+            let hit = if tip.is_empty() { r.clicked() } else { r.on_hover_text(tip).clicked() };
+            if hit {
+                ui.close();
+            }
+            hit
+        };
+        if row(ui, Icon::Part, "STEP...", "Exact solids, for other CAD programs.") {
+            commands::export(cad, kernel, true);
+        }
+        ui.separator();
+        if row(ui, Icon::Body, "STL...", "") {
+            commands::export(cad, kernel, false);
+        }
+        if row(ui, Icon::Badged(&Icon::Body, Badge::Pattern), "STL per Body...", "A file for each body.") {
+            commands::export_bodies(cad, kernel);
+        }
+        if !part {
+            return;
+        }
+        if row(ui, Icon::Printer, "3MF (3D printing)...", "") {
+            commands::export_as(cad, kernel, commands::Format::ThreeMf);
+        }
+        if row(ui, Icon::Appearance, "OBJ...", "") {
+            commands::export_as(cad, kernel, commands::Format::Obj);
+        }
+        ui.separator();
+        if row(ui, Icon::Member, "IFC (Revit, BIM)...", "IFC 4 for Revit, ArchiCAD and other BIM programs: each body a Generic Model with its color and material. In Revit: Open > IFC, or Insert > Link IFC.") {
+            commands::export_as(cad, kernel, commands::Format::Ifc);
+        }
+        if row(ui, Icon::Flatten, "Flat Pattern DXF...", "The sheet metal part unfolded.") {
+            commands::export_flat(cad, kernel);
+        }
+        crate::plugins::formats::export_items(ui, cad);
+    });
 }
 
 /// "Post Process ▸" drawn like the other rows of a menu, with its arrow,
 /// in an egui menu and in the viewport's right-click popup alike.
 pub fn post_process_submenu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     use egui::containers::menu::{SubMenuButton, is_in_menu};
-    // As the other rows: no frame, as wide as the rows above it.
+    if is_in_menu(ui) {
+        crate::icons::submenu(ui, Icon::Printer, "Post Process", add);
+        return;
+    }
     let wide = ui.min_rect().width().max(150.0);
     let label = "        Post Process";
     let icon = |ui: &egui::Ui, r: ERect| crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(16.0, 16.0)), Icon::Printer, true);
-    if is_in_menu(ui) {
-        egui::containers::menu::menu_style(ui.style_mut());
-        let button = egui::Button::new(label).right_text(SubMenuButton::RIGHT_ARROW).min_size(vec2(wide, 22.0));
-        let (r, _) = SubMenuButton::from_button(button).ui(ui, add);
-        icon(ui, r.rect);
-        return;
-    }
     // A popup of our own (not an egui menu): the submenu opens on hover and
     // stays while the mouse goes over to it.
     let id = ui.id().with("post_process_sub");
@@ -2308,7 +2321,11 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
         ui.close();
     }
     if crate::icons::menu_item(ui, "Isolate").clicked() {
-        cad.set_hidden(|i| !group.contains(&i));
+        cad.isolate(&group);
+        ui.close();
+    }
+    if cad.is_isolated() && crate::icons::menu_item(ui, "Exit Isolate").clicked() {
+        cad.exit_isolate();
         ui.close();
     }
     if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Move/Copy Body...").clicked() {
@@ -4962,6 +4979,24 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
     let _ = vp;
 }
 
+/// View ▸ Display: the styles and Perspective.
+pub fn display_menu(ui: &mut egui::Ui, cad: &mut Cad) {
+    crate::icons::submenu(ui, Icon::Style(cad.display), "Display", |ui| {
+        crate::icons::display_styles(ui, &mut cad.display);
+        ui.separator();
+        crate::icons::menu_check(ui, &mut cad.perspective, Icon::Perspective, "Perspective");
+    });
+}
+
+/// What can be hidden and shown; `word` goes before each name.
+fn hide_show(ui: &mut egui::Ui, cad: &mut Cad, word: &str) {
+    use crate::icons::{Badge, menu_check};
+    menu_check(ui, &mut cad.show_planes, Icon::Plane, &format!("{word}Planes"));
+    menu_check(ui, &mut cad.show_ref_planes, Icon::Badged(&Icon::Plane, Badge::Plus), &format!("{word}Created Planes"));
+    crate::prefs::show_items(ui, word);
+    menu_check(ui, &mut cad.show_relations, Icon::Relations, &format!("{word}Sketch Relations"));
+}
+
 fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     egui::Area::new("headsup".into()).fixed_pos(pos2(vp.center().x - 146.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
         egui::Frame::new().fill(Color32::from_rgba_unmultiplied(250, 250, 252, 225)).corner_radius(4).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
@@ -4983,18 +5018,13 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 }
                 let r = icon_button(ui, Icon::Display, 20.0, None, false, true, "Display Style");
                 egui::Popup::menu(&r).show(|ui| {
-                    for (d, t) in DisplayStyle::ALL {
-                        ui.radio_value(&mut cad.display, d, t);
-                    }
+                    crate::icons::display_styles(ui, &mut cad.display);
                     ui.separator();
-                    ui.checkbox(&mut cad.perspective, "Perspective");
+                    crate::icons::menu_check(ui, &mut cad.perspective, Icon::Perspective, "Perspective");
                 });
                 let r = icon_button(ui, Icon::Eye, 20.0, None, false, true, "Hide/Show Items");
                 egui::Popup::menu(&r).show(|ui| {
-                    ui.checkbox(&mut cad.show_planes, "View Planes");
-                    ui.checkbox(&mut cad.show_ref_planes, "View Created Planes");
-                    crate::prefs::show_items(ui, "View ");
-                    ui.checkbox(&mut cad.show_relations, "View Sketch Relations");
+                    hide_show(ui, cad, "View ");
                 });
                 crate::looks_ui::toolbar(ui, cad);
             });
@@ -5054,6 +5084,26 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     });
 }
 
+/// While something is isolated: the way out, at the upper right of the view
+/// (under the confirmation corner when that is there).
+fn isolate_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
+    let busy = cad.in_assembly() && cad.asm.as_ref().is_some_and(|a| a.busy());
+    if cad.home || cad.in_drawing || busy || !cad.is_isolated() {
+        return;
+    }
+    let corner = cad.sketch.is_some() || cad.pm.is_some() || cad.asm.as_ref().is_some_and(|a| a.way_back().is_some());
+    // The toolbar in the middle comes close in a narrow view.
+    let low = corner || vp.width() < 620.0;
+    let at = pos2(vp.right() - 8.0, vp.top() + if low { 46.0 } else { 6.0 });
+    egui::Area::new("exit_isolate".into()).pivot(Align2::RIGHT_TOP).fixed_pos(at).order(egui::Order::Background).show(ctx, |ui| {
+        let text = egui::RichText::new("Exit Isolate").color(Color32::from_rgb(40, 44, 52));
+        let b = egui::Button::new(text).fill(Color32::from_rgba_unmultiplied(250, 250, 252, 235)).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).corner_radius(4).min_size(vec2(0.0, 28.0));
+        if ui.add(b).on_hover_text("Show again what was shown before Isolate").clicked() {
+            cad.exit_isolate();
+        }
+    });
+}
+
 /// The reference triad. On a printer's bed (`bed`) it shows the bed's axes,
 /// as the printer and the slicer name them: X, Y toward the back, Z up.
 fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo, bed: bool) {
@@ -5069,6 +5119,13 @@ fn triad(painter: &egui::Painter, vp: ERect, vi: &ViewInfo, bed: bool) {
         painter.line_segment([o, tip], Stroke::new(2.5, c));
         painter.text(tip + vec2(v.x, -v.y) * 8.0, Align2::CENTER_CENTER, l, FontId::proportional(11.0), c);
     }
+}
+
+/// A button of the Orientation window: its icon, then its name.
+fn view_button(ui: &mut egui::Ui, icon: Icon, text: &str) -> bool {
+    let r = ui.add(egui::Button::new(format!("      {text}")).min_size(vec2(96.0, 24.0)));
+    paint(ui.painter(), ERect::from_center_size(pos2(r.rect.left() + 14.0, r.rect.center().y), vec2(16.0, 16.0)), icon, true);
+    r.clicked()
 }
 
 fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
@@ -5088,7 +5145,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         egui::Window::new("Orientation").open(&mut open).collapsible(false).resizable(false).default_pos(pos2(vi.viewport.center().x - 80.0, vi.viewport.min.y + 50.0)).show(ctx, |ui| {
             egui::Grid::new("views").show(ui, |ui| {
                 let mut b = |ui: &mut egui::Ui, v: StdView| {
-                    if ui.add(egui::Button::new(v.label()).min_size(vec2(72.0, 22.0))).clicked() {
+                    if view_button(ui, v.icon(), v.label()) {
                         cad.view_requests.push(ViewRequest::Std(v));
                         cad.orientation_popup = false;
                     }
@@ -5103,7 +5160,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 ui.end_row();
                 b(ui, StdView::Isometric);
                 b(ui, StdView::Trimetric);
-                if ui.add(egui::Button::new("Normal To").min_size(vec2(72.0, 22.0))).clicked() {
+                if view_button(ui, Icon::NormalTo, "Normal To") {
                     if let Some(f) = crate::part_mode::normal_to_target(cad) {
                         cad.view_requests.push(ViewRequest::NormalToggle(f));
                     }
@@ -5592,8 +5649,11 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     crate::bodies::start(cad, Some(vec![b]));
                 }
                 if item(ui, "Isolate") {
-                    cad.set_hidden(|i| i != b);
+                    cad.isolate(&[b]);
                 }
+            }
+            if cad.is_isolated() && item(ui, "Exit Isolate") {
+                cad.exit_isolate();
             }
             if hidden.contains(&true) && item(ui, "Show All Bodies") {
                 cad.set_hidden(|_| false);

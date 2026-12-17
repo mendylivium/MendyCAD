@@ -27,5 +27,6 @@ mod speed;
 mod split;
 mod surface_features;
 mod surfaces;
+mod through_all;
 mod weld;
 mod wrap_text;

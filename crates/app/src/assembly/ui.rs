@@ -8,7 +8,6 @@ use crate::camera::StdView;
 use crate::commands::KernelRes;
 use crate::evaluate::Colors;
 use crate::icons::{Badge, Icon, icon_button};
-use crate::state::DisplayStyle;
 use crate::titlebar::{self, TitleBar};
 use crate::ui::{Removed, group_opt, num_field, pm_header, sel_list, tree_row, triangle};
 
@@ -96,15 +95,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                         crate::drawing::make(cad);
                     }
                     ui.separator();
-                    if item(ui, "Export STEP...") {
-                        commands::export(cad, kernel, true);
-                    }
-                    if item(ui, "Export STL per Body...") {
-                        commands::export_bodies(cad, kernel);
-                    }
-                    if item(ui, "Export STL...") {
-                        commands::export(cad, kernel, false);
-                    }
+                    crate::ui::export_menu(ui, cad, kernel);
                     if !platform::WEB && crate::icons::menu_item(ui, "Exit").clicked() {
                         *quit = true;
                     }
@@ -126,13 +117,12 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     }
                 });
                 ui.menu_button("View", |ui| {
-                    for (d, t) in DisplayStyle::ALL {
-                        ui.radio_value(&mut cad.display, d, t);
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut cad.perspective, "Perspective");
-                    ui.checkbox(&mut cad.show_planes, "Planes");
-                    crate::prefs::show_items(ui, "");
+                    crate::ui::display_menu(ui, cad);
+                    crate::icons::submenu(ui, Icon::Eye, "Hide/Show", |ui| {
+                        crate::icons::menu_check(ui, &mut cad.show_planes, Icon::Plane, "Planes");
+                        crate::prefs::show_items(ui, "");
+                    });
+                    crate::side::menu_row(ui, cad);
                     ui.separator();
                     for v in [StdView::Front, StdView::Back, StdView::Left, StdView::Right, StdView::Top, StdView::Bottom, StdView::Isometric, StdView::Trimetric] {
                         if item(ui, v.label()) {
@@ -368,6 +358,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 
 /// FeatureManager tree, or the PropertyManager of the open command.
 pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
+    let wanted = cad.look_edit.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy());
+    if !crate::side::shown(cad, wanted) {
+        return;
+    }
     egui::Panel::left("asm_panel").resizable(true).default_size(280.0).min_size(210.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 251)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
         if cad.asm.as_ref().is_some_and(|a| a.locked()) {
             ui.disable();
@@ -508,7 +502,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), asm.print_picks(&cad.selection, c.id).len());
+            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), asm.print_picks(&cad.selection, c.id).len(), asm.a.isolated.is_some());
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -671,7 +665,7 @@ fn short(asm: &Asm, r: &MateRef) -> String {
 }
 
 /// `picked`: how many components 3D Printing would print, with this one.
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String), picked: usize) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String), picked: usize, isolated: bool) -> Option<Do> {
     let own = c.made_by.is_none();
     let mut out = None;
     if !configs.0.is_empty() {
@@ -693,6 +687,8 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (true, "Open", Do::Open),
         (own, if c.fixed { "Float" } else { "Fix" }, Do::Fix),
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
+        (true, "Isolate", Do::Isolate),
+        (isolated, "Exit Isolate", Do::ExitIsolate),
         (true, if c.transparent { "Change Transparency (off)" } else { "Change Transparency" }, Do::Transparent),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
@@ -1471,7 +1467,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let hw = super::fasten::spec_of(cad, c.id).is_some();
                 let configs = cad.asm.as_ref().map_or_else(Default::default, |a| super::configs_of(&a.a, c.part));
                 let picked = cad.asm.as_ref().map_or(1, |a| a.print_picks(&cad.selection, c.id).len());
-                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked);
+                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked, cad.is_isolated());
                 ui.separator();
             }
             if crate::icons::menu_item(ui, "Mate").clicked() {
@@ -1481,6 +1477,10 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             if crate::icons::menu_item(ui, "Insert Components...").clicked() {
                 close = true;
                 insert(cad);
+            }
+            if comp.is_none() && cad.is_isolated() && crate::icons::menu_item(ui, "Exit Isolate").clicked() {
+                close = true;
+                super::exit_isolate(cad);
             }
             if crate::icons::menu_item(ui, "Show Hidden Components").clicked() {
                 close = true;

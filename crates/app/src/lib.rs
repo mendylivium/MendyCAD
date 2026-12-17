@@ -55,6 +55,7 @@ mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 mod plugin_store;
 mod select;
+mod side;
 mod tabs;
 mod tablet;
 mod sketch_mode;
