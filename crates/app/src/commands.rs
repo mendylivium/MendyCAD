@@ -1817,8 +1817,11 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
         cad.doc.name = stem.to_string();
     }
-    match platform::write_atomic(&path, cad.doc.to_json()) {
+    let shot = crate::preview::model(cad);
+    let text = crate::preview::with(&cad.doc.to_json(), &shot, &path);
+    match platform::write_atomic(&path, &text) {
         Ok(()) => {
+            crate::preview::saved(cad, &shot, &path, &text);
             cad.set_status(format!("Saved {}", path.display()));
             cad.path = Some(path);
             cad.mark_saved();

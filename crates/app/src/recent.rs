@@ -215,7 +215,17 @@ pub fn update(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
     let Some(path) = drawing.clone().unwrap_or_else(|| cad.path.clone()) else { return };
     let path = std::path::absolute(&path).unwrap_or(path);
     let Some(kind) = Kind::of(&path.to_string_lossy()) else { return };
-    let pixels = if drawing.is_some() { crate::drawing::front_page(&mut cad, &kernel.0).map(|p| sheet(&p, W, H)) } else { Some(model(&cad, crate::camera::StdView::Trimetric.rotation(), W, H)) };
+    let page = if drawing.is_some() { crate::drawing::front_page(&mut cad, &kernel.0) } else { None };
+    // The picture in the file itself, if it was saved before the rebuild.
+    if let Some(waits) = cad.preview_waits.take().filter(|w| w.is_for(&path)) {
+        let shot = match (&page, drawing.is_some()) {
+            (Some(p), true) => crate::preview::sheet(p),
+            (None, true) => crate::preview::Shot::Later,
+            _ => crate::preview::model(&cad),
+        };
+        crate::preview::finish(waits, &shot);
+    }
+    let pixels = if drawing.is_some() { page.map(|p| sheet(&p, W, H)) } else { Some(model(&cad, crate::camera::StdView::Trimetric.rotation(), W, H)) };
     if let (Some(px), Some(f)) = (pixels, picture_file(&path)) {
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);

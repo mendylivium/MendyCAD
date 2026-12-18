@@ -160,8 +160,10 @@ written.
    `.mendyasm` and `.mendydrw` files by double-click. Windows may warn about a program
    it does not know. On Linux, extract the archive.
 
-On Linux, starting with version 0.1.5, the included script adds Mendy CAD and
-its icon to the applications menu:
+On Linux, the included script adds Mendy CAD and its icon to the applications
+menu, opens `.mendy`, `.mendyasm` and `.mendydrw` files by double-click, and shows
+them with a picture of the model in file managers such as GNOME Files (files saved
+with version 0.14.7 or later):
 
 ```bash
 tar -xzf mendy-cad-linux-x64.tar.gz

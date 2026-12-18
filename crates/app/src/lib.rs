@@ -30,6 +30,7 @@ pub mod ai;
 mod updater;
 mod part_mode;
 mod perf;
+mod preview;
 pub mod platform;
 mod stored;
 pub mod import_ui;

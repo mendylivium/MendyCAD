@@ -840,6 +840,8 @@ pub struct Cad {
     pub open_next: Option<PathBuf>,
     /// What is in front was just opened or saved: remember it.
     pub recent_note: bool,
+    /// The file just saved gets its picture when the model is rebuilt.
+    pub preview_waits: Option<crate::preview::Waiting>,
     /// What is around the part that is edited in its assembly.
     pub ghost: Option<std::sync::Arc<BuildOutput>>,
     /// A flat face of another component picked (into `ghost`'s faces, its
@@ -1044,6 +1046,7 @@ impl Default for Cad {
             mcp_switch: None,
             open_next: None,
             recent_note: false,
+            preview_waits: None,
             ghost: None,
             ghost_face: None,
             context_ghost: None,

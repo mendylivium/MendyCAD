@@ -293,6 +293,16 @@ impl Dwg {
         }
     }
 
+    /// The picture for the file: the sheet in front as the window shows it,
+    /// when all its views are drawn.
+    fn shot(&self, cad: &Cad) -> crate::preview::Shot {
+        if self.format || !crate::preview::up_to_date(cad) || !self.d.sheet().views.iter().all(|v| self.views.contains_key(&v.id)) {
+            return crate::preview::Shot::Later;
+        }
+        let mass = self.mass.map_or(0.0, |m| m.1);
+        crate::preview::sheet(&layout::page(&Source { d: &self.d, views: &self.views, doc: &cad.doc, out: &cad.out, asm: live_asm(cad), mass, format: false, models: &self.models }))
+    }
+
     /// All sheets, laid out.
     fn pages(&mut self, cad: &Cad, kernel: &Kernel) -> Vec<plot::Page> {
         let mass = self.mass(cad, kernel);
@@ -605,8 +615,11 @@ pub fn save(cad: &mut Cad, save_as: bool) {
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             dwg.d.name = stem.to_string();
         }
-        match crate::platform::write_atomic(&path, json(&dwg.d, cad)) {
+        let shot = dwg.shot(cad);
+        let text = crate::preview::with(&json(&dwg.d, cad), &shot, &path);
+        match crate::platform::write_atomic(&path, &text) {
             Ok(()) => {
+                crate::preview::saved(cad, &shot, &path, &text);
                 cad.set_status(format!("Saved {}", path.display()));
                 dwg.path = Some(path);
                 dwg.dirty = false;

@@ -2636,7 +2636,8 @@ fn write_parts(a: &mut Assembly) -> Result<(), String> {
         }
         if let (true, Some(p)) = (s.dirty, &s.path) {
             let text = s.sub.as_ref().map_or_else(|| s.doc.to_json(), |a| a.to_json());
-            platform::write_atomic(p, text).map_err(|e| format!("{p}: {e}"))?;
+            // With the picture it had, until it is saved from its own window.
+            platform::write_atomic(p, crate::preview::keep(&text, p.as_ref())).map_err(|e| format!("{p}: {e}"))?;
         }
         s.dirty = false;
     }
@@ -2651,6 +2652,7 @@ pub fn save(cad: &mut Cad, save_as: bool) {
     if was_open {
         cancel(cad);
     }
+    let shot = if platform::WEB { crate::preview::Shot::Later } else { crate::preview::model(cad) };
     with(cad, |asm, cad| {
         // The browser keeps it (see stored); Save As asks the name first.
         if platform::WEB {
@@ -2685,8 +2687,10 @@ pub fn save(cad: &mut Cad, save_as: bool) {
             cad.set_status(format!("Save failed: {e}"));
             return;
         }
-        match platform::write_atomic(&path, asm.a.to_json()) {
+        let text = crate::preview::with(&asm.a.to_json(), &shot, &path);
+        match platform::write_atomic(&path, &text) {
             Ok(()) => {
+                crate::preview::saved(cad, &shot, &path, &text);
                 cad.set_status(format!("Saved {}", path.display()));
                 cad.path = Some(path);
                 cad.dirty_file = false;
