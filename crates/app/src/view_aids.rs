@@ -1,5 +1,5 @@
 //! Aids in the 3D view that are off unless asked for (System Options >
-//! Display): a grid on the plane one sketches on, and a view cube with the
+//! Display): a grid on the Top Plane, or on the plane one sketches on, and a view cube with the
 //! triad's axes, whose faces turn the view to them.
 
 use bevy::gizmos::config::GizmoConfigGroup;
@@ -57,24 +57,17 @@ fn grid_fade(d: f32, start: f32, end: f32) -> f32 {
     }
 }
 
-/// The plane the grid lies on, so that it follows where one draws: the
-/// sketch's while one is open, else that of the last sketch built, else
-/// the XY plane (the Front Plane). Its origin, the two ways its lines run,
-/// and its normal.
+/// The plane the grid lies on: the sketch's while one is open, else the
+/// Top Plane, as a floor. Its origin, the two ways its lines run, and its
+/// normal.
 fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
-    let last = || {
-        let built = cad.doc.rollback.unwrap_or(cad.doc.features.len()).min(cad.doc.features.len());
-        cad.doc.features[..built].iter().rev().filter(|f| !f.suppressed && matches!(f.kind, mendy_document::FeatureKind::Sketch { .. })).find_map(|f| cad.out.frames.get(&f.id).copied())
-    };
-    let frame = cad.sketch.as_ref().map(|s| s.frame).or_else(last);
-    if let Some(f) = frame {
-        let (x, y) = (f.x.as_vec3().normalize_or_zero(), f.y.as_vec3().normalize_or_zero());
-        let n = x.cross(y).normalize_or_zero();
-        if n != Vec3::ZERO {
-            return (f.origin.as_vec3(), x, y, n);
-        }
+    let f = cad.sketch.as_ref().map_or_else(|| mendy_document::StdPlane::Top.frame(), |s| s.frame);
+    let (x, y) = (f.x.as_vec3().normalize_or_zero(), f.y.as_vec3().normalize_or_zero());
+    let n = x.cross(y).normalize_or_zero();
+    if n != Vec3::ZERO {
+        return (f.origin.as_vec3(), x, y, n);
     }
-    (Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z)
+    (Vec3::ZERO, Vec3::X, Vec3::NEG_Z, Vec3::Y)
 }
 
 /// The floor grid, around what is looked at, as in other CAD programs:

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Make the application icons from crates/app/assets/home_logo.png (needs Pillow)."""
+"""Make the application icons from crates/app/assets/app_logo.png (needs Pillow)."""
 import io
 import struct
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "crates/app/assets"
@@ -12,16 +12,13 @@ ICONS = ROOT / "packaging/linux/icons"
 
 
 def draw(size):
-    """The logo on a light rounded tile, so it shows on dark panels too."""
+    """The logo, centered on a clear square with a small margin."""
     big = max(size * 4, 512)
     tile = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    inset = 0 if size <= 24 else big * 4 // 100
-    box = (inset, inset, big - 1 - inset, big - 1 - inset)
-    d = ImageDraw.Draw(tile)
-    d.rounded_rectangle(box, big * 18 // 100, fill=(244, 244, 245, 255), outline=(196, 197, 200, 255), width=max(1, big // 100))
-    logo = Image.open(ASSETS / "home_logo.png").convert("RGBA")
-    w = big * (78 if size <= 24 else 66) // 100
-    h = round(w * logo.height / logo.width)
+    logo = Image.open(ASSETS / "app_logo.png").convert("RGBA")
+    room = big * (96 if size <= 24 else 92) // 100
+    k = room / max(logo.width, logo.height)
+    w, h = round(logo.width * k), round(logo.height * k)
     logo = logo.convert("RGBa").resize((w, h), Image.LANCZOS).convert("RGBA")
     tile.alpha_composite(logo, ((big - w) // 2, (big - h) // 2))
     return tile.convert("RGBa").resize((size, size), Image.LANCZOS).convert("RGBA")

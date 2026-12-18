@@ -1728,6 +1728,17 @@ fn start_pattern(cad: &mut Cad, what: Repeat, editing: Option<u32>) {
 }
 
 /// Give a picked item to the open command.
+/// Select Other chose a face: taken as a click on it would be.
+pub fn pick_other(cad: &mut Cad, s: Sel) {
+    with(cad, |asm, cad| {
+        if asm.pm.is_some() {
+            pm_pick(asm, cad, s, None);
+        } else {
+            cad.toggle_select(s, false);
+        }
+    });
+}
+
 fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
     let Some(mut pm) = asm.pm.take() else { return };
     // Commands refer to the assembly as it is without them.

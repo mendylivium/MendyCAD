@@ -891,12 +891,73 @@ pub fn mirror(s: &mut Sketch, list: &[EntityId], axis: EntityId) -> Result<Vec<E
 // Convert Entities
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Projected {
     Line(DVec2, DVec2),
     Circle(DVec2, f64),
     /// center, start, end (CCW)
     Arc(DVec2, DVec2, DVec2),
+    /// Any other curve (involute teeth, ellipses, curves of lofts): its
+    /// dense points as the sketch sees them, and whether it is closed. It
+    /// becomes a spline through some of them.
+    Spline(Vec<DVec2>, bool),
+}
+
+impl Projected {
+    /// Neither a line, a circle nor an arc.
+    pub fn is_spline(&self) -> bool {
+        matches!(self, Projected::Spline(..))
+    }
+}
+
+/// `n` points spread evenly along a polyline (a closed one without its
+/// first point again at the end).
+fn spread(p: &[DVec2], n: usize, closed: bool) -> Vec<DVec2> {
+    let mut run = vec![0.0];
+    for w in p.windows(2) {
+        run.push(run[run.len() - 1] + w[0].distance(w[1]));
+    }
+    let total = run[run.len() - 1];
+    let steps = if closed { n } else { n - 1 };
+    let mut k = 0;
+    (0..n)
+        .map(|i| {
+            let want = total * i as f64 / steps.max(1) as f64;
+            while k + 2 < run.len() && run[k + 1] < want {
+                k += 1;
+            }
+            let span = run[k + 1] - run[k];
+            let t = if span > 0.0 { ((want - run[k]) / span).clamp(0.0, 1.0) } else { 0.0 };
+            p[k].lerp(p[k + 1], t)
+        })
+        .collect()
+}
+
+/// The points a spline goes through to follow a projected curve: as few
+/// as keep it within a small part of its size.
+pub fn spline_points(p: &[DVec2], closed: bool) -> Vec<DVec2> {
+    let size = p.iter().fold(0.0f64, |m, q| m.max(q.distance(p[0])));
+    let tol = (size * 1e-3).max(1e-4);
+    let off = |pts: &[DVec2]| {
+        let curve = crate::spline::sample(pts, closed);
+        let mut line = curve.clone();
+        if closed && !curve.is_empty() {
+            line.push(curve[0]);
+        }
+        p.iter().map(|q| line.windows(2).map(|w| crate::sketch::segment_distance(*q, w[0], w[1])).fold(f64::INFINITY, f64::min)).fold(0.0f64, f64::max)
+    };
+    // Around a closed curve, back to where it began.
+    let mut along = p.to_vec();
+    if closed {
+        along.push(p[0]);
+    }
+    for n in [4, 6, 8, 12, 16, 24, 32, 48] {
+        let pts = spread(&along, n, closed);
+        if off(&pts) <= tol {
+            return pts;
+        }
+    }
+    spread(&along, 64, closed)
 }
 
 /// Project a model edge (dense points on the curve) onto a sketch plane.
@@ -922,7 +983,15 @@ pub fn project_edge(points: &[DVec3], f: &Frame) -> Result<Projected, String> {
     let o = a + DVec2::new(ac.y * ab.length_squared() - ab.y * ac.length_squared(), ab.x * ac.length_squared() - ac.x * ab.length_squared()) / den;
     let r = o.distance(a);
     if !r.is_finite() || p.iter().any(|q| (q.distance(o) - r).abs() > 1e-4 * r.max(1.0)) {
-        return Err("Only straight and circular edges can be converted for now.".into());
+        let mut q = p;
+        q.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        if closed && q.len() > 1 && q[0].distance(q[q.len() - 1]) < 1e-6 * size.max(1.0) {
+            q.pop();
+        }
+        if q.len() < 2 {
+            return Err("The edge is too small to convert.".into());
+        }
+        return Ok(Projected::Spline(q, closed));
     }
     Ok(if closed {
         Projected::Circle(o, r)
@@ -937,12 +1006,14 @@ pub fn project_edge(points: &[DVec3], f: &Frame) -> Result<Projected, String> {
 /// `None` when the same geometry was already converted.
 pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<EntityId> {
     let same = |x: DVec2, y: DVec2| x.distance(y) < 1e-5;
-    let dup = s.live_entities().any(|(_, e)| {
+    let dup = s.live_entities().any(|(i, e)| {
         e.converted.is_some()
-            && match (e.kind, g) {
-                (EntityKind::Line { a, b }, Projected::Line(x, y)) => same(s.p(a), x) && same(s.p(b), y) || same(s.p(a), y) && same(s.p(b), x),
-                (EntityKind::Circle { center, radius }, Projected::Circle(c, r)) => same(s.p(center), c) && (radius - r).abs() < 1e-5,
-                (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => same(s.p(center), c) && same(s.p(start), x) && same(s.p(end), y),
+            && match (e.kind, &g) {
+                (EntityKind::Line { a, b }, Projected::Line(x, y)) => same(s.p(a), *x) && same(s.p(b), *y) || same(s.p(a), *y) && same(s.p(b), *x),
+                (EntityKind::Circle { center, radius }, Projected::Circle(c, r)) => same(s.p(center), *c) && (radius - r).abs() < 1e-5,
+                (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => same(s.p(center), *c) && same(s.p(start), *x) && same(s.p(end), *y),
+                // The same edge again: its ends and its middle.
+                (EntityKind::Spline { .. }, Projected::Spline(q, _)) => e.converted.is_some_and(|c| c.mid.distance(edge.mid) < 1e-6) && same(s.p(s.entity_points(i)[0]), q[0]),
                 _ => false,
             }
     });
@@ -970,6 +1041,11 @@ pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<Enti
             s.points[center].fixed = true;
             EntityKind::Arc { center, start, end }
         }
+        Projected::Spline(q, closed) => {
+            let e = spline_through(s, &q, closed, |s, x| point(s, x));
+            s.entities[e].converted = Some(edge);
+            return Some(e);
+        }
     };
     let e = s.add_entity(kind, false);
     s.entities[e].converted = Some(edge);
@@ -995,8 +1071,30 @@ pub fn add_fixed(s: &mut Sketch, g: Projected) -> EntityId {
             let (start, end) = (point(s, a), point(s, b));
             EntityKind::Arc { center: point(s, c), start, end }
         }
+        Projected::Spline(q, closed) => return spline_through(s, &q, closed, |s, x| point(s, x)),
     };
     s.add_entity(kind, false)
+}
+
+/// A spline of fixed points following a projected curve; its ends come
+/// from `end`, so that they may be shared with geometry next to it.
+fn spline_through(s: &mut Sketch, q: &[DVec2], closed: bool, mut end: impl FnMut(&mut Sketch, DVec2) -> PointId) -> EntityId {
+    let pts = spline_points(q, closed);
+    let n = pts.len();
+    let ids: Vec<PointId> = pts
+        .into_iter()
+        .enumerate()
+        .map(|(i, x)| {
+            if !closed && (i == 0 || i + 1 == n) {
+                end(s, x)
+            } else {
+                let p = s.add_point(x);
+                s.points[p].fixed = true;
+                p
+            }
+        })
+        .collect();
+    s.add_spline(ids, closed, false)
 }
 
 /// Breaks an entity's link to the model or to another sketch: it stays
@@ -1066,7 +1164,7 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
         },
         EdgeSpot::Center => match project_edge(fine, f).ok()? {
             Projected::Circle(c, _) | Projected::Arc(c, _, _) => Some(c),
-            Projected::Line(..) => None,
+            Projected::Line(..) | Projected::Spline(..) => None,
         },
         EdgeSpot::Quadrant(k) => {
             let dir = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][(k % 4) as usize];
@@ -1079,7 +1177,7 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
                     let span = (to - from).rem_euclid(std::f64::consts::TAU);
                     ((at - from).rem_euclid(std::f64::consts::TAU) <= span + 1e-9).then(|| c + dir * (s - c).length())
                 }
-                Projected::Line(..) => None,
+                Projected::Line(..) | Projected::Spline(..) => None,
             }
         }
         EdgeSpot::Edge => None,
@@ -1144,14 +1242,29 @@ pub fn update_reference(s: &mut Sketch, e: EntityId, fine: &[DVec3], edge: EdgeR
 /// Move a converted entity onto its edge's new projection. Returns whether
 /// anything changed.
 pub fn update_converted(s: &mut Sketch, e: EntityId, g: Projected, edge: EdgeRef) -> Result<bool, String> {
-    let targets = match (s.entities[e].kind, g) {
+    let targets = match (s.entities[e].kind, &g) {
         (EntityKind::Line { a, b }, Projected::Line(x, y)) => {
             // The edge may come back reversed.
-            let (pa, pb) = (s.p(a), s.p(b));
+            let (pa, pb, x, y) = (s.p(a), s.p(b), *x, *y);
             if pa.distance(x) + pb.distance(y) <= pa.distance(y) + pb.distance(x) { vec![(a, x), (b, y)] } else { vec![(a, y), (b, x)] }
         }
-        (EntityKind::Circle { center, .. }, Projected::Circle(c, _)) => vec![(center, c)],
-        (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => vec![(center, c), (start, x), (end, y)],
+        (EntityKind::Circle { center, .. }, Projected::Circle(c, _)) => vec![(center, *c)],
+        (EntityKind::Arc { center, start, end }, Projected::Arc(c, x, y)) => vec![(center, *c), (start, *x), (end, *y)],
+        (EntityKind::Spline { id }, Projected::Spline(q, closed)) if s.splines.get(id).is_some_and(|d| d.closed == *closed && d.points.len() >= 2) => {
+            // As many points as it has, spread along the curve again; the
+            // curve may come back reversed.
+            let ids = s.splines[id].points.clone();
+            let mut along = q.clone();
+            if *closed {
+                along.push(q[0]);
+            }
+            let mut to = spread(&along, ids.len(), *closed);
+            let first = s.p(ids[0]);
+            if !*closed && first.distance(to[to.len() - 1]) < first.distance(to[0]) {
+                to.reverse();
+            }
+            ids.into_iter().zip(to).collect()
+        }
         _ => return Err("A converted edge changed shape. Convert it again.".into()),
     };
     let mut changed = false;
@@ -1159,9 +1272,9 @@ pub fn update_converted(s: &mut Sketch, e: EntityId, g: Projected, edge: EdgeRef
         changed |= s.p(p).distance(q) > 1e-9;
         s.points[p].pos = q;
     }
-    if let (EntityKind::Circle { radius, .. }, Projected::Circle(_, r)) = (&mut s.entities[e].kind, g) {
+    if let (EntityKind::Circle { radius, .. }, Projected::Circle(_, r)) = (&mut s.entities[e].kind, &g) {
         changed |= (*radius - r).abs() > 1e-9;
-        *radius = r;
+        *radius = *r;
     }
     s.entities[e].converted = Some(edge);
     Ok(changed)

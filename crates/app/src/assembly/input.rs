@@ -64,6 +64,7 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
             } else {
                 asm.drag = None;
                 if right {
+                    cad.menu_faces = crate::view::faces_under(cad, vi, cur);
                     asm.menu = Some((cur, hit.and_then(|h| asm.comp_of(&h))));
                 } else {
                     click(asm, cad, vi, cur, hit, additive);
@@ -74,7 +75,8 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         None => {}
     }
     if !vi.over_viewport {
-        if cad.hover.is_some_and(|h| matches!(h, Sel::Face(_) | Sel::Edge(_) | Sel::Origin)) {
+        // Select Other lights what is pointed at in its list.
+        if cad.select_other.is_none() && cad.hover.is_some_and(|h| matches!(h, Sel::Face(_) | Sel::Edge(_) | Sel::Origin)) {
             cad.hover = None;
         }
         return;

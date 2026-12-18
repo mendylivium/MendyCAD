@@ -1470,6 +1470,10 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 todo = comp_menu(ui, c, sub, virt, hw, &configs, picked, cad.is_isolated());
                 ui.separator();
             }
+            if !cad.menu_faces.is_empty() && crate::icons::menu_item(ui, "Select Other").clicked() {
+                close = true;
+                cad.select_other = Some((at, cad.menu_faces.clone()));
+            }
             if crate::icons::menu_item(ui, "Mate").clicked() {
                 close = true;
                 start_mate(cad, None);

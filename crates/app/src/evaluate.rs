@@ -971,6 +971,66 @@ pub(crate) fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[D
 }
 
 /// Center and radius of a circular edge.
+/// A short measurement of what is selected, for the status bar: the length
+/// of an edge, the radius of a round one, the area of a face, or the
+/// distance or angle between two.
+pub fn quick(cad: &Cad) -> Option<String> {
+    use crate::units::len;
+    let sel: Vec<Sel> = cad.selection.iter().copied().filter(|s| matches!(s, Sel::Edge(_) | Sel::Face(_))).collect();
+    let length = |e: &EdgeInfo| e.fine.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    let straight = |e: &EdgeInfo| {
+        let r = e.edge_ref();
+        let l = length(e);
+        (l > 1e-9 && (r.a.distance(r.b) - l).abs() < 1e-6 * l.max(1.0)).then(|| (r.a, (r.b - r.a).normalize_or_zero()))
+    };
+    match sel[..] {
+        [] => None,
+        [Sel::Edge(e)] => {
+            let e = cad.out.edges.get(e)?;
+            let r = e.edge_ref();
+            Some(match circle(e) {
+                Some((_, rad)) if r.a.distance(r.b) < 1e-6 => format!("Diameter: {}   Radius: {}", len(rad * 2.0), len(rad)),
+                Some((_, rad)) => format!("Length: {}   Radius: {}", len(length(e)), len(rad)),
+                None => format!("Length: {}", len(length(e))),
+            })
+        }
+        [Sel::Face(f)] => {
+            let f = cad.out.faces.get(f)?;
+            let around: f64 = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).map(length).sum();
+            let area = format!("Area: {}   Perimeter: {}", u().area(f.area), len(around));
+            Some(match (f.planar || f.cone, f.radius, f.axis) {
+                (false, Some(r), Some(_)) => format!("Diameter: {}   Radius: {}   {area}", len(r * 2.0), len(r)),
+                _ => area,
+            })
+        }
+        [a, b] => {
+            let flat = |s: Sel| if let Sel::Face(f) = s { cad.out.faces.get(f).filter(|f| f.planar).map(|f| (f.center, f.normal)) } else { None };
+            let line = |s: Sel| if let Sel::Edge(e) = s { cad.out.edges.get(e).and_then(straight) } else { None };
+            let round = |s: Sel| if let Sel::Edge(e) = s { cad.out.edges.get(e).and_then(circle).map(|c| c.0) } else { None };
+            if let (Some((p, n)), Some((q, m))) = (flat(a), flat(b)) {
+                return Some(if n.cross(m).length() < 1e-6 { format!("Normal Distance: {}", len((q - p).dot(n).abs())) } else { format!("Angle: {}°", u().angle(n.dot(m).clamp(-1.0, 1.0).acos().to_degrees())) });
+            }
+            if let (Some((p, n)), Some((q, m))) = (line(a), line(b)) {
+                let w = q - p;
+                return Some(if n.cross(m).length() < 1e-6 { format!("Distance: {}", len((w - n * w.dot(n)).length())) } else { format!("Angle: {}°", u().angle(n.dot(m).abs().min(1.0).acos().to_degrees())) });
+            }
+            if let (Some(p), Some(q)) = (round(a), round(b)) {
+                return Some(format!("Center Distance: {}", len(p.distance(q))));
+            }
+            None
+        }
+        _ => {
+            let total: f64 = sel.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e) } else { None }).map(length).sum();
+            let area: f64 = sel.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f) } else { None }).map(|f| f.area).sum();
+            Some(match (total > 0.0, area > 0.0) {
+                (true, true) => format!("Total Length: {}   Total Area: {}", len(total), u().area(area)),
+                (true, false) => format!("Total Length: {}", len(total)),
+                _ => format!("Total Area: {}", u().area(area)),
+            })
+        }
+    }
+}
+
 pub(crate) fn circle(e: &EdgeInfo) -> Option<(DVec3, f64)> {
     let p = &e.fine;
     if p.len() < 4 {

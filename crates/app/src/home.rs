@@ -13,7 +13,6 @@ use crate::recent::{self, Entry, Kind};
 use crate::state::Cad;
 use crate::titlebar::{self, TitleBar};
 
-const LOGO: &[u8] = include_bytes!("../assets/home_logo.png");
 const MENU_BANNER: &[u8] = include_bytes!("../assets/menu_banner.png");
 pub const BANNER: &[u8] = include_bytes!("../assets/home_banner.png");
 
@@ -171,7 +170,7 @@ fn fit(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<
     ui.painter().layout_job(job)
 }
 
-/// The start page: the logo, what to begin with, and what there was lately.
+/// The start page: the banner, what to begin with, and what there was lately.
 pub fn page(ui: &mut egui::Ui, cad: &mut Cad) {
     let area = ui.available_rect_before_wrap();
     let painter = ui.painter_at(area);
@@ -213,20 +212,14 @@ pub fn page(ui: &mut egui::Ui, cad: &mut Cad) {
     });
 }
 
-/// Logo, banner and version around a place, `w` wide.
+/// The banner and version around a place, `w` wide.
 pub fn hero(ui: &egui::Ui, mid: egui::Pos2, w: f32) {
     let painter = ui.painter();
-    let (Some(logo), Some(banner)) = (picture(ui.ctx(), "logo", LOGO), picture(ui.ctx(), "banner", BANNER)) else {
-        return;
-    };
-    let (ls, bs) = (logo.size_vec2(), banner.size_vec2());
-    let logo_size = vec2(0.19, 0.19 * ls.y / ls.x) * w;
-    let banner_size = vec2(0.77, 0.77 * bs.y / bs.x) * w;
-    let left = mid.x - w / 2.0;
-    let logo_rect = egui::Rect::from_min_size(pos2(left, mid.y - logo_size.y / 2.0), logo_size);
-    let banner_rect = egui::Rect::from_min_size(pos2(left + w - banner_size.x, mid.y - banner_size.y / 2.0), banner_size);
+    let Some(banner) = picture(ui.ctx(), "banner", BANNER) else { return };
+    let bs = banner.size_vec2();
+    let banner_size = vec2(0.86, 0.86 * bs.y / bs.x) * w;
+    let banner_rect = egui::Rect::from_center_size(mid, banner_size);
     let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(logo.id(), logo_rect, uv, Color32::WHITE);
     painter.image(banner.id(), banner_rect, uv, Color32::WHITE);
     // Version, under the right end of the banner.
     let gray = Color32::from_rgb(115, 115, 117);

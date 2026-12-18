@@ -369,7 +369,7 @@ fn add_fixed(s: &mut mendy_document::sketch::Sketch, pts: &[mendy_document::DVec
         Ok(Projected::Line(a, b)) => EntityKind::Line { a: fixed(s, a), b: fixed(s, b) },
         Ok(Projected::Circle(c, r)) => EntityKind::Circle { center: fixed(s, c), radius: r },
         Ok(Projected::Arc(c, a, b)) => EntityKind::Arc { center: fixed(s, c), start: fixed(s, a), end: fixed(s, b) },
-        Err(_) => {
+        Ok(Projected::Spline(..)) | Err(_) => {
             let q: Vec<DVec2> = pts.iter().map(|p| frame.to_local(*p)).collect();
             if q.len() < 2 {
                 return None;

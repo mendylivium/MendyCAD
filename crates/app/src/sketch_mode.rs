@@ -565,13 +565,22 @@ pub fn sketch_input(
         }
     }
 
-    // Typing an equation: clicking another dimension inserts its name.
+    // Clicking another dimension while the Modify box is open: in an
+    // equation it puts in its name (linked), else it copies its value.
     if let Some((editing, text)) = &sess.modify {
         if let (Some(Sel::SkConstraint(o)), true) = (hover, over && buttons.just_pressed(MouseButton::Left)) {
-            let name = dim_key(&cad, o).map(|k| format!("\"D{}@{}\"", k.index, cad.feature_name(k.feature)));
-            if let (Some(name), true) = (name, o != *editing && equation_part(text).is_some()) {
-                cad.sketch.as_mut().unwrap().modify = Some((*editing, format!("{text}{name}")));
-                cad.modify_caret_end = true;
+            if o != *editing {
+                if equation_part(text).is_some() {
+                    if let Some(name) = dim_key(&cad, o).map(|k| format!("\"D{}@{}\"", k.index, cad.feature_name(k.feature))) {
+                        cad.sketch.as_mut().unwrap().modify = Some((*editing, format!("{text}{name}")));
+                        cad.modify_caret_end = true;
+                    }
+                } else if let Some(v) = copied_value(&sk_owned, *editing, o) {
+                    cad.sketch.as_mut().unwrap().modify = Some((*editing, v));
+                    cad.modify_select_all = true;
+                } else {
+                    cad.set_status("An angle takes the value of an angle, a length that of a length.");
+                }
             }
         }
         return;
@@ -616,7 +625,8 @@ pub fn sketch_input(
     let pressed = buttons.just_pressed(MouseButton::Left) && over;
     // A finger taps slower and less on the spot than a mouse clicks.
     let finger = vi.reach > 1.0;
-    let double = pressed && now - timer.last_time < if finger { 0.5 } else { 0.35 } && timer.last_pos.distance(cur) < if finger { 20.0 } else { 5.0 };
+    // As slow as a desktop's own double-click may be.
+    let double = pressed && now - timer.last_time < 0.5 && timer.last_pos.distance(cur) < if finger { 20.0 } else { 6.0 };
     if pressed {
         timer.last_time = now;
         timer.last_pos = cur;
@@ -890,6 +900,30 @@ pub fn sketch_input(
             // An edge of another component over a face of this part: the edge.
             let over_face = hover.filter(|h| pressed && matches!(h, Sel::Face(_))).and_then(|_| cursor).and_then(|c| crate::view::ghost_edge_at(&cad, &vi, c))
                 .filter(|i| cad.ghost.as_ref().and_then(|g| g.edges.get(*i)).is_some_and(|e| sketch_ops::project_edge(&e.fine, &sess.frame).is_ok()));
+            // A face of another component, in front of this part's and away
+            // from the edges: all of its edges.
+            let ghost_face = cursor
+                .filter(|c| pressed && over_face.is_none() && !matches!(hover, Some(Sel::Edge(_))) && crate::view::pick_ghost(&cad, &vi, *c, &sess.frame).is_none())
+                .and_then(|c| {
+                    let own = crate::view::pick_face(&cad, &vi, c).map(|f| f.1);
+                    crate::view::pick_ghost_face_any(&cad, &vi, c).filter(|g| own.is_none_or(|o| g.1 < o)).map(|g| g.0)
+                });
+            if let Some(f) = ghost_face {
+                let Some(g) = cad.ghost.clone() else { return };
+                let edges: Vec<usize> = g.faces[f].edges.iter().copied().filter(|e| g.edges.get(*e).is_some_and(|x| sketch_ops::project_edge(&x.fine, &sess.frame).is_ok())).collect();
+                if edges.is_empty() {
+                    cad.set_status("None of the edges of this face can be converted to this sketch.");
+                    return;
+                }
+                let list = &mut cad.sketch.as_mut().unwrap().ts.ghost_convert;
+                if edges.iter().all(|e| list.contains(e)) {
+                    list.retain(|e| !edges.contains(e));
+                } else {
+                    list.extend(edges.into_iter().filter(|e| !list.contains(e)).collect::<Vec<_>>());
+                }
+                cad.set_status("");
+                return;
+            }
             let Some(h) = hover.filter(|h| pressed && over_face.is_none() && matches!(h, Sel::Edge(_) | Sel::Face(_))) else {
                 // In an assembly: edges of the other components, copied where they are.
                 let picked = over_face.or_else(|| cursor.filter(|_| pressed).and_then(|c| crate::view::pick_ghost(&cad, &vi, c, &sess.frame)).map(|g| g.3));
@@ -2218,6 +2252,17 @@ pub fn equation_part(text: &str) -> Option<&str> {
     (before.is_empty() || before.parse::<f64>().is_ok()).then(|| after.trim())
 }
 
+/// The value of dimension `from`, as the Modify box of dimension `to`
+/// shows it: only an angle for an angle, a length for a length.
+pub fn copied_value(sk: &Sketch, to: usize, from: usize) -> Option<String> {
+    let angle = |c: usize| sk.constraints.get(c).map(|k| matches!(k.kind, Constraint::Angle { .. }));
+    if angle(to)? != angle(from)? {
+        return None;
+    }
+    let v = sk.constraints[from].kind.display_value()?;
+    Some(if angle(from)? { crate::scene::fmt_num(v) } else { crate::units::now().exact(v) })
+}
+
 pub fn open_modify(cad: &mut Cad, c: usize) {
     let Some(sk) = cad.active_sketch() else { return };
     let Some(v) = sk.constraints.get(c).and_then(|k| k.kind.display_value()) else { return };
@@ -2501,6 +2546,7 @@ fn drag_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, pts: &[(PointId, DVec2)]
                         sketch_ops::Projected::Line(a, b) => f.on = Some((a, b)),
                         sketch_ops::Projected::Circle(c, r) => f.round = Some((c, r)),
                         sketch_ops::Projected::Arc(c, a, _) => f.round = Some((c, a.distance(c))),
+                        sketch_ops::Projected::Spline(..) => {}
                     }
                 }
                 Some(f)

@@ -595,6 +595,11 @@ pub struct Cad {
     pub shortcut_bar: Option<Vec2>,
     pub orientation_popup: bool,
     pub context_menu: Option<(Vec2, Option<Sel>)>,
+    /// The faces under the cursor where the right-click menu was opened,
+    /// nearest first: Select Other lists them.
+    pub menu_faces: Vec<usize>,
+    /// Select Other is open: where, and the faces it lists.
+    pub select_other: Option<(Vec2, Vec<usize>)>,
     /// The feature that made the face or edge last selected or right-clicked
     /// (lit in the tree), and what it was found for.
     pub traced: Option<FeatureId>,
@@ -760,6 +765,9 @@ pub struct Cad {
     pub hidden: Vec<bool>,
     /// Bodies of transparent components (assemblies), seen through.
     pub see_through: Vec<bool>,
+    /// Shift is held: the faces and edges of transparent components are
+    /// picked, not clicked through.
+    pub shift_pick: bool,
     /// Hidden bodies that do not exist in the present view (rolled back).
     pub hidden_elsewhere: Vec<BodyMark>,
     /// Per body of `out`: which of `doc.body_names` it has.
@@ -884,6 +892,8 @@ impl Default for Cad {
             shortcut_bar: None,
             orientation_popup: false,
             context_menu: None,
+            menu_faces: vec![],
+            select_other: None,
             traced: None,
             face_owner: Default::default(),
             traced_for: None,
@@ -991,6 +1001,7 @@ impl Default for Cad {
             split_edges: vec![],
             hidden: vec![],
             see_through: vec![],
+            shift_pick: false,
             hidden_elsewhere: vec![],
             body_named: vec![],
             body_rename: None,
@@ -1163,6 +1174,12 @@ impl Cad {
     /// Is the body of a transparent component (seen and clicked through)?
     pub fn body_see_through(&self, body: usize) -> bool {
         self.see_through.get(body).copied().unwrap_or(false)
+    }
+
+    /// Is the body clicked through? Transparent components are, unless
+    /// Shift is held.
+    pub fn clicked_through(&self, body: usize) -> bool {
+        !self.shift_pick && self.body_see_through(body)
     }
 
     /// The body a mark stands for in the present view.

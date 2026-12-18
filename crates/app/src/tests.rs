@@ -3280,3 +3280,185 @@ fn side_panel_folds_away() {
     toggle(&mut cad);
     assert!(shown(&mut cad, false));
 }
+
+/// Transparent components are clicked through, unless Shift is held or
+/// nothing is behind them; Select Other lists the faces behind (#15, #18).
+#[test]
+fn transparent_components_and_select_other() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    r.insert_block();
+    let ids: Vec<u32> = r.cad().asm.as_ref().unwrap().a.comps.iter().map(|c| c.id).collect();
+    crate::assembly::place(r.cad(), ids[1], Some(DVec3::new(0., 0., 20.)), None, None, None, None);
+    r.frame();
+    let vi = ViewInfo { target: Vec3::new(10., 5., 0.), rot: Quat::IDENTITY, scale: 0.1, eye: None, viewport: Rect::new(0., 0., 1000., 800.), cursor: None, over_viewport: true, reach: 1.0 };
+    // The one nearer the eye is made transparent.
+    let near = if vi.depth(Vec3::new(10., 5., 22.5)) < vi.depth(Vec3::new(10., 5., 2.5)) { ids[1] } else { ids[0] };
+    let far = if near == ids[1] { ids[0] } else { ids[1] };
+    crate::assembly::set_transparent(r.cad(), near, true);
+    r.frame();
+    let s = vi.to_screen(Vec3::new(10., 5., 2.5));
+    let owner = |r: &mut Rig| {
+        let f = crate::view::pick_face(r.cad(), &vi, s).expect("a face").0;
+        r.cad().asm.as_ref().unwrap().comp_of(&Sel::Face(f)).unwrap()
+    };
+    assert_eq!(owner(&mut r), far, "clicked through");
+    r.cad().shift_pick = true;
+    assert_eq!(owner(&mut r), near, "Shift picks it");
+    r.cad().shift_pick = false;
+    // Every face under the cursor, nearest first.
+    let faces = crate::view::faces_under(r.cad(), &vi, s);
+    assert!(faces.len() >= 4, "{faces:?}");
+    let comp = |r: &mut Rig, f: usize| r.cad().asm.as_ref().unwrap().comp_of(&Sel::Face(f)).unwrap();
+    assert_eq!(comp(&mut r, faces[0]), near);
+    assert_eq!(comp(&mut r, *faces.last().unwrap()), far);
+    assert!(crate::select::face_name(r.cad(), faces[0]).starts_with("Face (Plane) @ "), "{}", crate::select::face_name(r.cad(), faces[0]));
+    // Chosen there: selected as a click would.
+    crate::assembly::pick_other(r.cad(), Sel::Face(faces[2]));
+    assert_eq!(r.cad().selection, vec![Sel::Face(faces[2])]);
+    // Nothing behind it: the transparent one is picked.
+    crate::assembly::place(r.cad(), far, None, None, None, Some(true), None);
+    r.frame();
+    assert_eq!(owner(&mut r), near, "alone, it is picked");
+}
+
+/// The status bar measures what is selected (#17).
+#[test]
+fn selection_measured_in_the_status_bar() {
+    let mut r = Rig::new();
+    r.block();
+    let out = r.cad().out.clone();
+    let len = |e: &mendy_kernel::EdgeInfo| e.fine.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    let long = out.edges.iter().position(|e| (len(e) - 40.).abs() < 1e-6).unwrap();
+    let short = out.edges.iter().position(|e| (len(e) - 10.).abs() < 1e-6).unwrap();
+    r.cad().selection = vec![Sel::Edge(long)];
+    assert_eq!(crate::evaluate::quick(r.cad()).unwrap(), "Length: 40 mm");
+    r.cad().selection = vec![Sel::Edge(long), Sel::Edge(short)];
+    assert_eq!(crate::evaluate::quick(r.cad()).unwrap(), "Angle: 90°");
+    let top = out.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap();
+    let bottom = out.faces.iter().position(|f| f.planar && f.normal.z < -0.9).unwrap();
+    r.cad().selection = vec![Sel::Face(top)];
+    let t = crate::evaluate::quick(r.cad()).unwrap();
+    assert!(t.starts_with("Area: 800") && t.contains("Perimeter: 120 mm"), "{t}");
+    r.cad().selection = vec![Sel::Face(top), Sel::Face(bottom)];
+    assert_eq!(crate::evaluate::quick(r.cad()).unwrap(), "Normal Distance: 10 mm");
+    r.cad().selection.clear();
+    assert!(crate::evaluate::quick(r.cad()).is_none());
+}
+
+/// Curved edges that are neither lines nor arcs (involute teeth) are
+/// converted as splines, which follow the model (#16).
+#[test]
+fn spline_edges_are_converted_and_followed() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    {
+        let sk = r.cad().active_sketch_mut().unwrap();
+        let pts: Vec<usize> = [(15., 0.), (10., 12.), (-8., 13.), (-15., 0.), (-9., -12.), (9., -11.)].into_iter().map(|(x, y)| sk.add_point(DVec2::new(x, y))).collect();
+        sk.add_spline(pts, true, false);
+    }
+    r.extrude();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Convert);
+    r.click(5., 3., 10.);
+    r.key(KeyCode::Enter);
+    let splines = |r: &mut Rig| r.sk().live_entities().filter(|(_, e)| e.converted.is_some() && matches!(e.kind, EntityKind::Spline { .. })).count();
+    assert!(splines(&mut r) >= 1, "{:?}", r.cad().status);
+    r.extrude();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    let v = r.cad().out.volume;
+    // The base grows taller: the converted spline follows it up.
+    if let FeatureKind::Extrude { params, .. } = &mut r.cad().doc.features[1].kind {
+        params.depth = 15.;
+    }
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    assert!((r.cad().out.volume - v * 1.25).abs() < v * 0.01, "{} vs {}", r.cad().out.volume, v * 1.25);
+}
+
+/// A dimension clicked while another's Modify box is open gives its value,
+/// an angle only to an angle.
+#[test]
+fn modify_box_copies_a_clicked_dimension() {
+    let mut s = Sketch::new();
+    let p: Vec<usize> = [(0., 0.), (30., 0.), (30., 20.)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    let a = s.add_line(p[0], p[1], false);
+    let b = s.add_line(p[1], p[2], false);
+    s.add_constraint(Constraint::Distance { a: p[0], b: p[1], value: 30., orient: DistOrient::Aligned }, DVec2::ZERO);
+    s.add_constraint(Constraint::Distance { a: p[1], b: p[2], value: 20., orient: DistOrient::Aligned }, DVec2::ZERO);
+    let ang = s.add_constraint(Constraint::Angle { l1: a, l2: b, value: std::f64::consts::FRAC_PI_2 }, DVec2::ZERO);
+    let dims: Vec<usize> = s.live_constraints().filter(|c| c.1.kind.is_dimension()).map(|c| c.0).collect();
+    let (d30, d20) = (dims[0], dims[1]);
+    assert_eq!(sketch_mode::copied_value(&s, d30, d20).as_deref(), Some("20"));
+    assert_eq!(sketch_mode::copied_value(&s, d30, ang), None);
+    assert_eq!(sketch_mode::copied_value(&s, ang, d20), None);
+}
+
+/// Convert, editing in place: a face of another component, clicked away
+/// from its edges, gives all of its edges (#16).
+#[test]
+fn a_face_of_another_component_converts_when_editing_in_place() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    r.insert_block();
+    r.cad().asm.as_mut().unwrap().a.comps[1].pose.t = DVec3::new(5., 3., 10.);
+    let id = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    crate::assembly::open_comp(r.cad(), id, true);
+    r.step();
+    r.cad().awaiting_sketch_plane = true;
+    r.click(2., 8., 5.);
+    r.step();
+    r.tool(SketchTool::Convert);
+    r.click(15., 8., 15.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.ghost_convert.len(), 4, "{}", r.cad().status);
+    // Again: all of them let go.
+    r.click(15., 8., 15.);
+    assert!(r.cad().sketch.as_ref().unwrap().ts.ghost_convert.is_empty());
+    r.click(15., 8., 15.);
+    r.key(KeyCode::Enter);
+    let lines = r.cad().active_sketch().unwrap().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).count();
+    assert_eq!(lines, 4);
+}
+
+/// A feature's command offers the values the last one was made with, but
+/// never what it was made from.
+#[test]
+fn feature_values_are_offered_again() {
+    let mut r = Rig::new();
+    r.block();
+    // The block was extruded 10 mm, the default: offered as it was.
+    let base = r.cad().doc.features[0].id;
+    let made = FeatureKind::Extrude { sketch: base, cut: false, params: ExtrudeParams { depth: 5.0, end: EndCondition::MidPlane, draft_deg: 2.0, ..Default::default() } };
+    crate::remember::keep(CadCmd::ExtrudeBoss, &made);
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    let FeatureKind::Extrude { sketch, params, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
+    assert_eq!(sketch, commands::NO_SKETCH, "the sketch is picked anew");
+    assert_eq!((params.depth, params.end, params.draft_deg), (5.0, EndCondition::MidPlane, 2.0));
+    commands::cancel_pm(r.cad());
+    // Up To Surface needs its surface picked: not offered.
+    let up = FeatureKind::Extrude { sketch: base, cut: true, params: ExtrudeParams { depth: 7.0, end: EndCondition::UpToSurface, ..Default::default() } };
+    crate::remember::keep(CadCmd::ExtrudeCut, &up);
+    commands::start_command(r.cad(), CadCmd::ExtrudeCut);
+    let FeatureKind::Extrude { params, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
+    assert_eq!((params.depth, params.end), (7.0, EndCondition::Blind));
+    commands::cancel_pm(r.cad());
+    // A fillet made through its command: its radius, not its edges.
+    commands::start_command(r.cad(), CadCmd::Fillet);
+    let edge = r.cad().out.edges[0].edge_ref();
+    if let Some(FeatureKind::Fillet { radius, edges, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
+        *radius = 3.5;
+        edges.push(edge);
+    }
+    commands::commit_pm(r.cad());
+    r.step();
+    commands::start_command(r.cad(), CadCmd::Fillet);
+    let FeatureKind::Fillet { radius, edges, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
+    assert_eq!(radius, 3.5);
+    assert!(edges.is_empty());
+}

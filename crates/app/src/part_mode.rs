@@ -12,6 +12,11 @@ use crate::view::{ViewInfo, pick_part};
 
 pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>, layout: Res<UiLayout>) {
     crate::sketch3d::tick(&mut cad);
+    // Shift picks transparent components (see `Cad::clicked_through`).
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if cad.shift_pick != shift {
+        cad.shift_pick = shift;
+    }
     // Components are dragged as well as selected (see `assembly`).
     let assembly = cad.in_assembly();
     if cad.sketch.is_some() || (assembly && !cad.eval.measure) || crate::print::printing(&cad) {
@@ -27,7 +32,8 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         return;
     }
     if !vi.over_viewport {
-        if cad.hover.is_some_and(|h| !matches!(h, Sel::Feature(_) | Sel::Plane(_) | Sel::Body(_))) {
+        // Select Other lights what is pointed at in its list.
+        if cad.select_other.is_none() && cad.hover.is_some_and(|h| !matches!(h, Sel::Feature(_) | Sel::Plane(_) | Sel::Body(_))) {
             cad.hover = None;
         }
         return;
@@ -155,6 +161,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         cad.toggle_select(h, additive);
     }
     if buttons.just_pressed(MouseButton::Right) && !assembly {
+        cad.menu_faces = crate::view::faces_under(&cad, &vi, cur);
         cad.context_ghost = other;
         cad.context_menu = Some((cur, if other.is_some() { None } else { hit }));
     }

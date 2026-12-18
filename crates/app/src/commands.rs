@@ -198,7 +198,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     cad.pm_from_sketch = from.filter(|id| cad.doc.get(*id).is_some());
     cad.last_command = Some(cmd);
     let sketch = selected_sketch(cad).filter(|s| cad.doc.consumer_of(*s).is_none() || cmd.needs_sketch());
-    let draft = match cmd {
+    let mut draft = match cmd {
         CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut => FeatureKind::Extrude {
             sketch: sketch.unwrap_or(NO_SKETCH),
             cut: cmd == CadCmd::ExtrudeCut,
@@ -263,6 +263,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
         CadCmd::Extra(k) => FeatureKind::Extra(k.draft()),
     };
+    // The values the last one of these was made with.
+    crate::remember::offer(cmd, &mut draft);
     let focus = match cmd {
         CadCmd::ExtrudeBoss | CadCmd::ExtrudeCut | CadCmd::RevolveBoss | CadCmd::RevolveCut => PmFocus::Sketch,
         CadCmd::Fillet | CadCmd::Chamfer => PmFocus::Edges,
@@ -433,6 +435,7 @@ pub fn commit_pm(cad: &mut Cad) {
             id
         }
         None => {
+            crate::remember::keep(pm.cmd, &pm.draft);
             let id = cad.doc.add_feature(pm.draft.clone());
             if let Some(f) = cad.doc.get_mut(id) {
                 f.scope = pm.scope.clone();

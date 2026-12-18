@@ -154,8 +154,32 @@ fn set_dim(s: &mut Sketch, pick: impl Fn(&Constraint) -> bool, val: f64) {
     near((b - c).perp_dot(a - c), -9., 1e-6);
     assert!(matches!(project_edge(&circ(60, 2. * PI), &StdPlane::Front.frame()), Ok(Projected::Line(..))), "edge-on circle");
     let tilted = Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::new(0., 1., -1.).normalize() };
-    assert!(project_edge(&circ(60, 2. * PI), &tilted).is_err(), "ellipse");
+    assert!(project_edge(&circ(60, 2. * PI), &tilted).is_ok_and(|g| g.is_spline()), "ellipse");
     assert!(project_edge(&[DVec3::ZERO, DVec3::Y], &f).is_err(), "perpendicular");
+}
+#[test] fn converted_curve_is_a_spline() {
+    // An involute-like curve on the Top plane (y = -z there).
+    let f = StdPlane::Top.frame();
+    let inv = |r0: f64| (0..=80).map(|i| { let t = 0.9 * i as f64 / 80.; let (x, y) = (r0 * (t.cos() + t * t.sin()), r0 * (t.sin() - t * t.cos())); DVec3::new(x, 0., -y) }).collect::<Vec<_>>();
+    let Ok(g) = project_edge(&inv(20.), &f) else { panic!() };
+    assert!(g.is_spline());
+    let r = EdgeRef { mid: DVec3::new(1., 2., 3.), a: DVec3::ZERO, b: DVec3::X };
+    let mut s = Sketch::new();
+    let e = add_converted(&mut s, g.clone(), r).unwrap();
+    assert!(add_converted(&mut s, g, r).is_none(), "the same edge twice");
+    let Projected::Spline(q, _) = project_edge(&inv(20.), &f).unwrap() else { panic!() };
+    let off = |s: &Sketch, q: &[DVec2]| { let c = s.spline_samples(e); q.iter().map(|p| c.windows(2).map(|w| segment_distance(*p, w[0], w[1])).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max) };
+    assert!(off(&s, &q) < 0.05, "{}", off(&s, &q));
+    let n = s.spline(e).unwrap().points.len();
+    assert!((4..=24).contains(&n), "{n} points");
+    // The model grows: the spline follows with as many points.
+    let g2 = project_edge(&inv(25.), &f).unwrap();
+    let Projected::Spline(q2, _) = g2.clone() else { panic!() };
+    assert!(update_converted(&mut s, e, g2, r).unwrap());
+    assert_eq!(s.spline(e).unwrap().points.len(), n);
+    assert!(off(&s, &q2) < 0.06, "{}", off(&s, &q2));
+    s.solve();
+    assert_ne!(s.state(), DefinitionState::OverDefined);
 }
 #[test] fn trimmed_converted_line_stays_put() {
     let mut s = Sketch::new();

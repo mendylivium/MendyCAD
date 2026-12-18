@@ -48,6 +48,7 @@ pub mod print;
 pub mod prefs_ui;
 pub mod units;
 mod recent;
+mod remember;
 mod repair_ui;
 mod scene;
 mod picture_ui;

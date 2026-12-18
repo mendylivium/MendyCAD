@@ -312,6 +312,7 @@ pub fn ui_system(
     }
     crate::assembly::pack::windows(&ctx, &mut cad);
     context_menu(&ctx, &mut cad, &vi);
+    crate::select::select_other(&ctx, &mut cad);
     crate::sketch3d::modify_window(&ctx, &mut cad);
 
     titlebar::edges(&ctx, &mut bar);
@@ -1264,6 +1265,11 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
                     if !cad.out.errors.is_empty() {
                         ui.separator();
                         ui.label(egui::RichText::new(format!("(!) {} rebuild error(s)", cad.out.errors.len())).size(12.0).color(Color32::from_rgb(200, 0, 0)));
+                    }
+                    // What is selected, measured.
+                    if let Some(m) = crate::evaluate::quick(cad) {
+                        ui.separator();
+                        ui.label(egui::RichText::new(m).size(12.0).strong());
                     }
                 }
             });
@@ -4823,7 +4829,12 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         }
     }
 
-    // Dimension labels
+    // Dimension labels, light on a dark view and dark on a light one.
+    let dark_view = {
+        let p = crate::prefs::get();
+        let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+        (lum(p.top) + lum(p.bottom)) / 2.0 < 0.45
+    };
     for (ci, c) in sk.live_constraints() {
         if !c.kind.is_dimension() {
             continue;
@@ -4844,6 +4855,13 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             Color32::from_rgb(20, 110, 255)
         } else if hovered {
             Color32::from_rgb(255, 120, 0)
+        } else if dark_view {
+            // The color of its lines, on a dark label.
+            let c = crate::prefs::dims().to_srgba();
+            // A dark color chosen for them is lightened to be read there.
+            let k = if 0.3 * c.red + 0.59 * c.green + 0.11 * c.blue < 0.55 { 0.5 } else { 0.0 };
+            let up = |x: f32| ((x + (1.0 - x) * k) * 255.0) as u8;
+            Color32::from_rgb(up(c.red), up(c.green), up(c.blue))
         } else {
             // The color of its lines, a little darker, on the light label.
             let d = crate::prefs::get().dims.map(|x| (x * 0.8 * 255.0) as u8);
@@ -4851,8 +4869,12 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         };
         let galley = painter.layout_no_wrap(g.text.clone(), FontId::proportional(14.0), col);
         let rect = ERect::from_center_size(pos, galley.size() + vec2(6.0, 2.0));
-        painter.rect_filled(rect, 2.0, Color32::from_rgba_unmultiplied(238, 242, 248, 245));
-        painter.galley(rect.min + vec2(3.0, 1.0), galley, col);
+        // Drawn as they are in either theme: they go with the view behind
+        // them, not with the panels.
+        let kp = crate::theme::keep(painter, rect.expand(1.0));
+        let back = if dark_view { Color32::from_rgba_unmultiplied(34, 38, 46, 235) } else { Color32::from_rgba_unmultiplied(238, 242, 248, 245) };
+        kp.rect_filled(rect, 2.0, back);
+        kp.galley(rect.min + vec2(3.0, 1.0), galley, col);
         labels.0.push((ci, to_rect(rect)));
         // Hovering or selecting shows the dimension's name and equation.
         if hovered || selected {
@@ -5507,6 +5529,10 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             }
             if can_comment() {
                 ui.separator();
+            }
+            // The faces under the cursor, the hidden ones too.
+            if !cad.menu_faces.is_empty() && cad.sketch.is_none() && item(ui, "Select Other") {
+                cad.select_other = Some((at, cad.menu_faces.clone()));
             }
             // The feature that made the face or edge: edit it from here.
             let owner = cad.traced.filter(|_| matches!(hit, Some(Sel::Face(_) | Sel::Edge(_))) && cad.traced_for.is_some_and(|t| Some(t.0) == hit));

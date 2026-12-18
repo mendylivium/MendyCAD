@@ -128,11 +128,26 @@ pub fn pick_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let back = index.ray_back(vi);
     let o = o - d * back;
     let m = &cad.out.mesh;
-    // Hidden, or seen through: clicks go past it (Change Transparency).
-    let skip = |ti: usize| cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid));
+    // Hidden, or seen through: clicks go past it (Change Transparency),
+    // unless Shift is held or nothing else is behind it.
     let cut = |t: f32| cad.eval.section.as_ref().is_some_and(|s| s.removed((o + d * t).as_dvec3()));
-    let best = index.nearest_hit(m, o, d, |ti, t| !skip(ti) && !cut(t));
-    best.map(|(ti, t)| (m.tri_face[ti], t)).filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
+    let hit = |through: bool| {
+        let skip = |ti: usize| cad.out.faces.get(m.tri_face[ti]).is_some_and(|f| cad.body_hidden(f.solid) || (through && cad.clicked_through(f.solid)));
+        index.nearest_hit(m, o, d, |ti, t| !skip(ti) && !cut(t)).map(|(ti, t)| (m.tri_face[ti], t)).filter(|b| b.0 != usize::MAX)
+    };
+    let best = hit(true).or_else(|| if see_through_any(cad) { hit(false) } else { None });
+    best.map(|(f, t)| (f, t - back))
+}
+
+/// Are transparent components clicked through here at all?
+fn see_through_any(cad: &Cad) -> bool {
+    !cad.shift_pick && cad.see_through.contains(&true)
+}
+
+/// May the edges of transparent components be picked at this point: Shift
+/// is held, or no other face is under the cursor.
+fn see_through_edges(cad: &Cad, vi: &ViewInfo, s: Vec2) -> bool {
+    !see_through_any(cad) || pick_face(cad, vi, s).is_none_or(|(f, _)| cad.out.faces.get(f).is_some_and(|f| cad.body_see_through(f.solid)))
 }
 
 /// The same as [`pick_face`], one triangle after another: what the boxes
@@ -157,6 +172,37 @@ pub fn pick_face_slowly(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32
         }
     }
     best.filter(|b| b.0 != usize::MAX).map(|(f, t)| (f, t - back))
+}
+
+/// Every face under the cursor, nearest first, also those behind others
+/// and those of transparent components (Select Other).
+pub fn faces_under(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Vec<usize> {
+    let (o, d) = vi.ray(s);
+    let back = cad.pick_index.get(&cad.out, cad.out_version).ray_back(vi);
+    let o = o - d * back;
+    let m = &cad.out.mesh;
+    let mut hits: Vec<(usize, f32)> = vec![];
+    for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
+        let f = m.tri_face[ti];
+        if cad.out.faces.get(f).is_none_or(|x| cad.body_hidden(x.solid)) {
+            continue;
+        }
+        let v = |i: u32| Vec3::from(m.positions[i as usize]);
+        if let Some(t) = ray_tri(o, d, v(tri[0]), v(tri[1]), v(tri[2])) {
+            let cut = cad.eval.section.as_ref().is_some_and(|c| c.removed((o + d * t).as_dvec3()));
+            if t > 0.0 && !cut {
+                hits.push((f, t));
+            }
+        }
+    }
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut out: Vec<usize> = vec![];
+    for (f, _) in hits {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 /// [`PickIndex`] of the model shown, made when it is first wanted after the
@@ -354,6 +400,14 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3, far: f32) -> Option<f32> {
 /// component under the cursor, as its center and outward normal, and its
 /// depth as [`pick_face`] gives it.
 pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec3, f32, usize)> {
+    let (f, t) = pick_ghost_face_any(cad, vi, s)?;
+    let face = cad.ghost.as_ref()?.faces.get(f).filter(|x| x.planar)?;
+    Some((face.center, face.normal, t, f))
+}
+
+/// The face of another component under the cursor, flat or not, and its
+/// depth as [`pick_face`] gives it.
+pub fn pick_ghost_face_any(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let g = cad.ghost.as_ref()?;
     let (o, d) = vi.ray(s);
     let back = vi.eye.unwrap_or(1e5);
@@ -369,8 +423,8 @@ pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec
         }
     }
     let (f, t) = best?;
-    let face = g.faces.get(f).filter(|x| x.planar)?;
-    Some((face.center, face.normal, t - back, f))
+    g.faces.get(f)?;
+    Some((f, t - back))
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
@@ -384,8 +438,9 @@ pub fn pick_edge(cad: &Cad, vi: &ViewInfo, s: Vec2, tol: f32, face_depth: Option
     let mut best: Option<(usize, f32)> = None;
     let index = cad.pick_index.get(&cad.out, cad.out_version);
     let reach = tol * vi.reach.max(1.0);
+    let see = see_through_edges(cad, vi, s);
     for (ei, e) in cad.out.edges.iter().enumerate() {
-        if cad.body_hidden(e.solid) || cad.body_see_through(e.solid) {
+        if cad.body_hidden(e.solid) || (!see && cad.body_see_through(e.solid)) {
             continue;
         }
         // Too far from the cursor, or from what is already nearer.
@@ -782,7 +837,8 @@ fn pick_model_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, face: Option<f32>
         }
     }
     edges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (_, edge, world) = edges.into_iter().find(|e| project_edge(&cad.out.edges[e.1].fine, f).is_ok())?;
+    // Splines are converted, but not snapped on.
+    let (_, edge, world) = edges.into_iter().find(|e| project_edge(&cad.out.edges[e.1].fine, f).is_ok_and(|g| !g.is_spline()))?;
     Some(ModelHit { edge, spot: EdgeSpot::Edge, pos: f.to_local(world) })
 }
 

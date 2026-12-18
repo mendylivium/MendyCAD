@@ -265,3 +265,81 @@ mod tests {
         assert!(f.only_vertices() && !f.takes_edge());
     }
 }
+
+/// What a face is, for Select Other: its kind of surface, and in an
+/// assembly the component it belongs to.
+pub fn face_name(cad: &Cad, face: usize) -> String {
+    let Some(f) = cad.out.faces.get(face) else { return "Face".into() };
+    let kind = if f.planar {
+        "Plane"
+    } else if f.cone {
+        "Cone"
+    } else if f.ball.is_some() {
+        "Sphere"
+    } else if f.axis.is_some() {
+        "Cylinder"
+    } else {
+        "Surface"
+    };
+    let owner = match &cad.asm {
+        Some(a) if cad.in_assembly() => a.comp_of(&Sel::Face(face)).map(|c| a.a.comp_name(c)),
+        _ => Some(cad.body_name(f.solid)),
+    };
+    match owner {
+        Some(o) if !o.is_empty() => format!("Face ({kind}) @ {o}"),
+        _ => format!("Face ({kind})"),
+    }
+}
+
+/// Select Other: the faces under where the right-click menu was opened,
+/// the hidden ones too. Pointing at one lights it; a click picks it as a
+/// click in the view would (a command's box takes it).
+pub fn select_other(ctx: &egui::Context, cad: &mut Cad) {
+    let Some((at, faces)) = cad.select_other.clone() else { return };
+    let mut chosen = None;
+    let mut lit = None;
+    let r = egui::Area::new("select_other".into()).fixed_pos(egui::pos2(at.x, at.y)).order(egui::Order::Foreground).constrain(true).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(200.0);
+            ui.label(egui::RichText::new("Select Other").strong());
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for f in &faces {
+                    let on = cad.is_selected(Sel::Face(*f));
+                    let r = ui.selectable_label(on, face_name(cad, *f));
+                    if r.hovered() {
+                        lit = Some(*f);
+                    }
+                    if r.clicked() {
+                        chosen = Some(*f);
+                    }
+                }
+            });
+        })
+    });
+    let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !r.response.rect.contains(p));
+    if let Some(f) = lit {
+        cad.hover = Some(Sel::Face(f));
+    } else if cad.hover.is_some_and(|h| matches!(h, Sel::Face(x) if faces.contains(&x))) && ctx.pointer_latest_pos().is_some_and(|p| r.response.rect.contains(p)) {
+        cad.hover = None;
+    }
+    if let Some(f) = chosen {
+        cad.select_other = None;
+        cad.hover = None;
+        pick(cad, Sel::Face(f));
+    } else if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        cad.select_other = None;
+        cad.hover = None;
+    }
+}
+
+/// A face taken as if it had been clicked in the view.
+fn pick(cad: &mut Cad, s: Sel) {
+    if cad.in_assembly() && cad.asm.as_ref().is_some_and(|a| a.editing.is_none()) {
+        crate::assembly::pick_other(cad, s);
+    } else if cad.pm.is_some() {
+        crate::commands::pm_pick(cad, s);
+    } else {
+        cad.toggle_select(s, false);
+    }
+}

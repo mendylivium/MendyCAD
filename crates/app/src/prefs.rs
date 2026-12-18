@@ -177,7 +177,14 @@ fn path() -> Option<std::path::PathBuf> {
 
 fn load() -> Prefs {
     let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    read(&text)
+    #[allow(unused_mut)]
+    let mut p = read(&text);
+    // Test hook: MENDY_THEME=1 opens in the Dark theme (debug builds).
+    #[cfg(debug_assertions)]
+    if let Some(t) = std::env::var("MENDY_THEME").ok().and_then(|t| t.parse().ok()) {
+        p.theme = t;
+    }
+    p
 }
 
 /// Each value that makes sense; the others are as they come.
