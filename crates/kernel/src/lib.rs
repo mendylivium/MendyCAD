@@ -196,6 +196,32 @@ fn image_quality() -> u8 {
     QUALITY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// How many built steps are kept to rebuild from: 0 few (less memory), 1
+/// normal, 2 many (edits far back rebuild sooner).
+static CACHE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn set_cache_budget(b: u8) {
+    CACHE.store(b.min(2), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Built steps of a part kept, for a part of `n` features.
+fn feature_room(n: usize) -> usize {
+    match CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => n + 10,
+        2 => 4 * n + 80,
+        _ => 2 * n + 40,
+    }
+}
+
+/// Whole parts kept for assemblies.
+fn part_room() -> usize {
+    match CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => 100,
+        2 => 800,
+        _ => 400,
+    }
+}
+
 /// The display mesh's tolerances: medium takes half the time of high, with
 /// about half the triangles.
 fn shown_mesh() -> Tessellation {
@@ -663,7 +689,7 @@ impl Kernel {
             self.cache.insert(hashes[i], (clock, state.share()));
         }
         // Forget what was not used for longest.
-        let room = 2 * n + 40;
+        let room = feature_room(n);
         if self.cache.len() > room {
             let mut age: Vec<(u64, u64)> = self.cache.iter().map(|(h, e)| (e.0, *h)).collect();
             age.sort_unstable();

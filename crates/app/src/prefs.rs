@@ -43,6 +43,17 @@ pub struct Prefs {
     pub shine: f32,
     /// Image Quality: 0 low, 1 medium, 2 high.
     pub quality: u8,
+    /// Performance profile (`perf`): 0 Automatic, 1 Low-End, 2 Balanced,
+    /// 3 High Quality, 4 Custom. Only Custom takes `antialias`, `quality`
+    /// and the three below as they are.
+    pub profile: u8,
+    /// Frames a second at most; 0 = as the screen (Custom).
+    pub max_fps: u8,
+    /// Model edges left out while the view turns: 0 never, 1 on large
+    /// models, 2 always (Custom).
+    pub light_moving: u8,
+    /// Built steps kept to rebuild from: 0 few, 1 normal, 2 many (Custom).
+    pub cache: u8,
     // ---- colors ----
     pub back: Back,
     pub top: Rgb,
@@ -99,6 +110,10 @@ pub const DEFAULT: Prefs = Prefs {
     brightness: 1.0,
     shine: 0.55,
     quality: 1,
+    profile: 0,
+    max_fps: 0,
+    light_moving: 1,
+    cache: 1,
     back: Back::Gradient,
     top: [0.74, 0.80, 0.88],
     bottom: [0.97, 0.98, 0.99],
@@ -191,6 +206,12 @@ fn load() -> Prefs {
 pub fn read(text: &str) -> Prefs {
     let Ok(serde_json::Value::Object(given)) = serde_json::from_str(text) else { return DEFAULT };
     let Ok(mut all) = serde_json::to_value(DEFAULT) else { return DEFAULT };
+    // Settings from before the performance profiles: anti-aliasing or Image
+    // Quality changed by hand are kept, as Custom.
+    let custom = !given.contains_key("profile") && (given.get("antialias").is_some_and(|v| v.as_bool() != Some(DEFAULT.antialias)) || given.get("quality").is_some_and(|v| v.as_u64() != Some(DEFAULT.quality as u64)));
+    if custom {
+        all["profile"] = serde_json::json!(crate::perf::CUSTOM);
+    }
     for (k, v) in given {
         let old = all[&k].clone();
         if old.is_null() {
@@ -212,6 +233,13 @@ impl Prefs {
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
         self.quality = self.quality.min(2);
+        self.profile = self.profile.min(4);
+        self.light_moving = self.light_moving.min(2);
+        self.cache = self.cache.min(2);
+        self.max_fps = match self.max_fps {
+            0 => 0,
+            f => f.clamp(15, 240),
+        };
         self.theme = self.theme.min(2);
         c(&mut self.zoom_speed, 0.2, 4.0, 1.0);
         c(&mut self.rotate_speed, 0.2, 4.0, 1.0);
@@ -304,22 +332,25 @@ pub fn edge() -> Color {
 /// What of it the 3D view consists of.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn apply(
-    mut last: Local<Option<Prefs>>,
+    mut last: Local<Option<(Prefs, crate::perf::Tuning)>>,
     mut commands: Commands,
     mut gizmos: ResMut<GizmoConfigStore>,
     body: Query<&MeshMaterial3d<StandardMaterial>, With<crate::scene::BodyMesh>>,
-    cams: Query<Entity, With<crate::camera::CadCamera>>,
+    cams: Query<Entity, With<Camera>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut cad: ResMut<crate::state::Cad>,
 ) {
     let p = get();
-    if *last == Some(p) {
+    // What the performance profile asks for (Automatic may change it).
+    let t = crate::perf::tuning(&p);
+    if *last == Some((p, t)) {
         return;
     }
-    let old = last.replace(p);
-    mendy_kernel::set_image_quality(p.quality);
+    let old = last.replace((p, t)).map(|o| o.1);
+    mendy_kernel::set_image_quality(t.quality);
+    mendy_kernel::set_cache_budget(t.cache);
     // Another Image Quality: what is shown is meshed again.
-    if old.is_some_and(|o| o.quality != p.quality) {
+    if old.is_some_and(|o| o.quality != t.quality) {
         crate::assembly::forget_built(&mut cad);
         cad.needs_rebuild = true;
     }
@@ -336,10 +367,12 @@ pub fn apply(
             m.perceptual_roughness = 1.0 - p.shine.min(0.95);
         }
     }
-    // Other numbers of samples are not possible everywhere.
-    if old.is_none_or(|o| o.antialias != p.antialias) {
+    // Other numbers of samples are not possible everywhere. All cameras
+    // alike: those drawing into the same window must agree (the UI's
+    // otherwise wipes out the model).
+    if old.is_none_or(|o| o.antialias != t.antialias) {
         for c in &cams {
-            commands.entity(c).insert(if p.antialias { Msaa::Sample4 } else { Msaa::Off });
+            commands.entity(c).insert(if t.antialias { Msaa::Sample4 } else { Msaa::Off });
         }
     }
 }

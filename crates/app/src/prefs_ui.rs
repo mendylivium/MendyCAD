@@ -164,6 +164,7 @@ fn reset(d: &mut Draft) {
         Page::Display => {
             (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality);
             (p.floor_grid, p.view_cube) = (n.floor_grid, n.view_cube);
+            (p.profile, p.max_fps, p.light_moving, p.cache) = (n.profile, n.max_fps, n.light_moving, n.cache);
         }
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.dims, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.dims, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
@@ -172,6 +173,56 @@ fn reset(d: &mut Draft) {
         Page::NewDocuments => p.units = n.units,
         Page::Import => (p.mesh_fit, p.mesh_tol) = (n.mesh_fit, n.mesh_tol),
         _ => {}
+    }
+}
+
+/// The performance profile, and what it sets. Changing one of its settings
+/// makes it Custom, starting from what the profile had.
+fn performance(ui: &mut egui::Ui, p: &mut Prefs) {
+    use crate::perf::{self, PROFILES};
+    ui.horizontal(|ui| {
+        ui.label("Profile");
+        let was = p.profile;
+        egui::ComboBox::from_id_salt("perf_profile").width(140.0).selected_text(PROFILES[p.profile.min(4) as usize]).show_ui(ui, |ui| {
+            for (i, n) in PROFILES.iter().enumerate() {
+                ui.selectable_value(&mut p.profile, i as u8, *n);
+            }
+        });
+        if p.profile == perf::CUSTOM && was != perf::CUSTOM {
+            let t = perf::tuning(&Prefs { profile: was, ..*p });
+            (p.antialias, p.quality, p.max_fps, p.light_moving, p.cache) = (t.antialias, t.quality, t.max_fps, t.light_moving, t.cache);
+        }
+    })
+    .response
+    .on_hover_text("Low-End for slow computers and integrated graphics; High Quality for a dedicated graphics card. Automatic chooses for this computer.");
+    if p.profile == perf::AUTOMATIC {
+        let why = perf::auto_reason();
+        let chosen = PROFILES[perf::auto_level() as usize];
+        note(ui, &if why.is_empty() { format!("Now: {chosen}.") } else { format!("Now: {chosen}, for {why}.") });
+    }
+    let t = perf::tuning(p);
+    let mut v = t;
+    ui.checkbox(&mut v.antialias, "Anti-aliasing (smooth edges)").on_hover_text("Off draws faster on slow graphics");
+    let pick = |ui: &mut egui::Ui, label: &str, id: &str, value: &mut u8, names: &[(u8, &str)], tip: &str| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let now = names.iter().find(|x| x.0 == *value).map_or("", |x| x.1);
+            egui::ComboBox::from_id_salt(id).width(170.0).selected_text(now).show_ui(ui, |ui| {
+                for (k, n) in names {
+                    ui.selectable_value(value, *k, *n);
+                }
+            });
+        })
+        .response
+        .on_hover_text(tip);
+    };
+    pick(ui, "Image quality", "image_quality", &mut v.quality, &[(0, "Low (faster)"), (1, "Medium"), (2, "High (smoother curves)")], "How finely curved faces are shown. Lower builds and opens faster; the model itself is the same.");
+    pick(ui, "Frame rate limit", "max_fps", &mut v.max_fps, &[(30, "30 a second"), (60, "60 a second"), (0, "As the screen")], "Fewer frames leave the processor and graphics more time, and a laptop cooler");
+    pick(ui, "While the view turns", "light_moving", &mut v.light_moving, &[(0, "Draw everything"), (1, "No edges on large models"), (2, "No edges")], "Model edges left out while the view turns or zooms, back as soon as it stops");
+    pick(ui, "Rebuild cache", "cache", &mut v.cache, &[(0, "Small (less memory)"), (1, "Normal"), (2, "Large (faster edits)")], "How many built steps are kept, so that an edit rebuilds from the nearest one");
+    if v != t {
+        p.profile = perf::CUSTOM;
+        (p.antialias, p.quality, p.max_fps, p.light_moving, p.cache) = (v.antialias, v.quality, v.max_fps, v.light_moving, v.cache);
     }
 }
 
@@ -326,19 +377,9 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             ui.checkbox(&mut p.triad, "Reference triad");
             ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid on the plane of the sketch being drawn, or of the last one; with no sketch yet, the Front Plane (XY)");
             ui.checkbox(&mut p.view_cube, "View cube").on_hover_text("A cube with the axes in the lower left of the view, in place of the triad; click a face to look at it");
+            head(ui, "Performance");
+            performance(ui, p);
             head(ui, "Graphics");
-            ui.checkbox(&mut p.antialias, "Anti-aliasing (smooth edges)").on_hover_text("Turn it off on slow computers");
-            ui.horizontal(|ui| {
-                ui.label("Image quality");
-                let names = ["Low (faster)", "Medium", "High (smoother curves)"];
-                egui::ComboBox::from_id_salt("image_quality").selected_text(names[p.quality.min(2) as usize]).show_ui(ui, |ui| {
-                    for (i, n) in names.iter().enumerate() {
-                        ui.selectable_value(&mut p.quality, i as u8, *n);
-                    }
-                });
-            })
-            .response
-            .on_hover_text("How finely curved faces are shown. Lower builds and opens faster; the model itself is the same.");
             slider(ui, "Edge width", &mut p.edge_width, 0.5..=5.0);
             slider(ui, "Sketch line width", &mut p.sketch_width, 0.5..=6.0);
             slider(ui, "Brightness", &mut p.brightness, 0.3..=2.0);

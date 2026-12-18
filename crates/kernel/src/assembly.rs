@@ -59,11 +59,11 @@ impl Kernel {
         let state = self.build(doc, &h);
         self.part_states.insert(key, (clock, state.share()));
         // Forget the parts not asked for longest.
-        const ROOM: usize = 400;
-        if self.part_states.len() > ROOM {
+        let room = crate::part_room();
+        if self.part_states.len() > room {
             let mut age: Vec<(u64, u64)> = self.part_states.iter().map(|(h, e)| (e.0, *h)).collect();
             age.sort_unstable();
-            for (_, h) in &age[..age.len() - ROOM] {
+            for (_, h) in &age[..age.len() - room] {
                 self.part_states.remove(h);
             }
         }

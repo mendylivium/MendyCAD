@@ -1,5 +1,6 @@
 //! The Hardware pane, as SolidWorks' Toolbox: standard screws, nuts,
-//! washers, pins and bearings (ISO, metric). Dragged onto a hole of an
+//! washers, pins and bearings, of ISO, ANSI (inch and metric), AS, BSI, DIN,
+//! GB, IS, JIS and KS. Dragged onto a hole of an
 //! assembly, a piece is sized for it, put in and mated; Smart Fasteners fills
 //! every hole; a piece put in can be changed (Edit Hardware). In a part, a
 //! piece opens as a part of its own.
@@ -19,7 +20,7 @@ const INK: Color32 = Color32::from_rgb(25, 28, 34);
 /// What the pane holds between frames.
 pub struct State {
     pub open: bool,
-    /// ISO (metric) or ANSI (inch); `standard_set` once chosen by hand.
+    /// The standard (ISO, ANSI Inch, DIN...); `standard_set` once chosen by hand.
     pub standard: Standard,
     pub standard_set: bool,
     /// The kind chosen in the list.
@@ -88,8 +89,21 @@ fn set_standard(cad: &mut Cad, st: Standard) {
         cad.hw.length = None;
     }
     cad.hw.standard = st;
-    cad.hw.stack.standard = Some(st);
-    cad.hw.smart_stack.standard = Some(st);
+    // What the standard does not have, it does not offer.
+    if !cad.hw.kind.made_in(st) {
+        cad.hw.kind = Kind::ALL.into_iter().find(|k| k.made_in(st)).unwrap_or(Kind::SocketHeadCapScrew);
+    }
+    for stack in [&mut cad.hw.stack, &mut cad.hw.smart_stack] {
+        stack.standard = Some(st);
+        for k in [&mut stack.top_washer, &mut stack.bottom_washer, &mut stack.nut] {
+            if k.is_some_and(|x| !x.made_in(st)) {
+                *k = [Kind::Washer, Kind::HexNut].into_iter().find(|x| Some(x.category()) == k.map(|y| y.category()));
+            }
+        }
+    }
+    if cad.hw.smart_kind.is_some_and(|k| !k.made_in(st)) {
+        cad.hw.smart_kind = None;
+    }
 }
 
 /// A piece of the chosen kind, of the size and length chosen, or the usual one.
@@ -125,9 +139,10 @@ pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
                     }
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 for st in Standard::ALL {
-                    if ui.selectable_label(cad.hw.standard == st, st.label()).clicked() {
+                    if ui.selectable_label(cad.hw.standard == st, st.label()).on_hover_text(st.about()).clicked() {
                         set_standard(cad, st);
                         cad.hw.standard_set = true;
                     }
@@ -152,14 +167,15 @@ pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
 
 /// The kinds, by category, to choose and drag.
 fn library(ui: &mut egui::Ui, cad: &mut Cad) {
-    for cat in Category::ALL {
+    let st = cad.hw.standard;
+    for cat in Category::ALL.into_iter().filter(|c| Kind::ALL.iter().any(|k| k.category() == *c && k.made_in(st))) {
         let id = ui.make_persistent_id(("hw_cat", cat.label()));
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, cat == Category::Screws)
             .show_header(ui, |ui| {
                 ui.label(RichText::new(cat.label()).strong());
             })
             .body(|ui| {
-                for kind in Kind::ALL.into_iter().filter(|k| k.category() == cat) {
+                for kind in Kind::ALL.into_iter().filter(|k| k.category() == cat && k.made_in(st)) {
                     let on = cad.hw.kind == kind;
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
                     if on {
@@ -198,7 +214,7 @@ fn kind_choice(ui: &mut egui::Ui, id: &str, label: &str, v: &mut Option<Kind>, k
         ui.label(label);
         egui::ComboBox::from_id_salt(id).selected_text(v.map_or("None", |k| k.label())).width(150.0).show_ui(ui, |ui| {
             ui.selectable_value(v, None, "None");
-            for k in kinds {
+            for k in kinds.iter().filter(|k| k.made_in(st)) {
                 ui.selectable_value(v, Some(*k), format!("{} ({})", k.label(), k.standard_in(st)));
             }
         });
@@ -347,7 +363,7 @@ fn smart_panel(ui: &mut egui::Ui, cad: &mut Cad) {
         })
         .body(|ui| {
             ui.label(RichText::new("Puts screws in every free round hole: countersunk ones in countersinks, socket head cap screws in counterbores and blind holes, hex screws through plain holes; sized and mated.").weak().small());
-            let screws: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.is_screw()).collect();
+            let screws: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.is_screw() && k.made_in(cad.hw.standard)).collect();
             ui.horizontal(|ui| {
                 ui.label("Screw");
                 egui::ComboBox::from_id_salt("hw_smart_kind").selected_text(cad.hw.smart_kind.map_or("By the hole", |k| k.label())).width(150.0).show_ui(ui, |ui| {

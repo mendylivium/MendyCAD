@@ -379,16 +379,16 @@ pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>, size: Opti
             let mut lift = 0.0;
             let mut under: Result<(usize, Geo), usize> = Err(h.seat);
             if let Some(w) = stack.top_washer.filter(|_| !kind.flush()) {
-                let ws = Spec::new(w, &size, 0.0);
+                let ws = Spec::new(w, &size, 0.0).in_std_opt(stack.standard);
                 ws.valid()?;
                 out.push(Fit { spec: ws.clone(), pose: standing(h.seat_at, h.n), mates: vec![cyl(round(&ws, true)), (MateKind::Coincident, flat(0.0, false), Err(h.seat))] });
                 lift = ws.height();
                 under = Ok((0, flat(lift, true)));
             }
-            let probe = Spec::new(kind, &size, 0.0);
+            let probe = Spec::new(kind, &size, 0.0).in_std_opt(stack.standard);
             let pitch = probe.pitch().unwrap_or(1.0);
-            let nut = stack.nut.filter(|_| h.bottom.is_none() && h.exit.is_some()).map(|k| Spec::new(k, &size, 0.0));
-            let bottom_washer = stack.bottom_washer.filter(|_| nut.is_some()).map(|k| Spec::new(k, &size, 0.0));
+            let nut = stack.nut.filter(|_| h.bottom.is_none() && h.exit.is_some()).map(|k| Spec::new(k, &size, 0.0).in_std_opt(stack.standard));
+            let bottom_washer = stack.bottom_washer.filter(|_| nut.is_some()).map(|k| Spec::new(k, &size, 0.0).in_std_opt(stack.standard));
             let below = nut.as_ref().map_or(0.0, |n| n.height()) + bottom_washer.as_ref().map_or(0.0, |w| w.height());
             let l = match (length, h.bottom) {
                 (Some(l), _) => l,
@@ -396,7 +396,7 @@ pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>, size: Opti
                 (None, Some((depth, _))) => probe.length_for(lift + depth - pitch.max(0.5), true).ok_or("No length fits.")?,
                 (None, None) => probe.length_for(lift + h.grip + below + 2.0 * pitch, false).ok_or("No length fits.")?,
             };
-            let screw = Spec::new(kind, &size, l);
+            let screw = Spec::new(kind, &size, l).in_std_opt(stack.standard);
             screw.valid()?;
             let seat_mate = if kind.flush() { (MateKind::Coincident, flat(0.0, true), Err(h.seat)) } else { (MateKind::Coincident, flat(0.0, false), under) };
             out.push(Fit { spec: screw.clone(), pose: standing(h.seat_at + h.n * lift, h.n), mates: vec![cyl(round(&screw, true)), seat_mate] });
@@ -416,39 +416,39 @@ pub fn fits(h: &Hole, kind: Kind, stack: &Stack, length: Option<f64>, size: Opti
             }
         }
         mendy_document::hardware::Category::Nuts | mendy_document::hardware::Category::Washers => {
-            let s = Spec::new(kind, &size, 0.0);
+            let s = Spec::new(kind, &size, 0.0).in_std_opt(stack.standard);
             s.valid()?;
             out.push(Fit { spec: s.clone(), pose: standing(h.seat_at, h.n), mates: vec![cyl(round(&s, true)), (MateKind::Coincident, flat(0.0, false), Err(h.seat))] });
         }
         mendy_document::hardware::Category::Pins => {
-            let probe = Spec::new(kind, &size, 0.0);
+            let probe = Spec::new(kind, &size, 0.0).in_std_opt(stack.standard);
             match h.bottom {
                 // A drilled hole: down to where the drill point begins,
                 // standing out of it (into the part beside, as a dowel).
                 None if h.drilled.is_some() => {
                     let depth = h.drilled.unwrap_or(0.0);
                     let l = length.or_else(|| probe.length_for(depth * 1.6, false)).ok_or("No length fits.")?;
-                    let s = Spec::new(kind, &size, l);
+                    let s = Spec::new(kind, &size, l).in_std_opt(stack.standard);
                     s.valid()?;
                     out.push(Fit { spec: s.clone(), pose: standing(h.seat_at - h.n * depth + h.n * l, h.n), mates: vec![cyl(round(&s, true)), (MateKind::Coincident, flat(depth - l, true), Err(h.seat))] });
                 }
                 // Down to the bottom of a blind hole, standing out of it.
                 Some((depth, bottom)) => {
                     let l = length.or_else(|| probe.length_for(depth * 1.6, false)).ok_or("No length fits.")?;
-                    let s = Spec::new(kind, &size, l);
+                    let s = Spec::new(kind, &size, l).in_std_opt(stack.standard);
                     s.valid()?;
                     out.push(Fit { spec: s.clone(), pose: standing(h.seat_at - h.n * depth + h.n * l, h.n), mates: vec![cyl(round(&s, true)), (MateKind::Coincident, flat(-l, false), Err(bottom))] });
                 }
                 None => {
                     let l = length.or_else(|| probe.length_for(h.grip, true)).ok_or("No length fits.")?;
-                    let s = Spec::new(kind, &size, l);
+                    let s = Spec::new(kind, &size, l).in_std_opt(stack.standard);
                     s.valid()?;
                     out.push(Fit { spec: s.clone(), pose: standing(h.seat_at, h.n), mates: vec![cyl(round(&s, true)), (MateKind::Coincident, flat(0.0, true), Err(h.seat))] });
                 }
             }
         }
         mendy_document::hardware::Category::Bearings => {
-            let s = Spec::new(kind, &size, 0.0);
+            let s = Spec::new(kind, &size, 0.0).in_std_opt(stack.standard);
             s.valid()?;
             let w = s.height();
             if h.shoulder {

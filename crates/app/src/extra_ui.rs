@@ -1336,21 +1336,28 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             }
         }
         Extra::Member { sketches, profile, corner, angle_deg, mirror } => {
-            use mendy_document::weld::Shape;
+            use mendy_document::weld::{Profile, Shape, Standard};
             group_opt(ui, "Selections", |ui| {
+                let st = profile.standard;
                 ui.horizontal(|ui| {
                     ui.label("Standard");
-                    egui::ComboBox::from_id_salt("weld_standard").selected_text("ISO").width(150.0).show_ui(ui, |ui| {
-                        let _ = ui.selectable_label(true, "ISO");
+                    egui::ComboBox::from_id_salt("weld_standard").selected_text(st.label()).width(150.0).show_ui(ui, |ui| {
+                        for x in Standard::ALL {
+                            if ui.selectable_label(st == x, x.label()).clicked() && st != x {
+                                // The same type, a middle size of the new standard.
+                                let sizes = profile.shape.sizes_in(x);
+                                *profile = Profile::of(x, profile.shape, sizes[sizes.len() / 2]);
+                            }
+                        }
                     });
                 });
                 ui.horizontal(|ui| {
                     ui.label("Type");
-                    egui::ComboBox::from_id_salt("weld_type").selected_text(profile.shape.label()).width(160.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("weld_type").selected_text(profile.shape.label_in(st)).width(160.0).show_ui(ui, |ui| {
                         for s in Shape::ALL {
-                            if ui.selectable_label(profile.shape == s, s.label()).clicked() && profile.shape != s {
-                                let mid = s.sizes().len() / 2;
-                                *profile = mendy_document::weld::Profile::new(s, s.sizes()[mid]);
+                            if ui.selectable_label(profile.shape == s, s.label_in(st)).clicked() && profile.shape != s {
+                                let sizes = s.sizes_in(st);
+                                *profile = Profile::of(st, s, sizes[sizes.len() / 2]);
                             }
                         }
                     });
@@ -1358,7 +1365,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.horizontal(|ui| {
                     ui.label("Size");
                     egui::ComboBox::from_id_salt("weld_size").selected_text(profile.size.clone()).width(160.0).height(360.0).show_ui(ui, |ui| {
-                        for z in profile.shape.sizes() {
+                        for z in profile.shape.sizes_in(profile.standard) {
                             if ui.selectable_label(profile.size == z, z).clicked() {
                                 profile.size = z.to_string();
                             }

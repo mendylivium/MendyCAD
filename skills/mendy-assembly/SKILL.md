@@ -63,6 +63,7 @@ After a mate, the moved component sits elsewhere: work the points of the next ma
 - **Every hole at once.** `smart_fasteners {"top_washer": "plain washer", "nut": "hex nut", "bottom_washer": "plain washer"}` fills every free round hole.
   - Countersinks get countersunk screws; counterbores and blind holes get socket head cap screws; plain through holes get hex screws.
 - **Inch.** `"standard": "ansi"` takes ANSI inch sizes: `size` like `"1/4-20"` or `"#10-24"`, pins `"1/4"`, bearings `"R8"`. `length` stays in mm, or is written `"1.25 in"`. Left out, the size is whichever fits the hole best.
+- **Other standards.** `"standard"` can also be `"ansi metric"`, `"as"`, `"bsi"`, `"din"`, `"gb"`, `"is"`, `"jis"` or `"ks"`: metric sizes named by that standard (DIN 912, JIS B 1176, GB/T 70.1...). DIN, JIS and KS hex heads and nuts are 17 and 19 mm across flats at M10 and M12. AS, IS and KS have only some kinds (cap screws, hex bolts and screws, nuts, washers).
 - **Kinds:** socket head cap screw (ISO 4762), button head screw (ISO 7380), countersunk screw (ISO 10642), hex bolt (ISO 4014), hex screw (ISO 4017), set screw (ISO 4026), hex nut (ISO 4032), nylon lock nut (ISO 10511), plain washer (ISO 7089), large washer (ISO 7093), dowel pin (ISO 8734), deep groove ball bearing (608, 6201...).
 
 Make the holes with `hole {"size": "M6"}` in the parts (clearance, or `tapped: true`), so the hardware fits them. `check_interference` lists screws in tapped holes apart, under `fasteners`: those are not faults.

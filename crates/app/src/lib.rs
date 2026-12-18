@@ -29,6 +29,7 @@ pub mod ai;
 #[cfg(not(target_arch = "wasm32"))]
 mod updater;
 mod part_mode;
+mod perf;
 pub mod platform;
 mod stored;
 pub mod import_ui;
@@ -133,6 +134,8 @@ pub fn run() {
         .add_systems(First, units::sync)
         .add_systems(PreUpdate, part_mode::keypad.after(bevy::input::InputSystems))
         .add_plugins(looks::plugin)
+        .init_resource::<perf::Motion>()
+        .add_systems(Update, (perf::detect, perf::watch.after(camera::navigate), perf::light_edges.after(perf::watch)))
         .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup, tablet::spawn_lens))
         .add_systems(Update, tablet::lens.after(camera::navigate).after(view::update_view_info))
@@ -188,6 +191,8 @@ fn desktop_only(_app: &mut App) {
         // not have the focus, and would get a frame twice a second.
         _app.insert_resource(WinitSettings { focused_mode: UpdateMode::Continuous, unfocused_mode: UpdateMode::Continuous });
         _app.add_systems(Update, (titlebar::window_icon, stay_awake, calm_down));
+        // The frame rate limit of the performance profile.
+        _app.add_systems(Last, perf::pace);
         _app.add_plugins(mcp::plugin);
         // An update downloaded and agreed to is installed as the program closes.
         _app.add_systems(Last, updater::on_exit);

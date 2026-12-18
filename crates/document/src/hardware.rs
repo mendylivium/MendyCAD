@@ -1,5 +1,6 @@
-//! Hardware: standard screws, bolts, nuts, washers, pins and bearings, ISO
-//! (metric) and ANSI (inch), as SolidWorks' Toolbox has them. Each is made as a part with
+//! Hardware: standard screws, bolts, nuts, washers, pins and bearings, ISO,
+//! ANSI (inch and metric), AS, BSI, DIN, GB, IS, JIS and KS, as SolidWorks'
+//! Toolbox has them. Each is made as a part with
 //! ordinary features, simplified as Toolbox makes them: smooth shanks with
 //! a cosmetic thread.
 //!
@@ -31,29 +32,78 @@ pub enum Kind {
     BallBearing,
 }
 
-/// The family of standards: metric, or inch.
+/// The standard a piece is made to. ANSI (inch) is the only inch one; the
+/// others are metric, in the ISO sizes, each with its own numbers (and DIN,
+/// JIS and KS with their own hexagons).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Standard {
     #[default]
     Iso,
     Ansi,
+    AnsiMetric,
+    As,
+    Bsi,
+    Din,
+    Gb,
+    Is,
+    Jis,
+    Ks,
 }
 
 impl Standard {
-    pub const ALL: [Standard; 2] = [Standard::Iso, Standard::Ansi];
+    /// In the order of the list in the pane.
+    pub const ALL: [Standard; 10] = [Standard::Ansi, Standard::AnsiMetric, Standard::As, Standard::Bsi, Standard::Din, Standard::Gb, Standard::Is, Standard::Iso, Standard::Jis, Standard::Ks];
 
     pub fn label(self) -> &'static str {
         match self {
-            Standard::Iso => "ISO (metric)",
-            Standard::Ansi => "ANSI (inch)",
+            Standard::Iso => "ISO",
+            Standard::Ansi => "ANSI Inch",
+            Standard::AnsiMetric => "ANSI Metric",
+            Standard::As => "AS",
+            Standard::Bsi => "BSI",
+            Standard::Din => "DIN",
+            Standard::Gb => "GB",
+            Standard::Is => "IS",
+            Standard::Jis => "JIS",
+            Standard::Ks => "KS",
         }
     }
 
-    /// "iso", "metric", "ansi", "inch".
+    /// Where it comes from, for a tooltip.
+    pub fn about(self) -> &'static str {
+        match self {
+            Standard::Iso => "International (metric)",
+            Standard::Ansi => "American, inch sizes (ASME)",
+            Standard::AnsiMetric => "American, metric sizes (ASME ...M)",
+            Standard::As => "Australian (metric)",
+            Standard::Bsi => "British (metric)",
+            Standard::Din => "German (metric)",
+            Standard::Gb => "Chinese (metric)",
+            Standard::Is => "Indian (metric)",
+            Standard::Jis => "Japanese (metric)",
+            Standard::Ks => "Korean (metric)",
+        }
+    }
+
+    /// Inch sizes.
+    pub fn inch(self) -> bool {
+        self == Standard::Ansi
+    }
+
+    /// "iso", "metric", "ansi", "inch", "din", "jis", "ansi metric"...
     pub fn parse(text: &str) -> Option<Standard> {
-        match text.trim().to_lowercase().as_str() {
-            "iso" | "metric" | "mm" | "din" => Some(Standard::Iso),
-            "ansi" | "asme" | "inch" | "in" | "imperial" | "unc" => Some(Standard::Ansi),
+        let t = text.trim().to_lowercase().replace(['_', '-'], " ");
+        match t.as_str() {
+            "iso" | "metric" | "mm" => Some(Standard::Iso),
+            "ansi" | "asme" | "inch" | "in" | "imperial" | "unc" | "ansi inch" => Some(Standard::Ansi),
+            "ansi metric" | "asme metric" | "ansimetric" => Some(Standard::AnsiMetric),
+            "as" | "australian" => Some(Standard::As),
+            "bsi" | "bs" | "british" => Some(Standard::Bsi),
+            "din" | "german" => Some(Standard::Din),
+            "gb" | "gb/t" | "chinese" => Some(Standard::Gb),
+            "is" | "indian" => Some(Standard::Is),
+            "jis" | "japanese" => Some(Standard::Jis),
+            "ks" | "korean" => Some(Standard::Ks),
             _ => None,
         }
     }
@@ -120,9 +170,22 @@ impl Kind {
         self.standard_in(Standard::Iso)
     }
 
+    /// Its number in a standard; ISO's where that standard has none.
     pub fn standard_in(self, st: Standard) -> &'static str {
-        if st == Standard::Ansi {
-            return match self {
+        self.number_in(st).unwrap_or_else(|| self.iso_number())
+    }
+
+    /// Made to this standard: it has a number in it.
+    pub fn made_in(self, st: Standard) -> bool {
+        self.number_in(st).is_some()
+    }
+
+    /// Its number in a standard, if that standard has the kind.
+    pub fn number_in(self, st: Standard) -> Option<&'static str> {
+        use Kind::*;
+        let n = match st {
+            Standard::Iso => self.iso_number(),
+            Standard::Ansi => match self {
                 Kind::SocketHeadCapScrew | Kind::ButtonHeadScrew | Kind::CountersunkScrew | Kind::SetScrew => "ASME B18.3",
                 Kind::HexBolt | Kind::HexScrew => "ASME B18.2.1",
                 Kind::HexNut => "ASME B18.2.2",
@@ -131,8 +194,104 @@ impl Kind {
                 Kind::LargeWasher => "ASME B18.22.1 Wide",
                 Kind::DowelPin => "ASME B18.8.2",
                 Kind::BallBearing => "ABMA 12 (inch)",
-            };
-        }
+            },
+            Standard::AnsiMetric => match self {
+                SocketHeadCapScrew => "ASME B18.3.1M",
+                ButtonHeadScrew => "ASME B18.3.4M",
+                CountersunkScrew => "ASME B18.3.5M",
+                HexBolt => "ASME B18.2.3.5M",
+                HexScrew => "ASME B18.2.3.1M",
+                SetScrew => "ASME B18.3.6M",
+                HexNut => "ASME B18.2.4.1M",
+                LockNut => "ASME B18.16.3M",
+                Washer => "ASME B18.22M",
+                LargeWasher => return None,
+                DowelPin => "ASME B18.8.5M",
+                BallBearing => "ABMA 20",
+            },
+            Standard::As => match self {
+                SocketHeadCapScrew => "AS 1420",
+                HexBolt => "AS 1111.1",
+                HexScrew => "AS 1111.2",
+                HexNut => "AS 1112.1",
+                Washer => "AS 1237.1",
+                _ => return None,
+            },
+            Standard::Bsi => match self {
+                SocketHeadCapScrew => "BS EN ISO 4762",
+                ButtonHeadScrew => "BS EN ISO 7380-1",
+                CountersunkScrew => "BS EN ISO 10642",
+                HexBolt => "BS EN ISO 4014",
+                HexScrew => "BS EN ISO 4017",
+                SetScrew => "BS EN ISO 4026",
+                HexNut => "BS EN ISO 4032",
+                LockNut => "BS EN ISO 10511",
+                Washer => "BS EN ISO 7089",
+                LargeWasher => "BS EN ISO 7093-1",
+                DowelPin => "BS EN ISO 8734",
+                BallBearing => "BS ISO 15",
+            },
+            Standard::Din => match self {
+                SocketHeadCapScrew => "DIN 912",
+                ButtonHeadScrew => return None,
+                CountersunkScrew => "DIN 7991",
+                HexBolt => "DIN 931",
+                HexScrew => "DIN 933",
+                SetScrew => "DIN 913",
+                HexNut => "DIN 934",
+                LockNut => "DIN 985",
+                Washer => "DIN 125-A",
+                LargeWasher => "DIN 9021",
+                DowelPin => "DIN 6325",
+                BallBearing => "DIN 625",
+            },
+            Standard::Gb => match self {
+                SocketHeadCapScrew => "GB/T 70.1",
+                ButtonHeadScrew => "GB/T 70.2",
+                CountersunkScrew => "GB/T 70.3",
+                HexBolt => "GB/T 5782",
+                HexScrew => "GB/T 5783",
+                SetScrew => "GB/T 77",
+                HexNut => "GB/T 6170",
+                LockNut => "GB/T 889.1",
+                Washer => "GB/T 97.1",
+                LargeWasher => "GB/T 96.1",
+                DowelPin => "GB/T 119.2",
+                BallBearing => "GB/T 276",
+            },
+            Standard::Is => match self {
+                SocketHeadCapScrew => "IS 2269",
+                HexBolt => "IS 1364-1",
+                HexScrew => "IS 1364-2",
+                HexNut => "IS 1364-3",
+                Washer => "IS 2016",
+                _ => return None,
+            },
+            Standard::Jis => match self {
+                SocketHeadCapScrew => "JIS B 1176",
+                ButtonHeadScrew => "JIS B 1174",
+                CountersunkScrew => "JIS B 1194",
+                HexBolt | HexScrew => "JIS B 1180",
+                SetScrew => "JIS B 1177",
+                HexNut => "JIS B 1181",
+                LockNut => return None,
+                Washer | LargeWasher => "JIS B 1256",
+                DowelPin => "JIS B 1354",
+                BallBearing => "JIS B 1521",
+            },
+            Standard::Ks => match self {
+                SocketHeadCapScrew => "KS B 1003",
+                HexBolt | HexScrew => "KS B 1002",
+                HexNut => "KS B 1012",
+                Washer => "KS B 1326",
+                BallBearing => "KS B 2023",
+                _ => return None,
+            },
+        };
+        Some(n)
+    }
+
+    fn iso_number(self) -> &'static str {
         match self {
             Kind::SocketHeadCapScrew => "ISO 4762",
             Kind::ButtonHeadScrew => "ISO 7380",
@@ -154,7 +313,7 @@ impl Kind {
     pub fn parse(text: &str) -> Option<Kind> {
         let t = text.trim().to_lowercase().replace(['_', '-'], " ");
         let t = t.trim();
-        let exact = Kind::ALL.iter().copied().find(|k| k.label().to_lowercase() == t || k.standard().to_lowercase() == t || format!("{k:?}").to_lowercase() == t.replace(' ', ""));
+        let exact = Kind::ALL.iter().copied().find(|k| k.label().to_lowercase() == t || Standard::ALL.iter().any(|s| k.number_in(*s).is_some_and(|n| n.to_lowercase() == t)) || format!("{k:?}").to_lowercase() == t.replace(' ', ""));
         // Inch names: flat head socket cap screw, hex cap screw, fender washer.
         let exact = exact.or(match t {
             "flat head socket cap screw" | "flat head screw" | "flat head" => Some(Kind::CountersunkScrew),
@@ -207,7 +366,7 @@ impl Kind {
 
     /// Sizes of one standard.
     pub fn sizes_in(self, st: Standard) -> Vec<&'static str> {
-        let inch = st == Standard::Ansi;
+        let inch = st.inch();
         match self {
             Kind::DowelPin => pins(inch).map(|p| p.0).collect(),
             Kind::BallBearing => bearings(inch).map(|b| b.0).collect(),
@@ -361,6 +520,10 @@ pub struct Spec {
     pub size: String,
     #[serde(default)]
     pub length: f64,
+    /// A metric standard other than ISO it is made to (DIN 912...). None:
+    /// ISO, or ANSI for inch sizes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<Standard>,
 }
 
 /// A thread size of either standard, in mm.
@@ -405,7 +568,22 @@ pub fn inch_text(mm: f64) -> String {
 
 impl Spec {
     pub fn new(kind: Kind, size: &str, length: f64) -> Spec {
-        Spec { kind, size: size.trim().to_string(), length: if kind.has_length() { length } else { 0.0 } }
+        Spec { kind, size: size.trim().to_string(), length: if kind.has_length() { length } else { 0.0 }, standard: None }
+    }
+
+    /// The same, made to this standard (only a metric one other than ISO
+    /// is kept: inch sizes are ANSI by themselves).
+    pub fn in_std(mut self, st: Standard) -> Spec {
+        self.standard = (!matches!(st, Standard::Iso | Standard::Ansi) && !is_inch(&self.size)).then_some(st);
+        self
+    }
+
+    /// The same, of the standard asked for, if any.
+    pub fn in_std_opt(self, st: Option<Standard>) -> Spec {
+        match st {
+            Some(st) => self.in_std(st),
+            None => self,
+        }
     }
 
     /// The usual metric piece of a kind: a middle size, a middle length.
@@ -414,32 +592,78 @@ impl Spec {
     }
 
     pub fn default_in(kind: Kind, st: Standard) -> Spec {
-        let size = match (kind, st) {
-            (Kind::BallBearing, Standard::Iso) => "608",
-            (Kind::DowelPin, Standard::Iso) => "5",
-            (_, Standard::Iso) => "M5",
-            (Kind::BallBearing, Standard::Ansi) => "R8",
-            (Kind::DowelPin, Standard::Ansi) => "1/4",
-            (_, Standard::Ansi) => "1/4-20",
+        let size = match (kind, st.inch()) {
+            (Kind::BallBearing, false) => "608",
+            (Kind::DowelPin, false) => "5",
+            (_, false) => "M5",
+            (Kind::BallBearing, true) => "R8",
+            (Kind::DowelPin, true) => "1/4",
+            (_, true) => "1/4-20",
         };
         let sizes = kind.sizes_in(st);
         let size = if sizes.contains(&size) { size } else { sizes[0] };
         let lengths = Spec::new(kind, size, 0.0).lengths();
         let length = lengths.iter().copied().find(|l| *l >= 16.0).or(lengths.last().copied()).unwrap_or(0.0);
-        Spec::new(kind, size, length)
+        Spec::new(kind, size, length).in_std(st)
     }
 
-    /// Metric or inch, by its size.
+    /// The standard it is made to: ANSI by an inch size, else the metric
+    /// one it was made to (ISO when none).
     pub fn standard(&self) -> Standard {
-        if is_inch(&self.size) { Standard::Ansi } else { Standard::Iso }
+        if is_inch(&self.size) { Standard::Ansi } else { self.standard.unwrap_or(Standard::Iso) }
+    }
+
+    /// Its thread size, with what its standard makes differently: the
+    /// hexagons of DIN, JIS and KS (M10 17, M12 19 across flats, where ISO
+    /// has 16 and 18), the heads of DIN 931/933 and the nuts of DIN 934.
+    fn m(&self) -> Option<Metric> {
+        let mut m = metric(&self.size)?;
+        let st = self.standard();
+        if matches!(st, Standard::Din | Standard::Jis | Standard::Ks) {
+            let s = match m.name {
+                "M10" => 17.0,
+                "M12" => 19.0,
+                _ => 0.0,
+            };
+            if s > 0.0 {
+                m.hex[0] = s;
+                m.nut[0] = s;
+            }
+        }
+        if st == Standard::Din {
+            let k = match m.name {
+                "M8" => 5.5,
+                "M10" => 7.0,
+                "M12" => 8.0,
+                "M20" => 13.0,
+                _ => m.hex[1],
+            };
+            if m.hex[0] > 0.0 {
+                m.hex[1] = k;
+            }
+            let h = match m.name {
+                "M2" => 1.6,
+                "M2.5" => 2.0,
+                "M3" => 2.4,
+                "M4" => 3.2,
+                "M5" => 4.0,
+                "M6" => 5.0,
+                "M8" => 6.5,
+                "M10" => 8.0,
+                "M12" => 10.0,
+                "M16" => 13.0,
+                "M20" => 16.0,
+                "M24" => 19.0,
+                _ => m.nut[1],
+            };
+            m.nut[1] = h;
+        }
+        Some(m)
     }
 
     /// A length as its standard writes it: "16 mm", "1-1/4 in".
     pub fn length_text(&self, l: f64) -> String {
-        match self.standard() {
-            Standard::Iso => format!("{} mm", fmt(l)),
-            Standard::Ansi => format!("{} in", inch_text(l)),
-        }
+        if self.standard().inch() { format!("{} in", inch_text(l)) } else { format!("{} mm", fmt(l)) }
     }
 
     /// Nominal diameter: of the thread, the pin, or the bearing's bore.
@@ -447,7 +671,7 @@ impl Spec {
         match self.kind {
             Kind::DowelPin => pin(&self.size).unwrap_or(0.0),
             Kind::BallBearing => bearing(&self.size).map_or(0.0, |b| b.1),
-            _ => metric(&self.size).map_or(0.0, |m| m.d),
+            _ => self.m().map_or(0.0, |m| m.d),
         }
     }
 
@@ -471,7 +695,7 @@ impl Spec {
             Kind::DowelPin => ((2.0 * d).max(4.0), (10.0 * d).min(100.0)),
             _ => (0.0, 0.0),
         };
-        let all: Vec<f64> = if self.standard() == Standard::Ansi { LENGTHS_INCH.iter().map(|l| l * MM).collect() } else { LENGTHS.to_vec() };
+        let all: Vec<f64> = if self.standard().inch() { LENGTHS_INCH.iter().map(|l| l * MM).collect() } else { LENGTHS.to_vec() };
         all.into_iter().filter(|l| *l >= lo - 1e-9 && *l <= hi + 1e-9).collect()
     }
 
@@ -490,9 +714,9 @@ impl Spec {
     /// "Socket Head Cap Screw ISO 4762 M5 x 16", "... ASME B18.3 1/4-20 x 1".
     pub fn name(&self) -> String {
         let st = self.standard();
-        let long = |l: f64| if st == Standard::Ansi { inch_text(l) } else { fmt(l) };
+        let long = |l: f64| if st.inch() { inch_text(l) } else { fmt(l) };
         let size = match self.kind {
-            Kind::DowelPin if st == Standard::Iso => format!("{} x {}", fmt(self.diameter()), fmt(self.length)),
+            Kind::DowelPin if !st.inch() => format!("{} x {}", fmt(self.diameter()), fmt(self.length)),
             _ if self.kind.has_length() => format!("{} x {}", self.size, long(self.length)),
             _ => self.size.clone(),
         };
@@ -502,7 +726,7 @@ impl Spec {
     /// Half the angle of a countersunk head: 45° (ISO, 90°) or 41° (inch,
     /// 82°).
     fn csk_half(&self) -> f64 {
-        if self.standard() == Standard::Ansi { 41f64.to_radians() } else { 45f64.to_radians() }
+        if self.standard().inch() { 41f64.to_radians() } else { 45f64.to_radians() }
     }
 
     /// The height of a countersunk head.
@@ -528,7 +752,7 @@ impl Spec {
 
     /// The hole through a nut or washer.
     pub fn hole(&self) -> f64 {
-        let m = metric(&self.size);
+        let m = self.m();
         match self.kind {
             Kind::Washer => m.map_or(0.0, |m| m.washer[0]),
             Kind::LargeWasher => m.map_or(0.0, |m| m.large[0]),
@@ -539,7 +763,7 @@ impl Spec {
     /// How tall it stands on its seat: a nut, a washer, a bearing; the head
     /// of a screw.
     pub fn height(&self) -> f64 {
-        let Some(m) = metric(&self.size) else {
+        let Some(m) = self.m() else {
             return bearing(&self.size).map_or(0.0, |b| b.3);
         };
         match self.kind {
@@ -556,7 +780,7 @@ impl Spec {
 
     /// The largest diameter on the seat (head, nut across corners, washer).
     pub fn outside(&self) -> f64 {
-        let Some(m) = metric(&self.size) else {
+        let Some(m) = self.m() else {
             return bearing(&self.size).map_or(self.diameter(), |b| b.2);
         };
         match self.kind {
@@ -581,7 +805,7 @@ impl Spec {
         let chamfer = |d: f64| (0.08 * d).clamp(0.15, 1.5);
         match self.kind {
             Kind::SocketHeadCapScrew => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let [dk, k, s, t] = m.shcs;
                 let e = (0.06 * dk).max(0.2);
                 let thread = self.thread_from(l);
@@ -593,7 +817,7 @@ impl Spec {
                 b.look(black(), Some((-l + thread / 2.0, rt)), m.pitch);
             }
             Kind::ButtonHeadScrew => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let [dk, k, s, t] = m.button;
                 let thread = self.thread_from(l);
                 let rt = self.thread_radius();
@@ -602,7 +826,7 @@ impl Spec {
                 b.look(black(), Some((-l + thread / 2.0, rt)), m.pitch);
             }
             Kind::CountersunkScrew => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let [dk, s, t] = m.csk;
                 let k = self.csk_height();
                 let thread = self.thread_from(l - k);
@@ -619,7 +843,7 @@ impl Spec {
                 b.look(black(), Some((-l + thread / 2.0, rt)), m.pitch);
             }
             Kind::HexBolt | Kind::HexScrew => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let [s, k] = m.hex;
                 let thread = if self.kind == Kind::HexScrew { l } else { self.thread_from(l) };
                 let rt = self.thread_radius();
@@ -631,7 +855,7 @@ impl Spec {
                 b.look(zinc(), Some((-l + thread / 2.0, rt)), m.pitch);
             }
             Kind::SetScrew => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let [s, t] = m.set;
                 let c = chamfer(d);
                 let point = (0.25 * d).max(0.3);
@@ -641,7 +865,7 @@ impl Spec {
                 b.look(black(), Some((-l / 2.0, rt)), m.pitch);
             }
             Kind::HexNut | Kind::LockNut => {
-                let m = metric(&self.size).unwrap();
+                let m = self.m().unwrap();
                 let s = m.nut[0];
                 let h = if self.kind == Kind::LockNut { m.nut[1] * 0.85 } else { m.nut[1] };
                 b.hexagon(s, Some(d), 0.0, h);
@@ -760,7 +984,7 @@ impl Spec {
             None => (0.0, 0.0),
         };
         let inch: Vec<bool> = match st {
-            Some(s) => vec![s == Standard::Ansi],
+            Some(s) => vec![s.inch()],
             None => vec![false, true],
         };
         let best = |v: Vec<(String, f64)>| v.into_iter().min_by(|a, b| a.1.total_cmp(&b.1));
@@ -780,7 +1004,7 @@ impl Spec {
 
     pub fn bearing_for_shaft_in(shaft: f64, st: Option<Standard>) -> Option<(String, f64)> {
         let inch: Vec<bool> = match st {
-            Some(s) => vec![s == Standard::Ansi],
+            Some(s) => vec![s.inch()],
             None => vec![false, true],
         };
         inch.iter().flat_map(|i| bearings(*i)).map(|b| (b.0.to_string(), (b.1 - shaft).abs())).min_by(|a, b| a.1.total_cmp(&b.1))
@@ -987,5 +1211,60 @@ impl Builder {
 
     fn paint_face(&mut self, f: FaceRef, look: Appearance) {
         self.doc.paints.push(Paint { on: Target::Face(f), look });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_standard_has_its_numbers_and_sizes() {
+        for st in Standard::ALL {
+            let kinds: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.made_in(st)).collect();
+            // Enough for a bolted joint in each.
+            for k in [Kind::SocketHeadCapScrew, Kind::HexScrew, Kind::HexNut, Kind::Washer] {
+                assert!(kinds.contains(&k), "{st:?} {k:?}");
+            }
+            for k in kinds {
+                let s = Spec::default_in(k, st);
+                assert_eq!(s.standard(), st, "{st:?} {k:?}");
+                assert!(s.valid().is_ok(), "{st:?} {k:?} {:?}", s.valid());
+                assert!(s.name().contains(k.standard_in(st)), "{}", s.name());
+                assert!(s.document().is_ok(), "{}", s.name());
+                assert!(!k.sizes_in(st).is_empty());
+            }
+            assert_eq!(Standard::parse(st.label()), Some(st));
+        }
+        assert_eq!(Spec::default_in(Kind::SocketHeadCapScrew, Standard::Din).name(), "Socket Head Cap Screw DIN 912 M5 x 16");
+        assert_eq!(Spec::default_in(Kind::HexNut, Standard::Gb).name(), "Hex Nut GB/T 6170 M5");
+        assert!(!Kind::ButtonHeadScrew.made_in(Standard::Din));
+        assert_eq!(Kind::parse("DIN 912"), Some(Kind::SocketHeadCapScrew));
+        assert_eq!(Kind::parse("jis b 1181"), Some(Kind::HexNut));
+    }
+
+    #[test]
+    fn din_and_jis_hexagons_are_their_own() {
+        let iso = Spec::new(Kind::HexNut, "M10", 0.0);
+        let din = iso.clone().in_std(Standard::Din);
+        let jis = iso.clone().in_std(Standard::Jis);
+        let flats = |s: &Spec| s.outside() * 30f64.to_radians().cos();
+        assert!((flats(&iso) - 16.0).abs() < 1e-9);
+        assert!((flats(&din) - 17.0).abs() < 1e-9);
+        assert!((flats(&jis) - 17.0).abs() < 1e-9);
+        // DIN 934 nuts are 0.8 d high; ISO 4032 ones higher.
+        assert!((din.height() - 8.0).abs() < 1e-9 && iso.height() > 8.0);
+        assert!((jis.height() - iso.height()).abs() < 1e-9);
+        // The same size of two standards is two parts.
+        assert_ne!(iso, din);
+        // Inch sizes stay ANSI whatever standard is asked.
+        assert_eq!(Spec::new(Kind::HexNut, "1/4-20", 0.0).in_std(Standard::Din).standard(), Standard::Ansi);
+        // Sized for a hole in a metric standard: metric sizes only.
+        assert_eq!(Spec::size_for_hole_in(Kind::SocketHeadCapScrew, 6.6, Some(Standard::Jis)).unwrap().0, "M6");
+        // Saved before there were standards: ISO, and saved the same way.
+        let old: Spec = serde_json::from_str(r#"{"kind": "HexNut", "size": "M10"}"#).unwrap();
+        assert_eq!(old.standard(), Standard::Iso);
+        assert!(!serde_json::to_string(&old).unwrap().contains("standard"));
+        assert!(serde_json::to_string(&din).unwrap().contains("Din"));
     }
 }
