@@ -1486,7 +1486,7 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
     assert!((crate::units::parse(&text).unwrap() - old).abs() < 1e-6 && text != format!("{old}"), "{text}");
     assert!((crate::units::parse("2").unwrap() - 50.8).abs() < 1e-9 && (crate::units::parse("30mm").unwrap() - 30.0).abs() < 1e-9);
     // Angles have no length unit.
-    assert_eq!(crate::scene::fmt_dim(&mendy_document::sketch::Constraint::Angle { l1: 0, l2: 1, value: 0.5 }, 28.65), "28.65°");
+    assert_eq!(crate::scene::fmt_dim(&mendy_document::sketch::Constraint::Angle { l1: 0, l2: 1, value: 0.5, flip: false }, 28.65), "28.65°");
     // In the file, with the part; old files are in mm.
     let text = r.cad().doc.to_json();
     assert_eq!(Document::from_json(&text).unwrap().units.system(), "IPS");
@@ -3441,6 +3441,44 @@ fn spline_edges_are_converted_and_followed() {
     assert!((r.cad().out.volume - v * 1.25).abs() < v * 0.01, "{} vs {}", r.cad().out.volume, v * 1.25);
 }
 
+/// The angle between two lines that is measured is the one the label lies
+/// in (#19), whichever way the lines were drawn, and it drives as shown.
+#[test]
+fn an_angle_is_measured_where_its_label_is() {
+    for (way1, way2) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut s = Sketch::new();
+        let o = s.add_point(DVec2::ZERO);
+        let p = s.add_point(DVec2::new(40., 0.));
+        let q = s.add_point(DVec2::from_angle(50f64.to_radians()) * 40.0);
+        let line = |s: &mut Sketch, a: usize, b: usize, back: bool| if back { s.add_line(b, a, false) } else { s.add_line(a, b, false) };
+        let l1 = line(&mut s, o, p, way1);
+        let l2 = line(&mut s, o, q, way2);
+        for (at, want) in [(25f64, 50f64), (115., 130.), (205., 50.), (295., 130.)] {
+            let label = DVec2::from_angle(at.to_radians()) * 15.0;
+            for picks in [[Sel::SkEntity(l1), Sel::SkEntity(l2)], [Sel::SkEntity(l2), Sel::SkEntity(l1)]] {
+                let c = sketch_mode::dim_for(&s, &picks, label).unwrap();
+                let v = c.display_value().unwrap();
+                assert!((v - want).abs() < 1e-9, "{way1} {way2} at {at}: {v}");
+                // The arc is drawn there as well.
+                let g = crate::scene::dim_geometry(&s, &c, label).unwrap();
+                assert!(g.lines.iter().any(|(a, b)| ((*a + *b) / 2.0).distance(label) < 1.0), "{way1} {way2} at {at}: the arc is elsewhere");
+            }
+        }
+        // 130 made 100: the lines end up 80 apart.
+        let c = sketch_mode::dim_for(&s, &[Sel::SkEntity(l1), Sel::SkEntity(l2)], DVec2::new(-5., 15.)).unwrap();
+        s.add_constraint(Constraint::FixPoint(o, DVec2::ZERO), DVec2::ZERO);
+        s.add_constraint(Constraint::FixPoint(p, DVec2::new(40., 0.)), DVec2::ZERO);
+        let id = s.add_constraint(c, DVec2::new(-5., 15.));
+        s.constraints[id].kind.set_display_value(100.0);
+        assert!(s.solve());
+        assert!((s.p(q).to_angle().to_degrees() - 80.0).abs() < 1e-6, "{}", s.p(q));
+    }
+    // Files from before say nothing of it, and neither do plain ones.
+    let c: Constraint = serde_json::from_str(r#"{"Angle":{"l1":1,"l2":2,"value":0.5}}"#).unwrap();
+    assert!(matches!(c, Constraint::Angle { flip: false, .. }));
+    assert!(!serde_json::to_string(&c).unwrap().contains("flip"));
+}
+
 /// A dimension clicked while another's Modify box is open gives its value,
 /// an angle only to an angle.
 #[test]
@@ -3451,7 +3489,7 @@ fn modify_box_copies_a_clicked_dimension() {
     let b = s.add_line(p[1], p[2], false);
     s.add_constraint(Constraint::Distance { a: p[0], b: p[1], value: 30., orient: DistOrient::Aligned }, DVec2::ZERO);
     s.add_constraint(Constraint::Distance { a: p[1], b: p[2], value: 20., orient: DistOrient::Aligned }, DVec2::ZERO);
-    let ang = s.add_constraint(Constraint::Angle { l1: a, l2: b, value: std::f64::consts::FRAC_PI_2 }, DVec2::ZERO);
+    let ang = s.add_constraint(Constraint::Angle { l1: a, l2: b, value: std::f64::consts::FRAC_PI_2, flip: false }, DVec2::ZERO);
     let dims: Vec<usize> = s.live_constraints().filter(|c| c.1.kind.is_dimension()).map(|c| c.0).collect();
     let (d30, d20) = (dims[0], dims[1]);
     assert_eq!(sketch_mode::copied_value(&s, d30, d20).as_deref(), Some("20"));

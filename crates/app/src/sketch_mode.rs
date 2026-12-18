@@ -2183,7 +2183,15 @@ pub fn dim_for(sk: &Sketch, picks: &[Sel], label: DVec2) -> Option<Constraint> {
                         let (p, _) = line_pts(l2)?;
                         Constraint::PointLineDistance { p, line: l1, value: 0.0 }
                     } else {
-                        Constraint::Angle { l1, l2, value: 0.0 }
+                        // Where the label is says which of the angles between
+                        // the lines is meant: along both of them, or back
+                        // along one.
+                        let (a, _) = line_pts(l1)?;
+                        let (c, _) = line_pts(l2)?;
+                        let at = sk.p(a) + u * ((sk.p(c) - sk.p(a)).perp_dot(v) / u.perp_dot(v));
+                        let to = label - at;
+                        let flip = to.perp_dot(v) * u.perp_dot(to) < 0.0;
+                        Constraint::Angle { l1, l2, value: 0.0, flip }
                     }
                 }
                 (Some(l), None) => Constraint::PointLineDistance { p: point_of(y)?, line: l, value: 0.0 },

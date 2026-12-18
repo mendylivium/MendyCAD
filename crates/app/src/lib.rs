@@ -9,6 +9,7 @@ mod commands;
 mod compact;
 mod config_ui;
 mod contours;
+mod cursor;
 mod donate;
 mod drawing;
 mod equations_ui;

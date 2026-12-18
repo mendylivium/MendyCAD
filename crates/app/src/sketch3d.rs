@@ -36,6 +36,25 @@ pub enum Tool3 {
 }
 
 impl Tool3 {
+    pub fn icon(self) -> Option<crate::icons::Icon> {
+        use crate::icons::Icon;
+        Some(match self {
+            Tool3::Select => return None,
+            Tool3::Line => Icon::Line,
+            Tool3::Centerline => Icon::Centerline,
+            Tool3::Spline => Icon::Spline,
+            Tool3::Point => Icon::Point,
+            Tool3::Dim => Icon::SmartDim,
+            Tool3::Arc => Icon::Arc,
+            Tool3::TangentArc => Icon::TangentArc,
+            Tool3::Arc3 => Icon::Arc3,
+            Tool3::Circle => Icon::Circle,
+            Tool3::Trim => Icon::Trim,
+            Tool3::Extend => Icon::Extend,
+            Tool3::Convert => Icon::Convert,
+            Tool3::Intersect => Icon::Curve,
+        })
+    }
     /// Tools that put points in space (and show the space plane).
     fn draws(self) -> bool {
         matches!(self, Tool3::Line | Tool3::Centerline | Tool3::Spline | Tool3::Point | Tool3::Arc | Tool3::TangentArc | Tool3::Arc3 | Tool3::Circle)
@@ -1310,23 +1329,23 @@ pub fn panel(ui: &mut egui::Ui, u: &mut Ui3, e: &mut Extra) {
     group_opt(ui, "Tools", |ui| {
         ui.horizontal_wrapped(|ui| {
             use crate::icons::Icon;
-            for (t, icon, tip) in [
-                (Tool3::Select, Icon::Move, "Select, and drag points and lines"),
-                (Tool3::Line, Icon::Line, "Line (L): click points; double-click or Esc ends the chain"),
-                (Tool3::Centerline, Icon::Centerline, "Centerline: held by relations, not part of the path"),
-                (Tool3::Arc, Icon::Arc, "Centerpoint Arc: the center, the start, then the end"),
-                (Tool3::TangentArc, Icon::TangentArc, "Tangent Arc: the end of a line or arc, then the end of the arc"),
-                (Tool3::Arc3, Icon::Arc3, "3 Point Arc: the start, the end, then a point on it"),
-                (Tool3::Circle, Icon::Circle, "Circle: the center, then the radius"),
-                (Tool3::Spline, Icon::Spline, "Spline: click its points; double-click or Esc ends it"),
-                (Tool3::Point, Icon::Point, "Point"),
-                (Tool3::Dim, Icon::SmartDim, "Smart Dimension: a line, an arc or circle, two points, or two lines"),
-                (Tool3::Trim, Icon::Trim, "Trim Entities: click the piece to cut off up to what crosses it"),
-                (Tool3::Extend, Icon::Extend, "Extend Entities: click a line or arc near the end to run on"),
-                (Tool3::Convert, Icon::Convert, "Convert Entities: model edges (or a face's edges), fixed where they are"),
-                (Tool3::Intersect, Icon::Curve, "Intersection Curve: a plane or flat face; curves where it cuts the model"),
+            for (t, tip) in [
+                (Tool3::Select, "Select, and drag points and lines"),
+                (Tool3::Line, "Line (L): click points; double-click or Esc ends the chain"),
+                (Tool3::Centerline, "Centerline: held by relations, not part of the path"),
+                (Tool3::Arc, "Centerpoint Arc: the center, the start, then the end"),
+                (Tool3::TangentArc, "Tangent Arc: the end of a line or arc, then the end of the arc"),
+                (Tool3::Arc3, "3 Point Arc: the start, the end, then a point on it"),
+                (Tool3::Circle, "Circle: the center, then the radius"),
+                (Tool3::Spline, "Spline: click its points; double-click or Esc ends it"),
+                (Tool3::Point, "Point"),
+                (Tool3::Dim, "Smart Dimension: a line, an arc or circle, two points, or two lines"),
+                (Tool3::Trim, "Trim Entities: click the piece to cut off up to what crosses it"),
+                (Tool3::Extend, "Extend Entities: click a line or arc near the end to run on"),
+                (Tool3::Convert, "Convert Entities: model edges (or a face's edges), fixed where they are"),
+                (Tool3::Intersect, "Intersection Curve: a plane or flat face; curves where it cuts the model"),
             ] {
-                if crate::icons::icon_button(ui, icon, 26.0, None, u.tool == t, true, tip).clicked() {
+                if crate::icons::icon_button(ui, t.icon().unwrap_or(Icon::Move), 26.0, None, u.tool == t, true, tip).clicked() {
                     u.tool = t;
                     u.last = None;
                     u.dim.clear();

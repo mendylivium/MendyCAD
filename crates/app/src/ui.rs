@@ -327,6 +327,9 @@ pub fn ui_system(
     let pos = ctx.pointer_latest_pos();
     let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(is_ui_layer);
     layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || cad.donate || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
+    if !layout.pointer_over_ui && !recording && touch.gesture.is_none() {
+        crate::cursor::badge(&ctx, &cad, vp);
+    }
     // A tree row pointed at before: the pointer is now elsewhere off the
     // view, and the sketch it lit goes dark again.
     let tree_hover = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("tree_hover"))).unwrap_or(false);
@@ -1198,6 +1201,35 @@ fn xform_icon(k: Xform) -> Icon {
         Xform::Linear => Icon::LinearPattern,
         Xform::Circular => Icon::CircularPattern,
     }
+}
+
+/// A sketch tool's title and icon; none for plain selecting.
+pub(crate) fn tool_name(tool: SketchTool) -> Option<(&'static str, Icon)> {
+    Some(match tool {
+        SketchTool::Line => ("Insert Line", Icon::Line),
+        SketchTool::Centerline => ("Insert Centerline", Icon::Centerline),
+        SketchTool::Circle => ("Circle", Icon::Circle),
+        SketchTool::Arc => ("Arc", Icon::Arc),
+        SketchTool::CornerRect => ("Rectangle", Icon::Rect),
+        SketchTool::CenterRect => ("Rectangle", Icon::CenterRect),
+        SketchTool::Point => ("Point", Icon::Point),
+        SketchTool::SmartDim => ("Dimension", Icon::SmartDim),
+        SketchTool::Trim => ("Trim", Icon::Trim),
+        SketchTool::TangentArc => ("Arc", Icon::TangentArc),
+        SketchTool::Fillet => ("Sketch Fillet", Icon::SkFillet),
+        SketchTool::Offset => ("Offset Entities", Icon::Offset),
+        SketchTool::Convert => ("Convert Entities", Icon::Convert),
+        SketchTool::Text => ("Sketch Text", Icon::Text),
+        SketchTool::Slot => ("Slot", Icon::Slot),
+        SketchTool::Mirror => ("Mirror", Icon::Mirror),
+        SketchTool::Shape(k) => (k.label(), shape_icon(k)),
+        SketchTool::Chamfer => ("Sketch Chamfer", Icon::Chamfer),
+        SketchTool::Extend => ("Extend", Icon::Extend),
+        SketchTool::SplitEnt => ("Split Entities", Icon::Split),
+        SketchTool::Xform(k) => (tool.label(), xform_icon(k)),
+        SketchTool::Spline => ("Spline", Icon::Spline),
+        SketchTool::Select => return None,
+    })
 }
 
 fn toggle_construction(cad: &mut Cad) {
@@ -4217,28 +4249,6 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
     };
     // Title: the tool, or what is selected ("Line Properties").
     let (title, icon) = match sess.tool {
-        SketchTool::Line => ("Insert Line", Icon::Line),
-        SketchTool::Centerline => ("Insert Centerline", Icon::Centerline),
-        SketchTool::Circle => ("Circle", Icon::Circle),
-        SketchTool::Arc => ("Arc", Icon::Arc),
-        SketchTool::CornerRect => ("Rectangle", Icon::Rect),
-        SketchTool::CenterRect => ("Rectangle", Icon::CenterRect),
-        SketchTool::Point => ("Point", Icon::Point),
-        SketchTool::SmartDim => ("Dimension", Icon::SmartDim),
-        SketchTool::Trim => ("Trim", Icon::Trim),
-        SketchTool::TangentArc => ("Arc", Icon::TangentArc),
-        SketchTool::Fillet => ("Sketch Fillet", Icon::SkFillet),
-        SketchTool::Offset => ("Offset Entities", Icon::Offset),
-        SketchTool::Convert => ("Convert Entities", Icon::Convert),
-        SketchTool::Text => ("Sketch Text", Icon::Text),
-        SketchTool::Slot => ("Slot", Icon::Slot),
-        SketchTool::Mirror => ("Mirror", Icon::Mirror),
-        SketchTool::Shape(k) => (k.label(), shape_icon(k)),
-        SketchTool::Chamfer => ("Sketch Chamfer", Icon::Chamfer),
-        SketchTool::Extend => ("Extend", Icon::Extend),
-        SketchTool::SplitEnt => ("Split Entities", Icon::Split),
-        SketchTool::Xform(k) => (sess.tool.label(), xform_icon(k)),
-        SketchTool::Spline => ("Spline", Icon::Spline),
         SketchTool::Select => match sel[..] {
             [Sel::SkEntity(e)] => {
                 let t = match sk.entities[e].kind {
@@ -4256,6 +4266,7 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             [Sel::SkConstraint(_)] => ("Dimension", Icon::SmartDim),
             _ => ("Properties", Icon::Sketch),
         },
+        t => tool_name(t).unwrap_or(("Sketch", Icon::Sketch)),
     };
     let hole = matches!(sess.after, AfterSketch::Hole(_));
     let (ok, cancel) = if hole { pm_header(ui, "Hole Position", Icon::Hole) } else { pm_header(ui, title, icon) };
@@ -4959,7 +4970,8 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
         if drawing {
             if let Some(g) = glyph {
-                let r = ERect::from_min_size(cs + vec2(12.0, 12.0), vec2(16.0, 16.0));
+                // Beside the tool's own icon.
+                let r = ERect::from_min_size(cs + vec2(crate::cursor::AT.x + crate::cursor::SIZE + 4.0, 14.0), vec2(16.0, 16.0));
                 painter.rect(r, 2.0, Color32::from_rgb(255, 240, 150), Stroke::new(1.0, Color32::from_rgb(180, 150, 30)), StrokeKind::Inside);
                 painter.text(r.center(), Align2::CENTER_CENTER, g, FontId::proportional(11.0), Color32::from_rgb(90, 70, 0));
             }

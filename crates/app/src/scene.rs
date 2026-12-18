@@ -1284,12 +1284,12 @@ pub fn dim_geometry(sk: &Sketch, c: &Constraint, label: DVec2) -> Option<DimGeom
                 g.arrows.push((rim, d));
             }
         }
-        Constraint::Angle { l1, l2, value } => {
+        Constraint::Angle { l1, l2, value, flip } => {
             let (a, b) = sk.line_points(*l1)?;
             let (c2, d2) = sk.line_points(*l2)?;
             let (p, q) = (sk.p(a), sk.p(b));
             let (r, s) = (sk.p(c2), sk.p(d2));
-            let d1 = q - p;
+            let d1 = if *flip { p - q } else { q - p };
             let dd = s - r;
             let den = d1.perp_dot(dd);
             if den.abs() < 1e-12 {
@@ -1319,6 +1319,19 @@ pub fn dim_geometry(sk: &Sketch, c: &Constraint, label: DVec2) -> Option<DimGeom
                 let e2 = o + DVec2::new((a1 + sw).cos(), (a1 + sw).sin()) * rad;
                 g.arrows.push((e1, DVec2::new(a1.sin(), -a1.cos())));
                 g.arrows.push((e2, DVec2::new(-(a1 + sw).sin(), (a1 + sw).cos())));
+                // Extension lines out to the arc, where a line stops short.
+                for (end, (x, y)) in [(e1, (p, q)), (e2, (r, s)), (e1, (r, s)), (e2, (p, q))] {
+                    let dir = (end - o) / rad;
+                    if dir.perp_dot(y - x).abs() > 1e-6 * y.distance(x) {
+                        continue;
+                    }
+                    let (near, far) = ((x - o).dot(dir).min((y - o).dot(dir)), (x - o).dot(dir).max((y - o).dot(dir)));
+                    if far < rad {
+                        g.lines.push((o + dir * far.max(0.0), end));
+                    } else if near > rad {
+                        g.lines.push((o + dir * near, end));
+                    }
+                }
             }
         }
         Constraint::Offset { items, value } => {

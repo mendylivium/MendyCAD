@@ -330,9 +330,9 @@ fn residuals(c: &Constraint, ctx: &Ctx, out: &mut Vec<f64>) {
         }
         Diameter { e, value } => out.push(2.0 * ctx.r(*e) - value),
         Radius { e, value } => out.push(ctx.r(*e) - value),
-        Angle { l1, l2, value } => {
+        Angle { l1, l2, value, flip } => {
             if let (Some((a, b)), Some((c, d))) = (ctx.line(*l1), ctx.line(*l2)) {
-                let (u, v) = (b - a, d - c);
+                let (u, v) = (if *flip { a - b } else { b - a }, d - c);
                 out.push(wrap_angle(u.perp_dot(v).atan2(u.dot(v)) - value) * 10.0);
             }
         }

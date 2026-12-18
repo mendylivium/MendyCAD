@@ -142,7 +142,14 @@ pub enum Constraint {
     Diameter { e: EntityId, value: f64 },
     Radius { e: EntityId, value: f64 },
     /// Signed angle from line `l1` direction to `l2` direction (radians).
-    Angle { l1: EntityId, l2: EntityId, value: f64 },
+    /// `flip`: from the other way of `l1`, for the angle beside that one.
+    Angle {
+        l1: EntityId,
+        l2: EntityId,
+        value: f64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flip: bool,
+    },
 }
 
 impl Constraint {
@@ -602,8 +609,8 @@ impl Sketch {
                 [OffsetItem::Gap { src, dst, sign }] => (self.radius(dst)? - self.radius(src)?) * sign,
                 _ => return None,
             },
-            Constraint::Angle { l1, l2, .. } => {
-                let u = self.line_dir(*l1)?;
+            Constraint::Angle { l1, l2, flip, .. } => {
+                let u = self.line_dir(*l1)? * if *flip { -1.0 } else { 1.0 };
                 let v = self.line_dir(*l2)?;
                 u.perp_dot(v).atan2(u.dot(v))
             }

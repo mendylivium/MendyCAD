@@ -1498,6 +1498,12 @@ fn canvas(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) {
     };
     if matches!(hover, Some(Owner::Item(_))) || matches!(dwg.drag, Some(Drag::Move(..))) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+    } else if dwg.tool != Tool::Select && resp.hovered() && !crate::tablet::on() {
+        // What the next click makes, beside the pointer.
+        if let Some(m) = mouse {
+            let (p, r) = crate::cursor::plate(ui.ctx(), m, area);
+            tool_picture(&p, r, Some(dwg.tool));
+        }
     }
     // Shading goes into meshes: polygons get soft rims, which turn into long
     // spikes on thin triangles.
