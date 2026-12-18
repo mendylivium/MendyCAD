@@ -16,7 +16,7 @@ def draw(size):
     big = max(size * 4, 512)
     tile = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     logo = Image.open(ASSETS / "app_logo.png").convert("RGBA")
-    room = big * (96 if size <= 24 else 92) // 100
+    room = big * 98 // 100
     k = room / max(logo.width, logo.height)
     w, h = round(logo.width * k), round(logo.height * k)
     logo = logo.convert("RGBa").resize((w, h), Image.LANCZOS).convert("RGBA")

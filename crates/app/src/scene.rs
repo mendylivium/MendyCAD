@@ -1028,12 +1028,19 @@ pub fn solid_arrow<G: GizmoConfigGroup>(g: &mut Gizmos<G>, from: Vec3, to: Vec3,
     solid_head(g, to, -d * tip, side * tip * 0.32, vi.scale, color);
 }
 
+/// Trim to closest or Power Trim waiting for a click: the piece under the
+/// cursor is shown, not the whole entity.
+fn trimming(cad: &Cad) -> bool {
+    cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Trim && matches!(cad.trim_mode, TrimMode::Closest | TrimMode::Power) && s.ts.trim_path.is_empty())
+}
+
 pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
     if active {
         if cad.is_selected(Sel::SkEntity(e)) {
             return crate::prefs::select();
         }
-        if cad.hover == Some(Sel::SkEntity(e)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
+        // Trimming: only the piece that goes is lit (draw_rubber_band).
+        if (cad.hover == Some(Sel::SkEntity(e)) && !trimming(cad)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
             return crate::prefs::hover();
         }
     } else {
@@ -1076,6 +1083,21 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             c = l;
         } else if !active && cad.sketch.is_some() {
             c = OTHER;
+        }
+        // Trimming: what stays is drawn, and the piece that goes is drawn
+        // apart in red (draw_rubber_band), else it would be covered.
+        if active && lit.is_none() && cad.hover == Some(Sel::SkEntity(i)) && !matches!(e.kind, EntityKind::Spline { .. } | EntityKind::Ellipse { .. } | EntityKind::Point { .. }) {
+            if let (true, Some(q)) = (trimming(cad), cad.cursor_sk) {
+                for part in mendy_document::sketch_ops::trim_split(sk, i, q).1 {
+                    let part: Vec<Vec3> = part.into_iter().map(w).collect();
+                    if e.construction {
+                        dash.linestrip(part, c);
+                    } else {
+                        ov.linestrip(part, c);
+                    }
+                }
+                continue;
+            }
         }
         let pts: Vec<Vec3> = match e.kind {
             // Model references stay invisible unless pointed at.

@@ -175,8 +175,14 @@ pub fn trim(s: &mut Sketch, e: EntityId, click: DVec2) -> bool {
 
 /// The piece of `e` around `click` that `trim` would remove.
 pub fn trim_piece(s: &Sketch, e: EntityId, click: DVec2) -> Vec<DVec2> {
+    trim_split(s, e, click).0
+}
+
+/// The piece of `e` around `click` that `trim` would remove, and what of `e`
+/// stays (none when all of it goes).
+pub fn trim_split(s: &Sketch, e: EntityId, click: DVec2) -> (Vec<DVec2>, Vec<Vec<DVec2>>) {
     let whole = crate::silhouette::sample(s, e);
-    let (Some(curve), true) = (curve_of(s, e), whole.len() > 1) else { return whole };
+    let (Some(curve), true) = (curve_of(s, e), whole.len() > 1) else { return (whole, vec![]) };
     let (end, ring) = match curve {
         Curve::Seg(..) => (1.0, false),
         Curve::Arc(_, _, _, sw) => (sw, matches!(s.entities[e].kind, EntityKind::Circle { .. })),
@@ -187,7 +193,7 @@ pub fn trim_piece(s: &Sketch, e: EntityId, click: DVec2) -> Vec<DVec2> {
     t.sort_by(f64::total_cmp);
     t.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     if ring && t.len() < 2 {
-        return whole;
+        return (whole, vec![]);
     }
     let lo = t.iter().rev().find(|x| **x < tc).copied();
     let hi = t.iter().find(|x| **x > tc).copied();
@@ -201,8 +207,17 @@ pub fn trim_piece(s: &Sketch, e: EntityId, click: DVec2) -> Vec<DVec2> {
         Curve::Seg(a, b) => a + (b - a) * t,
         Curve::Arc(c, r, a0, _) => c + DVec2::from_angle(a0 + t) * r,
     };
-    let n = if matches!(curve, Curve::Seg(..)) { 1 } else { 32 };
-    (0..=n).map(|i| at(lo + (hi - lo) * i as f64 / n as f64)).collect()
+    let span = |from: f64, to: f64| {
+        let n = if matches!(curve, Curve::Seg(..)) { 1 } else { ((to - from).abs() / TAU * 96.0).ceil().max(2.0) as usize };
+        (0..=n).map(|i| at(from + (to - from) * i as f64 / n as f64)).collect::<Vec<_>>()
+    };
+    let piece = span(lo, hi);
+    let rest = if ring {
+        vec![span(hi, lo + TAU)]
+    } else {
+        [(0.0, lo), (hi, end)].into_iter().filter(|(a, b)| b - a > 1e-9 * end.max(1e-9)).map(|(a, b)| span(a, b)).collect()
+    };
+    (piece, rest)
 }
 
 /// What a path crosses, and where (Power trim).

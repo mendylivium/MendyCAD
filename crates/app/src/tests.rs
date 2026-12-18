@@ -654,6 +654,67 @@ impl Rig {
     assert!(r.sk().report.converged);
 }
 
+#[test] fn dragged_points_snap_to_middles_and_quadrants() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(-20., 30., 0.);
+    r.click(20., 30., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Circle);
+    r.click(40., -3., 0.);
+    r.click(45., -3., 0.);
+    r.tool(SketchTool::Select);
+    // The circle's center held over the middle of the line: the middle is marked.
+    r.0.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    r.at(DVec3::new(40., -3., 0.)); r.step();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    r.step();
+    r.at(DVec3::new(0.3, 30.2, 0.)); r.step(); r.step();
+    let marks = r.0.resource::<sketch_mode::SnapViz>().marks.clone();
+    assert!(marks.iter().any(|(p, hit)| *hit && p.distance(DVec3::new(0., 30., 0.)) < 1e-6), "{marks:?}");
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    r.step();
+    let c = r.sk().center(1).unwrap();
+    assert!(r.sk().p(c).distance(DVec2::new(0., 30.)) < 1e-6, "{}", r.sk().p(c));
+    assert!(r.sk().live_constraints().any(|(_, x)| x.kind == Constraint::Midpoint(c, 0)));
+    // A line's end dropped on the top quadrant of the circle.
+    r.tool(SketchTool::Line);
+    r.click(30., 60., 0.);
+    r.click(38., 52., 0.);
+    r.key(KeyCode::Escape);
+    r.tool(SketchTool::Select);
+    r.drag(DVec3::new(38., 52., 0.), DVec3::new(0.2, 35.1, 0.));
+    let e = r.sk().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).map(|(i, _)| i).last().unwrap();
+    let (_, b) = r.sk().line_points(e).unwrap();
+    assert!(r.sk().p(b).distance(DVec2::new(0., 35.)) < 1e-6, "{}", r.sk().p(b));
+    assert!(r.sk().live_constraints().any(|(_, x)| x.kind == Constraint::PointOnCircle(b, 1)));
+    assert!(r.sk().live_constraints().any(|(_, x)| x.kind == Constraint::VerticalPoints(c, b)));
+}
+
+#[test] fn a_click_inside_a_closed_contour_selects_its_entities() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CornerRect);
+    r.click(-10., -10., 0.);
+    r.click(30., 20., 0.);
+    r.tool(SketchTool::Circle);
+    r.click(50., 3., 0.);
+    r.click(55., 3., 0.);
+    r.tool(SketchTool::Select);
+    r.click(17., 7., 0.);
+    let mut sel: Vec<usize> = r.cad().selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).collect();
+    sel.sort();
+    let lines: Vec<usize> = r.sk().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. }) && !e.construction).map(|(i, _)| i).collect();
+    assert_eq!(sel, lines);
+    // Inside the circle: the circle alone; outside everything: nothing.
+    r.click(52., 4.5, 0.);
+    let circle = r.sk().live_entities().find(|(_, e)| matches!(e.kind, EntityKind::Circle { .. })).unwrap().0;
+    assert_eq!(r.cad().selection, vec![Sel::SkEntity(circle)]);
+    r.click(80., 40., 0.);
+    assert!(r.cad().selection.is_empty());
+}
+
 #[test] fn dropping_a_line_on_a_model_edge_adds_a_relation() {
     let mut r = Rig::new();
     r.block();

@@ -521,6 +521,28 @@ pub fn sketch_input(
             marks.extend(quadrants(sk, e).into_iter().map(|(_, m)| (on(m), q.is_some_and(|q| q.distance(m) < px * 7.0))));
         }
     };
+    // While a point is dragged: the points of what it passes over, as when
+    // drawing (the middle of a line, the quadrants of a circle, the
+    // vertices and middles of a model edge).
+    if let (true, Some(DragState::Points { pts, line: None, .. }), Some(q)) = (over, &sess.drag, q) {
+        let moving = |e: usize| sk.entity_points(e).iter().any(|p| pts.iter().any(|m| m.0 == *p));
+        match cad.drag_snap {
+            Some(DragSnap::Model(edge, spot)) => {
+                marks.extend(crate::view::sketch_spots(&cad.out.edges[edge], &sess.frame).into_iter().map(|(s, p)| (p, s == spot)));
+            }
+            _ => {
+                let near = sk
+                    .live_entities()
+                    .filter(|(i, e)| !moving(*i) && !matches!(e.kind, EntityKind::Point { .. }))
+                    .map(|(i, _)| (i, sk.distance_to_entity(i, q)))
+                    .filter(|x| x.1 < px * 10.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((e, _)) = near {
+                    entity_marks(e, &mut marks);
+                }
+            }
+        }
+    }
     if over && sess.drag.is_none() && model.is_none() && ghost.is_none() {
         match (drawing, snp, hover) {
             (true, Snap::Point(p), _) => marks.push((on(sk.p(p)), true)),
@@ -2408,7 +2430,7 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                 cad.drag_mark = reached.as_ref().map(|f| sess.frame.to_world(f.mark));
                 match cad.drag_snap {
                     Some(DragSnap::Model(e, _)) | Some(DragSnap::ModelCollinear(e)) => cad.hover = Some(Sel::Edge(e)),
-                    Some(DragSnap::Entity(e)) | Some(DragSnap::Collinear(e)) => cad.hover = Some(Sel::SkEntity(e)),
+                    Some(DragSnap::Entity(e)) | Some(DragSnap::Collinear(e)) | Some(DragSnap::Midpoint(e)) | Some(DragSnap::Quadrant(e, _)) => cad.hover = Some(Sel::SkEntity(e)),
                     _ => {}
                 }
             }
@@ -2473,6 +2495,14 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                         cad.selection.push(p);
                     }
                 }
+            } else {
+                // A click inside a closed contour selects the entities around it.
+                for e in contour_at(cad.active_sketch().unwrap(), q, px) {
+                    let e = Sel::SkEntity(e);
+                    if !cad.selection.contains(&e) {
+                        cad.selection.push(e);
+                    }
+                }
             }
         }
         let snap = cad.drag_snap.take();
@@ -2487,6 +2517,33 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
         s.ts.press_screen = None;
         s.ts.chain_start = None;
     }
+}
+
+/// The entities around the closed area `q` lies in (its outer boundary).
+pub fn contour_at(sk: &Sketch, q: DVec2, px: f64) -> Vec<usize> {
+    use mendy_document::profile::Seg;
+    let Some(region) = mendy_document::profile::region_at(sk, q) else { return vec![] };
+    let mut out = vec![];
+    for seg in &region.outer {
+        let probe = match seg {
+            Seg::Line(a, b) => (*a + *b) * 0.5,
+            Seg::Arc { mid, .. } => *mid,
+            Seg::Circle { center, radius } => *center + DVec2::X * *radius,
+            Seg::Spline { pts, .. } => pts[pts.len() / 2],
+        };
+        let near = sk
+            .live_entities()
+            .filter(|(_, e)| !e.construction && !matches!(e.kind, EntityKind::Point { .. }))
+            .map(|(i, _)| (i, sk.distance_to_entity(i, probe)))
+            .filter(|x| x.1 < px * 2.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((e, _)) = near {
+            if !out.contains(&e) {
+                out.push(e);
+            }
+        }
+    }
+    out
 }
 
 /// A place a dragged item can snap to.
@@ -2535,8 +2592,33 @@ fn drag_target(cad: &Cad, vi: &ViewInfo, frame: &Frame, pts: &[(PointId, DVec2)]
         }
         mates.extend(same);
         let other = sk.points.iter().enumerate().filter(|(i, o)| i != p && !o.deleted && !mates.contains(i) && o.pos.distance(want) < px * 8.0).min_by(|a, b| a.1.pos.distance(want).total_cmp(&b.1.pos.distance(want)));
+        // Then the middles of lines and the quadrants of circles and arcs.
+        let tol = px * 8.0 * 0.8;
+        let middle = || {
+            sk.live_entities()
+                .filter(|(i, _)| !moving(*i))
+                .filter_map(|(i, e)| match e.kind {
+                    EntityKind::Line { a, b } => Some((i, (sk.p(a) + sk.p(b)) * 0.5)),
+                    _ => None,
+                })
+                .map(|(i, m)| (i, m, m.distance(want)))
+                .filter(|x| x.2 < tol)
+                .min_by(|a, b| a.2.total_cmp(&b.2))
+                .map(|(i, m, _)| DragFound { snap: DragSnap::Midpoint(i), mark: m, on: None, round: None })
+        };
+        let quadrant = || {
+            sk.live_entities()
+                .filter(|(i, _)| !moving(*i))
+                .flat_map(|(i, _)| quadrants(sk, i).into_iter().map(move |(k, at)| (i, k, at)))
+                .map(|(i, k, at)| (i, k, at, at.distance(want)))
+                .filter(|x| x.3 < tol)
+                .min_by(|a, b| a.3.total_cmp(&b.3))
+                .map(|(i, k, at, _)| DragFound { snap: DragSnap::Quadrant(i, k), mark: at, on: None, round: None })
+        };
         let found = if let Some((i, o)) = other {
             DragFound { snap: DragSnap::Point(i), mark: o.pos, on: None, round: None }
+        } else if let Some(f) = middle().or_else(quadrant) {
+            f
         } else {
             let on_model = |through: bool| {
                 let m = crate::view::pick_model(cad, vi, cur, frame, through)?;
@@ -2652,10 +2734,27 @@ fn drop_relation(cad: &mut Cad, frame: &Frame, snap: DragSnap, pts: &[(PointId, 
         sketch_ops::add_reference(cad.active_sketch_mut()?, spot, edge, &fine, frame)
     });
     let Some(sk) = cad.active_sketch_mut() else { return };
+    // On a quadrant: on the circle, and level with its center.
+    if let (DragSnap::Quadrant(e, k), Some(p)) = (snap, pts.first().map(|x| x.0)) {
+        let center = match sk.entities[e].kind {
+            EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => center,
+            _ => return,
+        };
+        let level = if k % 2 == 0 { Constraint::HorizontalPoints(center, p) } else { Constraint::VerticalPoints(center, p) };
+        let mut ok = true;
+        for c in [Constraint::PointOnCircle(p, e), level] {
+            if !sk.live_constraints().any(|(_, x)| x.kind == c) {
+                ok &= add_checked(sk, c);
+            }
+        }
+        cad.set_status(if ok { "Quadrant point: On Circle and level with the center." } else { "Not all of the quadrant relations fit the other relations and dimensions." });
+        return;
+    }
     let on = |sk: &Sketch, p: PointId, e: usize| if sk.line_points(e).is_some() { Constraint::PointOnLine(p, e) } else { Constraint::PointOnCircle(p, e) };
     let c = match (snap, made, line, pts.first().map(|x| x.0)) {
         (DragSnap::Point(o), _, _, Some(p)) => Constraint::Coincident(p, o),
         (DragSnap::Entity(e), _, _, Some(p)) => on(sk, p, e),
+        (DragSnap::Midpoint(e), _, _, Some(p)) => Constraint::Midpoint(p, e),
         (DragSnap::Model(..), Some(RefHit::Point(o)), _, Some(p)) => Constraint::Coincident(p, o),
         (DragSnap::Model(..), Some(RefHit::Entity(e)), _, Some(p)) => on(sk, p, e),
         // For a circle, `line` is the circle itself.

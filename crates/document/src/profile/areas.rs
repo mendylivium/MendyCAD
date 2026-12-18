@@ -838,6 +838,12 @@ impl Areas {
     }
 }
 
+/// The closed area of the sketch a point lies in, as a region.
+pub fn region_at(s: &Sketch, p: DVec2) -> Option<Region> {
+    let a = Areas::of(s);
+    a.at(p).map(|k| a.region(k))
+}
+
 /// The areas under the points picked for Selected Contours, as regions.
 pub fn selected_regions(s: &Sketch, picks: &[[f64; 2]]) -> Result<Vec<Region>, String> {
     let a = Areas::of(s);

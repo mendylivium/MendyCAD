@@ -13,7 +13,7 @@ use std::f64::consts::TAU;
 use crate::sketch::{EntityKind, Sketch, angle_of};
 
 mod areas;
-pub use areas::{Areas, contours_cross, contours_cross_holes, selected_regions};
+pub use areas::{Areas, contours_cross, contours_cross_holes, region_at, selected_regions};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Seg {

@@ -267,6 +267,10 @@ pub struct SketchSession {
 pub enum DragSnap {
     Point(PointId),
     Entity(EntityId),
+    /// The middle of a sketch line.
+    Midpoint(EntityId),
+    /// A quadrant point of a sketch circle or arc (0 right, 1 top, 2 left, 3 bottom).
+    Quadrant(EntityId, u8),
     Model(usize, mendy_document::sketch::EdgeSpot),
     Collinear(EntityId),
     ModelCollinear(usize),
