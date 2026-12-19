@@ -501,6 +501,42 @@ pub fn exit_dir(s: &Sketch, p: PointId) -> Option<(DVec2, EntityId)> {
     Some((d.try_normalize()?, e))
 }
 
+/// A straight slot: two lines, the arcs at their ends and the centerline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StraightSlot {
+    pub sides: [EntityId; 2],
+    pub ends: [EntityId; 2],
+    pub axis: Option<EntityId>,
+}
+
+impl StraightSlot {
+    pub fn has(&self, e: EntityId) -> bool {
+        self.sides.contains(&e) || self.ends.contains(&e) || self.axis == Some(e)
+    }
+}
+
+/// The straight slots of a sketch, found by their shape and the tangent
+/// relations that hold it.
+pub fn straight_slots(s: &Sketch) -> Vec<StraightSlot> {
+    let tangent = |a: EntityId, b: EntityId| s.live_constraints().any(|(_, c)| matches!(c.kind, Constraint::Tangent(x, y) if (x, y) == (a, b) || (y, x) == (a, b)));
+    let arcs: Vec<(EntityId, PointId, PointId, PointId)> = s.live_entities().filter(|(_, e)| !e.construction).filter_map(|(i, e)| if let EntityKind::Arc { center, start, end } = e.kind { Some((i, center, start, end)) } else { None }).collect();
+    let lines: Vec<(EntityId, PointId, PointId, bool)> = s.live_entities().filter_map(|(i, e)| if let EntityKind::Line { a, b } = e.kind { Some((i, a, b, e.construction)) } else { None }).collect();
+    let joins = |x: (PointId, PointId), a: PointId, b: PointId| x == (a, b) || x == (b, a);
+    // The arc on a point, and its other end.
+    let cap = |p: PointId, l: EntityId| arcs.iter().find(|a| (a.2 == p || a.3 == p) && tangent(l, a.0)).map(|a| (a.0, a.1, if a.2 == p { a.3 } else { a.2 }));
+    let mut out: Vec<StraightSlot> = vec![];
+    for &(l, a, b, _) in lines.iter().filter(|l| !l.3) {
+        if out.iter().any(|x| x.has(l)) {
+            continue;
+        }
+        let (Some(x), Some(y)) = (cap(a, l), cap(b, l)) else { continue };
+        let Some(m) = lines.iter().find(|m| m.0 != l && !m.3 && joins((m.1, m.2), x.2, y.2) && tangent(m.0, x.0) && tangent(m.0, y.0)) else { continue };
+        let axis = lines.iter().find(|m| m.3 && joins((m.1, m.2), x.1, y.1)).map(|m| m.0);
+        out.push(StraightSlot { sides: [l, m.0], ends: [x.0, y.0], axis });
+    }
+    out
+}
+
 /// Center and CCW flag of the arc from `p` (leaving along `dir`) to `q`.
 pub fn tangent_arc_center(p: DVec2, dir: DVec2, q: DVec2) -> Option<(DVec2, bool)> {
     let pq = q - p;

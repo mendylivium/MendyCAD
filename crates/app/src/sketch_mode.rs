@@ -27,6 +27,7 @@ pub enum AutoRel {
     Horizontal,
     Vertical,
     Tangent,
+    Perpendicular,
 }
 
 /// What the cursor is snapping to, for the on-screen feedback.
@@ -37,8 +38,8 @@ pub struct SnapViz {
     pub rel: Option<AutoRel>,
     /// Lines to the points the cursor lines up with; no relation is added.
     pub inference: Vec<(DVec2, DVec2)>,
-    /// The horizontal or vertical line from the last click, when that
-    /// relation will be added.
+    /// The line from the last click, when a relation will hold it
+    /// (horizontal, vertical, tangent, perpendicular).
     pub relation: Option<(DVec2, DVec2)>,
     /// Small squares on the geometry under the cursor; true = being hit.
     pub marks: Vec<(DVec3, bool)>,
@@ -66,7 +67,7 @@ impl Snap {
     }
 }
 
-fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, after_arc: Option<DVec2>, woken: &[DVec2]) -> (DVec2, Snap, AutoRel, Vec<(DVec2, DVec2)>) {
+fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, after_arc: Option<DVec2>, after_line: Option<DVec2>, woken: &[DVec2]) -> (DVec2, Snap, AutoRel, Vec<(DVec2, DVec2)>) {
     let tol = px * 8.0;
     // Points
     let mut best: Option<(usize, f64)> = None;
@@ -120,8 +121,18 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
             rel = AutoRel::Tangent;
         }
     }
+    // Square to the line it continues.
+    if let (Some(f), Some(t), true) = (from, after_line, line_tool) {
+        let d = q - f;
+        if rel == AutoRel::None && d.length() > tol && (t.angle_to(d).abs() - std::f64::consts::FRAC_PI_2).abs() < 3f64.to_radians() {
+            out = f + t.perp() * d.dot(t.perp());
+            rel = AutoRel::Perpendicular;
+        }
+    }
+    let guides = guides(sk, woken, from);
+    let reach = px * 6.0;
     // On-entity
-    if rel != AutoRel::Tangent {
+    if !matches!(rel, AutoRel::Tangent | AutoRel::Perpendicular) {
         let mut be: Option<(usize, f64)> = None;
         for (i, e) in sk.live_entities() {
             // There is no point-on-spline relation yet.
@@ -136,7 +147,15 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
         if let Some((i, _)) = be {
             let line = sk.line_points(i).map(|(a, b)| (sk.p(a), sk.p(b)));
             match (rel, from) {
-                (AutoRel::None, _) | (_, None) => return (project_on(sk, i, q), Snap::OnEntity(i), AutoRel::None, vec![]),
+                (AutoRel::None, _) | (_, None) => {
+                    let p = project_on(sk, i, q);
+                    // Where a guide crosses it, if that is next to the cursor.
+                    let cross = guides.iter().flat_map(|g| crossings(sk, i, *g).into_iter().map(move |c| (c, g.0))).filter(|(c, a)| c.distance(p) < reach && c.distance(*a) > reach).min_by(|x, y| x.0.distance(p).total_cmp(&y.0.distance(p)));
+                    return match cross {
+                        Some((c, a)) => (c, Snap::OnEntity(i), AutoRel::None, vec![(a, c)]),
+                        None => (p, Snap::OnEntity(i), AutoRel::None, vec![]),
+                    };
+                }
                 (_, Some(f)) => {
                     // Keep horizontal/vertical and stop at the entity.
                     if let Some(p) = line.and_then(|l| meet(rel, f, l, q, px)) {
@@ -149,33 +168,101 @@ fn snap(sk: &Sketch, q: DVec2, px: f64, from: Option<DVec2>, line_tool: bool, af
             }
         }
     }
-    // Inference lines to the points of the sketch and to the model points
-    // the cursor has rested on (no relation is added).
-    let itol = px * 6.0;
-    let mut sx = false;
-    let mut sy = false;
-    // The nearest in line wins, the newest woken point first among equals.
-    let mut anchors: Vec<DVec2> = woken.iter().rev().copied().chain(sk.points.iter().filter(|p| !p.deleted).map(|p| p.pos)).collect();
-    anchors.sort_by(|a, b| (out - *a).abs().min_element().total_cmp(&(out - *b).abs().min_element()));
-    for p in anchors {
-        if rel == AutoRel::Tangent {
-            break;
+    // Inference lines: level with, above, along, square or tangent to what
+    // there is (no relation is added). Two of them meet in a point.
+    let mut held: Vec<(DVec2, DVec2)> = match (rel, from) {
+        (AutoRel::None, _) | (_, None) => vec![],
+        (_, Some(f)) => vec![(f, (out - f).normalize_or(DVec2::X))],
+    };
+    let off = |g: &(DVec2, DVec2), p: DVec2| g.1.perp_dot(p - g.0).abs();
+    let mut near: Vec<(DVec2, DVec2)> = guides.into_iter().filter(|g| off(g, out) < reach && (out - g.0).dot(g.1).abs() > reach).collect();
+    // The nearest wins, the newest woken point first among equals.
+    near.sort_by(|a, b| off(a, out).total_cmp(&off(b, out)));
+    for g in near {
+        match held[..] {
+            [] => out = g.0 + g.1 * (out - g.0).dot(g.1),
+            [h] => {
+                let c = h.1.perp_dot(g.1);
+                if c.abs() < 0.1 {
+                    continue;
+                }
+                let p = h.0 + h.1 * ((g.0 - h.0).perp_dot(g.1) / c);
+                if p.distance(q) > reach * 2.0 || p.distance(g.0) < reach {
+                    continue;
+                }
+                out = p;
+            }
+            _ => break,
         }
-        if !sx && rel != AutoRel::Vertical && (out.x - p.x).abs() < itol && (out.y - p.y).abs() > itol {
-            out.x = p.x;
-            inf.push((p, out));
-            sx = true;
-        }
-        if !sy && rel != AutoRel::Horizontal && (out.y - p.y).abs() < itol && (out.x - p.x).abs() > itol {
-            out.y = p.y;
-            inf.push((p, out));
-            sy = true;
-        }
+        held.push(g);
+        inf.push((g.0, out));
     }
     for l in inf.iter_mut() {
         l.1 = out;
     }
     (out, Snap::None, rel, inf)
+}
+
+/// The lines a cursor can follow, as a point and a direction: level with and
+/// above every point of the sketch, the model points and the middles and
+/// quadrants it has rested on; and from the ends it has rested on (or draws
+/// from) along and square to the lines, tangent and square to the arcs.
+fn guides(sk: &Sketch, woken: &[DVec2], from: Option<DVec2>) -> Vec<(DVec2, DVec2)> {
+    let mut out: Vec<(DVec2, DVec2)> = vec![];
+    for p in woken.iter().rev().copied().chain(sk.points.iter().filter(|p| !p.deleted).map(|p| p.pos)) {
+        out.extend([(p, DVec2::Y), (p, DVec2::X)]);
+    }
+    let mut slanted = |p: DVec2, d: DVec2| {
+        if let Some(d) = d.try_normalize().filter(|d| d.x.abs() > 1e-6 && d.y.abs() > 1e-6) {
+            out.extend([(p, d), (p, d.perp())]);
+        }
+    };
+    let awake = |p: DVec2| woken.iter().copied().chain(from).any(|w| w.distance(p) < 1e-6);
+    for (_, e) in sk.live_entities() {
+        match e.kind {
+            EntityKind::Line { a, b } => {
+                let (a, b) = (sk.p(a), sk.p(b));
+                for p in [a, b, (a + b) * 0.5] {
+                    if awake(p) {
+                        slanted(p, b - a);
+                    }
+                }
+            }
+            EntityKind::Arc { center, start, end } => {
+                for p in [sk.p(start), sk.p(end)] {
+                    if awake(p) {
+                        slanted(p, p - sk.p(center));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Where a guide crosses a line, circle or arc of the sketch.
+fn crossings(sk: &Sketch, e: usize, (p, d): (DVec2, DVec2)) -> Vec<DVec2> {
+    if let Some((a, b)) = sk.line_points(e) {
+        let (a, l) = (sk.p(a), sk.p(b) - sk.p(a));
+        let c = l.perp_dot(d);
+        if c.abs() < 0.05 * l.length() {
+            return vec![];
+        }
+        let t = (p - a).perp_dot(d) / c;
+        return if (0.0..=1.0).contains(&t) { vec![a + l * t] } else { vec![] };
+    }
+    let (c, r) = match sk.entities[e].kind {
+        EntityKind::Circle { center, radius } => (sk.p(center), radius),
+        EntityKind::Arc { center, start, .. } => (sk.p(center), sk.p(start).distance(sk.p(center))),
+        _ => return vec![],
+    };
+    let m = (c - p).dot(d);
+    let h = r * r - (p + d * m).distance_squared(c);
+    if h <= 0.0 {
+        return vec![];
+    }
+    [m - h.sqrt(), m + h.sqrt()].into_iter().map(|t| p + d * t).filter(|x| sk.distance_to_entity(e, *x) < 1e-6 * r.max(1.0)).collect()
 }
 
 /// Where a horizontal or vertical line from `f` meets the line `l`, if that
@@ -396,14 +483,19 @@ pub fn sketch_input(
     let tangent = exit.map(|e| e.0);
     let arc_mode = sess.tool == SketchTool::TangentArc || sess.ts.arc_mode;
     let after_arc = exit.filter(|e| matches!(sk.entities[e.1].kind, EntityKind::Arc { .. })).map(|e| e.0);
+    let after_line = exit.filter(|e| matches!(sk.entities[e.1].kind, EntityKind::Line { .. })).map(|e| e.0);
     let line_tool = (!arc_mode && matches!(sess.tool, SketchTool::Line | SketchTool::Centerline)) || (sess.tool == SketchTool::Slot && sess.ts.clicks.len() == 1);
     let (mut sp, snp, rel, inf) = match q {
         Some(q) if drawing => {
             let p = crate::prefs::get();
-            match (p.snap, snap(sk, q, px, from, line_tool, after_arc, &sess.woken)) {
+            match (p.snap, snap(sk, q, px, from, line_tool, after_arc, after_line, &sess.woken)) {
                 (true, s) if p.auto_relations => s,
-                // Ends still join: a profile could not be closed without.
-                (true, (a, s, _, _)) => (a, s, AutoRel::None, vec![]),
+                // Ends still join: a profile could not be closed without. The
+                // lines to follow are there too, without a relation.
+                (true, (a, s, r, mut l)) => {
+                    l.extend(from.filter(|_| r != AutoRel::None).map(|f| (f, a)));
+                    (a, s, AutoRel::None, l)
+                }
                 (false, (a, s @ Snap::Point(_), _, _)) => (a, s, AutoRel::None, vec![]),
                 (false, _) => (q, Snap::None, AutoRel::None, vec![]),
             }
@@ -412,8 +504,8 @@ pub fn sketch_input(
         None => (DVec2::ZERO, Snap::None, AutoRel::None, vec![]),
     };
     cad.cursor_sk = q.map(|_| sp);
-    // A horizontal or vertical line from the last click.
-    let relation = from.filter(|_| matches!(rel, AutoRel::Horizontal | AutoRel::Vertical)).map(|f| (f, sp));
+    // The line from the last click, when a relation will hold it.
+    let relation = from.filter(|_| rel != AutoRel::None).map(|f| (f, sp));
     *viz = SnapViz { pos: q.map(|_| sp), snap: Some(snp), rel: Some(rel), inference: inf, relation, marks: vec![] };
 
     // Hover
@@ -473,6 +565,10 @@ pub fn sketch_input(
             }
         }
     };
+    // Points of the sketch rested on are followed as well.
+    if drawing && over && matches!(snp, Snap::Point(_) | Snap::Midpoint(_) | Snap::Quadrant(..)) {
+        wake(&mut *cad, sp);
+    }
     if let Some((pos, spot, m, _)) = &ghost {
         sp = *pos;
         cad.cursor_sk = Some(sp);
@@ -801,6 +897,7 @@ pub fn sketch_input(
                     (AutoRel::Horizontal, _) => Some(Constraint::Horizontal(l)),
                     (AutoRel::Vertical, _) => Some(Constraint::Vertical(l)),
                     (AutoRel::Tangent, Some(p)) => Some(Constraint::Tangent(p, l)),
+                    (AutoRel::Perpendicular, Some(p)) => Some(Constraint::Perpendicular(p, l)),
                     _ => None,
                 };
                 add_rels(sk, [r]);
@@ -2838,8 +2935,37 @@ pub fn delete_selection(cad: &mut Cad) {
     sk.solve();
 }
 
-/// Relations that can be added for the current sketch selection.
+/// Relations that can be added for the current sketch selection. A circle
+/// picked at a quadrant gives its point: those of the circle are there too.
 pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<Constraint>)> {
+    let mut out = relations_of(sk, sel);
+    let round = |s: &Sel| {
+        let Sel::SkPoint(p) = s else { return None };
+        let held = |e: usize| is_quadrant_helper(sk, e) == Some(*p);
+        sk.live_entities().find(|(i, _)| held(*i))?;
+        sk.live_constraints().find_map(|(_, c)| match c.kind {
+            Constraint::PointOnCircle(q, e) if q == *p => Some(Sel::SkEntity(e)),
+            _ => None,
+        })
+    };
+    if sel.len() > 1 && sel.iter().any(|s| round(s).is_some()) {
+        let mut circles: Vec<Sel> = vec![];
+        for s in sel.iter().map(|s| round(s).unwrap_or(*s)) {
+            if !circles.contains(&s) {
+                circles.push(s);
+            }
+        }
+        for (name, cs) in relations_of(sk, &circles) {
+            if matches!(name, "Equal" | "Concentric" | "Tangent" | "Coradial" | "Symmetric") {
+                out.retain(|x| x.0 != name);
+                out.push((name, cs));
+            }
+        }
+    }
+    out
+}
+
+fn relations_of(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<Constraint>)> {
     let mut lines = vec![];
     let mut circles = vec![];
     let mut points = vec![];
@@ -2936,6 +3062,23 @@ pub fn available_relations(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<C
             out.push(("Symmetric", vec![Constraint::Symmetric(a, b, *l), Constraint::Equal(*x, *y)]));
         }
     }
+    // A side or an end of each of two or more slots: as wide and as long.
+    if points.is_empty() && lines.len() + circles.len() >= 2 {
+        let all = sketch_ops::straight_slots(sk);
+        let mut picked: Vec<&sketch_ops::StraightSlot> = vec![];
+        let every = sel.iter().all(|s| {
+            let Sel::SkEntity(e) = s else { return false };
+            let Some(slot) = all.iter().find(|x| x.has(*e)) else { return false };
+            if !picked.contains(&slot) {
+                picked.push(slot);
+            }
+            true
+        });
+        if every && picked.len() >= 2 {
+            let f = picked[0];
+            out.push(("Equal Slots", picked[1..].iter().flat_map(|s| [Constraint::Equal(f.ends[0], s.ends[0]), Constraint::Equal(f.sides[0], s.sides[0])]).collect()));
+        }
+    }
     out
 }
 
@@ -3022,15 +3165,106 @@ mod inference_tests {
         let mut sk = Sketch::new();
         sk.add_point(DVec2::new(20.0, 30.0));
         // Near x = 20 of the sketch point: it lines up, and a line is shown.
-        let (p, s, rel, inf) = snap(&sk, DVec2::new(20.03, 10.0), 0.01, None, false, None, &[]);
+        let (p, s, rel, inf) = snap(&sk, DVec2::new(20.03, 10.0), 0.01, None, false, None, None, &[]);
         assert_eq!((p, s, rel), (DVec2::new(20.0, 10.0), Snap::None, AutoRel::None));
         assert_eq!(inf, vec![(DVec2::new(20.0, 30.0), DVec2::new(20.0, 10.0))]);
         // A model vertex rested on counts too, and both ways make a crossing.
-        let (p, _, _, inf) = snap(&sk, DVec2::new(20.04, -7.96), 0.01, None, false, None, &[DVec2::new(50.0, -8.0)]);
+        let (p, _, _, inf) = snap(&sk, DVec2::new(20.04, -7.96), 0.01, None, false, None, None, &[DVec2::new(50.0, -8.0)]);
         assert_eq!(p, DVec2::new(20.0, -8.0));
         assert_eq!(inf.len(), 2);
         // Far from all of them: nothing.
-        let (p, _, _, inf) = snap(&sk, DVec2::new(26.0, 12.0), 0.01, None, false, None, &[DVec2::new(50.0, -8.0)]);
+        let (p, _, _, inf) = snap(&sk, DVec2::new(26.0, 12.0), 0.01, None, false, None, None, &[DVec2::new(50.0, -8.0)]);
         assert_eq!((p, inf.len()), (DVec2::new(26.0, 12.0), 0));
+    }
+
+    /// A slanted line from (0, 0) to (30, 40).
+    fn slanted() -> (Sketch, DVec2) {
+        let mut sk = Sketch::new();
+        let (a, b) = (sk.add_point(DVec2::ZERO), sk.add_point(DVec2::new(30.0, 40.0)));
+        sk.add_line(a, b, false);
+        (sk, DVec2::new(0.6, 0.8))
+    }
+
+    #[test]
+    fn the_cursor_follows_lines_along_and_square_to_an_end_rested_on() {
+        let (sk, d) = slanted();
+        let end = DVec2::new(30.0, 40.0);
+        for dir in [d, d.perp()] {
+            let at = end + dir * 20.0;
+            let q = at + dir.perp() * 0.03;
+            // Not rested on: free. Rested on: along the line.
+            assert!(snap(&sk, q, 0.01, None, false, None, None, &[]).3.is_empty());
+            let (p, s, rel, inf) = snap(&sk, q, 0.01, None, false, None, None, &[end]);
+            assert!(p.distance(at) < 1e-9, "{p}");
+            assert_eq!((s, rel, inf.len(), inf[0].0), (Snap::None, AutoRel::None, 1, end));
+        }
+        // Its middle too, once rested on.
+        let (p, _, _, inf) = snap(&sk, DVec2::new(15.03, -9.0), 0.01, None, false, None, None, &[DVec2::new(15.0, 20.0)]);
+        assert_eq!((p, inf.len()), (DVec2::new(15.0, -9.0), 1));
+    }
+
+    #[test]
+    fn a_guide_stops_on_the_line_it_crosses() {
+        let (mut sk, _) = slanted();
+        sk.add_point(DVec2::new(9.0, -20.0));
+        let (p, s, _, inf) = snap(&sk, DVec2::new(9.02, 12.0), 0.01, None, false, None, None, &[]);
+        assert!(p.distance(DVec2::new(9.0, 12.0)) < 1e-9, "{p}");
+        assert_eq!((s, inf.len()), (Snap::OnEntity(0), 1));
+    }
+
+    #[test]
+    fn a_line_goes_on_square_to_the_last_one() {
+        let (sk, d) = slanted();
+        let end = DVec2::new(30.0, 40.0);
+        let at = end + d.perp() * 10.0;
+        let (p, _, rel, _) = snap(&sk, at + d * 0.2, 0.01, Some(end), true, None, Some(d), &[]);
+        assert_eq!(rel, AutoRel::Perpendicular);
+        assert!(p.distance(at) < 1e-9, "{p}");
+        // Level wins over square.
+        let (_, _, rel, _) = snap(&sk, end + DVec2::X * 10.0, 0.01, Some(end), true, None, Some(DVec2::new(0.02, 1.0).normalize()), &[]);
+        assert_eq!(rel, AutoRel::Horizontal);
+    }
+
+    #[test]
+    fn circles_picked_at_their_quadrants_can_be_made_equal() {
+        let mut sk = Sketch::new();
+        let mut e = vec![];
+        for (x, r) in [(0.0, 4.0), (20.0, 6.0)] {
+            let center = sk.add_point(DVec2::new(x, 0.0));
+            e.push(sk.add_entity(EntityKind::Circle { center, radius: r }, false));
+        }
+        let p = quadrant_helper(&mut sk, e[0], 0, DVec2::new(4.0, 0.0));
+        let q = quadrant_helper(&mut sk, e[1], 1, DVec2::new(20.0, 6.0));
+        for sel in [[Sel::SkPoint(p), Sel::SkPoint(q)], [Sel::SkEntity(e[0]), Sel::SkPoint(q)], [Sel::SkEntity(e[0]), Sel::SkEntity(e[1])]] {
+            let rels = available_relations(&sk, &sel);
+            let eq = rels.iter().find(|x| x.0 == "Equal").expect("Equal");
+            assert!(matches!(eq.1[..], [Constraint::Equal(a, b)] if (a, b) == (e[0], e[1])));
+        }
+    }
+
+    #[test]
+    fn two_slots_are_made_equal() {
+        let mut sk = Sketch::new();
+        for (y, l, r) in [(0.0, 30.0, 4.0), (40.0, 50.0, 7.0)] {
+            let (a, b) = (sk.add_point(DVec2::new(0.0, y)), sk.add_point(DVec2::new(l, y)));
+            sk.add_slot(a, b, r);
+        }
+        let slots = sketch_ops::straight_slots(&sk);
+        assert_eq!(slots.len(), 2);
+        // A side of one and an end of the other will do.
+        let rels = available_relations(&sk, &[Sel::SkEntity(slots[0].sides[1]), Sel::SkEntity(slots[1].ends[0])]);
+        let cs = rels.into_iter().find(|x| x.0 == "Equal Slots").expect("Equal Slots").1;
+        for c in cs {
+            assert!(add_checked(&mut sk, c));
+        }
+        let size = |s: &sketch_ops::StraightSlot| {
+            let (a, b) = sk.line_points(s.sides[0]).unwrap();
+            let EntityKind::Arc { center, start, .. } = sk.entities[s.ends[1]].kind else { panic!() };
+            (sk.p(a).distance(sk.p(b)), sk.p(center).distance(sk.p(start)))
+        };
+        let (a, b) = (size(&slots[0]), size(&slots[1]));
+        assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "{a:?} {b:?}");
+        // Both sides of the same slot are not two slots.
+        assert!(available_relations(&sk, &[Sel::SkEntity(slots[0].sides[0]), Sel::SkEntity(slots[0].sides[1])]).iter().all(|x| x.0 != "Equal Slots"));
     }
 }

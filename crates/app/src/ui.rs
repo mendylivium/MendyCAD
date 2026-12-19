@@ -2896,7 +2896,7 @@ pub(crate) fn relation_badge(p: &egui::Painter, c: Pos2, name: &str, bad: bool) 
         "Collinear" => "C",
         "Angle" => "A",
         "Mid Plane" => "M",
-        "Equal" => "=",
+        "Equal" | "Equal Slots" => "=",
         "Tangent" => "T",
         "Symmetric" => "S",
         "Concentric" => "O",
@@ -4952,18 +4952,19 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         // lines up, blue where a relation will be added.
         for (a, b) in &viz.inference {
             if let Some(ends) = across(vp, to_s(*a), to_s(*b)) {
-                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.2, Color32::from_rgb(225, 185, 0)), 3.0, 3.0));
+                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.8, Color32::from_rgb(235, 150, 0)), 4.0, 3.0));
             }
         }
         if let Some((a, b)) = viz.relation {
             if let Some(ends) = across(vp, to_s(a), to_s(b)) {
-                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.2, Color32::from_rgb(0, 120, 220)), 3.0, 3.0));
+                painter.add(egui::Shape::dashed_line(&ends, Stroke::new(1.8, Color32::from_rgb(0, 110, 225)), 4.0, 3.0));
             }
         }
         let glyph = match (viz.snap, viz.rel) {
             (_, Some(AutoRel::Horizontal)) => Some("—"),
             (_, Some(AutoRel::Vertical)) => Some("|"),
             (_, Some(AutoRel::Tangent)) => Some("T"),
+            (_, Some(AutoRel::Perpendicular)) => Some("L"),
             (Some(s), _) => s.glyph(),
             _ => None,
         };
