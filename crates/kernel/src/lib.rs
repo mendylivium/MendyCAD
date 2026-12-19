@@ -1378,7 +1378,7 @@ fn resolve_point(doc: &Document, state: &State, p: &mendy_document::extra::Point
                 EdgeSpot::Start => s,
                 EdgeSpot::End => t,
                 EdgeSpot::Center => circle_from_polyline(&pts).map(|c| c.0).ok_or("The edge is not round: it has no center.")?,
-                EdgeSpot::Mid | EdgeSpot::Edge | EdgeSpot::Quadrant(_) => polyline_mid(&pts),
+                EdgeSpot::Mid | EdgeSpot::Edge | EdgeSpot::Quadrant(_) | EdgeSpot::Pierce(_) => polyline_mid(&pts),
             })
         }
     }

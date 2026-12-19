@@ -729,18 +729,26 @@ pub fn edge_spots(e: &mendy_kernel::EdgeInfo) -> Vec<(EdgeSpot, DVec3)> {
     }
 }
 
-/// The points of an edge worth snapping to from a sketch: those above, and
-/// the quadrants of a round one, as the sketch's axes see them.
+/// The points of an edge worth snapping to from a sketch: those above, where
+/// it goes through the sketch plane, and the quadrants of a round one, as the
+/// sketch's axes see them.
 pub fn sketch_spots(e: &mendy_kernel::EdgeInfo, f: &Frame) -> Vec<(EdgeSpot, DVec3)> {
     let mut v = edge_spots(e);
     let r = e.edge_ref();
-    // At the height of the edge, which may be off the sketch plane.
-    let up = e.points.first().map_or(0.0, |p| (*p - f.origin).dot(f.normal()));
+    let through = mendy_document::sketch_ops::piercings(&e.fine, f);
+    // At the height of the edge, which may be off the sketch plane; seen from
+    // its side, at that of its middle.
+    let (lo, hi) = e.points.iter().map(|p| (*p - f.origin).dot(f.normal())).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(h), b.max(h)));
+    let up = if lo <= hi { (lo + hi) * 0.5 } else { 0.0 };
     for k in 0..4 {
         if let Some(p) = mendy_document::sketch_ops::reference_point(EdgeSpot::Quadrant(k), &r, &e.fine, f) {
-            v.push((EdgeSpot::Quadrant(k), f.to_world(p) + f.normal() * up));
+            let p = f.to_world(p) + f.normal() * up;
+            if through.iter().all(|q| q.distance(p) > 1e-5) {
+                v.push((EdgeSpot::Quadrant(k), p));
+            }
         }
     }
+    v.extend(through.into_iter().take(250).enumerate().map(|(k, p)| (EdgeSpot::Pierce(k as u8), p)));
     v
 }
 

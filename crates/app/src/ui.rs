@@ -2904,6 +2904,7 @@ pub(crate) fn relation_badge(p: &egui::Painter, c: Pos2, name: &str, bad: bool) 
         "Fix" => "F",
         "Coincident" => "x",
         "On Edge" => "E",
+        "Pierce" => "P",
         _ => "D",
     };
     let (fill, ink) = if bad { (Color32::from_rgb(255, 222, 222), Color32::from_rgb(190, 0, 0)) } else { (Color32::from_rgb(216, 242, 216), Color32::from_rgb(30, 120, 30)) };
@@ -4498,7 +4499,11 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             return;
         }
-        let rels = sketch_mode::available_relations(&sk, &sel);
+        let mut rels = sketch_mode::available_relations(&sk, &sel);
+        let pierce = sketch_mode::pierce_of(cad, &sel);
+        if pierce.is_some() {
+            rels.insert(0, ("Pierce", vec![]));
+        }
         if !rels.is_empty() {
             let mut add = None;
             group_opt(ui, "Add Relations", |ui| {
@@ -4521,7 +4526,10 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             });
             if let Some(cs) = add {
-                sketch_mode::add_relation(cad, cs);
+                match pierce.filter(|_| cs.is_empty()) {
+                    Some(p) => sketch_mode::add_pierce(cad, p),
+                    None => sketch_mode::add_relation(cad, cs),
+                }
                 return;
             }
         }

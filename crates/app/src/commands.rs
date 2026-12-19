@@ -1291,6 +1291,7 @@ fn poll(cad: &mut Cad, kernel: &mut Kernel, worker: &mut Option<crate::loader::W
                 l.detail.clear();
             }
             Ok(Msg::Piece { id, out }) => crate::assembly::take_piece(cad, id, out),
+            Ok(Msg::Shape { id, shape }) => crate::assembly::take_shape(cad, id, *shape),
             Ok(Msg::Preview(o)) => {
                 took = Some(o.ms);
                 // Shown only if the command is still open.

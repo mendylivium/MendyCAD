@@ -211,7 +211,7 @@ struct Span {
 }
 
 /// A part or subassembly as it was built last.
-struct Shape {
+pub struct Shape {
     doc: Arc<Document>,
     sub: Option<Arc<Assembly>>,
     out: Arc<BuildOutput>,
@@ -307,9 +307,41 @@ pub fn take_piece(cad: &mut Cad, id: u32, out: BuildOutput) {
     }
 }
 
+/// A subassembly the build thread has made.
+pub fn take_shape(cad: &mut Cad, id: u32, shape: Shape) {
+    let Some(asm) = cad.asm.as_mut() else { return };
+    if asm.a.source(id).is_some_and(|(s, _)| shape.current(s)) {
+        asm.shapes.insert(id, shape);
+    }
+}
+
+/// Asked before each part inside of a subassembly is built: builds its
+/// features one by one, telling which, and says whether to go on.
+pub type Before = Box<dyn FnMut(&mut Kernel, &Document) -> bool>;
+
+thread_local! {
+    static BEFORE: std::cell::RefCell<Option<Before>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Build a subassembly on the build thread (`loader::assembly`), for the
+/// part `id`: not that of `s` when it is of the opposite hand.
+pub fn build_piece(kernel: &mut Kernel, id: u32, s: &Slot, flip: bool, before: Before) -> Shape {
+    BEFORE.with(|b| *b.borrow_mut() = Some(before));
+    let shape = build_shape(kernel, s, flip, 0);
+    BEFORE.with(|b| *b.borrow_mut() = None);
+    // Now, while the kernel still holds its features (see `stage`).
+    kernel.assembly_group(id, &shape.leaves);
+    shape
+}
+
 fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
     let mut shape = Shape { doc: s.doc.clone(), sub: s.sub.clone(), out: Arc::new(BuildOutput::default()), looks: vec![], leaves: vec![], broken: false, kids: vec![], inner: None };
     let Some(sub) = &s.sub else {
+        if BEFORE.with(|b| b.borrow_mut().as_mut().is_some_and(|f| !f(kernel, &s.doc))) {
+            // Given up: what is being built is thrown away.
+            shape.broken = true;
+            return shape;
+        }
         return plain_shape(s, flip, kernel.assembly_shape(&s.doc, flip));
     };
     if depth > 16 {
@@ -423,6 +455,12 @@ impl Asm {
     #[cfg(test)]
     pub fn errors_for_tests(&self) -> &HashMap<u32, String> {
         &self.errors
+    }
+
+    /// What the references of each mate are, where the parts were modeled.
+    #[cfg(test)]
+    pub fn geoms_for_tests(&self) -> Vec<(String, Option<Geom>, Option<Geom>)> {
+        self.a.mates.iter().map(|m| (m.name.clone(), self.geom(&m.a), self.geom(&m.b))).collect()
     }
 
     #[cfg(test)]
@@ -1448,21 +1486,19 @@ pub fn stage(cad: &mut Cad, kernel: &mut Kernel, over: &dyn Fn() -> bool, worker
     loop {
         let next = asm.a.parts.iter().find(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_none_or(|x| !x.current(s)))).map(|p| p.id);
         let Some(id) = next else { return true };
-        // Just opened: the parts to the thread at once, where there is one
-        // (subassemblies are built here).
-        let parts_left = cad.opening && !crate::platform::WEB && asm.a.parts.iter().any(|p| asm.a.source(p.id).is_some_and(|(s, _)| s.sub.is_none() && asm.shapes.get(&p.id).is_none_or(|x| !x.current(s))));
-        if over() || parts_left {
+        // Just opened: all to the thread at once, where there is one.
+        let just_opened = cad.opening && !crate::platform::WEB;
+        if over() || just_opened {
             let done = asm.a.parts.iter().filter(|p| asm.a.source(p.id).is_some_and(|(s, _)| asm.shapes.get(&p.id).is_some_and(|x| x.current(s)))).count();
-            // The parts (not subassemblies) on another thread, where there
-            // is one; subassemblies are built here after them.
+            // On another thread, where there is one.
             let pieces: Vec<crate::loader::Piece> = asm
                 .a
                 .parts
                 .iter()
                 .filter_map(|p| {
                     let (s, flip) = asm.a.source(p.id)?;
-                    let todo = s.sub.is_none() && asm.shapes.get(&p.id).is_none_or(|x| !x.current(s));
-                    todo.then(|| crate::loader::Piece { id: p.id, doc: s.doc.clone(), flip })
+                    let todo = asm.shapes.get(&p.id).is_none_or(|x| !x.current(s));
+                    todo.then(|| crate::loader::Piece { id: p.id, slot: s.clone(), flip })
                 })
                 .collect();
             if !pieces.is_empty() {

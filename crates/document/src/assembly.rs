@@ -1413,8 +1413,11 @@ impl System<'_> {
         }
         let mut damp = 1e-4;
         let mut cost = self.cost(b);
+        // Steps in a row that hardly helped: mates that fight each other are
+        // not brought together by more of them.
+        let mut poor = 0;
         for _ in 0..200 {
-            if cost < 1e-22 {
+            if cost < 1e-22 || poor >= 10 {
                 return;
             }
             let rows = self.rows(b);
@@ -1444,6 +1447,7 @@ impl System<'_> {
                     let c = self.cost(&next);
                     if c < cost {
                         let slow = cost - c < 1e-13 * cost;
+                        poor = if self.pulls.is_empty() && cost > 1e-12 && cost - c < 1e-3 * cost { poor + 1 } else { 0 };
                         b.copy_from_slice(&next);
                         cost = c;
                         damp = (damp * 0.1).max(1e-9);
@@ -1463,13 +1467,15 @@ impl System<'_> {
 /// Solve (m + damp) x = g.
 fn cholesky(m: &[f64], g: &[f64], n: usize, damp: f64) -> Option<Vec<f64>> {
     let mut a = m.to_vec();
+    // Components mated to few others leave each row empty up to some column,
+    // and it stays so: the work of many components is in what is left.
+    let first: Vec<usize> = (0..n).map(|i| (0..i).find(|j| m[i * n + j] != 0.0).unwrap_or(i)).collect();
     for i in 0..n {
         a[i * n + i] += damp;
-        for j in 0..=i {
-            let mut s = a[i * n + j];
-            for k in 0..j {
-                s -= a[i * n + k] * a[j * n + k];
-            }
+        for j in first[i]..=i {
+            let from = first[i].max(first[j]).min(j);
+            let (x, y) = (&a[i * n + from..i * n + j], &a[j * n + from..j * n + j]);
+            let s = a[i * n + j] - x.iter().zip(y).map(|(x, y)| x * y).sum::<f64>();
             if i == j {
                 if s <= 0.0 {
                     return None;
@@ -1482,13 +1488,13 @@ fn cholesky(m: &[f64], g: &[f64], n: usize, damp: f64) -> Option<Vec<f64>> {
     }
     let mut x = g.to_vec();
     for i in 0..n {
-        for k in 0..i {
+        for k in first[i]..i {
             x[i] -= a[i * n + k] * x[k];
         }
         x[i] /= a[i * n + i];
     }
     for i in (0..n).rev() {
-        for k in i + 1..n {
+        for k in (i + 1..n).filter(|k| first[*k] <= i) {
             x[i] -= a[k * n + i] * x[k];
         }
         x[i] /= a[i * n + i];

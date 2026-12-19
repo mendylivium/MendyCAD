@@ -2212,6 +2212,80 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
 }
 
+/// Circles on the Top plane and on a plane above it, then a sketch on the
+/// Right plane that crosses them: guide curves start where the circles go
+/// through the plane, follow them, and the loft takes them. A point drawn
+/// free is held there by Pierce.
+#[test] fn guide_curves_start_where_other_sketches_cross_the_plane() {
+    let mut r = Rig::new();
+    let circle = |r: &mut Rig, plane: PlaneRef, radius: f64| {
+        commands::start_sketch(r.cad(), plane, AfterSketch::None);
+        r.step();
+        let s = r.cad().active_sketch_mut().unwrap();
+        let center = s.add_point(DVec2::ZERO);
+        s.add_entity(EntityKind::Circle { center, radius }, false);
+        commands::exit_sketch(r.cad(), true);
+        r.step();
+        r.cad().doc.features.last().unwrap().id
+    };
+    let low = circle(&mut r, PlaneRef::Std(StdPlane::Top), 10.);
+    let above = r.cad().doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 30.0, flip: false });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let high = circle(&mut r, PlaneRef::Feature(above), 6.);
+    let mut guides = vec![];
+    for side in [1., -1.] {
+        r.cad().selection.clear();
+        commands::start_sketch(r.cad(), PlaneRef::Std(StdPlane::Right), AfterSketch::None);
+        r.look(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        r.step();
+        r.tool(SketchTool::Spline);
+        r.click(0., 0., side * 10.);
+        r.click(0., 15., side * 16.);
+        r.click(0., 30., side * 6.);
+        r.key(KeyCode::Escape);
+        let sk = r.sk();
+        let refs: Vec<_> = sk.live_entities().filter_map(|(_, e)| e.reference).collect();
+        assert_eq!(refs.len(), 2, "{refs:?}");
+        let ends: Vec<DVec2> = sk.splines[0].points.iter().map(|p| sk.p(*p)).collect();
+        assert!(ends[0].distance(DVec2::new(-side * 10., 0.)) < 1e-6 && ends[2].distance(DVec2::new(-side * 6., 30.)) < 1e-6, "{ends:?}");
+        commands::exit_sketch(r.cad(), true);
+        r.step();
+        guides.push(r.cad().doc.features.last().unwrap().id);
+    }
+    // The lower circle grows: the guides go with it.
+    for e in &mut r.cad().doc.sketch_mut(low).unwrap().entities {
+        if let EntityKind::Circle { radius, .. } = &mut e.kind {
+            *radius = 12.;
+        }
+    }
+    r.cad().needs_rebuild = true;
+    r.step();
+    for (g, side) in guides.iter().zip([1., -1.]) {
+        let sk = r.cad().doc.sketch(*g).unwrap();
+        let p = sk.p(sk.splines[0].points[0]);
+        assert!(p.distance(DVec2::new(-side * 12., 0.)) < 1e-6, "the guide did not follow: {p:?}");
+    }
+    r.cad().doc.add_feature(FeatureKind::Loft { sketches: vec![low, high], cut: false, ruled: false, more: LoftMore { guides: guides.clone(), ..Default::default() } });
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+    let far = r.cad().out.mesh.positions.iter().map(|p| p[2].abs()).fold(0f32, f32::max);
+    assert!((far - 16.).abs() < 1.2, "the loft does not follow the guides: {far}");
+    // A free point and the circle's edge: Pierce.
+    commands::start_sketch(r.cad(), PlaneRef::Std(StdPlane::Right), AfterSketch::None);
+    r.step();
+    let p = r.cad().active_sketch_mut().unwrap().add_point(DVec2::new(8., 3.));
+    let i = r.cad().out.edges.iter().position(|e| e.fine.len() > 4 && e.fine.iter().all(|p| p.y.abs() < 1e-6)).unwrap();
+    let edge = r.cad().out.edges[i].edge_ref();
+    let frame = r.cad().sketch.as_ref().unwrap().frame;
+    let fine = r.cad().out.edges[i].fine.clone();
+    let mendy_document::sketch_ops::RefHit::Entity(e) = mendy_document::sketch_ops::add_reference(r.cad().active_sketch_mut().unwrap(), EdgeSpot::Edge, edge, &fine, &frame).unwrap() else { panic!() };
+    let at = sketch_mode::pierce_of(r.cad(), &[Sel::SkPoint(p), Sel::SkEntity(e)]).expect("Pierce is not offered");
+    sketch_mode::add_pierce(r.cad(), at);
+    assert!((r.sk().p(p).x.abs() - 12.).abs() < 1e-6 && r.sk().p(p).y.abs() < 1e-6, "{:?} {}", r.sk().p(p), r.cad().status);
+}
+
 /// Convert Entities on a face, then the sketch copied into a new part (as a
 /// STEP part is traced): pasted with no links, on the plane picked there.
 /// On Edge deleted, or Break External Links, frees converted geometry in
@@ -2495,7 +2569,7 @@ impl Rig {
     /// build thread on the way, and the longest frame (ms).
     fn build_frames(&mut self) -> (bool, u128) {
         let (mut lent, mut longest) = (false, 0);
-        for _ in 0..20_000 {
+        for _ in 0..200_000 {
             let t = std::time::Instant::now();
             self.step_once();
             longest = longest.max(t.elapsed().as_millis());
@@ -3560,4 +3634,30 @@ fn feature_values_are_offered_again() {
     let FeatureKind::Fillet { radius, edges, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
     assert_eq!(radius, 3.5);
     assert!(edges.is_empty());
+}
+
+/// Opens the assemblies in MENDY_LOOK (split by ;) and tells how long that
+/// took and which mates do not hold.
+#[test]
+#[ignore]
+fn look_at_assemblies() {
+    for path in std::env::var("MENDY_LOOK").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+        let mut r = Rig::new();
+        let began = std::time::Instant::now();
+        let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+        let file = crate::platform::Opened { pick: crate::platform::Pick::Part, name: name.clone(), path: Some(path.into()), text: std::fs::read_to_string(path).map_err(|e| e.to_string()), bytes: None };
+        crate::assembly::opened(r.cad(), file);
+        r.frame();
+        let longest = r.build_frames().1;
+        let cad = r.cad();
+        let asm = cad.asm.as_ref().expect("an assembly");
+        println!("LOOK {name}: {:.1} s, {} components, {} faces, volume {:.3}, {} errors, longest frame {longest} ms", began.elapsed().as_secs_f64(), asm.a.comps.len(), cad.out.faces.len(), cad.out.volume, asm.errors_for_tests().len());
+        for (id, e) in asm.errors_for_tests().iter() {
+            let what = asm.a.mates.iter().find(|m| m.id == *id).map_or("?".to_string(), |m| format!("{} {:?}", m.name, m.kind));
+            println!("LOOK   {what}: {e}");
+        }
+        for (n, a, b) in asm.geoms_for_tests() {
+            println!("GEOM {n}: {a:.4?} | {b:.4?}");
+        }
+    }
 }

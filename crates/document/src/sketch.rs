@@ -95,6 +95,8 @@ pub enum EdgeSpot {
     /// Of a round edge, as the sketch sees it: 0 on its +X side, then +Y,
     /// -X and -Y.
     Quadrant(u8),
+    /// Where it goes through the sketch plane: the first time, the second...
+    Pierce(u8),
 }
 
 /// One equation (group) of an Offset Entities relation.

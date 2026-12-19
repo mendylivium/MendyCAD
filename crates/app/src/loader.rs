@@ -36,10 +36,10 @@ pub fn with<R>(f: impl FnOnce(&mut Option<Worker>) -> R) -> R {
 /// A feature longer than this is named in the status bar and the log.
 pub const SLOW_MS: f64 = 5000.0;
 
-/// A part of an assembly to build.
+/// A part or a subassembly of an assembly to build.
 pub struct Piece {
     pub id: u32,
-    pub doc: Arc<Document>,
+    pub slot: mendy_document::assembly::Slot,
     pub flip: bool,
 }
 
@@ -51,6 +51,8 @@ pub enum Msg {
     Display,
     /// A part of the assembly is built.
     Piece { id: u32, out: BuildOutput },
+    /// A subassembly of it is built.
+    Shape { id: u32, shape: Box<crate::assembly::Shape> },
     /// A feature took long: where, and how long (ms).
     Slow(String, f64),
     /// A preview worked out (`commands::compute_preview`).
@@ -140,11 +142,22 @@ pub fn assembly(kernel: &mut Kernel, pieces: Vec<Piece>, before: usize, total: u
     #[cfg(not(target_arch = "wasm32"))]
     Some(spawn(kernel, move |k, tx, stop| {
         for (i, p) in pieces.iter().enumerate() {
-            warm(k, &p.doc, Some((before + i, total, p.doc.name.clone())), tx, stop)?;
-            let out = k.assembly_shape(&p.doc, p.flip);
+            let (doc, name) = (&p.slot.doc, p.slot.doc.name.clone());
+            if p.slot.sub.is_some() {
+                let (tell, halt) = (tx.clone(), stop.clone());
+                let each: crate::assembly::Before = Box::new(move |k, doc| warm(k, doc, Some((before + i, total, format!("{name} › {}", doc.name))), &tell, &halt).is_some());
+                let shape = crate::assembly::build_piece(k, p.id, &p.slot, p.flip, each);
+                if stop.load(Ordering::Relaxed) {
+                    return None;
+                }
+                tx.send(Msg::Shape { id: p.id, shape: Box::new(shape) }).ok()?;
+                continue;
+            }
+            warm(k, doc, Some((before + i, total, name)), tx, stop)?;
+            let out = k.assembly_shape(doc, p.flip);
             // Now, while the kernel still holds its features (see
             // `assembly::stage`).
-            k.assembly_group(p.id, &[(p.doc.clone(), mendy_document::assembly::Pose::default(), p.flip)]);
+            k.assembly_group(p.id, &[(doc.clone(), mendy_document::assembly::Pose::default(), p.flip)]);
             tx.send(Msg::Piece { id: p.id, out }).ok()?;
         }
         Some(())
@@ -152,7 +165,7 @@ pub fn assembly(kernel: &mut Kernel, pieces: Vec<Piece>, before: usize, total: u
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(kernel: &mut Kernel, work: impl FnOnce(&mut Kernel, &mpsc::Sender<Msg>, &AtomicBool) -> Option<()> + Send + 'static) -> Worker {
+fn spawn(kernel: &mut Kernel, work: impl FnOnce(&mut Kernel, &mpsc::Sender<Msg>, &Arc<AtomicBool>) -> Option<()> + Send + 'static) -> Worker {
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let lent = mendy_kernel::Lent(std::mem::take(kernel));

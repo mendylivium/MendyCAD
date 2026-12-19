@@ -3082,6 +3082,50 @@ fn relations_of(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<Constraint>)
     out
 }
 
+/// A point of the sketch and an edge, or a curve of another sketch, that goes
+/// through the sketch plane or ends on it: the point, the edge (in
+/// `out.edges`) and the nearest of its places there.
+pub fn pierce_of(cad: &Cad, sel: &[Sel]) -> Option<(PointId, usize, EdgeSpot)> {
+    let (p, e) = match sel {
+        [Sel::SkPoint(p), Sel::SkEntity(e)] | [Sel::SkEntity(e), Sel::SkPoint(p)] => (*p, *e),
+        _ => return None,
+    };
+    let sk = cad.active_sketch()?;
+    let r = sk.entities.get(e)?.converted.filter(|_| !sk.points[p].fixed)?;
+    let same = |x: &EdgeRef| x.mid.distance(r.mid) < 1e-6 && x.a.distance(r.a) + x.b.distance(r.b) < 1e-6;
+    let i = cad.out.edges.iter().position(|x| same(&x.edge_ref()))?;
+    let frame = cad.sketch.as_ref()?.frame;
+    let fine = &cad.out.edges[i].fine;
+    let on = |q: DVec3| (q - frame.origin).dot(frame.normal()).abs() < 1e-6;
+    let mut at: Vec<(EdgeSpot, DVec3)> = sketch_ops::piercings(fine, &frame).into_iter().take(250).enumerate().map(|(k, q)| (EdgeSpot::Pierce(k as u8), q)).collect();
+    if !fine.iter().all(|q| on(*q)) {
+        at.extend([(EdgeSpot::Start, r.a), (EdgeSpot::End, r.b)].into_iter().filter(|(_, q)| on(*q)));
+    }
+    let far = |q: &DVec3| frame.to_local(*q).distance(sk.p(p));
+    let spot = at.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?.0;
+    Some((p, i, spot))
+}
+
+/// Hold the point where the edge goes through the sketch plane.
+pub fn add_pierce(cad: &mut Cad, (p, i, spot): (PointId, usize, EdgeSpot)) {
+    let Some(frame) = cad.sketch.as_ref().map(|s| s.frame) else { return };
+    let (edge, fine) = (cad.out.edges[i].edge_ref(), cad.out.edges[i].fine.clone());
+    cad.checkpoint();
+    let Some(sk) = cad.active_sketch_mut() else { return };
+    let before = sk.clone();
+    let ok = match sketch_ops::add_reference(sk, spot, edge, &fine, &frame) {
+        Some(RefHit::Point(o)) => add_checked(sk, Constraint::Coincident(p, o)),
+        _ => false,
+    };
+    if !ok {
+        *sk = before;
+        sk.solve();
+        cad.undo.pop_back();
+        cad.set_status("That relation would over-define the sketch: it fights the relations or dimensions there are (see Existing Relations).");
+        cad.relation_note = Some((cad.status.clone(), cad.selection.clone()));
+    }
+}
+
 pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
     let cs_points: Vec<usize> = cs.iter().filter_map(|c| if let Constraint::Coincident(a, b) = c { Some([*a, *b]) } else { None }).flatten().collect();
     cad.checkpoint();

@@ -1192,6 +1192,69 @@ pub enum RefHit {
     Entity(EntityId),
 }
 
+/// Where an edge goes through the sketch plane, in order along it. Nothing
+/// for one that lies in the plane, or only ends on it.
+pub fn piercings(fine: &[DVec3], f: &Frame) -> Vec<DVec3> {
+    let up = |p: DVec3| (p - f.origin).dot(f.normal());
+    let n = fine.len();
+    if n < 2 || fine.iter().all(|p| up(*p).abs() < 1e-6) {
+        return vec![];
+    }
+    let closed = fine[0].distance(fine[n - 1]) < 1e-6;
+    let mut round = None;
+    let mut out: Vec<DVec3> = vec![];
+    for w in fine.windows(2) {
+        let (a, b) = (up(w[0]), up(w[1]));
+        if a.abs() < 1e-9 && b.abs() < 1e-9 || a * b > 0.0 && a.abs().min(b.abs()) > 1e-9 {
+            continue;
+        }
+        let mut p = w[0].lerp(w[1], (a / (a - b)).clamp(0.0, 1.0));
+        // On the circle itself, not on the chord between two of its points.
+        if let Some((c, axis, r)) = *round.get_or_insert_with(|| round_of(fine)) {
+            // Both planes share a line through `p`: where it meets the circle.
+            let along = f.normal().cross(axis).normalize_or_zero();
+            let q = p - along * (p - c).dot(along);
+            let h = r * r - q.distance_squared(c);
+            if along != DVec3::ZERO && h >= 0.0 {
+                p = q + along * h.sqrt() * (p - q).dot(along).signum();
+            }
+        }
+        if !closed && (p.distance(fine[0]) < 1e-6 || p.distance(fine[n - 1]) < 1e-6) {
+            continue;
+        }
+        if out.iter().all(|o| o.distance(p) > 1e-5) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The one place an edge of no length (a point of another sketch) is at.
+fn point_of(fine: &[DVec3]) -> Option<DVec3> {
+    let p = *fine.first()?;
+    fine.iter().all(|q| q.distance(p) < 1e-9).then_some(p)
+}
+
+/// Center, axis and radius of points on a circle or an arc, in space.
+fn round_of(fine: &[DVec3]) -> Option<(DVec3, DVec3, f64)> {
+    let n = fine.len();
+    if n < 5 {
+        return None;
+    }
+    let closed = fine[0].distance(fine[n - 1]) < 1e-6;
+    let (a, b, c) = (fine[0], fine[n / 3], fine[if closed { 2 * n / 3 } else { n - 1 }]);
+    let (u, v) = (b - a, c - a);
+    let w = u.cross(v);
+    let l = w.length_squared();
+    if l < 1e-18 {
+        return None;
+    }
+    let o = a + (w.cross(u) * v.length_squared() + v.cross(w) * u.length_squared()) / (2.0 * l);
+    let (r, axis) = (o.distance(a), w.normalize());
+    let tol = 1e-4 * r.max(1.0);
+    (r.is_finite() && fine.iter().all(|p| (p.distance(o) - r).abs() < tol && (*p - o).dot(axis).abs() < tol)).then_some((o, axis, r))
+}
+
 /// Where a point of a model edge lies in the sketch.
 pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame) -> Option<DVec2> {
     match spot {
@@ -1213,10 +1276,13 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
             }
             _ => Some(f.to_local(edge.mid)),
         },
+        EdgeSpot::Center if point_of(fine).is_some() => point_of(fine).map(|p| f.to_local(p)),
         EdgeSpot::Center => match project_edge(fine, f).ok()? {
             Projected::Circle(c, _) | Projected::Arc(c, _, _) => Some(c),
-            Projected::Line(..) | Projected::Spline(..) => None,
+            // A circle seen from its side, or slanted, has its center still.
+            Projected::Line(..) | Projected::Spline(..) => round_of(fine).map(|r| f.to_local(r.0)),
         },
+        EdgeSpot::Pierce(k) => piercings(fine, f).get(k as usize).map(|p| f.to_local(*p)),
         EdgeSpot::Quadrant(k) => {
             let dir = [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y][(k % 4) as usize];
             match project_edge(fine, f).ok()? {
@@ -1227,6 +1293,11 @@ pub fn reference_point(spot: EdgeSpot, edge: &EdgeRef, fine: &[DVec3], f: &Frame
                     let (from, to, at) = (turn(s - c), turn(e - c), turn(dir));
                     let span = (to - from).rem_euclid(std::f64::consts::TAU);
                     ((at - from).rem_euclid(std::f64::consts::TAU) <= span + 1e-9).then(|| c + dir * (s - c).length())
+                }
+                // A whole circle seen from its side: the ends of that line.
+                Projected::Line(a, b) if edge.a.distance(edge.b) < 1e-6 => {
+                    round_of(fine)?;
+                    [a, b].into_iter().find(|p| (*p - (a + b) * 0.5).normalize_or_zero().dot(dir) > 1.0 - 1e-9)
                 }
                 Projected::Line(..) | Projected::Spline(..) => None,
             }
@@ -1815,13 +1886,67 @@ pub fn sketch_edges(doc: &crate::Document, frames: &std::collections::HashMap<cr
             if x.reference.is_some() || x.converted.is_some() {
                 continue;
             }
-            let pts: Vec<DVec3> = entity_samples(sketch, e).into_iter().map(|p| frame.to_world(p)).collect();
+            let mut pts: Vec<DVec3> = entity_samples(sketch, e).into_iter().map(|p| frame.to_world(p)).collect();
+            // A point: an edge of no length.
+            if let EntityKind::Point { p } = x.kind {
+                pts = vec![frame.to_world(sketch.p(p)); 2];
+            }
             if pts.len() >= 2 {
                 out.push(pts);
             }
         }
     }
     out
+}
+
+#[cfg(test)]
+mod pierce_tests {
+    use super::*;
+
+    fn circle(c: DVec3, r: f64) -> Vec<DVec3> {
+        // On the Top plane.
+        (0..=96).map(|i| std::f64::consts::TAU * i as f64 / 96.0 + 0.01).map(|a| c + DVec3::new(a.cos(), 0.0, a.sin()) * r).collect()
+    }
+    fn ends(p: &[DVec3]) -> EdgeRef {
+        EdgeRef { mid: p[p.len() / 2], a: p[0], b: p[p.len() - 1] }
+    }
+
+    #[test]
+    fn a_circle_of_another_sketch_seen_from_its_side() {
+        let f = crate::StdPlane::Right.frame();
+        // 6 off the plane, 10 in radius: through it at z = ±8.
+        let p = circle(DVec3::new(6.0, 5.0, 0.0), 10.0);
+        let hits = piercings(&p, &f);
+        assert_eq!(hits.len(), 2);
+        for h in &hits {
+            assert!(h.x.abs() < 1e-9 && (h.y - 5.0).abs() < 1e-9 && (h.z.abs() - 8.0).abs() < 1e-9, "{h}");
+        }
+        let r = ends(&p);
+        let at = |s| reference_point(s, &r, &p, &f);
+        assert!(at(EdgeSpot::Center).unwrap().distance(f.to_local(DVec3::new(0.0, 5.0, 0.0))) < 1e-9);
+        assert!(at(EdgeSpot::Pierce(1)).is_some() && at(EdgeSpot::Pierce(2)).is_none());
+        // Its outermost points, where the plane's axes are along it.
+        let q: Vec<DVec2> = (0..4).filter_map(|k| at(EdgeSpot::Quadrant(k))).collect();
+        assert_eq!(q.len(), 2, "{q:?}");
+        // In its own plane it goes through nowhere, and beside it neither.
+        assert!(piercings(&p, &Frame { origin: DVec3::Y * 5.0, ..crate::StdPlane::Top.frame() }).is_empty());
+        assert!(piercings(&circle(DVec3::X * 20.0, 10.0), &f).is_empty());
+    }
+
+    #[test]
+    fn a_line_goes_through_once_unless_it_ends_there() {
+        let f = crate::StdPlane::Right.frame();
+        let l = [DVec3::new(-3.0, 1.0, 2.0), DVec3::new(9.0, 1.0, 2.0)];
+        assert_eq!(piercings(&l, &f), vec![DVec3::new(0.0, 1.0, 2.0)]);
+        assert!(piercings(&[DVec3::new(0.0, 1.0, 2.0), DVec3::new(9.0, 1.0, 2.0)], &f).is_empty());
+        // Followed when it moves.
+        let mut s = Sketch::new();
+        let Some(RefHit::Point(p)) = add_reference(&mut s, EdgeSpot::Pierce(0), ends(&l), &l, &f) else { panic!() };
+        let moved = l.map(|p| p + DVec3::Y * 4.0);
+        let e = s.entities.len() - 1;
+        assert_eq!(update_reference(&mut s, e, &moved, ends(&moved), &f), Ok(true));
+        assert!(s.p(p).distance(f.to_local(DVec3::new(0.0, 5.0, 2.0))) < 1e-9);
+    }
 }
 
 #[cfg(test)]
