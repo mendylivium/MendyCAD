@@ -197,7 +197,7 @@ fn desktop_only(_app: &mut App) {
         _app.add_systems(Last, perf::pace);
         _app.add_plugins(mcp::plugin);
         // An update downloaded and agreed to is installed as the program closes.
-        _app.add_systems(Last, updater::on_exit);
+        _app.add_systems(Last, (updater::on_exit, platform::forget_kept));
         // Filming the window for the website (MENDY_CAPTURE).
         _app.add_systems(Update, capture::film);
         _app.add_systems(bevy_egui::EguiPrimaryContextPass, capture::overlay.after(ui::ui_system));

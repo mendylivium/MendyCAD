@@ -44,6 +44,7 @@
 #include <Bnd_Box.hxx>
 #include <Geom2dAPI_Interpolate.hxx>
 #include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Line.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomConvert.hxx>
@@ -52,6 +53,10 @@
 #include <GeomLib.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_Circle.hxx>
+#include <Geom_ConicalSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Line.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
@@ -767,12 +772,18 @@ struct Flexing {
     gp_Pnt o;
     gp_Vec x, y, z;
     double z1, z2, hold, amount;
+    // Kind 4: larger or smaller along x, y and z.
+    double fx = 1, fy = 1, fz = 1;
 
     gp_Pnt operator()(const gp_Pnt& p) const {
         const gp_Vec d(o, p);
         const double a = d.Dot(x), b = d.Dot(y), h = d.Dot(z), c = std::min(std::max(h, z1), z2), q = (c - hold) / (z2 - z1);
         double u = a, v = b, w = h;
-        if (kind == 0) {
+        if (kind == 4) {
+            u = a * fx;
+            v = b * fy;
+            w = h * fz;
+        } else if (kind == 0) {
             const double t = amount * q, r = (z2 - z1) / amount, s = std::sin(t), k = std::cos(t);
             u = r - (r - a) * k + (h - c) * s;
             w = hold + (r - a) * s + (h - c) * k;
@@ -889,6 +900,13 @@ public:
     explicit FlexChange(const Map& m, double size) : m_(m), tol_(std::max(size * 1e-6, 2e-6)) {}
     // A map that moves only a region: what lies there is followed at least
     // every `step`, so that a small bump in a large face is not missed.
+    // A map that takes straight lines to straight lines: what is round stays
+    // round where it can, and splines are followed exactly.
+    static H<FlexChange> straight(const Map& m, double size) {
+        H<FlexChange> c = new FlexChange(m, size);
+        c->straight_ = true;
+        return c;
+    }
     FlexChange(const Map& m, double size, const Moves& moves, double step, double tol) : m_(m), moves_(moves), step_(step), tol_(std::max(size * 1e-6, tol)) {}
 
     bool NewSurface(const TopoDS_Face& f, H<Geom_Surface>& s, TopLoc_Location& l, double& tol, bool& rw, bool& rf) override {
@@ -910,6 +928,7 @@ public:
             c = H<Geom_Curve>::DownCast(old->Copy());
             return true;
         }
+        if (straight_ && !(c = straight_curve(old, a, b)).IsNull()) return true;
         const auto at = [&](double t) { return m_(old->Value(t)); };
         std::vector<double> breaks{a, b};
         if (H<Geom_BSplineCurve> sp = H<Geom_BSplineCurve>::DownCast(old); !sp.IsNull()) breaks = knots_of(a, b, sp->NbKnots(), [&](int i) { return sp->Knot(i); });
@@ -944,19 +963,30 @@ public:
         H<Geom2d_Curve> old = BRep_Tool::CurveOnSurface(e, f, a, b);
         if (old.IsNull()) return false;
         const New& n = face(f);
-        if (!n.flat) {
+        if (!n.flat && n.along == 1) {
             c = H<Geom2d_Curve>::DownCast(old->Copy());
             return true;
         }
-        // In the new plane.
+        // In the new plane, or farther along the axis.
         const H<Geom_Surface> was = BRep_Tool::Surface(f);
-        const gp_Pln plane = H<Geom_Plane>::DownCast(n.surface)->Pln();
+        const gp_Pln plane = n.flat ? H<Geom_Plane>::DownCast(n.surface)->Pln() : gp_Pln();
         const auto at = [&](double t) {
             const gp_Pnt2d uv = old->Value(t);
+            if (!n.flat) return gp_Pnt(uv.X(), uv.Y() * n.along, 0);
             const gp_Pnt q = m_(was->Value(uv.X(), uv.Y()));
             const gp_Vec d(plane.Location(), q);
             return gp_Pnt(d.Dot(gp_Vec(plane.XAxis().Direction())), d.Dot(gp_Vec(plane.YAxis().Direction())), 0);
         };
+        H<Geom2d_Curve> base = old;
+        if (H<Geom2d_TrimmedCurve> t = H<Geom2d_TrimmedCurve>::DownCast(base); !t.IsNull()) base = t->BasisCurve();
+        if (straight_ && !H<Geom2d_Line>::DownCast(base).IsNull()) {
+            const gp_Pnt p = at(a), q = at(b);
+            NCollection_Array1<gp_Pnt2d> ends(1, 2);
+            ends(1) = gp_Pnt2d(p.X(), p.Y());
+            ends(2) = gp_Pnt2d(q.X(), q.Y());
+            c = new Geom2d_BSplineCurve(ends, array_of<NCollection_Array1<double>>(std::vector<double>{a, b}), array_of<NCollection_Array1<int>>(std::vector<int>{2, 2}), 1);
+            return true;
+        }
         std::vector<double> breaks{a, b};
         if (H<Geom2d_BSplineCurve> sp = H<Geom2d_BSplineCurve>::DownCast(old); !sp.IsNull()) breaks = knots_of(a, b, sp->NbKnots(), [&](int i) { return sp->Knot(i); });
         H<Geom_BSplineCurve> made;
@@ -992,7 +1022,71 @@ private:
         H<Geom_Surface> surface;
         bool flat = false;
         double off = 0;
+        // Round it an axis: how much farther its points lie along it.
+        double along = 1;
     };
+
+    // Where directions go, when the map takes straight lines to straight lines.
+    gp_Vec sent(const gp_Dir& v) const { return gp_Vec(m_(gp_Pnt(0, 0, 0)), m_(gp_Pnt(v.XYZ()))); }
+
+    // Does a circle about z stay a circle? How much larger, and its new axes.
+    bool round(const gp_Ax3& ax, double& wider, double& longer, gp_Ax3& to) const {
+        const gp_Vec x = sent(ax.XDirection()), y = sent(ax.YDirection()), z = sent(ax.Direction());
+        wider = x.Magnitude();
+        longer = z.Magnitude();
+        if (wider < 1e-9 || longer < 1e-9 || std::abs(wider - y.Magnitude()) > 1e-9 * wider) return false;
+        if (std::abs(x.Dot(y)) > 1e-9 * wider * wider || std::abs(x.Dot(z)) + std::abs(y.Dot(z)) > 1e-9 * wider * longer) return false;
+        to = gp_Ax3(m_(ax.Location()), gp_Dir(z), gp_Dir(x));
+        if (to.YDirection().XYZ().Dot(y.XYZ()) < 0) to.YReverse();
+        return true;
+    }
+
+    // The same kind of curve with the same parameters, if there is one.
+    H<Geom_Curve> straight_curve(H<Geom_Curve> c, double a, double b) const {
+        if (H<Geom_TrimmedCurve> t = H<Geom_TrimmedCurve>::DownCast(c); !t.IsNull()) c = t->BasisCurve();
+        if (!H<Geom_Line>::DownCast(c).IsNull()) {
+            NCollection_Array1<gp_Pnt> ends(1, 2);
+            ends(1) = m_(c->Value(a));
+            ends(2) = m_(c->Value(b));
+            return new Geom_BSplineCurve(ends, array_of<NCollection_Array1<double>>(std::vector<double>{a, b}), array_of<NCollection_Array1<int>>(std::vector<int>{2, 2}), 1);
+        }
+        if (H<Geom_Circle> k = H<Geom_Circle>::DownCast(c); !k.IsNull()) {
+            // Only its own plane matters.
+            const gp_Ax2 ax = k->Position();
+            const gp_Vec x = sent(ax.XDirection()), y = sent(ax.YDirection());
+            const double r = x.Magnitude();
+            if (std::abs(r - y.Magnitude()) > 1e-9 * r || std::abs(x.Dot(y)) > 1e-9 * r * r) return {};
+            return new Geom_Circle(gp_Ax2(m_(ax.Location()), gp_Dir(x.Crossed(y)), gp_Dir(x)), k->Radius() * r);
+        }
+        if (H<Geom_BSplineCurve> s = H<Geom_BSplineCurve>::DownCast(c); !s.IsNull()) {
+            H<Geom_BSplineCurve> n = H<Geom_BSplineCurve>::DownCast(s->Copy());
+            for (int i = 1; i <= n->NbPoles(); ++i) n->SetPole(i, m_(n->Pole(i)));
+            return n;
+        }
+        return {};
+    }
+
+    void straight_surface(H<Geom_Surface> s, New& n) const {
+        if (H<Geom_RectangularTrimmedSurface> t = H<Geom_RectangularTrimmedSurface>::DownCast(s); !t.IsNull()) s = t->BasisSurface();
+        double wider = 1, longer = 1;
+        gp_Ax3 to;
+        if (H<Geom_CylindricalSurface> c = H<Geom_CylindricalSurface>::DownCast(s); !c.IsNull()) {
+            if (!round(c->Position(), wider, longer, to)) return;
+            n.surface = new Geom_CylindricalSurface(to, c->Radius() * wider);
+            n.along = longer;
+        } else if (H<Geom_ConicalSurface> c = H<Geom_ConicalSurface>::DownCast(s); !c.IsNull()) {
+            if (!round(c->Position(), wider, longer, to)) return;
+            const double out = std::sin(c->SemiAngle()) * wider, up = std::cos(c->SemiAngle()) * longer;
+            n.surface = new Geom_ConicalSurface(to, std::atan2(out, up), c->RefRadius() * wider);
+            n.along = std::hypot(out, up);
+        } else if (H<Geom_BSplineSurface> b = H<Geom_BSplineSurface>::DownCast(s); !b.IsNull()) {
+            b = H<Geom_BSplineSurface>::DownCast(b->Copy());
+            for (int i = 1; i <= b->NbUPoles(); ++i) {
+                for (int j = 1; j <= b->NbVPoles(); ++j) b->SetPole(i, j, m_(b->Pole(i, j)));
+            }
+            n.surface = b;
+        }
+    }
 
     template <class F> static std::vector<double> knots_of(double a, double b, int n, F knot) {
         std::vector<double> out{a};
@@ -1068,6 +1162,7 @@ private:
                 n.flat = true;
             }
         }
+        if (straight_ && n.surface.IsNull()) straight_surface(was, n);
         if (n.surface.IsNull()) {
             std::vector<double> bu{u0, u1}, bv{v0, v1};
             if (H<Geom_BSplineSurface> sp = H<Geom_BSplineSurface>::DownCast(was); !sp.IsNull()) {
@@ -1116,6 +1211,7 @@ private:
     Map m_;
     Moves moves_;
     double step_ = 0;
+    bool straight_ = false;
     double tol_;
     std::map<std::pair<const void*, size_t>, New> made_;
 };
@@ -1353,6 +1449,11 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     m.z2 = n[10];
     m.hold = n[11];
     m.amount = n[12];
+    if (kind == 4) {
+        m.fx = n[9];
+        m.fy = n[10];
+        m.fz = n[11];
+    }
     Bnd_Box box;
     BRepBndLib::Add(shape, box, false);
     const double size = std::sqrt(box.SquareExtent());
@@ -1389,7 +1490,7 @@ Bodies flex(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double> 
     auto out = std::make_unique<std::vector<TopoDS_Solid>>();
     for (TopExp_Explorer x(skin, TopAbs_SHELL); x.More(); x.Next()) {
         const TopoDS_Shape own = BRepBuilderAPI_Copy(x.Current(), true, false).Shape();
-        const H<BRepTools_Modification> change = new FlexChange(m, size);
+        const H<BRepTools_Modification> change = kind == 4 ? H<BRepTools_Modification>(FlexChange::straight(m, size)) : H<BRepTools_Modification>(new FlexChange(m, size));
         BRepTools_Modifier mod(own, change);
         if (!mod.IsDone()) throw std::runtime_error("the body could not be flexed");
         TopoDS_Shape made = mod.ModifiedShape(own);

@@ -67,7 +67,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     let e = edge(&out(&d), DVec3::new(60., 20., 2.));
     x(&mut d, flange(vec![e]));
     let one = flat(&d).volume;
-    x(&mut d, Extra::Scale { bodies: vec![], factor: 1.5, about_center: true });
+    x(&mut d, Extra::Scale { bodies: vec![], factor: 1.5, about_center: true, each: None });
     let f = flat(&d);
     near(f.volume, one * 1.5f64.powi(3), 0.5);
     near(bounds(&f).1.z - bounds(&f).0.z, 3., 1e-3);
@@ -265,4 +265,66 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     assert_eq!(o.solid_count, 3);
     near(mass(&d), 3. * one, 1.);
     assert!(o.flexed.contains_key(&f));
+}
+
+/// A gear made smaller that keeps its width: what is round stays round, what
+/// is across becomes elliptic, and more can be built on it.
+#[test] fn scales_each_way() {
+    let mut d = Document::new("t");
+    let mut s = ngon(24, 30.);
+    let c = s.add_point(v(0., 0.));
+    s.add_entity(EntityKind::Circle { center: c, radius: 8. }, false);
+    let s = on(&mut d, StdPlane::Front, 0., s);
+    boss(&mut d, s, 20.);
+    let one = out(&d).volume;
+    let scaled = |each: [f64; 3], about_center: bool| {
+        let mut d = d.clone();
+        x(&mut d, Extra::Scale { bodies: vec![], factor: 1., about_center, each: Some(each) });
+        d
+    };
+    let mut small = scaled([0.3, 0.3, 1.], false);
+    let o = out(&small);
+    near(o.volume, one * 0.09, 1e-2);
+    let (a, b) = bounds(&o);
+    near(b.z - a.z, 20., 1e-6);
+    near(b.x - a.x, 18., 1e-6);
+    // The bore can still be mated and dimensioned.
+    let bore = o.faces.iter().find(|f| !f.planar).unwrap();
+    near(bore.radius.unwrap(), 2.4, 1e-6);
+    near(bore.axis.unwrap().1.z.abs(), 1., 1e-9);
+    let e = o.edges.iter().filter(|e| e.points.iter().all(|p| p.z > 19.9 && p.truncate().length() < 2.5)).map(|e| e.edge_ref()).collect::<Vec<_>>();
+    assert_eq!(e.len(), 1);
+    small.add_feature(FeatureKind::Fillet { radius: 0.5, edges: e, faces: vec![], more: Default::default() });
+    assert!(out(&small).volume < o.volume - 0.1);
+    for (each, center) in [([2., 1., 1.], true), ([1.5, 0.5, 2.], true), ([1., 1., 0.25], true), ([2., 2., 2.], false)] {
+        let o = out(&scaled(each, center));
+        let (a, b) = bounds(&o);
+        near(o.volume, one * each[0] * each[1] * each[2], 0.5);
+        near(b.x - a.x, 60. * each[0], 1e-3);
+        near(b.z - a.z, 20. * each[2], 1e-3);
+    }
+    // Round ones of every kind: a ball, a ring and a cone.
+    let mut s = Sketch::new();
+    let p = [v(0., -10.), v(10., 0.), v(0., 10.)].map(|q| s.add_point(q));
+    let c = s.add_point(v(0., 0.));
+    s.add_entity(EntityKind::Arc { center: c, start: p[0], end: p[2] }, false);
+    s.add_line(p[2], p[0], false);
+    let (low, high) = (s.add_point(v(0., -20.)), s.add_point(v(0., 20.)));
+    s.add_line(low, high, true);
+    let mut d = Document::new("t");
+    let f = on(&mut d, StdPlane::Front, 0., s);
+    d.add_feature(FeatureKind::Revolve { sketch: f, cut: false, angle_deg: 360., reverse: false, mid_plane: false, axis: None, edge_axis: None, more: Default::default() });
+    let one = out(&d).volume;
+    x(&mut d, Extra::Scale { bodies: vec![], factor: 1., about_center: true, each: Some([1., 1.5, 0.5]) });
+    let o = out(&d);
+    near(o.volume, one * 0.75, 0.5);
+    let (a, b) = bounds(&o);
+    near(b.y - a.y, 30., 0.02);
+    near(b.z - a.z, 10., 0.1);
+    // Not a number, or nothing left of it.
+    let mut d = scaled([1., 0., 1.], true);
+    assert_eq!(Kernel::new().rebuild(&d, None).errors.len(), 1);
+    // As equations see it.
+    let Some(FeatureKind::Extra(e)) = d.features.last_mut().map(|f| &mut f.kind) else { panic!() };
+    assert_eq!(e.numbers().iter().map(|n| n.0).collect::<Vec<_>>(), ["X", "Y", "Z"]);
 }

@@ -426,6 +426,8 @@ pub struct Asm {
     open_rows: HashSet<u32>,
     mates_closed: bool,
     menu: Option<(Vec2, Option<u32>)>,
+    /// View Mates is open for this component.
+    view_mates: Option<u32>,
     /// The part that is in front, instead of the assembly. What belongs to
     /// the assembly waits here meanwhile.
     pub editing: Option<u32>,
@@ -469,7 +471,12 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
+    }
+
+    /// The mates that hold a component to another, or to the assembly.
+    pub fn mates_of(&self, comp: u32) -> Vec<&mendy_document::assembly::Mate> {
+        self.a.mates.iter().filter(|m| m.refs().iter().any(|r| r.comp == Some(comp))).collect()
     }
 
     pub fn undo_len(&self) -> usize {
@@ -1994,6 +2001,8 @@ enum Do {
     /// Only the components selected are shown.
     Isolate,
     ExitIsolate,
+    /// The mates it has, in a window.
+    ViewMates,
     Suppress,
     Flexible,
     Copy,
@@ -2055,6 +2064,12 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             isolate(cad, &picked);
         }
         Do::ExitIsolate => exit_isolate(cad),
+        Do::ViewMates => {
+            cad.selection = vec![Sel::Comp(comp)];
+            if let Some(asm) = cad.asm.as_mut() {
+                asm.view_mates = Some(comp);
+            }
+        }
         Do::Rename => {
             if let Some(asm) = cad.asm.as_mut()
                 && let Some(name) = base_name(asm, comp)

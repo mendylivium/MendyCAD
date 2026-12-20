@@ -474,7 +474,7 @@ pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool
         }
         return;
     }
-    let (name, text) = snapshot(&cad);
+    let (name, text) = snapshot(changed_doc(&cad).unwrap_or(&cad));
     let sum = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -493,6 +493,8 @@ pub fn keep_work(cad: Res<Cad>, time: Res<Time>, mut last: Local<(f64, u64, bool
 
 /// Work that was not saved, kept by the last run: name, contents, when.
 static FOUND: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+/// Has this run kept something? Another one running beside it keeps its own.
+static KEPT: AtomicBool = AtomicBool::new(false);
 
 fn kept_file() -> Option<PathBuf> {
     Some(crate::recent::dir()?.join("autosave").join("kept.json"))
@@ -505,6 +507,23 @@ fn now_text() -> String {
         return s;
     }
     today()
+}
+
+/// A document with changes to keep: the one in front, or else another that is
+/// open. One that is saved is never offered back as unsaved.
+pub fn changed_doc(cad: &Cad) -> Option<&Cad> {
+    std::iter::once(cad).filter(|c| !c.home).chain(cad.tabs.iter().map(|t| &**t)).find(|c| crate::tabs::unsaved(c))
+}
+
+/// The program closes as it should, after the question about unsaved work:
+/// what this run kept is not offered back at the next start.
+pub fn forget_kept(mut exit: MessageReader<bevy::app::AppExit>) {
+    if WEB || exit.read().next().is_none() || !KEPT.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    if let Some(f) = kept_file() {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 /// Desktop: unsaved work is written to the data folder every minute, and
@@ -521,22 +540,25 @@ fn desktop_keep(cad: &Cad, now: f64, last: &mut (f64, u64, bool)) {
         *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = found;
         return;
     }
-    if now - last.0 < 60.0 {
-        return;
-    }
-    last.0 = now;
     // What the last run left is not overwritten before it is decided on.
     if FOUND.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return;
     }
-    if !has_unsaved() || cad.home {
+    // Saved: the copy goes at once, not a minute later, else a program closed
+    // in between would offer work back that was saved.
+    let Some(doc) = changed_doc(cad) else {
         if last.1 != 0 {
             let _ = std::fs::remove_file(&file);
+            KEPT.store(false, Ordering::Relaxed);
             last.1 = 0;
         }
         return;
+    };
+    if now - last.0 < 60.0 {
+        return;
     }
-    let (name, text) = snapshot(cad);
+    last.0 = now;
+    let (name, text) = snapshot(doc);
     let sum = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -546,10 +568,11 @@ fn desktop_keep(cad: &Cad, now: f64, last: &mut (f64, u64, bool)) {
     if sum == last.1 {
         return;
     }
-    let body = serde_json::json!({ "name": name, "text": text, "when": now_text(), "path": cad.path });
+    let body = serde_json::json!({ "name": name, "text": text, "when": now_text(), "path": doc.path });
     let tmp = file.with_extension("tmp");
     let ok = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_ok();
     if ok {
+        KEPT.store(true, Ordering::Relaxed);
         last.1 = sum;
     }
 }

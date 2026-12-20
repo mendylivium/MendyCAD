@@ -560,43 +560,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         todo = Some(Row::Toggle(0));
     }
     for m in asm.a.mates.iter().filter(|_| !asm.mates_closed) {
-        let s = Sel::Mate(m.id);
-        let val = |v: f64| if m.kind == MateKind::Angle { format!("{}°", crate::units::now().angle(v)) } else { crate::scene::fmt_mm(v) };
-        let value = match (m.kind.has_value(), m.limit) {
-            (false, _) => String::new(),
-            (_, Some((a, b))) => format!(" [{}..{}]", val(a), val(b)),
-            _ => format!(" = {}", val(m.value)),
-        };
-        let text = format!("{}{value} ({}, {})", m.name, short(&asm, &m.a), short(&asm, &m.b));
-        let e = asm.errors.get(&m.id);
-        let mut r = row(ui, Icon::Relations, &text, 34.0, s, m.suppressed, e.is_some(), &mut hover);
-        if let Some(e) = e {
-            r = r.on_hover_text(e.as_str());
-        }
-        if r.clicked() {
-            todo = Some(Row::Pick(s));
-        }
-        if r.double_clicked() {
-            todo = Some(Row::EditMate(m.id));
-        }
-        r.context_menu(|ui| {
-            if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
-                todo = Some(Row::Comment(s));
-                ui.close();
-            }
-            if crate::icons::menu_item(ui, "Edit Feature").clicked() {
-                todo = Some(Row::EditMate(m.id));
-                ui.close();
-            }
-            if crate::icons::menu_item(ui, if m.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
-                todo = Some(Row::SuppressMate(m.id));
-                ui.close();
-            }
-            if crate::icons::menu_item(ui, "Delete...").clicked() {
-                todo = Some(Row::Delete(s));
-                ui.close();
-            }
-        });
+        mate_row(ui, cad, &asm, m, 34.0, &mut hover, &mut todo);
     }
     ui.allocate_space(vec2(1.0, 40.0));
     if let Some(r) = renamed {
@@ -611,13 +575,64 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     if hover.is_some() || matches!(cad.hover, Some(Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::CompFeature(..) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
         cad.hover = hover;
     }
-    let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
-    match todo {
-        Some(Row::Pick(s)) if busy => {
+    if let Some(r) = todo {
+        do_row(ui.ctx(), cad, r, busy);
+    }
+}
+
+/// A mate in the tree or in the View Mates window: a click selects it (what
+/// it holds lights up), a double click edits it.
+fn mate_row(ui: &mut egui::Ui, cad: &Cad, asm: &Asm, m: &mendy_document::assembly::Mate, indent: f32, hover: &mut Option<Sel>, todo: &mut Option<Row>) {
+    let s = Sel::Mate(m.id);
+    let val = |v: f64| if m.kind == MateKind::Angle { format!("{}°", crate::units::now().angle(v)) } else { crate::scene::fmt_mm(v) };
+    let value = match (m.kind.has_value(), m.limit) {
+        (false, _) => String::new(),
+        (_, Some((a, b))) => format!(" [{}..{}]", val(a), val(b)),
+        _ => format!(" = {}", val(m.value)),
+    };
+    let text = format!("{}{value} ({}, {})", m.name, short(asm, &m.a), short(asm, &m.b));
+    let e = asm.errors.get(&m.id);
+    let mut r = tree_row(ui, Icon::Relations, &text, indent, cad.is_selected(s), cad.hover == Some(s), m.suppressed, e.is_some());
+    if r.hovered() {
+        *hover = Some(s);
+    }
+    if let Some(e) = e {
+        r = r.on_hover_text(e.as_str());
+    }
+    if r.clicked() {
+        *todo = Some(Row::Pick(s));
+    }
+    if r.double_clicked() {
+        *todo = Some(Row::EditMate(m.id));
+    }
+    r.context_menu(|ui| {
+        if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
+            *todo = Some(Row::Comment(s));
+            ui.close();
+        }
+        if crate::icons::menu_item(ui, "Edit Feature").clicked() {
+            *todo = Some(Row::EditMate(m.id));
+            ui.close();
+        }
+        if crate::icons::menu_item(ui, if m.suppressed { "Unsuppress" } else { "Suppress" }).clicked() {
+            *todo = Some(Row::SuppressMate(m.id));
+            ui.close();
+        }
+        if crate::icons::menu_item(ui, "Delete...").clicked() {
+            *todo = Some(Row::Delete(s));
+            ui.close();
+        }
+    });
+}
+
+fn do_row(ctx: &egui::Context, cad: &mut Cad, row: Row, busy: bool) {
+    let additive = ctx.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+    match row {
+        Row::Pick(s) if busy => {
             with(cad, |asm, cad| pm_pick(asm, cad, s, None));
         }
-        Some(Row::Pick(s)) => cad.toggle_select(s, additive),
-        Some(Row::Toggle(id)) => {
+        Row::Pick(s) => cad.toggle_select(s, additive),
+        Row::Toggle(id) => {
             if let Some(a) = &mut cad.asm {
                 if id == 0 {
                     a.mates_closed = !a.mates_closed;
@@ -626,21 +641,20 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             }
         }
-        Some(Row::Comp(c, d)) => act(cad, c, d),
-        Some(Row::Comment(s)) => {
-            let p = ui.ctx().pointer_latest_pos().unwrap_or_default();
+        Row::Comp(c, d) => act(cad, c, d),
+        Row::Comment(s) => {
+            let p = ctx.pointer_latest_pos().unwrap_or_default();
             crate::ui::begin_comment(cad, s, p);
         }
-        Some(Row::EditMate(m)) => start_mate(cad, Some(m)),
-        Some(Row::EditPattern(p)) => start_pattern(cad, Repeat::Linear, Some(p)),
-        Some(Row::SuppressMate(id)) => change(cad, |asm| {
+        Row::EditMate(m) => start_mate(cad, Some(m)),
+        Row::EditPattern(p) => start_pattern(cad, Repeat::Linear, Some(p)),
+        Row::SuppressMate(id) => change(cad, |asm| {
             if let Some(m) = asm.a.mates.iter_mut().find(|m| m.id == id) {
                 m.suppressed = !m.suppressed;
             }
         }),
-        Some(Row::Delete(s)) => delete(cad, vec![s]),
-        Some(Row::Rename(c, text)) => super::rename(cad, c, &text),
-        None => {}
+        Row::Delete(s) => delete(cad, vec![s]),
+        Row::Rename(c, text) => super::rename(cad, c, &text),
     }
 }
 
@@ -689,6 +703,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (true, if c.hidden { "Show" } else { "Hide" }, Do::Hide),
         (true, "Isolate", Do::Isolate),
         (isolated, "Exit Isolate", Do::ExitIsolate),
+        (true, "View Mates", Do::ViewMates),
         (true, if c.transparent { "Change Transparency (off)" } else { "Change Transparency" }, Do::Transparent),
         (true, if c.suppressed { "Unsuppress" } else { "Suppress" }, Do::Suppress),
         (sub, if c.flexible { "Make Subassembly Rigid" } else { "Make Subassembly Flexible" }, Do::Flexible),
@@ -1402,9 +1417,50 @@ fn driven_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft) -> bool {
     changed
 }
 
+/// View Mates: the mates of one component, whichever it is mated to. Its
+/// place stays on the screen while the mates are selected and edited.
+fn mates_window(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
+    let Some((asm, comp)) = cad.asm.as_ref().and_then(|a| Some((a, a.view_mates?))) else { return };
+    let Some(c) = asm.a.comp(comp) else {
+        if let Some(a) = &mut cad.asm {
+            a.view_mates = None;
+        }
+        return;
+    };
+    let mates = asm.mates_of(comp);
+    let (mut open, mut hover, mut todo) = (true, None, None);
+    let shown = egui::Window::new(format!("Mates - {}", asm.a.comp_name(comp))).id("view_mates".into()).default_pos(pos2(vp.left() + 20.0, vp.top() + 50.0)).default_width(340.0).open(&mut open).collapsible(false).show(ctx, |ui| {
+        if c.fixed {
+            ui.label(egui::RichText::new("This component is fixed.").weak());
+        }
+        if mates.is_empty() {
+            ui.label("No mates on this component.");
+        }
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for m in &mates {
+                mate_row(ui, cad, asm, m, 4.0, &mut hover, &mut todo);
+            }
+        });
+    });
+    let busy = asm.busy();
+    if let Some(r) = shown {
+        let inside = r.response.contains_pointer() || r.response.rect.contains(ctx.pointer_latest_pos().unwrap_or_default());
+        if hover.is_some() || inside && matches!(cad.hover, Some(Sel::Mate(_))) {
+            cad.hover = hover;
+        }
+        if let Some(t) = todo {
+            do_row(ctx, cad, t, busy);
+        }
+    }
+    if !open && let Some(a) = &mut cad.asm {
+        a.view_mates = None;
+    }
+}
+
 /// Over the view: confirmation corner, right-click menu, exploded view.
 pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     mate_popup(ctx, vp, cad);
+    mates_window(ctx, vp, cad);
     let Some(asm) = &cad.asm else { return };
     let (busy, menu, explode_open) = (asm.busy(), asm.menu, asm.explode_open);
     let empty = asm.a.comps.is_empty();

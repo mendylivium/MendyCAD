@@ -80,7 +80,7 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     commands.spawn((Gizmo { handle: lines.add(GizmoAsset::new()), line_config: default(), depth_bias: -0.00001 }, EdgeLines));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
-        MeshMaterial3d(mats.add(StandardMaterial { base_color: BODY, perceptual_roughness: 0.45, metallic: 0.05, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: BODY, perceptual_roughness: 0.45, reflectance: crate::looks::DIELECTRIC, double_sided: true, cull_mode: None, ..default() })),
         Transform::IDENTITY,
         BodyMesh,
     ));
@@ -106,7 +106,7 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
     ));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
-        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.45, reflectance: 0.35, double_sided: true, cull_mode: None, ..default() })),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: Color::WHITE, alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.45, reflectance: crate::looks::DIELECTRIC, double_sided: true, cull_mode: None, ..default() })),
         Transform::IDENTITY,
         SeeThroughMesh,
     ));

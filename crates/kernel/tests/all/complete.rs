@@ -57,7 +57,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     boss(&mut d, rect(50., 0., 70., 10.), 10., true);
     let o = out(&d);
     d.add_feature(FeatureKind::Extra(Extra::DeleteBody { bodies: vec![mark(&o, 0)], keep: true }));
-    d.add_feature(FeatureKind::Extra(Extra::Scale { bodies: vec![], factor: 2., about_center: false }));
+    d.add_feature(FeatureKind::Extra(Extra::Scale { bodies: vec![], factor: 2., about_center: false, each: None }));
     near(out(&d).volume, 8. * o.bodies[0].volume, 1e-2);
 }
 #[test] fn planes_and_axis() {

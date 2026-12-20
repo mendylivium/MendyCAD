@@ -1558,7 +1558,7 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
         _ if has("section") => Icon::Section,
         _ if has("hardware") || has("fastener") => Icon::Thread,
         _ if has("hole") => Icon::Hole,
-        _ if t.starts_with("mate") => Icon::Mate,
+        _ if t.starts_with("mate") || t == "view mates" => Icon::Mate,
         _ if has("insert component") => Icon::InsertPart,
         _ if has("explode") => Icon::Explode,
         _ if has("motion") || has("motor") => Icon::Motor,

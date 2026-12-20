@@ -135,7 +135,13 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             }
             Ok(())
         }
-        Extra::Scale { bodies: marks, factor, about_center } => {
+        Extra::Scale { bodies: marks, factor, about_center, each } => {
+            // Three factors that are the same are one.
+            let one = each.filter(|e| e.iter().all(|f| *f == e[0])).map(|e| e[0]);
+            if let (Some(each), None) = (each, one) {
+                return scale_each(state, marks, *each, *about_center);
+            }
+            let factor = &one.unwrap_or(*factor);
             if *factor <= 1e-6 {
                 return Err("The factor must be greater than zero.".into());
             }
@@ -861,6 +867,39 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
     let tool = vec![cut];
     apply_to(state, &tool, Op::Cut)?;
     state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
+    Ok(())
+}
+
+/// Larger or smaller by a factor of its own along each of X, Y and Z.
+fn scale_each(state: &mut State, marks: &[BodyMark], each: [f64; 3], about_center: bool) -> Result<(), String> {
+    if each.iter().any(|f| !(*f > 1e-6)) {
+        return Err("The factors must be greater than zero.".into());
+    }
+    let picked = if marks.is_empty() { (0..state.body.len()).collect() } else { bodies(state, marks)? };
+    // The same all ways by the factor that two of them share, then the rest:
+    // what is round about the third axis stays round.
+    let [x, y, z] = each;
+    let all = if y == z { y } else { x };
+    for i in picked {
+        let s = state.body[i].clone();
+        let was = s.volume();
+        let c = if about_center { s.center() } else { k(DVec3::ZERO) };
+        let o = d(c);
+        let s = if all == 1.0 { s } else { s.scale(c, all) };
+        let mut n = [0.0; 15];
+        n[..12].copy_from_slice(&[o.x, o.y, o.z, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, x / all, y / all, z / all]);
+        let new = s.flex(4, &n).map_err(|e| format!("The body could not be scaled: {e}"))?;
+        let [one] = &new[..] else { return Err("The body could not be scaled.".into()) };
+        let want = was * x * y * z;
+        if !one.is_closed() || (one.volume() - want).abs() > 1e-3 * want.abs() {
+            return Err("The body could not be scaled.".into());
+        }
+        // Its sheet is no longer of one thickness, so it cannot be unbent.
+        let keep: Vec<bool> = state.sheets.iter().map(|s| s.body(state) != Some(i)).collect();
+        let mut at = keep.iter();
+        state.sheets.retain(|_| *at.next().unwrap());
+        state.body[i] = one.share();
+    }
     Ok(())
 }
 

@@ -418,7 +418,14 @@ pub enum Extra {
     /// Delete the bodies, or (keep) all the others.
     DeleteBody { bodies: Vec<BodyMark>, keep: bool },
     /// No bodies listed: all of them.
-    Scale { bodies: Vec<BodyMark>, factor: f64, about_center: bool },
+    Scale {
+        bodies: Vec<BodyMark>,
+        factor: f64,
+        about_center: bool,
+        /// Not uniform: factors of their own along X, Y and Z, instead.
+        #[serde(default)]
+        each: Option<[f64; 3]>,
+    },
     Rib { sketch: FeatureId, thickness: f64, flip: bool },
     /// Cut thread starting at a circular edge.
     Thread { edge: Option<EdgeRef>, pitch: f64, length: f64, reverse: bool, left_hand: bool },
@@ -741,7 +748,7 @@ impl ExtraKind {
         match self {
             ExtraKind::Combine => Extra::Combine { target: None, tools: vec![], op: CombineOp::Add },
             ExtraKind::DeleteBody => Extra::DeleteBody { bodies: vec![], keep: false },
-            ExtraKind::Scale => Extra::Scale { bodies: vec![], factor: 1.05, about_center: true },
+            ExtraKind::Scale => Extra::Scale { bodies: vec![], factor: 1.05, about_center: true, each: None },
             ExtraKind::Rib => Extra::Rib { sketch: NONE, thickness: 5.0, flip: false },
             ExtraKind::Thread => Extra::Thread { edge: None, pitch: 1.5, length: 10.0, reverse: false, left_hand: false },
             ExtraKind::SketchPattern => Extra::SketchPattern { features: vec![], sketch: NONE },
@@ -974,6 +981,7 @@ impl Extra {
     /// Values equations can drive, with their names.
     pub fn numbers(&mut self) -> Vec<(&'static str, &mut f64)> {
         match self {
+            Extra::Scale { each: Some([x, y, z]), .. } => vec![("X", x), ("Y", y), ("Z", z)],
             Extra::Scale { factor, .. } => vec![("Factor", factor)],
             Extra::Surf(s) => s.value_name().map(|n| (n, &mut s.value)).into_iter().collect(),
             Extra::Deform { distance, radius, .. } => vec![("Distance", distance), ("Radius", radius)],

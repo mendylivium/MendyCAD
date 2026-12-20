@@ -290,6 +290,7 @@ impl Solid {
 	}
 	/// 0 bend, 1 twist, 2 taper, 3 stretch. `n`: origin, x, z (nine numbers), then the
 	/// planes it happens between, the one that stays, and the amount.
+	/// 4 larger or smaller along x, y and z: three factors instead of the planes.
 	pub fn flex(&self, kind: u32, n: &[f64; 15]) -> Result<Vec<Solid>, Error> {
 		solids(ffi::flex(self.inner(), kind, n))
 	}

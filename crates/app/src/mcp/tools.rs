@@ -211,7 +211,7 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
         match k {
             K::Combine => "Add, subtract or keep the common part of bodies.",
             K::DeleteBody => "Delete bodies, or keep only them.",
-            K::Scale => "Make bodies larger or smaller.",
+            K::Scale => "Make bodies larger or smaller: by one factor, or with each: [x, y, z] by one for each way (a smaller gear that keeps its width).",
             K::Rib => "A wall from an open sketch line to the body.",
             K::Thread => "Cut a screw thread starting at a circular edge (bolts, screws, nuts).",
             K::SketchPattern => "Copies of features at the points of a sketch.",

@@ -1148,12 +1148,25 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Bodies", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies"));
         }
-        Extra::Scale { bodies, factor, about_center } => {
+        Extra::Scale { bodies, factor, about_center, each } => {
             group_opt(ui, "Bodies to Scale", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies (none = all of them)"));
             group_opt(ui, "Scale Parameters", |ui| {
-                num_field(ui, "Factor", factor, 0.01, 0.001..=1000.0, "");
                 ui.radio_value(about_center, true, "About the centroid");
                 ui.radio_value(about_center, false, "About the origin");
+                let mut uniform = each.is_none();
+                if ui.checkbox(&mut uniform, "Uniform scaling").on_hover_text("Off: a factor for each of X, Y and Z, such as a gear made smaller that keeps its width.").changed() {
+                    *each = (!uniform).then_some([*factor; 3]);
+                }
+                match each {
+                    None => {
+                        num_field(ui, "Factor", factor, 0.01, 0.001..=1000.0, "");
+                    }
+                    Some([x, y, z]) => {
+                        num_field(ui, "X", x, 0.01, 0.001..=1000.0, "");
+                        num_field(ui, "Y", y, 0.01, 0.001..=1000.0, "");
+                        num_field(ui, "Z", z, 0.01, 0.001..=1000.0, "");
+                    }
+                }
             });
         }
         Extra::Rib { sketch, thickness, flip } => {

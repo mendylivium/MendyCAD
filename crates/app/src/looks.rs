@@ -227,7 +227,7 @@ pub fn image(w: usize, h: usize, data: Vec<u8>, levels: u32, repeat: bool) -> Im
 }
 
 /// How much what is not metal mirrors: 0.25 is 1 % head on.
-const DIELECTRIC: f32 = 0.25;
+pub const DIELECTRIC: f32 = 0.25;
 
 fn material(a: &Appearance, texture: Option<Handle<Image>>) -> StandardMaterial {
     let [r, g, b] = a.color;
@@ -599,7 +599,9 @@ fn show_scene(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(Sce
     }
     light.brightness = 90.0 * p.brightness * s.ambient;
     for mut d in &mut suns {
-        d.illuminance = 3300.0 * p.brightness * s.sun;
+        // A face square to the light has the color that was chosen, not a
+        // brighter one: light colors would go white.
+        d.illuminance = 2400.0 * p.brightness * s.sun;
     }
     let lin = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_f32_array();
     let (top, bottom) = back_colors(&cad);

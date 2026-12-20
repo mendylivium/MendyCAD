@@ -235,6 +235,8 @@ mod tests {
         assert_eq!(names(&cad), "A B [C]");
         switch(&mut cad, 1);
         assert_eq!(names(&cad), "A [B] C");
+        // What is kept for a crash is A too, not the saved one in front.
+        assert_eq!(crate::platform::changed_doc(&cad).map(|c| c.doc.name.as_str()), Some("A"));
         // Quitting asks about A, the one with changes.
         let mut seen = vec![];
         assert!(next_unsaved(&mut cad, &mut seen));
@@ -246,6 +248,7 @@ mod tests {
         assert!(close_front(&mut cad));
         assert_eq!(names(&cad), "[C]");
         assert!(!close_front(&mut cad));
+        assert!(crate::platform::changed_doc(&cad).is_none(), "all saved: nothing to offer back");
     }
 
     #[test]

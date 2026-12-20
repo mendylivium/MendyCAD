@@ -1254,6 +1254,10 @@ mod tests {
         assert_eq!(lit, vec![(face(side), false), (face(foot), false)]);
         let plane = asm.a.mates[0].id;
         let tappet = asm.a.comps.iter().find(|c| asm.a.comp_name(c.id) == "Tappet<1>").unwrap().id;
+        // View Mates lists the mates of one component (#23).
+        let of: Vec<u32> = asm.mates_of(tappet).iter().map(|m| m.id).collect();
+        assert!(of.contains(&cam) && of.contains(&plane) && of.len() < asm.a.mates.len() + 1, "{of:?}");
+        assert!(asm.mates_of(9999).is_empty());
         let hot = asm.mates_lit(&[], Some(Sel::Mate(plane)));
         assert_eq!(hot, vec![(Sel::CompPlane(tappet, StdPlane::Front), true), (Sel::Plane(StdPlane::Front), true)]);
     }
