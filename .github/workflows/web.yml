@@ -28,18 +28,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
       - uses: actions/cache@v4
         with:
           path: web/target
-          key: web-rust-${{ hashFiles('Cargo.lock', 'web/Cargo.toml') }}-${{ github.run_id }}
-          restore-keys: web-rust-${{ hashFiles('Cargo.lock', 'web/Cargo.toml') }}-
+          key: web-both-${{ hashFiles('Cargo.lock', 'web/Cargo.toml', 'vendor/cadrum/**') }}-${{ github.run_id }}
+          restore-keys: web-both-${{ hashFiles('Cargo.lock', 'web/Cargo.toml', 'vendor/cadrum/**') }}-
 
       - name: Build
-        run: bash web/build.sh
+        run: |
+          docker run --rm -v "$PWD":/work -w /work \
+            ghcr.io/lzpel/cross-wasm32-unknown-unknown@sha256:4dc88df287da141e67588ba80ebf1d14d5cb24f5b05302c57b11b2a1e9bed1df \
+            web/build.sh
+          sudo chown -R "$USER" web
 
       # The tool must be of exactly the version that the program was built with.
       - name: Package

@@ -16,17 +16,20 @@ name = "gear-generator"
 path = "../../plugins/gear-generator/src/main.rs"
 
 [features]
-default = ["printing"]
-# OpenCASCADE beside mendy-brep, our own modelling kernel, with a choice in the
-# options. Not in what is released: mendy-brep builds everything there.
+default = ["printing", "occt"]
+# OpenCASCADE, which builds the models.
 occt = ["mendy-kernel/occt"]
+# Our own modelling kernel, mendy-brep, still being worked on and not in what
+# is released: with both there is a choice in the options, with this one alone
+# no C++ is needed.
+own = ["mendy-kernel/own"]
 # Post Process > 3D Printing with OrcaSlicer. Without it (and in the browser)
 # that command saves a 3MF for the user's slicer.
 printing = ["dep:rustls"]
 
 [dependencies]
 mendy-document = { path = "../document" }
-mendy-kernel = { path = "../engine", package = "mendy-engine", default-features = false, features = ["own"] }
+mendy-kernel = { path = "../engine", package = "mendy-engine", default-features = false }
 glam.workspace = true
 mendy-photo = { path = "../photo" }
 serde.workspace = true

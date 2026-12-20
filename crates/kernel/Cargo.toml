@@ -12,5 +12,7 @@ mendy-document = { path = "../document" }
 mendy-kernel-types = { path = "../kernel-types" }
 mendy-meshfit = { path = "../meshfit" }
 cadrum = { path = "../../vendor/cadrum", default-features = false }
+# Only to read imported bodies that versions 0.16.0 and 0.16.1 kept.
+mendy-brep = { path = "../brep" }
 glam.workspace = true
 serde_json.workspace = true

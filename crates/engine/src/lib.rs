@@ -1,9 +1,9 @@
-//! The kernel the app uses: our own (`mendy-kernel-brep`, the features on
-//! `mendy-brep`). It is the only one in the program, unless it is built with
-//! the feature `occt` as well: then parts can be built by OpenCASCADE
-//! (`mendy-kernel`, the very same features on `cadrum`) instead
-//! ([`set_engine`]), and a part that ours cannot build is built whole by
-//! OpenCASCADE, never half by each.
+//! The kernel the app uses: OpenCASCADE (`mendy-kernel`, the features on
+//! `cadrum`). With the feature `own` our own (`mendy-kernel-brep`, the very
+//! same features on `mendy-brep`), which is still being worked on, is in the
+//! program as well and can be chosen with [`set_engine`]: a part that it
+//! cannot build is built whole by OpenCASCADE, never half by each. Built
+//! without the feature `occt`, the program has ours alone.
 
 #[cfg(feature = "occt")]
 pub use mendy_kernel::*;
@@ -31,13 +31,13 @@ pub mod extra {
 /// Which kernel builds models.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Engine {
+    #[default]
     OpenCascade,
     /// Our own, where it can.
-    #[default]
     Mendy,
 }
 
-static ENGINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ENGINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `MENDY_KERNEL=brep` or `occt` in the environment: that one, whatever the
 /// options say (for tests).

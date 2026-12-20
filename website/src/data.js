@@ -58,14 +58,14 @@ export const areas = [
   ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; PDF and DXF of drawings; videos of motion studies; renders as PNG'],
 ]
 
-// What the kernel is, beside the text about it.
+// What mendy-brep, our own kernel, does, beside the text about it.
 export const kernel = [
   ['Exact', 'Planes, cylinders, cones, spheres, tori and NURBS stay what they are: a hole is a cylinder, not a ring of triangles'],
   ['Solids', 'Extrude, revolve, sweep and loft with guide curves, helices and threads; union, cut and intersection; split by a surface'],
   ['Edges', 'Fillets of one size or a changing one, chamfers, around corners and over the faces beside them'],
   ['Walls', 'Shell, offset, draft, thicken, and surfaces that are knit into solids'],
   ['Files', 'Reads and writes STEP; meshes for STL, OBJ, 3MF and the screen'],
-  ['Speed', 'Heavy operations and the parts of an assembly are shared out between the cores. Our 268 test parts, from brackets to a jeepney engine, are rebuilt in under a minute, where the kernel used before took almost six'],
+  ['Speed', 'Heavy operations and the parts of an assembly are shared out between the cores. Our 268 test parts, from brackets to a jeepney engine, are rebuilt in under a minute, where OpenCASCADE takes almost six'],
   ['Language', 'Rust throughout, without unsafe code and without C++. License GPL-3.0'],
 ]
 

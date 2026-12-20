@@ -6,12 +6,12 @@ import { KERNEL, kernel } from '../data'
   <section id="kernel" class="bg-neutral text-neutral-content">
     <div class="wrap grid items-start gap-8 py-14 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-12 lg:py-20">
       <div>
-        <h2 class="h2">Built on our own kernel</h2>
+        <h2 class="h2">Our own kernel, in the making</h2>
         <p class="mt-4 max-w-[52ch] text-lg leading-relaxed">
-          Behind every CAD program is a kernel: the part that works out the exact faces and edges of a solid. Since version 0.16, Mendy CAD has its own, mendy-brep, written from the ground up in Rust.
+          Behind every CAD program is a kernel: the part that works out the exact faces and edges of a solid. Mendy CAD uses OpenCASCADE, which has proved itself for decades. Beside it, we are writing our own: mendy-brep, from the ground up in Rust.
         </p>
         <p class="mt-4 max-w-[52ch] leading-relaxed">
-          It builds everything the program makes, on Windows, on Linux and in the browser, with the very same code. It is open source too, so you can use it in a program of yours.
+          It is not in the program you download yet: first it has to build every shape right. It is open source, so you can follow the work, or use it in a program of yours.
         </p>
         <a :href="KERNEL" class="btn btn-primary mt-6">mendy-brep on GitHub</a>
       </div>

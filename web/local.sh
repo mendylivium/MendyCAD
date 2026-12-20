@@ -7,9 +7,10 @@
 #   bash web/local.sh lan      the same for phones in this Wi-Fi
 # JOBS=1 uses less memory, JOBS=4 is faster. Needs the target of Rust:
 #   rustup target add wasm32-unknown-unknown
-# OCCT=1 builds OpenCASCADE in as well, to compare the two kernels; that takes
-# a C++ compiler (214 MB download).
+# OCCT=0 builds with mendy-brep instead of OpenCASCADE: no C++ compiler is
+# needed then (a 214 MB download).
 set -euo pipefail
+OCCT=${OCCT:-1}
 web=$(cd "$(dirname "$0")" && pwd)
 cd "$web"
 
@@ -36,14 +37,14 @@ fi
 bindgen_version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
 # Outside the project: the flags below cannot hold a path with a space in it.
 tools=${MENDY_WASM_TOOLS:-$HOME/.cache/mendy-wasm}
-python3 -I get_tools.py "$tools" "$bindgen_version" ${OCCT:+cpp}
+python3 -I get_tools.py "$tools" "$bindgen_version" $([ "$OCCT" = 0 ] || echo cpp)
 if [ "$step" = tools ]; then
     echo "The tools are ready in $tools"
     exit 0
 fi
 
-features=
-if [ -n "${OCCT:-}" ]; then
+features=,own
+if [ "$OCCT" != 0 ]; then
 features=,occt
 sdk=$tools/opt/wasi-sdk
 sysroot=$sdk/share/wasi-sysroot
@@ -54,7 +55,7 @@ export AR_wasm32_unknown_unknown=$sdk/bin/llvm-ar
 export CXXSTDLIB=c++
 export CFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1 --sysroot=$sysroot $emulate"
 export CXXFLAGS_wasm32_unknown_unknown="--target=wasm32-wasip1 --sysroot=$sysroot -fwasm-exceptions -fexceptions $emulate"
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-L native=$sysroot/lib/wasm32-wasip1/eh -L native=$sysroot/lib/wasm32-wasip1 -l static=c++abi -l static=unwind -l static=c"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-L native=$sysroot/lib/wasm32-wasip1/eh -L native=$sysroot/lib/wasm32-wasip1 -l static=c++abi -l static=unwind -l static=c -C link-arg=-zstack-size=8388608"
 fi
 export CARGO_BUILD_JOBS=${JOBS:-2}
 out=target/wasm32-unknown-unknown/release

@@ -356,13 +356,13 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             note(ui, "For fingers on a touch screen: bigger buttons, a touch toolbar and a number pad. While a sketch tool draws, the finger aims with a magnifier and clicks where it is lifted; a finger on a sketch point or line drags it. Two fingers move and zoom the view. A stylus works as a mouse. Auto turns it on in the browser of a tablet or phone.");
             if mendy_kernel::has_choice() {
                 head(ui, "Modeling kernel");
-                let names = ["OpenCASCADE", "Mendy B-rep"];
-                egui::ComboBox::from_id_salt("modeling_kernel").width(200.0).selected_text(names[p.kernel.min(1) as usize]).show_ui(ui, |ui| {
+                let names = ["OpenCASCADE (default)", "mendy-brep (experimental)"];
+                egui::ComboBox::from_id_salt("modeling_kernel").width(220.0).selected_text(names[p.kernel.min(1) as usize]).show_ui(ui, |ui| {
                     for (i, n) in names.iter().enumerate() {
                         ui.selectable_value(&mut p.kernel, i as u8, *n);
                     }
                 });
-                note(ui, "What computes the solids. Mendy B-rep is our own; a part that it cannot build is built by OpenCASCADE instead. Files are the same with both. Evaluate > Performance Evaluation tells which one built a part.");
+                note(ui, "What computes the solids. mendy-brep is our own kernel, still being worked on: it is often faster, but some shapes can come out wrong. A part that it cannot build is built by OpenCASCADE instead. Files are the same with both, so you can change back at any time. Evaluate > Performance Evaluation tells which one built a part.");
             }
             head(ui, "Start page");
             ui.horizontal(|ui| {

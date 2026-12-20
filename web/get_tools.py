@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fetch wasm-bindgen into a folder of its own and, asked for with "cpp", the
-wasm C++ compiler, which only a build with OpenCASCADE needs.
+wasm C++ compiler, which a build with OpenCASCADE needs.
 
 The compiler is the one cadrum's OpenCASCADE was built with. It is published as
 a public Docker image, of which only the two layers with /opt/wasi-sdk are

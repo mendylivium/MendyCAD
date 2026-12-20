@@ -55,7 +55,9 @@ pub struct Prefs {
     /// Built steps kept to rebuild from: 0 few, 1 normal, 2 many (Custom).
     pub cache: u8,
     /// The modeling kernel, in a build with both: 0 OpenCASCADE, 1 our own
-    /// where it can.
+    /// where it can (experimental). (Under a name of its own in the file:
+    /// 0.16.0 and 0.16.1, which had ours alone, wrote `"kernel": 1` unasked.)
+    #[serde(rename = "modeling_kernel")]
     pub kernel: u8,
     // ---- colors ----
     pub back: Back,
@@ -117,7 +119,7 @@ pub const DEFAULT: Prefs = Prefs {
     max_fps: 0,
     light_moving: 1,
     cache: 1,
-    kernel: 1,
+    kernel: 0,
     back: Back::Gradient,
     top: [0.74, 0.80, 0.88],
     bottom: [0.97, 0.98, 0.99],

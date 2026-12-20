@@ -1,9 +1,9 @@
 # mendy-brep
 
 A solid modelling kernel in plain Rust: exact boundary representation, without
-C++ and without `unsafe`. It works out the solids of
+C++ and without `unsafe`. It is being written for
 [Mendy CAD](https://github.com/mendylivium/MendyCAD), on Windows, Linux and in
-the browser.
+the browser, and still being worked on.
 
 A solid is its exact faces, edges and vertices. A hole is a cylinder, not a
 ring of triangles; triangles are only made to show or print it.

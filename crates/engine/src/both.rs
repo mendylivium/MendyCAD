@@ -68,7 +68,7 @@ impl Kernel {
             return None;
         }
         Some(match &self.why {
-            _ if self.own => "Built by Mendy B-rep".into(),
+            _ if self.own => "Built by mendy-brep".into(),
             Some(w) => format!("Built by OpenCASCADE: {w}"),
             None => "Built by OpenCASCADE".into(),
         })
@@ -100,7 +100,7 @@ impl Kernel {
 
     /// Remember that ours cannot build it as far as this feature.
     fn refuse(&mut self, doc: &Document, n: usize, errors: &HashMap<FeatureId, String>) {
-        let (mut h, mut why) = (0, "Mendy B-rep failed".to_string());
+        let (mut h, mut why) = (0, "mendy-brep failed".to_string());
         for f in &doc.features[..n] {
             h = key_of(h, f);
             if let Some(e) = errors.get(&f.id) {
@@ -641,5 +641,30 @@ mod tests {
         let mut k = Kernel::new();
         assert!(k.rebuild(&d, None).errors.is_empty() && k.by_own());
         assert!((volume(&k) - 6.0 * AREA).abs() < 1e-6);
+    }
+
+    /// A file imported when the program had our kernel alone: OpenCASCADE
+    /// builds it all the same, again and again.
+    #[test]
+    fn bodies_kept_by_ours_open_in_the_other() {
+        let _g = choose(Engine::Mendy);
+        let mut ours = Kernel::new();
+        ours.rebuild(&block(6.0), None);
+        let mut step = vec![];
+        ours.write_step(&mut step).unwrap();
+        let i = mendy_kernel_brep::import::read("step", &step).unwrap();
+        assert!(i.data.unpack().unwrap().starts_with(b"MBREP1"));
+        let mut d = Document::new("x");
+        d.add_feature(FeatureKind::Extra(Extra::Imported { file: "x".into(), data: i.data.clone() }));
+        crate::set_engine(Engine::OpenCascade);
+        for _ in 0..2 {
+            let mut k = Kernel::new();
+            let out = k.rebuild(&d, None);
+            assert!(out.errors.is_empty() && !k.by_own() && out.faces.len() == 7, "{:?} {}", out.errors, out.faces.len());
+            assert!((volume(&k) - 6.0 * AREA).abs() < 1e-6);
+        }
+        // As a BREP file too.
+        let again = crate::import::read("brep", &i.data.unpack().unwrap()).unwrap();
+        assert_eq!((again.bodies, again.faces), (1, 7));
     }
 }

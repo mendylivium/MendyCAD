@@ -62,20 +62,30 @@ fn flange() -> Result<(BuildOutput, String), String> {
     Ok((out, line))
 }
 
-/// Did everything pass, what happened, and the flange.
+/// Did everything pass, what happened, and the flange. With every kernel in
+/// the program, the one used unless the options say otherwise last.
 pub fn check() -> (bool, String, BuildOutput) {
+    use mendy_kernel::Engine;
     let mut model = BuildOutput::default();
-    let mut report = vec![fillet(), refused()];
-    report.push(flange().map(|(out, line)| {
-        model = out;
-        line
-    }));
-    let ok = report.iter().all(|r| r.is_ok());
+    let mut report = vec![];
+    let engines: &[Engine] = if mendy_kernel::has_choice() { &[Engine::Mendy, Engine::OpenCascade] } else { &[mendy_kernel::engine()] };
+    for e in engines {
+        mendy_kernel::set_engine(*e);
+        let name = match mendy_kernel::engine() {
+            Engine::OpenCascade => "OpenCASCADE",
+            Engine::Mendy => "mendy-brep",
+        };
+        report.extend([fillet(), refused(), flange().map(|(out, line)| {
+            model = out;
+            line
+        })].map(|r| (name, r)));
+    }
+    let ok = report.iter().all(|r| r.1.is_ok());
     let mut text = String::from(if ok { "Mendy CAD kernel test: PASSED" } else { "Mendy CAD kernel test: FAILED" });
-    for r in report {
+    for (name, r) in report {
         text += &match r {
-            Ok(s) => format!("\nOK    {s}"),
-            Err(s) => format!("\nFAIL  {s}"),
+            Ok(s) => format!("\nOK    {name}: {s}"),
+            Err(s) => format!("\nFAIL  {name}: {s}"),
         };
     }
     (ok, text, model)

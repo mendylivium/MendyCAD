@@ -50,7 +50,41 @@ pub fn solids(data: &Blob) -> Result<Vec<Solid>, String> {
 /// What is kept in a document.
 pub(crate) fn bodies(data: &Blob) -> Result<Vec<Solid>, String> {
     let bytes = data.unpack()?;
-    Solid::read_brep(&mut &bytes[..]).map_err(|e| format!("The imported body cannot be read: {e:?}"))
+    from_brep(&bytes).map_err(|e| format!("The imported body cannot be read: {e}"))
+}
+
+/// Bodies as they are kept, or of a BREP file.
+fn from_brep(bytes: &[u8]) -> Result<Vec<Solid>, String> {
+    #[cfg(not(feature = "own"))]
+    if bytes.starts_with(b"MBREP1") {
+        return carried_over(bytes);
+    }
+    Solid::read_brep(&mut &bytes[..]).map_err(|e| format!("{e:?}"))
+}
+
+/// The bodies our own kernel wrote. They come by way of STEP, which takes a
+/// while, so the last ones are remembered.
+#[cfg(not(feature = "own"))]
+fn carried_over(bytes: &[u8]) -> Result<Vec<Solid>, String> {
+    static LAST: Mutex<Vec<(Vec<u8>, Vec<u8>)>> = Mutex::new(vec![]);
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let known = last().iter().find(|x| x.0 == bytes).map(|x| x.1.clone());
+    if let Some(b) = known {
+        return Solid::read_brep(&mut &b[..]).map_err(|e| format!("{e:?}"));
+    }
+    let mut step = vec![];
+    let ours = mendy_brep::Solid::read_brep(&mut &bytes[..]).map_err(|e| format!("{e:?}"))?;
+    mendy_brep::Solid::write_step(&ours, &mut step).map_err(|e| format!("{e:?}"))?;
+    let solids = Solid::read_step(&mut &step[..]).map_err(|e| format!("{e:?}"))?;
+    let mut brep = vec![];
+    if Solid::write_brep(&solids, &mut brep).is_ok() {
+        let mut l = last();
+        if l.len() >= 8 {
+            l.remove(0);
+        }
+        l.push((bytes.to_vec(), brep));
+    }
+    Ok(solids)
 }
 
 /// Read a STEP, BREP, STL, OBJ or 3MF file.
@@ -74,7 +108,7 @@ pub fn read_watched(ext: &str, bytes: &[u8], fit: Option<f64>, w: &Watch) -> Res
                 }
                 Solid::read_step(&mut &bytes[..]).map_err(|e| format!("This STEP file cannot be read ({e:?})."))?
             }
-            "brep" | "brp" => Solid::read_brep(&mut &bytes[..]).map_err(|_| "This BREP file cannot be read. Only the binary kind can.".to_string())?,
+            "brep" | "brp" => from_brep(bytes).map_err(|_| "This BREP file cannot be read. Only the binary kind can.".to_string())?,
             _ => from_mesh(&mesh::read(ext, bytes)?, fit, w)?,
         };
         pack(solids)
@@ -317,4 +351,24 @@ pub fn fitted_watched(points: &[[f64; 3]], triangles: &[[u32; 3]], tolerance: f6
         return Err(format!("The fitted faces make {} solid(s) of {made:.1} mm³, not one closed solid of {:.1} mm³.", solids.len(), volume.abs()));
     }
     Ok(solids)
+}
+
+#[cfg(all(test, not(feature = "own")))]
+mod kept_by_ours {
+    use super::*;
+
+    /// What versions 0.16.0 and 0.16.1 kept of an imported body opens still.
+    #[test]
+    fn opens() {
+        let rod = mendy_brep::Solid::cylinder(3.0, mendy_brep::DVec3::Z * 10.0);
+        let mut b = vec![];
+        mendy_brep::Solid::write_brep([&rod], &mut b).unwrap();
+        assert!(b.starts_with(b"MBREP1"));
+        for _ in 0..2 {
+            let s = from_brep(&b).unwrap();
+            assert_eq!((s.len(), s[0].iter_face().count()), (1, 3));
+            assert!((s[0].volume() - 90.0 * std::f64::consts::PI).abs() < 1e-6, "{}", s[0].volume());
+        }
+        assert_eq!(read("brep", &b).unwrap().faces, 3);
+    }
 }
