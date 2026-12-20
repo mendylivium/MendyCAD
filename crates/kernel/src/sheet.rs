@@ -3,6 +3,7 @@
 //! whatever was cut there comes along.
 
 use super::*;
+pub use mendy_kernel_types::sheet::{BendNote, Flat};
 use glam::{DMat3, DQuat};
 use mendy_document::extra::{Extra, FlangePlace, FormShape};
 
@@ -38,25 +39,6 @@ pub struct Sheet {
     r: f64,
     k: f64,
     panels: Vec<Panel>,
-}
-
-/// What a flat pattern looks like from above.
-#[derive(Clone, Debug, Default)]
-pub struct Flat {
-    pub outlines: Vec<Vec<DVec2>>,
-    pub bends: Vec<(DVec2, DVec2)>,
-    /// The bends, for a bend table.
-    pub table: Vec<BendNote>,
-}
-
-/// A bend line, the way it bends seen from above, its angle in degrees and
-/// its inside radius.
-#[derive(Clone, Debug)]
-pub struct BendNote {
-    pub line: (DVec2, DVec2),
-    pub up: bool,
-    pub angle_deg: f64,
-    pub radius: f64,
 }
 
 fn b(s: &Solid) -> Boolean<Solid> {
@@ -1626,38 +1608,40 @@ impl Kernel {
 
     /// The flat patterns of the sheets, side by side, as lines from above.
     pub fn flat_pattern(&self) -> Result<Flat, String> {
-        if self.last.sheets.is_empty() {
-            return Err("There is no sheet metal in this part, or it is flat already. Fold it with Flatten first.".into());
-        }
-        let mut out = Flat::default();
-        let mut end = None;
-        for s in &self.last.sheets {
-            let Some(at) = s.body(&self.last) else { continue };
-            let (flat, lines, notes) = unrolled(&self.last, s, at)?;
-            let f = s.panels[0].frame;
-            let n = f.normal();
-            let mut one = Flat { outlines: vec![], bends: lines.iter().map(|(a, c)| (f.to_local(*a), f.to_local(*c))).collect(), table: notes };
-            for (i, note) in one.table.iter_mut().enumerate() {
-                note.line = one.bends[i];
+        guarded(|| {
+            if self.last.sheets.is_empty() {
+                return Err("There is no sheet metal in this part, or it is flat already. Fold it with Flatten first.".into());
             }
-            for e in flat.iter_edge() {
-                let pts = polyline(e);
-                if pts.iter().all(|p| ((*p - f.origin).dot(n) - s.t).abs() < 1e-5) {
-                    one.outlines.push(pts.into_iter().map(|p| f.to_local(p)).collect());
+            let mut out = Flat::default();
+            let mut end = None;
+            for s in &self.last.sheets {
+                let Some(at) = s.body(&self.last) else { continue };
+                let (flat, lines, notes) = unrolled(&self.last, s, at)?;
+                let f = s.panels[0].frame;
+                let n = f.normal();
+                let mut one = Flat { outlines: vec![], bends: lines.iter().map(|(a, c)| (f.to_local(*a), f.to_local(*c))).collect(), table: notes };
+                for (i, note) in one.table.iter_mut().enumerate() {
+                    note.line = one.bends[i];
                 }
+                for e in flat.iter_edge() {
+                    let pts = polyline(e);
+                    if pts.iter().all(|p| ((*p - f.origin).dot(n) - s.t).abs() < 1e-5) {
+                        one.outlines.push(pts.into_iter().map(|p| f.to_local(p)).collect());
+                    }
+                }
+                let xs = || one.outlines.iter().flatten().map(|p| p.x);
+                let (lo, hi) = (xs().fold(f64::INFINITY, f64::min), xs().fold(f64::NEG_INFINITY, f64::max));
+                let by = DVec2::new(end.map_or(0.0, |e| e + 10.0 - lo), 0.0);
+                end = Some(hi + by.x);
+                out.outlines.extend(one.outlines.into_iter().map(|l| l.into_iter().map(|p| p + by).collect()));
+                out.bends.extend(one.bends.into_iter().map(|(a, c)| (a + by, c + by)));
+                out.table.extend(one.table.into_iter().map(|mut b| {
+                    b.line = (b.line.0 + by, b.line.1 + by);
+                    b
+                }));
             }
-            let xs = || one.outlines.iter().flatten().map(|p| p.x);
-            let (lo, hi) = (xs().fold(f64::INFINITY, f64::min), xs().fold(f64::NEG_INFINITY, f64::max));
-            let by = DVec2::new(end.map_or(0.0, |e| e + 10.0 - lo), 0.0);
-            end = Some(hi + by.x);
-            out.outlines.extend(one.outlines.into_iter().map(|l| l.into_iter().map(|p| p + by).collect()));
-            out.bends.extend(one.bends.into_iter().map(|(a, c)| (a + by, c + by)));
-            out.table.extend(one.table.into_iter().map(|mut b| {
-                b.line = (b.line.0 + by, b.line.1 + by);
-                b
-            }));
-        }
-        if out.outlines.is_empty() { Err("The sheet no longer exists.".into()) } else { Ok(out) }
+            if out.outlines.is_empty() { Err("The sheet no longer exists.".into()) } else { Ok(out) }
+        })
     }
 }
 

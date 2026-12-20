@@ -1,0 +1,120 @@
+//! Bodies to STEP and back.
+
+use mendy_brep::*;
+use std::f64::consts::PI;
+
+fn again(name: &str, s: &[&Solid]) -> Vec<Solid> {
+    let mut b = vec![];
+    Solid::write_step(s.iter().copied(), &mut b).unwrap();
+    let v = Solid::read_step(&mut &b[..]).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(v.len(), s.len(), "{name}");
+    for (a, b) in s.iter().zip(&v) {
+        let size = a.volume().abs().max(a.body().area());
+        assert!((a.volume() - b.volume()).abs() < 1e-7 * size, "{name}: {} and then {}", a.volume(), b.volume());
+        assert!((a.body().area() - b.body().area()).abs() < 1e-7 * size, "{name}");
+        assert_eq!((a.iter_face().count(), a.iter_edge().count(), a.is_closed()), (b.iter_face().count(), b.iter_edge().count(), b.is_closed()), "{name}");
+        assert_eq!(a.is_valid(), b.is_valid(), "{name}");
+    }
+    v
+}
+
+#[test]
+fn step() {
+    let cube = Solid::cube(DVec3::ZERO, DVec3::new(40.0, 30.0, 20.0));
+    let rod = |r: f64, h: f64| Solid::cylinder(r, DVec3::Z * h);
+    again("box", &[&cube]);
+    again("rod", &[&rod(5.0, 10.0)]);
+    again("cone", &[&Solid::cone(5.0, 0.0, DVec3::Z * 10.0), &Solid::cone(2.0, 6.0, DVec3::X * 10.0)]);
+    again("ball and ring", &[&Solid::sphere(7.0), &Solid::torus(10.0, 3.0, DVec3::Y)]);
+    let holed = |s: &Solid, t: &Solid| -> Solid { mendy_brep::boolean::combine(s.body(), t.body(), mendy_brep::boolean::Op::Cut).unwrap().body.into() };
+    let h = holed(&cube, &rod(6.0, 60.0).translate(DVec3::new(20.0, 15.0, -5.0)));
+    again("holed", &[&h]);
+    let void = holed(&cube, &Solid::sphere(5.0).translate(DVec3::new(20.0, 15.0, 10.0)));
+    again("void", &[&void]);
+    let e: Vec<Edge> = cube.iter_edge().map(Edge::share).collect();
+    again("rounded", &[&cube.fillet_edges(3.0, &e).unwrap()]);
+    let p: Vec<DVec3> = (0..24).map(|i| { let t = i as f64 / 24.0 * 2.0 * PI; DVec3::new((9.0 + (3.0 * t).cos()) * t.cos(), (9.0 + (3.0 * t).cos()) * t.sin(), 0.0) }).collect();
+    let wave = [Edge::bspline(&p, BSplineEnd::Periodic).unwrap()];
+    let s = Solid::extrude(&wave, DVec3::new(2.0, 0.0, 15.0)).unwrap();
+    again("wave", &[&s]);
+    let top: Vec<Edge> = wave.iter().map(|e| e.share().scale(DVec3::ZERO, 0.5).translate(DVec3::Z * 20.0)).collect();
+    again("loft", &[&Solid::loft([wave.iter(), top.iter()], false).unwrap()]);
+    let skin = cube.without_faces(&[cube.iter_face().next().unwrap().id()]).unwrap().remove(0);
+    again("skin", &[&cube, &skin]);
+    // Colors.
+    let mut c = cube.share();
+    let (a, b) = (c.iter_face().next().unwrap().id(), c.iter_face().nth(1).unwrap().id());
+    c.colormap_mut().insert(a, Color { r: 1.0, g: 0.0, b: 0.0 });
+    c.colormap_mut().insert(b, Color { r: 0.0, g: 0.5, b: 0.25 });
+    let v = again("colors", &[&c]);
+    assert_eq!(v[0].colormap().len(), 2);
+}
+
+/// A part used twice in an assembly, in inches, with seams, its faces each
+/// with edges of their own.
+#[test]
+fn step_from_elsewhere() {
+    let mut t = String::from("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA; /* a comment */\n");
+    let mut put = |i: u32, s: &str| t.push_str(&format!("#{i}={s};\n"));
+    put(1, "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    put(2, "(CONVERSION_BASED_UNIT('INCH',#3)LENGTH_UNIT()NAMED_UNIT(#4))");
+    put(3, "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1)");
+    put(4, "DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)");
+    put(5, "(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    put(6, "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#2,#5))REPRESENTATION_CONTEXT('',''))");
+    // A cylinder of radius 1, height 2, with a seam.
+    for (i, p) in [(10, "0.,0.,0."), (11, "0.,0.,2."), (12, "1.,0.,0."), (13, "1.,0.,2."), (14, "5.,0.,0.")] {
+        put(i, &format!("CARTESIAN_POINT('',({p}))"));
+    }
+    for (i, p) in [(20, "0.,0.,1."), (21, "1.,0.,0."), (22, "0.,0.,-1.")] {
+        put(i, &format!("DIRECTION('',({p}))"));
+    }
+    for (i, p, z) in [(30, 10, 20), (31, 11, 20), (32, 10, 22), (33, 14, 20)] {
+        put(i, &format!("AXIS2_PLACEMENT_3D('',#{p},#{z},#21)"));
+    }
+    put(40, "VERTEX_POINT('',#12)");
+    put(41, "VERTEX_POINT('',#13)");
+    put(42, "CIRCLE('',#30,1.)");
+    put(43, "CIRCLE('',#31,1.)");
+    put(44, "VECTOR('',#20,1.)");
+    put(45, "LINE('',#12,#44)");
+    put(46, "EDGE_CURVE('',#40,#40,#42,.T.)");
+    put(47, "EDGE_CURVE('',#41,#41,#43,.T.)");
+    put(48, "EDGE_CURVE('',#40,#41,#45,.T.)");
+    for (i, e, w) in [(50, 46, 'T'), (51, 48, 'T'), (52, 47, 'F'), (53, 48, 'F'), (54, 46, 'F'), (55, 47, 'T')] {
+        put(i, &format!("ORIENTED_EDGE('',*,*,#{e},.{w}.)"));
+    }
+    put(60, "EDGE_LOOP('',(#50,#51,#52,#53))");
+    put(61, "EDGE_LOOP('',(#54))");
+    put(62, "EDGE_LOOP('',(#55))");
+    for i in 0..3 {
+        put(63 + i, &format!("FACE_OUTER_BOUND('',#{},.T.)", 60 + i));
+    }
+    put(70, "CYLINDRICAL_SURFACE('',#30,1.)");
+    put(71, "PLANE('',#32)");
+    put(72, "PLANE('',#31)");
+    for i in 0..3 {
+        put(73 + i, &format!("ADVANCED_FACE('',(#{}),#{},.T.)", 63 + i, 70 + i));
+    }
+    put(80, "CLOSED_SHELL('',(#73,#74,#75))");
+    put(81, "MANIFOLD_SOLID_BREP('it''s a rod',#80)");
+    put(82, "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#30,#81),#6)");
+    put(83, "SHAPE_REPRESENTATION('',(#30,#33),#6)");
+    put(84, "ITEM_DEFINED_TRANSFORMATION('','',#30,#33)");
+    put(85, "ITEM_DEFINED_TRANSFORMATION('','',#30,#30)");
+    put(86, "(REPRESENTATION_RELATIONSHIP('','',#82,#83)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#84)SHAPE_REPRESENTATION_RELATIONSHIP())");
+    put(87, "(REPRESENTATION_RELATIONSHIP('','',#82,#83)REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#85)SHAPE_REPRESENTATION_RELATIONSHIP())");
+    t.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    let v = Solid::read_step(&mut t.as_bytes()).unwrap();
+    assert_eq!(v.len(), 2);
+    for s in &v {
+        assert!(s.is_valid());
+        assert_eq!((s.iter_face().count(), s.iter_edge().count()), (3, 2));
+        assert!((s.volume() - PI * 2.0 * 25.4f64.powi(3)).abs() < 1e-6);
+    }
+    let x: Vec<f64> = v.iter().map(|s| s.center().x).collect();
+    assert!((x[0] - x[1]).abs() > 126.9 && (x[0] + x[1] - 127.0).abs() < 1e-6, "{x:?}");
+    for bad in ["hello", "ISO-10303-21; nonsense", "DATA;#1=PLANE(;ENDSEC;", "DATA;#1=MANIFOLD_SOLID_BREP('',#2);ENDSEC;", "DATA;ENDSEC;"] {
+        assert!(Solid::read_step(&mut bad.as_bytes()).is_err(), "{bad}");
+    }
+}

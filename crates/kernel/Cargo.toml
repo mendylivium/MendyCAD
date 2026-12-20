@@ -3,8 +3,13 @@ name = "mendy-kernel"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Set by kernel-brep only, which builds this source on our own kernel.
+own = []
+
 [dependencies]
 mendy-document = { path = "../document" }
+mendy-kernel-types = { path = "../kernel-types" }
 mendy-meshfit = { path = "../meshfit" }
 cadrum = { path = "../../vendor/cadrum", default-features = false }
 glam.workspace = true

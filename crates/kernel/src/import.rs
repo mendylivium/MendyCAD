@@ -1,5 +1,6 @@
 //! Bodies from files of other programs.
 
+use crate::guarded;
 use cadrum::Solid;
 use mendy_document::import::{Blob, mesh};
 use std::collections::HashMap;
@@ -65,17 +66,19 @@ pub fn read_with(ext: &str, bytes: &[u8], fit: Option<f64>) -> Result<Imported, 
 
 /// The same, watched.
 pub fn read_watched(ext: &str, bytes: &[u8], fit: Option<f64>, w: &Watch) -> Result<Imported, String> {
-    let solids = match ext {
-        "step" | "stp" => {
-            if !bytes.iter().take(4096).copied().collect::<Vec<u8>>().windows(9).any(|w| w == b"ISO-10303") {
-                return Err("This is not a STEP file.".into());
+    guarded(|| {
+        let solids = match ext {
+            "step" | "stp" => {
+                if !bytes.iter().take(4096).copied().collect::<Vec<u8>>().windows(9).any(|w| w == b"ISO-10303") {
+                    return Err("This is not a STEP file.".into());
+                }
+                Solid::read_step(&mut &bytes[..]).map_err(|e| format!("This STEP file cannot be read ({e:?})."))?
             }
-            Solid::read_step(&mut &bytes[..]).map_err(|e| format!("This STEP file cannot be read ({e:?})."))?
-        }
-        "brep" | "brp" => Solid::read_brep(&mut &bytes[..]).map_err(|_| "This BREP file cannot be read. Only the binary kind can.".to_string())?,
-        _ => from_mesh(&mesh::read(ext, bytes)?, fit, w)?,
-    };
-    pack(solids)
+            "brep" | "brp" => Solid::read_brep(&mut &bytes[..]).map_err(|_| "This BREP file cannot be read. Only the binary kind can.".to_string())?,
+            _ => from_mesh(&mesh::read(ext, bytes)?, fit, w)?,
+        };
+        pack(solids)
+    })
 }
 
 /// The solids of an import, kept as it keeps them.
@@ -195,37 +198,39 @@ pub fn convert(solids: &[Solid], tolerance: f64) -> Result<(Imported, usize, Vec
 
 /// The same, watched: Err(CANCELLED) when it was told to stop.
 pub fn convert_watched(solids: &[Solid], tolerance: f64, w: &Watch) -> Result<(Imported, usize, Vec<String>), String> {
-    use cadrum::Tessellation;
-    let mut out = vec![];
-    let mut fit = 0;
-    let mut why = vec![];
-    for (k, s) in solids.iter().enumerate() {
-        if w.stopped() {
-            return Err(CANCELLED.into());
-        }
-        if solids.len() > 1 {
-            w.tell(format!("Body {} of {}", k + 1, solids.len()));
-        }
-        // Facets as they are: a flat face of the import is its triangles' face.
-        let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-        let pts: Vec<glam::DVec3> = mesh.vertices.iter().map(|p| glam::DVec3::new(p.x, p.y, p.z)).collect();
-        let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
-        let welded = mendy_document::export::MeshBody::welded("", &pts, &tris);
-        let pos: Vec<[f64; 3]> = welded.points.iter().map(|p| p.to_array()).collect();
-        let tri: Vec<[u32; 3]> = welded.triangles.iter().map(|t| t.map(|i| i as u32)).collect();
-        match fitted_watched(&pos, &tri, tolerance, w) {
-            Err(e) if e == CANCELLED => return Err(e),
-            Ok(made) => {
-                fit += 1;
-                out.extend(made);
+    guarded(|| {
+        use cadrum::Tessellation;
+        let mut out = vec![];
+        let mut fit = 0;
+        let mut why = vec![];
+        for (k, s) in solids.iter().enumerate() {
+            if w.stopped() {
+                return Err(CANCELLED.into());
             }
-            Err(e) => {
-                why.push(e);
-                out.push(s.clone())
+            if solids.len() > 1 {
+                w.tell(format!("Body {} of {}", k + 1, solids.len()));
+            }
+            // Facets as they are: a flat face of the import is its triangles' face.
+            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            let pts: Vec<glam::DVec3> = mesh.vertices.iter().map(|p| glam::DVec3::new(p.x, p.y, p.z)).collect();
+            let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
+            let welded = mendy_document::export::MeshBody::welded("", &pts, &tris);
+            let pos: Vec<[f64; 3]> = welded.points.iter().map(|p| p.to_array()).collect();
+            let tri: Vec<[u32; 3]> = welded.triangles.iter().map(|t| t.map(|i| i as u32)).collect();
+            match fitted_watched(&pos, &tri, tolerance, w) {
+                Err(e) if e == CANCELLED => return Err(e),
+                Ok(made) => {
+                    fit += 1;
+                    out.extend(made);
+                }
+                Err(e) => {
+                    why.push(e);
+                    out.push(s.clone())
+                }
             }
         }
-    }
-    Ok((pack(out)?, fit, why))
+        Ok((pack(out)?, fit, why))
+    })
 }
 
 /// A closed mesh made into one solid of the surfaces fitted to it

@@ -3101,17 +3101,20 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         None => pm.cmd.title().to_string(),
     };
     let (ok, cancel) = pm_header(ui, &title, icon);
-    // The preview being worked out on another thread: the panel says so.
+    // The preview being worked out on another thread: the panel says so,
+    // beside OK and Cancel where there is room. (In a row of its own it would
+    // move the fields away from under the cursor.)
     if let Some(since) = cad.previewing {
-        egui::Frame::new().fill(Color32::from_rgb(236, 244, 253)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
-                let s = since.elapsed().as_secs();
-                ui.label(if s >= 2 { format!("Calculating the preview… {}", duration(s)) } else { "Calculating the preview…".to_string() });
-            });
-            busy_bar(ui, ui.available_width(), 4.0);
+        let row = ui.min_rect();
+        let free = ERect::from_min_max(pos2(row.left() + 76.0, row.bottom() - 25.0), pos2(ui.max_rect().right() - 8.0, row.bottom() + 1.0));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(free).id_salt("previewing"));
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(12.0));
+            let s = since.elapsed().as_secs();
+            ui.label(egui::RichText::new(if s >= 2 { format!("Calculating the preview… {}", duration(s)) } else { "Calculating the preview…".to_string() }).size(11.5));
         });
+        busy_bar(&mut ui, free.width(), 3.0);
     }
     // A plane says itself what is missing.
     let says = matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::PlaneThrough { .. })) && crate::extra_ui::plane_state(cad, &pm.draft).is_some_and(|r| r.is_err());

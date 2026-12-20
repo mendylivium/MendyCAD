@@ -1,0 +1,20 @@
+[package]
+name = "mendy-brep"
+# This crate is also a repository of its own, so it takes nothing from the
+# workspace around it.
+version = "0.1.0"
+edition = "2024"
+description = "Mendy CAD's own solid modelling kernel: exact boundary representation in plain Rust"
+license = "GPL-3.0-only"
+repository = "https://github.com/mendylivium/mendy-brep"
+readme = "README.md"
+keywords = ["cad", "brep", "geometry", "nurbs", "step"]
+categories = ["graphics", "mathematics"]
+
+[dependencies]
+glam = "0.34"
+robust = "1.2"
+
+# The browser starts no threads.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12"

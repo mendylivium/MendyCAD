@@ -54,6 +54,9 @@ pub struct Prefs {
     pub light_moving: u8,
     /// Built steps kept to rebuild from: 0 few, 1 normal, 2 many (Custom).
     pub cache: u8,
+    /// The modeling kernel, in a build with both: 0 OpenCASCADE, 1 our own
+    /// where it can.
+    pub kernel: u8,
     // ---- colors ----
     pub back: Back,
     pub top: Rgb,
@@ -114,6 +117,7 @@ pub const DEFAULT: Prefs = Prefs {
     max_fps: 0,
     light_moving: 1,
     cache: 1,
+    kernel: 1,
     back: Back::Gradient,
     top: [0.74, 0.80, 0.88],
     bottom: [0.97, 0.98, 0.99],
@@ -233,6 +237,7 @@ impl Prefs {
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
         self.quality = self.quality.min(2);
+        self.kernel = self.kernel.min(1);
         self.profile = self.profile.min(4);
         self.light_moving = self.light_moving.min(2);
         self.cache = self.cache.min(2);
@@ -349,6 +354,14 @@ pub fn apply(
     let old = last.replace((p, t)).map(|o| o.1);
     mendy_kernel::set_image_quality(t.quality);
     mendy_kernel::set_cache_budget(t.cache);
+    mendy_kernel::set_workers(crate::perf::workers(&t));
+    let was = mendy_kernel::engine();
+    mendy_kernel::set_engine(if p.kernel == 1 { mendy_kernel::Engine::Mendy } else { mendy_kernel::Engine::OpenCascade });
+    // Another kernel: what is open is built anew with it.
+    if old.is_some() && mendy_kernel::engine() != was {
+        crate::assembly::forget_built(&mut cad);
+        cad.needs_rebuild = true;
+    }
     // Another Image Quality: what is shown is meshed again.
     if old.is_some_and(|o| o.quality != t.quality) {
         crate::assembly::forget_built(&mut cad);

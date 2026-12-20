@@ -1,0 +1,21 @@
+# What the app builds models with: mendy-brep, our own modelling kernel
+# (mendy-kernel-brep). OpenCASCADE (mendy-kernel) can be built in beside it, to
+# compare the two.
+[package]
+name = "mendy-engine"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# With one of them, that one builds everything: `own` has no C++ in it at all.
+# With both there is a choice.
+default = ["own"]
+occt = ["dep:mendy-kernel"]
+own = ["dep:mendy-kernel-brep"]
+
+[dependencies]
+mendy-document = { path = "../document" }
+mendy-kernel = { path = "../kernel", optional = true }
+mendy-kernel-brep = { path = "../kernel-brep", optional = true }
+glam.workspace = true
+serde_json.workspace = true

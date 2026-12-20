@@ -10,7 +10,7 @@ use crate::state::*;
 
 pub const NO_SKETCH: FeatureId = FeatureId(0);
 
-/// Non-Send kernel (OpenCascade handles live on the main thread).
+/// The kernel, on the main thread.
 /// The kernel of the document in front, and those of the documents kept
 /// aside as tabs (by tab), so each comes back built.
 pub struct KernelRes(pub Kernel, pub std::collections::HashMap<u64, Kernel>);
@@ -1030,6 +1030,27 @@ pub struct PreviewWait {
     since: Option<bevy::platform::time::Instant>,
     /// How long the last preview took, in milliseconds.
     took: u128,
+    /// A value typed while another was being worked out, and since when.
+    newer: Option<((FeatureKind, Scope), bevy::platform::time::Instant)>,
+}
+
+impl PreviewWait {
+    /// A value other than that of the preview going on has rested for a
+    /// moment: there is no need to wait for that one.
+    fn outdated(&mut self, pm: &crate::state::PmState) -> bool {
+        let key = (pm.draft.clone(), pm.scope.clone());
+        if !pm.preview_dirty || self.seen.as_ref() == Some(&key) {
+            self.newer = None;
+            return false;
+        }
+        match &self.newer {
+            Some((k, since)) if *k == key => since.elapsed().as_millis() > 250,
+            _ => {
+                self.newer = Some((key, bevy::platform::time::Instant::now()));
+                false
+            }
+        }
+    }
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
@@ -1082,6 +1103,9 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     }
     cad.lent = busy;
     if busy {
+        if cad.previewing.is_some() && cad.pm.as_ref().is_some_and(|pm| wait.outdated(pm)) {
+            mendy_kernel::stop(true);
+        }
         return;
     }
     // OK pressed before the preview caught up with what was typed: done
@@ -1120,6 +1144,8 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     let wants = cad.pm.as_ref().is_some_and(|pm| (pm.preview_dirty || cad.needs_rebuild) && (wait.took > 60 || slow_kind(&pm.draft)));
     if wants && !crate::platform::WEB && cad.insert_next.is_none() && !cad.in_assembly() {
         let job = preview_job(&mut cad);
+        wait.seen = cad.pm.as_ref().map(|pm| (pm.draft.clone(), pm.scope.clone()));
+        wait.newer = None;
         if let Some(w) = crate::loader::preview(&mut kernel.0, job) {
             crate::loader::with(|x| *x = Some(w));
             cad.lent = true;
@@ -1305,6 +1331,7 @@ fn poll(cad: &mut Cad, kernel: &mut Kernel, worker: &mut Option<crate::loader::W
             }
             Ok(Msg::Done(lent)) => {
                 *kernel = lent.into_inner();
+                mendy_kernel::stop(false);
                 cad.previewing = None;
                 let notes: Vec<String> = crate::loader::set_note(None).into_iter().chain(crate::loader::slow_note(&w.slow)).collect();
                 if !notes.is_empty() {
@@ -1319,6 +1346,7 @@ fn poll(cad: &mut Cad, kernel: &mut Kernel, worker: &mut Option<crate::loader::W
                 // over here with the empty one.
                 bevy::log::error!("The build thread stopped; building again here.");
                 *worker = None;
+                mendy_kernel::stop(false);
                 cad.previewing = None;
                 if let Some(pm) = cad.pm.as_mut() {
                     pm.preview_dirty = true;
@@ -1437,7 +1465,8 @@ impl PreviewJob {
 
 /// The preview itself: only the kernel is needed, so it can be worked out on
 /// another thread while the window goes on.
-pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
+/// None: it was stopped, as another is wanted.
+pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> Option<PreviewOut> {
     let began = bevy::platform::time::Instant::now();
     let PreviewJob { doc, idx, id, skip, flexing, plane, axis, curve, grid, h } = job;
     let upto = if skip { idx } else { idx + 1 };
@@ -1481,9 +1510,11 @@ pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> PreviewOut {
         lines.clear();
         split_edges = full.axes.get(&id).map(|(o, d)| vec![*o - *d * h, *o + *d * h]).into_iter().collect();
     }
+    let stopped = mendy_kernel::stopped();
+    mendy_kernel::stop(false);
     // Picks must refer to the model as it is before this feature.
     let out = kernel.rebuild(&doc, Some(idx));
-    PreviewOut { job_id: id, skip, flexing, full, tool, lines, split_edges, out, ms: began.elapsed().as_secs_f64() * 1000.0 }
+    (!stopped).then(|| PreviewOut { job_id: id, skip, flexing, full, tool, lines, split_edges, out, ms: began.elapsed().as_secs_f64() * 1000.0 })
 }
 
 /// Lines where planes at even steps cross a mesh, two ways across its
@@ -1569,7 +1600,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || (cad.pm.is_some() && cad.needs_rebuild);
     if preview {
         let job = preview_job(cad);
-        let o = compute_preview(kernel, job);
+        let Some(o) = compute_preview(kernel, job) else { return };
         apply_preview(cad, o);
         if let Some(pm) = cad.pm.as_mut() {
             pm.preview_dirty = false;
@@ -2074,7 +2105,7 @@ pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
         return;
     }
     if platform::WEB {
-        for i in 0..kernel.0.body().len() {
+        for i in 0..kernel.0.body_count() {
             let mut bytes = vec![];
             if let Err(e) = kernel.0.write_stl_body(i, &mut bytes) {
                 cad.set_status(format!("Export failed: {e}"));
@@ -2082,7 +2113,7 @@ pub fn export_bodies(cad: &mut Cad, kernel: &KernelRes) {
             }
             platform::download(&format!("{}_{}.stl", cad.doc.name, i + 1), &bytes);
         }
-        cad.set_status(format!("Downloaded {} STL file(s)", kernel.0.body().len()));
+        cad.set_status(format!("Downloaded {} STL file(s)", kernel.0.body_count()));
         return;
     }
     let Some(p) = platform::save_path("STL", "stl", &cad.doc.name) else { return };

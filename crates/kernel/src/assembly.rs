@@ -3,16 +3,8 @@
 use std::sync::Arc;
 
 use super::*;
+pub use mendy_kernel_types::assembly::Label;
 use mendy_document::assembly::Pose;
-
-/// Who a body of an assembly belongs to.
-#[derive(Clone, Debug)]
-pub struct Label {
-    pub part: u32,
-    pub comp: u32,
-    pub name: String,
-    pub material: Option<String>,
-}
 
 /// The solids of a part, in the order of the output given for it.
 pub(crate) struct Built {
@@ -27,7 +19,73 @@ fn at(s: &Solid, p: &Pose) -> Solid {
     s.translate(k(p.t))
 }
 
+/// What tells one whole part from another.
+pub fn part_key(doc: &Document) -> Option<u64> {
+    hashes(doc, doc.active_len()).last().copied()
+}
+
+/// A part built by one kernel, for another one to take over: parts of an
+/// assembly are built by several at once.
+pub struct Whole {
+    key: u64,
+    state: State,
+    out: BuildOutput,
+    times: Vec<(FeatureId, f64)>,
+}
+
+// SAFETY: `Kernel::give` uses up the kernel it was built by. So nothing else
+// holds the `Rc`s in it or the shapes; they go to the other thread for good.
+unsafe impl Send for Whole {}
+
 impl Kernel {
+    /// Is the whole part built?
+    pub fn has_whole(&self, doc: &Document) -> bool {
+        part_key(doc).is_some_and(|k| self.part_states.contains_key(&k))
+    }
+
+    /// The part this kernel has just built and shown as `out`
+    /// ([`Kernel::assembly_shape`]), for another kernel.
+    pub fn give(mut self, doc: &Document, out: BuildOutput) -> Option<Whole> {
+        let key = part_key(doc)?;
+        let (_, state) = self.part_states.remove(&key)?;
+        let times = doc.features.iter().filter_map(|f| Some((f.id, *self.times.get(&f.id)?))).collect();
+        drop(self);
+        Some(Whole { key, state, out, times })
+    }
+
+    /// Build a part in a kernel of its own, to be given away.
+    pub fn build_whole(mut self, doc: &Document) -> Option<Whole> {
+        let out = self.assembly_shape(doc, false);
+        self.give(doc, out)
+    }
+
+    /// Take over a part another kernel has built.
+    pub fn take(&mut self, w: Whole) {
+        self.clock += 1;
+        self.part_states.insert(w.key, (self.clock, w.state));
+        self.ready.insert(w.key, w.out);
+        self.times.extend(w.times);
+        self.forget_parts();
+    }
+
+    /// Forget the parts not asked for longest. Those built on other threads
+    /// stay until they are asked for: they would only be built again.
+    fn forget_parts(&mut self) {
+        let over = self.part_states.len().saturating_sub(crate::part_room());
+        if over > 0 {
+            let mut age: Vec<(u64, u64)> = self.part_states.iter().filter(|(h, _)| !self.ready.contains_key(h)).map(|(h, e)| (e.0, *h)).collect();
+            age.sort_unstable();
+            for (_, h) in age.iter().take(over) {
+                self.part_states.remove(h);
+            }
+        }
+    }
+
+    /// What was made ready on other threads and nobody asked for.
+    pub fn clear_ready(&mut self) {
+        self.ready.clear();
+    }
+
     /// The solids of a part, or of its opposite hand (mirrored about x = 0).
     fn part_state(&mut self, doc: &Document, flip: bool) -> State {
         let mut state = self.whole_part(doc);
@@ -58,20 +116,17 @@ impl Kernel {
         }
         let state = self.build(doc, &h);
         self.part_states.insert(key, (clock, state.share()));
-        // Forget the parts not asked for longest.
-        let room = crate::part_room();
-        if self.part_states.len() > room {
-            let mut age: Vec<(u64, u64)> = self.part_states.iter().map(|(h, e)| (e.0, *h)).collect();
-            age.sort_unstable();
-            for (_, h) in &age[..age.len() - room] {
-                self.part_states.remove(h);
-            }
-        }
+        self.forget_parts();
         state
     }
 
     /// Build a part for use in an assembly. Only its solid bodies count.
     pub fn assembly_shape(&mut self, doc: &Document, flip: bool) -> BuildOutput {
+        if !flip && !self.ready.is_empty() {
+            if let Some(out) = part_key(doc).and_then(|k| self.ready.remove(&k)) {
+                return out;
+            }
+        }
         let state = self.part_state(doc, flip);
         let mut out = output_with(&state, &mut self.parts, true);
         if !flip {

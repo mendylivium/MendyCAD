@@ -797,6 +797,8 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         for (i, e) in ghost.edges.iter().enumerate() {
             if picked.contains(&i) || face.contains(&i) {
                 ov.linestrip(e.points.iter().map(|p| p.as_vec3()), crate::prefs::select());
+            } else if cad.ghost_hot.contains(&i) {
+                ov.linestrip(e.points.iter().map(|p| p.as_vec3()), crate::prefs::hover());
             } else {
                 g.linestrip(e.points.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.6, 0.7));
             }

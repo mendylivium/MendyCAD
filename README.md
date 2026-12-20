@@ -181,7 +181,7 @@ computer, and nothing is uploaded. Save keeps parts, assemblies and drawings in
 the browser, where Open finds them again; File > Download a Copy saves one as a
 file, and Open > From this computer opens one. Files kept in the browser are
 lost if its data is cleared. Unsaved work is kept as well, and offered back
-when the page is opened again. The first start loads about 18 MB. The desktop program is
+when the page is opened again. The first start loads about 14 MB. The desktop program is
 faster and has the AI assistant. The source is in [`web`](web).
 
 ## Controls
@@ -203,14 +203,14 @@ The full list is under **Help** in the application.
 
 ## Build from source
 
-You need a current stable [Rust toolchain](https://rustup.rs), a C++17 compiler,
-and an internet connection for the first build, which downloads prebuilt
-OpenCASCADE libraries.
+You need a current stable [Rust toolchain](https://rustup.rs), a C compiler (the
+encryption for network printers has some C in it), and an internet connection
+for the first build.
 
 On Ubuntu or Debian, install the system libraries first:
 
 ```bash
-sudo apt-get install g++ pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+sudo apt-get install gcc pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
 ```
 
 Then:
@@ -223,20 +223,29 @@ cargo run --release
 
 ## How it is built
 
-The application is written in Rust: the interface, the sketch constraint solver,
-the parametric document and the feature logic. The exact solid geometry
-underneath comes from OpenCASCADE, an open-source C++ kernel.
+All of it is written in Rust: the interface, the sketch constraint solver, the
+parametric document, the feature logic, and mendy-brep, the modelling kernel of
+its own that works out the exact solid geometry underneath: booleans, sweeps
+and lofts, fillets and chamfers, shells, drafts, surfaces, meshing, STEP.
 
 | Part | Role |
 |---|---|
 | [`crates/document`](crates/document) | Pure Rust model: sketches, constraint solver, equations, features |
+| [`crates/brep`](crates/brep) | mendy-brep, the modelling kernel; on its own in [mendylivium/mendy-brep](https://github.com/mendylivium/mendy-brep) |
 | [`crates/kernel`](crates/kernel) | Rebuilds the features into solids |
+| [`crates/kernel-brep`](crates/kernel-brep), [`crates/engine`](crates/engine) | The same on mendy-brep, as the application uses it |
 | [`crates/app`](crates/app) | User interface and 3D view |
-| [`vendor/cadrum`](vendor/cadrum) | Rust bindings to OpenCASCADE, with small additions in Rust and C++ |
+| [`vendor/cadrum`](vendor/cadrum) | Rust bindings to OpenCASCADE, not part of the application; kept to compare results |
 
-Built on [Bevy](https://bevyengine.org), [egui](https://github.com/emilk/egui),
-[cadrum](https://github.com/lzpel/cadrum) and
-[OpenCASCADE](https://dev.opencascade.org).
+Built on [Bevy](https://bevyengine.org) and [egui](https://github.com/emilk/egui).
+Up to version 0.15 the solids came from [OpenCASCADE](https://dev.opencascade.org)
+through [cadrum](https://github.com/lzpel/cadrum). Both can still be built in
+beside mendy-brep, with a choice in the options; this takes a C++17 compiler and
+downloads prebuilt libraries:
+
+```bash
+cargo run --release --features occt
+```
 
 ## Website
 
@@ -270,5 +279,6 @@ workflow.
 ## License
 
 Mendy CAD is licensed under the [GNU General Public License v3.0](LICENSE.txt).
-cadrum is licensed under [MIT](vendor/cadrum/LICENSE). Compiled binaries include
-OpenCASCADE Technology, which is licensed under the LGPL 2.1 with an exception.
+cadrum is licensed under [MIT](vendor/cadrum/LICENSE). OpenCASCADE Technology,
+which only a build with the feature `occt` includes, is licensed under the
+LGPL 2.1 with an exception.

@@ -3,20 +3,9 @@
 //! gussets; end caps. Each makes bodies of its own, as in SolidWorks.
 
 use super::*;
+pub use mendy_kernel_types::weld::Member;
 use mendy_document::extra::Corner;
 use mendy_document::weld::Profile;
-
-/// A structural member as made: what the cut list says of it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Member {
-    pub description: String,
-    pub profile: Profile,
-    /// Its line: start and direction; the profile's axes.
-    pub frame: Frame,
-    pub dir: DVec3,
-    /// Half the size of the box around the profile.
-    pub reach: f64,
-}
 
 struct Seg3 {
     a: DVec3,

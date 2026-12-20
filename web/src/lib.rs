@@ -6,9 +6,10 @@ use mendy_kernel::{BuildOutput, Kernel};
 
 const FLANGE: &str = include_str!("../../examples/flange.mendy");
 
-/// Keep cadrum's stand-ins for the system calls that a browser does not have.
-/// They only have to be reachable.
+/// With OpenCASCADE: keep cadrum's stand-ins for the system calls that a
+/// browser does not have. They only have to be reachable.
 pub fn link_kernel() {
+    #[cfg(feature = "occt")]
     cadrum::__anchor_wasi_stub();
 }
 
@@ -43,12 +44,12 @@ fn fillet() -> Result<String, String> {
     near("Box + fillet", rebuild(&block(2.))?.volume, 8000. - (4. - std::f64::consts::PI) * 40.)
 }
 
-/// A shape that cannot be made must come back as an error: C++ exceptions
-/// have to work here too.
-fn exception() -> Result<String, String> {
+/// A shape that cannot be made must come back as an error: nothing can be
+/// caught here.
+fn refused() -> Result<String, String> {
     match rebuild(&block(500.)) {
-        Err(_) => Ok("Exceptions: caught".into()),
-        Ok(_) => Err("Exceptions: a 500 mm fillet was accepted".into()),
+        Err(_) => Ok("Impossible fillet: refused".into()),
+        Ok(_) => Err("A 500 mm fillet was accepted".into()),
     }
 }
 
@@ -64,7 +65,7 @@ fn flange() -> Result<(BuildOutput, String), String> {
 /// Did everything pass, what happened, and the flange.
 pub fn check() -> (bool, String, BuildOutput) {
     let mut model = BuildOutput::default();
-    let mut report = vec![fillet(), exception()];
+    let mut report = vec![fillet(), refused()];
     report.push(flange().map(|(out, line)| {
         model = out;
         line

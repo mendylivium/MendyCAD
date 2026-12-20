@@ -129,6 +129,13 @@ pub fn ram_gb() -> Option<f64> {
     None
 }
 
+/// Threads to build models on: one is left to the window, and a light
+/// profile leaves half of them to everything else.
+pub fn workers(t: &Tuning) -> usize {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if t.cache == 0 { n / 2 } else { n - 1 }.max(1)
+}
+
 /// What the view does now, and how fast frames come while it turns.
 #[derive(Resource, Default)]
 pub struct Motion {

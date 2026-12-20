@@ -1,0 +1,68 @@
+// Each part file given: built, measured, and said in one line (see
+// kernel-brep/compare.py). `out step file...`: `step` also writes it as STEP to
+// the folder `out`, `faces`, `axes` and `edges` list those, `steps` goes feature by
+// feature, `in` reads STEP files instead.
+use mendy_document::*;
+use std::time::Instant;
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let (out, step) = (&a[0], &a[1]);
+    for p in &a[2..] {
+        let name = std::path::Path::new(p).file_stem().unwrap().to_string_lossy().replace(' ', "_");
+        if step == "in" {
+            let t = Instant::now();
+            let b = std::fs::read(p).unwrap();
+            let r = std::panic::catch_unwind(|| mendy_kernel::import::read("step", &b));
+            match r {
+                Err(_) => println!("{name}|PANIC"),
+                Ok(Err(e)) => println!("{name}|{}", e.replace('\n', " ")),
+                Ok(Ok(i)) => {
+                    let (n, s, f) = (i.bodies, i.surfaces, i.faces);
+                    let mut d = Document::new("t");
+                    d.add_feature(part(i.data));
+                    let mut k = Kernel::new();
+                    let o = k.rebuild(&d, None);
+                    let v: f64 = k.body_props().iter().map(|b| b.volume).sum();
+                    println!("{name}|{v:.4}|{n}|{s}|{f}|{}|{:?}", o.errors.len(), t.elapsed());
+                    if out == "faces" { for f in &o.faces { println!("  {:.3} n {:.2} r {:?} area {:.3}", f.center, f.normal, f.radius.map(|r| (r * 1e3).round() / 1e3), f.area); } }
+                }
+            }
+            continue;
+        }
+        let text = std::fs::read_to_string(p).unwrap();
+        let mut d = match Document::from_json(&text) { Ok(d) => d, Err(e) => { println!("{name}|unread {e}"); continue } };
+        if let Ok(n) = std::env::var("UPTO") { d.features.truncate(n.parse().unwrap()); }
+        if step == "steps" {
+            let mut k = Kernel::new();
+            for n in 1..=d.features.len() {
+                if matches!(d.features[n - 1].kind, FeatureKind::Sketch { .. }) { continue; }
+                let mut d = d.clone();
+                d.features.truncate(n);
+                let o = k.rebuild(&d, None);
+                let v: f64 = k.body_props().iter().map(|b| b.volume).sum();
+                println!("{n}|{}|{v:.3}|{}|{}", d.features[n - 1].name, o.faces.len(), o.errors.len());
+            }
+            continue;
+        }
+        let t = Instant::now();
+        let mut k = Kernel::new();
+        let o = k.rebuild(&d, None);
+        let t = t.elapsed();
+        let v: f64 = k.body_props().iter().map(|b| b.volume).sum();
+        let a: f64 = o.faces.iter().map(|f| f.area).sum();
+        let mut e: Vec<_> = o.errors.iter().map(|(i, e)| format!("{}: {e}", d.get(*i).map_or("?".into(), |f| f.name.clone()))).collect();
+        e.sort();
+        println!("{name}|{v:.4}|{a:.3}|{}|{}|{}|{}|{t:?}|{}", o.solid_count, o.faces.len(), o.edges.len(), e.len(), e.join(" ; ").replace('\n', " "));
+        if step == "times" { let mut v: Vec<_> = d.features.iter().filter_map(|f| Some((k.time_of(f.id)?, &f.name))).collect(); v.sort_by(|a, b| b.0.total_cmp(&a.0)); for (t, n) in v.iter().take(6) { println!("  {t:7.0} ms {n}"); } }
+        if step == "edges" { edges(&o); }
+        if step == "faces" { for f in &o.faces { println!("  {:.3} n {:.2} r {:?} area {:.3}", f.center, f.normal, f.radius.map(|r| (r * 1e3).round() / 1e3), f.area); } }
+        // Round faces: where, how large, and which way their axis points.
+        if step == "axes" { for f in &o.faces { if let (Some((_, z)), Some(r)) = (f.axis, f.radius) { println!("A{} {:.4} {:.4} {:.4} {r:.4} {:.4} {:.6} {:.6} {:.6}", if f.cone { "C" } else { "" }, f.center.x, f.center.y, f.center.z, f.area, z.x, z.y, z.z); } } }
+        if step == "stl" { let _ = k.export_stl(&std::path::Path::new(out).join(format!("{name}.stl"))); }
+        if step == "step" { let _ = k.export_step(&std::path::Path::new(out).join(format!("{name}.step"))); }
+        use std::io::Write; let _ = std::io::stdout().flush();
+    }
+}
+fn part(data: import::Blob) -> FeatureKind { FeatureKind::Extra(extra::Extra::Imported { file: "x".into(), data }) }
+#[allow(dead_code)]
+fn edges(o: &mendy_kernel::BuildOutput) { for e in &o.edges { let r = e.edge_ref(); println!("  a {:.3} b {:.3} mid {:.3}", r.a, r.b, r.mid); } }

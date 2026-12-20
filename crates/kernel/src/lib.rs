@@ -17,6 +17,8 @@ mod dome;
 mod loft;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
+pub use mendy_kernel_types::{BodyInfo, BuildOutput, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality};
+use mendy_kernel_types::{cache_budget, image_quality, polyline_mid};
 use mendy_document::profile::{self, Region, Seg};
 use mendy_document::sketch::{EdgeSpot, EntityKind, Sketch};
 use mendy_document::*;
@@ -83,18 +85,6 @@ struct State {
     moves: HashMap<FeatureId, Vec<[DVec3; 4]>>,
 }
 
-/// A solid body of the part.
-#[derive(Clone, Copy, Debug)]
-pub struct BodyInfo {
-    pub center: DVec3,
-    /// Where its center was before it was moved, if it was.
-    pub home: DVec3,
-    /// Area, for surface bodies.
-    pub volume: f64,
-    pub feature: FeatureId,
-    pub surface: bool,
-}
-
 impl State {
     /// Solid bodies, then surface bodies: what face and edge indices refer to.
     fn all(&self) -> Vec<&Solid> {
@@ -124,89 +114,16 @@ impl State {
     }
 }
 
-/// A face of the built body, for picking and references.
-#[derive(Clone, Debug)]
-pub struct FaceInfo {
-    pub id: u64,
-    pub center: DVec3,
-    pub area: f64,
-    /// Radius of cylinders, spheres and cones.
-    pub radius: Option<f64>,
-    /// Boundary edges, as indices into [`BuildOutput::edges`].
-    pub edges: Vec<usize>,
-    /// Outward normal at the center (planar faces: the plane normal).
-    pub normal: DVec3,
-    pub planar: bool,
-    /// Axis for cylinders / cones: (origin, direction).
-    pub axis: Option<(DVec3, DVec3)>,
-    /// A cone: its radius is not the same all along.
-    pub cone: bool,
-    /// Center, for spheres.
-    pub ball: Option<DVec3>,
-    pub solid: usize,
-}
-
-impl FaceInfo {
-    /// A cylinder or cone, for a plane to be tangent to or go through.
-    pub fn round(&self) -> Option<mendy_document::planes::PlaneGeo> {
-        let (at, axis) = self.axis?;
-        Some(mendy_document::planes::PlaneGeo::Round { at, axis: axis.try_normalize()?, radius: self.radius.filter(|_| !self.cone) })
-    }
-    pub fn face_ref(&self) -> FaceRef {
-        FaceRef { point: self.center, normal: if self.planar { self.normal } else { DVec3::ZERO }, radius: self.radius.unwrap_or(0.0) }
-    }
-    pub fn frame(&self) -> Frame {
-        face_frame(self.center, self.normal)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct EdgeInfo {
-    pub points: Vec<DVec3>,
-    /// Denser sampling, for recognising the curve.
-    pub fine: Vec<DVec3>,
-    pub solid: usize,
-    pub index: usize,
-}
-
-impl EdgeInfo {
-    pub fn edge_ref(&self) -> EdgeRef {
-        let a = self.points[0];
-        let b = *self.points.last().unwrap();
-        EdgeRef { mid: polyline_mid(&self.points), a, b }
-    }
-}
-
 /// How finely the model is shown. Edges and faces must agree, and so must the
 /// edges that references were made from and are looked up in.
 const SHOWN: Tessellation = Tessellation { deflection_linear: 0.0008, deflection_angular: 0.12, relative_linear: true };
 
-/// How finely bodies are meshed to be shown, as SolidWorks' Image Quality:
-/// 0 low (fastest), 1 medium, 2 high (as fine as the edges are drawn).
-static QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 /// The quality the last display mesh was made with (none yet: 255).
 static MESHED_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 
-/// Set the Image Quality: bodies built from now on are meshed with it.
-pub fn set_image_quality(q: u8) {
-    QUALITY.store(q.min(2), std::sync::atomic::Ordering::Relaxed);
-}
-
-fn image_quality() -> u8 {
-    QUALITY.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// How many built steps are kept to rebuild from: 0 few (less memory), 1
-/// normal, 2 many (edits far back rebuild sooner).
-static CACHE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
-
-pub fn set_cache_budget(b: u8) {
-    CACHE.store(b.min(2), std::sync::atomic::Ordering::Relaxed);
-}
-
 /// Built steps of a part kept, for a part of `n` features.
 fn feature_room(n: usize) -> usize {
-    match CACHE.load(std::sync::atomic::Ordering::Relaxed) {
+    match cache_budget() {
         0 => n + 10,
         2 => 4 * n + 80,
         _ => 2 * n + 40,
@@ -215,8 +132,8 @@ fn feature_room(n: usize) -> usize {
 
 /// Whole parts kept for assemblies.
 fn part_room() -> usize {
-    match CACHE.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => 100,
+    match cache_budget() {
+        0 => 200,
         2 => 800,
         _ => 400,
     }
@@ -238,92 +155,22 @@ fn edge_dir(a: DVec3, b: DVec3) -> DVec3 {
     if a.distance(b) < 1e-6 { DVec3::ZERO } else { (b - a).normalize_or_zero() }
 }
 
-fn polyline_mid(pts: &[DVec3]) -> DVec3 {
-    let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let mut acc = 0.0;
-    for w in pts.windows(2) {
-        let l = w[0].distance(w[1]);
-        if acc + l >= total / 2.0 && l > 0.0 {
-            return w[0].lerp(w[1], (total / 2.0 - acc) / l);
-        }
-        acc += l;
+fn mesh_of(solids: &[&Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
+    if solids.is_empty() {
+        return Ok(RenderMesh::default());
     }
-    pts[0]
-}
-
-/// Sketch frame on a planar face: normal = outward face normal, origin = the
-/// part origin projected onto the face (SolidWorks behaviour).
-pub fn face_frame(point: DVec3, normal: DVec3) -> Frame {
-    let n = normal.normalize();
-    Frame::from_normal(n * point.dot(n), n)
-}
-
-#[derive(Clone, Default)]
-pub struct RenderMesh {
-    pub positions: Vec<[f32; 3]>,
-    pub normals: Vec<[f32; 3]>,
-    pub indices: Vec<u32>,
-    /// Per-triangle index into [`BuildOutput::faces`].
-    pub tri_face: Vec<usize>,
-}
-
-impl RenderMesh {
-    fn from_solids(solids: &[&Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
-        if solids.is_empty() {
-            return Ok(RenderMesh::default());
-        }
-        // The faces keep their triangles for the next body, which shares
-        // those a feature did not touch; all anew when the quality changed.
-        let q = image_quality();
-        let fresh = MESHED_AT.swap(q, std::sync::atomic::Ordering::Relaxed) != q;
-        let mesh = Solid::mesh_shown(solids.iter().copied(), shown_mesh(), fresh).map_err(|e| format!("{e:?}"))?;
-        let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
-        Ok(RenderMesh {
-            positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
-            normals: mesh.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
-            indices: mesh.indices.iter().map(|&i| i as u32).collect(),
-            tri_face: mesh.face_ids.iter().map(|id| by_id.get(id).copied().unwrap_or(usize::MAX)).collect(),
-        })
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct BuildOutput {
-    pub mesh: RenderMesh,
-    pub faces: Vec<FaceInfo>,
-    pub edges: Vec<EdgeInfo>,
-    pub frames: HashMap<FeatureId, Frame>,
-    pub errors: HashMap<FeatureId, String>,
-    pub bbox: Option<(DVec3, DVec3)>,
-    pub volume: f64,
-    pub solid_count: usize,
-    pub split: HashMap<FeatureId, Vec<(DVec3, f64)>>,
-    pub bodies: Vec<BodyInfo>,
-    /// Assemblies: the component each body belongs to.
-    pub labels: Vec<assembly::Label>,
-    /// Between which places bodies are flexed.
-    pub flexed: HashMap<FeatureId, flex::Reach>,
-    /// Helices and other curves, for display.
-    pub curves: HashMap<FeatureId, Vec<Vec<DVec3>>>,
-    pub axes: HashMap<FeatureId, (DVec3, DVec3)>,
-    /// Linear and circular patterns: where each copy goes, as the images of
-    /// the X, Y and Z directions and of the origin (the original left out,
-    /// and the copies skipped). Components follow them in an assembly.
-    pub moves: HashMap<FeatureId, Vec<[DVec3; 4]>>,
-    /// Reference points, and coordinate systems.
-    pub points: HashMap<FeatureId, DVec3>,
-    pub triads: HashMap<FeatureId, Frame>,
-    /// Structural members (weldments), for the cut list.
-    pub members: Vec<weld::Member>,
-    /// Time each feature took to build (ms), as last measured.
-    pub times: HashMap<FeatureId, f64>,
-    /// For each feature that has an appearance of its own: the faces (into
-    /// `faces`) that it made. Every such feature is here, if with none.
-    pub made: HashMap<FeatureId, Vec<usize>>,
-    /// The same for two outputs whose bodies, faces and mesh are the very
-    /// same (a sketch edited, say), so that what is drawn of them need not
-    /// be made again. 0: not known.
-    pub shape_key: u64,
+    // The faces keep their triangles for the next body, which shares
+    // those a feature did not touch; all anew when the quality changed.
+    let q = image_quality();
+    let fresh = MESHED_AT.swap(q, std::sync::atomic::Ordering::Relaxed) != q;
+    let mesh = Solid::mesh_shown(solids.iter().copied(), shown_mesh(), fresh).map_err(|e| format!("{e:?}"))?;
+    let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    Ok(RenderMesh {
+        positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
+        normals: mesh.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
+        indices: mesh.indices.iter().map(|&i| i as u32).collect(),
+        tri_face: mesh.face_ids.iter().map(|id| by_id.get(id).copied().unwrap_or(usize::MAX)).collect(),
+    })
 }
 
 /// Rebuilds documents, caching intermediate states so editing a late
@@ -349,6 +196,9 @@ pub struct Kernel {
     /// so that each is built once however many assemblies, subassemblies and
     /// groups ask for it (the feature cache keeps only the last few parts).
     part_states: HashMap<u64, (u64, State)>,
+    /// What parts built on other threads look like, until it is asked for
+    /// ([`Kernel::take`]).
+    ready: HashMap<u64, BuildOutput>,
     times: HashMap<FeatureId, f64>,
     /// Mass properties of `last`, once they were asked for.
     props: std::cell::RefCell<Option<Vec<extra::BodyProps>>>,
@@ -361,6 +211,44 @@ fn now() -> f64 {
     }
     static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
     START.elapsed().as_secs_f64() * 1000.0
+}
+
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The model being built is wanted no more (a newer value was typed): the
+/// build ends as soon as it can, and nothing of the feature it was at is
+/// kept. Take it back (`false`) before the next one.
+pub fn stop(yes: bool) {
+    STOP.store(yes, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "own")]
+    cadrum::many::stop(yes);
+}
+
+pub fn stopped() -> bool {
+    STOP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `f`, where a fault of our own kernel (a panic) is an error like any other
+/// and does not end the program. (In the browser nothing can be caught.)
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    #[cfg(all(feature = "own", not(target_arch = "wasm32")))]
+    return std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(FAULT.into()));
+    #[cfg(not(all(feature = "own", not(target_arch = "wasm32"))))]
+    f()
+}
+
+#[cfg(all(feature = "own", not(target_arch = "wasm32")))]
+pub(crate) const FAULT: &str = "The kernel failed at this (internal error). Try other values.";
+
+/// The same for what has no error to give: `T::default()` then.
+pub(crate) fn guarded_or<T: Default>(f: impl FnOnce() -> T) -> T {
+    guarded(|| Ok(f())).unwrap_or_default()
+}
+
+/// How many threads the kernel may work on at once. (OCCT sees to itself.)
+pub fn set_workers(_n: usize) {
+    #[cfg(feature = "own")]
+    cadrum::many::workers(_n);
 }
 
 fn feature_hash(prev: u64, f: &Feature) -> u64 {
@@ -376,6 +264,41 @@ fn feature_hash(prev: u64, f: &Feature) -> u64 {
     }
     serde_json::to_string(&(&*kind, &f.scope)).unwrap_or_default().hash(&mut h);
     h.finish()
+}
+
+/// The bodies after the feature `f`: those it did not touch keep their name.
+fn name_bodies(f: &Feature, state: &State, next: &mut State) {
+    let moved = matches!(f.kind, FeatureKind::CopyBody { copy: false, .. }) && next.body.len() == state.body.len();
+    next.info = next
+        .body
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if let Some(k) = state.body.iter().position(|b| b.is_same(s)) {
+                return state.info[k];
+            }
+            let (volume, center) = prof::span("volume of a new body", || s.volume_and_center());
+            let center = d(center);
+            let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
+            let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
+            let home = if moved { state.info[i].home } else { center };
+            BodyInfo { center, home, volume, feature, surface: false }
+        })
+        .collect();
+    next.surf_info = next
+        .surf
+        .iter()
+        .map(|s| {
+            if let Some(k) = state.surf.iter().position(|b| b.is_same(s)) {
+                return state.surf_info[k];
+            }
+            let volume: f64 = s.iter_face().map(|f| f.area()).sum();
+            let center = s.iter_face().map(|f| d(f.center()) * f.area()).sum::<DVec3>() / volume.max(1e-12);
+            let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.max(1.0);
+            let feature = state.surf_info.iter().find(same).map_or(f.id, |b| b.feature);
+            BodyInfo { center, home: center, volume, feature, surface: true }
+        })
+        .collect();
 }
 
 impl Kernel {
@@ -435,14 +358,18 @@ impl Kernel {
 
     /// Every edge of the last rebuilt model, as lines.
     pub fn edge_lines(&self) -> Vec<Vec<DVec3>> {
-        self.last.all().into_iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+        guarded_or(|| {
+            self.last.all().into_iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+        })
     }
 
     /// The edges of a feature's tool body from the last rebuild, drawn over
     /// the yellow preview so that its shape can be seen.
     pub fn tool_lines(&self, id: FeatureId) -> Vec<Vec<DVec3>> {
-        let Some(t) = self.last.tool_shown(id) else { return vec![] };
-        t.iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+        guarded_or(|| {
+            let Some(t) = self.last.tool_shown(id) else { return vec![] };
+            t.iter().flat_map(|s| s.iter_edge().map(polyline)).filter(|p| p.len() >= 2).collect()
+        })
     }
 
     /// For a feature that has no tool body (fillet, chamfer, shell...): the
@@ -451,42 +378,44 @@ impl Kernel {
     /// their edges. Faces that only grew or shrank, staying on the same
     /// surface, do not count. None when nothing differs.
     pub fn changed(&self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
-        let old: Vec<&Solid> = match before.min(doc.features.len()) {
-            0 => vec![],
-            n => self.cache.get(hashes(doc, n).last()?)?.1.all(),
-        };
-        let new = self.last.all();
-        // Each face by its surface only: a plane, cylinder, cone or sphere
-        // needs no measuring, so a model of thousands of faces is compared
-        // in a few milliseconds. Faces whose surface is the very same in
-        // every number (most of them) are matched at once.
-        let (old_keys, new_keys) = prof::span("changed: keys", || (keys_of(&old), keys_of(&new)));
-        let unmatched = |mine: &[Vec<Key>], theirs: &[Vec<Key>]| -> Vec<Vec<bool>> {
-            let exact: std::collections::HashSet<[u64; 7]> = theirs.iter().flatten().map(Key::bits).collect();
-            let all: Vec<&Key> = theirs.iter().flatten().collect();
-            mine.iter().map(|v| v.iter().map(|k| !exact.contains(&k.bits()) && !all.iter().any(|o| o.same(k))).collect()).collect()
-        };
-        let (made, gone) = prof::span("changed: compare", || (unmatched(&new_keys, &old_keys), unmatched(&old_keys, &new_keys)));
-        if !made.iter().flatten().any(|m| *m) && !gone.iter().flatten().any(|g| *g) {
-            return None;
-        }
-        let mut mesh = RenderMesh::default();
-        let mut lines = vec![];
-        // Faces made are marked usize::MAX, faces gone usize::MAX - 1.
-        for (solids, keep, mark) in [(&new, &made, usize::MAX), (&old, &gone, usize::MAX - 1)] {
-            let faces: Vec<&cadrum::Face> = solids.iter().zip(keep).flat_map(|(s, k)| s.iter_face().zip(k).filter(|(_, k)| **k).map(|(f, _)| f)).collect();
-            if faces.is_empty() {
-                continue;
+        guarded_or(|| {
+            let old: Vec<&Solid> = match before.min(doc.features.len()) {
+                0 => vec![],
+                n => self.cache.get(hashes(doc, n).last()?)?.1.all(),
+            };
+            let new = self.last.all();
+            // Each face by its surface only: a plane, cylinder, cone or sphere
+            // needs no measuring, so a model of thousands of faces is compared
+            // in a few milliseconds. Faces whose surface is the very same in
+            // every number (most of them) are matched at once.
+            let (old_keys, new_keys) = prof::span("changed: keys", || (keys_of(&old), keys_of(&new)));
+            let unmatched = |mine: &[Vec<Key>], theirs: &[Vec<Key>]| -> Vec<Vec<bool>> {
+                let exact: std::collections::HashSet<[u64; 7]> = theirs.iter().flatten().map(Key::bits).collect();
+                let all: Vec<&Key> = theirs.iter().flatten().collect();
+                mine.iter().map(|v| v.iter().map(|k| !exact.contains(&k.bits()) && !all.iter().any(|o| o.same(k))).collect()).collect()
+            };
+            let (made, gone) = prof::span("changed: compare", || (unmatched(&new_keys, &old_keys), unmatched(&old_keys, &new_keys)));
+            if !made.iter().flatten().any(|m| *m) && !gone.iter().flatten().any(|g| *g) {
+                return None;
             }
-            let m = prof::span("changed: mesh", || Solid::mesh_faces(faces.iter().copied(), shown_mesh())).ok()?;
-            let base = mesh.positions.len() as u32;
-            mesh.positions.extend(m.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
-            mesh.normals.extend(m.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
-            mesh.indices.extend(m.indices.iter().map(|&i| i as u32 + base));
-            mesh.tri_face.extend(std::iter::repeat_n(mark, m.indices.len() / 3));
-            lines.extend(faces.iter().flat_map(|f| f.iter_edge().map(polyline)).filter(|p| p.len() >= 2));
-        }
-        Some((mesh, lines))
+            let mut mesh = RenderMesh::default();
+            let mut lines = vec![];
+            // Faces made are marked usize::MAX, faces gone usize::MAX - 1.
+            for (solids, keep, mark) in [(&new, &made, usize::MAX), (&old, &gone, usize::MAX - 1)] {
+                let faces: Vec<&cadrum::Face> = solids.iter().zip(keep).flat_map(|(s, k)| s.iter_face().zip(k).filter(|(_, k)| **k).map(|(f, _)| f)).collect();
+                if faces.is_empty() {
+                    continue;
+                }
+                let m = prof::span("changed: mesh", || Solid::mesh_faces(faces.iter().copied(), shown_mesh())).ok()?;
+                let base = mesh.positions.len() as u32;
+                mesh.positions.extend(m.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
+                mesh.normals.extend(m.normals.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]));
+                mesh.indices.extend(m.indices.iter().map(|&i| i as u32 + base));
+                mesh.tri_face.extend(std::iter::repeat_n(mark, m.indices.len() / 3));
+                lines.extend(faces.iter().flat_map(|f| f.iter_edge().map(polyline)).filter(|p| p.len() >= 2));
+            }
+            Some((mesh, lines))
+        })
     }
 
     /// The faces of `out` (built from `state`, the first `n` features) that
@@ -494,65 +423,69 @@ impl Kernel {
     /// surface that no face lay on before the feature. When two such
     /// features made the same surface, the later one has it.
     fn made_faces(&self, doc: &Document, n: usize, state: &State, out: &BuildOutput) -> HashMap<FeatureId, Vec<usize>> {
-        let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
-        for p in &doc.paints {
-            if let looks::Target::Feature(id) = p.on {
-                made.insert(id, vec![]);
-            }
-        }
-        if made.is_empty() {
-            return made;
-        }
-        let n = n.min(doc.features.len());
-        let hs = hashes(doc, n);
-        let now = state.all();
-        let now_keys = keys_of(&now);
-        let ids: Vec<Vec<u64>> = now.iter().map(|s| s.iter_face().map(|f| f.id()).collect()).collect();
-        // (solid, face id) -> (place of the feature, the feature).
-        let mut owner: HashMap<(usize, u64), (usize, FeatureId)> = HashMap::new();
-        for id in made.keys().copied().collect::<Vec<_>>() {
-            let Some(i) = doc.features[..n].iter().position(|f| f.id == id) else { continue };
-            let keys_at = |k: usize| -> Option<Vec<Vec<Key>>> {
-                if k == 0 {
-                    return Some(vec![]);
+        guarded_or(|| {
+            let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
+            for p in &doc.paints {
+                if let looks::Target::Feature(id) = p.on {
+                    made.insert(id, vec![]);
                 }
-                Some(keys_of(&self.cache.get(&hs[k - 1])?.1.all()))
-            };
-            let (Some(before), Some(after)) = (keys_at(i), keys_at(i + 1)) else { continue };
-            let old: Vec<&Key> = before.iter().flatten().collect();
-            let new: Vec<Key> = after.into_iter().flatten().filter(|k| !old.iter().any(|o| o.same(k))).collect();
-            if new.is_empty() {
-                continue;
             }
-            for (si, ks) in now_keys.iter().enumerate() {
-                for (fi, k) in ks.iter().enumerate() {
-                    let Some(&face) = ids.get(si).and_then(|v| v.get(fi)) else { continue };
-                    if new.iter().any(|x| x.same(k)) {
-                        let e = owner.entry((si, face)).or_insert((i, id));
-                        if i >= e.0 {
-                            *e = (i, id);
+            if made.is_empty() {
+                return made;
+            }
+            let n = n.min(doc.features.len());
+            let hs = hashes(doc, n);
+            let now = state.all();
+            let now_keys = keys_of(&now);
+            let ids: Vec<Vec<u64>> = now.iter().map(|s| s.iter_face().map(|f| f.id()).collect()).collect();
+            // (solid, face id) -> (place of the feature, the feature).
+            let mut owner: HashMap<(usize, u64), (usize, FeatureId)> = HashMap::new();
+            for id in made.keys().copied().collect::<Vec<_>>() {
+                let Some(i) = doc.features[..n].iter().position(|f| f.id == id) else { continue };
+                let keys_at = |k: usize| -> Option<Vec<Vec<Key>>> {
+                    if k == 0 {
+                        return Some(vec![]);
+                    }
+                    Some(keys_of(&self.cache.get(&hs[k - 1])?.1.all()))
+                };
+                let (Some(before), Some(after)) = (keys_at(i), keys_at(i + 1)) else { continue };
+                let old: Vec<&Key> = before.iter().flatten().collect();
+                let new: Vec<Key> = after.into_iter().flatten().filter(|k| !old.iter().any(|o| o.same(k))).collect();
+                if new.is_empty() {
+                    continue;
+                }
+                for (si, ks) in now_keys.iter().enumerate() {
+                    for (fi, k) in ks.iter().enumerate() {
+                        let Some(&face) = ids.get(si).and_then(|v| v.get(fi)) else { continue };
+                        if new.iter().any(|x| x.same(k)) {
+                            let e = owner.entry((si, face)).or_insert((i, id));
+                            if i >= e.0 {
+                                *e = (i, id);
+                            }
                         }
                     }
                 }
             }
-        }
-        for (k, f) in out.faces.iter().enumerate() {
-            if let Some((_, id)) = owner.get(&(f.solid, f.id)) {
-                made.entry(*id).or_default().push(k);
+            for (k, f) in out.faces.iter().enumerate() {
+                if let Some((_, id)) = owner.get(&(f.solid, f.id)) {
+                    made.entry(*id).or_default().push(k);
+                }
             }
-        }
-        made
+            made
+        })
     }
 
     /// What [`Self::feature_of_face`] needs of every cached step, found now
     /// (on a model of thousands of faces, a few milliseconds a step).
     pub fn warm_traces(&self, doc: &Document) {
-        let n = doc.active_len().min(doc.features.len());
-        for h in hashes(doc, n) {
-            if let Some((_, state)) = self.cache.get(&h) {
-                self.state_sigs(h, &state.all());
+        guarded_or(|| {
+            let n = doc.active_len().min(doc.features.len());
+            for h in hashes(doc, n) {
+                if let Some((_, state)) = self.cache.get(&h) {
+                    self.state_sigs(h, &state.all());
+                }
             }
-        }
+        })
     }
 
     /// The surfaces of a cached step's faces, found once.
@@ -569,28 +502,30 @@ impl Kernel {
     /// shorter by a later feature stays its maker's). None when the steps are
     /// no longer cached.
     pub fn feature_of_face(&self, doc: &Document, face: &FaceInfo) -> Option<FeatureId> {
-        let n = doc.active_len().min(doc.features.len());
-        let hs = hashes(doc, n);
-        // After the first k features: is there a face on that surface?
-        let has = |k: usize| -> Option<bool> {
-            if k == 0 {
-                return Some(false);
+        guarded_or(|| {
+            let n = doc.active_len().min(doc.features.len());
+            let hs = hashes(doc, n);
+            // After the first k features: is there a face on that surface?
+            let has = |k: usize| -> Option<bool> {
+                if k == 0 {
+                    return Some(false);
+                }
+                let state = &self.cache.get(&hs[k - 1])?.1;
+                let solids = state.all();
+                // Each state's surfaces are found once: a click after the first
+                // measures only the faces on the same surface.
+                let sigs = self.state_sigs(hs[k - 1], &solids);
+                Some(faces_on(&solids, &sigs, face).iter().any(|f| same_surface(f, face)))
+            };
+            let mut k = n;
+            while k > 0 {
+                if !has(k - 1)? {
+                    return Some(doc.features[k - 1].id);
+                }
+                k -= 1;
             }
-            let state = &self.cache.get(&hs[k - 1])?.1;
-            let solids = state.all();
-            // Each state's surfaces are found once: a click after the first
-            // measures only the faces on the same surface.
-            let sigs = self.state_sigs(hs[k - 1], &solids);
-            Some(faces_on(&solids, &sigs, face).iter().any(|f| same_surface(f, face)))
-        };
-        let mut k = n;
-        while k > 0 {
-            if !has(k - 1)? {
-                return Some(doc.features[k - 1].id);
-            }
-            k -= 1;
-        }
-        None
+            None
+        })
     }
 
     /// Build the first `upto` features into the cache only, without the
@@ -610,6 +545,9 @@ impl Kernel {
     /// first on.
     pub fn warmed(&self, doc: &Document) -> usize {
         let h = hashes(doc, doc.active_len());
+        if h.last().is_some_and(|l| self.part_states.contains_key(l)) {
+            return h.len();
+        }
         h.iter().take_while(|x| self.cache.contains_key(*x)).count()
     }
 
@@ -628,44 +566,28 @@ impl Kernel {
         let mut state = if reuse == 0 { State::default() } else { self.cache[&hashes[reuse - 1]].1.share() };
         for i in reuse..n {
             let f = &doc.features[i];
+            if stopped() {
+                state.errors.insert(f.id, "Stopped.".into());
+                return state;
+            }
             if !f.suppressed {
                 // Work on a copy: a failing feature must leave the body intact.
                 let mut next = if alters(&f.kind) { prof::span("copy before an altering feature", || state.deep_clone()) } else { state.share() };
                 let began = now();
-                match limit(f, &mut next).and_then(|_| prof::span(feature_kind_name(&f.kind), || apply_feature(doc, f, &mut next))) {
+                let done = guarded(|| {
+                    limit(f, &mut next)?;
+                    #[cfg(test)]
+                    assert!(f.name != "Panic", "a fault, for the test");
+                    prof::span(feature_kind_name(&f.kind), || apply_feature(doc, f, &mut next))?;
+                    name_bodies(f, &state, &mut next);
+                    Ok(())
+                });
+                if stopped() {
+                    state.errors.insert(f.id, "Stopped.".into());
+                    return state;
+                }
+                match done {
                     Ok(()) => {
-                        // Bodies this feature did not touch keep their name.
-                        let moved = matches!(f.kind, FeatureKind::CopyBody { copy: false, .. }) && next.body.len() == state.body.len();
-                        next.info = next
-                            .body
-                            .iter()
-                            .enumerate()
-                            .map(|(i, s)| {
-                                if let Some(k) = state.body.iter().position(|b| b.is_same(s)) {
-                                    return state.info[k];
-                                }
-                                let (volume, center) = prof::span("volume of a new body", || s.volume_and_center());
-                                let center = d(center);
-                                let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.abs().max(1.0);
-                                let feature = state.info.iter().find(same).map_or(f.id, |b| b.feature);
-                                let home = if moved { state.info[i].home } else { center };
-                                BodyInfo { center, home, volume, feature, surface: false }
-                            })
-                            .collect();
-                        next.surf_info = next
-                            .surf
-                            .iter()
-                            .map(|s| {
-                                if let Some(k) = state.surf.iter().position(|b| b.is_same(s)) {
-                                    return state.surf_info[k];
-                                }
-                                let volume: f64 = s.iter_face().map(|f| f.area()).sum();
-                                let center = s.iter_face().map(|f| d(f.center()) * f.area()).sum::<DVec3>() / volume.max(1e-12);
-                                let same = |b: &&BodyInfo| b.center.distance(center) < 1e-6 && (b.volume - volume).abs() <= 1e-9 * volume.max(1.0);
-                                let feature = state.surf_info.iter().find(same).map_or(f.id, |b| b.feature);
-                                BodyInfo { center, home: center, volume, feature, surface: true }
-                            })
-                            .collect();
                         // A cut that takes nothing away is an error (as in
                         // SolidWorks), not a silent success.
                         let vol = |i: &[BodyInfo]| i.iter().map(|b| b.volume).sum::<f64>();
@@ -779,6 +701,14 @@ impl Kernel {
                         same && x.mid.distance(r.mid) <= reach
                     })
                     .min_by(|(_, a), (_, b)| a.mid.distance(r.mid).total_cmp(&b.mid.distance(r.mid)));
+                // Whole here, in pieces where it was converted: the piece it
+                // was made from is still there.
+                #[cfg(feature = "own")]
+                if hit.as_ref().is_none_or(|h| h.1.mid.distance(r.mid) > 1e-3) && !sk.entities[e].from_sketch && out.edges.iter().any(|x| along(&x.fine, &r)) {
+                    changed |= sk.entities[e].dangling;
+                    sk.entities[e].dangling = false;
+                    continue;
+                }
                 let res = match hit {
                     Some((info, now)) if matches!(sk.entities[e].kind, EntityKind::Point { .. }) => {
                         // Keep start and end the way round they were.
@@ -817,19 +747,30 @@ impl Kernel {
     /// The bodies of the last rebuild that OCCT's checker finds broken
     /// (they show torn, and what is built on them can fail).
     pub fn unsound_bodies(&self) -> Vec<usize> {
-        self.last.body.iter().enumerate().filter(|(_, b)| !b.is_valid()).map(|(i, _)| i).collect()
+        guarded_or(|| {
+            self.last.body.iter().enumerate().filter(|(_, b)| !b.is_valid()).map(|(i, _)| i).collect()
+        })
     }
 
     /// Tessellated result of the last rebuild.
     pub fn body_mesh(&self) -> Option<RenderMesh> {
-        RenderMesh::from_solids(&self.last.all(), &faces_of(self.last.all())).ok()
+        guarded_or(|| {
+            mesh_of(&self.last.all(), &faces_of(self.last.all())).ok()
+        })
     }
 
     /// Tessellated tool body of a feature from the last rebuild (yellow preview).
     pub fn tool_mesh(&self, id: FeatureId) -> Option<RenderMesh> {
-        let t = self.last.tool_shown(id)?;
-        let faces = faces_of(t);
-        RenderMesh::from_solids(&t.iter().collect::<Vec<_>>(), &faces).ok()
+        guarded_or(|| {
+            let t = self.last.tool_shown(id)?;
+            let faces = faces_of(t);
+            mesh_of(&t.iter().collect::<Vec<_>>(), &faces).ok()
+        })
+    }
+
+    /// How many solid bodies it has.
+    pub fn body_count(&self) -> usize {
+        self.last.body.len()
     }
 
     pub fn body(&self) -> &[Solid] {
@@ -837,7 +778,9 @@ impl Kernel {
     }
 
     pub fn write_step<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
-        Solid::write_step(self.last.all(), w).map_err(|e| format!("{e:?}"))
+        guarded(|| {
+            Solid::write_step(self.last.all(), w).map_err(|e| format!("{e:?}"))
+        })
     }
 
     pub fn export_step(&self, path: &std::path::Path) -> Result<(), String> {
@@ -845,15 +788,19 @@ impl Kernel {
     }
 
     pub fn write_stl<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
-        let mesh = Solid::mesh(self.last.all(), Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-        mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+        guarded(|| {
+            let mesh = Solid::mesh(self.last.all(), Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+        })
     }
 
     /// One body only.
     pub fn write_stl_body<W: std::io::Write>(&self, body: usize, w: &mut W) -> Result<(), String> {
-        let s = self.last.body.get(body).ok_or("no such body")?;
-        let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-        mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+        guarded(|| {
+            let s = self.last.body.get(body).ok_or("no such body")?;
+            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+        })
     }
 
     pub fn export_stl(&self, path: &std::path::Path) -> Result<(), String> {
@@ -868,20 +815,22 @@ impl Kernel {
     /// The same, with the face each triangle is of: its number in the
     /// body's faces, in their order.
     pub fn mesh_bodies_faces(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<(mendy_document::export::MeshBody, Vec<u32>)>, String> {
-        let mut out = vec![];
-        for (i, s) in self.last.body.iter().enumerate() {
-            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-            let pts: Vec<DVec3> = mesh.vertices.iter().map(|p| d(*p)).collect();
-            let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
-            let number: HashMap<u64, u32> = s.iter_face().enumerate().map(|(k, f)| (f.id(), k as u32)).collect();
-            let (body, kept) = mendy_document::export::MeshBody::welded_kept(&name(i), &pts, &tris);
-            let faces = kept.iter().map(|&t| mesh.face_ids.get(t).and_then(|id| number.get(id)).copied().unwrap_or(u32::MAX)).collect();
-            out.push((body, faces));
-        }
-        if out.is_empty() {
-            return Err("There is no solid body to write.".into());
-        }
-        Ok(out)
+        guarded(|| {
+            let mut out = vec![];
+            for (i, s) in self.last.body.iter().enumerate() {
+                let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+                let pts: Vec<DVec3> = mesh.vertices.iter().map(|p| d(*p)).collect();
+                let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();
+                let number: HashMap<u64, u32> = s.iter_face().enumerate().map(|(k, f)| (f.id(), k as u32)).collect();
+                let (body, kept) = mendy_document::export::MeshBody::welded_kept(&name(i), &pts, &tris);
+                let faces = kept.iter().map(|&t| mesh.face_ids.get(t).and_then(|id| number.get(id)).copied().unwrap_or(u32::MAX)).collect();
+                out.push((body, faces));
+            }
+            if out.is_empty() {
+                return Err("There is no solid body to write.".into());
+            }
+            Ok(out)
+        })
     }
 }
 
@@ -1056,7 +1005,11 @@ fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(us
             let ball = surf.and_then(|s| if let SurfaceKind::Sphere { .. } = s.kind { Some(d(s.origin)) } else { None });
             let center = if planar { d(p) } else { c };
             let cone = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Cone { .. }));
-            faces.push(FaceInfo { id: f.id(), center, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, cone, ball, solid: si });
+            #[cfg(not(feature = "own"))]
+            let also = vec![];
+            #[cfg(feature = "own")]
+            let also = if planar && center.distance(c) > 1e-7 { f.rim_nearest(k(c)).into_iter().map(d).collect() } else { vec![] };
+            faces.push(FaceInfo { id: f.id(), center, also, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, cone, ball, solid: si });
         }
     }
     faces
@@ -1114,7 +1067,7 @@ impl Part {
     }
 
     fn mesh(&self) -> &RenderMesh {
-        self.mesh.get_or_init(|| prof::span("mesh of a body", || RenderMesh::from_solids(&[&self.solid], &self.faces).unwrap_or_default()))
+        self.mesh.get_or_init(|| prof::span("mesh of a body", || mesh_of(&[&self.solid], &self.faces).unwrap_or_default()))
     }
 }
 
@@ -1123,6 +1076,13 @@ fn output(state: &State) -> BuildOutput {
 }
 
 /// Without the mesh it is quick. `known` holds bodies shown before.
+/// A body that cannot be shown: an error at the feature that made it.
+fn fault(out: &mut BuildOutput, state: &State, body: usize, e: String) {
+    if let Some(b) = state.info.iter().chain(&state.surf_info).nth(body) {
+        out.errors.entry(b.feature).or_insert(e);
+    }
+}
+
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
     let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), moves: state.moves.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
     let mut key = std::collections::hash_map::DefaultHasher::new();
@@ -1135,8 +1095,19 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
         let part = match known.iter().position(|p| p.open == open && p.quality == image_quality() && p.solid.is_same(s)) {
             // The one used last comes last.
             Some(k) => known.remove(k),
-            None => Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))),
+            None => match guarded(|| Ok(Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))))) {
+                Ok(p) => p,
+                Err(e) => {
+                    fault(&mut out, state, si, e);
+                    continue;
+                }
+            },
         };
+        // (Made here for the first time.)
+        if let Err(e) = guarded(|| Ok(mesh.then(|| part.mesh()).is_some())) {
+            fault(&mut out, state, si, e);
+            continue;
+        }
         known.push(part.clone());
         part.serial.hash(&mut key);
         let (f0, e0, v0) = (out.faces.len(), out.edges.len(), out.mesh.positions.len() as u32);
@@ -1234,7 +1205,7 @@ fn same_carrier(r: &EdgeRef, x: &EdgeRef) -> bool {
 /// How far a face is from what a reference remembers.
 pub fn face_gap(f: &FaceInfo, r: &FaceRef) -> f64 {
     let radius = if r.radius > 0.0 { (f.radius.unwrap_or(0.0) - r.radius).abs() } else { 0.0 };
-    f.center.distance(r.point) + radius
+    f.also.iter().map(|p| p.distance(r.point)).fold(f.center.distance(r.point), f64::min) + radius
 }
 
 fn resolve_face<'a>(faces: &'a [FaceInfo], r: &FaceRef) -> Option<&'a FaceInfo> {
@@ -1267,6 +1238,56 @@ fn resolve_edges(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<
     prof::span("find the picked edges", || resolve_edges_now(state, edges, faces))
 }
 
+/// Does the line of `p` run through the ends and the middle of `r`, as near
+/// as it is drawn, and on past them?
+#[cfg(feature = "own")]
+fn along(p: &[DVec3], r: &EdgeRef) -> bool {
+    let off = |q: DVec3| {
+        p.windows(2)
+            .map(|w| {
+                let d = w[1] - w[0];
+                q.distance(w[0] + d * ((q - w[0]).dot(d) / d.length_squared().max(1e-30)).clamp(0.0, 1.0))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let size = r.a.distance(r.mid).max(r.b.distance(r.mid));
+    // A straight edge is never cut open: it grew, and is followed.
+    let (a, b) = (p[0], p[p.len() - 1]);
+    let round = r.mid.distance((r.a + r.b) / 2.0) > 1e-6 * size;
+    let shares = a.distance(b) < 1e-6 || [r.a, r.b].into_iter().any(|q| q.distance(a).min(q.distance(b)) < 1e-4);
+    round && shares && [r.a, r.mid, r.b].into_iter().all(|q| off(q) < 2e-3 * size.max(0.1))
+}
+
+/// An edge with a place of its own (its solid, its number, its points).
+#[cfg(feature = "own")]
+type Placed = (usize, usize, Vec<DVec3>);
+
+/// Our own kernel does not cut round faces open, so an edge may be whole here
+/// that was in two pieces where the reference was made, and a whole circle
+/// may start elsewhere. Unless the very edge is there (`best`): the shortest
+/// one that the referenced one runs along.
+#[cfg(feature = "own")]
+fn carrying<'a>(state: &State, all: &'a [Placed], r: &EdgeRef, best: Option<&'a Placed>) -> Option<&'a Placed> {
+    let gap = |x: &Placed| {
+        let (s, e) = (x.2[0], x.2[x.2.len() - 1]);
+        polyline_mid(&x.2).distance(r.mid) + (s.distance(r.a) + e.distance(r.b)).min(s.distance(r.b) + e.distance(r.a)) * 0.5
+    };
+    if best.is_some_and(|b| gap(b) < 1e-3) {
+        return best;
+    }
+    let solids = state.all();
+    let edges: Vec<Vec<&Edge>> = solids.iter().map(|s| s.iter_edge().collect()).collect();
+    let length = |p: &[DVec3]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    let closed = r.a.distance(r.b) < 1e-6;
+    let on = |x: &&Placed| {
+        let e = edges[x.0][x.1];
+        let off = |p: DVec3| d(e.project(k(p)).0).distance(p);
+        let round = !closed || (x.2[0].distance(x.2[x.2.len() - 1]) < 1e-6 && (length(&x.2) - std::f64::consts::PI * r.a.distance(r.mid)).abs() < 0.02 * length(&x.2));
+        round && off(r.a) < 1e-4 && off(r.b) < 1e-4 && off(r.mid) < 0.01
+    };
+    all.iter().filter(on).min_by(|a, b| length(&a.2).total_cmp(&length(&b.2))).or(best)
+}
+
 fn resolve_edges_now(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
     // How far a referenced edge may move between rebuilds before we call it missing.
     let reach = state.all().into_iter().map(|s| { let [lo, hi] = s.bounding_box(); d(hi - lo).length() }).fold(0.0, f64::max);
@@ -1290,6 +1311,8 @@ fn resolve_edges_now(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Res
             };
             score(&a.2).total_cmp(&score(&b.2))
         });
+        #[cfg(feature = "own")]
+        let best = carrying(state, &all, r, best);
         if let Some((si, ei, _)) = best {
             let v = out.entry(*si).or_default();
             if !v.contains(ei) {
@@ -2879,6 +2902,26 @@ mod tests {
         s
     }
 
+    /// A fault of our own kernel is an error at the feature; the model stays
+    /// as it was before it and the features after it are built.
+    #[cfg(feature = "own")]
+    #[test]
+    fn a_fault_is_an_error_of_the_feature() {
+        let mut doc = Document::new("t");
+        let boss = |doc: &mut Document, w: f64, depth: f64| {
+            let sketch = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rect_sketch(w, 20.0) });
+            doc.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth, ..Default::default() } })
+        };
+        boss(&mut doc, 40.0, 10.0);
+        let bad = boss(&mut doc, 60.0, 5.0);
+        boss(&mut doc, 10.0, 20.0);
+        doc.features.iter_mut().find(|f| f.id == bad).unwrap().name = "Panic".into();
+        let out = Kernel::new().rebuild(&doc, None);
+        assert_eq!(out.errors.len(), 1, "{:?}", out.errors);
+        assert_eq!(out.errors[&bad], FAULT);
+        assert!((out.volume - 10000.0).abs() < 1e-3, "{}", out.volume);
+    }
+
     #[test]
     fn boss_then_cut() {
         let mut doc = Document::new("t");
@@ -2980,46 +3023,6 @@ fn output_is_send() {
     send::<Lent>();
 }
 
-/// Where the time goes: with MENDY_PROFILE=1, how long each step of the
-/// builds took in all, and how often ([`profile_report`]). Off, a step costs
-/// one look at a flag.
-pub mod prof {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    thread_local! {
-        static SPANS: RefCell<HashMap<&'static str, (f64, u32)>> = RefCell::new(HashMap::new());
-    }
-
-    pub fn on() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("MENDY_PROFILE").is_ok_and(|v| v != "0"))
-    }
-
-    /// `f`, timed under `name`.
-    pub fn span<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
-        if !on() || cfg!(target_arch = "wasm32") {
-            return f();
-        }
-        let began = std::time::Instant::now();
-        let out = f();
-        let ms = began.elapsed().as_secs_f64() * 1000.0;
-        SPANS.with(|s| {
-            let mut s = s.borrow_mut();
-            let e = s.entry(name).or_default();
-            e.0 += ms;
-            e.1 += 1;
-        });
-        out
-    }
-
-    /// The steps, longest first, and forget them.
-    pub fn report() -> String {
-        let mut v: Vec<(&'static str, (f64, u32))> = SPANS.with(|s| s.borrow_mut().drain().collect());
-        v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        v.iter().map(|(n, (ms, k))| format!("{ms:>10.1} ms {k:>6}x  {n}\n")).collect()
-    }
-}
 pub use prof::report as profile_report;
 
 /// A feature's kind, for the profile.

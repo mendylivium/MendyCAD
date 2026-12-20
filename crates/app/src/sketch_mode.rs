@@ -1016,25 +1016,27 @@ pub fn sketch_input(
             show_picks(&mut cad);
         }
         SketchTool::Convert => {
-            // An edge of another component over a face of this part: the edge.
-            let over_face = hover.filter(|h| pressed && matches!(h, Sel::Face(_))).and_then(|_| cursor).and_then(|c| crate::view::ghost_edge_at(&cad, &vi, c))
-                .filter(|i| cad.ghost.as_ref().and_then(|g| g.edges.get(*i)).is_some_and(|e| sketch_ops::project_edge(&e.fine, &sess.frame).is_ok()));
-            // A face of another component, in front of this part's and away
-            // from the edges: all of its edges.
-            let ghost_face = cursor
-                .filter(|c| pressed && over_face.is_none() && !matches!(hover, Some(Sel::Edge(_))) && crate::view::pick_ghost(&cad, &vi, *c, &sess.frame).is_none())
-                .and_then(|c| {
-                    let own = crate::view::pick_face(&cad, &vi, c).map(|f| f.1);
-                    crate::view::pick_ghost_face_any(&cad, &vi, c).filter(|g| own.is_none_or(|o| g.1 < o)).map(|g| g.0)
-                });
-            if let Some(f) = ghost_face {
-                let Some(g) = cad.ghost.clone() else { return };
-                let edges: Vec<usize> = g.faces[f].edges.iter().copied().filter(|e| g.edges.get(*e).is_some_and(|x| sketch_ops::project_edge(&x.fine, &sess.frame).is_ok())).collect();
-                if edges.is_empty() {
-                    cad.set_status("None of the edges of this face can be converted to this sketch.");
-                    return;
-                }
+            // In an assembly: edges of the other components, copied where
+            // they are.
+            let others = cursor.and_then(|c| crate::view::ghost_convert_at(&cad, &vi, c, &sess.frame, hover));
+            let hot = others.as_ref().and_then(|o| o.clone().ok()).unwrap_or_default();
+            if cad.ghost_hot != hot {
+                cad.ghost_hot = hot;
+            }
+            // Only what a click takes is lit, not this part's face as well.
+            if others.is_some() && cad.hover.is_some() {
+                cad.hover = None;
+            }
+            if let Some(edges) = others.filter(|_| pressed) {
+                let edges = match edges {
+                    Ok(e) => e,
+                    Err(m) => {
+                        cad.set_status(m);
+                        return;
+                    }
+                };
                 let list = &mut cad.sketch.as_mut().unwrap().ts.ghost_convert;
+                // Again: let go.
                 if edges.iter().all(|e| list.contains(e)) {
                     list.retain(|e| !edges.contains(e));
                 } else {
@@ -1043,25 +1045,7 @@ pub fn sketch_input(
                 cad.set_status("");
                 return;
             }
-            let Some(h) = hover.filter(|h| pressed && over_face.is_none() && matches!(h, Sel::Edge(_) | Sel::Face(_))) else {
-                // In an assembly: edges of the other components, copied where they are.
-                let picked = over_face.or_else(|| cursor.filter(|_| pressed).and_then(|c| crate::view::pick_ghost(&cad, &vi, c, &sess.frame)).map(|g| g.3));
-                if let Some(i) = picked {
-                    if let Some(Err(m)) = cad.ghost.as_ref().and_then(|g| g.edges.get(i)).map(|e| sketch_ops::project_edge(&e.fine, &sess.frame)) {
-                        cad.set_status(m);
-                        return;
-                    }
-                    let list = &mut cad.sketch.as_mut().unwrap().ts.ghost_convert;
-                    match list.iter().position(|x| *x == i) {
-                        Some(k) => {
-                            list.remove(k);
-                        }
-                        None => list.push(i),
-                    }
-                    cad.set_status("");
-                }
-                return;
-            };
+            let Some(h) = hover.filter(|h| pressed && matches!(h, Sel::Edge(_) | Sel::Face(_))) else { return };
             // Some edges cannot be converted at all: say so at once.
             if let Sel::Edge(e) = h {
                 if let Err(m) = sketch_ops::project_edge(&cad.out.edges[e].fine, &sess.frame) {
@@ -1888,7 +1872,13 @@ fn apply_convert(cad: &mut Cad) {
         edges.extend(more.into_iter().filter(|e| !edges.contains(e)).collect::<Vec<_>>());
     }
     let shapes: Vec<_> = edges.iter().filter_map(|e| cad.out.edges.get(*e)).map(|e| (sketch_ops::project_edge(&e.fine, &frame), e.edge_ref())).collect();
-    let others: Vec<_> = s.ts.ghost_convert.iter().filter_map(|i| cad.ghost.as_ref()?.edges.get(*i)).filter_map(|e| sketch_ops::project_edge(&e.fine, &frame).ok()).collect();
+    let mut others: Vec<sketch_ops::Projected> = vec![];
+    for g in s.ts.ghost_convert.iter().filter_map(|i| cad.ghost.as_ref()?.edges.get(*i)).filter_map(|e| sketch_ops::project_edge(&e.fine, &frame).ok()) {
+        // The two ends of a hole lie on each other in the sketch: once.
+        if !others.iter().any(|o| sketch_ops::same_projected(o, &g)) {
+            others.push(g);
+        }
+    }
     if shapes.is_empty() && others.is_empty() {
         cad.set_status("Click model edges, or faces for all of their edges.");
         return;

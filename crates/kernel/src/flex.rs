@@ -1,19 +1,8 @@
 //! Flex: bodies that are bent, twisted, tapered or stretched.
 
 use super::*;
+pub use mendy_kernel_types::flex::Reach;
 use mendy_document::extra::{Extra, FlexHold, FlexKind};
-
-/// The axis of a flex, what it reaches from and to along it, and the trim planes.
-#[derive(Clone, Copy, Debug)]
-pub struct Reach {
-    pub o: DVec3,
-    pub x: DVec3,
-    pub z: DVec3,
-    pub from: f64,
-    pub to: f64,
-    pub trim: [f64; 2],
-    pub size: f64,
-}
 
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     let Extra::Flex { bodies, kind, angle_deg, factor, distance, axis, turn_deg, trim1, trim2, shift, hold, reverse } = e else { return Ok(()) };

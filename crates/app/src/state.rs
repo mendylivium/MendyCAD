@@ -844,6 +844,9 @@ pub struct Cad {
     pub preview_waits: Option<crate::preview::Waiting>,
     /// What is around the part that is edited in its assembly.
     pub ghost: Option<std::sync::Arc<BuildOutput>>,
+    pub ghost_index: crate::view::PickCache,
+    /// Edges of `ghost` that a click would take now: lit.
+    pub ghost_hot: Vec<usize>,
     /// A flat face of another component picked (into `ghost`'s faces, its
     /// center and normal): Sketch starts a sketch on it.
     pub ghost_face: Option<(usize, DVec3, DVec3)>,
@@ -1048,6 +1051,8 @@ impl Default for Cad {
             recent_note: false,
             preview_waits: None,
             ghost: None,
+            ghost_index: Default::default(),
+            ghost_hot: vec![],
             ghost_face: None,
             context_ghost: None,
             save_bodies: None,

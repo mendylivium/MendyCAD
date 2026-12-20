@@ -112,3 +112,31 @@ fn stock_body() {
     let o = k.rebuild(&part(&whole), None);
     assert_eq!(o.errors.len(), 1);
 }
+
+/// Parts built on other threads wait until they are used, however many there
+/// are and however little is to be kept.
+#[test]
+fn parts_taken_over_are_not_forgotten() {
+    mendy_kernel::set_cache_budget(0);
+    let parts: Vec<Document> = (0..205)
+        .map(|i| {
+            let mut d = block();
+            if let FeatureKind::Extrude { params, .. } = &mut d.features[1].kind {
+                params.depth = 1.0 + i as f64;
+            }
+            d
+        })
+        .collect();
+    let mut k = Kernel::new();
+    for d in &parts {
+        k.take(Kernel::new().build_whole(d).unwrap());
+    }
+    assert!(parts.iter().all(|d| k.has_whole(d) && k.warmed(d) == 2));
+    for (i, d) in parts.iter().enumerate() {
+        assert!((k.assembly_shape(d, false).volume - 200.0 * (1.0 + i as f64)).abs() < 1e-6);
+    }
+    // Used, they are kept only as far as there is room.
+    k.take(Kernel::new().build_whole(&block()).unwrap());
+    assert!(!k.has_whole(&parts[0]) && k.has_whole(&parts[204]));
+    mendy_kernel::set_cache_budget(1);
+}

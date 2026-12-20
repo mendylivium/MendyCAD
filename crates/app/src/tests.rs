@@ -3571,6 +3571,55 @@ fn modify_box_copies_a_clicked_dimension() {
     assert_eq!(sketch_mode::copied_value(&s, ang, d20), None);
 }
 
+/// Issue #27: editing in place, the components around the part are seen
+/// through, and clicked through too; Shift takes the one in front.
+#[test]
+fn the_part_edited_is_picked_through_the_ones_around_it() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    (0..3).for_each(|_| r.insert_block());
+    // Blocks of 20 x 10 x 5: the second on top of the first, and over them
+    // a third that is made transparent.
+    let a = &mut r.cad().asm.as_mut().unwrap().a;
+    a.comps[1].pose.t = DVec3::new(0., 0., 5.);
+    a.comps[2].pose.t = DVec3::new(2., 2., 20.);
+    a.comps[2].transparent = true;
+    let id = a.comps[0].id;
+    crate::assembly::open_comp(r.cad(), id, true);
+    r.step();
+    let height = |r: &mut Rig| r.cad().sketch.as_ref().expect("a sketch").frame.origin.z;
+    r.cad().awaiting_sketch_plane = true;
+    r.click(14., 6., 5.);
+    assert!((height(&mut r) - 5.).abs() < 1e-9);
+    // Convert: a click on what lies over the part takes the second block's
+    // face, past the transparent one; it is lit before the click.
+    r.step();
+    r.tool(SketchTool::Convert);
+    r.at(DVec3::new(14., 6., 10.));
+    r.step();
+    let top = |r: &mut Rig, v: &[usize]| v.iter().all(|i| r.cad().ghost.as_ref().unwrap().edges[*i].points.iter().all(|p| (p.z - 10.).abs() < 1e-6));
+    let hot = r.cad().ghost_hot.clone();
+    assert!(hot.len() == 4 && top(&mut r, &hot), "{hot:?}");
+    r.click(14., 6., 10.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.ghost_convert, hot);
+    // Its lower edges too: they lie on the upper ones in the sketch.
+    let low: Vec<usize> = r.cad().ghost.as_ref().unwrap().edges.iter().enumerate().filter(|(_, e)| e.points.iter().all(|p| (p.z - 5.).abs() < 1e-6)).map(|e| e.0).collect();
+    assert_eq!(low.len(), 4);
+    r.cad().sketch.as_mut().unwrap().ts.ghost_convert.extend(low);
+    r.key(KeyCode::Enter);
+    let lines = r.cad().active_sketch().unwrap().live_entities().filter(|(_, e)| matches!(e.kind, EntityKind::Line { .. })).count();
+    assert_eq!(lines, 4);
+    commands::exit_sketch(r.cad(), false);
+    r.step();
+    // With Shift: the face in front, transparent or not.
+    r.0.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    r.cad().awaiting_sketch_plane = true;
+    r.click(14., 6., 25.);
+    assert!((height(&mut r) - 25.).abs() < 1e-9);
+    r.0.resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+}
+
 /// Convert, editing in place: a face of another component, clicked away
 /// from its edges, gives all of its edges (#16).
 #[test]

@@ -186,7 +186,7 @@ fn main() {
         fullscreen: || fullscreen(),
         soft_keyboard: |on| soft_keyboard(on),
     });
-    // The constructors of OpenCASCADE must run exactly once. Bevy runs all
+    // With OpenCASCADE, its constructors must run exactly once. Bevy runs all
     // there are when it collects its reflected types in App::new(), so they
     // must not be called here as well; only then is the kernel usable.
     mendy_app::run();

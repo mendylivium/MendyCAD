@@ -4,6 +4,7 @@ import HeroSection from './components/HeroSection.vue'
 import ShowcaseTree from './components/ShowcaseTree.vue'
 import ProjectsSection from './components/ProjectsSection.vue'
 import GallerySection from './components/GallerySection.vue'
+import KernelSection from './components/KernelSection.vue'
 import CapabilityTable from './components/CapabilityTable.vue'
 import ControlsSection from './components/ControlsSection.vue'
 import DownloadSection from './components/DownloadSection.vue'
@@ -18,6 +19,7 @@ import SiteFooter from './components/SiteFooter.vue'
     <ShowcaseTree />
     <ProjectsSection />
     <GallerySection />
+    <KernelSection />
     <CapabilityTable />
     <ControlsSection />
     <DownloadSection />

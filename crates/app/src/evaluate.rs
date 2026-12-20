@@ -349,6 +349,9 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         egui::Window::new("Performance Evaluation").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             ui.label(format!("{} features, {} bodies, {} faces, {} triangles", cad.doc.features.len(), cad.out.bodies.len(), cad.out.faces.len(), cad.out.mesh.tri_face.len()));
             ui.label(format!("Total rebuild time: {total:.1} ms"));
+            if let Some(by) = mendy_kernel::built_by(kernel) {
+                ui.label(by);
+            }
             ui.separator();
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 egui::Grid::new("perf").striped(true).show(ui, |ui| {

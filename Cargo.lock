@@ -4149,15 +4149,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mendy-brep"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "rayon",
+ "robust",
+]
+
+[[package]]
 name = "mendy-cad"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "bevy",
  "bevy_egui",
  "glam 0.33.12",
  "mendy-document",
+ "mendy-engine",
  "mendy-gear-generator",
- "mendy-kernel",
  "mendy-photo",
  "miniz_oxide 0.8.9",
  "rfd",
@@ -4171,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "glam 0.33.12",
  "miniz_oxide 0.8.9",
@@ -4181,33 +4190,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "mendy-engine"
+version = "0.16.0"
+dependencies = [
+ "glam 0.33.12",
+ "mendy-document",
+ "mendy-kernel",
+ "mendy-kernel-brep",
+ "serde_json",
+]
+
+[[package]]
 name = "mendy-gear-generator"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mendy-kernel"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "cadrum",
  "glam 0.33.12",
  "mendy-document",
+ "mendy-kernel-types",
  "mendy-meshfit",
  "serde_json",
 ]
 
 [[package]]
+name = "mendy-kernel-brep"
+version = "0.16.0"
+dependencies = [
+ "glam 0.33.12",
+ "mendy-brep",
+ "mendy-document",
+ "mendy-kernel-types",
+ "mendy-meshfit",
+ "serde_json",
+]
+
+[[package]]
+name = "mendy-kernel-types"
+version = "0.16.0"
+dependencies = [
+ "mendy-document",
+]
+
+[[package]]
 name = "mendy-meshfit"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "mendy-photo"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "glam 0.33.12",
  "mendy-document",
@@ -5372,6 +5412,12 @@ dependencies = [
  "untrusted",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 
 [[package]]
 name = "rodio"

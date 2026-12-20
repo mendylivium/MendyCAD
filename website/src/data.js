@@ -1,4 +1,6 @@
 export const REPO = 'https://github.com/mendylivium/MendyCAD'
+// The modelling kernel, in a repository of its own.
+export const KERNEL = 'https://github.com/mendylivium/mendy-brep'
 export const LATEST = `${REPO}/releases/latest`
 export const WINDOWS = `${LATEST}/download/mendy-cad-windows-x64-setup.exe`
 export const WINDOWS_ZIP = `${LATEST}/download/mendy-cad-windows-x64.zip`
@@ -54,6 +56,17 @@ export const areas = [
   ['AI', 'A chat that builds in the open model, through Claude Code, Codex, Gemini CLI or another agent you have, your own API key, or a local model. Each step shows as it is done, every answer can be undone, chats are kept, and another assistant takes over if one fails. A built-in MCP server for other AI programs, off until you allow it'],
   ['Open', 'STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch'],
   ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; PDF and DXF of drawings; videos of motion studies; renders as PNG'],
+]
+
+// What the kernel is, beside the text about it.
+export const kernel = [
+  ['Exact', 'Planes, cylinders, cones, spheres, tori and NURBS stay what they are: a hole is a cylinder, not a ring of triangles'],
+  ['Solids', 'Extrude, revolve, sweep and loft with guide curves, helices and threads; union, cut and intersection; split by a surface'],
+  ['Edges', 'Fillets of one size or a changing one, chamfers, around corners and over the faces beside them'],
+  ['Walls', 'Shell, offset, draft, thicken, and surfaces that are knit into solids'],
+  ['Files', 'Reads and writes STEP; meshes for STL, OBJ, 3MF and the screen'],
+  ['Speed', 'Uses all cores of the processor. Our 268 test parts, from brackets to a jeepney engine, are rebuilt in under a minute, where the kernel used before took almost six'],
+  ['Language', 'Rust throughout, without unsafe code and without C++. License GPL-3.0'],
 ]
 
 // Whole projects made in the program, from the first sketch to the drawing.

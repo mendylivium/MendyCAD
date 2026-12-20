@@ -406,25 +406,69 @@ pub fn pick_ghost_face(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(DVec3, DVec
 }
 
 /// The face of another component under the cursor, flat or not, and its
-/// depth as [`pick_face`] gives it.
+/// depth as [`pick_face`] gives it. Components made transparent in the
+/// assembly are looked through, as there, unless Shift is held or nothing
+/// else is behind them.
 pub fn pick_ghost_face_any(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<(usize, f32)> {
     let g = cad.ghost.as_ref()?;
     let (o, d) = vi.ray(s);
-    let back = vi.eye.unwrap_or(1e5);
+    let index = cad.ghost_index.get(g, 0);
+    let back = index.ray_back(vi);
     let o = o - d * back;
     let m = &g.mesh;
-    let mut best: Option<(usize, f32)> = None;
-    for (ti, tri) in m.indices.chunks_exact(3).enumerate() {
-        let v = |i: u32| Vec3::from(m.positions[i as usize]);
-        if let Some(t) = ray_tri(o, d, v(tri[0]), v(tri[1]), v(tri[2])) {
-            if t > 0.0 && best.is_none_or(|b| t < b.1) {
-                best = Some((m.tri_face[ti], t));
-            }
+    let clear = ghost_clear(cad, g);
+    let hit = |through: bool| {
+        let skip = |ti: usize| g.faces.get(m.tri_face[ti]).is_none_or(|f| through && clear.get(f.solid).copied().unwrap_or(false));
+        index.nearest_hit(m, o, d, |ti, _| !skip(ti)).map(|(ti, t)| (m.tri_face[ti], t - back))
+    };
+    let look_through = !cad.shift_pick && clear.contains(&true);
+    hit(look_through).or_else(|| if look_through { hit(false) } else { None })
+}
+
+/// Which bodies around the part edited are of transparent components.
+fn ghost_clear(cad: &Cad, g: &mendy_kernel::BuildOutput) -> Vec<bool> {
+    let Some(a) = cad.asm.as_ref() else { return vec![] };
+    g.labels.iter().map(|l| a.a.comp(l.comp).is_some_and(|c| c.transparent)).collect()
+}
+
+/// The flat face of another component that a click here is for, editing a
+/// part in its assembly. The others are seen through there, so a click goes
+/// through them to the part itself, and is for one of them where the part is
+/// not behind it, or with Shift. An edge of the part comes first.
+pub fn ghost_face_meant(cad: &Cad, vi: &ViewInfo, s: Vec2, hit: Option<Sel>) -> Option<(usize, DVec3, DVec3)> {
+    if cad.ghost.is_none() || cad.replane.is_some() || cad.sketch.is_some() || matches!(hit, Some(Sel::Edge(_))) {
+        return None;
+    }
+    let own = pick_face(cad, vi, s).map(|f| f.1);
+    pick_ghost_face(cad, vi, s).filter(|g| own.is_none_or(|o| cad.shift_pick && g.2 < o)).map(|g| (g.3, g.0, g.1))
+}
+
+/// Convert Entities, editing a part in its assembly: the edges of the other
+/// components (into the ghost's edges) that a click here takes, or why it
+/// takes none. None when the click is for the part itself.
+pub fn ghost_convert_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, hit: Option<Sel>) -> Option<Result<Vec<usize>, String>> {
+    use mendy_document::sketch_ops::project_edge;
+    let g = cad.ghost.as_ref()?;
+    let project = |i: usize| g.edges.get(i).map_or(Err(String::new()), |e| project_edge(&e.fine, f).map(|_| ()));
+    let over = match hit {
+        Some(Sel::Edge(_)) => return None,
+        Some(Sel::Face(_)) => true,
+        _ => false,
+    };
+    // An edge over a face of this part: the edge.
+    if let Some(i) = ghost_edge_at(cad, vi, s).filter(|i| over && project(*i).is_ok()) {
+        return Some(Ok(vec![i]));
+    }
+    let near = pick_ghost(cad, vi, s, f).map(|g| g.3);
+    // A face in front of this part's and away from the edges: all its edges.
+    if near.is_none() {
+        let own = pick_face(cad, vi, s).map(|f| f.1);
+        if let Some((face, _)) = pick_ghost_face_any(cad, vi, s).filter(|g| own.is_none_or(|o| g.1 < o)) {
+            let edges: Vec<usize> = g.faces[face].edges.iter().copied().filter(|e| project(*e).is_ok()).collect();
+            return Some(if edges.is_empty() { Err("None of the edges of this face can be converted to this sketch.".into()) } else { Ok(edges) });
         }
     }
-    let (f, t) = best?;
-    g.faces.get(f)?;
-    Some((f, t - back))
+    near.filter(|_| !over).map(|i| project(i).map(|_| vec![i]))
 }
 
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {

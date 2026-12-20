@@ -1,0 +1,57 @@
+// How long some plain things take; the same for both kernels.
+use mendy_document::sketch::*;
+use mendy_document::*;
+use std::time::Instant;
+fn v(x: f64, y: f64) -> DVec2 { DVec2::new(x, y) }
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Sketch {
+    let mut s = Sketch::new();
+    let p = [v(x0, y0), v(x1, y0), v(x1, y1), v(x0, y1)].map(|q| s.add_point(q));
+    for i in 0..4 { s.add_line(p[i], p[(i + 1) % 4], false); }
+    s
+}
+fn rounds(at: impl IntoIterator<Item = (f64, f64)>, radius: f64) -> Sketch {
+    let mut s = Sketch::new();
+    for (x, y) in at { let center = s.add_point(v(x, y)); s.add_entity(EntityKind::Circle { center, radius }, false); }
+    s
+}
+fn extrude(d: &mut Document, s: Sketch, depth: f64, cut: bool) -> FeatureId {
+    let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch, cut, params: ExtrudeParams { depth, reverse: cut, ..Default::default() } })
+}
+fn grid(n: usize) -> Vec<(f64, f64)> { (0..n * n).map(|i| (10.0 * (i % n) as f64 + 10.0, 10.0 * (i / n) as f64 + 10.0)).collect() }
+fn plate(n: usize) -> Document { let mut d = Document::new("t"); let w = 10.0 * n as f64 + 10.0; extrude(&mut d, rect(0., 0., w, w), 5., false); d }
+fn time(name: &str, d: &Document) -> BuildOutput {
+    if std::env::args().nth(1).is_some_and(|a| !name.contains(&a)) { return if name.ends_with("sketch") { Kernel::new().rebuild(d, None) } else { BuildOutput::default() }; }
+    let many = std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(3);
+    let mut best = f64::INFINITY;
+    let mut out = BuildOutput::default();
+    for _ in 0..many { let t = Instant::now(); out = Kernel::new().rebuild(d, None); best = best.min(t.elapsed().as_secs_f64()); }
+    print!("{}", mendy_kernel_types::prof::report());
+    println!("{name}|{:.1} ms|{} faces|volume {:.3}|{} errors", best * 1e3, out.faces.len(), out.volume, out.errors.len());
+    out
+}
+fn main() {
+    let mut d = plate(8);
+    extrude(&mut d, rounds(grid(8), 3.), 5., true);
+    let out = time("64 holes, one sketch", &d);
+    // Their rims on top and the plate's, all bevelled.
+    let edges: Vec<EdgeRef> = out.edges.iter().map(|e| e.edge_ref()).filter(|e| e.a.z.abs() < 1e-6 && e.b.z.abs() < 1e-6 || (e.a.z - 5.).abs() < 1e-6 && (e.b.z - 5.).abs() < 1e-6).collect();
+    d.add_feature(FeatureKind::Fillet { radius: 0.5, edges, faces: vec![], more: Default::default() });
+    time("... and all their rims round", &d);
+    let mut d = plate(8);
+    for p in grid(8) { extrude(&mut d, rounds([p], 3.), 5., true); }
+    time("64 holes, a feature each", &d);
+    let mut d = plate(20);
+    extrude(&mut d, rounds(grid(20), 3.), 5., true);
+    time("400 holes", &d);
+    let mut d = Document::new("t");
+    extrude(&mut d, rounds([(0., 0.)], 9.), 60., false);
+    let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rounds([(0., 0.)], 10.) });
+    let path = d.add_feature(FeatureKind::Helix { sketch, pitch: 3., revolutions: 15., start_deg: 0., reverse: false, clockwise: false });
+    let mut s = Sketch::new();
+    let p = [v(8.5, -1.), v(10., 0.), v(8.5, 1.)].map(|q| s.add_point(q));
+    for i in 0..3 { s.add_line(p[i], p[(i + 1) % 3], false); }
+    let profile = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    d.add_feature(FeatureKind::Sweep { profile, path, cut: false });
+    time("a screw of 15 turns", &d);
+}

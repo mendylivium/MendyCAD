@@ -1,0 +1,23 @@
+# The very source of mendy-kernel, built on our own modelling kernel instead of
+# OpenCASCADE: what Mendy CAD builds models with.
+[package]
+name = "mendy-kernel-brep"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "mendy_kernel_brep"
+path = "../kernel/src/lib.rs"
+
+[features]
+default = ["own"]
+own = []
+
+[dependencies]
+mendy-document = { path = "../document" }
+mendy-kernel-types = { path = "../kernel-types" }
+mendy-meshfit = { path = "../meshfit" }
+cadrum = { path = "../brep", package = "mendy-brep" }
+glam.workspace = true
+serde_json.workspace = true

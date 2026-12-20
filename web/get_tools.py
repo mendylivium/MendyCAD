@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch the wasm C++ compiler and wasm-bindgen into a folder of their own.
+"""Fetch wasm-bindgen into a folder of its own and, asked for with "cpp", the
+wasm C++ compiler, which only a build with OpenCASCADE needs.
 
 The compiler is the one cadrum's OpenCASCADE was built with. It is published as
 a public Docker image, of which only the two layers with /opt/wasi-sdk are
 needed. Every download is checked against its SHA-256.
-Usage: get_tools.py <folder> <wasm-bindgen version>
+Usage: get_tools.py <folder> <wasm-bindgen version> [cpp]
 """
 import hashlib
 import json
@@ -79,7 +80,7 @@ def unpack_layer(file, root):
 def main():
     root, bindgen = Path(sys.argv[1]), sys.argv[2]
     root.mkdir(parents=True, exist_ok=True)
-    if not (root / "sdk-ready").exists():
+    if "cpp" in sys.argv[3:] and not (root / "sdk-ready").exists():
         print("Getting the C++ compiler (about 214 MB)")
         shutil.rmtree(root / "opt", ignore_errors=True)
         # The anonymous token that any public image needs.

@@ -817,7 +817,9 @@ impl Rims {
     pub fn seen<'a>(&'a self, cad: &'a Cad, forward: Vec3, eye: Option<Vec3>, px: f32) -> impl Iterator<Item = (Vec3, Vec3)> + 'a {
         self.list.iter().filter(move |(a, b, n, m, body)| {
             let d = eye.map_or(forward, |e| (*a + *b) / 2.0 - e);
-            (n.dot(d) > 0.0) != (m.dot(d) > 0.0) && !cad.body_hidden(*body)
+            // (Seen right along a wall, rounding must not make a rim of it.)
+            let d = d.normalize_or_zero();
+            (n.dot(d) > 1e-5) != (m.dot(d) > 1e-5) && !cad.body_hidden(*body)
         }).map(move |r| {
             // Just outside, so that the face does not hide half of it.
             let o = (r.2 + r.3).normalize_or_zero() * px * 0.7;

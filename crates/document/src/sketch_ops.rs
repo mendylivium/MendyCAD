@@ -1103,6 +1103,18 @@ pub fn add_converted(s: &mut Sketch, g: Projected, edge: EdgeRef) -> Option<Enti
     Some(e)
 }
 
+/// Do the two lie on each other in the sketch?
+pub fn same_projected(a: &Projected, b: &Projected) -> bool {
+    let on = |p: &DVec2, q: &DVec2| p.distance(*q) < 1e-6;
+    match (a, b) {
+        (Projected::Line(a, b), Projected::Line(c, d)) => on(a, c) && on(b, d) || on(a, d) && on(b, c),
+        (Projected::Circle(a, r), Projected::Circle(b, s)) => on(a, b) && (r - s).abs() < 1e-6,
+        (Projected::Arc(a, b, c), Projected::Arc(d, e, f)) => on(a, d) && on(b, e) && on(c, f),
+        (Projected::Spline(a, c), Projected::Spline(b, d)) => c == d && a.len() == b.len() && (a.iter().zip(b).all(|(p, q)| on(p, q)) || a.iter().zip(b.iter().rev()).all(|(p, q)| on(p, q))),
+        _ => false,
+    }
+}
+
 /// Geometry copied from elsewhere (an edge of another component of the
 /// assembly), fixed where it is: nothing links it to where it came from.
 /// Shares ends with earlier copies.

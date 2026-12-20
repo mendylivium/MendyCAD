@@ -1602,7 +1602,7 @@ fn export(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
             crate::drawing::write(cad, kernel, &to, e == "pdf")?;
         }
         e => {
-            if kernel.body().is_empty() {
+            if kernel.body_count() == 0 {
                 return Err("There is no solid body to export.".into());
             }
             let _ = e;

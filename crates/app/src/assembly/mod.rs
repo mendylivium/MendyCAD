@@ -2766,6 +2766,7 @@ fn clear_view(cad: &mut Cad) {
     cad.hidden_elsewhere.clear();
     cad.tint.clear();
     cad.ghost = None;
+    cad.ghost_hot.clear();
     cad.context_menu = None;
     cad.shortcut_bar = None;
     cad.equations_open = false;

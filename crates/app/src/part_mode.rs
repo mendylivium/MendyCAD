@@ -17,6 +17,10 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     if cad.shift_pick != shift {
         cad.shift_pick = shift;
     }
+    // (What is lit is found again below, or while sketching.)
+    if !cad.ghost_hot.is_empty() && (!vi.over_viewport || cad.sketch.as_ref().is_none_or(|s| s.tool != SketchTool::Convert)) {
+        cad.ghost_hot.clear();
+    }
     // Components are dragged as well as selected (see `assembly`).
     let assembly = cad.in_assembly();
     if cad.sketch.is_some() || (assembly && !cad.eval.measure) || crate::print::printing(&cad) {
@@ -80,15 +84,14 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         crate::sketch3d::input(&mut cad, &vi, cur, &buttons, k, hit);
         return;
     }
-    // In an assembly: a flat face of another component, nearer than this
-    // part's (an edge of this part comes first).
-    let clicked = buttons.just_pressed(MouseButton::Left) || buttons.just_pressed(MouseButton::Right);
-    let other = if clicked && cad.ghost.is_some() && cad.replane.is_none() && cad.sketch.is_none() && !matches!(hit, Some(Sel::Edge(_))) {
-        let own = crate::view::pick_face(&cad, &vi, cur).map(|f| f.1);
-        crate::view::pick_ghost_face(&cad, &vi, cur).filter(|g| own.is_none_or(|o| g.2 < o)).map(|g| (g.3, g.0, g.1))
-    } else {
-        None
-    };
+    // In an assembly: a flat face of another component.
+    let other = crate::view::ghost_face_meant(&cad, &vi, cur, hit);
+    // Lit where a click would take it.
+    let takes = other.filter(|_| waiting || cad.pm.is_none() || commands::awaits_sketch(&cad).is_some());
+    let hot = takes.and_then(|(f, ..)| Some(cad.ghost.as_ref()?.faces.get(f)?.edges.clone())).unwrap_or_default();
+    if cad.ghost_hot != hot {
+        cad.ghost_hot = hot;
+    }
     if buttons.just_pressed(MouseButton::Left) {
         cad.ghost_face = None;
         if let Some((f, c, n)) = other {

@@ -1,6 +1,7 @@
 //! Building of the extra features, and model queries for the Evaluate tab.
 
 use super::*;
+pub use mendy_kernel_types::extra::{BodyProps, Clash, Difference, Doing, Gap, Progress, STOPPED};
 use mendy_document::extra::{CombineOp, Extra, FaceMove};
 
 pub(super) fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
@@ -907,46 +908,6 @@ fn scale_each(state: &mut State, marks: &[BodyMark], each: [f64; 3], about_cente
 // Evaluate
 // ---------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug)]
-pub struct BodyProps {
-    pub volume: f64,
-    pub area: f64,
-    pub center: DVec3,
-    /// Second moments about the world origin (per unit density).
-    pub inertia: [[f64; 3]; 3],
-}
-
-/// Two bodies nearer than the clearance asked for: how near, and where.
-#[derive(Clone, Debug)]
-pub struct Gap {
-    pub a: usize,
-    pub b: usize,
-    pub distance: f64,
-    pub from: DVec3,
-    pub to: DVec3,
-}
-
-/// What two versions of a part differ in.
-#[derive(Clone, Debug, Default)]
-pub struct Difference {
-    /// Material only this one has: volume and center of each piece.
-    pub added: Vec<(f64, DVec3)>,
-    /// Material only the other one has.
-    pub removed: Vec<(f64, DVec3)>,
-    pub volumes: (f64, f64),
-}
-
-#[derive(Clone, Debug)]
-pub struct Clash {
-    pub a: usize,
-    pub b: usize,
-    pub volume: f64,
-    /// Where the overlap is: its centre, and its box (lowest, highest).
-    pub center: DVec3,
-    pub lo: DVec3,
-    pub hi: DVec3,
-}
-
 impl Kernel {
     /// Exact; worked out once after each rebuild.
     pub fn body_props(&self) -> Vec<BodyProps> {
@@ -954,21 +915,25 @@ impl Kernel {
         if let Some(p) = &*props {
             return p.clone();
         }
+        let of = |s: &Solid| {
+            if let Ok((volume, area, center, inertia)) = s.mass() {
+                return BodyProps { volume, area, center: d(center), inertia };
+            }
+            let m = s.inertia();
+            let row = |i: usize| {
+                let v = m.row(i);
+                [v.x, v.y, v.z]
+            };
+            BodyProps { volume: s.volume(), area: s.area(), center: d(s.center()), inertia: [row(0), row(1), row(2)] }
+        };
+        // One for each body, always: what is known of it, where it cannot be measured.
+        let known = |i: usize| self.last.info.get(i).map_or((0.0, DVec3::ZERO), |b| (b.volume, b.center));
         let all: Vec<BodyProps> = self
             .last
             .body
             .iter()
-            .map(|s| {
-                if let Ok((volume, area, center, inertia)) = s.mass() {
-                    return BodyProps { volume, area, center: d(center), inertia };
-                }
-                let m = s.inertia();
-                let row = |i: usize| {
-                    let v = m.row(i);
-                    [v.x, v.y, v.z]
-                };
-                BodyProps { volume: s.volume(), area: s.area(), center: d(s.center()), inertia: [row(0), row(1), row(2)] }
-            })
+            .enumerate()
+            .map(|(i, s)| guarded(|| Ok(of(s))).unwrap_or_else(|_| BodyProps { volume: known(i).0, area: 0.0, center: known(i).1, inertia: [[0.0; 3]; 3] }))
             .collect();
         *props = Some(all.clone());
         all
@@ -976,23 +941,27 @@ impl Kernel {
 
     /// Overlapping volumes between bodies.
     pub fn interference(&self) -> Result<Vec<Clash>, String> {
-        let v = &self.last.body;
-        near_pairs(v, 0.0).into_iter().filter_map(|(i, j)| clash(v, i, j).transpose()).collect()
+        guarded(|| {
+            let v = &self.last.body;
+            near_pairs(v, 0.0).into_iter().filter_map(|(i, j)| clash(v, i, j).transpose()).collect()
+        })
     }
 
     /// Clearance Verification: pairs of bodies nearer to each other than
     /// `min` (touching and overlapping ones too), the nearest first.
     pub fn clearances(&self, min: f64) -> Result<Vec<Gap>, String> {
-        let v = &self.last.body;
-        let mut out = near_pairs(v, min).into_iter().filter_map(|(i, j)| gap(v, i, j, min).transpose()).collect::<Result<Vec<Gap>, String>>()?;
-        out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
-        Ok(out)
+        guarded(|| {
+            let v = &self.last.body;
+            let mut out = near_pairs(v, min).into_iter().filter_map(|(i, j)| gap(v, i, j, min).transpose()).collect::<Result<Vec<Gap>, String>>()?;
+            out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
+            Ok(out)
+        })
     }
 
     /// Compare: the material this model has that `other` has not, and the
     /// other way round, as pieces (volume, center).
     pub fn compare(&self, other: &Kernel) -> Result<Difference, String> {
-        difference(&self.last.body, &other.last.body, &Progress::default())
+        guarded(|| difference(&self.last.body, &other.last.body, &Progress::default()))
     }
 
     /// Copies of the bodies, of their own, for a check on other threads.
@@ -1058,44 +1027,52 @@ impl Kernel {
 
     /// Intersection Curve: where the plane cuts the bodies, as polylines in space.
     pub fn plane_curves(&self, f: &Frame) -> Result<Vec<Vec<DVec3>>, String> {
-        let n = f.normal();
-        let on = |p: &DVec3| (*p - f.origin).dot(n).abs() < 1e-5;
-        // What is left on one side; on a face that lies in the plane, the other side holds it.
-        let mut found: Vec<Vec<DVec3>> = vec![];
-        for side in [*f, Frame { origin: f.origin, x: f.x, y: -f.y }] {
-            let out = output(&self.cut_bodies(&side, &[])?);
-            found = out.edges.into_iter().filter(|e| e.fine.iter().all(on)).map(|e| e.fine).collect();
-            if !found.is_empty() {
-                break;
+        guarded(|| {
+            let n = f.normal();
+            let on = |p: &DVec3| (*p - f.origin).dot(n).abs() < 1e-5;
+            // What is left on one side; on a face that lies in the plane, the other side holds it.
+            let mut found: Vec<Vec<DVec3>> = vec![];
+            for side in [*f, Frame { origin: f.origin, x: f.x, y: -f.y }] {
+                let out = output(&self.cut_bodies(&side, &[])?);
+                found = out.edges.into_iter().filter(|e| e.fine.iter().all(on)).map(|e| e.fine).collect();
+                if !found.is_empty() {
+                    break;
+                }
             }
-        }
-        if found.is_empty() {
-            return Err("The sketch plane does not cut the model.".into());
-        }
-        Ok(found)
+            if found.is_empty() {
+                return Err("The sketch plane does not cut the model.".into());
+            }
+            Ok(found)
+        })
     }
 
     /// The model cut by a plane: what lies on its negative side.
     pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
-        let out = output(&self.cut_bodies(f, hidden)?);
-        Ok((out.mesh, out.edges))
+        guarded(|| {
+            let out = output(&self.cut_bodies(f, hidden)?);
+            Ok((out.mesh, out.edges))
+        })
     }
 
     /// Problems in the model, in words.
     pub fn check(&self) -> Vec<String> {
-        self.last.body.iter().enumerate().flat_map(|(i, s)| check_body(i, s)).collect()
+        guarded_or(|| {
+            self.last.body.iter().enumerate().flat_map(|(i, s)| check_body(i, s)).collect()
+        })
     }
 
 
     /// One STL file per body. Returns how many were written.
     pub fn export_stl_bodies(&self, path: &std::path::Path) -> Result<usize, String> {
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("body").to_string();
-        for (i, s) in self.last.body.iter().enumerate() {
-            let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
-            let mut f = std::fs::File::create(path.with_file_name(format!("{stem}_{}.stl", i + 1))).map_err(|e| e.to_string())?;
-            mesh.write_stl(&mut f).map_err(|e| format!("{e:?}"))?;
-        }
-        Ok(self.last.body.len())
+        guarded(|| {
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("body").to_string();
+            for (i, s) in self.last.body.iter().enumerate() {
+                let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+                let mut f = std::fs::File::create(path.with_file_name(format!("{stem}_{}.stl", i + 1))).map_err(|e| e.to_string())?;
+                mesh.write_stl(&mut f).map_err(|e| format!("{e:?}"))?;
+            }
+            Ok(self.last.body.len())
+        })
     }
 }
 
@@ -1238,48 +1215,7 @@ fn difference(a: &[Solid], b: &[Solid], p: &Progress) -> Result<Difference, Stri
 }
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-
-/// What a check given up says.
-pub const STOPPED: &str = "Stopped before the end.";
-
-/// What a long check is looking at now.
-#[derive(Clone, Debug, Default)]
-pub enum Doing {
-    #[default]
-    Starting,
-    /// Two bodies, by their number.
-    Pair(usize, usize),
-    Body(usize),
-    Step(String),
-}
-
-/// How far a long check has come, read by its window while it runs on other
-/// threads; `stop` gives it up.
-#[derive(Default)]
-pub struct Progress {
-    pub done: AtomicUsize,
-    /// 0: not known (yet).
-    pub total: AtomicUsize,
-    pub stop: AtomicBool,
-    now: Mutex<Doing>,
-}
-
-impl Progress {
-    pub fn set(&self, d: Doing) {
-        if let Ok(mut n) = self.now.lock() {
-            *n = d;
-        }
-    }
-
-    pub fn doing(&self) -> Doing {
-        self.now.lock().map(|n| n.clone()).unwrap_or_default()
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.stop.load(Relaxed)
-    }
-}
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Copies of a model's bodies that share nothing with the kernel's, for a
 /// check on other threads while the model goes on changing.
@@ -1300,31 +1236,44 @@ impl Bodies {
         self.0.is_empty()
     }
 
+    /// As [`Kernel::write_step`].
+    pub fn write_step<W: std::io::Write>(&self, w: &mut W) -> Result<(), String> {
+        guarded(|| {
+            Solid::write_step(&self.0, w).map_err(|e| format!("{e:?}"))
+        })
+    }
+
     /// `Kernel::interference`, on several threads.
     pub fn interference(&self, p: &Progress) -> Result<Vec<Clash>, String> {
-        p.set(Doing::Step("Finding bodies that may touch".into()));
-        let pairs = near_pairs(&self.0, 0.0);
-        on_threads(self, &pairs, p, |v, i, j| clash(v, i, j))
+        guarded(|| {
+            p.set(Doing::Step("Finding bodies that may touch".into()));
+            let pairs = near_pairs(&self.0, 0.0);
+            on_threads(self, &pairs, p, |v, i, j| clash(v, i, j))
+        })
     }
 
     /// `Kernel::clearances`, on several threads.
     pub fn clearances(&self, min: f64, p: &Progress) -> Result<Vec<Gap>, String> {
-        p.set(Doing::Step("Finding bodies that may be near".into()));
-        let pairs = near_pairs(&self.0, min);
-        let mut out = on_threads(self, &pairs, p, |v, i, j| gap(v, i, j, min))?;
-        out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
-        Ok(out)
+        guarded(|| {
+            p.set(Doing::Step("Finding bodies that may be near".into()));
+            let pairs = near_pairs(&self.0, min);
+            let mut out = on_threads(self, &pairs, p, |v, i, j| gap(v, i, j, min))?;
+            out.sort_by(|x, y| x.distance.total_cmp(&y.distance));
+            Ok(out)
+        })
     }
 
     /// `Kernel::check`, on several threads.
     pub fn check(&self, p: &Progress) -> Result<Vec<String>, String> {
-        let each: Vec<(usize, usize)> = (0..self.0.len()).map(|i| (i, i)).collect();
-        Ok(on_threads(self, &each, p, |v, i, _| Ok(Some(check_body(i, &v[i]))))?.concat())
+        guarded(|| {
+            let each: Vec<(usize, usize)> = (0..self.0.len()).map(|i| (i, i)).collect();
+            Ok(on_threads(self, &each, p, |v, i, _| Ok(Some(check_body(i, &v[i]))))?.concat())
+        })
     }
 
     /// `Kernel::compare` with the model `other` holds.
     pub fn compare(&self, other: &Kernel, p: &Progress) -> Result<Difference, String> {
-        difference(&self.0, &other.last.body, p)
+        guarded(|| difference(&self.0, &other.last.body, p))
     }
 }
 
@@ -1345,7 +1294,7 @@ fn on_threads<T: Send>(v: &Bodies, jobs: &[(usize, usize)], p: &Progress, f: imp
         let k = next.fetch_add(1, Relaxed);
         let Some(&(i, j)) = jobs.get(k) else { break };
         p.set(if i == j { Doing::Body(i) } else { Doing::Pair(i, j) });
-        match f(&own.0, i, j) {
+        match guarded(|| f(&own.0, i, j)) {
             Ok(Some(t)) => found.lock().map(|mut x| x.push((k, t))).unwrap_or(()),
             Ok(None) => {}
             Err(e) => {

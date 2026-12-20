@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::sync::mpsc;
 
 use mendy_document::Document;
@@ -120,6 +122,7 @@ pub fn preview(kernel: &mut Kernel, job: crate::commands::PreviewJob) -> Option<
         let mut w = spawn(kernel, move |k, tx, stop| {
             let after = job.result();
             let out = crate::commands::compute_preview(k, job);
+            let Some(out) = out else { return Some(()) };
             tx.send(Msg::Preview(Box::new(out))).ok()?;
             // The faces, edges and mesh OK will show, while the preview is
             // looked at.
@@ -141,31 +144,105 @@ pub fn assembly(kernel: &mut Kernel, pieces: Vec<Piece>, before: usize, total: u
     return None;
     #[cfg(not(target_arch = "wasm32"))]
     Some(spawn(kernel, move |k, tx, stop| {
-        for (i, p) in pieces.iter().enumerate() {
-            let (doc, name) = (&p.slot.doc, p.slot.doc.name.clone());
-            if p.slot.sub.is_some() {
-                let (tell, halt) = (tx.clone(), stop.clone());
-                let each: crate::assembly::Before = Box::new(move |k, doc| warm(k, doc, Some((before + i, total, format!("{name} › {}", doc.name))), &tell, &halt).is_some());
-                let shape = crate::assembly::build_piece(k, p.id, &p.slot, p.flip, each);
-                if stop.load(Ordering::Relaxed) {
-                    return None;
-                }
-                tx.send(Msg::Shape { id: p.id, shape: Box::new(shape) }).ok()?;
-                continue;
-            }
-            warm(k, doc, Some((before + i, total, name)), tx, stop)?;
-            let out = k.assembly_shape(doc, p.flip);
-            // Now, while the kernel still holds its features (see
-            // `assembly::stage`).
-            k.assembly_group(p.id, &[(doc.clone(), mendy_document::assembly::Pose::default(), p.flip)]);
-            tx.send(Msg::Piece { id: p.id, out }).ok()?;
+        // Parts do not depend on each other: several are built at once, and
+        // put together here in their order.
+        let docs = distinct(&pieces, k);
+        let many = mendy_kernel::workers().min(docs.len());
+        if many < 2 || mendy_kernel::engine() != mendy_kernel::Engine::Mendy {
+            return put_together(k, &pieces, before, total, tx, stop, &mut |_, _| ());
         }
-        Some(())
+        let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (give, take) = mpsc::channel();
+        std::thread::scope(|s| {
+            for i in 0..many {
+                let (give, docs, next, done, tx) = (give.clone(), &docs, &next, &done, tx.clone());
+                let work = move || {
+                    while let Some(doc) = docs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut k = Kernel::default();
+                        if warm(&mut k, doc, Some((done.load(Ordering::Relaxed), docs.len(), doc.name.clone())), &tx, stop).is_none() {
+                            return;
+                        }
+                        let part = k.build_whole(doc);
+                        done.fetch_add(1, Ordering::Relaxed);
+                        if give.send((mendy_kernel::assembly::part_key(doc), part)).is_err() {
+                            return;
+                        }
+                    }
+                };
+                // (Without it the others do more.)
+                let _ = std::thread::Builder::new().name(format!("part {i}")).spawn_scoped(s, work);
+            }
+            drop(give);
+            let mut here: HashSet<Option<u64>> = HashSet::new();
+            let made = docs.iter().map(|d| mendy_kernel::assembly::part_key(d)).collect::<HashSet<_>>();
+            let out = put_together(k, &pieces, before, total, tx, stop, &mut |k, doc| {
+                let key = mendy_kernel::assembly::part_key(doc);
+                while made.contains(&key) && !here.contains(&key) {
+                    // (None are left to come when they were given up.)
+                    let Ok((key, part)) = take.recv() else { break };
+                    here.insert(key);
+                    if let Some(p) = part {
+                        k.take(p);
+                    }
+                }
+            });
+            k.clear_ready();
+            drop(take);
+            out
+        })
     }))
+}
+
+/// The parts in these, down through subassemblies, that are not built yet:
+/// each once, in the order they are asked for.
+#[cfg(not(target_arch = "wasm32"))]
+fn distinct(pieces: &[Piece], k: &Kernel) -> Vec<Arc<Document>> {
+    fn add(s: &mendy_document::assembly::Slot, depth: u32, k: &Kernel, seen: &mut HashSet<Option<u64>>, out: &mut Vec<Arc<Document>>) {
+        match &s.sub {
+            None if seen.insert(mendy_kernel::assembly::part_key(&s.doc)) && !k.has_whole(&s.doc) => out.push(s.doc.clone()),
+            None => {}
+            Some(_) if depth > 16 => {}
+            Some(a) => a.parts.iter().filter_map(|p| a.source(p.id)).for_each(|(s, _)| add(s, depth + 1, k, seen, out)),
+        }
+    }
+    let (mut seen, mut out) = (HashSet::new(), vec![]);
+    pieces.iter().for_each(|p| add(&p.slot, 0, k, &mut seen, &mut out));
+    out
+}
+
+/// The parts and subassemblies, one after the other. `wait` is called before
+/// each part is asked for: it may come from another thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn put_together(k: &mut Kernel, pieces: &[Piece], before: usize, total: usize, tx: &mpsc::Sender<Msg>, stop: &Arc<AtomicBool>, wait: &mut dyn FnMut(&mut Kernel, &Document)) -> Option<()> {
+    for (i, p) in pieces.iter().enumerate() {
+        let (doc, name) = (&p.slot.doc, p.slot.doc.name.clone());
+        if p.slot.sub.is_some() {
+            for d in distinct(std::slice::from_ref(p), k) {
+                wait(k, &d);
+            }
+            let (tell, halt) = (tx.clone(), stop.clone());
+            let each: crate::assembly::Before = Box::new(move |k, doc| warm(k, doc, Some((before + i, total, format!("{name} › {}", doc.name))), &tell, &halt).is_some());
+            let shape = crate::assembly::build_piece(k, p.id, &p.slot, p.flip, each);
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            tx.send(Msg::Shape { id: p.id, shape: Box::new(shape) }).ok()?;
+            continue;
+        }
+        wait(k, doc);
+        warm(k, doc, Some((before + i, total, name)), tx, stop)?;
+        let out = k.assembly_shape(doc, p.flip);
+        // Now, while the kernel still holds its features (see
+        // `assembly::stage`).
+        k.assembly_group(p.id, &[(doc.clone(), mendy_document::assembly::Pose::default(), p.flip)]);
+        tx.send(Msg::Piece { id: p.id, out }).ok()?;
+    }
+    Some(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn(kernel: &mut Kernel, work: impl FnOnce(&mut Kernel, &mpsc::Sender<Msg>, &Arc<AtomicBool>) -> Option<()> + Send + 'static) -> Worker {
+    mendy_kernel::stop(false);
     let (tx, rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let lent = mendy_kernel::Lent(std::mem::take(kernel));
