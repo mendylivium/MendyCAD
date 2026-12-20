@@ -535,6 +535,28 @@ pub fn patch(s: &Surf, flip: bool, lo: DVec2, hi: DVec2) -> F {
     face(s.clone(), flip, loops)
 }
 
+/// The same from a little before to a little after, all round where it goes
+/// round, and all of it where it has an end of its own.
+pub fn past(s: &Surf, lo: DVec2, hi: DVec2, by: f64) -> F {
+    match s {
+        Surf::Plane { .. } => patch(s, false, lo - by, hi + by),
+        Surf::Cylinder { .. } => patch(s, false, DVec2::new(0.0, lo.y - by), DVec2::new(TAU, hi.y + by)),
+        Surf::Cone { r, k, .. } => {
+            let (mut lo, mut hi) = (lo.y - by, hi.y + by);
+            let tip = -r / k;
+            if *k > 0.0 { lo = lo.max(tip) } else { hi = hi.min(tip) }
+            patch(s, false, DVec2::new(0.0, lo), DVec2::new(TAU, hi))
+        }
+        Surf::Sphere { .. } | Surf::Torus { .. } => face(s.clone(), false, vec![]),
+        Surf::Sheet(_) => {
+            let s = s.longer(by);
+            let Surf::Sheet(x) = &s else { unreachable!() };
+            let [u, v] = x.range();
+            patch(&s, false, DVec2::new(u.0, v.0), DVec2::new(u.1, v.1))
+        }
+    }
+}
+
 /// Faces without their holes, or as far as their surface goes.
 pub fn untrimmed(b: &Body, ids: &[u64], holes_only: bool) -> (Body, From) {
     let mut from = vec![];

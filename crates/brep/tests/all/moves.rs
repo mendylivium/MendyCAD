@@ -123,3 +123,29 @@ fn faces_move() {
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
 }
+
+/// Faces taken away where others stand on them: a clip on the floor of a cup,
+/// round the foot of a rib on its wall, which goes down to the floor again.
+#[test]
+fn a_clip_round_a_rib() {
+    let bad = &mut vec![];
+    let cup = (&Solid::cylinder(15.0, DVec3::Z * 30.0) - &Solid::cylinder(10.0, DVec3::Z * 30.0).translate(DVec3::Z * 5.0)).build().unwrap();
+    let ribbed = (&cup + &Solid::cylinder(1.0, DVec3::Z * 24.0).translate(DVec3::new(9.8, 0.0, 5.0))).build().unwrap();
+    let ribbed = ribbed.clean().unwrap();
+    let held = (&ribbed + &Solid::cube(DVec3::new(7.0, -3.0, 5.0), DVec3::new(11.0, 3.0, 7.0))).build().unwrap().clean().unwrap();
+    let clip: Vec<u64> = held
+        .iter_face()
+        .filter(|f| matches!(f.surface().map(|s| s.kind), Some(SurfaceKind::Plane)))
+        .filter(|f| { let c = f.center(); c.x > 6.9 && c.z > 5.1 && c.z < 7.1 })
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(clip.len(), 4);
+    let made = is(bad, "clip taken off", one(held.heal_faces(&clip)), ribbed.volume());
+    if let Some(m) = made {
+        let n = [&ribbed, &m].map(|s| s.iter_face().count());
+        if n[0] != n[1] {
+            bad.push(format!("{} faces and not {}", n[1], n[0]));
+        }
+    }
+    assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+}

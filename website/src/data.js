@@ -65,7 +65,7 @@ export const kernel = [
   ['Edges', 'Fillets of one size or a changing one, chamfers, around corners and over the faces beside them'],
   ['Walls', 'Shell, offset, draft, thicken, and surfaces that are knit into solids'],
   ['Files', 'Reads and writes STEP; meshes for STL, OBJ, 3MF and the screen'],
-  ['Speed', 'Uses all cores of the processor. Our 268 test parts, from brackets to a jeepney engine, are rebuilt in under a minute, where the kernel used before took almost six'],
+  ['Speed', 'Heavy operations and the parts of an assembly are shared out between the cores. Our 268 test parts, from brackets to a jeepney engine, are rebuilt in under a minute, where the kernel used before took almost six'],
   ['Language', 'Rust throughout, without unsafe code and without C++. License GPL-3.0'],
 ]
 

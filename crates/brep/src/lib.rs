@@ -16,6 +16,7 @@ pub mod make;
 pub mod many;
 pub mod mass;
 pub mod math;
+pub mod mend;
 pub mod mesh;
 pub mod moved;
 pub mod nurbs;

@@ -8,6 +8,7 @@ use mendy_brep::make::*;
 use mendy_brep::math::*;
 use mendy_brep::nurbs::{End, Spline};
 use mendy_brep::topo::*;
+use mendy_brep::Solid;
 
 fn v3(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -161,6 +162,50 @@ fn rings() {
     turns("ring and rod", &torus(Frame::WORLD, 10.0, 3.0), &cyl(v3(10.0, 0.5, -6.0), v3(0.0, 0.0, 12.0), 2.0), None);
     turns("ring and ball", &torus(Frame::WORLD, 10.0, 3.0), &sphere(v3(10.0, 0.0, 1.0), 4.0), None);
     turns("rings", &torus(Frame::WORLD, 10.0, 2.0), &torus(Frame::new(v3(10.0, 0.0, 0.0), DVec3::Y), 10.0, 2.0), None);
+    done();
+}
+
+/// Volume and area of a tube wider than its ring, from below (with the dimple
+/// it has on its axis left out) to this angle round the tube.
+fn wide(r: f64, t: f64, to: f64) -> (f64, f64) {
+    let from = -(-r / t).acos();
+    let n = 400_000;
+    let d = (to - from) / n as f64;
+    (0..n).map(|i| from + (i as f64 + 0.5) * d).fold((0.0, 0.0), |(vol, area), v| {
+        let rho = r + t * v.cos();
+        (vol + PI * rho * rho * t * v.cos() * d, area + TAU * rho * t * d)
+    })
+}
+
+/// A ring whose tube goes over its axis has two points there, as a ball has:
+/// the domes of many caps are made so.
+#[test]
+fn rings_wider_than_they_go_round() {
+    for (r, t) in [(1.3f64, 32.0f64), (3.0, 5.0), (4.9, 5.0)] {
+        let a = torus(Frame::WORLD, r, t);
+        let top: f64 = (t * t - r * r).sqrt();
+        let (vol, area) = wide(r, t, (-r / t).acos());
+        check(&format!("wide ring {r} {t}"), &a, vol, area);
+        assert_eq!(a.at(DVec3::ZERO), Side::In);
+        assert_eq!(a.at(v3(0.0, 0.0, top + 0.01)), Side::Out);
+        let b = a.bbox();
+        assert!((b.hi.x - r - t).abs() < 1e-3 * t && (b.hi.z - t).abs() < 1e-2 * t, "{b:?}");
+    }
+    // A dome of it, with the point on the axis in it, or on its rim.
+    let a = torus(Frame::WORLD, 1.3, 32.0);
+    let slab = |lo: DVec3, hi: DVec3| Solid::cube(lo, hi).body().clone();
+    let dome = op(&a, &slab(v3(-50.0, -50.0, -50.0), v3(50.0, 50.0, -30.0)), Op::Common, "dome");
+    let half = op(&dome, &slab(v3(-50.0, 0.0, -50.0), v3(50.0, 50.0, 0.0)), Op::Common, "half a dome");
+    near("half a dome", half.volume() * 2.0, dome.volume());
+    let v = wide(1.3, 32.0, (-30.0f64 / 32.0).asin()).0;
+    assert!((dome.volume() - v).abs() < 1e-5 * v, "{} for {v}", dome.volume());
+    let quarter = op(&dome, &slab(v3(0.0, 0.0, -50.0), v3(50.0, 50.0, 0.0)), Op::Common, "quarter of a dome");
+    near("quarter of a dome", quarter.volume() * 4.0, dome.volume());
+    turns("wide ring and block", &a, &slab(v3(-40.0, -40.0, -40.0), v3(40.0, 40.0, -20.0)), None);
+    turns("wide ring, halved", &torus(Frame::WORLD, 3.0, 5.0), &slab(v3(-40.0, 0.0, -40.0), v3(40.0, 40.0, 40.0)), None);
+    turns("dome and rod beside the middle", &dome, &cyl(v3(0.0, -6.0, -40.0), v3(0.0, 0.0, 20.0), 3.0), None);
+    turns("dome and rod over the middle", &dome, &cyl(v3(0.0, -1.0, -40.0), v3(0.0, 0.0, 20.0), 3.0), None);
+    turns("half a dome and a rod", &half, &cyl(v3(0.0, 6.0, -40.0), v3(0.0, 0.0, 20.0), 3.0), None);
     done();
 }
 

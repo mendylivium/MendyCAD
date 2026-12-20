@@ -50,6 +50,29 @@ fn step() {
     assert_eq!(v[0].colormap().len(), 2);
 }
 
+/// A ring with a tube wider than it goes round: what is outside, and what is
+/// inside where it goes through itself.
+#[test]
+fn step_wide_rings() {
+    let a = Solid::torus(3.0, 5.0, DVec3::Z);
+    again("wide ring", &[&a]);
+    let half = mendy_brep::boolean::combine(a.body(), Solid::cube(DVec3::new(-20.0, 0.0, -20.0), DVec3::splat(20.0)).body(), mendy_brep::boolean::Op::Common).unwrap().body.into();
+    again("half of it", &[&half]);
+    let mut b = vec![];
+    Solid::write_step([&a], &mut b).unwrap();
+    let t = String::from_utf8(b).unwrap();
+    assert!(t.contains("DEGENERATE_TOROIDAL_SURFACE"));
+    // By another name, as some write it.
+    let plain = t.replace("DEGENERATE_TOROIDAL_SURFACE", "TOROIDAL_SURFACE").replace(",5.,.T.)", ",5.)");
+    let v = Solid::read_step(&mut plain.as_bytes()).unwrap();
+    assert!((v[0].volume() - a.volume()).abs() < 1e-6 * a.volume());
+    let inner = Solid::read_step(&mut t.replace(",5.,.T.)", ",5.,.F.)").as_bytes()).unwrap();
+    let w = (3.0f64 / 5.0).acos();
+    let n = 200_000;
+    let want: f64 = (0..n).map(|i| { let x = -w + (i as f64 + 0.5) * 2.0 * w / n as f64; PI * (5.0 * x.cos() - 3.0).powi(2) * 5.0 * x.cos() * 2.0 * w / n as f64 }).sum();
+    assert!((inner[0].volume().abs() - want).abs() < 1e-5 * want, "{} for {want}", inner[0].volume());
+}
+
 /// A part used twice in an assembly, in inches, with seams, its faces each
 /// with edges of their own.
 #[test]

@@ -599,3 +599,79 @@ fn chats_are_kept_and_opened_again() {
     assert!(c.resume.as_deref().is_some_and(|r| r.contains("User: A plate") && r.contains("You: Made it.")));
     c.clear();
 }
+
+/// Whatever the answer holds, the panel stays as wide as it was: it must
+/// never push the model out of the window.
+#[test]
+fn the_panel_keeps_its_width() {
+    use bevy_egui::egui;
+    let (_g, mut cad, _kernel) = fresh();
+    cad.ai_open = true;
+    let word = "wide".repeat(800);
+    let code = format!("Here:\n```rust\nfn {word}() {{ {} }}\n```\n| a | b |\n|---|---|\n| {word} | {} |\n# {word}\n- `{word}`", "let x = 1; ".repeat(300), "c ".repeat(400));
+    let long = || [word.clone(), code.clone(), "many words ".repeat(400), "/home/someone/".repeat(100)];
+    let kinds: [(&str, fn(&str) -> Item); 8] = [
+        ("what the user said", |t| Item::User(t.into(), vec![t.into()])),
+        ("an answer", |t| Item::Ai(t.into())),
+        ("a thought", |t| Item::Thought(t.into())),
+        ("a tool", |t| Item::Tool { id: "1".into(), name: t.into(), about: t.into(), detail: t.into(), done: Some(Err(t.into())) }),
+        ("a plan", |t| Item::Plan(vec![(t.into(), "in_progress".into())])),
+        ("a question", |t| Item::Ask { what: t.into(), key: t.into(), answer: None }),
+        ("a note", |t| Item::Note(t.into())),
+        ("an error", |t| Item::Error(t.into())),
+    ];
+    let mut wrong = vec![];
+    for k in 0..kinds.len() + 3 {
+        let mut c = chat();
+        c.clear();
+        let mut s = Settings::default();
+        s.provider = super::settings::PROVIDERS.iter().position(|p| p.id == "claude").unwrap();
+        s.keys[s.provider] = "sk-test".into();
+        c.settings = Some(s);
+        let mut name = kinds.get(k).map_or("", |x| x.0);
+        for t in long() {
+            if let Some(x) = kinds.get(k) {
+                c.items.push(x.1(&t));
+            } else if k == kinds.len() {
+                name = "what is attached";
+                c.attached.push(super::attach::Attachment { title: t, text: String::new(), image: None, pin: None, number: 1, path: None });
+            }
+        }
+        if k == kinds.len() + 1 {
+            name = "the tokens";
+            c.used = (12_345_678, 2_345_678, 50_000);
+        }
+        drop(c);
+        cad.ai_text.clear();
+        if k == kinds.len() + 2 {
+            name = "what is written";
+            cad.ai_text = word.clone();
+        }
+        let ctx = egui::Context::default();
+        // Every row opened, as by clicks.
+        for i in 0..4 {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new(("ai_tool", i as usize)), true);
+                d.insert_temp(egui::Id::new(("ai_thought", i as usize)), true);
+            });
+        }
+        let mut width = 0.0;
+        for _ in 0..30 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                super::panel(ui, &mut cad);
+                width = 1600.0 - ui.available_rect_before_wrap().width();
+            });
+            out.textures_delta.clear();
+        }
+        if (width - 360.0f32).abs() > 1.0 {
+            wrong.push((name, width));
+        }
+    }
+    let mut c = chat();
+    c.clear();
+    c.attached.clear();
+    c.used = (0, 0, 0);
+    c.settings = Some(Settings::default());
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

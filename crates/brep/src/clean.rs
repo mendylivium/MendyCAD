@@ -47,6 +47,11 @@ fn one(f: &F, g: &F) -> bool {
 
 /// The body with fewer faces and edges, and which of them came from which.
 pub fn clean(b: &Body) -> (Body, Vec<[u64; 2]>) {
+    clean_if(b, &|_, _| true)
+}
+
+/// The same, but only for pairs of faces that may be one.
+pub fn clean_if(b: &Body, may: &dyn Fn(&F, &F) -> bool) -> (Body, Vec<[u64; 2]>) {
     let n = b.faces.len();
     let uses = b.uses();
     let mut root: Vec<usize> = (0..n).collect();
@@ -62,7 +67,7 @@ pub fn clean(b: &Body) -> (Body, Vec<[u64; 2]>) {
             slit.insert(**e);
             continue;
         }
-        if find(&mut root, i) != find(&mut root, j) && one(&b.faces[i], &b.faces[j]) {
+        if find(&mut root, i) != find(&mut root, j) && may(&b.faces[i], &b.faces[j]) && one(&b.faces[i], &b.faces[j]) {
             let (x, y) = (find(&mut root, i), find(&mut root, j));
             root[x.max(y)] = x.min(y);
         }

@@ -15,7 +15,9 @@ pub enum Surf {
     Cone { f: Frame, r: f64, k: f64 },
     /// `u` is the longitude, `v` the latitude.
     Sphere { f: Frame, r: f64 },
-    /// `u` goes round the axis, `v` round the tube.
+    /// `u` goes round the axis, `v` round the tube. Where the tube is wider
+    /// than its ring it meets itself on the axis: only what is outside then,
+    /// between the two points there, as between the poles of a sphere.
     Torus { f: Frame, r: f64, t: f64 },
     Sheet(Sheet),
 }
@@ -121,7 +123,11 @@ impl Surf {
             }
             Surf::Torus { f, r, .. } => {
                 let q = f.local(p);
-                DVec2::new(f.angle(p), wrap(q.z.atan2(q.x.hypot(q.y) - r), 0.0, TAU))
+                let v = q.z.atan2(q.x.hypot(q.y) - r);
+                DVec2::new(f.angle(p), match self.waist() {
+                    Some(w) => v.clamp(-w, w),
+                    None => wrap(v, 0.0, TAU),
+                })
             }
             Surf::Sheet(s) => s.nearest(p).into(),
         }
@@ -204,9 +210,29 @@ impl Surf {
     }
     pub fn period_v(&self) -> Option<f64> {
         match self {
-            Surf::Torus { .. } => Some(TAU),
+            Surf::Torus { .. } => self.waist().is_none().then_some(TAU),
             Surf::Sheet(s) => s.closed_v.then(|| s.range()[1].1 - s.range()[1].0),
             _ => None,
+        }
+    }
+    /// The angle round the tube at which a torus wider than its ring comes to
+    /// its axis, up and down.
+    pub fn waist(&self) -> Option<f64> {
+        match self {
+            Surf::Torus { r, t, .. } if *r < t - TOL => Some((-r / t).acos()),
+            _ => None,
+        }
+    }
+    /// The poles that end it below and above.
+    pub fn ends(&self) -> (Option<f64>, Option<f64>) {
+        let poles = self.poles();
+        match self {
+            Surf::Cone { k, .. } => if *k > 0.0 { (Some(poles[0]), None) } else { (None, Some(poles[0])) },
+            Surf::Sheet(x) => {
+                let find = |at: f64| poles.iter().copied().find(|v| *v == at);
+                (find(x.range()[1].0), find(x.range()[1].1))
+            }
+            _ => (poles.first().copied(), poles.last().copied()),
         }
     }
     /// The values of `v` where all `u` are one point. (A surface that does not
@@ -225,6 +251,7 @@ impl Surf {
                 }
                 v
             }
+            Surf::Torus { .. } => self.waist().map_or(vec![], |w| vec![-w, w]),
             _ => vec![],
         }
     }

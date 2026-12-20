@@ -68,6 +68,8 @@ mod spline_ui;
 mod task_pane;
 mod splash;
 mod state;
+#[cfg(not(target_arch = "wasm32"))]
+mod surface;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -196,6 +198,7 @@ fn desktop_only(_app: &mut App) {
         // The frame rate limit of the performance profile.
         _app.add_systems(Last, perf::pace);
         _app.add_plugins(mcp::plugin);
+        _app.add_plugins(surface::plugin);
         // An update downloaded and agreed to is installed as the program closes.
         _app.add_systems(Last, (updater::on_exit, platform::forget_kept));
         // Filming the window for the website (MENDY_CAPTURE).

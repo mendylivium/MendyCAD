@@ -244,27 +244,11 @@ impl<'a> Walls<'a> {
         let mut of = HashMap::new();
         for (s, g) in all {
             let pts = || g.iter().flat_map(|i| &self.b.faces[*i].trim().rounds).flat_map(|r| &r.pts).map(|p| s.uv(p.p));
-            let (mut lo, mut hi) = pts().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(a, b), q| (a.min(q), b.max(q)));
+            let (lo, hi) = pts().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(a, b), q| (a.min(q), b.max(q)));
             if !(hi - lo).is_finite() && !matches!(s, Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Sheet(_)) {
                 return Err("a face has no end".into());
             }
-            let f = match &s {
-                Surf::Plane { .. } => crate::sheets::patch(&s, false, lo - past, hi + past),
-                Surf::Cylinder { .. } => crate::sheets::patch(&s, false, DVec2::new(0.0, lo.y - past), DVec2::new(TAU, hi.y + past)),
-                Surf::Cone { r, k, .. } => {
-                    (lo.y, hi.y) = (lo.y - past, hi.y + past);
-                    let tip = -r / k;
-                    if *k > 0.0 { lo.y = lo.y.max(tip) } else { hi.y = hi.y.min(tip) }
-                    crate::sheets::patch(&s, false, DVec2::new(0.0, lo.y), DVec2::new(TAU, hi.y))
-                }
-                Surf::Sphere { .. } | Surf::Torus { .. } => face(s.clone(), false, vec![]),
-                Surf::Sheet(_) => {
-                    let s = s.longer(past);
-                    let Surf::Sheet(x) = &s else { unreachable!() };
-                    let [u, v] = x.range();
-                    crate::sheets::patch(&s, false, DVec2::new(u.0, v.0), DVec2::new(u.1, v.1))
-                }
-            };
+            let f = crate::sheets::past(&s, lo, hi, past);
             of.insert(f.id, g);
             out.push(f);
         }

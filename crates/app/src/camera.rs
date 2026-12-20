@@ -30,6 +30,23 @@ pub struct CadCamera {
     /// The middle button down: where, and how far the mouse went since,
     /// to tell a click from a drag.
     pub mid: Option<(Vec2, f32)>,
+    /// The last view that could be drawn, to go back to.
+    pub good: (Vec3, Quat, f32),
+}
+
+/// Zoom stays within these (mm per pixel).
+const NEAREST: f32 = 1e-4;
+const FARTHEST: f32 = 1e4;
+
+/// Can this view be drawn? One number that is none (NaN, infinite) would
+/// leave the window empty, and every view after it starts from this one.
+fn drawable(v: (Vec3, Quat, f32)) -> bool {
+    v.0.is_finite() && v.1.is_finite() && v.1.length_squared() > 1e-6 && v.2.is_finite() && v.2 > 0.0
+}
+
+/// A box that a view can be fitted to.
+pub fn usable_box(b: Option<(bevy::math::DVec3, bevy::math::DVec3)>) -> Option<(Vec3, Vec3)> {
+    b.map(|(lo, hi)| (lo.as_vec3(), hi.as_vec3())).filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && (*hi - *lo).length().is_finite())
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +62,11 @@ impl CadCamera {
     }
 
     pub fn animate_to(&mut self, target: Vec3, rot: Quat, scale: f32) {
+        let to = (target, rot, scale.clamp(NEAREST, FARTHEST));
+        if !drawable(to) {
+            warn!("Asked for a view that cannot be drawn: {to:?}");
+            return;
+        }
         // Previous View goes back to a view that was reached, not to one
         // halfway through a turn.
         let was = self.anim.map_or((self.target, self.rot, self.scale), |a| a.to);
@@ -52,7 +74,23 @@ impl CadCamera {
         if self.previous.len() > 20 {
             self.previous.remove(0);
         }
-        self.anim = Some(ViewAnim { from: (self.target, self.rot, self.scale), to: (target, rot, scale), t: 0.0 });
+        self.anim = Some(ViewAnim { from: (self.target, self.rot, self.scale), to, t: 0.0 });
+    }
+
+    /// Back to the last view that could be drawn if this one cannot be.
+    /// Returns whether it had to.
+    fn keep_drawable(&mut self) -> bool {
+        self.scale = self.scale.clamp(NEAREST, FARTHEST);
+        let now = (self.target, self.rot, self.scale);
+        if drawable(now) {
+            self.good = now;
+            return false;
+        }
+        warn!("A view that cannot be drawn ({now:?}); back to the last one.");
+        (self.target, self.rot, self.scale) = self.good;
+        self.anim = None;
+        self.previous.retain(|v| drawable(*v));
+        true
     }
 }
 
@@ -139,7 +177,7 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             // Colors as they are: no tonemapping, so no dithering to go with it.
             bevy::render::view::DebandDither::Disabled,
             Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
-            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None },
+            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, good: (Vec3::ZERO, rot, 0.25) },
         ))
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
@@ -213,9 +251,9 @@ pub fn navigate(
 
     let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
-    let middle = match (crate::print::pivot(&cad), cad.out.bbox) {
+    let middle = match (crate::print::pivot(&cad).filter(|p| p.is_finite()), usable_box(cad.out.bbox)) {
         (Some(p), _) => p,
-        (None, Some((lo, hi))) => ((lo + hi) * 0.5).as_vec3(),
+        (None, Some((lo, hi))) => (lo + hi) * 0.5,
         (None, None) => Vec3::ZERO,
     };
     let delta = motion.delta;
@@ -251,7 +289,7 @@ pub fn navigate(
         } else if shift {
             // Zoom: drag down = zoom in? SolidWorks: drag up zooms in.
             let f = (1.0 + delta.y * 0.005).clamp(0.5, 2.0);
-            cam.scale = (cam.scale * f).clamp(1e-4, 1e4);
+            cam.scale = (cam.scale * f).clamp(NEAREST, FARTHEST);
         } else if alt {
             // Roll about the view direction.
             let r = Quat::from_axis_angle(cam.forward(), delta.x * 0.005);
@@ -281,7 +319,7 @@ pub fn navigate(
         // SolidWorks default: roll the wheel forward (away) to zoom out.
         let dir = if cad.reverse_wheel { -1.0 } else { 1.0 };
         let f = (1.0 + 0.12f32).powf(lines * dir * prefs.zoom_speed);
-        let new_scale = (cam.scale * f).clamp(1e-4, 1e4);
+        let new_scale = (cam.scale * f).clamp(NEAREST, FARTHEST);
         if let Some(c) = cursor.filter(|_| prefs.zoom_to_cursor) {
             let center = layout.viewport.center();
             let off = c - center;
@@ -366,6 +404,7 @@ pub fn navigate(
         cam.scale = a.from.2 + (a.to.2 - a.from.2) * e;
         cam.anim = if a.t >= 1.0 { None } else { Some(a) };
     }
+    cam.keep_drawable();
 
     let vp = layout.viewport.size().max(Vec2::ONE);
     // Zooming narrows the view angle instead of moving the eye, so the eye
@@ -448,6 +487,61 @@ pub fn fit_scale(lo: Vec3, hi: Vec3, rot: Quat, vp: Vec2) -> (Vec3, f32) {
         let l = inv * (c - center);
         ext = ext.max(l.truncate().abs());
     }
+    // Between the panels of a small window there may be no room left.
+    let vp = vp.max(Vec2::splat(2.0));
     let s = (ext.x * 2.0 / (vp.x * 0.8)).max(ext.y * 2.0 / (vp.y * 0.8)).max(0.005);
     (center, s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cam() -> CadCamera {
+        let rot = StdView::Trimetric.rotation();
+        CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, good: (Vec3::ZERO, rot, 0.25) }
+    }
+
+    #[test]
+    fn fitting_without_room_is_still_a_view() {
+        let rot = StdView::Isometric.rotation();
+        for vp in [Vec2::ZERO, Vec2::new(0.0, 500.0), Vec2::new(-40.0, 500.0), Vec2::new(800.0, 600.0)] {
+            let (t, s) = fit_scale(Vec3::splat(-50.0), Vec3::splat(50.0), rot, vp);
+            assert!(drawable((t, rot, s)), "{vp:?}: {t:?} {s}");
+        }
+    }
+
+    #[test]
+    fn a_view_that_is_none_is_refused() {
+        let mut c = cam();
+        let rot = c.rot;
+        for (t, q, s) in [(Vec3::NAN, rot, 1.0), (Vec3::ZERO, Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0), 1.0), (Vec3::ZERO, rot, f32::NAN), (Vec3::INFINITY, rot, 1.0)] {
+            c.animate_to(t, q, s);
+            assert!(c.anim.is_none() && c.previous.is_empty());
+        }
+        c.animate_to(Vec3::X, rot, f32::INFINITY);
+        assert_eq!(c.anim.unwrap().to.2, FARTHEST);
+    }
+
+    #[test]
+    fn a_broken_view_comes_back_by_itself() {
+        let mut c = cam();
+        c.target = Vec3::new(1.0, 2.0, 3.0);
+        assert!(!c.keep_drawable());
+        c.target.y = f32::NAN;
+        c.scale = f32::INFINITY;
+        c.previous.push((Vec3::NAN, c.rot, 1.0));
+        assert!(c.keep_drawable());
+        assert_eq!((c.target, c.scale), (Vec3::new(1.0, 2.0, 3.0), 0.25));
+        assert!(c.previous.is_empty());
+        assert!(!c.keep_drawable());
+    }
+
+    #[test]
+    fn a_box_of_no_numbers_is_not_fitted_to() {
+        use bevy::math::DVec3;
+        assert!(usable_box(Some((DVec3::ZERO, DVec3::new(1.0, f64::NAN, 1.0)))).is_none());
+        assert!(usable_box(Some((DVec3::ZERO, DVec3::splat(1e300)))).is_none());
+        assert_eq!(usable_box(Some((DVec3::ZERO, DVec3::ONE))), Some((Vec3::ZERO, Vec3::ONE)));
+    }
 }

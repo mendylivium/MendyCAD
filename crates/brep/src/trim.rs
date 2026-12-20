@@ -251,6 +251,8 @@ impl Trim {
                 _ => {}
             }
         }
+        // (Not those of the part of a wide ring that is inside it.)
+        out.retain(|p| self.s.sd(*p).abs() < TOL);
         if let Surf::Cone { r, k, .. } = &self.s {
             out.push(self.s.p(0.0, -r / k));
         }
@@ -276,6 +278,10 @@ impl Trim {
                         (lo.y, hi.y) = (lo.y.min(-r / k), hi.y.max(-r / k));
                     }
                 }
+            }
+            Surf::Torus { .. } if self.s.waist().is_some() => {
+                let w = self.s.waist().unwrap_or(PI);
+                (lo, hi) = (DVec2::new(0.0, -w), DVec2::new(TAU, w));
             }
             Surf::Torus { .. } => {
                 let out = !self.rounds.iter().any(|r| r.wind == DVec2::ZERO && r.area() != 0.0) || self.rounds.iter().any(|r| r.wind != DVec2::ZERO);
@@ -607,13 +613,8 @@ impl Trim {
             }
             i
         }
-        let poles = self.s.poles();
-        let (has_low, has_high) = match &self.s {
-            Surf::Cone { k, .. } => (*k > 0.0, *k < 0.0),
-            Surf::Sphere { .. } => (true, true),
-            Surf::Sheet(x) => (poles.contains(&x.range()[1].0), poles.contains(&x.range()[1].1)),
-            _ => (false, false),
-        };
+        let (low_end, high_end) = self.s.ends();
+        let (has_low, has_high) = (low_end.is_some(), high_end.is_some());
         let around = self.s.period_v().is_some();
         let size = match &self.s {
             Surf::Sheet(x) => DVec2::from(x.range().map(|r| r.1 - r.0)),

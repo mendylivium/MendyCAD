@@ -173,6 +173,9 @@ impl Out {
             }
             Surf::Torus { f, r, t } => {
                 let f = self.frame(f);
+                if s.waist().is_some() {
+                    return self.put(format!("DEGENERATE_TOROIDAL_SURFACE('',#{f},{},{},.T.)", num(*r), num(*t)));
+                }
                 self.put(format!("TOROIDAL_SURFACE('',#{f},{},{})", num(*r), num(*t)))
             }
             Surf::Sheet(s) => {
@@ -863,7 +866,12 @@ impl In {
                 (if k.abs() < 1e-12 { Surf::Cylinder { f, r } } else { Surf::Cone { f, r, k } }, false)
             }
             "SPHERICAL_SURFACE" => (Surf::Sphere { f: self.frame(&a[1])?, r: self.f(a.get(2).ok_or_else(short)?)? * self.len }, false),
-            "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" if a.len() > 3 => (Surf::Torus { f: self.frame(&a[1])?, r: self.f(&a[2])? * self.len, t: self.f(&a[3])? * self.len }, false),
+            "TOROIDAL_SURFACE" | "DEGENERATE_TOROIDAL_SURFACE" if a.len() > 3 => {
+                let s = Surf::Torus { f: self.frame(&a[1])?, r: self.f(&a[2])? * self.len, t: self.f(&a[3])? * self.len };
+                // (The last says whether the outside is meant.)
+                let within = kind.starts_with("DEG") && a.get(4).is_some_and(|x| !x.yes());
+                (if within { inner_part(&s) } else { s }, false)
+            }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
                 let c = self.r(&a[1])?;
                 let c = self.curve(c, 0)?;
@@ -1014,6 +1022,9 @@ impl In {
         if loops.is_empty() && !matches!(s, Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Sheet(_)) {
             return Ok(None);
         }
+        // On the part of a wide ring that is inside it?
+        let off = |s: &Surf| loops.iter().flatten().map(|c| s.sd(c.e.mid()).abs()).fold(0.0, f64::max);
+        let s = if s.waist().is_some() && off(&s) > 1e-3 { Some(inner_part(&s)).filter(|x| off(x) < 1e-3).unwrap_or(s) } else { s };
         // Rings round a tube that meets itself hang together there, by a point.
         if matches!(s, Surf::Torus { r, t, .. } if r < t + 1e-6) {
             loops = loops.into_iter().flat_map(|l| if l.len() > 1 && l.iter().all(|c| c.e.closed()) { l.into_iter().map(|c| vec![c]).collect() } else { vec![l] }).collect();
@@ -1239,6 +1250,12 @@ fn renamed(new: Body, old: &Body, from: &mut HashMap<u64, u64>) -> Body {
         }
     }
     new
+}
+
+/// What a ring as wide as that has inside, where it goes through itself: not
+/// one of our surfaces, so as a spline from point to point on the axis.
+fn inner_part(s: &Surf) -> Surf {
+    s.waist().map_or_else(|| s.clone(), |w| Surf::Sheet(s.sheet((0.0, TAU), (w, TAU - w))))
 }
 
 /// A spline surface whose ends are held by full knots.

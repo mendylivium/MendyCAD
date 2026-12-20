@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use mendy_document::*;
 
-use crate::camera::{CadCamera, StdView, fit_scale, normal_to};
+use crate::camera::{CadCamera, StdView, fit_scale, normal_to, usable_box};
 use crate::commands::{self, KernelRes, ViewRequest};
 use crate::scene::waiting_for_plane;
 use crate::state::*;
@@ -482,7 +482,8 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
         cam.animate_to(t, r, s);
     }
     // A view can only be fitted to a model that has been built.
-    if cad.needs_rebuild {
+    // Nor to a window that has no room for it yet: it waits until there is.
+    if cad.needs_rebuild || layout.viewport.width() < 2.0 || layout.viewport.height() < 2.0 {
         return;
     }
     let reqs = std::mem::take(&mut cad.view_requests);
@@ -527,6 +528,7 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
             ViewRequest::Saved(t, r, s) => cam.animate_to(t, r, s),
             ViewRequest::Previous => {
                 if let Some((t, r, s)) = cam.previous.pop() {
+                    // Only views that could be drawn are kept in there.
                     cam.anim = Some(crate::camera::ViewAnim { from: (cam.target, cam.rot, cam.scale), to: (t, r, s), t: 0.0 });
                 }
             }
@@ -558,15 +560,15 @@ fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
     let mut any = false;
     // What is hidden is not fitted to (SolidWorks: Zoom to Fit).
     let bbox = if cad.hidden.contains(&true) { shown_box(cad) } else { cad.out.bbox };
-    if let Some((a, b)) = bbox {
-        lo = lo.min(a.as_vec3());
-        hi = hi.max(b.as_vec3());
+    if let Some((a, b)) = usable_box(bbox) {
+        lo = lo.min(a);
+        hi = hi.max(b);
         any = true;
     }
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if let FeatureKind::Sketch { sketch, .. } = &f.kind {
             let Some(frame) = cad.out.frames.get(&f.id) else { continue };
-            if let Some((a, b)) = sketch.bounds() {
+            if let Some((a, b)) = sketch.bounds().filter(|(a, b)| a.is_finite() && b.is_finite()) {
                 // While it is edited, its dimensions should show, too.
                 let (mut a, mut b) = (a, b);
                 if cad.sketch.as_ref().is_some_and(|s| s.feature == f.id) {
@@ -579,6 +581,9 @@ fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
                 }
                 for p in [a, b, DVec2::new(a.x, b.y), DVec2::new(b.x, a.y)] {
                     let w = frame.to_world(p).as_vec3();
+                    if !w.is_finite() {
+                        continue;
+                    }
                     lo = lo.min(w);
                     hi = hi.max(w);
                     any = true;

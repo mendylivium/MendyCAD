@@ -197,13 +197,7 @@ fn close(s: &Surf, rings: &mut Vec<Ring>, pts: &mut Vec<DVec3>, h: DVec2) {
         r
     };
     let net: f64 = rings.iter().map(|r| r.wind.x.signum() * ((r.wind.x != 0.0) as i32 as f64)).sum();
-    let poles = s.poles();
-    let (low, high) = match s {
-        Surf::Cone { k, .. } => if *k > 0.0 { (poles.first().copied(), None) } else { (None, poles.first().copied()) },
-        Surf::Sphere { .. } => (Some(poles[0]), Some(poles[1])),
-        Surf::Sheet(x) => (poles.iter().copied().find(|v| *v == x.range()[1].0), poles.iter().copied().find(|v| *v == x.range()[1].1)),
-        _ => (None, None),
-    };
+    let (low, high) = s.ends();
     if mu.is_some() && net > 0.0 {
         if let Some(v) = high {
             rings.push(ring(v, -1.0, true));
@@ -490,12 +484,27 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
             tip = Some((*r, *k, (1.0 + k * k).sqrt(), 0.5 * (a + b)));
         }
     }
+    // So is a dome of a ring that goes over its axis, about the point there:
+    // which of the two, how wide the tube, the middle, how much of a turn.
+    let mut dome = None;
+    if let (Some(w), Surf::Torus { t, .. }) = (s.waist(), s) {
+        let q = || rings.iter().flat_map(|r| &r.n).map(|n| n.q);
+        let (a, b) = q().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
+        let far = |side: f64| q().map(|q| w - side * q.y).fold((f64::INFINITY, 0f64), |(a, b), d| (a.min(d), b.max(d)));
+        dome = [-1.0, 1.0].into_iter().find(|side| far(*side).0 < 0.3 * far(*side).1 && far(-*side).0 > 0.1).map(|side| (side * w, *t, 0.5 * (a + b), (6.0 / (b - a)).min(1.0)));
+    }
     let there = |q: DVec2| match tip {
-        None => q / h,
+        None => match dome {
+            None => q / h,
+            Some((w, t, m, k)) => DVec2::from_angle((q.x - m) * k * w.signum()) * ((w - q.y).abs() * t),
+        },
         Some((r, k, l, m)) => DVec2::from_angle(-(q.x - m) * k / l) * ((r + k * q.y) / k.abs() * l),
     };
     let back = |p: DVec2| match tip {
-        None => p * h,
+        None => match dome {
+            None => p * h,
+            Some((w, t, m, k)) => DVec2::new(p.to_angle() * w.signum() / k + m, w - w.signum() * p.length() / t),
+        },
         Some((r, k, l, m)) => DVec2::new(-p.to_angle() * l / k + m, (p.length() / l * k.abs() - r) / k),
     };
     let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
@@ -563,7 +572,7 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
         let (nu, nv) = ((d.x - 1e-6).ceil().max(1.0) as usize, (d.y - 1e-6).ceil().max(1.0) as usize);
         // Square across its lines it needs none: they run from rim to rim.
         let square = rings.len() == 1 && matches!(s, Surf::Cylinder { .. } | Surf::Cone { .. }) && rings[0].n.iter().all(|n| { let y = there(n.q).y; (y - lo.y).min(hi.y - y) < 1e-7 * d.y });
-        if !square && tip.is_none() && nu * nv < 200_000 && (nu > 1 || nv > 1) {
+        if !square && tip.is_none() && dome.is_none() && nu * nv < 200_000 && (nu > 1 || nv > 1) {
             let g = DVec2::new(d.x / nu as f64, d.y / nv as f64);
             let mut add = vec![];
             for j in 1..nv.max(1) {
@@ -613,6 +622,9 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
             inside = within_rim(&c);
         }
         // Then wherever a triangle still strays from the surface.
+        let waist = s.waist();
+        // (A dome has no rows of points that bring it nearer already.)
+        let loose = if dome.is_some() { 1.0 } else { 2.5 };
         for _ in 0..10 {
             let mut add = vec![];
             for (t, v) in c.t.iter().enumerate() {
@@ -626,13 +638,26 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
                         continue;
                     }
                     let pm = (c.p[a] + c.p[b]) * 0.5;
-                    let (qa, qb, qm) = (back(c.p[a]), back(c.p[b]), back(pm));
-                    let m = s.at(qm);
+                    let (mut qa, mut qb) = (back(c.p[a]), back(c.p[b]));
                     let l = pts[ids[a]].distance(pts[ids[b]]);
                     if l < 1e-4 {
                         continue;
                     }
-                    if m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * 2.5 || (s.normal(qa.x, qa.y).angle_between(s.normal(qb.x, qb.y)) > angle * 2.0 && m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * 0.2) {
+                    let m = s.at(back(pm));
+                    if let Some(w) = waist {
+                        // From a point on the axis it goes straight out,
+                        // whatever angle stands there for that point.
+                        if qa.y.abs() > w - 1e-9 {
+                            qa.x = qb.x;
+                        } else if qb.y.abs() > w - 1e-9 {
+                            qb.x = qa.x;
+                        }
+                        let n = s.at((qa + qb) * 0.5);
+                        if n.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) <= chord * loose && qa.x == qb.x {
+                            continue;
+                        }
+                    }
+                    if m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * loose || (s.normal(qa.x, qa.y).angle_between(s.normal(qb.x, qb.y)) > angle * 2.0 && m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * 0.2) {
                         add.push((pm, m));
                     }
                 }
@@ -664,7 +689,8 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
         }
         let mut k = [0u32; 3];
         for i in 0..3 {
-            if tip.is_some() && c.p[v[i]].length_squared() < 1e-18 {
+            let at_waist = || s.waist().is_some_and(|w| back(c.p[v[i]]).y.abs() > w - 1e-9);
+            if (tip.is_some() && c.p[v[i]].length_squared() < 1e-18) || at_waist() {
                 let q = back((c.p[v[(i + 1) % 3]] + c.p[v[(i + 2) % 3]]) * 0.5);
                 let n = s.normal(q.x, q.y);
                 k[i] = out.p.len() as u32;

@@ -150,7 +150,7 @@ impl Solid {
     /// The faces taken away, and those around them made to meet.
     pub fn heal_faces(&self, ids: &[u64]) -> Result<Vec<Solid>, Error> {
         let to: Vec<To> = self.body.faces.iter().map(|f| if ids.contains(&f.id) { To::Gone } else { To::Same }).collect();
-        let m = moved::change(&self.body, &to).map_err(Error::Validation)?;
+        let m = moved::change(&self.body, &to).or_else(|e| crate::mend::closed_up(&self.body, ids).map_err(|_| e)).map_err(Error::Validation)?;
         Ok(self.pieces(m.body, m.from))
     }
 }

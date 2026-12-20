@@ -373,9 +373,15 @@ fn exact(s: &Surf, t: &Surf, region: &Bbox) -> Option<Meet> {
             let x = (a - b).normalize();
             Some(Meet { c: vec![Piece { c: Curve::Ellipse { f: Frame { o, x, y, z: f.z }, a: a.distance(b) * 0.5, b: (q * q * h * h - e * e).sqrt() }, a: 0.0, b: TAU }], nodes: vec![] })
         }
-        (Surf::Plane { f }, Surf::Torus { f: g, r, t }) => {
+        (Surf::Plane { f }, ring @ Surf::Torus { f: g, r, t }) => {
+            let t_is_wide = ring.waist();
             if f.z.dot(g.z).abs() < 1e-10 && (f.o - g.o).dot(f.z).abs() < 1e-8 {
                 let e = g.z.cross(f.z).normalize();
+                if let Some(w) = t_is_wide {
+                    // Two arcs that meet on the axis.
+                    let c = [e, -e].map(|e| Piece { c: Curve::Circle { f: Frame { o: g.o + e * *r, x: e, y: g.z, z: e.cross(g.z) }, r: *t }, a: -w, b: w });
+                    return Some(Meet { c: c.into(), nodes: vec![g.o + g.z * (t * w.sin()), g.o - g.z * (t * w.sin())] });
+                }
                 return Some(Meet { c: [e, -e].iter().map(|e| circle(g.o + *e * *r, f.z, *e, *t)).collect(), nodes: vec![] });
             }
             None

@@ -141,12 +141,7 @@ fn integrate(f: &Fac) -> Sum {
     let (kn, per) = if swap { (ku, s.period_u()) } else { (kv, s.period_v()) };
     let mut out = [0.0; 14];
     // Rings that bound the face only in its parameters: see mesh::close.
-    let (low, high) = match s {
-        Surf::Cone { k, .. } => if *k > 0.0 { (Some(poles[0]), None) } else { (None, Some(poles[0])) },
-        Surf::Sphere { .. } => (Some(poles[0]), Some(poles[1])),
-        Surf::Sheet(x) => (poles.iter().copied().find(|v| *v == x.range()[1].0), poles.iter().copied().find(|v| *v == x.range()[1].1)),
-        _ => (None, None),
-    };
+    let (low, high) = s.ends();
     let sign = if f.flip { -1.0 } else { 1.0 };
     let net: f64 = t.rounds.iter().map(|r| if r.wind.x == 0.0 { 0.0 } else { r.wind.x.signum() * sign }).sum();
     let mut from = t.rounds.first().map_or(0.0, |r| if swap { r.pts[0].q.x } else { r.pts[0].q.y });

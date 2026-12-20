@@ -148,7 +148,13 @@ pub fn panel(root: &mut egui::Ui, cad: &mut Cad) {
                 });
             }
         });
-        egui::ScrollArea::vertical().id_salt("ai_chat").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        // In a place of its own, which what is in it cannot make wider: the
+        // panel would grow with it, and the view of the model shrink.
+        let place = ui.available_rect_before_wrap();
+        ui.advance_cursor_after_rect(place);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place));
+        ui.shrink_clip_rect(place);
+        egui::ScrollArea::vertical().id_salt("ai_chat").auto_shrink([false, false]).stick_to_bottom(true).show(&mut ui, |ui| {
             egui::Frame::new().inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if !ready {
