@@ -2289,7 +2289,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
             let angle = or(a, "angle_deg", 360.0)?;
             FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true, more: PatternMore { skip: skips(a, false) } }
         }
-        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])? },
+        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])?, alone: false },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },
         "add_feature" => {
             let mut given = a["kind"].clone();

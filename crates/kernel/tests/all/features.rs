@@ -88,8 +88,8 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn hole_simple() { hole(HoleType::Simple, 8000. - 90. * PI) }
 #[test] fn hole_counterbore() { hole(HoleType::Counterbore, 8000. - 90. * PI - 64. * PI) }
 #[test] fn hole_countersink() { hole(HoleType::Countersink, 8000. - 90. * PI - 36. * PI) }
-#[test] fn mirror_feature() { let (mut d, _) = block(); let c = cut_hole(&mut d, 12., 3., 2.); d.add_feature(FeatureKind::Mirror { features: vec![c], plane: PlaneRef::Std(StdPlane::Right) }); vol(&d, 8000. - 80. * PI); }
-#[test] fn mirror_body() { let (mut d, _) = block(); d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front) }); vol(&d, 16000.); }
+#[test] fn mirror_feature() { let (mut d, _) = block(); let c = cut_hole(&mut d, 12., 3., 2.); d.add_feature(FeatureKind::Mirror { features: vec![c], plane: PlaneRef::Std(StdPlane::Right), alone: false }); vol(&d, 8000. - 80. * PI); }
+#[test] fn mirror_body() { let (mut d, _) = block(); d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false }); vol(&d, 16000.); }
 #[test] fn linear_pattern() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
     d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: Default::default() });
@@ -181,13 +181,28 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn mirror_body_merges_or_not() {
     for separate in [false, true] {
         let (mut d, _) = block();
-        let m = d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front) });
+        let m = d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false });
         d.get_mut(m).unwrap().scope.separate = separate;
         let o = Kernel::new().rebuild(&d, None);
         assert!(o.errors.is_empty(), "{:?}", o.errors);
         assert!((o.volume - 16000.).abs() < 1e-6, "{}", o.volume);
         assert_eq!(o.solid_count, if separate { 2 } else { 1 });
     }
+}
+
+/// The opposite hand: a part mirrored about its Right Plane, nothing kept of
+/// it as it was (Make Independent of an opposite-hand component).
+#[test] fn mirror_opposite_hand() {
+    let (mut d, _) = block();
+    cut_hole(&mut d, 12., 3., 2.);
+    let hole = |o: &BuildOutput| o.faces.iter().filter_map(|f| f.axis).map(|(p, _)| p).find(|p| p.x.abs() > 1.0).expect("the hole");
+    let was = build(&d);
+    d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
+    let o = build(&d);
+    assert!((o.volume - was.volume).abs() < 1e-6, "{} {}", o.volume, was.volume);
+    assert_eq!(o.solid_count, 1);
+    let (a, b) = (hole(&was), hole(&o));
+    assert!((a.x - 12.).abs() < 1e-6 && (b.x + 12.).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6, "{a} {b}");
 }
 
 // Parameters added after comparing with SolidCraft and SolidWorks.

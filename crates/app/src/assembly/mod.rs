@@ -2012,6 +2012,9 @@ enum Do {
     Rename,
     /// Such a part, into a file of its own.
     SaveExternal,
+    /// An opposite-hand part: one of its own, no longer following the
+    /// part it mirrors.
+    Independent,
     /// Another size or length of a piece of hardware.
     EditHardware,
     /// Use the n-th configuration of its part.
@@ -2078,6 +2081,7 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
             }
         }
         Do::SaveExternal => save_external(cad, comp),
+        Do::Independent => make_independent(cad, comp),
         Do::Print => {
             // The components selected, together as they are in the assembly.
             use mendy_document::print::Source;
@@ -2229,6 +2233,54 @@ fn save_external(cad: &mut Cad, comp: u32) {
         }
     });
     cad.set_status(format!("Saved as {shown}; the assembly uses this file now."));
+}
+
+/// Make Independent, for an opposite-hand part: a part of its own made of the
+/// features of the one it mirrors, then a Mirror of all of it about its Right
+/// Plane (as the opposite hand is shown), in a file of its own. It no longer
+/// changes with that part. In the browser it stays in the assembly, to be
+/// saved with it.
+fn make_independent(cad: &mut Cad, comp: u32) {
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
+    let Some(slot) = asm.a.slot(part) else { return };
+    let Some(orig) = slot.mirror_of.and_then(|o| asm.a.slot(o)) else { return };
+    if orig.sub.is_some() {
+        cad.set_status("An opposite-hand subassembly cannot be made independent: open the subassembly and mirror its parts.");
+        return;
+    }
+    let mut doc = (*orig.doc).clone();
+    doc.name = slot.doc.name.clone();
+    doc.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
+    let config = orig.config.clone();
+    let path = if platform::WEB {
+        None
+    } else {
+        let Some(path) = platform::save_path("Mendy CAD Part", "mendy", &doc.name) else { return };
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            doc.name = stem.to_string();
+        }
+        if let Err(e) = platform::write_atomic(&path, doc.to_json()) {
+            cad.set_status(format!("{} was not saved: {e}", path.display()));
+            return;
+        }
+        Some(path_text(&path))
+    };
+    let shown = path.clone();
+    change(cad, |asm| {
+        if let Some(s) = asm.a.slot_mut(part) {
+            s.doc = Arc::new(doc);
+            s.dirty = path.is_none();
+            s.path = path;
+            s.mirror_of = None;
+            s.config = config;
+        }
+    });
+    cad.needs_rebuild = true;
+    cad.set_status(match shown {
+        Some(p) => format!("Saved as {p}: the part is independent now, and no longer follows the part it mirrored."),
+        None => "The part is independent now: it lives in the assembly and no longer follows the part it mirrored.".into(),
+    });
 }
 
 /// A free place to the right of everything, for a component turned like `like`.

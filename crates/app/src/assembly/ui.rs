@@ -502,7 +502,8 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
                 comment = true;
                 ui.close();
             }
-            chosen = comp_menu(ui, c, sub, virt, hw, &super::configs_of(&asm.a, c.part), asm.print_picks(&cad.selection, c.id).len(), asm.a.isolated.is_some());
+            let hand = slot.is_some_and(|s| s.mirror_of.is_some());
+            chosen = comp_menu(ui, c, sub, virt, hand, hw, &super::configs_of(&asm.a, c.part), asm.print_picks(&cad.selection, c.id).len(), asm.a.isolated.is_some());
         });
         if let Some(d) = chosen {
             todo = Some(Row::Comp(c.id, d));
@@ -679,7 +680,7 @@ fn short(asm: &Asm, r: &MateRef) -> String {
 }
 
 /// `picked`: how many components 3D Printing would print, with this one.
-fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, configs: &(Vec<String>, String), picked: usize, isolated: bool) -> Option<Do> {
+fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hand: bool, hw: bool, configs: &(Vec<String>, String), picked: usize, isolated: bool) -> Option<Do> {
     let own = c.made_by.is_none();
     let mut out = None;
     if !configs.0.is_empty() {
@@ -710,6 +711,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hw: bool, 
         (virt && !hw, "Rename Part (F2)", Do::Rename),
         (!virt || hw, "Rename Component (F2)", Do::Rename),
         (virt && !hw && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
+        (hand && !sub, "Make Independent...", Do::Independent),
         (own, "Replace Components...", Do::Replace),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
@@ -1523,7 +1525,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let hw = super::fasten::spec_of(cad, c.id).is_some();
                 let configs = cad.asm.as_ref().map_or_else(Default::default, |a| super::configs_of(&a.a, c.part));
                 let picked = cad.asm.as_ref().map_or(1, |a| a.print_picks(&cad.selection, c.id).len());
-                todo = comp_menu(ui, c, sub, virt, hw, &configs, picked, cad.is_isolated());
+                let hand = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.mirror_of.is_some()));
+                todo = comp_menu(ui, c, sub, virt, hand, hw, &configs, picked, cad.is_isolated());
                 ui.separator();
             }
             if !cad.menu_faces.is_empty() && crate::icons::menu_item(ui, "Select Other").clicked() {

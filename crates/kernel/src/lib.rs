@@ -2766,9 +2766,25 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::Mirror { features, plane } => {
+        FeatureKind::Mirror { features, plane, alone } => {
             let fr = plane_frame(doc, state, plane)?;
             let (o, nrm) = (k(fr.origin), k(fr.normal()));
+            if features.is_empty() && *alone {
+                // The opposite hand: each body, sheet and surface turned over
+                // where it was, nothing kept of it as it was.
+                for s in state.body.iter_mut().chain(state.surf.iter_mut()) {
+                    *s = s.clone().mirror(o, nrm);
+                }
+                let (c, n) = (fr.origin, fr.normal());
+                let turn = |p: DVec3| p - n * 2.0 * (p - c).dot(n);
+                state.info.iter_mut().chain(state.surf_info.iter_mut()).for_each(|i| {
+                    i.center = turn(i.center);
+                    i.home = turn(i.home);
+                    i.feature = f.id;
+                });
+                state.sheets = state.sheets.iter().map(|s| s.mirrored(fr.origin, fr.normal())).collect();
+                return Ok(());
+            }
             if features.is_empty() {
                 let mirrored: Vec<Solid> = state.body[state.apart..].iter().cloned().map(|s| s.mirror(o, nrm)).collect();
                 let sheets: Vec<Solid> = state.surf.iter().cloned().map(|s| s.mirror(o, nrm)).collect();

@@ -406,7 +406,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     boss(&mut d, rect(-50., 0., 50., 10.), 10., true);
     let fin = boss(&mut d, rect(10., 10., 12., 20.), 10., true);
     let pat = d.add_feature(FeatureKind::LinearPattern { features: vec![fin], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 3, dir2: None, more: Default::default() });
-    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right) });
+    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right), alone: false });
     let o = out(&d);
     near(o.volume, 100. * 10. * 10. + 6. * 2. * 10. * 10., 1e-3);
 }

@@ -558,7 +558,14 @@ pub enum FeatureKind {
     /// Cut bodies apart; `remove` lists the resulting bodies to discard.
     Split { tool: SplitTool, remove: Vec<usize> },
     Hole { sketch: FeatureId, params: HoleParams },
-    Mirror { features: Vec<FeatureId>, plane: PlaneRef },
+    Mirror {
+        features: Vec<FeatureId>,
+        plane: PlaneRef,
+        /// With no features: the mirrored bodies take the place of the
+        /// ones there were, which makes the part its own opposite hand.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
+    },
     LinearPattern {
         features: Vec<FeatureId>,
         dir: AxisRef,
@@ -1041,7 +1048,7 @@ impl Document {
                     FeatureKind::Helix { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => f.kind.inputs().iter().any(|s| doomed.contains(s)),
                     FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Feature(p)), .. } => doomed.contains(p),
                     FeatureKind::Sketch { plane: PlaneRef::Feature(p), .. } | FeatureKind::RefPlane { base: PlaneRef::Feature(p), .. } => doomed.contains(p),
-                    FeatureKind::Mirror { features, plane } => features.iter().all(|x| doomed.contains(x)) || matches!(plane, PlaneRef::Feature(p) if doomed.contains(p)),
+                    FeatureKind::Mirror { features, plane, .. } => features.iter().all(|x| doomed.contains(x)) || matches!(plane, PlaneRef::Feature(p) if doomed.contains(p)),
                     FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } => features.iter().all(|x| doomed.contains(x)),
                     _ => false,
                 };

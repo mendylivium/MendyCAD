@@ -241,7 +241,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             remove: vec![],
         },
         CadCmd::HoleWizard => FeatureKind::Hole { sketch: NO_SKETCH, params: HoleParams::default() },
-        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)) },
+        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false },
         CadCmd::LinearPattern => FeatureKind::LinearPattern {
             features: selected_tool_features(cad),
             dir: selected_edges(cad).first().map(|e| AxisRef::Edge(*e)).unwrap_or(AxisRef::Std(StdAxis::X)),
