@@ -71,6 +71,32 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             state.body.extend(crate::import::bodies(data)?);
             Ok(())
         }
+        Extra::InsertPart { part, at, angles_deg, mirror, surfaces, .. } => {
+            if part.features.is_empty() {
+                return Err("Pick the part to insert.".into());
+            }
+            let source = Kernel::new().build(part, &hashes(part, part.active_len()));
+            if source.body.is_empty() && (source.surf.is_empty() || !*surfaces) {
+                return Err("The part has no bodies.".into());
+            }
+            let place = |s: &Solid| {
+                let mut t = s.share();
+                if let Some([o, n]) = mirror {
+                    t = t.mirror(k(*o), k(*n));
+                }
+                for (axis, angle) in [(DVec3::X, angles_deg.x), (DVec3::Y, angles_deg.y), (DVec3::Z, angles_deg.z)] {
+                    if angle != 0.0 {
+                        t = t.rotate(k(DVec3::ZERO), k(axis), angle.to_radians());
+                    }
+                }
+                if *at != DVec3::ZERO { t.translate(k(*at)) } else { t }
+            };
+            state.body.extend(source.body.iter().map(place));
+            if *surfaces {
+                state.surf.extend(source.surf.iter().map(place));
+            }
+            Ok(())
+        }
         Extra::Stock { part, body, from, .. } => {
             let source = Kernel::new().build(part, &hashes(part, part.active_len()));
             // The body its feature made that is nearest to where it was.
@@ -165,7 +191,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             let edge = edge.as_ref().ok_or("Select a circular edge.")?;
             thread(f, state, edge, *pitch, *length, *reverse, *left_hand)
         }
-        Extra::SketchPattern { features, sketch } => {
+        Extra::SketchPattern { features, sketch, bodies } => {
             let (s, fr) = get_sketch(doc, state, *sketch)?;
             let pts: Vec<DVec3> = s
                 .live_entities()
@@ -178,7 +204,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 return Err("The sketch has no points.".into());
             }
             let n = fr.normal();
-            pattern(doc, state, f.id, features, |t| {
+            pattern(doc, state, f.id, features, bodies, |t| {
                 // The seed's center, seen along the sketch normal.
                 let c = d(t.center());
                 pts.iter()
@@ -190,7 +216,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                     .collect()
             })
         }
-        Extra::CurvePattern { features, sketch, count } => {
+        Extra::CurvePattern { features, sketch, count, bodies } => {
             let pts = chain_of(doc, state, *sketch)?;
             let n = count.round().max(1.0) as usize;
             let total: f64 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
@@ -208,7 +234,203 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 pts[pts.len() - 1]
             };
             let moves: Vec<DVec3> = (1..n).map(|i| at(step * i as f64) - pts[0]).collect();
-            pattern(doc, state, f.id, features, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
+            pattern(doc, state, f.id, features, bodies, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
+        }
+        Extra::WeldBead { faces1, faces2, size } => {
+            let beads = weld_beads(state, faces1, faces2, *size)?;
+            state.body.extend(beads.iter().cloned());
+            state.tools.insert(f.id, Rc::new(Tool { solids: beads, op: Op::Add }));
+            Ok(())
+        }
+        Extra::Cavity { target, tools, scale_pct, about_center } => {
+            let t = bodies(state, target.as_slice())?;
+            let [t] = t[..] else { return Err("Select the mold body.".into()) };
+            let others: Vec<usize> = bodies(state, tools)?.into_iter().filter(|i| *i != t).collect();
+            if others.is_empty() {
+                return Err("Select the design bodies.".into());
+            }
+            let factor = 1.0 + scale_pct / 100.0;
+            if factor <= 0.01 {
+                return Err("The scale is too small.".into());
+            }
+            let mut acc = b(&state.body[t]);
+            for i in &others {
+                let s = state.body[*i].clone();
+                let c = if *about_center { s.center() } else { k(DVec3::ZERO) };
+                acc = acc - b(&s.scale(c, factor));
+            }
+            let made = cleaned(bodies_of(acc)?);
+            if made.is_empty() {
+                return Err("Nothing is left of the mold body.".into());
+            }
+            state.body.remove(t);
+            state.body.extend(made);
+            Ok(())
+        }
+        Extra::CurveRefs { points, closed } => {
+            let p: Vec<cadrum::DVec3> = points.iter().map(|r| resolve_point(doc, state, r).map(k)).collect::<Result<_, _>>()?;
+            if p.len() < if *closed { 3 } else { 2 } {
+                return Err("More points are needed.".into());
+            }
+            if p.windows(2).any(|w| d(w[0]).distance(d(w[1])) < 1e-9) {
+                return Err("The same point is picked twice in a row.".into());
+            }
+            let e = if p.len() == 2 { Edge::line(p[0], p[1]) } else { Edge::bspline(&p, if *closed { BSplineEnd::Periodic } else { BSplineEnd::NotAKnot }) };
+            state.paths.insert(f.id, vec![e.map_err(|e| format!("{e:?}"))?]);
+            Ok(())
+        }
+        Extra::Composite { curves, edges } => {
+            let mut pieces: Vec<Edge> = vec![];
+            for id in curves {
+                pieces.extend(sweep_path(doc, state, *id, DVec3::ZERO)?.0);
+            }
+            if !edges.is_empty() {
+                let all = state.all();
+                for (si, eis) in resolve_edges(state, edges, &[])? {
+                    pieces.extend(all[si].iter_edge().enumerate().filter(|(i, _)| eis.contains(i)).map(|(_, e)| e.clone()));
+                }
+            }
+            if pieces.is_empty() {
+                return Err("Select sketches, curves or edges.".into());
+            }
+            state.paths.insert(f.id, end_to_end(pieces)?);
+            Ok(())
+        }
+        Extra::Boundary { one, two, cut } => {
+            // Built as a loft through the profiles that follows the curves.
+            let more = LoftMore { guides: two.clone(), ..Default::default() };
+            let g = Feature { kind: FeatureKind::Loft { sketches: one.clone(), cut: *cut, ruled: false, more }, ..f.clone() };
+            apply_feature(doc, &g, state)
+        }
+        Extra::Intersect { picks, planes, exclude, merge, consume } => {
+            let (sheet_marks, solid_marks): (Vec<BodyMark>, Vec<BodyMark>) = picks.iter().copied().partition(|m| m.surface);
+            let solids = bodies(state, &solid_marks)?;
+            let sheets = surface::sheets(state, &sheet_marks)?;
+            // The regions the solids make among themselves.
+            let mut cells: Vec<Solid> = vec![];
+            for i in &solids {
+                let s = &state.body[*i];
+                let mut next = vec![];
+                let mut rest = b(s);
+                for c in &cells {
+                    next.extend(cleaned(bodies_of(b(c) * b(s))?));
+                    next.extend(cleaned(bodies_of(b(c) - b(s))?));
+                    rest = rest - b(c);
+                }
+                next.extend(cleaned(bodies_of(rest)?));
+                cells = next;
+            }
+            // Surfaces alone: what they close up.
+            if cells.is_empty() && !sheets.is_empty() {
+                let all: Vec<Solid> = sheets.iter().map(|i| state.surf[*i].clone()).collect();
+                cells = Solid::surf_knit(&all, 0.01).map_err(|_| "The surfaces do not close up a volume.")?.into_iter().filter(|s| s.is_closed()).collect();
+            } else {
+                for j in &sheets {
+                    let t = state.surf[*j].clone();
+                    cells = cells
+                        .into_iter()
+                        .flat_map(|c| match (c.surf_cut(&t, false), c.surf_cut(&t, true)) {
+                            (Ok(a), Ok(z)) if !a.is_empty() && !z.is_empty() => cleaned(a).into_iter().chain(cleaned(z)).collect(),
+                            _ => vec![c],
+                        })
+                        .collect();
+                }
+            }
+            for p in planes {
+                let fr = plane_frame(doc, state, p)?;
+                let h = Solid::half_space(k(fr.origin), k(fr.normal()));
+                let mut next = vec![];
+                for c in cells {
+                    let (a, z) = (cleaned(bodies_of(b(&c) * b(&h))?), cleaned(bodies_of(b(&c) - b(&h))?));
+                    if a.is_empty() || z.is_empty() {
+                        next.push(c);
+                    } else {
+                        next.extend(a.into_iter().chain(z));
+                    }
+                }
+                cells = next;
+            }
+            if cells.is_empty() {
+                return Err("The selections make no regions.".into());
+            }
+            state.split.insert(f.id, cells.iter().map(|s| (d(s.center()), s.volume())).collect());
+            let kept: Vec<Solid> = cells.into_iter().enumerate().filter(|(i, _)| !exclude.contains(i)).map(|x| x.1).collect();
+            if kept.is_empty() {
+                return Err("Keep at least one region.".into());
+            }
+            let made = if *merge && kept.len() > 1 {
+                let mut acc = b(&kept[0]);
+                for x in &kept[1..] {
+                    acc = acc + b(x);
+                }
+                cleaned(bodies_of(acc)?)
+            } else {
+                kept
+            };
+            let mut i = 0;
+            state.body.retain(|_| {
+                i += 1;
+                !solids.contains(&(i - 1))
+            });
+            if *consume {
+                let mut i = 0;
+                state.surf.retain(|_| {
+                    i += 1;
+                    !sheets.contains(&(i - 1))
+                });
+            }
+            state.body.extend(made);
+            Ok(())
+        }
+        Extra::TablePattern { features, bodies: marks, coords, points } => {
+            let fr = match coords {
+                Some(id) => *state.triads.get(id).ok_or("The coordinate system is not there. Pick another.")?,
+                None => Frame { origin: DVec3::ZERO, x: DVec3::X, y: DVec3::Y },
+            };
+            if points.is_empty() {
+                return Err("Add points to the table.".into());
+            }
+            // The points are where the middle of the seed goes.
+            let picked = bodies(state, marks)?;
+            let c = seed_middle(state, features, &picked).ok_or("Select features or bodies to pattern")?;
+            let (x0, y0) = ((c - fr.origin).dot(fr.x), (c - fr.origin).dot(fr.y));
+            let moves: Vec<DVec3> = points.iter().map(|[x, y]| fr.x * (x - x0) + fr.y * (y - y0)).filter(|v| v.length() > 1e-9).collect();
+            state.moves.insert(f.id, moves.iter().map(|o| [DVec3::X, DVec3::Y, DVec3::Z, *o]).collect());
+            pattern(doc, state, f.id, features, marks, |t| moves.iter().map(|v| t.clone().translate(k(*v))).collect())
+        }
+        Extra::VariablePattern { features, dims, rows } => {
+            if features.is_empty() {
+                return Err("Select features to pattern".into());
+            }
+            if dims.is_empty() || rows.is_empty() {
+                return Err("Add dimensions and instances to the pattern table.".into());
+            }
+            let mut made: Vec<Solid> = vec![];
+            let mut ops: Vec<Op> = vec![];
+            for row in rows {
+                let values: Vec<(mendy_document::equation::DimKey, f64)> = dims.iter().copied().zip(row.iter().copied()).collect();
+                let varied = doc.varied(&values)?;
+                // Each instance is the seed built again with its values, on
+                // what is there now.
+                let mut st = state.clone();
+                for id in features {
+                    let seed = varied.get(*id).ok_or("A feature to pattern is gone.")?;
+                    for s in seed.kind.inputs() {
+                        if let Some(sk) = varied.get(s).filter(|x| matches!(x.kind, FeatureKind::Sketch { .. })) {
+                            apply_feature(&varied, sk, &mut st)?;
+                        }
+                    }
+                    apply_feature(&varied, seed, &mut st).map_err(|e| format!("An instance cannot be built: {e}"))?;
+                    let tool = st.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
+                    apply_to(state, &tool.solids, tool.op)?;
+                    made.extend(tool.solids.iter().cloned());
+                    ops.push(tool.op);
+                }
+            }
+            if let Some(op) = ops.first().copied().filter(|op| ops.iter().all(|x| x == op)) {
+                state.tools.insert(f.id, Rc::new(Tool { solids: made, op }));
+            }
+            Ok(())
         }
         Extra::Axis { along, planes } => {
             let axis = match (along, planes) {
@@ -295,7 +517,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
-        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::ConvertSheet { .. } => sheet::apply(doc, f, e, state),
+        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::ConvertSheet { .. } | Extra::Hem { .. } => sheet::apply(doc, f, e, state),
         Extra::Dome { faces, height, reverse, elliptical } => crate::dome::dome(state, faces, *height, *reverse, *elliptical),
         Extra::TabSlot { edge, face, count, length, height, clearance, through } => crate::dome::tab_slot(state, edge, face, *count, *length, *height, *clearance, *through),
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
@@ -1326,4 +1548,107 @@ fn on_threads<T: Send>(v: &Bodies, jobs: &[(usize, usize)], p: &Progress, f: imp
     let mut found = found.into_inner().unwrap_or_default();
     found.sort_by_key(|x| x.0);
     Ok(found.into_iter().map(|x| x.1).collect())
+}
+
+/// Pieces of a curve put in order, each starting where the last ended (or
+/// ending where it starts: they may run either way).
+fn end_to_end(mut left: Vec<Edge>) -> Result<Vec<Edge>, String> {
+    let ends = |e: &Edge| (d(e.start_point()), d(e.end_point()));
+    let size = left.iter().map(|e| { let (a, b) = ends(e); a.distance(b) }).fold(0.0, f64::max).max(1.0);
+    let tol = 1e-5 * size;
+    let first = left.remove(0);
+    let (mut head, mut tail) = ends(&first);
+    let mut out = vec![first];
+    while !left.is_empty() {
+        let near = |left: &[Edge], p: DVec3| left.iter().position(|e| { let (a, b) = ends(e); a.distance(p) < tol || b.distance(p) < tol });
+        if let Some(i) = near(&left, tail) {
+            let e = left.remove(i);
+            let (a, b) = ends(&e);
+            tail = if a.distance(tail) < tol { b } else { a };
+            out.push(e);
+        } else if let Some(i) = near(&left, head) {
+            let e = left.remove(i);
+            let (a, b) = ends(&e);
+            head = if a.distance(head) < tol { b } else { a };
+            out.insert(0, e);
+        } else {
+            return Err("The pieces must join end to end, as one chain.".into());
+        }
+    }
+    Ok(out)
+}
+
+/// Fillet welds along the inside corners where a flat face of one set meets
+/// one of the other, on one body or on bodies that touch.
+fn weld_beads(state: &State, set1: &[FaceRef], set2: &[FaceRef], size: f64) -> Result<Vec<Solid>, String> {
+    if size <= 1e-6 {
+        return Err("The bead size must be greater than zero.".into());
+    }
+    let info = faces_of(state.body.iter());
+    let planes = |refs: &[FaceRef]| -> Result<Vec<(DVec3, DVec3, usize)>, String> {
+        refs.iter()
+            .map(|r| {
+                let x = resolve_face(&info, r).ok_or("A selected face no longer exists. Edit the feature and reselect it.")?;
+                if !x.planar {
+                    return Err("Weld beads go between flat faces.".to_string());
+                }
+                Ok((x.center, x.normal.normalize(), x.solid))
+            })
+            .collect()
+    };
+    let (p1, p2) = (planes(set1)?, planes(set2)?);
+    if p1.is_empty() || p2.is_empty() {
+        return Err("Select Face Set 1 and Face Set 2.".into());
+    }
+    // The bodies they are on, as one where they touch.
+    let mut owners: Vec<usize> = p1.iter().chain(&p2).map(|x| x.2).collect();
+    owners.sort();
+    owners.dedup();
+    let mut acc = b(&state.body[owners[0]]);
+    for i in &owners[1..] {
+        acc = acc + b(&state.body[*i]);
+    }
+    let joined = bodies_of(acc)?;
+    let on = |c: DVec3, n: DVec3, set: &[(DVec3, DVec3, usize)]| set.iter().any(|(q, m, _)| n.dot(*m) > 1.0 - 1e-6 && (c - *q).dot(*m).abs() < 1e-6);
+    let mut beads = vec![];
+    for whole in &joined {
+        let faces = faces_of([whole]);
+        let solid_faces: Vec<&cadrum::Face> = whole.iter_face().collect();
+        for e in whole.iter_edge() {
+            let at: Vec<&FaceInfo> = solid_faces.iter().filter(|f| f.iter_edge().any(|x| x.id() == e.id())).filter_map(|f| faces.iter().find(|i| i.id == f.id())).collect();
+            let [fa, fb] = at[..] else { continue };
+            if !fa.planar || !fb.planar {
+                continue;
+            }
+            let (f1, f2) = if on(fa.center, fa.normal, &p1) && on(fb.center, fb.normal, &p2) {
+                (fa, fb)
+            } else if on(fb.center, fb.normal, &p1) && on(fa.center, fa.normal, &p2) {
+                (fb, fa)
+            } else {
+                continue;
+            };
+            let (n1, n2) = (f1.normal.normalize(), f2.normal.normalize());
+            let (Some(leg1), Some(leg2)) = ((n2 - n1 * n1.dot(n2)).try_normalize(), (n1 - n2 * n1.dot(n2)).try_normalize()) else { continue };
+            let pts: Vec<DVec3> = e.approximation_segments(SHOWN).into_iter().map(d).collect();
+            let (a, z) = (d(e.start_point()), d(e.end_point()));
+            let line = z - a;
+            if line.length() < 1e-9 || pts.iter().any(|p| (*p - a).cross(line).length() > 1e-6 * line.length()) {
+                return Err("Weld beads follow straight edges.".into());
+            }
+            // Inside corners only: along the first face, away from the edge,
+            // is material.
+            let m = (a + z) / 2.0;
+            let eps = 1e-3 * size;
+            if !whole.contains(k(m + leg1 * eps - n1 * eps * 0.1)) {
+                continue;
+            }
+            let tri = [a, a + leg1 * size, a + leg2 * size];
+            let edges: Vec<Edge> = (0..3).map(|i| Edge::line(k(tri[i]), k(tri[(i + 1) % 3]))).collect::<Result<_, _>>().map_err(|e| format!("{e:?}"))?;
+            beads.push(Solid::extrude(&edges, k(line)).map_err(|e| format!("{e:?}"))?);
+        }
+    }
+    if beads.is_empty() {
+        return Err("The face sets do not meet in an inside corner.".into());
+    }
+    Ok(beads)
 }

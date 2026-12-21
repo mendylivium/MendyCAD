@@ -307,7 +307,58 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::Stock { .. } | Extra::Imported { .. } => false,
+        Extra::Cavity { target, tools, .. } => match body.filter(|m| !m.surface) {
+            Some(m) if slot == 0 => {
+                tools.retain(|t| !near(t, &m));
+                *target = Some(m);
+                next = 1;
+                true
+            }
+            Some(m) if !target.as_ref().is_some_and(|t| near(t, &m)) => {
+                flip(tools, m, |t| near(t, &m));
+                true
+            }
+            _ => false,
+        },
+        Extra::Boundary { one, two, .. } => match curve {
+            Some(id) => {
+                flip(if slot == 0 { one } else { two }, id, |x| *x == id);
+                true
+            }
+            None => false,
+        },
+        Extra::Intersect { picks, planes, exclude, .. } => match (body, plane) {
+            (Some(m), _) => {
+                flip(picks, m, |t| near(t, &m));
+                exclude.clear();
+                true
+            }
+            (None, Some(p @ (PlaneRef::Std(_) | PlaneRef::Feature(_)))) => {
+                flip(planes, p, |x| *x == p);
+                exclude.clear();
+                true
+            }
+            _ => false,
+        },
+        Extra::CurveRefs { points, .. } => match point {
+            Some(p) => {
+                points.push(p);
+                true
+            }
+            None => false,
+        },
+        Extra::Composite { curves, edges } => match (curve, edge) {
+            (Some(id), _) => {
+                flip(curves, id, |x| *x == id);
+                true
+            }
+            (None, Some(r)) => {
+                flip(edges, r, |x| x.mid.distance(r.mid) < 1e-6);
+                true
+            }
+            _ => false,
+        },
+        Extra::Stock { .. } | Extra::Imported { .. } | Extra::InsertPart { .. } => false,
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => match body.filter(|m| deleting || !m.surface) {
             Some(m) => {
                 flip(bodies, m, |t| near(t, &m));
@@ -329,7 +380,37 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::SketchPattern { features, sketch: to } | Extra::CurvePattern { features, sketch: to, .. } => match (solid, sketch) {
+        Extra::TablePattern { coords, .. } if slot == 0 => match feature.filter(|f| matches!(f.kind, FeatureKind::Extra(Extra::CoordSys { .. }))) {
+            Some(f) => {
+                *coords = Some(f.id);
+                next = 1;
+                true
+            }
+            None => false,
+        },
+        Extra::TablePattern { features, .. } if slot == 1 => match solid {
+            Some(id) => {
+                flip(features, id, |x| *x == id);
+                true
+            }
+            None => false,
+        },
+        Extra::VariablePattern { features, .. } => match solid {
+            Some(id) => {
+                flip(features, id, |x| *x == id);
+                true
+            }
+            None => false,
+        },
+        Extra::SketchPattern { bodies, .. } | Extra::CurvePattern { bodies, .. } | Extra::TablePattern { bodies, .. } if slot == 2 => match body.filter(|m| !m.surface) {
+            Some(m) => {
+                flip(bodies, m, |t| near(t, &m));
+                true
+            }
+            None => false,
+        },
+        Extra::TablePattern { .. } => false,
+        Extra::SketchPattern { features, sketch: to, .. } | Extra::CurvePattern { features, sketch: to, .. } => match (solid, sketch) {
             (Some(id), _) => {
                 flip(features, id, |x| *x == id);
                 true
@@ -535,7 +616,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::EdgeFlange { edges, .. } => match edge {
+        Extra::EdgeFlange { edges, .. } | Extra::Hem { edges, .. } => match edge {
             Some(r) => {
                 flip(edges, r, |x| x.mid.distance(r.mid) < 1e-6 && x.a.distance(x.b) - r.a.distance(r.b) < 1e-6);
                 true
@@ -652,6 +733,19 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                 true
             }
             _ => false,
+        },
+        Extra::WeldBead { faces1, faces2, .. } => match face.as_ref().filter(|i| i.planar) {
+            Some(i) => {
+                let r = i.face_ref();
+                let set = if slot == 0 { faces1 } else { faces2 };
+                let was = set.len();
+                flip(set, r, |x| x.point.distance(r.point) < 1e-6);
+                if slot == 0 && was == 0 {
+                    next = 1;
+                }
+                true
+            }
+            None => false,
         },
         Extra::Gusset { faces, .. } => match face.as_ref().filter(|i| i.planar) {
             Some(i) => {
@@ -811,17 +905,44 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 r.from(tools);
             }
         }
-        Extra::Stock { .. } | Extra::Imported { .. } => {}
+        Extra::Stock { .. } | Extra::Imported { .. } | Extra::InsertPart { .. } => {}
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } => r.from(bodies),
         Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } => *sketch = NO_SKETCH,
         Extra::Thread { edge, .. } => *edge = None,
-        Extra::SketchPattern { features, sketch } | Extra::CurvePattern { features, sketch, .. } => {
+        Extra::TablePattern { features, bodies, coords, .. } => match slot {
+            0 => *coords = None,
+            1 => r.from(features),
+            _ => r.from(bodies),
+        },
+        Extra::VariablePattern { features, .. } => r.from(features),
+        Extra::Cavity { target, tools, .. } => {
             if slot == 0 {
-                *sketch = NO_SKETCH;
+                *target = None;
             } else {
-                r.from(features);
+                r.from(tools);
             }
         }
+        Extra::CurveRefs { points, .. } => r.from(points),
+        Extra::Boundary { one, two, .. } => r.from(if slot == 0 { one } else { two }),
+        Extra::Intersect { picks, planes, exclude, .. } => {
+            let mut all: Vec<Result<BodyMark, PlaneRef>> = picks.iter().copied().map(Ok).chain(planes.iter().copied().map(Err)).collect();
+            r.from(&mut all);
+            *picks = all.iter().filter_map(|x| x.ok()).collect();
+            *planes = all.iter().filter_map(|x| x.err()).collect();
+            exclude.clear();
+        }
+        Extra::Composite { curves, edges } => {
+            // One list: the curves, then the edges.
+            let mut all: Vec<Result<FeatureId, EdgeRef>> = curves.iter().copied().map(Ok).chain(edges.iter().copied().map(Err)).collect();
+            r.from(&mut all);
+            *curves = all.iter().filter_map(|x| x.ok()).collect();
+            *edges = all.iter().filter_map(|x| x.err()).collect();
+        }
+        Extra::SketchPattern { features, sketch, bodies } | Extra::CurvePattern { features, sketch, bodies, .. } => match slot {
+            0 => *sketch = NO_SKETCH,
+            1 => r.from(features),
+            _ => r.from(bodies),
+        },
         Extra::Axis { along, planes } => {
             if along.take().is_none() {
                 let mut left: Vec<PlaneRef> = planes.iter().flatten().copied().collect();
@@ -872,6 +993,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             }
         }
         Extra::Gusset { faces, .. } => faces[if slot == 0 { 0 } else { 1 }] = None,
+        Extra::WeldBead { faces1, faces2, .. } => r.from(if slot == 0 { faces1 } else { faces2 }),
         Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => *face = None,
         // The box is emptied; those after it move up.
         Extra::PlaneThrough { refs, rels, .. } => {
@@ -916,7 +1038,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             _ => r.from(bodies),
         },
         Extra::Thicken { bodies, .. } => r.from(bodies),
-        Extra::EdgeFlange { edges, .. } => r.from(edges),
+        Extra::EdgeFlange { edges, .. } | Extra::Hem { edges, .. } => r.from(edges),
         Extra::SweptFlange { sketch, edges, .. } => {
             if slot == 0 {
                 *sketch = NO_SKETCH;
@@ -973,7 +1095,13 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
     let body = |m: Option<&BodyMark>| m.and_then(|m| cad.find_body(m)).map(Sel::Body);
     let face = |f: Option<&FaceRef>| f.and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face);
     match e {
-        Extra::Combine { target, tools, .. } => body(if slot == 0 { target.as_ref() } else { tools.get(i) }),
+        Extra::Combine { target, tools, .. } | Extra::Cavity { target, tools, .. } => body(if slot == 0 { target.as_ref() } else { tools.get(i) }),
+        Extra::Boundary { one, two, .. } => (if slot == 0 { one } else { two }).get(i).map(|id| Sel::Feature(*id)),
+        Extra::Intersect { picks, .. } => body(picks.get(i)),
+        Extra::Composite { curves, edges } => match curves.get(i) {
+            Some(id) => Some(Sel::Feature(*id)),
+            None => edges.get(i - curves.len()).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+        },
         Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } => body(bodies.get(i)),
         Extra::Surf(x) => match x.op.slots().get(slot as usize)?.0 {
             Pick::Edges => x.edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
@@ -983,9 +1111,10 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
             _ => None,
         },
         Extra::Flex { bodies, .. } if slot == 0 => body(bodies.get(i)),
+        Extra::SketchPattern { bodies, .. } | Extra::CurvePattern { bodies, .. } | Extra::TablePattern { bodies, .. } if slot == 2 => body(bodies.get(i)),
         Extra::Deform { bodies, .. } if slot == 2 => body(bodies.get(i)),
         Extra::Deform { face: f, kind: DeformKind::Point, .. } if slot == 0 => face(f.as_ref()),
-        Extra::EdgeFlange { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+        Extra::EdgeFlange { edges, .. } | Extra::Hem { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::SweptFlange { edges, .. } if slot == 1 => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::TabSlot { edge: Some(r), .. } if slot == 0 => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::TabSlot { face: f, .. } if slot == 1 => face(f.as_ref()),
@@ -997,6 +1126,7 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } | Extra::ProjectedCurve { faces, .. } if slot == 1 => face(faces.get(i)),
         Extra::TrimExtend { bodies, .. } if slot == 0 => body(bodies.get(i)),
         Extra::Gusset { faces, .. } => face(faces[if slot == 0 { 0 } else { 1 }].as_ref()),
+        Extra::WeldBead { faces1, faces2, .. } => face((if slot == 0 { faces1 } else { faces2 }).get(i)),
         Extra::EndCap { face: f, .. } | Extra::MountingBoss { face: f, .. } | Extra::SnapHook { face: f, .. } | Extra::Vent { face: f, .. } | Extra::LipGroove { face: f, .. } => face(f.as_ref()),
         Extra::Indent { target, .. } if slot == 0 => body(target.as_ref()),
         Extra::Indent { faces, .. } => face(faces.get(i)),
@@ -1140,7 +1270,94 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Main Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the body to keep"));
             group_opt(ui, "Bodies to Combine", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the other bodies"));
         }
+        Extra::Cavity { target, tools, scale_pct, about_center } => {
+            group_opt(ui, "Mold Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the mold body"));
+            group_opt(ui, "Design Component", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the design bodies"));
+            group_opt(ui, "Scale Parameters", |ui| {
+                ui.radio_value(about_center, true, "Centroid");
+                ui.radio_value(about_center, false, "Part origin");
+                num_field(ui, "Scale", scale_pct, 0.1, -50.0..=100.0, "%");
+                ui.label(egui::RichText::new("How much larger the cavity is than the design, for shrinkage.").size(11.5).weak());
+            });
+        }
+        Extra::Boundary { one, two, .. } => {
+            group_opt(ui, "Direction 1", |ui| boxed(ui, 0, &one.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Profiles: sketches or curves, in order"));
+            group_opt(ui, "Direction 2", |ui| boxed(ui, 1, &two.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Curves that touch every profile (optional)"));
+        }
+        Extra::Intersect { picks, planes, exclude, merge, consume } => {
+            let items: Vec<String> = picks.iter().map(body).chain(planes.iter().map(|p| match p {
+                PlaneRef::Std(s) => s.name().to_string(),
+                PlaneRef::Feature(id) => cad.feature_name(*id),
+                PlaneRef::Face(_) => "Face<1>".to_string(),
+            })).collect();
+            group_opt(ui, "Selections", |ui| boxed(ui, 0, &items, "Solid bodies, surfaces and planes that cross"));
+            group_opt(ui, "Regions to Exclude", |ui| {
+                if cad.split_pieces.is_empty() {
+                    ui.label(egui::RichText::new("The regions show here once the selections cross.").weak());
+                }
+                for (i, (_, volume)) in cad.split_pieces.iter().enumerate() {
+                    let mut out = exclude.contains(&i);
+                    if ui.checkbox(&mut out, format!("Region {}:  {}", i + 1, crate::units::now().volume(*volume))).changed() {
+                        exclude.retain(|x| *x != i);
+                        if out {
+                            exclude.push(i);
+                        }
+                    }
+                }
+            });
+            group_opt(ui, "Options", |ui| {
+                ui.checkbox(merge, "Merge result");
+                ui.checkbox(consume, "Consume surfaces");
+            });
+        }
+        Extra::CurveRefs { points, closed } => {
+            group_opt(ui, "Through Points", |ui| boxed(ui, 0, &points.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "Click sketch points or vertices, in order"));
+            ui.checkbox(closed, "Closed curve");
+        }
+        Extra::Composite { curves, edges } => {
+            let items: Vec<String> = curves.iter().map(|c| cad.feature_name(*c)).chain((0..edges.len()).map(|i| format!("Edge<{}>", i + 1))).collect();
+            group_opt(ui, "Entities to Join", |ui| boxed(ui, 0, &items, "Sketches, curves or edges that join end to end"));
+        }
         Extra::Stock { .. } | Extra::Imported { .. } => {}
+        Extra::WeldBead { faces1, faces2, size } => {
+            group_opt(ui, "Weld Path", |ui| {
+                ui.label("Face Set 1");
+                boxed(ui, 0, &(1..=faces1.len()).map(|i| format!("Face<{i}>")).collect::<Vec<_>>(), "Flat faces on one side of the joint");
+                ui.label("Face Set 2");
+                boxed(ui, 1, &(1..=faces2.len()).map(|i| format!("Face<{i}>")).collect::<Vec<_>>(), "Flat faces they meet");
+            });
+            group_opt(ui, "Settings", |ui| {
+                mm_field(ui, "Bead size", size, 0.01);
+            });
+        }
+        Extra::InsertPart { part, path, at, angles_deg, mirror, surfaces } => {
+            group_opt(ui, "Part", |ui| {
+                let name = if part.features.is_empty() { "(none)".to_string() } else { path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map_or_else(|| part.name.clone(), |n| n.to_string_lossy().into_owned()) };
+                ui.label(name);
+                // As in the command: the file is asked for at once.
+                let asked = egui::Id::new("insert_part_asked");
+                let first = part.features.is_empty() && !ui.ctx().data(|d| d.get_temp::<bool>(asked).unwrap_or(false));
+                if ui.button("Browse...").clicked() || first {
+                    ui.ctx().data_mut(|d| d.insert_temp(asked, true));
+                    crate::platform::open(crate::platform::Pick::InsertPart);
+                }
+                if mirror.is_some() {
+                    ui.label(egui::RichText::new("Mirrored about the plane picked for Mirror Part.").weak());
+                }
+            });
+            group_opt(ui, "Transfer", |ui| {
+                ui.add_enabled(false, egui::Checkbox::new(&mut true, "Solid bodies"));
+                ui.checkbox(surfaces, "Surface bodies");
+            });
+            group_opt(ui, "Locate Part", |ui| {
+                num_field(ui, "ΔX", &mut at.x, 0.5, -1e6..=1e6, "mm");
+                num_field(ui, "ΔY", &mut at.y, 0.5, -1e6..=1e6, "mm");
+                num_field(ui, "ΔZ", &mut at.z, 0.5, -1e6..=1e6, "mm");
+                num_field(ui, "Angle X", &mut angles_deg.x, 1.0, -360.0..=360.0, "°");
+                num_field(ui, "Angle Y", &mut angles_deg.y, 1.0, -360.0..=360.0, "°");
+                num_field(ui, "Angle Z", &mut angles_deg.z, 1.0, -360.0..=360.0, "°");
+            });
+        }
         Extra::DeleteBody { bodies, keep } => {
             group_opt(ui, "Type", |ui| {
                 ui.radio_value(keep, false, "Delete bodies");
@@ -1193,17 +1410,148 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.checkbox(reverse, "Reverse direction");
             });
         }
-        Extra::SketchPattern { features, sketch } => {
+        Extra::SketchPattern { features, sketch, bodies } => {
             group_opt(ui, "Reference Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch with points"));
             group_opt(ui, "Features to Pattern", |ui| boxed(ui, 1, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree"));
+            group_opt(ui, "Bodies", |ui| boxed(ui, 2, &bodies.iter().map(body).collect::<Vec<_>>(), "Click solid bodies to pattern"));
         }
-        Extra::CurvePattern { features, sketch, count } => {
+        Extra::CurvePattern { features, sketch, count, bodies } => {
             group_opt(ui, "Direction", |ui| {
                 boxed(ui, 0, &one(*sketch), "A sketch with lines, arcs or splines");
                 num_field(ui, "Instances", count, 0.1, 1.0..=500.0, "");
                 *count = count.round();
             });
             group_opt(ui, "Features to Pattern", |ui| boxed(ui, 1, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree"));
+            group_opt(ui, "Bodies", |ui| boxed(ui, 2, &bodies.iter().map(body).collect::<Vec<_>>(), "Click solid bodies to pattern "));
+        }
+        Extra::TablePattern { features, bodies, coords, points } => {
+            group_opt(ui, "Coordinate System", |ui| boxed(ui, 0, &coords.iter().map(|c| cad.feature_name(*c)).collect::<Vec<_>>(), "A coordinate system from the tree (none: the part origin)"));
+            group_opt(ui, "Features to Copy", |ui| boxed(ui, 1, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree "));
+            group_opt(ui, "Bodies to Copy", |ui| boxed(ui, 2, &bodies.iter().map(body).collect::<Vec<_>>(), "Click solid bodies to copy"));
+            group_opt(ui, "Points", |ui| {
+                ui.label(egui::RichText::new("Where the middle of each copy goes, in X and Y of the coordinate system.").size(11.5).weak());
+                egui::Grid::new("table_pattern").num_columns(4).striped(true).show(ui, |ui| {
+                    ui.label("Point");
+                    ui.label("X");
+                    ui.label("Y");
+                    ui.label("");
+                    ui.end_row();
+                    ui.label("0");
+                    ui.label(egui::RichText::new("the seed").weak());
+                    ui.label("");
+                    ui.label("");
+                    ui.end_row();
+                    let mut del = None;
+                    for (i, p) in points.iter_mut().enumerate() {
+                        ui.label(format!("{}", i + 1));
+                        ui.add(egui::DragValue::new(&mut p[0]).update_while_editing(false).speed(0.5).max_decimals(3).suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut p[1]).update_while_editing(false).speed(0.5).max_decimals(3).suffix(" mm"));
+                        if ui.small_button("x").on_hover_text("Delete this point").clicked() {
+                            del = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                    if let Some(i) = del {
+                        points.remove(i);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Add point").clicked() {
+                        let p = points.last().copied().map_or([10.0, 0.0], |[x, y]| [x + 10.0, y]);
+                        points.push(p);
+                    }
+                    if ui.button("Read a file...").on_hover_text("Text or CSV, an X and a Y on each line").clicked() {
+                        crate::platform::open(crate::platform::Pick::Points);
+                    }
+                    if !points.is_empty() && ui.button("Copy table").on_hover_text("As text, to save or edit elsewhere").clicked() {
+                        ui.ctx().copy_text(points.iter().map(|[x, y]| format!("{x}\t{y}\n")).collect());
+                    }
+                });
+            });
+        }
+        Extra::VariablePattern { features, dims, rows } => {
+            group_opt(ui, "Features to Pattern", |ui| boxed(ui, 0, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree  "));
+            // The dimensions the table can vary: of the features and of
+            // their sketches.
+            let mut owners: Vec<FeatureId> = features.clone();
+            for f in features.iter() {
+                owners.extend(cad.doc.get(*f).map(|f| f.kind.inputs()).unwrap_or_default());
+            }
+            let all: Vec<mendy_document::equation::DimInfo> = cad.doc.dims().into_iter().filter(|d| owners.contains(&d.key.feature)).collect();
+            let name = |k: &mendy_document::equation::DimKey| all.iter().find(|d| d.key == *k).map_or_else(|| "(missing)".to_string(), |d| d.name.clone());
+            group_opt(ui, "Pattern Table", |ui| {
+                if features.is_empty() {
+                    ui.label(egui::RichText::new("Pick the seed features first.").weak());
+                    return;
+                }
+                let free: Vec<&mendy_document::equation::DimInfo> = all.iter().filter(|d| !dims.contains(&d.key)).collect();
+                if !free.is_empty() {
+                    egui::ComboBox::from_id_salt("var_pattern_dim").selected_text("Add a dimension...").show_ui(ui, |ui| {
+                        for d in &free {
+                            if ui.selectable_label(false, format!("{}  ({})", d.name, crate::scene::fmt_mm(d.value))).clicked() {
+                                dims.push(d.key);
+                                for r in rows.iter_mut() {
+                                    r.push(d.value);
+                                }
+                            }
+                        }
+                    });
+                }
+                if dims.is_empty() {
+                    ui.label(egui::RichText::new("Add the dimensions that change from one instance to the next.").weak());
+                    return;
+                }
+                let mut drop_col = None;
+                let mut drop_row = None;
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    egui::Grid::new("var_pattern").striped(true).show(ui, |ui| {
+                        ui.label("");
+                        for (c, k) in dims.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(name(k)).strong());
+                                if ui.small_button("x").on_hover_text("Take this dimension out").clicked() {
+                                    drop_col = Some(c);
+                                }
+                            });
+                        }
+                        ui.end_row();
+                        ui.label(egui::RichText::new("Seed").weak());
+                        for k in dims.iter() {
+                            let v = all.iter().find(|d| d.key == *k).map_or(0.0, |d| d.value);
+                            ui.label(egui::RichText::new(crate::scene::fmt_mm(v)).weak());
+                        }
+                        ui.end_row();
+                        for (i, r) in rows.iter_mut().enumerate() {
+                            r.resize(dims.len(), 0.0);
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Instance {}", i + 1));
+                                if ui.small_button("x").on_hover_text("Delete this instance").clicked() {
+                                    drop_row = Some(i);
+                                }
+                            });
+                            for v in r.iter_mut() {
+                                ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.5).max_decimals(3));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                if let Some(c) = drop_col {
+                    dims.remove(c);
+                    for r in rows.iter_mut() {
+                        if c < r.len() {
+                            r.remove(c);
+                        }
+                    }
+                }
+                if let Some(i) = drop_row {
+                    rows.remove(i);
+                }
+                if ui.button("Add instance").clicked() {
+                    let r = rows.last().cloned().unwrap_or_else(|| dims.iter().map(|k| all.iter().find(|d| d.key == *k).map_or(0.0, |d| d.value)).collect());
+                    rows.push(r);
+                }
+            });
         }
         Extra::Axis { along, planes } => {
             group_opt(ui, "Selections", |ui| {
@@ -1595,6 +1943,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     mm_field(ui, "Distance", &mut x.value, 0.001);
                     ui.checkbox(&mut x.flip, "Reverse direction");
                 }
+                SurfOp::Radiate => {
+                    ui.checkbox(&mut x.flip, "Flip radiate direction");
+                    mm_field(ui, "Radiate Distance", &mut x.value, 0.001);
+                }
                 SurfOp::Knit => {
                     ui.checkbox(&mut x.option, "Create solid").on_hover_text("If the surfaces enclose a space.");
                     num_field(ui, "Gap Tolerance", &mut x.value, 0.001, 0.0001..=5.0, "mm");
@@ -1763,6 +2115,25 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Bend Allowance", |ui| {
                 num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+            });
+        }
+        Extra::Hem { edges, open, length, gap, place, reverse } => {
+            group_opt(ui, "Edges", |ui| {
+                let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
+                boxed(ui, 0, &items, "Click straight edges of the sheet ");
+                ui.checkbox(reverse, "Reverse Direction");
+                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
+                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+            });
+            group_opt(ui, "Type and Size", |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(open, false, "Closed");
+                    ui.selectable_value(open, true, "Open");
+                });
+                mm_field(ui, "Length", length, 0.01);
+                if *open {
+                    mm_field(ui, "Gap Distance", gap, 0.002);
+                }
             });
         }
         Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner } => {
@@ -2182,6 +2553,29 @@ pub fn press_opened(cad: &mut Cad, file: crate::platform::Opened) {
     }
 }
 
+/// Insert Part: the part that was picked.
+pub fn insert_opened(cad: &mut Cad, file: crate::platform::Opened) {
+    let read = file.text.and_then(|t| Document::from_json(&t).map_err(|e| format!("This is not a part: {e}")));
+    let mut doc = match read {
+        Ok(d) => d,
+        Err(e) => return cad.set_status(format!("Open failed: {e}")),
+    };
+    if cad.path.as_ref().zip(file.path.as_ref()).is_some_and(|(a, b)| a == b) {
+        return cad.set_status("A part cannot be inserted into itself.");
+    }
+    if let Some(dir) = file.path.as_deref().and_then(std::path::Path::parent) {
+        crate::bodies::refresh(&mut doc, Some(dir), 1);
+    }
+    doc.counters.clear();
+    if let Some(pm) = &mut cad.pm {
+        if let FeatureKind::Extra(Extra::InsertPart { part, path, .. }) = &mut pm.draft {
+            *path = file.path.map(|p| p.to_string_lossy().into_owned());
+            *part = std::sync::Arc::new(doc);
+            pm.preview_dirty = true;
+        }
+    }
+}
+
 pub fn points_opened(cad: &mut Cad, file: crate::platform::Opened) {
     let text = match file.text {
         Ok(t) => t,
@@ -2194,6 +2588,20 @@ pub fn points_opened(cad: &mut Cad, file: crate::platform::Opened) {
             (n.len() >= 3).then(|| DVec3::new(n[0], n[1], n[2]))
         })
         .collect();
+    if let Some(FeatureKind::Extra(Extra::TablePattern { points, .. })) = cad.pm.as_mut().map(|p| &mut p.draft) {
+        let xy: Vec<[f64; 2]> = text
+            .lines()
+            .filter_map(|l| {
+                let n: Vec<f64> = l.split([',', ';', ' ', '\t']).filter_map(|w| w.trim().trim_end_matches("mm").parse().ok()).collect();
+                (n.len() >= 2).then(|| [n[0], n[1]])
+            })
+            .collect();
+        if !xy.is_empty() {
+            *points = xy;
+            cad.pm.as_mut().unwrap().preview_dirty = true;
+        }
+        return;
+    }
     if read.len() < 2 {
         return;
     }

@@ -511,7 +511,7 @@ pub fn sync_meshes(
             }
         }
         let mut bodies: Vec<(usize, [f32; 4])> = cad.selection.iter().filter(|_| cad.look_edit.is_none()).filter_map(|s| if let Sel::Body(b) = s { Some((*b, rgba(crate::prefs::select(), 0.45))) } else { None }).collect();
-        if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. }, .. }) = &cad.pm {
+        if let Some(crate::state::PmState { draft: FeatureKind::CopyBody { bodies: marks, .. } | FeatureKind::Mirror { bodies: marks, .. } | FeatureKind::LinearPattern { more: PatternMore { bodies: marks, .. }, .. } | FeatureKind::CircularPattern { more: PatternMore { bodies: marks, .. }, .. }, .. }) = &cad.pm {
             bodies.extend(marks.iter().filter_map(|m| cad.find_body(m)).map(|b| (b, rgba(crate::prefs::select(), 0.45))));
         }
         if let Some(crate::state::PmState { draft: FeatureKind::Extra(e), .. }) = &cad.pm {
@@ -707,7 +707,8 @@ pub fn sync_ghost(cad: Res<Cad>, mut commands: Commands, mut shown: Local<Option
 /// Faces referenced by the open PropertyManager (resolved to current indices).
 pub fn pm_faces(cad: &Cad, pm: &crate::state::PmState) -> Vec<usize> {
     let refs: Vec<FaceRef> = match &pm.draft {
-        FeatureKind::Fillet { faces, .. } | FeatureKind::Chamfer { faces, .. } | FeatureKind::Shell { faces, .. } => faces.clone(),
+        FeatureKind::Fillet { faces, more, .. } => faces.iter().chain(&more.faces2).chain(&more.center).copied().collect(),
+        FeatureKind::Chamfer { faces, .. } | FeatureKind::Shell { faces, .. } => faces.clone(),
         FeatureKind::Mirror { plane: PlaneRef::Face(r), .. } => vec![*r],
         FeatureKind::RefPlane { base: PlaneRef::Face(r), .. } => vec![*r],
         FeatureKind::Extra(e) => e.faces(),

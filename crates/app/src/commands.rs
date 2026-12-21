@@ -68,7 +68,7 @@ fn selected_faces(cad: &Cad) -> Vec<FaceRef> {
     cad.selection.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f).map(|f| f.face_ref()) } else { None }).collect()
 }
 
-fn selected_plane(cad: &Cad) -> Option<PlaneRef> {
+pub fn selected_plane(cad: &Cad) -> Option<PlaneRef> {
     cad.selection.iter().find_map(|s| sel_to_plane(cad, s))
 }
 
@@ -196,6 +196,13 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     }
     // An empty new sketch is dropped on exit: there is nothing to go back to.
     cad.pm_from_sketch = from.filter(|id| cad.doc.get(*id).is_some());
+    // Mirror Part makes a new part rather than a feature of this one.
+    if cmd == CadCmd::Extra(mendy_document::extra::ExtraKind::MirrorPart) {
+        if let Err(e) = crate::bodies::mirror_part(cad) {
+            cad.set_status(e);
+        }
+        return;
+    }
     cad.last_command = Some(cmd);
     let sketch = selected_sketch(cad).filter(|s| cad.doc.consumer_of(*s).is_none() || cmd.needs_sketch());
     let mut draft = match cmd {
@@ -206,7 +213,8 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         },
         CadCmd::RevolveBoss | CadCmd::RevolveCut => FeatureKind::Revolve { sketch: sketch.unwrap_or(NO_SKETCH), cut: cmd == CadCmd::RevolveCut, angle_deg: 360.0, axis: None, reverse: false, mid_plane: false, edge_axis: None, more: Default::default() },
         CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad), more: Default::default() },
-        CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad), more: Default::default() },
+        // Angle Distance at 45° first, as the PropertyManager opens.
+        CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad), more: ChamferMore { kind: ChamferKind::AngleDistance, second: 45.0, ..Default::default() } },
         CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad), outward: false },
         CadCmd::CopyBody => {
             let mut picked: Vec<usize> = vec![];
@@ -241,7 +249,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             remove: vec![],
         },
         CadCmd::HoleWizard => FeatureKind::Hole { sketch: NO_SKETCH, params: HoleParams::default() },
-        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false },
+        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false, bodies: selected_solid_bodies(cad) },
         CadCmd::LinearPattern => FeatureKind::LinearPattern {
             features: selected_tool_features(cad),
             dir: selected_edges(cad).first().map(|e| AxisRef::Edge(*e)).unwrap_or(AxisRef::Std(StdAxis::X)),
@@ -249,7 +257,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             spacing: 20.0,
             count: 3,
             dir2: None,
-            more: Default::default(),
+            more: PatternMore { bodies: selected_solid_bodies(cad), ..Default::default() },
         },
         CadCmd::CircularPattern => FeatureKind::CircularPattern {
             features: selected_tool_features(cad),
@@ -258,7 +266,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             angle_deg: 360.0,
             count: 4,
             equal_spacing: true,
-            more: Default::default(),
+            more: PatternMore { bodies: selected_solid_bodies(cad), ..Default::default() },
         },
         CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
         CadCmd::Extra(k) => FeatureKind::Extra(k.draft()),
@@ -585,12 +593,14 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     if focus == PmFocus::Bodies {
         let Some(mark) = cad.body_of(&s).and_then(|b| cad.body_mark(b)).filter(|m| !m.surface) else { return false };
         let pm = cad.pm.as_mut().unwrap();
-        if let FeatureKind::CopyBody { bodies, .. } = &mut pm.draft {
-            toggle(bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
-            pm.preview_dirty = true;
-            return true;
-        }
-        return false;
+        let bodies = match &mut pm.draft {
+            FeatureKind::CopyBody { bodies, .. } | FeatureKind::Mirror { bodies, .. } => bodies,
+            FeatureKind::LinearPattern { more, .. } | FeatureKind::CircularPattern { more, .. } => &mut more.bodies,
+            _ => return false,
+        };
+        toggle(bodies, mark, |a, b| a.center.distance(b.center) < 1e-6);
+        pm.preview_dirty = true;
+        return true;
     }
     if focus == PmFocus::SplitTool {
         let picked = match feature.as_ref().map(|f| (&f.kind, f.id)) {
@@ -630,6 +640,28 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     let pm = cad.pm.as_mut().unwrap();
     let mut used = false;
     match (&mut pm.draft, focus) {
+        (FeatureKind::Fillet { faces, more, .. }, PmFocus::FaceSet(n)) if !more.kind.is_constant() => {
+            if let Some(f) = &face {
+                let set = match n {
+                    0 => faces,
+                    1 => &mut more.faces2,
+                    _ => &mut more.center,
+                };
+                let was = set.len();
+                toggle(set, f.face_ref(), |a, b| a.point.distance(b.point) < 1e-6);
+                // As in the PropertyManager: on to the next box once one has
+                // a face.
+                if was == 0 && set.len() == 1 {
+                    pm.focus = PmFocus::FaceSet(match (more.kind, n) {
+                        (FilletKind::FullRound, 0) => 2,
+                        (FilletKind::FullRound, 2) => 1,
+                        (_, 0) => 1,
+                        (_, x) => x,
+                    });
+                }
+                used = true;
+            }
+        }
         (FeatureKind::Fillet { edges, faces, .. } | FeatureKind::Chamfer { edges, faces, .. }, _) => {
             if let Some(e) = edge {
                 toggle(edges, e, |a, b| a.mid.distance(b.mid) < 1e-6);
@@ -642,6 +674,12 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         (FeatureKind::Shell { faces, .. }, _) => {
             if let Some(f) = &face {
                 toggle(faces, f.face_ref(), |a, b| a.point.distance(b.point) < 1e-6);
+                used = true;
+            }
+        }
+        (FeatureKind::LinearPattern { more, .. }, PmFocus::Reach(i)) => {
+            if let (Some(p), Some(r)) = (plane, more.reach.get_mut(i as usize).and_then(|r| r.as_mut())) {
+                r.to = Some(p);
                 used = true;
             }
         }
@@ -714,6 +752,18 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         pm.preview_dirty = true;
     }
     used
+}
+
+/// Solid bodies picked before a pattern or mirror starts: they go to its
+/// Bodies box.
+fn selected_solid_bodies(cad: &Cad) -> Vec<BodyMark> {
+    let mut v: Vec<BodyMark> = vec![];
+    for m in cad.selection.iter().filter_map(|s| if let Sel::Body(b) = s { cad.body_mark(*b) } else { None }).filter(|m| !m.surface) {
+        if !v.iter().any(|x| x.center.distance(m.center) < 1e-6) {
+            v.push(m);
+        }
+    }
+    v
 }
 
 fn toggle<T: Clone>(v: &mut Vec<T>, x: T, eq: impl Fn(&T, &T) -> bool) {

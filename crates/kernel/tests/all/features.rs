@@ -88,8 +88,8 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn hole_simple() { hole(HoleType::Simple, 8000. - 90. * PI) }
 #[test] fn hole_counterbore() { hole(HoleType::Counterbore, 8000. - 90. * PI - 64. * PI) }
 #[test] fn hole_countersink() { hole(HoleType::Countersink, 8000. - 90. * PI - 36. * PI) }
-#[test] fn mirror_feature() { let (mut d, _) = block(); let c = cut_hole(&mut d, 12., 3., 2.); d.add_feature(FeatureKind::Mirror { features: vec![c], plane: PlaneRef::Std(StdPlane::Right), alone: false }); vol(&d, 8000. - 80. * PI); }
-#[test] fn mirror_body() { let (mut d, _) = block(); d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false }); vol(&d, 16000.); }
+#[test] fn mirror_feature() { let (mut d, _) = block(); let c = cut_hole(&mut d, 12., 3., 2.); d.add_feature(FeatureKind::Mirror { features: vec![c], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] }); vol(&d, 8000. - 80. * PI); }
+#[test] fn mirror_body() { let (mut d, _) = block(); d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false, bodies: vec![] }); vol(&d, 16000.); }
 #[test] fn linear_pattern() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
     d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: Default::default() });
@@ -181,7 +181,7 @@ fn hole(kind: HoleType, want: f64) {
 #[test] fn mirror_body_merges_or_not() {
     for separate in [false, true] {
         let (mut d, _) = block();
-        let m = d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false });
+        let m = d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Front), alone: false, bodies: vec![] });
         d.get_mut(m).unwrap().scope.separate = separate;
         let o = Kernel::new().rebuild(&d, None);
         assert!(o.errors.is_empty(), "{:?}", o.errors);
@@ -197,7 +197,7 @@ fn hole(kind: HoleType, want: f64) {
     cut_hole(&mut d, 12., 3., 2.);
     let hole = |o: &BuildOutput| o.faces.iter().filter_map(|f| f.axis).map(|(p, _)| p).find(|p| p.x.abs() > 1.0).expect("the hole");
     let was = build(&d);
-    d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
+    d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true, bodies: vec![] });
     let o = build(&d);
     assert!((o.volume - was.volume).abs() < 1e-6, "{} {}", o.volume, was.volume);
     assert_eq!(o.solid_count, 1);
@@ -223,12 +223,12 @@ fn chamfer(kind: ChamferKind, d: f64, second: f64, flip: bool) -> Document {
 }
 #[test] fn fillet_multiple_radius() {
     let (mut d, _) = block();
-    d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge(), edge2()], faces: vec![], more: FilletMore { radii: vec![2., 1.], end_radius: None } });
+    d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![edge(), edge2()], faces: vec![], more: FilletMore { radii: vec![2., 1.], end_radius: None, ..Default::default() } });
     vol(&d, 8000. - (4. - PI) * 40. - (1. - PI / 4.) * 40.);
 }
 #[test] fn fillet_variable_size() {
     let (mut d, _) = block();
-    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![edge()], faces: vec![], more: FilletMore { radii: vec![], end_radius: Some(3.) } });
+    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![edge()], faces: vec![], more: FilletMore { radii: vec![], end_radius: Some(3.), ..Default::default() } });
     // From 1 to 3 along the edge: between the two constant ones, near their mean of r².
     let removed = 8000. - build(&d).volume;
     let linear = (1. - PI / 4.) * 40. * 13. / 3.;
@@ -263,10 +263,10 @@ fn ring() -> Sketch {
 }
 #[test] fn patterns_skip_instances() {
     let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
-    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: PatternMore { skip: vec![(1, 0), (3, 1)] } });
+    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: PatternMore { skip: vec![(1, 0), (3, 1)], ..Default::default() } });
     vol(&d, 8000. - 6. * 40. * PI);
     let (mut d, _) = block(); let c = cut_hole(&mut d, 6., 0., 1.);
-    d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 6, equal_spacing: true, more: PatternMore { skip: vec![(2, 0), (4, 0)] } });
+    d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360., count: 6, equal_spacing: true, more: PatternMore { skip: vec![(2, 0), (4, 0)], ..Default::default() } });
     vol(&d, 8000. - 40. * PI);
 }
 #[test] fn extrude_offset_from_surface() {
@@ -328,4 +328,203 @@ fn each_triangle_knows_its_face() {
     // The top's triangles (z = 10) are all of one face.
     let top: Vec<u32> = mesh.triangles.iter().zip(faces).filter(|(t, _)| t.iter().all(|&i| (mesh.points[i].z - 10.0).abs() < 1e-6)).map(|x| *x.1).collect();
     assert!(!top.is_empty() && top.iter().all(|f| *f == top[0]));
+}
+
+fn body_mark(o: &BuildOutput, i: usize) -> BodyMark { BodyMark { center: o.bodies[i].center, volume: o.bodies[i].volume, surface: false } }
+/// Bodies to Pattern: copies of the whole block, each a body of its own.
+#[test] fn pattern_bodies() {
+    let (mut d, _) = block();
+    let m = body_mark(&build(&d), 0);
+    let lin = d.add_feature(FeatureKind::LinearPattern { features: vec![], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 50., count: 3, dir2: None, more: PatternMore { bodies: vec![m], ..Default::default() } });
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 3);
+    vol(&d, 24000.);
+    d.delete(lin);
+    d.add_feature(FeatureKind::CircularPattern { features: vec![], axis: AxisRef::Std(StdAxis::Y), reverse: false, angle_deg: 360., count: 4, equal_spacing: true, more: PatternMore { bodies: vec![m], ..Default::default() } });
+    // Turned about Y through the block's middle: all four overlap but stay apart.
+    assert_eq!(build(&d).bodies.len(), 4);
+}
+/// Up to reference: the last instance's middle on the plane, less the offset.
+#[test] fn pattern_up_to_reference() {
+    let (mut d, _) = block(); let c = cut_hole(&mut d, -15., 0., 1.);
+    let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Right), offset: 17., flip: false });
+    let reach = Reach { to: Some(PlaneRef::Feature(plane)), offset: 2., flip: false };
+    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 1., count: 4, dir2: None, more: PatternMore { reach: [Some(reach), None], ..Default::default() } });
+    let o = build(&d);
+    vol(&d, 8000. - 4. * 10. * PI);
+    let mut xs: Vec<f64> = o.faces.iter().filter_map(|f| f.axis).map(|(p, _)| p.x).collect();
+    xs.sort_by(f64::total_cmp); xs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    assert!(xs.iter().any(|x| (x - 15.).abs() < 1e-6), "{xs:?}");
+    assert!(xs.iter().any(|x| (x + 5.).abs() < 1e-6), "{xs:?}");
+}
+/// Pattern seed only: Direction 2 repeats the seed and not the row.
+#[test] fn pattern_seed_only() {
+    let (mut d, _) = block(); let c = cut_hole(&mut d, -15., -5., 2.);
+    d.add_feature(FeatureKind::LinearPattern { features: vec![c], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 4, dir2: Some((AxisRef::Std(StdAxis::Y), false, 10., 2)), more: PatternMore { seed_only: true, ..Default::default() } });
+    vol(&d, 8000. - 5. * 40. * PI);
+}
+/// Circular Direction 2, its own and symmetric.
+#[test] fn circular_direction_two() {
+    let (mut d, _) = block(); let c = cut_hole(&mut d, 6., 0., 1.);
+    let r2 = Round2 { angle_deg: 120., count: 3, equal_spacing: true, symmetric: false };
+    let p = d.add_feature(FeatureKind::CircularPattern { features: vec![c], axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 60., count: 2, equal_spacing: true, more: PatternMore { round2: Some(r2), ..Default::default() } });
+    // Seed, +60, -60, -120.
+    vol(&d, 8000. - 40. * PI);
+    if let FeatureKind::CircularPattern { more, .. } = &mut d.get_mut(p).unwrap().kind { more.round2.as_mut().unwrap().symmetric = true; }
+    // Seed, +60, -60.
+    vol(&d, 8000. - 30. * PI);
+}
+/// Bodies to Mirror, with no features.
+#[test] fn mirror_bodies() {
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, rect(5., -10., 25., 10.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let m = body_mark(&build(&d), 0);
+    d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![m] });
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 2);
+    vol(&d, 8000.);
+}
+/// Table Driven Pattern: holes at X Y points, by the part origin.
+#[test] fn table_pattern() {
+    let (mut d, _) = block(); let c = cut_hole(&mut d, -15., 0., 1.);
+    let t = mendy_document::extra::Extra::TablePattern { features: vec![c], bodies: vec![], coords: None, points: vec![[-5., 0.], [5., 5.], [15., -5.]] };
+    d.add_feature(FeatureKind::Extra(t));
+    let o = build(&d);
+    vol(&d, 8000. - 40. * PI);
+    let at = |x: f64, y: f64| o.faces.iter().filter_map(|f| f.axis).any(|(p, _)| (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6);
+    assert!(at(5., 5.) && at(15., -5.) && at(-5., 0.));
+}
+/// Variable Pattern: each instance the seed with its own dimensions.
+#[test] fn variable_pattern() {
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::new(30., 0.));
+    let circle = s.add_entity(EntityKind::Circle { center: c, radius: 2. }, false);
+    s.add_constraint(Constraint::HorizontalPoints(ORIGIN, c), DVec2::ZERO);
+    s.add_constraint(Constraint::Distance { a: ORIGIN, b: c, value: 30., orient: DistOrient::Aligned }, DVec2::ZERO);
+    s.add_constraint(Constraint::Diameter { e: circle, value: 4. }, DVec2::ZERO);
+    s.solve();
+    let mut d = Document::new("t");
+    let sk = sketch(&mut d, s, PlaneRef::Std(StdPlane::Front));
+    let ex = d.add_feature(FeatureKind::Extrude { sketch: sk, cut: false, params: Default::default() });
+    let dims = vec![mendy_document::equation::DimKey { feature: sk, index: 1 }, mendy_document::equation::DimKey { feature: sk, index: 2 }, mendy_document::equation::DimKey { feature: ex, index: 1 }];
+    d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::VariablePattern { features: vec![ex], dims, rows: vec![vec![50., 6., 10.], vec![70., 8., 5.]] }));
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 3);
+    vol(&d, PI * (4. * 10. + 9. * 10. + 16. * 5.));
+}
+fn face(x: f64, y: f64, z: f64, n: DVec3) -> FaceRef { FaceRef { point: DVec3::new(x, y, z), normal: n, radius: 0. } }
+/// Face Fillet: where the top meets one side, as a fillet of that edge.
+#[test] fn face_fillet() {
+    let (mut d, _) = block();
+    let more = FilletMore { kind: FilletKind::Face, faces2: vec![face(0., 10., 5., DVec3::Y)], ..Default::default() };
+    d.add_feature(FeatureKind::Fillet { radius: 2., edges: vec![], faces: vec![top()], more });
+    vol(&d, 8000. - (4. - PI) * 40.);
+}
+/// Full Round: a rib 4 wide gets a half round top of radius 2.
+#[test] fn full_round_fillet() {
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, rect(-20., -2., 20., 2.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let more = FilletMore { kind: FilletKind::FullRound, faces2: vec![face(0., 2., 5., DVec3::Y)], center: vec![face(0., 0., 10., DVec3::Z)], ..Default::default() };
+    d.add_feature(FeatureKind::Fillet { radius: 1., edges: vec![], faces: vec![face(0., -2., 5., -DVec3::Y)], more });
+    let v = build(&d).volume;
+    assert!((v - 40. * (32. + 2. * PI)).abs() < 0.5, "volume {v}");
+}
+/// Cavity: the design body, 10 % larger, out of the mold; the design stays.
+#[test] fn cavity() {
+    let (mut d, _) = block();
+    let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 2., flip: false });
+    let s = sketch(&mut d, circle(0., 0., 3.), PlaneRef::Feature(plane));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 5., merge: false, ..Default::default() } });
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 2);
+    let big = (0..2).max_by(|a, b| o.bodies[*a].volume.total_cmp(&o.bodies[*b].volume)).unwrap();
+    let (mold, design) = (body_mark(&o, big), body_mark(&o, 1 - big));
+    d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::Cavity { target: Some(mold), tools: vec![design], scale_pct: 10., about_center: true }));
+    vol(&d, 8000. - 45. * PI * 1.331 + 45. * PI);
+}
+fn line_sketch(d: &mut Document, a: (f64, f64), b: (f64, f64)) -> FeatureId {
+    let mut s = Sketch::new();
+    let (p, q) = (s.add_point(DVec2::new(a.0, a.1)), s.add_point(DVec2::new(b.0, b.1)));
+    s.add_line(p, q, false);
+    sketch(d, s, PlaneRef::Std(StdPlane::Front))
+}
+/// A round bar swept along a path of 30.
+fn swept_on(d: &mut Document, path: FeatureId) {
+    let prof = sketch(d, circle(0., 0., 1.), PlaneRef::Std(StdPlane::Right));
+    d.add_feature(FeatureKind::Sweep { profile: prof, path, cut: false });
+    let v = build(d).volume;
+    assert!((v - 30. * PI).abs() < 0.05, "volume {v}");
+}
+#[test] fn curve_through_reference_points() {
+    use mendy_document::extra::{Extra, PointRef};
+    let mut d = Document::new("t");
+    let c = d.add_feature(FeatureKind::Extra(Extra::CurveRefs { points: vec![PointRef::Origin, PointRef::At(DVec3::new(30., 0., 0.))], closed: false }));
+    swept_on(&mut d, c);
+}
+/// Composite Curve from two sketches, one drawn the other way.
+#[test] fn composite_curve() {
+    let mut d = Document::new("t");
+    let a = line_sketch(&mut d, (0., 0.), (15., 0.));
+    let b = line_sketch(&mut d, (30., 0.), (15., 0.));
+    let c = d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::Composite { curves: vec![a, b], edges: vec![] }));
+    swept_on(&mut d, c);
+}
+/// Boundary Boss: from a circle of 10 to one of 5, 30 up: a frustum.
+#[test] fn boundary_boss() {
+    let mut d = Document::new("t");
+    let a = sketch(&mut d, circle(0., 0., 10.), PlaneRef::Std(StdPlane::Front));
+    let p = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 30., flip: false });
+    let b = sketch(&mut d, circle(0., 0., 5.), PlaneRef::Feature(p));
+    d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::Boundary { one: vec![a, b], two: vec![], cut: false }));
+    let v = build(&d).volume;
+    assert!((v - PI * 30. / 3. * (100. + 50. + 25.)).abs() < 1., "volume {v}");
+}
+/// Intersect: two bodies make three regions; the shared one left out.
+#[test] fn intersect_regions() {
+    use mendy_document::extra::Extra;
+    let (mut d, _) = block();
+    let s = sketch(&mut d, rect(0., -5., 30., 5.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { merge: false, ..Default::default() } });
+    let o = build(&d);
+    let picks = vec![body_mark(&o, 0), body_mark(&o, 1)];
+    let x = d.add_feature(FeatureKind::Extra(Extra::Intersect { picks: picks.clone(), planes: vec![], exclude: vec![], merge: true, consume: true }));
+    vol(&d, 9000.);
+    if let Some(FeatureKind::Extra(Extra::Intersect { exclude, .. })) = d.get_mut(x).map(|f| &mut f.kind) { exclude.push(0); }
+    vol(&d, 7000.);
+    // A body and a plane: two halves, one kept.
+    let (mut d, _) = block();
+    let a = body_mark(&build(&d), 0);
+    d.add_feature(FeatureKind::Extra(Extra::Intersect { picks: vec![a], planes: vec![PlaneRef::Std(StdPlane::Right)], exclude: vec![1], merge: true, consume: true }));
+    vol(&d, 4000.);
+}
+/// Insert Part, moved; Mirror Part, about the Right plane.
+#[test] fn insert_and_mirror_part() {
+    use mendy_document::extra::Extra;
+    let mut src = Document::new("src");
+    let s = sketch(&mut src, rect(5., 0., 25., 10.), PlaneRef::Std(StdPlane::Front));
+    src.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let part = std::sync::Arc::new(src);
+    for (mirror, at, lo_x) in [(None, DVec3::new(100., 0., 0.), 105.), (Some([DVec3::ZERO, DVec3::X]), DVec3::ZERO, -25.)] {
+        let mut d = Document::new("t");
+        d.add_feature(FeatureKind::Extra(Extra::InsertPart { part: part.clone(), path: None, at, angles_deg: DVec3::ZERO, mirror, surfaces: true }));
+        let o = build(&d);
+        assert!((o.volume - 2000.).abs() < 1e-3, "volume {}", o.volume);
+        let (lo, _) = o.bbox.unwrap();
+        assert!((lo.x - lo_x).abs() < 1e-3, "{lo:?}");
+    }
+}
+/// Weld Bead: a wall standing on a plate, as separate bodies, welded where
+/// one side of the wall meets the top of the plate.
+#[test] fn weld_bead() {
+    let (mut d, _) = block();
+    let p = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 10., flip: false });
+    let s = sketch(&mut d, rect(-20., -10., -15., 10.), PlaneRef::Feature(p));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 20., merge: false, ..Default::default() } });
+    let wall = face(-15., 0., 20., DVec3::X);
+    d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::WeldBead { faces1: vec![wall], faces2: vec![top()], size: 4. }));
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 3);
+    assert!((o.volume - (8000. + 2000. + 8. * 20.)).abs() < 1e-3, "volume {}", o.volume);
 }

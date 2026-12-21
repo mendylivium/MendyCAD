@@ -71,7 +71,7 @@ fn sheet(o: &BuildOutput) -> BodyMark { let b = o.bodies.iter().find(|b| b.surfa
     near(area(&out(&c)), 5600., 1e-6);
     for features in [vec![], vec![id]] {
         let mut m = one.clone();
-        m.add_feature(FeatureKind::Mirror { features, plane: PlaneRef::Std(StdPlane::Right), alone: false });
+        m.add_feature(FeatureKind::Mirror { features, plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
         assert_eq!(out(&m).bodies.iter().filter(|b| b.surface).count(), 2);
     }
     let mut k = Kernel::new();

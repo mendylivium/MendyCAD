@@ -50,7 +50,7 @@ fn main() {
     s.solve();
     let s3 = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
     let boss = doc.add_feature(FeatureKind::Extrude { sketch: s3, cut: false, params: ExtrudeParams { depth: 20.0, ..Default::default() } });
-    doc.add_feature(FeatureKind::Mirror { features: vec![boss], plane: PlaneRef::Std(StdPlane::Front), alone: false });
+    doc.add_feature(FeatureKind::Mirror { features: vec![boss], plane: PlaneRef::Std(StdPlane::Front), alone: false, bodies: vec![] });
     std::fs::write(&out, doc.to_json()).unwrap();
     println!("wrote {out}");
 }

@@ -127,7 +127,7 @@ fn kinds(pick: Pick) -> Option<&'static [&'static str]> {
     match pick {
         Pick::Part => Some(&["mendy", "mendyasm", "mendydrw"]),
         Pick::Component => Some(&["mendy", "mendyasm"]),
-        Pick::Press | Pick::Compare => Some(&["mendy"]),
+        Pick::Press | Pick::Compare | Pick::InsertPart => Some(&["mendy"]),
         _ => None,
     }
 }

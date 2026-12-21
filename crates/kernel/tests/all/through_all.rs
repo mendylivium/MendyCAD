@@ -107,7 +107,7 @@ fn a_hole_and_its_copies() {
     let sketch = d.add_feature(FeatureKind::Sketch { plane: top(), sketch: s });
     let h = d.add_feature(FeatureKind::Hole { sketch, params: HoleParams { diameter: 6., through_all: true, kind: HoleType::Simple, ..Default::default() } });
     let p = d.add_feature(FeatureKind::LinearPattern { features: vec![h], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 20., count: 3, dir2: None, more: Default::default() });
-    let m = d.add_feature(FeatureKind::Mirror { features: vec![h], plane: PlaneRef::Std(StdPlane::Right), alone: false });
+    let m = d.add_feature(FeatureKind::Mirror { features: vec![h], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
     let k = build(&d, 20000. - 4. * 90. * PI);
     for id in [h, p, m] {
         near(shown(&k, id), 0., 10.);

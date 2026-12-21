@@ -226,6 +226,31 @@ pub struct FilletMore {
     /// is the edge's own radius.
     #[serde(default)]
     pub end_radius: Option<f64>,
+    /// Fillet Type: constant size on edges, between two sets of faces, or
+    /// a full round over a center face.
+    #[serde(default, skip_serializing_if = "FilletKind::is_constant")]
+    pub kind: FilletKind,
+    /// Face Fillet: the second face set (the first is the feature's faces);
+    /// Full Round: the second side face set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces2: Vec<FaceRef>,
+    /// Full Round: the center face set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub center: Vec<FaceRef>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FilletKind {
+    #[default]
+    Constant,
+    Face,
+    FullRound,
+}
+
+impl FilletKind {
+    pub fn is_constant(&self) -> bool {
+        *self == FilletKind::Constant
+    }
 }
 
 impl FilletMore {
@@ -344,19 +369,63 @@ impl LoftMore {
     }
 }
 
-/// Pattern parameters beyond the counts: instances to skip.
+/// Pattern parameters beyond the counts, as in SolidWorks.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct PatternMore {
     /// Instances left out, as (step in direction 1, step in direction 2),
-    /// the seed being (0, 0). For circular patterns the second is 0.
+    /// the seed being (0, 0). For circular patterns the second is 0, or 1
+    /// for the instances of Direction 2.
     #[serde(default)]
     pub skip: Vec<(u32, u32)>,
+    /// Bodies to Pattern: each copy is a body of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<BodyMark>,
+    /// Linear, Direction 2: Pattern seed only, not the instances of
+    /// Direction 1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seed_only: bool,
+    /// Linear: Up to reference, for Direction 1 and 2: the instances reach
+    /// as far as a plane or a flat face, the spacing following.
+    #[serde(default, skip_serializing_if = "no_reach")]
+    pub reach: [Option<Reach>; 2],
+    /// Circular: Direction 2, the other way round the axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round2: Option<Round2>,
 }
 
 impl PatternMore {
     pub fn is_plain(&self) -> bool {
-        self.skip.is_empty()
+        *self == Self::default()
     }
+}
+
+/// Up to reference: the last instance this far short of a plane or a flat
+/// face, measured from the middle of what is patterned.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Reach {
+    /// None until a plane or face is picked.
+    #[serde(default)]
+    pub to: Option<PlaneRef>,
+    /// Offset distance, back from the reference.
+    #[serde(default)]
+    pub offset: f64,
+    /// Reverse offset: beyond the reference.
+    #[serde(default)]
+    pub flip: bool,
+}
+
+/// Circular Direction 2: instances the other way round the axis.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Round2 {
+    pub angle_deg: f64,
+    pub count: u32,
+    pub equal_spacing: bool,
+    /// Symmetric: as Direction 1, mirrored.
+    pub symmetric: bool,
+}
+
+fn no_reach(r: &[Option<Reach>; 2]) -> bool {
+    r.iter().all(Option::is_none)
 }
 
 /// Revolve parameters of SolidWorks beyond one direction.
@@ -565,6 +634,9 @@ pub enum FeatureKind {
         /// ones there were, which makes the part its own opposite hand.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
+        /// Bodies to Mirror: these as they are, besides the features.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bodies: Vec<BodyMark>,
     },
     LinearPattern {
         features: Vec<FeatureId>,
@@ -665,7 +737,7 @@ impl FeatureKind {
         match self {
             FeatureKind::Extrude { .. } | FeatureKind::Revolve { .. } | FeatureKind::Hole { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => true,
             FeatureKind::Mirror { .. } | FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } => true,
-            FeatureKind::Extra(e) => matches!(e, Extra::Rib { .. } | Extra::Thread { .. } | Extra::SketchPattern { .. } | Extra::CurvePattern { .. } | Extra::FillPattern { .. }),
+            FeatureKind::Extra(e) => matches!(e, Extra::Rib { .. } | Extra::Thread { .. } | Extra::SketchPattern { .. } | Extra::CurvePattern { .. } | Extra::FillPattern { .. } | Extra::Boundary { .. }),
             _ => false,
         }
     }

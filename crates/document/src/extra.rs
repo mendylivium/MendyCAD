@@ -70,10 +70,11 @@ pub enum SurfOp {
     CutWith,
     ThickenCut,
     Freeform,
+    Radiate,
 }
 
 impl SurfOp {
-    pub const ALL: [SurfOp; 17] = [SurfOp::Revolve, SurfOp::Sweep, SurfOp::Loft, SurfOp::Boundary, SurfOp::Fill, SurfOp::Planar, SurfOp::Offset, SurfOp::Ruled, SurfOp::Knit, SurfOp::Extend, SurfOp::Trim, SurfOp::Untrim, SurfOp::MidSurface, SurfOp::ReplaceFace, SurfOp::CutWith, SurfOp::ThickenCut, SurfOp::Freeform];
+    pub const ALL: [SurfOp; 18] = [SurfOp::Revolve, SurfOp::Sweep, SurfOp::Loft, SurfOp::Boundary, SurfOp::Fill, SurfOp::Planar, SurfOp::Offset, SurfOp::Ruled, SurfOp::Knit, SurfOp::Extend, SurfOp::Trim, SurfOp::Untrim, SurfOp::MidSurface, SurfOp::ReplaceFace, SurfOp::CutWith, SurfOp::ThickenCut, SurfOp::Freeform, SurfOp::Radiate];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -94,12 +95,13 @@ impl SurfOp {
             SurfOp::CutWith => "SurfaceCut",
             SurfOp::ThickenCut => "Thicken Cut",
             SurfOp::Freeform => "Freeform",
+            SurfOp::Radiate => "Radiate Surface",
         }
     }
 
     /// Does it make a surface of its own, that can be repeated?
     pub fn makes(self) -> bool {
-        matches!(self, SurfOp::Revolve | SurfOp::Sweep | SurfOp::Loft | SurfOp::Boundary | SurfOp::Fill | SurfOp::Planar | SurfOp::Offset | SurfOp::Ruled | SurfOp::MidSurface)
+        matches!(self, SurfOp::Revolve | SurfOp::Sweep | SurfOp::Loft | SurfOp::Boundary | SurfOp::Fill | SurfOp::Planar | SurfOp::Offset | SurfOp::Ruled | SurfOp::MidSurface | SurfOp::Radiate)
     }
 
     /// Its selection boxes: what they take, a title, and a hint.
@@ -113,6 +115,7 @@ impl SurfOp {
             SurfOp::Planar => &[(Pick::Sketches, "Bounding Entities", "Closed sketches"), (Pick::Edges, "Edges", "Or edges that form a loop in one plane")],
             SurfOp::Offset => &[(Pick::Faces, "Faces", "Click the faces to offset")],
             SurfOp::Ruled => &[(Pick::Edges, "Edges", "Click edges of a body"), (Pick::Plane, "Reference Plane", "Only for Perpendicular to Plane")],
+            SurfOp::Radiate => &[(Pick::Plane, "Reference Plane", "A plane the surface lies parallel to"), (Pick::Edges, "Edges to Radiate", "Click edges that lie parallel to the plane")],
             SurfOp::Knit => &[(Pick::Surfaces, "Surfaces", "Click the surfaces to join")],
             SurfOp::Extend => &[(Pick::Edges, "Edges", "Click open edges of a surface")],
             SurfOp::Trim => &[(Pick::Surfaces, "Surfaces to Trim", "Click the surfaces"), (Pick::Tools, "Trim Tool", "A surface or a body"), (Pick::Plane, "Plane", "Or a plane"), (Pick::Sketch, "Sketch", "Or a sketch, as seen along its normal")],
@@ -228,7 +231,7 @@ impl Surf {
     pub fn value_name(&self) -> Option<&'static str> {
         match self.op {
             SurfOp::Revolve => Some("Angle"),
-            SurfOp::Offset | SurfOp::Ruled | SurfOp::Extend => Some("Distance"),
+            SurfOp::Offset | SurfOp::Ruled | SurfOp::Extend | SurfOp::Radiate => Some("Distance"),
             SurfOp::Knit => Some("Tolerance"),
             SurfOp::Fill => Some("Height"),
             SurfOp::MidSurface => Some("Position"),
@@ -245,6 +248,7 @@ impl Surf {
             SurfOp::Boundary => self.sketches.len() < 2,
             SurfOp::Fill | SurfOp::Planar => self.edges.is_empty() && self.sketches.is_empty(),
             SurfOp::Ruled => self.edges.is_empty() || (self.mode == 2 && self.plane.is_none()),
+            SurfOp::Radiate => self.edges.is_empty() || self.plane.is_none(),
             SurfOp::Extend => self.edges.is_empty(),
             SurfOp::Offset | SurfOp::Untrim | SurfOp::Freeform => self.faces.is_empty(),
             SurfOp::MidSurface => self.faces.len() != 2,
@@ -357,6 +361,18 @@ pub enum ExtraKind {
     SweptFlange,
     ClosedCorner,
     ConvertSheet,
+    TablePattern,
+    VariablePattern,
+    Cavity,
+    CurveRefs,
+    Composite,
+    BoundaryBoss,
+    BoundaryCut,
+    Intersect,
+    Hem,
+    InsertPart,
+    MirrorPart,
+    WeldBead,
 }
 
 /// How Move Face moves the faces.
@@ -430,9 +446,9 @@ pub enum Extra {
     /// Cut thread starting at a circular edge.
     Thread { edge: Option<EdgeRef>, pitch: f64, length: f64, reverse: bool, left_hand: bool },
     /// Copies of features at the points of a sketch.
-    SketchPattern { features: Vec<FeatureId>, sketch: FeatureId },
+    SketchPattern { features: Vec<FeatureId>, sketch: FeatureId, #[serde(default, skip_serializing_if = "Vec::is_empty")] bodies: Vec<BodyMark> },
     /// Copies of features spaced along a sketch chain.
-    CurvePattern { features: Vec<FeatureId>, sketch: FeatureId, count: f64 },
+    CurvePattern { features: Vec<FeatureId>, sketch: FeatureId, count: f64, #[serde(default, skip_serializing_if = "Vec::is_empty")] bodies: Vec<BodyMark> },
     /// Axis of a cylinder or edge, or where two planes cross.
     Axis { along: Option<AxisRef>, planes: [Option<PlaneRef>; 2] },
     PlaneAngle { base: Option<PlaneRef>, axis: Option<AxisRef>, angle_deg: f64 },
@@ -656,6 +672,64 @@ pub enum Extra {
     /// shelled box): the wall of the fixed face stays, sharp corners between
     /// walls become bends, and other corners are ripped `gap` wide.
     ConvertSheet { face: Option<FaceRef>, radius: f64, k: f64, gap: f64 },
+    /// Copies of features and bodies at the X Y points of a table, in a
+    /// coordinate system (the part origin when there is none). The points
+    /// are where the middle of the seed goes; the seed itself is not listed.
+    TablePattern {
+        features: Vec<FeatureId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        bodies: Vec<BodyMark>,
+        coords: Option<FeatureId>,
+        points: Vec<[f64; 2]>,
+    },
+    /// Copies of features, each built again with its own values of the
+    /// seed's dimensions: a row of `values` per instance, a value per
+    /// dimension of `dims`.
+    VariablePattern { features: Vec<FeatureId>, dims: Vec<crate::equation::DimKey>, rows: Vec<Vec<f64>> },
+    /// A mold: the design bodies, grown by a percentage for shrinkage, taken
+    /// out of the mold body. The design bodies stay.
+    Cavity { target: Option<BodyMark>, tools: Vec<BodyMark>, scale_pct: f64, about_center: bool },
+    /// Curve Through Reference Points: a smooth curve through sketch points,
+    /// vertices and reference points.
+    CurveRefs { points: Vec<PointRef>, closed: bool },
+    /// One curve from sketches, curves and edges that join end to end.
+    Composite { curves: Vec<FeatureId>, edges: Vec<EdgeRef> },
+    /// Boundary Boss/Base or Boundary Cut: through the profiles of
+    /// Direction 1, following the curves of Direction 2.
+    Boundary { one: Vec<FeatureId>, two: Vec<FeatureId>, cut: bool },
+    /// Intersect: the picked solids, surfaces and planes divide space into
+    /// regions; all but the excluded ones (by their number) are kept.
+    Intersect {
+        picks: Vec<BodyMark>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        planes: Vec<PlaneRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<usize>,
+        merge: bool,
+        consume: bool,
+    },
+    /// Sheet metal: the edge folded back on the sheet, closed (flat on it)
+    /// or open (`gap` from it).
+    Hem { edges: Vec<EdgeRef>, open: bool, length: f64, gap: f64, place: FlangePlace, reverse: bool },
+    /// Insert Part: the bodies of another part, linked to its file, turned
+    /// about the origin by `angles_deg` (X, then Y, then Z) and moved by `at`;
+    /// Mirror Part: first mirrored about a plane (a point and its normal).
+    InsertPart {
+        #[serde(with = "crate::assembly::shared")]
+        part: std::sync::Arc<crate::document::Document>,
+        path: Option<String>,
+        #[serde(default)]
+        at: DVec3,
+        #[serde(default)]
+        angles_deg: DVec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<[DVec3; 2]>,
+        #[serde(default)]
+        surfaces: bool,
+    },
+    /// Weld Bead: a fillet weld of leg `size` along each inside corner where
+    /// a face of the first set meets one of the second, a body of its own.
+    WeldBead { faces1: Vec<FaceRef>, faces2: Vec<FaceRef>, size: f64 },
 }
 
 /// The chains of a 3D sketch, each a list of points.
@@ -740,6 +814,18 @@ impl ExtraKind {
             ExtraKind::SweptFlange => "Swept Flange",
             ExtraKind::ClosedCorner => "Closed Corner",
             ExtraKind::ConvertSheet => "Convert to Sheet Metal",
+            ExtraKind::TablePattern => "Table Driven Pattern",
+            ExtraKind::VariablePattern => "Variable Pattern",
+            ExtraKind::Cavity => "Cavity",
+            ExtraKind::CurveRefs => "Curve Through Reference Points",
+            ExtraKind::Composite => "Composite Curve",
+            ExtraKind::BoundaryBoss => "Boundary Boss/Base",
+            ExtraKind::BoundaryCut => "Boundary Cut",
+            ExtraKind::Intersect => "Intersect",
+            ExtraKind::Hem => "Hem",
+            ExtraKind::InsertPart => "Insert Part",
+            ExtraKind::WeldBead => "Weld Bead",
+            ExtraKind::MirrorPart => "Mirror Part",
         }
     }
 
@@ -751,8 +837,8 @@ impl ExtraKind {
             ExtraKind::Scale => Extra::Scale { bodies: vec![], factor: 1.05, about_center: true, each: None },
             ExtraKind::Rib => Extra::Rib { sketch: NONE, thickness: 5.0, flip: false },
             ExtraKind::Thread => Extra::Thread { edge: None, pitch: 1.5, length: 10.0, reverse: false, left_hand: false },
-            ExtraKind::SketchPattern => Extra::SketchPattern { features: vec![], sketch: NONE },
-            ExtraKind::CurvePattern => Extra::CurvePattern { features: vec![], sketch: NONE, count: 4.0 },
+            ExtraKind::SketchPattern => Extra::SketchPattern { features: vec![], sketch: NONE, bodies: vec![] },
+            ExtraKind::CurvePattern => Extra::CurvePattern { features: vec![], sketch: NONE, count: 4.0, bodies: vec![] },
             ExtraKind::Axis => Extra::Axis { along: None, planes: [None, None] },
             ExtraKind::PlaneAngle => Extra::PlaneAngle { base: None, axis: None, angle_deg: 45.0 },
             ExtraKind::PlaneMid => Extra::PlaneMid { a: None, b: None },
@@ -798,6 +884,18 @@ impl ExtraKind {
             ExtraKind::TabSlot => Extra::TabSlot { edge: None, face: None, count: 2.0, length: 10.0, height: 0.0, clearance: 0.1, through: true },
             ExtraKind::SweptFlange => Extra::SweptFlange { sketch: NONE, edges: vec![], radius: None, place: FlangePlace::MaterialInside, reverse: false },
             ExtraKind::ClosedCorner => Extra::ClosedCorner { faces: vec![], gap: 0.1 },
+            ExtraKind::TablePattern => Extra::TablePattern { features: vec![], bodies: vec![], coords: None, points: vec![] },
+            ExtraKind::VariablePattern => Extra::VariablePattern { features: vec![], dims: vec![], rows: vec![] },
+            ExtraKind::Cavity => Extra::Cavity { target: None, tools: vec![], scale_pct: 0.0, about_center: true },
+            ExtraKind::CurveRefs => Extra::CurveRefs { points: vec![], closed: false },
+            ExtraKind::Composite => Extra::Composite { curves: vec![], edges: vec![] },
+            ExtraKind::BoundaryBoss => Extra::Boundary { one: vec![], two: vec![], cut: false },
+            ExtraKind::BoundaryCut => Extra::Boundary { one: vec![], two: vec![], cut: true },
+            ExtraKind::WeldBead => Extra::WeldBead { faces1: vec![], faces2: vec![], size: 3.0 },
+            ExtraKind::InsertPart => Extra::InsertPart { part: Default::default(), path: None, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: None, surfaces: true },
+            ExtraKind::MirrorPart => Extra::InsertPart { part: Default::default(), path: None, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: Some([DVec3::ZERO, DVec3::X]), surfaces: true },
+            ExtraKind::Hem => Extra::Hem { edges: vec![], open: false, length: 10.0, gap: 1.0, place: FlangePlace::MaterialInside, reverse: false },
+            ExtraKind::Intersect => Extra::Intersect { picks: vec![], planes: vec![], exclude: vec![], merge: true, consume: true },
             ExtraKind::ConvertSheet => Extra::ConvertSheet { face: None, radius: 1.0, k: 0.5, gap: 0.1 },
         }
     }
@@ -861,6 +959,17 @@ impl Extra {
             Extra::TabSlot { .. } => ExtraKind::TabSlot,
             Extra::SweptFlange { .. } => ExtraKind::SweptFlange,
             Extra::ClosedCorner { .. } => ExtraKind::ClosedCorner,
+            Extra::TablePattern { .. } => ExtraKind::TablePattern,
+            Extra::VariablePattern { .. } => ExtraKind::VariablePattern,
+            Extra::Cavity { .. } => ExtraKind::Cavity,
+            Extra::CurveRefs { .. } => ExtraKind::CurveRefs,
+            Extra::Composite { .. } => ExtraKind::Composite,
+            Extra::Boundary { cut: false, .. } => ExtraKind::BoundaryBoss,
+            Extra::Boundary { cut: true, .. } => ExtraKind::BoundaryCut,
+            Extra::Intersect { .. } => ExtraKind::Intersect,
+            Extra::Hem { .. } => ExtraKind::Hem,
+            Extra::InsertPart { .. } => ExtraKind::InsertPart,
+            Extra::WeldBead { .. } => ExtraKind::WeldBead,
             Extra::ConvertSheet { .. } => ExtraKind::ConvertSheet,
         }
     }
@@ -891,6 +1000,14 @@ impl Extra {
             Extra::TabSlot { .. } => "Tab",
             Extra::SweptFlange { .. } => "Swept Flange",
             Extra::ConvertSheet { .. } => "Convert-Solid",
+            Extra::TablePattern { .. } => "TPattern",
+            Extra::VariablePattern { .. } => "VarPattern",
+            Extra::CurveRefs { .. } => "Curve",
+            Extra::Composite { .. } => "CompCurve",
+            Extra::Boundary { cut: false, .. } => "Boundary-Base",
+            Extra::Boundary { cut: true, .. } => "Boundary-Cut",
+            Extra::InsertPart { mirror: Some(_), .. } => "Mirror",
+            Extra::InsertPart { .. } => "Part",
             other => other.kind().label(),
         }
     }
@@ -901,6 +1018,7 @@ impl Extra {
             Extra::SplitLine { sketch, .. } | Extra::ProjectedCurve { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::Member { sketches, .. } => sketches.clone(),
+            Extra::Boundary { one, two, .. } => one.iter().chain(two).copied().collect(),
             Extra::LoftedBend { from, to, .. } => [*from, *to].into_iter().filter(|s| *s != NONE).collect(),
             _ => vec![],
         }
@@ -923,6 +1041,16 @@ impl Extra {
                 plane(b);
             }
             Extra::PlaneNormal { curve, .. } => out.push(*curve),
+            Extra::TablePattern { coords: Some(id), .. } => out.push(*id),
+            Extra::Intersect { planes, .. } => planes.iter().for_each(|p| plane(&Some(*p))),
+            Extra::Composite { curves, .. } => out.extend(curves.iter().copied()),
+            Extra::CurveRefs { points, .. } => {
+                for p in points {
+                    if let PointRef::Feature(id) | PointRef::Sketch(id, _) = p {
+                        out.push(*id);
+                    }
+                }
+            }
             Extra::Draft { neutral, .. } | Extra::TrimExtend { boundary: neutral, .. } => plane(neutral),
             Extra::PlaneThrough { refs, .. } => {
                 for r in refs {
@@ -960,7 +1088,7 @@ impl Extra {
 
     pub fn features_mut(&mut self) -> Option<&mut Vec<FeatureId>> {
         match self {
-            Extra::SketchPattern { features, .. } | Extra::CurvePattern { features, .. } | Extra::FillPattern { features, .. } => Some(features),
+            Extra::SketchPattern { features, .. } | Extra::CurvePattern { features, .. } | Extra::FillPattern { features, .. } | Extra::TablePattern { features, .. } | Extra::VariablePattern { features, .. } => Some(features),
             _ => None,
         }
     }
@@ -975,7 +1103,7 @@ impl Extra {
     }
 
     pub fn is_curve(&self) -> bool {
-        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. } | Extra::Sketch3d { .. } | Extra::ProjectedCurve { .. })
+        matches!(self, Extra::Curve { .. } | Extra::TaperHelix { .. } | Extra::Sketch3d { .. } | Extra::ProjectedCurve { .. } | Extra::CurveRefs { .. } | Extra::Composite { .. })
     }
 
     /// Values equations can drive, with their names.
@@ -989,6 +1117,10 @@ impl Extra {
             Extra::Rib { thickness, .. } => vec![("Thickness", thickness)],
             Extra::Thread { pitch, length, .. } => vec![("Pitch", pitch), ("Length", length)],
             Extra::CurvePattern { count, .. } => vec![("Instances", count)],
+            Extra::Cavity { scale_pct, .. } => vec![("Scale", scale_pct)],
+            Extra::Hem { length, gap, .. } => vec![("Length", length), ("Gap Distance", gap)],
+            Extra::WeldBead { size, .. } => vec![("Bead Size", size)],
+            Extra::InsertPart { at, angles_deg, .. } => vec![("X", &mut at.x), ("Y", &mut at.y), ("Z", &mut at.z), ("Angle X", &mut angles_deg.x), ("Angle Y", &mut angles_deg.y), ("Angle Z", &mut angles_deg.z)],
             Extra::PlaneAngle { angle_deg, .. } => vec![("Angle", angle_deg)],
             Extra::TaperHelix { pitch, revolutions, taper_deg, .. } => vec![("Pitch", pitch), ("Revolutions", revolutions), ("Taper", taper_deg)],
             Extra::FillPattern { size, sides, depth, spacing, loop_spacing, stagger_deg, angle_deg, margin, .. } => vec![("Size", size), ("Sides", sides), ("Depth", depth), ("Spacing", spacing), ("Loop Spacing", loop_spacing), ("Stagger Angle", stagger_deg), ("Angle", angle_deg), ("Margins", margin)],
@@ -1080,6 +1212,9 @@ impl Extra {
             Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::Deform { bodies, .. } | Extra::TrimExtend { bodies, .. } => bodies.clone(),
             Extra::Surf(s) => s.bodies.iter().chain(&s.tools).copied().collect(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
+            Extra::Cavity { target, tools, .. } => target.iter().chain(tools).copied().collect(),
+            Extra::Intersect { picks, .. } => picks.clone(),
+            Extra::SketchPattern { bodies, .. } | Extra::CurvePattern { bodies, .. } | Extra::TablePattern { bodies, .. } => bodies.clone(),
             _ => vec![],
         }
     }
@@ -1090,6 +1225,7 @@ impl Extra {
             Extra::EdgeFlange { edges, .. } | Extra::SweptFlange { edges, .. } => edges.clone(),
             Extra::TabSlot { edge, .. } => edge.iter().copied().collect(),
             Extra::Surf(s) => s.edges.clone(),
+            Extra::Composite { edges, .. } | Extra::Hem { edges, .. } => edges.clone(),
             Extra::RefPoint { at: Some(PointRef::Edge(e, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Edge(e, _)), .. } => vec![*e],
             Extra::Deform { point, dir, .. } => {
                 let mut v: Vec<EdgeRef> = vec![];
@@ -1112,6 +1248,7 @@ impl Extra {
 
     pub fn faces(&self) -> Vec<crate::document::FaceRef> {
         match self {
+            Extra::WeldBead { faces1, faces2, .. } => return faces1.iter().chain(faces2).copied().collect(),
             Extra::DeleteFace { faces, .. } | Extra::Indent { faces, .. } | Extra::SplitLine { faces, .. } | Extra::ProjectedCurve { faces, .. } => return faces.clone(),
             Extra::MoveFace { faces, axis, .. } => return faces.iter().copied().chain(if let Some(AxisRef::Face(f)) = axis { Some(*f) } else { None }).collect(),
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
@@ -1170,7 +1307,7 @@ impl Extra {
             Extra::Surf(s) => s.unfinished(),
             Extra::Rib { sketch, .. } | Extra::TaperHelix { sketch, .. } => *sketch == NONE,
             Extra::Thread { edge, .. } => edge.is_none(),
-            Extra::SketchPattern { features, sketch } | Extra::CurvePattern { features, sketch, .. } => features.is_empty() || *sketch == NONE,
+            Extra::SketchPattern { features, sketch, bodies } | Extra::CurvePattern { features, sketch, bodies, .. } => (features.is_empty() && bodies.is_empty()) || *sketch == NONE,
             Extra::Axis { along, planes } => along.is_none() && planes.iter().any(|p| p.is_none()),
             Extra::PlaneAngle { base, axis, .. } => base.is_none() || axis.is_none(),
             Extra::PlaneMid { a, b } => a.is_none() || b.is_none(),
@@ -1203,6 +1340,16 @@ impl Extra {
             Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => faces.is_empty(),
             Extra::TabSlot { edge, face, .. } => edge.is_none() || face.is_none(),
             Extra::SweptFlange { sketch, edges, .. } => *sketch == NONE || edges.is_empty(),
+            Extra::TablePattern { features, bodies, points, .. } => (features.is_empty() && bodies.is_empty()) || points.is_empty(),
+            Extra::VariablePattern { features, dims, rows } => features.is_empty() || dims.is_empty() || rows.is_empty(),
+            Extra::Cavity { target, tools, .. } => target.is_none() || tools.is_empty(),
+            Extra::CurveRefs { points, closed } => points.len() < if *closed { 3 } else { 2 },
+            Extra::Composite { curves, edges } => curves.len() + edges.len() < 1,
+            Extra::Boundary { one, .. } => one.len() < 2,
+            Extra::Intersect { picks, planes, .. } => picks.len() + planes.len() < 2,
+            Extra::Hem { edges, .. } => edges.is_empty(),
+            Extra::InsertPart { part, .. } => part.features.is_empty(),
+            Extra::WeldBead { faces1, faces2, .. } => faces1.is_empty() || faces2.is_empty(),
         }
     }
 }

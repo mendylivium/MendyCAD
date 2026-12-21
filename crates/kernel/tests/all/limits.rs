@@ -51,7 +51,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         let e = edge(&out(&d), DVec3::new(x0 + 30., 40., 2.));
         x(&mut d, flange(vec![e]));
         let one = flat(&d).volume;
-        d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: false });
+        d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
         let o = out(&d);
         assert_eq!(o.solid_count, if x0 > 1. { 2 } else { 1 });
         let f = flat(&d);

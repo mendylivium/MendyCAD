@@ -378,6 +378,11 @@ pub enum PmFocus {
     Idle,
     /// Areas of the sketch, for Selected Contours.
     Contours,
+    /// Up to reference of a linear pattern, by direction.
+    Reach(u8),
+    /// Face sets of a Face or Full Round Fillet: 0 the first (or Side Face
+    /// Set 1), 1 the second (or Side Face Set 2), 2 the Center Face Set.
+    FaceSet(u8),
 }
 
 #[derive(Clone, Debug)]

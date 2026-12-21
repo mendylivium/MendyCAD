@@ -125,7 +125,7 @@ fn features_on_letters_stay_sound() {
         let one = base - build(&d).volume;
         d.add_feature(FeatureKind::LinearPattern { features: vec![e], dir: AxisRef::Std(StdAxis::Y), reverse: true, spacing: 25.0, count: 3, dir2: None, more: Default::default() });
         check("pattern", &d, Some((base - 3.0 * one, one * 0.05)));
-        d.add_feature(FeatureKind::Mirror { features: vec![e], plane: PlaneRef::Std(StdPlane::Top), alone: false });
+        d.add_feature(FeatureKind::Mirror { features: vec![e], plane: PlaneRef::Std(StdPlane::Top), alone: false, bodies: vec![] });
         check("mirror", &d, Some((base - 4.0 * one, one * 0.05)));
     }
     // Wrapped onto a flat face and onto a cone.

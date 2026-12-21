@@ -411,6 +411,18 @@ pub fn navigate(
     // never enters the model.
     // 3D Printing has its own, on at first.
     let perspective = cad.print.as_ref().filter(|w| w.open).map_or(cad.perspective, |w| w.perspective);
+    // Without perspective, sliding the target along the view changes
+    // nothing that is seen; kept level with the middle of the model, panning,
+    // zooming at the cursor and turning about a far point can never carry the
+    // model out of the depth that is drawn (where it vanished until Previous
+    // View).
+    if !perspective && middle.is_finite() {
+        let f = cam.forward();
+        let off = (cam.target - middle).dot(f);
+        if off.abs() > 1.0 {
+            cam.target -= f * off;
+        }
+    }
     cam.eye = perspective.then(|| {
         let in_front = (cam.target - middle).dot(cam.forward()).max(0.0);
         (cad.model_extent() * 5.0 + in_front).max(vp.y * cam.scale / (2.0 * 22.5f32.to_radians().tan()))

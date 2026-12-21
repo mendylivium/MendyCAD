@@ -216,6 +216,18 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::Thread => "Cut a screw thread starting at a circular edge (bolts, screws, nuts).",
             K::SketchPattern => "Copies of features at the points of a sketch.",
             K::CurvePattern => "Copies of features spaced along a sketch curve.",
+            K::TablePattern => "Copies of features or bodies at X Y points (points: [[x, y], ...]) in a coordinate system, or the part origin.",
+            K::VariablePattern => "Copies of features, each with its own values of the seed's dimensions (dims, rows).",
+            K::Cavity => "A mold: design bodies grown by scale_pct for shrinkage, taken out of the mold body (target); the design bodies stay.",
+            K::CurveRefs => "A smooth curve through points: sketch points, vertices, reference points.",
+            K::Composite => "One curve from sketches, curves and edges that join end to end, to sweep along.",
+            K::BoundaryBoss => "Material through the profiles of direction 1 (one), following the curves of direction 2 (two).",
+            K::BoundaryCut => "A cut through the profiles of direction 1 (one), following the curves of direction 2 (two).",
+            K::InsertPart => "The bodies of another part, linked to its file.",
+            K::MirrorPart => "A new part, the mirror of this one about a plane, linked to it.",
+            K::WeldBead => "Fillet welds of leg size along inside corners where flat faces1 meet faces2 (on one body or touching bodies).",
+            K::Hem => "Sheet metal: straight edges folded back on the sheet; open: false (closed) or true with gap; length of the hem.",
+            K::Intersect => "Bodies, surfaces (picks) and planes divide space into regions; exclude lists region numbers to drop; merge joins the rest.",
             K::Axis => "An axis through a cylinder, an edge, or where two planes cross.",
             K::PlaneAngle => "A plane at an angle to another, about an axis.",
             K::PlaneMid => "A plane midway between two others.",
@@ -2219,7 +2231,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
             if tool == "fillet" {
                 let radii = a["radii"].as_array().map(|l| l.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 let end_radius = if a["end_radius"].is_null() { None } else { Some(positive(a, "end_radius")?) };
-                FeatureKind::Fillet { radius: positive(a, "radius")?, edges, faces, more: FilletMore { radii, end_radius } }
+                FeatureKind::Fillet { radius: positive(a, "radius")?, edges, faces, more: FilletMore { radii, end_radius, ..Default::default() } }
             } else {
                 let (kind, second) = match a["type"].as_str().unwrap_or("distance") {
                     "distance" => (ChamferKind::Distance, 0.0),
@@ -2283,13 +2295,13 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
         }
         "linear_pattern" => {
             let dir2 = if a["direction2"].is_null() { None } else { Some((axis(cad, &a["direction2"])?, false, positive(a, "spacing2")?, count(a, "count2")?)) };
-            FeatureKind::LinearPattern { features: features(cad, a)?, dir: axis(cad, &a["direction"])?, reverse: flag(a, "reverse"), spacing: positive(a, "spacing")?, count: count(a, "count")?, dir2, more: PatternMore { skip: skips(a, true) } }
+            FeatureKind::LinearPattern { features: features(cad, a)?, dir: axis(cad, &a["direction"])?, reverse: flag(a, "reverse"), spacing: positive(a, "spacing")?, count: count(a, "count")?, dir2, more: PatternMore { skip: skips(a, true), ..Default::default() } }
         }
         "circular_pattern" => {
             let angle = or(a, "angle_deg", 360.0)?;
-            FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true, more: PatternMore { skip: skips(a, false) } }
+            FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true, more: PatternMore { skip: skips(a, false), ..Default::default() } }
         }
-        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])?, alone: false },
+        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])?, alone: false, bodies: vec![] },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },
         "add_feature" => {
             let mut given = a["kind"].clone();

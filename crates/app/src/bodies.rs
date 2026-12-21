@@ -247,7 +247,7 @@ pub fn refresh(doc: &mut Document, dir: Option<&Path>, depth: u32) {
         return;
     }
     for f in &mut doc.features {
-        let FeatureKind::Extra(Extra::Stock { part, path: Some(path), .. }) = &mut f.kind else { continue };
+        let (FeatureKind::Extra(Extra::Stock { part, path: Some(path), .. }) | FeatureKind::Extra(Extra::InsertPart { part, path: Some(path), .. })) = &mut f.kind else { continue };
         let near = dir.zip(Path::new(path.as_str()).file_name()).map(|(d, n)| d.join(n));
         let read = |p: &Path| Document::from_json(&std::fs::read_to_string(p).ok()?).ok();
         let Some((mut now, at)) = [Some(PathBuf::from(path.as_str())), near].into_iter().flatten().find_map(|p| Some((read(&p)?, p))) else { continue };
@@ -263,7 +263,7 @@ pub fn refresh(doc: &mut Document, dir: Option<&Path>, depth: u32) {
 /// The file a feature is linked to, if it is.
 pub fn source_of(cad: &Cad, id: FeatureId) -> Option<PathBuf> {
     match &cad.doc.get(id)?.kind {
-        FeatureKind::Extra(Extra::Stock { path: Some(p), .. }) => Some(PathBuf::from(p)),
+        FeatureKind::Extra(Extra::Stock { path: Some(p), .. } | Extra::InsertPart { path: Some(p), .. }) => Some(PathBuf::from(p)),
         _ => None,
     }
 }
@@ -275,4 +275,40 @@ pub fn open_source(cad: &mut Cad, path: PathBuf) {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text, bytes: None });
+}
+
+/// Mirror Part: a new part, this one mirrored about the plane or flat face
+/// that is selected, linked to this part's file.
+pub fn mirror_part(cad: &mut Cad) -> Result<(), String> {
+    if cad.asm.is_some() || cad.drawing.is_some() {
+        return Err("Mirror Part works in a part.".into());
+    }
+    let plane = commands::selected_plane(cad).ok_or("Select a plane or a flat face to mirror about, then Mirror Part.")?;
+    let (o, n) = match plane {
+        PlaneRef::Std(s) => {
+            let f = s.frame();
+            (f.origin, f.normal())
+        }
+        PlaneRef::Feature(id) => cad.out.frames.get(&id).map(|f| (f.origin, f.normal())).ok_or("The plane has errors.")?,
+        PlaneRef::Face(r) if r.normal.length_squared() > 0.5 => (r.point, r.normal),
+        PlaneRef::Face(_) => return Err("Select a flat face.".into()),
+    };
+    // The link leads to the file of this part, so it must be up to date.
+    if !platform::WEB && (cad.path.is_none() || cad.dirty_file) {
+        commands::save_doc(cad, false);
+        if cad.dirty_file || cad.path.is_none() {
+            return Err("This part must be saved first.".into());
+        }
+    }
+    let source = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let whole = Arc::new(Document { counters: Default::default(), ..cad.doc.clone() });
+    let name = format!("{} Mirror", cad.doc.name);
+    let mut doc = Document::new(&name);
+    doc.color = whole.color;
+    doc.material = whole.material.clone();
+    doc.add_feature(FeatureKind::Extra(Extra::InsertPart { part: whole, path: source, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: Some([o, n]), surfaces: true }));
+    let text = doc.to_json();
+    commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name: format!("{name}.mendy"), path: None, text: Ok(text), bytes: None });
+    cad.dirty_file = true;
+    Ok(())
 }

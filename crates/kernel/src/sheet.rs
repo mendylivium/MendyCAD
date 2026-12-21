@@ -432,6 +432,26 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             }
             if edges.is_empty() { Err("Select edges of the sheet.".into()) } else { Ok(()) }
         }
+        Extra::Hem { edges, open, length, gap, place, reverse } => {
+            if edges.is_empty() {
+                return Err("Select edges of the sheet.".into());
+            }
+            // A flange turned right back: open, its inside `gap` from the
+            // sheet; closed, as near flat on it as a bend can be.
+            let r = if *open {
+                if *gap < 2e-3 {
+                    return Err("The gap must be greater than zero.".into());
+                }
+                gap / 2.0
+            } else {
+                0.01
+            };
+            let o = FlangeOptions { length: *length, angle_deg: 180.0, radius: Some(r), place: *place, ends: (0.0, 0.0), reverse: *reverse, relief: true };
+            for e in edges {
+                flange(f, state, e, &o, [None, None], 0.0)?;
+            }
+            Ok(())
+        }
         Extra::SketchedBend { sketch, angle_deg, radius, reverse, other_side } => {
             let (si, pi, u, v, up) = drawn_line(doc, state, *sketch, *other_side)?;
             bend(state, si, pi, (u, v), *angle_deg, *radius, up != *reverse).map(|_| ())

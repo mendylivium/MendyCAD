@@ -443,3 +443,17 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         near(size(&moved).x, size(&fresh).x, 1e-6);
     }
 }
+/// Hem: closed (flat on the sheet) and open (a gap from it).
+#[test] fn hems() {
+    for (open, r) in [(false, 0.01), (true, 0.5)] {
+        let mut d = Document::new("t");
+        let s = sk(&mut d, rect(0., 0., 80., 50.));
+        x(&mut d, base(s));
+        let e = edge(&out(&d), DVec3::new(80., 25., 2.));
+        x(&mut d, Extra::Hem { edges: vec![e], open, length: 10., gap: 1., place: FlangePlace::BendOutside, reverse: false });
+        let o = out(&d);
+        assert_eq!(o.solid_count, 1);
+        let l = 10. - (r + 2.);
+        near(o.volume, 80. * 50. * 2. + 50. * (l * 2. + PI * ((r + 2f64).powi(2) - r * r) / 2.), 1e-2);
+    }
+}

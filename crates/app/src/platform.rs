@@ -23,6 +23,8 @@ pub enum Pick {
     Format,
     /// What a forming tool presses.
     Press,
+    /// Insert Part: the part whose bodies come in.
+    InsertPart,
     /// Sketch Picture.
     Picture,
     /// Insert DXF into the open sketch.
@@ -43,7 +45,7 @@ impl Pick {
         match self {
             Pick::Part => ("All that can be opened", OPENS),
             Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
-            Pick::Press => ("Mendy CAD Part", &["mendy"]),
+            Pick::Press | Pick::InsertPart => ("Mendy CAD Part", &["mendy"]),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
             Pick::Format => ("Sheet Format", &["mendyfmt"]),
@@ -399,6 +401,7 @@ pub fn receive(mut cad: ResMut<Cad>) {
             Pick::Component => crate::assembly::inserted(&mut cad, f),
             Pick::Equations => crate::equations_ui::file_opened(&mut cad, f),
             Pick::Press => crate::extra_ui::press_opened(&mut cad, f),
+            Pick::InsertPart => crate::extra_ui::insert_opened(&mut cad, f),
             Pick::Points => crate::extra_ui::points_opened(&mut cad, f),
             Pick::Format => crate::drawing::format_opened(&mut cad, f),
             Pick::Picture => crate::picture_ui::picture_opened(&mut cad, f),

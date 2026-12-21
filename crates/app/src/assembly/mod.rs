@@ -2249,7 +2249,7 @@ fn save_external(cad: &mut Cad, comp: u32) {
 fn hand_doc(orig: &Slot, name: &str) -> Document {
     let mut doc = (*orig.doc).clone();
     doc.name = name.to_string();
-    doc.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
+    doc.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true, bodies: vec![] });
     doc
 }
 

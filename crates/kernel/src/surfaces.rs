@@ -217,6 +217,71 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
             }
             out
         }
+        SurfOp::Radiate => {
+            let n = match &s.plane {
+                Some(p) => plane_frame(doc, state, p)?.normal(),
+                None => return Err("Select the plane the surface lies parallel to.".into()),
+            };
+            if s.value <= 1e-6 {
+                return Err("The distance must be greater than zero.".into());
+            }
+            let solids = state.body.len();
+            let mut out = vec![];
+            for (i, es) in edges_of(state, s)? {
+                let body = state.all()[i];
+                let middle = d(body.center());
+                for e in &es {
+                    let mut p: Vec<DVec3> = e.approximation_segments(SHOWN).into_iter().map(d).collect();
+                    p.dedup_by(|a, b| a.distance(*b) < 1e-9);
+                    if p.len() < 2 {
+                        continue;
+                    }
+                    // Square to the edge, in the plane.
+                    let way = |j: usize| {
+                        let t = p[(j + 1).min(p.len() - 1)] - p[j.saturating_sub(1)];
+                        n.cross(t).try_normalize()
+                    };
+                    // In the middle of a piece of the edge, not at a corner.
+                    let m = p.len() / 2;
+                    let at = (p[m - 1] + p[m]) / 2.0;
+                    let mid = n.cross(p[m] - p[m - 1]).try_normalize().ok_or("An edge runs across the plane: radiate edges that lie parallel to it.")?;
+                    // Away from the body.
+                    let away = if i < solids {
+                        let [lo, hi] = body.bounding_box();
+                        let eps = 1e-4 * d(hi - lo).length().max(1.0);
+                        // A face may lie in the plane at the edge: look just
+                        // off it, on both sides.
+                        let q = at + mid * eps;
+                        ![q, q + n * eps, q - n * eps].into_iter().any(|x| body.contains(k(x)))
+                    } else {
+                        (at + mid - middle).length() >= (at - middle).length()
+                    };
+                    let sign = if away != s.flip { 1.0 } else { -1.0 };
+                    let mut far = vec![];
+                    for j in 0..p.len() {
+                        // The same side of the edge all along it.
+                        let w = way(j).ok_or("An edge runs across the plane: radiate edges that lie parallel to it.")?;
+                        far.push(k(p[j] + w * sign * s.value));
+                    }
+                    // A loop stays a loop.
+                    let closed = p.len() > 3 && d(e.start_point()).distance(d(e.end_point())) < 1e-7;
+                    if closed && p[0].distance(p[p.len() - 1]) < 1e-6 * s.value {
+                        far.pop();
+                    }
+                    let other = match (p.len(), closed) {
+                        (2, _) => Edge::line(far[0], far[1]),
+                        (_, true) => Edge::bspline(&far, BSplineEnd::Periodic),
+                        _ => Edge::bspline(&far, BSplineEnd::NotAKnot),
+                    }
+                    .map_err(|e| format!("{e:?}"))?;
+                    out.extend(Solid::surf_loft(&[vec![Edge::share(e)], vec![other]], true).map_err(say("The surface could not be made"))?);
+                }
+            }
+            if out.is_empty() {
+                return Err("Select edges to radiate.".into());
+            }
+            out
+        }
         SurfOp::Extend => {
             if s.value <= 1e-6 {
                 return Err("The distance must be greater than zero.".into());

@@ -795,6 +795,45 @@ impl Document {
         Scope::new(self).get(name)
     }
 
+    /// A copy with these dimensions at these values, for one instance of a
+    /// Variable Pattern: sketches solved again, equations left as they are.
+    pub fn varied(&self, values: &[(DimKey, f64)]) -> Result<Document, String> {
+        let mut doc = self.clone();
+        let dims = self.dims();
+        for f in &mut doc.features {
+            let mine: Vec<(usize, f64)> = values.iter().filter(|(k, _)| k.feature == f.id).map(|(k, v)| (k.index, *v)).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let name = |i: usize| dims.iter().find(|d| d.key == DimKey { feature: f.id, index: i }).map_or_else(|| format!("D{i}@{}", f.name), |d| d.name.clone());
+            match &mut f.kind {
+                FeatureKind::Sketch { sketch, .. } => {
+                    let numbered = sketch_dims(sketch);
+                    for (i, v) in &mine {
+                        let Some((_, c)) = numbered.iter().find(|x| x.0 == *i).copied() else { return Err(format!("\"{}\" no longer exists.", name(*i))) };
+                        let angle = matches!(sketch.constraints[c].kind, Constraint::Angle { .. });
+                        if *v <= 0.0 || (angle && *v >= 180.0) {
+                            return Err(format!("\"{}\" cannot be {}.", name(*i), Value::Num(*v).show(None)));
+                        }
+                        sketch.constraints[c].kind.set_display_value(*v);
+                    }
+                    sketch.solve();
+                    if sketch.state() == crate::sketch::DefinitionState::OverDefined {
+                        return Err(format!("{} cannot be solved with the values of an instance.", f.name));
+                    }
+                }
+                kind => {
+                    for (i, v) in &mine {
+                        if !kind.set_number(*i, *v) {
+                            return Err(format!("\"{}\" cannot be {}.", name(*i), Value::Num(*v).show(None)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(doc)
+    }
+
     /// Give a dimension a plain value, dropping its equation.
     pub fn set_dim(&mut self, key: DimKey, value: f64) -> Vec<String> {
         self.set_link(key, &format!("{value:.9}"));

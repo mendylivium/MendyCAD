@@ -469,12 +469,14 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Revolve...", CadCmd::RevolveBoss);
                         cmd_item(ui, cad, "Sweep...", CadCmd::SweepBoss);
                         cmd_item(ui, cad, "Loft...", CadCmd::LoftBoss);
+                        cmd_item(ui, cad, "Boundary...", CadCmd::Extra(mendy_document::extra::ExtraKind::BoundaryBoss));
                     });
                     ui.menu_button("       Cut", |ui| {
                         cmd_item(ui, cad, "Extrude...", CadCmd::ExtrudeCut);
                         cmd_item(ui, cad, "Revolve...", CadCmd::RevolveCut);
                         cmd_item(ui, cad, "Sweep...", CadCmd::SweepCut);
                         cmd_item(ui, cad, "Loft...", CadCmd::LoftCut);
+                        cmd_item(ui, cad, "Boundary...", CadCmd::Extra(mendy_document::extra::ExtraKind::BoundaryCut));
                     });
                     ui.menu_button("       Features", |ui| {
                         cmd_item(ui, cad, "Fillet...", CadCmd::Fillet);
@@ -495,6 +497,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Freeform...", CadCmd::Extra(mendy_document::extra::ExtraKind::Surf(mendy_document::extra::SurfOp::Freeform)));
                         cmd_item(ui, cad, "Scale...", CadCmd::Extra(mendy_document::extra::ExtraKind::Scale));
                         cmd_item(ui, cad, "Combine...", CadCmd::Extra(mendy_document::extra::ExtraKind::Combine));
+                        cmd_item(ui, cad, "Cavity...", CadCmd::Extra(mendy_document::extra::ExtraKind::Cavity));
+                        cmd_item(ui, cad, "Intersect...", CadCmd::Extra(mendy_document::extra::ExtraKind::Intersect));
                         if crate::icons::menu_item(ui, "Save Bodies...").clicked() {
                             crate::bodies::start(cad, None);
                             ui.close();
@@ -513,11 +517,13 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Circular Pattern...", CadCmd::CircularPattern);
                         cmd_item(ui, cad, "Curve Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::CurvePattern));
                         cmd_item(ui, cad, "Sketch Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::SketchPattern));
+                        cmd_item(ui, cad, "Table Driven Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::TablePattern));
+                        cmd_item(ui, cad, "Variable Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::VariablePattern));
                         cmd_item(ui, cad, "Fill Pattern...", CadCmd::Extra(mendy_document::extra::ExtraKind::FillPattern));
                     });
                     ui.menu_button("       Sheet Metal", |ui| {
                         use mendy_document::extra::ExtraKind as X;
-                        for k in [X::SheetBase, X::LoftedBend, X::ConvertSheet, X::EdgeFlange, X::MiterFlange, X::SweptFlange, X::SketchedBend, X::Jog, X::ClosedCorner, X::Form] {
+                        for k in [X::SheetBase, X::LoftedBend, X::ConvertSheet, X::EdgeFlange, X::MiterFlange, X::Hem, X::SweptFlange, X::SketchedBend, X::Jog, X::ClosedCorner, X::Form] {
                             cmd_item(ui, cad, &format!("{}...", k.label()), CadCmd::Extra(k));
                         }
                         if crate::icons::menu_item(ui, "Flatten").clicked() {
@@ -546,6 +552,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Helix/Spiral...", CadCmd::Helix);
                         cmd_item(ui, cad, "Tapered Helix / Spiral...", CadCmd::Extra(mendy_document::extra::ExtraKind::TaperHelix));
                         cmd_item(ui, cad, "Curve Through XYZ Points...", CadCmd::Extra(mendy_document::extra::ExtraKind::Curve));
+                        cmd_item(ui, cad, "Curve Through Reference Points...", CadCmd::Extra(mendy_document::extra::ExtraKind::CurveRefs));
+                        cmd_item(ui, cad, "Composite...", CadCmd::Extra(mendy_document::extra::ExtraKind::Composite));
                         cmd_item(ui, cad, "Split Line...", CadCmd::Extra(mendy_document::extra::ExtraKind::SplitLine));
                         cmd_item(ui, cad, "Projected...", CadCmd::Extra(mendy_document::extra::ExtraKind::ProjectedCurve));
                     });
@@ -555,6 +563,9 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Coordinate System...", CadCmd::Extra(mendy_document::extra::ExtraKind::CoordSys));
                         cmd_item(ui, cad, "Point...", CadCmd::Extra(mendy_document::extra::ExtraKind::RefPoint));
                     });
+                    ui.separator();
+                    cmd_item(ui, cad, "Part...", CadCmd::Extra(mendy_document::extra::ExtraKind::InsertPart));
+                    cmd_item(ui, cad, "Mirror Part...", CadCmd::Extra(mendy_document::extra::ExtraKind::MirrorPart));
                     ui.separator();
                     if crate::icons::menu_item(ui, "Sketch").clicked() {
                         sketch_button(cad);
@@ -859,22 +870,22 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             type C = CadCmd;
             use mendy_document::extra::ExtraKind as X;
             flyout(ui, cad, "boss", on, big, &[(Icon::Extrude, "Extruded\nBoss/Base", Act::Cmd(C::ExtrudeBoss), "Extrudes a sketch in one or two directions to create a solid feature.")]);
-            flyout(ui, cad, "boss2", on, big, &[(Icon::Revolve, "Revolved\nBoss/Base", Act::Cmd(C::RevolveBoss), "Revolves a sketch around an axis (a centerline)."), (Icon::Sweep, "Swept\nBoss/Base", Act::Cmd(C::SweepBoss), "Sweeps a closed profile along a path or a helix."), (Icon::Loft, "Lofted\nBoss/Base", Act::Cmd(C::LoftBoss), "Adds material between two or more profiles.")]);
+            flyout(ui, cad, "boss2", on, big, &[(Icon::Revolve, "Revolved\nBoss/Base", Act::Cmd(C::RevolveBoss), "Revolves a sketch around an axis (a centerline)."), (Icon::Sweep, "Swept\nBoss/Base", Act::Cmd(C::SweepBoss), "Sweeps a closed profile along a path or a helix."), (Icon::Loft, "Lofted\nBoss/Base", Act::Cmd(C::LoftBoss), "Adds material between two or more profiles."), (Icon::Badged(&Icon::Loft, Badge::Plus), "Boundary\nBoss/Base", Act::Cmd(C::Extra(X::BoundaryBoss)), "Adds material between profiles in one direction, following curves in the other.")]);
             ui.separator();
             flyout(ui, cad, "cut", on, big, &[(Icon::Cut, "Extruded\nCut", Act::Cmd(C::ExtrudeCut), "Cuts a solid model by extruding a sketched profile.")]);
             flyout(ui, cad, "hole", on, big, &[(Icon::Hole, "Hole\nWizard", Act::Cmd(C::HoleWizard), "Inserts holes (simple, counterbore, countersink) on a planar face."), (Icon::Thread, "Thread", Act::Cmd(C::Extra(X::Thread)), "Cuts a helical thread on a shaft or in a hole.")]);
-            flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles.")]);
+            flyout(ui, cad, "cut2", on, big, &[(Icon::RevolveCut, "Revolved\nCut", Act::Cmd(C::RevolveCut), "Cuts by revolving a sketched profile."), (Icon::SweepCut, "Swept\nCut", Act::Cmd(C::SweepCut), "Cuts by sweeping a closed profile along a path or a helix."), (Icon::LoftCut, "Lofted\nCut", Act::Cmd(C::LoftCut), "Removes material between two or more profiles."), (Icon::Badged(&Icon::LoftCut, Badge::Plus), "Boundary\nCut", Act::Cmd(C::Extra(X::BoundaryCut)), "Removes material between profiles in one direction, following curves in the other.")]);
             ui.separator();
             flyout(ui, cad, "fillet", on, big, &[(Icon::Fillet, "Fillet", Act::Cmd(C::Fillet), "Rounds edges."), (Icon::Chamfer, "Chamfer", Act::Cmd(C::Chamfer), "Bevels edges.")]);
-            flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Badged(&Icon::Curve, Badge::Pattern), "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Badged(&Icon::Point, Badge::Pattern), "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes.")]);
+            flyout(ui, cad, "pattern", on, big, &[(Icon::LinearPattern, "Linear\nPattern", Act::Cmd(C::LinearPattern), "Patterns features in one or two linear directions."), (Icon::CircularPattern, "Circular\nPattern", Act::Cmd(C::CircularPattern), "Patterns features around an axis."), (Icon::Mirror, "Mirror", Act::Cmd(C::Mirror), "Mirrors features (or the whole body) about a face or a plane."), (Icon::Badged(&Icon::Curve, Badge::Pattern), "Curve Driven\nPattern", Act::Cmd(C::Extra(X::CurvePattern)), "Patterns features along a sketch."), (Icon::Badged(&Icon::Point, Badge::Pattern), "Sketch Driven\nPattern", Act::Cmd(C::Extra(X::SketchPattern)), "Patterns features at the points of a sketch."), (Icon::Badged(&Icon::Table, Badge::Pattern), "Table Driven\nPattern", Act::Cmd(C::Extra(X::TablePattern)), "Patterns features or bodies at X Y points from a table."), (Icon::FillPattern, "Fill\nPattern", Act::Cmd(C::Extra(X::FillPattern)), "Fills a face or a closed sketch with features or holes."), (Icon::Badged(&Icon::LinearPattern, Badge::Text("V")), "Variable\nPattern", Act::Cmd(C::Extra(X::VariablePattern)), "Patterns a feature with dimensions that change from one instance to the next.")]);
             flyout(ui, cad, "shell", on, big, &[(Icon::Shell, "Shell", Act::Cmd(C::Shell), "Hollows out a solid body."), (Icon::Rib, "Rib", Act::Cmd(C::Extra(X::Rib)), "Adds a thin wall between an open sketch and the model."), (Icon::Wrap, "Wrap", Act::Cmd(C::Extra(X::Wrap)), "Wraps closed sketch contours onto a cylindrical face."), (Icon::Indent, "Indent", Act::Cmd(C::Extra(X::Indent)), "Forms a pocket in a body, in the shape of another body."), (Icon::Dome, "Dome", Act::Cmd(C::Extra(X::Dome)), "Adds a dome on flat faces, or presses one in.")]);
             flyout(ui, cad, "fasten", on, big, &[(Icon::Boss, "Mounting\nBoss", Act::Cmd(C::Extra(X::MountingBoss)), "Plastic parts: a boss for a screw, with a hole and fins, on a flat face."), (Icon::SnapHook, "Snap Hook", Act::Cmd(C::Extra(X::SnapHook)), "Plastic parts: a beam with a hook, to snap two parts together."), (Icon::Vent, "Vent", Act::Cmd(C::Extra(X::Vent)), "Plastic parts: rows of slots through a wall, for air."), (Icon::Lip, "Lip/Groove", Act::Cmd(C::Extra(X::LipGroove)), "Plastic parts: a lip along the rim of a shelled part, or the groove it fits in.")]);
             flyout(ui, cad, "draft", on, big, &[(Icon::Draft, "Draft", Act::Cmd(C::Extra(X::Draft)), "Tapers faces by an angle from a neutral plane, so a part comes out of its mold.")]);
             flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies."), (Icon::Deform, "Deform", Act::Cmd(C::Extra(X::Deform)), "Pushes bodies at a point, or carries curves onto others, smoothly around them."), (Icon::Freeform, "Freeform", Act::Cmd(C::Extra(X::Surf(mendy_document::extra::SurfOp::Freeform))), "Pushes a face out, or in, at points of it; its edges stay.")]);
-            flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies.")]);
+            flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies."), (Icon::Badged(&Icon::Combine, Badge::Mid), "Intersect", Act::Cmd(C::Extra(X::Intersect)), "Divides bodies, surfaces and planes into regions and keeps the ones you want."), (Icon::Badged(&Icon::Combine, Badge::Minus), "Cavity", Act::Cmd(C::Extra(X::Cavity)), "Takes design bodies, grown for shrinkage, out of a mold body.")]);
             ui.separator();
             flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Plane", Act::Cmd(C::Extra(X::PlaneThrough)), "Creates a reference plane from up to three planes, faces, edges, sketch lines or points: offset, parallel, perpendicular, at an angle, tangent or halfway."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
-            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
+            flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::Badged(&Icon::Curve, Badge::Text("P")), "Curve Through\nReference Points", Act::Cmd(C::Extra(X::CurveRefs)), "A smooth curve through sketch points and vertices."), (Icon::Badged(&Icon::Curve, Badge::Plus), "Composite\nCurve", Act::Cmd(C::Extra(X::Composite)), "Joins sketches, curves and edges into one curve."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
         CmTab::Sketch if crate::sketch3d::active(cad) => sketch3d_ribbon(ui, cad, big),
@@ -948,7 +959,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "surf_loft", on, big, &[(Icon::Badged(&Icon::Loft, Badge::Surface), "Lofted\nSurface", a(S::Loft), "A surface through several sketches."), (Icon::SurfBoundary, "Boundary\nSurface", a(S::Boundary), "A surface through curves of two directions.")]);
             flyout(ui, cad, "surf_fill", on, big, &[(Icon::SurfFill, "Filled\nSurface", a(S::Fill), "Fills an opening, also smoothly from the faces around it."), (Icon::Freeform, "Freeform", a(S::Freeform), "Pushes a face out, or in, at points of it."), (Icon::SurfPlanar, "Planar\nSurface", a(S::Planar), "A flat surface within closed sketches or edges.")]);
             flyout(ui, cad, "surf_off", on, big, &[(Icon::SurfOffset, "Offset\nSurface", a(S::Offset), "Copies faces at a distance."), (Icon::Badged(&Icon::SurfOffset, Badge::Mid), "Mid\nSurface", a(S::MidSurface), "A surface between two faces that lie opposite each other.")]);
-            flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance.")]);
+            flyout(ui, cad, "surf_ruled", on, big, &[(Icon::SurfRuled, "Ruled\nSurface", a(S::Ruled), "A straight surface along edges, to a distance."), (Icon::Badged(&Icon::SurfRuled, Badge::Text("R")), "Radiate\nSurface", a(S::Radiate), "A surface out from edges, parallel to a plane.")]);
             ui.separator();
             flyout(ui, cad, "delface", on, big, &[(Icon::DeleteFace, "Delete\nFace", Act::Cmd(CadCmd::Extra(X::DeleteFace)), "Deletes faces, and can patch the body afterwards."), (Icon::MoveFace, "Move\nFace", Act::Cmd(CadCmd::Extra(X::MoveFace)), "Offsets, translates or rotates faces of a solid, without a sketch."), (Icon::ReplaceFace, "Replace\nFace", a(S::ReplaceFace), "Moves a flat face of a solid to a surface.")]);
             flyout(ui, cad, "surf_ext", on, big, &[(Icon::Badged(&Icon::Extend, Badge::Surface), "Extend\nSurface", a(S::Extend), "Carries a surface on past its edges.")]);
@@ -965,7 +976,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "sheetbase", on, big, &[(Icon::SheetBase, "Base Flange\n/Tab", Act::Cmd(CadCmd::Extra(X::SheetBase)), "Begins a sheet metal part: a plate, or a bent strip along an open sketch. Arcs of it are rolled.")]);
             flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
             flyout(ui, cad, "convertsheet", on, big, &[(Icon::ConvertSheet, "Convert to\nSheet Metal", Act::Cmd(CadCmd::Extra(X::ConvertSheet)), "Makes sheet metal of a solid with thin flat walls (a shelled box): sharp corners become bends (Insert Bends), the others are ripped.")]);
-            flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem.")]);
+            flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem."), (Icon::Badged(&Icon::EdgeFlange, Badge::Text("H")), "Hem", Act::Cmd(CadCmd::Extra(X::Hem)), "Folds an edge of the sheet back on itself, closed or open.")]);
             flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
             flyout(ui, cad, "sweptflange", on, big, &[(Icon::SweptFlange, "Swept\nFlange", Act::Cmd(CadCmd::Extra(X::SweptFlange)), "Carries an open profile of lines along edges of the sheet: a flange for each line, a bend at each corner.")]);
             flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
@@ -997,6 +1008,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "trim", on, big, &[(Icon::TrimMember, "Trim/Extend", Act::Cmd(CadCmd::Extra(X::TrimExtend)), "Cuts members back to a face or plane, or runs them on to it.")]);
             flyout(ui, cad, "endcap", on, big, &[(Icon::EndCap, "End\nCap", Act::Cmd(CadCmd::Extra(X::EndCap)), "Closes the open end of a tube with a plate.")]);
             flyout(ui, cad, "gusset", on, big, &[(Icon::Gusset, "Gusset", Act::Cmd(CadCmd::Extra(X::Gusset)), "A triangular plate where two flat faces meet.")]);
+            flyout(ui, cad, "weldbead", on, big, &[(Icon::Badged(&Icon::Gusset, Badge::Text("W")), "Weld\nBead", Act::Cmd(CadCmd::Extra(X::WeldBead)), "A fillet weld along the inside corners where two sets of faces meet.")]);
             ui.separator();
             if icon_button(ui, Icon::Table, big, Some("Cut\nList"), cad.cut_list_open, true, "The members, grouped by profile and length, with how many of each.").clicked() {
                 cad.cut_list_open = !cad.cut_list_open;
@@ -1492,7 +1504,12 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Scale => Icon::Scale,
         X::Rib => Icon::Rib,
         X::Thread => Icon::Thread,
-        X::SketchPattern | X::CurvePattern => Icon::LinearPattern,
+        X::SketchPattern | X::CurvePattern | X::VariablePattern => Icon::LinearPattern,
+        X::TablePattern => Icon::Table,
+        X::Cavity | X::Intersect => Icon::Combine,
+        X::BoundaryBoss => Icon::Loft,
+        X::BoundaryCut => Icon::LoftCut,
+        X::CurveRefs | X::Composite => Icon::Curve,
         X::Axis => Icon::Axis,
         X::PlaneAngle | X::PlaneMid | X::PlaneNormal | X::PlaneThrough => Icon::Plane,
         X::Draft => Icon::Draft,
@@ -1502,7 +1519,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::CoordSys => Icon::CoordSys,
         X::Member => Icon::Member,
         X::TrimExtend => Icon::TrimMember,
-        X::Gusset => Icon::Gusset,
+        X::Gusset | X::WeldBead => Icon::Gusset,
         X::EndCap => Icon::EndCap,
         X::Sketch3d => Icon::Sketch3d,
         X::MountingBoss => Icon::Boss,
@@ -1516,7 +1533,9 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::Indent => Icon::Indent,
         X::Thicken => Icon::Thicken,
         X::SheetBase => Icon::SheetBase,
-        X::EdgeFlange => Icon::EdgeFlange,
+        X::EdgeFlange | X::Hem => Icon::EdgeFlange,
+        X::InsertPart => Icon::Part,
+        X::MirrorPart => Icon::Mirror,
         X::SketchedBend => Icon::SketchedBend,
         X::MiterFlange => Icon::MiterFlange,
         X::Jog => Icon::Jog,
@@ -1535,7 +1554,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
                 S::Fill => Icon::SurfFill,
                 S::Planar => Icon::SurfPlanar,
                 S::Offset | S::MidSurface => Icon::SurfOffset,
-                S::Ruled => Icon::SurfRuled,
+                S::Ruled | S::Radiate => Icon::SurfRuled,
                 S::Knit => Icon::Knit,
                 S::Extend => Icon::Extend,
                 S::Trim => Icon::Trim,
@@ -2984,11 +3003,23 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
         }
         return;
     }
-    let mirror = matches!(&pm.draft, FeatureKind::Mirror { features, .. } if features.is_empty());
-    let title = if mirror { "Bodies to Mirror" } else { "Feature Scope" };
-    group_opt(ui, title, |ui| {
+    // Bodies picked the old way, through the scope, go to Bodies to Mirror.
+    if let FeatureKind::Mirror { features, bodies, .. } = &mut pm.draft {
+        if features.is_empty() && bodies.is_empty() && !pm.scope.all && !pm.scope.bodies.is_empty() {
+            *bodies = std::mem::take(&mut pm.scope.bodies);
+            pm.scope.all = true;
+        }
+    }
+    // Only bodies: there is no Feature Scope.
+    if matches!(&pm.draft, FeatureKind::Mirror { features, .. } | FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } if features.is_empty()) {
+        if pm.focus == PmFocus::Scope {
+            pm.focus = first_focus(&pm.draft);
+        }
+        return;
+    }
+    group_opt(ui, "Feature Scope", |ui| {
         let was = pm.scope.all;
-        let selected = !pm.scope.all || (pm.scope.auto && !mirror);
+        let selected = !pm.scope.all || pm.scope.auto;
         if ui.radio(!selected, "All bodies").clicked() {
             pm.scope.all = true;
             pm.scope.auto = false;
@@ -2996,7 +3027,7 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
         if ui.radio(selected, "Selected bodies").clicked() && !selected {
             pm.scope.set_auto(false);
         }
-        if selected && !mirror {
+        if selected {
             let mut auto = pm.scope.all;
             if ui.checkbox(&mut auto, "Auto-select").changed() {
                 pm.scope.set_auto(auto);
@@ -3322,20 +3353,71 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             contours_box(ui, cad, &mut pm.focus, sketch, &mut more.contours);
         }
         FeatureKind::Fillet { radius, edges, faces, more } => {
-            // SolidWorks' Fillet: Constant or Variable Size, and Multiple Radius.
-            let mut variable = more.end_radius.is_some();
+            // Fillet Type: Constant Size, Variable Size, Face Fillet, Full
+            // Round Fillet; and Multiple Radius.
+            let was = (more.kind, more.end_radius.is_some());
+            let mut ty = was;
             group_opt(ui, "Fillet Type", |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut variable, false, "Constant Size");
-                    ui.selectable_value(&mut variable, true, "Variable Size");
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut ty, (FilletKind::Constant, false), "Constant Size");
+                    ui.selectable_value(&mut ty, (FilletKind::Constant, true), "Variable Size");
+                    ui.selectable_value(&mut ty, (FilletKind::Face, false), "Face Fillet");
+                    ui.selectable_value(&mut ty, (FilletKind::FullRound, false), "Full Round Fillet");
                 });
             });
-            if variable && more.end_radius.is_none() {
-                more.end_radius = Some(*radius * 2.0);
-            } else if !variable {
-                more.end_radius = None;
+            if ty != was {
+                more.kind = ty.0;
+                more.end_radius = ty.1.then_some(*radius * 2.0);
+                if ty.0 != was.0 {
+                    // Edges mean nothing to the face types, nor faces of one
+                    // to the other.
+                    edges.clear();
+                    faces.clear();
+                    more.faces2.clear();
+                    more.center.clear();
+                    more.radii.clear();
+                    pm.focus = if ty.0.is_constant() { PmFocus::Edges } else { PmFocus::FaceSet(0) };
+                }
             }
-            hot = edge_items(ui, cad, "Items To Fillet", edges, faces, pm.focus != PmFocus::Scope);
+            if !more.kind.is_constant() {
+                let full = more.kind == FilletKind::FullRound;
+                let boxes: [(u8, &str, &str); 3] = if full {
+                    [(0, "Side Face Set 1", "Faces on one side"), (2, "Center Face Set", "The faces to round over"), (1, "Side Face Set 2", "Faces on the other side")]
+                } else {
+                    [(0, "Face Set 1", "Faces of the first set"), (1, "Face Set 2", "Faces of the second set"), (9, "", "")]
+                };
+                for (n, title, hint) in boxes.into_iter().filter(|b| b.0 != 9) {
+                    let set = match n {
+                        0 => &mut *faces,
+                        1 => &mut more.faces2,
+                        _ => &mut more.center,
+                    };
+                    group_opt(ui, title, |ui| {
+                        let items: Vec<String> = (0..set.len()).map(|i| format!("Face<{}>", i + 1)).collect();
+                        let l = sel_list(ui, &items, pm.focus == PmFocus::FaceSet(n), hint);
+                        if l.clicked {
+                            pm.focus = PmFocus::FaceSet(n);
+                        }
+                        if let Some(f) = l.hot.and_then(|i| set.get(i)).and_then(|f| crate::scene::find_face(cad, f)) {
+                            hot = Some(Sel::Face(f));
+                        }
+                        if let Some(r) = l.removed {
+                            r.from(set);
+                        }
+                    });
+                }
+                if !full {
+                    group_opt(ui, "Fillet Parameters", |ui| {
+                        mm_field(ui, "Radius", radius, 0.001);
+                    });
+                } else {
+                    ui.label(egui::RichText::new("The radius is half the distance between the side faces.").size(11.5).weak());
+                }
+                if matches!(pm.focus, PmFocus::Edges | PmFocus::Faces) {
+                    pm.focus = PmFocus::FaceSet(0);
+                }
+            } else {
+                hot = edge_items(ui, cad, "Items To Fillet", edges, faces, pm.focus != PmFocus::Scope);
             group_opt(ui, "Fillet Parameters", |ui| {
                 if let Some(end) = &mut more.end_radius {
                     mm_field(ui, "Start radius", radius, 0.001);
@@ -3354,15 +3436,16 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     more.radii.clear();
                 }
             });
+            }
         }
         FeatureKind::Chamfer { distance, edges, faces, more } => {
             // SolidWorks' Chamfer types.
+            // On rows of their own, so that none is cut off in a narrow
+            // PropertyManager.
             group_opt(ui, "Chamfer Type", |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut more.kind, ChamferKind::Distance, "Equal Distance");
-                    ui.selectable_value(&mut more.kind, ChamferKind::AngleDistance, "Angle Distance");
-                    ui.selectable_value(&mut more.kind, ChamferKind::DistanceDistance, "Distance Distance");
-                });
+                ui.radio_value(&mut more.kind, ChamferKind::AngleDistance, "Angle Distance");
+                ui.radio_value(&mut more.kind, ChamferKind::DistanceDistance, "Distance Distance");
+                ui.radio_value(&mut more.kind, ChamferKind::Distance, "Equal Distance");
             });
             hot = edge_items(ui, cad, "Items To Chamfer", edges, faces, pm.focus != PmFocus::Scope);
             group_opt(ui, "Chamfer Parameters", |ui| {
@@ -3592,14 +3675,14 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 });
             }
         }
-        FeatureKind::Mirror { features, plane, .. } => {
+        FeatureKind::Mirror { features, plane, bodies, .. } => {
             group_opt(ui, "Mirror Face/Plane", |ui| {
                 if sel_box(ui, &[plane_name(cad, plane)], pm.focus == PmFocus::Plane, "").clicked() {
                     pm.focus = PmFocus::Plane;
                 }
             });
             group_opt(ui, "Features to Mirror", |ui| {
-                let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the tree (empty = mirror the body)");
+                let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
                 if l.clicked {
                     pm.focus = PmFocus::Features;
                 }
@@ -3607,8 +3690,11 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     r.from(features);
                 }
             });
+            let hint = if features.is_empty() { "Click solid bodies (none = all of them)" } else { "Click solid bodies in the graphics area" };
+            bodies_box(ui, cad, "Bodies to Mirror", bodies, &mut pm.focus, &mut hot, hint);
         }
         FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2, more } => {
+            let PatternMore { skip, bodies, seed_only, reach: [reach1, reach2], .. } = more;
             group_opt(ui, "Direction 1", |ui| {
                 if sel_box(ui, &[axis_name(dir)], pm.focus == PmFocus::Axis, "").clicked() {
                     pm.focus = PmFocus::Axis;
@@ -3623,8 +3709,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         *reverse = !*reverse;
                     }
                 });
-                mm_field(ui, "Spacing", spacing, 0.001);
-                count_field(ui, "Instances", count);
+                reach_ui(ui, cad, reach1, spacing, count, &mut pm.focus, 0);
             });
             let mut on = dir2.is_some();
             ui.checkbox(&mut on, egui::RichText::new("Direction 2").strong());
@@ -3633,6 +3718,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             if !on {
                 *dir2 = None;
+                *reach2 = None;
+                *seed_only = false;
             }
             if let Some((a2, rev2, sp2, c2)) = dir2 {
                 ui.indent("ld2", |ui| {
@@ -3649,8 +3736,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                             *rev2 = !*rev2;
                         }
                     });
-                    mm_field(ui, "Spacing", sp2, 0.001);
-                    count_field(ui, "Instances", c2);
+                    reach_ui(ui, cad, reach2, sp2, c2, &mut pm.focus, 1);
+                    ui.checkbox(seed_only, "Pattern seed only").on_hover_text("Direction 2 repeats the seed alone, not the instances of Direction 1.");
                 });
             }
             group_opt(ui, "Features to Pattern", |ui| {
@@ -3662,8 +3749,9 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     r.from(features);
                 }
             });
+            bodies_box(ui, cad, "Bodies", bodies, &mut pm.focus, &mut hot, "Click solid bodies to pattern");
             let rows = dir2.as_ref().map_or(1, |d| d.3.max(1));
-            skip_ui(ui, &mut more.skip, (*count).max(1), rows);
+            skip_ui(ui, skip, (*count).max(1), rows);
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
             group_opt(ui, "Direction 1", |ui| {
@@ -3684,6 +3772,22 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 count_field(ui, "Instances", count);
                 ui.checkbox(equal_spacing, "Equal spacing");
             });
+            let PatternMore { skip, bodies, round2, .. } = more;
+            let mut on = round2.is_some();
+            ui.checkbox(&mut on, egui::RichText::new("Direction 2").strong());
+            if on != round2.is_some() {
+                *round2 = on.then(|| Round2 { angle_deg: *angle_deg, count: *count, equal_spacing: *equal_spacing, symmetric: false });
+            }
+            if let Some(r) = round2 {
+                ui.indent("cd2", |ui| {
+                    ui.checkbox(&mut r.symmetric, "Symmetric").on_hover_text("As Direction 1, the other way round.");
+                    if !r.symmetric {
+                        num_field(ui, "Angle", &mut r.angle_deg, 1.0, 0.1..=360.0, "°");
+                        count_field(ui, "Instances", &mut r.count);
+                        ui.checkbox(&mut r.equal_spacing, "Equal spacing");
+                    }
+                });
+            }
             group_opt(ui, "Features to Pattern", |ui| {
                 let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
                 if l.clicked {
@@ -3693,7 +3797,13 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     r.from(features);
                 }
             });
-            skip_ui(ui, &mut more.skip, (*count).max(1), 1);
+            bodies_box(ui, cad, "Bodies", bodies, &mut pm.focus, &mut hot, "Click solid bodies to pattern");
+            let (rows, cols) = match round2 {
+                Some(r) if !r.symmetric => (2, (*count).max(r.count).max(1)),
+                Some(_) => (2, (*count).max(1)),
+                None => (1, (*count).max(1)),
+            };
+            skip_ui(ui, skip, cols, rows);
         }
         FeatureKind::RefPlane { base, offset, flip } => {
             group_opt(ui, "First Reference", |ui| {
@@ -3934,6 +4044,61 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
 
 /// Instances to Skip of a feature pattern: the list, and a way to add one by
 /// its place (from 1, as the user counts; the seed cannot be skipped).
+/// A Bodies box of a pattern or mirror: solid bodies picked in the graphics
+/// area or under Solid Bodies in the tree.
+fn bodies_box(ui: &mut egui::Ui, cad: &Cad, title: &str, bodies: &mut Vec<BodyMark>, focus: &mut PmFocus, hot: &mut Option<Sel>, hint: &str) {
+    group_opt(ui, title, |ui| {
+        let items: Vec<String> = bodies.iter().map(|m| cad.find_body(m).map(|b| cad.body_name(b)).unwrap_or_else(|| "(missing body)".to_string())).collect();
+        let l = sel_list(ui, &items, *focus == PmFocus::Bodies, hint);
+        if l.clicked {
+            *focus = PmFocus::Bodies;
+        }
+        if let Some(b) = l.hot.and_then(|i| bodies.get(i)).and_then(|m| cad.find_body(m)) {
+            *hot = Some(Sel::Body(b));
+        }
+        if let Some(r) = l.removed {
+            r.from(bodies);
+        }
+    });
+}
+
+/// One direction of a linear pattern: Spacing and instances, or Up to
+/// reference with the spacing following.
+fn reach_ui(ui: &mut egui::Ui, cad: &Cad, reach: &mut Option<Reach>, spacing: &mut f64, count: &mut u32, focus: &mut PmFocus, slot: u8) {
+    let mut up = reach.is_some();
+    ui.radio_value(&mut up, false, "Spacing and instances");
+    ui.radio_value(&mut up, true, "Up to reference");
+    if up != reach.is_some() {
+        *reach = up.then_some(Reach { to: None, offset: 0.0, flip: false });
+        if up {
+            *focus = PmFocus::Reach(slot);
+        }
+    }
+    match reach {
+        Some(r) => {
+            let items: Vec<String> = r
+                .to
+                .iter()
+                .map(|p| match p {
+                    PlaneRef::Std(s) => s.name().to_string(),
+                    PlaneRef::Feature(id) => cad.feature_name(*id),
+                    PlaneRef::Face(_) => "Face<1>".to_string(),
+                })
+                .collect();
+            let hint = if slot == 0 { "Reference geometry: a plane or flat face" } else { "Reference geometry: a plane or flat face " };
+            if sel_box(ui, &items, *focus == PmFocus::Reach(slot), hint).clicked() {
+                *focus = PmFocus::Reach(slot);
+            }
+            mm_field(ui, "Offset distance", &mut r.offset, 0.0);
+            ui.checkbox(&mut r.flip, "Reverse offset");
+        }
+        None => {
+            mm_field(ui, "Spacing", spacing, 0.001);
+        }
+    }
+    count_field(ui, "Instances", count);
+}
+
 fn skip_ui(ui: &mut egui::Ui, skip: &mut Vec<(u32, u32)>, cols: u32, rows: u32) {
     group_opt(ui, "Instances to Skip", |ui| {
         let name = |c: &(u32, u32)| if rows > 1 { format!("({}, {})", c.0 + 1, c.1 + 1) } else { format!("Instance {}", c.0 + 1) };

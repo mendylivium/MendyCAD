@@ -109,7 +109,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
         s.add_entity(EntityKind::Point { p }, false);
     }
     let pts = sk(&mut d, s);
-    d.add_feature(FeatureKind::Extra(Extra::SketchPattern { features: vec![cut], sketch: pts }));
+    d.add_feature(FeatureKind::Extra(Extra::SketchPattern { features: vec![cut], sketch: pts, bodies: vec![] }));
     near(out(&d).volume, 20000. - 4. * 40. * PI, 1e-2);
     let mut s = Sketch::new();
     let (a, b) = (s.add_point(v(10., 5.)), s.add_point(v(90., 5.)));
@@ -122,7 +122,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let (a, b) = (s.add_point(v(10., 10.)), s.add_point(v(90., 10.)));
     s.add_line(a, b, false);
     let line2 = sk(&mut d, s);
-    d.add_feature(FeatureKind::Extra(Extra::CurvePattern { features: vec![cut], sketch: line2, count: 5. }));
+    d.add_feature(FeatureKind::Extra(Extra::CurvePattern { features: vec![cut], sketch: line2, count: 5., bodies: vec![] }));
     near(out(&d).volume, 20000. - 5. * 40. * PI, 1e-2);
     let _ = line;
 }
@@ -406,7 +406,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     boss(&mut d, rect(-50., 0., 50., 10.), 10., true);
     let fin = boss(&mut d, rect(10., 10., 12., 20.), 10., true);
     let pat = d.add_feature(FeatureKind::LinearPattern { features: vec![fin], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 3, dir2: None, more: Default::default() });
-    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right), alone: false });
+    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
     let o = out(&d);
     near(o.volume, 100. * 10. * 10. + 6. * 2. * 10. * 10., 1e-3);
 }

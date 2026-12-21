@@ -317,3 +317,24 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
         assert!(o.volume > 1200. * z && o.volume < 1200. * (z + 4.1), "{z} {}", o.volume);
     }
 }
+/// Radiate Surface: out from a top edge, parallel to the Front plane, away
+/// from the body; and out from a round edge, as a flat ring.
+#[test] fn radiates() {
+    let mut d = Document::new("t");
+    cube(&mut d, 40., 30., 20.);
+    let o = out(&d);
+    let e = edge(&o, DVec3::new(20., 0., 20.));
+    let mut t = d.clone();
+    surf(&mut t, SurfOp::Radiate, |s| { s.edges = vec![e]; s.value = 12.; s.plane = Some(PlaneRef::Std(StdPlane::Front)) });
+    let r = out(&t);
+    near(area(&r) - area(&o), 480., 0.01);
+    assert!(r.faces.iter().any(|f| (f.center - DVec3::new(20., -6., 20.)).length() < 1e-6), "away from the body: {:?}", r.faces.iter().map(|f| (f.center, f.normal, f.area)).collect::<Vec<_>>());
+    let mut d = Document::new("t");
+    let s = on(&mut d, StdPlane::Front, 0., circle(0., 0., 10.));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let o = out(&d);
+    let top: Vec<EdgeRef> = o.edges.iter().map(|e| e.edge_ref()).filter(|e| (e.mid.z - 10.).abs() < 1e-6 && e.a.z > 9.99).collect();
+    assert!(!top.is_empty(), "{:?}", o.edges.iter().map(|e| e.edge_ref()).collect::<Vec<_>>());
+    surf(&mut d, SurfOp::Radiate, |s| { s.edges = top; s.value = 5.; s.plane = Some(PlaneRef::Std(StdPlane::Front)) });
+    near(area(&out(&d)) - area(&o), PI * (225. - 100.), 0.5);
+}

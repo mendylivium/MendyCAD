@@ -2475,6 +2475,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             // Radii of their own, or a variable size, on solids.
             if let FeatureKind::Fillet { more, .. } = &f.kind {
+                if more.kind != FilletKind::Constant {
+                    return face_fillet(state, *radius, faces, more);
+                }
                 if !more.is_plain() && state.surf.is_empty() {
                     return fillet_sizes(state, *radius, edges, faces, more);
                 }
@@ -2667,17 +2670,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if !*copy && *delta == DVec3::ZERO && *angles_deg == DVec3::ZERO {
                 return Err("Enter a distance or an angle.".into());
             }
-            let mut chosen: Vec<usize> = vec![];
-            for m in bodies {
-                if m.surface {
-                    return Err("Select solid bodies.".into());
-                }
-                let hit = (0..state.info.len())
-                    .filter(|i| !chosen.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
-                    .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
-                    .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
-                chosen.push(hit);
-            }
+            let chosen = marked(state, bodies)?;
             let place = |s: &Solid, step: f64| {
                 let mut t = s.clone();
                 for (axis, angle) in [(DVec3::X, angles_deg.x), (DVec3::Y, angles_deg.y), (DVec3::Z, angles_deg.z)] {
@@ -2766,9 +2759,17 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::Mirror { features, plane, alone } => {
+        FeatureKind::Mirror { features, plane, alone, bodies } => {
             let fr = plane_frame(doc, state, plane)?;
             let (o, nrm) = (k(fr.origin), k(fr.normal()));
+            // Bodies to Mirror: copies of them, joined to what they touch
+            // unless Merge solids is off.
+            let picked: Vec<Solid> = marked(state, bodies)?.into_iter().map(|i| state.body[i].clone().mirror(o, nrm)).collect();
+            if features.is_empty() && !bodies.is_empty() {
+                apply_to(state, &picked, Op::Add)?;
+                state.tools.insert(f.id, Rc::new(Tool { solids: picked, op: Op::Add }));
+                return Ok(());
+            }
             if features.is_empty() && *alone {
                 // The opposite hand: each body, sheet and surface turned over
                 // where it was, nothing kept of it as it was.
@@ -2804,6 +2805,11 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 ops.push(tool.op);
                 apply_to(state, &m, tool.op)?;
             }
+            if !picked.is_empty() {
+                made.extend(picked.iter().cloned());
+                ops.push(Op::Add);
+                apply_to(state, &picked, Op::Add)?;
+            }
             // Kept, to be mirrored or repeated in turn.
             if let Some(op) = ops.first().copied().filter(|op| ops.iter().all(|x| x == op)) {
                 state.tools.insert(f.id, Rc::new(Tool { solids: made, op }));
@@ -2818,27 +2824,37 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if *reverse {
                 v = -v;
             }
+            let middle = seed_middle(state, features, &marked(state, &more.bodies)?);
             let mut offsets = vec![];
+            let s1 = match &more.reach[0] {
+                Some(r) => reach_spacing(doc, state, r, v, *count, middle)?,
+                None => *spacing,
+            };
             let (v2, s2, c2) = match dir2 {
                 Some((a, rev, s, c)) => {
                     let (_, mut w) = resolve_axis(doc, state, a)?;
                     if *rev {
                         w = -w;
                     }
-                    (w, *s, (*c).max(1))
+                    let s = match &more.reach[1] {
+                        Some(r) => reach_spacing(doc, state, r, w, *c, middle)?,
+                        None => *s,
+                    };
+                    (w, s, (*c).max(1))
                 }
                 None => (DVec3::ZERO, 0.0, 1),
             };
             for i in 0..(*count).max(1) {
                 for j in 0..c2 {
-                    if i == 0 && j == 0 || more.skip.contains(&(i, j)) {
+                    // Pattern seed only: Direction 2 repeats the seed alone.
+                    if i == 0 && j == 0 || more.skip.contains(&(i, j)) || (more.seed_only && i > 0 && j > 0) {
                         continue;
                     }
-                    offsets.push(v * spacing * i as f64 + v2 * s2 * j as f64);
+                    offsets.push(v * s1 * i as f64 + v2 * s2 * j as f64);
                 }
             }
             state.moves.insert(f.id, offsets.iter().map(|o| [DVec3::X, DVec3::Y, DVec3::Z, *o]).collect());
-            pattern(doc, state, f.id, features, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
+            pattern(doc, state, f.id, features, &more.bodies, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
             let (o, mut ax) = resolve_axis(doc, state, axis)?;
@@ -2852,21 +2868,81 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             } else {
                 total
             };
-            let angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
+            let mut angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
+            // Direction 2: the other way round, or as Direction 1 when
+            // symmetric.
+            if let Some(r) = &more.round2 {
+                let (a2, c2, eq2) = if r.symmetric { (*angle_deg, c, *equal_spacing) } else { (r.angle_deg, r.count.max(1), r.equal_spacing) };
+                let total2 = a2.to_radians();
+                let step2 = if eq2 {
+                    if (a2 - 360.0).abs() < 1e-6 { total2 / c2 as f64 } else { total2 / (c2.saturating_sub(1)).max(1) as f64 }
+                } else {
+                    total2
+                };
+                angles.extend((1..c2).filter(|i| !more.skip.contains(&(*i, 1))).map(|i| -step2 * i as f64));
+            }
             let turns = angles.iter().map(|a| {
                 let q = glam::DQuat::from_axis_angle(ax.normalize_or(DVec3::Z), *a);
                 [q * DVec3::X, q * DVec3::Y, q * DVec3::Z, o - q * o]
             });
             state.moves.insert(f.id, turns.collect());
-            pattern(doc, state, f.id, features, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
+            pattern(doc, state, f.id, features, &more.bodies, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
         }
     }
 }
 
-fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[FeatureId], instances: impl Fn(&Solid) -> Vec<Solid>) -> Result<(), String> {
-    if features.is_empty() {
-        return Err("Select features to pattern".into());
+/// The solid bodies that marks pick out, by their centres and volumes.
+fn marked(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
+    let mut chosen: Vec<usize> = vec![];
+    for m in marks {
+        if m.surface {
+            return Err("Select solid bodies.".into());
+        }
+        let hit = (0..state.info.len())
+            .filter(|i| !chosen.contains(i) && (0.5..2.0).contains(&(state.info[*i].volume / m.volume)))
+            .min_by(|a, b| state.info[*a].center.distance(m.center).total_cmp(&state.info[*b].center.distance(m.center)))
+            .ok_or("A selected body no longer exists. Edit the feature and reselect it.")?;
+        chosen.push(hit);
     }
+    Ok(chosen)
+}
+
+/// The middle of what a pattern repeats: its features and bodies.
+fn seed_middle(state: &State, features: &[FeatureId], bodies: &[usize]) -> Option<DVec3> {
+    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for s in features.iter().filter_map(|id| state.tools.get(id)).flat_map(|t| t.solids.iter()).chain(bodies.iter().map(|i| &state.body[*i])) {
+        let [a, b] = s.bounding_box();
+        (lo, hi) = (lo.min(d(a)), hi.max(d(b)));
+    }
+    lo.is_finite().then(|| (lo + hi) * 0.5)
+}
+
+/// Up to reference: the spacing that puts the last of `count` instances
+/// where the reference says, along `v` from the middle of the seed.
+fn reach_spacing(doc: &Document, state: &State, r: &Reach, v: DVec3, count: u32, middle: Option<DVec3>) -> Result<f64, String> {
+    let to = r.to.as_ref().ok_or("Select a plane or flat face for Up to reference.")?;
+    let fr = plane_frame(doc, state, to)?;
+    let c = middle.ok_or("There is nothing to pattern.")?;
+    let (v, n) = (v.normalize_or_zero(), fr.normal());
+    if v.dot(n).abs() < 1e-9 {
+        return Err("The direction runs along the reference: pick another.".into());
+    }
+    let far = (fr.origin - c).dot(n) / v.dot(n) + if r.flip { r.offset } else { -r.offset };
+    if far <= 1e-9 {
+        return Err("The reference lies the other way: reverse the direction.".into());
+    }
+    if count < 2 {
+        return Err("Up to reference needs at least 2 instances.".into());
+    }
+    Ok(far / (count - 1) as f64)
+}
+
+fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[FeatureId], bodies: &[BodyMark], instances: impl Fn(&Solid) -> Vec<Solid>) -> Result<(), String> {
+    if features.is_empty() && bodies.is_empty() {
+        return Err("Select features or bodies to pattern".into());
+    }
+    // Bodies to Pattern: copies of those there were, each a body of its own.
+    let copies: Vec<Solid> = marked(state, bodies)?.into_iter().flat_map(|i| instances(&state.body[i])).collect();
     // What the pattern made, so that it can be mirrored or repeated in turn.
     let mut made: Option<Tool> = None;
     let seen = shown_copies(state, features, &instances);
@@ -2890,11 +2966,85 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
         }
         apply_to(state, &all, tool.op)?;
     }
+    if !copies.is_empty() {
+        state.body.extend(copies.iter().cloned());
+        match &mut made {
+            Some(m) if m.op == Op::Add => m.solids.extend(copies),
+            Some(_) => {}
+            None => made = Some(Tool { solids: copies, op: Op::Add }),
+        }
+    }
     if let Some(m) = made.filter(|m| !m.solids.is_empty()) {
         state.tools.insert(own, Rc::new(m));
         if let Some(s) = seen {
             state.shown.insert(own, Rc::new(s));
         }
+    }
+    Ok(())
+}
+
+/// Face Fillet: round where the faces of one set meet those of the other.
+/// Full Round: round over the center faces, tangent to both sides, its
+/// radius half the distance between the sides.
+fn face_fillet(state: &mut State, radius: f64, set1: &[FaceRef], more: &FilletMore) -> Result<(), String> {
+    let full = more.kind == FilletKind::FullRound;
+    let info = faces_of(state.body.iter());
+    let pick = |rs: &[FaceRef]| -> Result<Vec<(usize, u64)>, String> { rs.iter().map(|r| resolve_face(&info, r).map(|x| (x.solid, x.id)).ok_or_else(|| "A selected face no longer exists. Edit the feature and reselect it.".to_string())).collect() };
+    let (a, b) = (pick(set1)?, pick(&more.faces2)?);
+    let (pairs, r) = if full {
+        let c = pick(&more.center)?;
+        if a.is_empty() || b.is_empty() || c.is_empty() {
+            return Err("Select Side Face Set 1, the Center Face Set and Side Face Set 2.".into());
+        }
+        let (s1, s2) = (set1[0], more.faces2[0]);
+        if s1.normal.dot(s2.normal) > -0.999 {
+            return Err("The side faces must be flat and parallel, facing away from each other.".into());
+        }
+        let gap = (s2.point - s1.point).dot(s1.normal).abs();
+        (vec![(c.clone(), a), (c, b)], gap / 2.0)
+    } else {
+        if a.is_empty() || b.is_empty() {
+            return Err("Select Face Set 1 and Face Set 2.".into());
+        }
+        (vec![(a, b)], radius)
+    };
+    if r <= 1e-9 {
+        return Err("The radius must be greater than zero.".into());
+    }
+    // The edges where a face of one set meets a face of the other, by solid.
+    let mut per: HashMap<usize, Vec<u64>> = HashMap::new();
+    for (x, y) in &pairs {
+        for (si, fx) in x {
+            let solid = &state.body[*si];
+            let edges_of = |id: u64| -> Vec<u64> { solid.iter_face().find(|f| f.id() == id).map(|f| f.iter_edge().map(|e| e.id()).collect()).unwrap_or_default() };
+            let ex = edges_of(*fx);
+            for (sj, fy) in y.iter().filter(|(sj, _)| sj == si) {
+                let _ = sj;
+                for e in edges_of(*fy).into_iter().filter(|e| ex.contains(e)) {
+                    per.entry(*si).or_default().push(e);
+                }
+            }
+        }
+    }
+    if per.is_empty() {
+        return Err("The face sets do not meet: pick faces that share edges.".into());
+    }
+    for (si, ids) in per {
+        let solid = &state.body[si];
+        let chosen: Vec<&Edge> = solid.iter_edge().filter(|e| ids.contains(&e.id())).collect();
+        // A round of exactly half the width can leave nothing between its two
+        // halves for OCCT: a hair less is the same to the eye.
+        let sizes: &[f64] = if full { &[1.0, 1.0 - 1e-4, 1.0 - 1e-3, 0.99] } else { &[1.0] };
+        let mut done = Err("The fillet cannot be made.".to_string());
+        for f in sizes {
+            if let Ok(s) = prof::span("OCCT fillet", || solid.fillet_edges(r * f, chosen.clone())) {
+                done = sound(s, "fillet");
+                if done.is_ok() {
+                    break;
+                }
+            }
+        }
+        state.body[si] = done?;
     }
     Ok(())
 }
