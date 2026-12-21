@@ -218,6 +218,12 @@ pub struct ToolState {
     pub mirror_list: Vec<EntityId>,
     pub mirror_axis: Option<EntityId>,
     pub mirror_pick_axis: bool,
+    /// On-screen numeric input: what has been typed into each box (None: it
+    /// still shows the size as drawn), and the box that takes the keys.
+    pub typed: [Option<String>; 2],
+    pub typed_field: usize,
+    /// Enter was pressed in it: the entity is made as by a click.
+    pub typed_enter: bool,
 }
 
 /// What to do when the sketch is closed.

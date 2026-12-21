@@ -412,6 +412,9 @@ pub struct HoleParams {
     /// screw's size, as far as the drill goes.
     #[serde(default)]
     pub thread_depth: f64,
+    /// Sizes of the ANSI Inch standard ("1/4", "#10") rather than ISO.
+    #[serde(default)]
+    pub inch: bool,
 }
 
 fn normal_fit() -> u8 {
@@ -420,7 +423,7 @@ fn normal_fit() -> u8 {
 
 impl Default for HoleParams {
     fn default() -> Self {
-        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false, thread_depth: 0.0 }
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false, thread_depth: 0.0, inch: false }
     }
 }
 
@@ -428,9 +431,20 @@ impl HoleParams {
     /// Set the sizes from the screw size, fit and type, as the Hole Wizard
     /// does. Nothing changes for a hole sized by hand.
     pub fn apply_size(&mut self) {
+        if let Some(r) = crate::extra::HOLE_SIZES_INCH.iter().find(|r| r.0 == self.size.trim()) {
+            let mm = |inch: f64| (inch * 25.4 * 1e4).round() / 1e4;
+            self.inch = true;
+            self.diameter = mm(if self.tapped && self.kind == HoleType::Simple { r.3 } else { r.2[self.fit.min(2) as usize] });
+            self.cbore_diameter = mm(r.4);
+            self.cbore_depth = mm(r.5);
+            self.csk_diameter = mm(r.6);
+            self.csk_angle_deg = 82.0;
+            return;
+        }
         let Some(i) = crate::extra::HOLE_SIZES.iter().position(|r| r.0 == self.size) else { return };
         let (_, _, drill, cb, cb_depth, cs) = crate::extra::HOLE_SIZES[i];
         let clear = crate::extra::HOLE_FITS[i][self.fit.min(2) as usize];
+        self.inch = false;
         self.diameter = if self.tapped && self.kind == HoleType::Simple { drill } else { clear };
         self.cbore_diameter = cb;
         self.cbore_depth = cb_depth;
@@ -440,7 +454,18 @@ impl HoleParams {
 
     /// The screw's size in mm ("M6" is 6), if it has one.
     pub fn nominal(&self) -> Option<f64> {
-        self.size.trim().strip_prefix(['M', 'm'])?.parse::<f64>().ok().filter(|d| *d > 0.0)
+        let n = self.size.trim();
+        // Inch: "#10" by its number, "1/4" and "1" as they read.
+        if let Some(k) = n.strip_prefix('#') {
+            return k.parse::<f64>().ok().map(|k| (0.060 + 0.013 * k) * 25.4);
+        }
+        if let Some((a, b)) = n.split_once('/') {
+            return Some(a.parse::<f64>().ok()? / b.parse::<f64>().ok().filter(|b| *b > 0.0)? * 25.4);
+        }
+        if crate::extra::HOLE_SIZES_INCH.iter().any(|r| r.0 == n) {
+            return n.parse::<f64>().ok().map(|x| x * 25.4);
+        }
+        n.strip_prefix(['M', 'm'])?.parse::<f64>().ok().filter(|d| *d > 0.0)
     }
 
     /// What a tapped hole's thread is, as a callout gives it: "M6 - 6H" and
@@ -451,7 +476,10 @@ impl HoleParams {
             return None;
         }
         let d = self.nominal()?;
-        let size = format!("{} - 6H", self.size.trim().to_uppercase());
+        let size = match crate::extra::HOLE_SIZES_INCH.iter().find(|r| r.0 == self.size.trim()) {
+            Some(r) => format!("{}-{} UNC - 2B", r.0, r.1),
+            None => format!("{} - 6H", self.size.trim().to_uppercase()),
+        };
         if self.through_all {
             return Some((size, None));
         }

@@ -148,7 +148,9 @@ pub fn assembly(kernel: &mut Kernel, pieces: Vec<Piece>, before: usize, total: u
         // put together here in their order.
         let docs = distinct(&pieces, k);
         let many = mendy_kernel::workers().min(docs.len());
-        if many < 2 || mendy_kernel::engine() != mendy_kernel::Engine::Mendy {
+        // (Either kernel: OpenCASCADE builds parts of their own on threads
+        // of their own as well, the same as one at a time.)
+        if many < 2 {
             return put_together(k, &pieces, before, total, tx, stop, &mut |_, _| ());
         }
         let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));

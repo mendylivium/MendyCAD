@@ -84,6 +84,10 @@ pub struct Prefs {
     pub snap: bool,
     pub normal_to: bool,
     pub input_value: bool,
+    /// A box beside the cursor while an entity is drawn, to type its size.
+    pub numeric_input: bool,
+    /// And a dimension for each value typed there.
+    pub numeric_dims: bool,
     // ---- new documents ----
     pub units: Units,
     pub third_angle: bool,
@@ -140,6 +144,8 @@ pub const DEFAULT: Prefs = Prefs {
     snap: true,
     normal_to: true,
     input_value: true,
+    numeric_input: false,
+    numeric_dims: true,
     units: mendy_document::units::SYSTEMS[0].2,
     third_angle: true,
     paper: 0,

@@ -503,6 +503,22 @@ pub fn sketch_input(
         Some(q) => (q, Snap::None, AutoRel::None, vec![]),
         None => (DVec2::ZERO, Snap::None, AutoRel::None, vec![]),
     };
+    // Sizes typed into the on-screen boxes: the entity ends where they say,
+    // not on what the cursor snaps to. (A typed angle square to the axes
+    // keeps the line so.)
+    let (snp, rel) = match q.and_then(|_| typed_point(sess.tool, &sess.ts, sp)) {
+        Some(t) => {
+            sp = t;
+            let rel = match typed_values(sess.tool, &sess.ts)[1].filter(|_| line_tool).map(|a| a.rem_euclid(180.0)) {
+                Some(a) if a.abs() < 1e-9 || (a - 180.0).abs() < 1e-9 => AutoRel::Horizontal,
+                Some(a) if (a - 90.0).abs() < 1e-9 => AutoRel::Vertical,
+                Some(_) => AutoRel::None,
+                None => rel,
+            };
+            (Snap::None, rel)
+        }
+        None => (snp, rel),
+    };
     cad.cursor_sk = q.map(|_| sp);
     // The line from the last click, when a relation will hold it.
     let relation = from.filter(|_| rel != AutoRel::None).map(|f| (f, sp));
@@ -740,11 +756,16 @@ pub fn sketch_input(
 
     // ---- double click detection ----
     let now = time.elapsed_secs_f64();
-    let pressed = buttons.just_pressed(MouseButton::Left) && over;
+    // Enter in the on-screen numeric input makes the entity as a click does.
+    let typed_enter = sess.ts.typed_enter;
+    if typed_enter {
+        cad.sketch.as_mut().unwrap().ts.typed_enter = false;
+    }
+    let pressed = buttons.just_pressed(MouseButton::Left) && over || typed_enter;
     // A finger taps slower and less on the spot than a mouse clicks.
     let finger = vi.reach > 1.0;
     // As slow as a desktop's own double-click may be.
-    let double = pressed && now - timer.last_time < 0.5 && timer.last_pos.distance(cur) < if finger { 20.0 } else { 6.0 };
+    let double = pressed && !typed_enter && now - timer.last_time < 0.5 && timer.last_pos.distance(cur) < if finger { 20.0 } else { 6.0 };
     if pressed {
         timer.last_time = now;
         timer.last_pos = cur;
@@ -834,6 +855,9 @@ pub fn sketch_input(
         }
     }
 
+    // What is typed, and the entities there were before, to dimension the
+    // new one by.
+    let typed = typed_enter.then(|| (typed_values(sess.tool, &sess.ts), sk.entities.len()));
     match sess.tool {
         SketchTool::Line | SketchTool::Centerline | SketchTool::TangentArc => {
             let construction = sess.tool == SketchTool::Centerline;
@@ -1411,6 +1435,12 @@ pub fn sketch_input(
         SketchTool::SmartDim if sess.drag.is_some() || (sess.ts.dim_picks.is_empty() && matches!(hover, Some(Sel::SkConstraint(_)))) => select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi),
         SketchTool::SmartDim => smart_dim(&mut cad, hover, qraw, pressed),
         SketchTool::Select => select_tool(&mut cad, hover, qraw, cur, pressed, double, ctrl, &buttons, px, &vi),
+    }
+    // Made (the tool started over): the typed sizes become dimensions.
+    if let Some((values, from)) = typed {
+        if cad.sketch.as_ref().is_some_and(|s| s.ts.clicks.first().map(|c| c.0) != sess.ts.clicks.first().map(|c| c.0)) {
+            dimension_typed(&mut cad, sess.tool, from, values, px);
+        }
     }
 }
 
@@ -3300,5 +3330,129 @@ mod inference_tests {
         assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6, "{a:?} {b:?}");
         // Both sides of the same slot are not two slots.
         assert!(available_relations(&sk, &[Sel::SkEntity(slots[0].sides[0]), Sel::SkEntity(slots[0].sides[1])]).iter().all(|x| x.0 != "Equal Slots"));
+    }
+}
+
+// ---- on-screen numeric input ----
+
+/// The values typed into the on-screen boxes (mm, degrees); None where a box
+/// still shows the size as drawn, or holds no number of the right kind.
+pub fn typed_values(tool: SketchTool, ts: &ToolState) -> [Option<f64>; 2] {
+    let angle = |i: usize| i == 1 && matches!(tool, SketchTool::Line | SketchTool::Centerline);
+    let mut out = [None, None];
+    for (i, t) in ts.typed.iter().enumerate() {
+        out[i] = t.as_deref().and_then(|t| if angle(i) { crate::ui::eval_expr(t) } else { crate::units::parse(t).filter(|v| *v > 0.0) });
+    }
+    out
+}
+
+/// Where the entity being drawn ends, with what has been typed taken in:
+/// the rest comes from the cursor (`sp`). None when nothing is typed.
+pub fn typed_point(tool: SketchTool, ts: &ToolState, sp: DVec2) -> Option<DVec2> {
+    let v = typed_values(tool, ts);
+    if v.iter().all(Option::is_none) {
+        return None;
+    }
+    let a = ts.clicks.first()?.0;
+    let d = sp - a;
+    let away = |x: f64| if x < 0.0 { -1.0 } else { 1.0 };
+    match tool {
+        SketchTool::Line | SketchTool::Centerline if ts.clicks.len() == 1 && !ts.arc_mode => {
+            let len = v[0].unwrap_or(d.length());
+            let turn = v[1].map(f64::to_radians).unwrap_or(d.y.atan2(d.x));
+            Some(a + DVec2::from_angle(turn) * len)
+        }
+        SketchTool::Circle if ts.clicks.len() == 1 => Some(a + d.try_normalize().unwrap_or(DVec2::X) * v[0]? * 0.5),
+        SketchTool::CornerRect | SketchTool::CenterRect if ts.clicks.len() == 1 => {
+            let k = if tool == SketchTool::CenterRect { 0.5 } else { 1.0 };
+            Some(a + DVec2::new(away(d.x) * v[0].map_or(d.x.abs(), |w| w * k), away(d.y) * v[1].map_or(d.y.abs(), |h| h * k)))
+        }
+        _ => None,
+    }
+}
+
+/// The boxes shown beside the cursor while an entity is drawn: their names,
+/// the size as it is now (mm, degrees), and whether that is an angle.
+pub fn numeric_fields(cad: &Cad) -> Option<Vec<(&'static str, f64, bool)>> {
+    let sess = cad.sketch.as_ref()?;
+    let ts = &sess.ts;
+    if ts.clicks.len() != 1 || sess.modify.is_some() {
+        return None;
+    }
+    let (a, p) = (ts.clicks[0].0, cad.cursor_sk?);
+    let d = p - a;
+    match sess.tool {
+        SketchTool::Line | SketchTool::Centerline if !ts.arc_mode => {
+            let mut turn = d.y.atan2(d.x).to_degrees();
+            if turn < 0.0 {
+                turn += 360.0;
+            }
+            Some(vec![("Length", d.length(), false), ("Angle", turn, true)])
+        }
+        SketchTool::Circle => Some(vec![("Diameter", d.length() * 2.0, false)]),
+        SketchTool::CornerRect => Some(vec![("Width", d.x.abs(), false), ("Height", d.y.abs(), false)]),
+        SketchTool::CenterRect => Some(vec![("Width", d.x.abs() * 2.0, false), ("Height", d.y.abs() * 2.0, false)]),
+        _ => None,
+    }
+}
+
+/// After an entity was made from typed values: a dimension for each length
+/// typed (entities from `from` on are the new ones).
+fn dimension_typed(cad: &mut Cad, tool: SketchTool, from: usize, typed: [Option<f64>; 2], px: f64) {
+    if !crate::prefs::get().numeric_dims {
+        return;
+    }
+    let Some(sk) = cad.active_sketch_mut() else { return };
+    let new: Vec<usize> = (from..sk.entities.len()).filter(|e| !sk.entities[*e].construction || matches!(tool, SketchTool::Centerline)).collect();
+    // Beside the entity, a little way out.
+    let gap = px * 6.0;
+    let mut dims: Vec<(Constraint, DVec2)> = vec![];
+    let line = |sk: &Sketch, e: usize, side: DVec2, value: f64| -> Option<(Constraint, DVec2)> {
+        let (a, b) = sk.line_points(e)?;
+        let (p, q) = (sk.p(a), sk.p(b));
+        let mut n = (q - p).perp().normalize_or_zero();
+        if n.dot(side) < 0.0 {
+            n = -n;
+        }
+        Some((Constraint::Distance { a, b, value, orient: DistOrient::Aligned }, (p + q) * 0.5 + n * (gap + p.distance(q) * 0.08)))
+    };
+    match tool {
+        SketchTool::Line | SketchTool::Centerline => {
+            if let (Some(v), Some(e)) = (typed[0], new.iter().rev().find(|e| sk.line_points(**e).is_some())) {
+                let (a, b) = sk.line_points(*e).unwrap();
+                let side = (sk.p(b) - sk.p(a)).perp();
+                dims.extend(line(sk, *e, side, v));
+            }
+        }
+        SketchTool::Circle => {
+            if let (Some(v), Some(e)) = (typed[0], new.iter().rev().find(|e| matches!(sk.entities[**e].kind, EntityKind::Circle { .. }))) {
+                let (c, r) = (sk.center(*e).map(|c| sk.p(c)).unwrap_or_default(), sk.radius(*e).unwrap_or(1.0));
+                dims.push((Constraint::Diameter { e: *e, value: v }, c + DVec2::new(1.0, 1.0).normalize() * (r + gap * 2.0)));
+            }
+        }
+        SketchTool::CornerRect | SketchTool::CenterRect => {
+            let lines: Vec<usize> = new.iter().copied().filter(|e| sk.line_points(*e).is_some() && !sk.entities[*e].construction).collect();
+            if let [w, h, ..] = lines[..] {
+                let mid = |sk: &Sketch, e: usize| sk.line_points(e).map(|(a, b)| (sk.p(a) + sk.p(b)) * 0.5).unwrap_or_default();
+                // Out of the rectangle: away from its middle.
+                let middle = lines.iter().map(|e| mid(sk, *e)).sum::<DVec2>() / lines.len() as f64;
+                if let Some(v) = typed[0] {
+                    dims.extend(line(sk, w, mid(sk, w) - middle, v));
+                }
+                if let Some(v) = typed[1] {
+                    dims.extend(line(sk, h, mid(sk, h) - middle, v));
+                }
+            }
+        }
+        _ => {}
+    }
+    for (c, at) in dims {
+        let before = sk.state();
+        let id = sk.add_constraint(c, at);
+        sk.solve();
+        if sk.state() == DefinitionState::OverDefined && before != DefinitionState::OverDefined {
+            sk.constraints[id].driven = true;
+            sk.solve();
+        }
     }
 }

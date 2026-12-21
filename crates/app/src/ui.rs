@@ -303,6 +303,7 @@ pub fn ui_system(
     crate::bodies::window(&ctx, &mut cad);
     crate::repair_ui::window(&ctx, &mut cad);
     modify_box(&ctx, &mut cad, &vi);
+    numeric_box(&ctx, &mut cad, &vi);
     crate::equations_ui::equations_window(&ctx, &mut cad);
     crate::config_ui::windows(&ctx, &mut cad);
     crate::weld_ui::window(&ctx, &mut cad);
@@ -4007,6 +4008,7 @@ fn hole_tabs(ui: &mut egui::Ui, positions: bool) -> Option<bool> {
 /// The Type tab of the Hole Wizard: what kind of hole, for which screw.
 pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
     let before = (params.kind, params.size.clone(), params.fit, params.tapped);
+    let inch = params.inch;
     group_opt(ui, "Hole Type", |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut params.kind, HoleType::Counterbore, "Counterbore");
@@ -4015,19 +4017,31 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
         });
         field_row(ui, |ui| {
             ui.label("Standard");
-            combo(ui, "hole_std", "ISO", |ui| {
-                let _ = ui.selectable_label(true, "ISO");
+            combo(ui, "hole_std", if inch { "ANSI Inch" } else { "ISO" }, |ui| {
+                for (on, name) in [(false, "ISO"), (true, "ANSI Inch")] {
+                    if ui.selectable_label(inch == on, name).clicked() && inch != on {
+                        // The size nearest to it in the other standard.
+                        params.inch = on;
+                        params.size = if on { "1/4" } else { "M6" }.into();
+                    }
+                }
             });
         });
         field_row(ui, |ui| {
             ui.label("Type");
             match params.kind {
-                HoleType::Counterbore => combo(ui, "hole_kind", "Socket Head Cap Screw ISO 4762", |ui| {
-                    let _ = ui.selectable_label(true, "Socket Head Cap Screw ISO 4762");
-                }),
-                HoleType::Countersink => combo(ui, "hole_kind", "Countersunk Head Screw ISO 10642", |ui| {
-                    let _ = ui.selectable_label(true, "Countersunk Head Screw ISO 10642");
-                }),
+                HoleType::Counterbore => {
+                    let name = if inch { "Socket Head Cap Screw" } else { "Socket Head Cap Screw ISO 4762" };
+                    combo(ui, "hole_kind", name, |ui| {
+                        let _ = ui.selectable_label(true, name);
+                    })
+                }
+                HoleType::Countersink => {
+                    let name = if inch { "Flat Head Screw (82)" } else { "Countersunk Head Screw ISO 10642" };
+                    combo(ui, "hole_kind", name, |ui| {
+                        let _ = ui.selectable_label(true, name);
+                    })
+                }
                 HoleType::Simple => combo(ui, "hole_kind", if params.tapped { "Tap Drills" } else { "Screw Clearances" }, |ui| {
                     ui.selectable_value(&mut params.tapped, false, "Screw Clearances");
                     ui.selectable_value(&mut params.tapped, true, "Tap Drills");
@@ -4040,9 +4054,9 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
             ui.label("Size");
             let shown = if params.size.is_empty() { "Custom".to_string() } else { params.size.clone() };
             combo(ui, "hole_size", &shown, |ui| {
-                for row in mendy_document::extra::HOLE_SIZES {
-                    if ui.selectable_label(params.size == row.0, row.0).clicked() {
-                        params.size = row.0.to_string();
+                for name in mendy_document::extra::hole_size_names(params.inch) {
+                    if ui.selectable_label(params.size == name, name).clicked() {
+                        params.size = name.to_string();
                     }
                 }
             });
@@ -5298,6 +5312,111 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         if !open {
             cad.about = false;
         }
+    }
+}
+
+/// On-screen numeric input (Options ▸ Sketch): beside the cursor while an
+/// entity is drawn, its size as it is now. A number typed goes into the box,
+/// Tab moves to the next, Enter makes the entity that size and Escape
+/// leaves the boxes to the mouse again.
+fn numeric_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
+    if !crate::prefs::get().numeric_input {
+        return;
+    }
+    let Some(sess) = cad.sketch.as_ref() else { return };
+    let Some(fields) = sketch_mode::numeric_fields(cad) else { return };
+    let mut ts = sess.ts.clone();
+    let shown = |i: usize| {
+        let (_, v, angle) = fields[i];
+        if angle { crate::scene::fmt_num((v * 100.0).round() / 100.0) } else { crate::units::now().len(v) }
+    };
+    // Where the cursor is (it stays while the keys are used).
+    let at_id = egui::Id::new("numeric_at");
+    let at = vi.cursor.filter(|c| vi.viewport.contains(*c)).or_else(|| ctx.data(|d| d.get_temp::<Vec2>(at_id)));
+    let Some(at) = at else { return };
+    ctx.data_mut(|d| d.insert_temp(at_id, at));
+    let mut typing = ts.typed.iter().any(Option::is_some);
+    let mut caret = false;
+    // A number starts it, when no other box has the keys.
+    if !typing && !ctx.egui_wants_keyboard_input() {
+        let t: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect());
+        if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')) {
+            ts.typed_field = 0;
+            ts.typed[0] = Some(t);
+            (typing, caret) = (true, true);
+        }
+    }
+    let ids: Vec<egui::Id> = (0..fields.len()).map(|i| egui::Id::new(("numeric", i))).collect();
+    let mut select = None;
+    let mut enter = false;
+    if typing {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            ts.typed = Default::default();
+            ctx.memory_mut(|m| ids.iter().for_each(|id| m.surrender_focus(*id)));
+            typing = false;
+        } else if fields.len() > 1 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            ts.typed_field = (ts.typed_field + 1) % fields.len();
+            let k = ts.typed_field;
+            if ts.typed[k].is_none() {
+                ts.typed[k] = Some(shown(k));
+            }
+            select = Some(k);
+        }
+    }
+    let area = vi.viewport;
+    let pos = (at + Vec2::new(22.0, 22.0)).clamp(area.min + 4.0, (area.max - Vec2::new(190.0, 70.0)).max(area.min + 4.0));
+    egui::Area::new("numeric".into()).fixed_pos(to_pos(pos)).order(egui::Order::Foreground).interactable(typing).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            for (i, (name, _, angle)) in fields.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([62.0, 18.0], egui::Label::new(*name));
+                    let unit = if *angle { "°" } else { crate::units::sym() };
+                    if typing {
+                        let mut text = ts.typed[i].clone().unwrap_or_else(|| shown(i));
+                        let r = ui.add(egui::TextEdit::singleline(&mut text).id(ids[i]).desired_width(76.0).font(FontId::monospace(13.0)).lock_focus(true));
+                        if r.changed() {
+                            ts.typed[i] = Some(text.clone());
+                            ts.typed_field = i;
+                        }
+                        if r.gained_focus() {
+                            ts.typed_field = i;
+                        }
+                        if i == ts.typed_field && !r.has_focus() && !r.lost_focus() {
+                            r.request_focus();
+                        }
+                        if r.lost_focus() && ui.input(|x| x.key_pressed(egui::Key::Enter)) {
+                            enter = true;
+                        }
+                        // The caret after what was typed first; all of a box
+                        // Tab goes to, to type over.
+                        if caret && i == 0 || select == Some(i) {
+                            let n = text.chars().count();
+                            let mut st = egui::TextEdit::load_state(ui.ctx(), ids[i]).unwrap_or_default();
+                            let from = if select == Some(i) { 0 } else { n };
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(n))));
+                            egui::TextEdit::store_state(ui.ctx(), ids[i], st);
+                        }
+                    } else {
+                        ui.add_sized([76.0, 18.0], egui::Label::new(egui::RichText::new(shown(i)).monospace()));
+                    }
+                    ui.label(unit);
+                });
+            }
+        });
+    });
+    if enter {
+        // Only numbers of the right kind make it.
+        let values = sketch_mode::typed_values(cad.sketch.as_ref().unwrap().tool, &ts);
+        let bad = ts.typed.iter().zip(values).any(|(t, v)| t.is_some() && v.is_none());
+        if bad {
+            cad.set_status("Type a number greater than zero (an angle may be any number).");
+        } else {
+            ts.typed_enter = true;
+        }
+    }
+    let s = cad.sketch.as_mut().unwrap();
+    if s.ts.clicks == ts.clicks {
+        (s.ts.typed, s.ts.typed_field, s.ts.typed_enter) = (ts.typed, ts.typed_field, s.ts.typed_enter || ts.typed_enter);
     }
 }
 

@@ -262,6 +262,91 @@ impl Rig {
     r.vol(8000. - PI * 3.3 * 3.3 * 10.);
 }
 
+#[test] fn hole_wizard_inch_sizes() {
+    let mut p = HoleParams { size: "1/4".into(), ..HoleParams::default() };
+    p.apply_size();
+    assert!(p.inch && (p.diameter - 0.266 * 25.4).abs() < 1e-3 && p.csk_angle_deg == 82.0, "{p:?}");
+    assert!((p.cbore_diameter - 0.4375 * 25.4).abs() < 1e-3 && (p.cbore_depth - 6.35).abs() < 1e-3);
+    p.tapped = true;
+    p.apply_size();
+    assert!((p.diameter - 0.201 * 25.4).abs() < 1e-3);
+    assert_eq!(p.thread().unwrap().0, "1/4-20 UNC - 2B");
+    assert!((p.nominal().unwrap() - 6.35).abs() < 1e-9);
+    p.size = "#10".into();
+    assert!((p.nominal().unwrap() - 0.19 * 25.4).abs() < 1e-9);
+    p.size = "1".into();
+    assert!((p.nominal().unwrap() - 25.4).abs() < 1e-9);
+    p.size = "M6".into();
+    p.apply_size();
+    assert!(!p.inch && (p.diameter - 5.0).abs() < 1e-9);
+}
+
+/// Sizes typed into the on-screen boxes while drawing: the entity is made
+/// that size where the cursor points, with a dimension for each.
+#[test] fn numeric_input_sizes_and_dimensions() {
+    fn typed(r: &mut Rig, a: &str, b: Option<&str>) {
+        let ts = &mut r.cad().sketch.as_mut().unwrap().ts;
+        ts.typed = [Some(a.into()), b.map(Into::into)];
+        ts.typed_enter = true;
+        r.step();
+    }
+    fn dims(r: &mut Rig) -> Vec<f64> {
+        let mut v: Vec<f64> = r.sk().constraints.iter().filter(|c| !c.driven).filter_map(|c| match c.kind { Constraint::Distance { value, .. } | Constraint::Diameter { value, .. } => Some(value), _ => None }).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    }
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Line);
+    r.click(0., 0., 0.);
+    r.at(DVec3::new(7., 7., 0.));
+    r.step();
+    typed(&mut r, "25", None);
+    let end = DVec2::splat(25.0 / 2f64.sqrt());
+    assert!(r.sk().points.iter().any(|p| p.pos.distance(end) < 1e-6), "the line ends 25 away along the cursor");
+    assert_eq!(dims(&mut r), vec![25.0]);
+    // The chain goes on from there; an angle of 90 stands it up.
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.clicks.len(), 1);
+    r.at(DVec3::new(3., 30., 0.));
+    r.step();
+    typed(&mut r, "10", Some("90"));
+    assert!(r.sk().points.iter().any(|p| p.pos.distance(end + DVec2::new(0.0, 10.0)) < 1e-6));
+    assert!(r.sk().constraints.iter().any(|c| matches!(c.kind, Constraint::Vertical(_))));
+    assert_eq!(dims(&mut r), vec![10.0, 25.0]);
+
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::Circle);
+    r.click(0., 0., 0.);
+    r.at(DVec3::new(3., 1., 0.));
+    r.step();
+    typed(&mut r, "20", None);
+    let sk = r.sk();
+    let c = sk.live_entities().find(|(_, e)| matches!(e.kind, EntityKind::Circle { .. })).map(|x| x.0).expect("a circle");
+    assert!((sk.radius(c).unwrap() - 10.0).abs() < 1e-9);
+    assert_eq!(dims(&mut r), vec![20.0]);
+
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CornerRect);
+    r.click(0., 0., 0.);
+    r.at(DVec3::new(5., -3., 0.));
+    r.step();
+    typed(&mut r, "40", Some("15"));
+    assert!(r.sk().points.iter().any(|p| p.pos.distance(DVec2::new(40.0, -15.0)) < 1e-6), "the far corner");
+    assert_eq!(dims(&mut r), vec![15.0, 40.0]);
+    // Width alone: the height is as drawn, and has no dimension.
+    let mut r = Rig::new();
+    r.front_sketch();
+    r.tool(SketchTool::CenterRect);
+    r.click(0., 0., 0.);
+    r.at(DVec3::new(5., 4., 0.));
+    r.step();
+    typed(&mut r, "30", None);
+    assert!(r.sk().points.iter().any(|p| p.pos.distance(DVec2::new(15.0, 4.0)) < 1e-6));
+    assert_eq!(dims(&mut r), vec![30.0]);
+}
+
 #[test] fn pick_works_from_isometric() {
     let mut r = Rig::new();
     r.block();
