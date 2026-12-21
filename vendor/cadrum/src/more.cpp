@@ -1696,7 +1696,10 @@ namespace cadrum {
 // the faces around them stretching or shrinking to meet them.
 Bodies offset_faces(const TopoDS_Solid& shape, const std::vector<TopoDS_Face>& faces, double by) {
     if (faces.empty()) throw std::runtime_error("no face to move");
-    for (GeomAbs_JoinType join : {GeomAbs_Intersection, GeomAbs_Arc}) {
+    // Only faces running on until they meet: arcs would round the moved
+    // edges, which Move Face does not do, and building those arcs between
+    // faces moved by unlike amounts can bring the whole program down.
+    for (GeomAbs_JoinType join : {GeomAbs_Intersection}) {
         BRepOffset_MakeOffset maker;
         maker.Initialize(shape, 0.0, 1e-6, BRepOffset_Skin, true, false, join);
         for (const TopoDS_Face& f : faces) maker.SetOffsetOnFace(f, by);
