@@ -1171,7 +1171,7 @@ impl Asm {
                 }
                 continue;
             }
-            if let Some(m) = p.mirror {
+            if let Some(m) = &p.mirror {
                 let Some(Geom::Plane(o, n)) = self.geom(&m.plane).map(|g| g.placed(&self.pose_of(&m.plane))) else {
                     errors.insert(p.id, "The mirror plane no longer exists.".into());
                     continue;
@@ -1753,7 +1753,7 @@ fn start_pattern(cad: &mut Cad, what: Repeat, editing: Option<u32>) {
             Repeat::Chain => (12.7, 10),
             _ => (50.0, 3),
         };
-        let p = old.unwrap_or_else(|| Pattern { id: 0, name: String::new(), circular, along: Along::Std(if circular { StdAxis::Y } else { StdAxis::X }), reverse: false, step, count, seeds, mirror: (what == Repeat::Mirror).then_some(Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: false, across: StdAxis::X }), driven: what.driven() });
+        let p = old.unwrap_or_else(|| Pattern { id: 0, name: String::new(), circular, along: Along::Std(if circular { StdAxis::Y } else { StdAxis::X }), reverse: false, step, count, seeds, mirror: (what == Repeat::Mirror).then_some(Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: false, across: StdAxis::X, files: Default::default() }), driven: what.driven() });
         let axis_focus = !p.seeds.is_empty();
         cad.selection.clear();
         let status = match Repeat::of(&p) {
@@ -1931,10 +1931,14 @@ pub fn commit(cad: &mut Cad) {
     if cad.needs_rebuild {
         return;
     }
+    let mut pattern = None;
     let mate = with(cad, |asm, cad| {
         let Some(pm) = &asm.pm else { return None };
         let made = pm.made.is_some();
         let mate = matches!(&pm.draft, Draft::Mate(d) if d.editing.is_none());
+        if matches!(&pm.draft, Draft::Pattern(d) if d.p.mirror.as_ref().is_some_and(|m| m.hand)) {
+            pattern = pm.made;
+        }
         if made {
             if let Some(e) = asm.pm_error() {
                 let e = e.clone();
@@ -1952,6 +1956,10 @@ pub fn commit(cad: &mut Cad) {
         cad.needs_rebuild = true;
         Some(made && mate)
     });
+    // Mirror Components: the opposite-hand parts get their files.
+    if let (Some(p), Some(true)) = (pattern, mate.map(|m| m.is_some())) {
+        hand_files(cad, p);
+    }
     // The next mate, like in SolidWorks.
     if mate.flatten() == Some(true) {
         start_mate(cad, None);
@@ -2235,28 +2243,98 @@ fn save_external(cad: &mut Cad, comp: u32) {
     cad.set_status(format!("Saved as {shown}; the assembly uses this file now."));
 }
 
-/// Make Independent, for an opposite-hand part: a part of its own made of the
-/// features of the one it mirrors, then a Mirror of all of it about its Right
-/// Plane (as the opposite hand is shown), in a file of its own. It no longer
-/// changes with that part. In the browser it stays in the assembly, to be
-/// saved with it.
-fn make_independent(cad: &mut Cad, comp: u32) {
+/// What the file of an opposite-hand part holds: the features of the part
+/// it mirrors, then a Mirror of all of it about the Right Plane that keeps
+/// only the mirrored bodies (as the opposite hand is shown).
+fn hand_doc(orig: &Slot, name: &str) -> Document {
+    let mut doc = (*orig.doc).clone();
+    doc.name = name.to_string();
+    doc.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
+    doc
+}
+
+/// A file named `stem` in `dir` that is not there yet, or is `own`.
+fn free_file(dir: &Path, stem: &str, own: Option<&str>) -> PathBuf {
+    let at = |n: u32| dir.join(if n < 2 { format!("{stem}.mendy") } else { format!("{stem} ({n}).mendy") });
+    (1..).map(at).find(|p| !p.exists() || own == Some(path_text(p).as_str())).unwrap_or_else(|| at(1))
+}
+
+/// After Mirror Components: the opposite-hand parts it made get files of
+/// their own, named as their parts with the prefix or suffix, beside them or
+/// in the new folder there; with Break link to original part, each is a part
+/// of its own from then on. Parts that live in the assembly only (and all,
+/// in the browser) keep the opposite hand there.
+fn hand_files(cad: &mut Cad, pattern: u32) {
     let Some(asm) = cad.asm.as_ref() else { return };
-    let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
-    let Some(slot) = asm.a.slot(part) else { return };
-    let Some(orig) = slot.mirror_of.and_then(|o| asm.a.slot(o)) else { return };
-    if orig.sub.is_some() {
-        cad.set_status("An opposite-hand subassembly cannot be made independent: open the subassembly and mirror its parts.");
+    let Some(m) = asm.a.patterns.iter().find(|p| p.id == pattern).and_then(|p| p.mirror.clone()).filter(|m| m.hand) else { return };
+    let used: HashSet<u32> = asm.a.comps.iter().filter(|c| c.made_by.is_some_and(|x| x.pattern == pattern)).map(|c| c.part).collect();
+    let mut made = vec![];
+    let mut failed = vec![];
+    for s in asm.a.parts.iter().filter(|s| used.contains(&s.id) && s.sub.is_none()) {
+        let Some(orig) = s.mirror_of.and_then(|o| asm.a.slot(o)) else { continue };
+        let file = orig.path.as_deref().filter(|_| !platform::WEB).map(Path::new);
+        let name = m.files.name(&file.and_then(|f| f.file_stem()).map_or(orig.doc.name.clone(), |n| n.to_string_lossy().into_owned()));
+        let path = file.and_then(Path::parent).map(|dir| {
+            let dir = m.files.folder.as_deref().map_or(dir.to_path_buf(), |f| dir.join(f));
+            free_file(&dir, &name, s.path.as_deref())
+        });
+        let mut doc = hand_doc(orig, &name);
+        if let Some(p) = &path {
+            if let Some(stem) = p.file_stem().and_then(|n| n.to_str()) {
+                doc.name = stem.to_string();
+            }
+            let wrote = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| platform::write_atomic(p, doc.to_json()));
+            if let Err(e) = wrote {
+                failed.push(format!("{}: {e}", p.display()));
+                continue;
+            }
+        }
+        made.push((s.id, doc, path.map(|p| path_text(&p))));
+    }
+    if made.is_empty() && failed.is_empty() {
         return;
     }
-    let mut doc = (*orig.doc).clone();
-    doc.name = slot.doc.name.clone();
-    doc.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: true });
-    let config = orig.config.clone();
+    let n = made.len();
+    change(cad, |asm| {
+        for (id, doc, path) in made {
+            if m.files.break_link {
+                asm.a.unlink_hand(id, doc, path);
+            } else if let Some(s) = asm.a.slot_mut(id) {
+                s.doc = Arc::new(doc);
+                s.path = path;
+            }
+        }
+    });
+    cad.set_status(if failed.is_empty() { format!("{n} opposite-hand part(s) saved.") } else { format!("Not saved: {}", failed.join("; ")) });
+}
+
+/// Make Independent: the component gets a part of its own, a copy of the
+/// one it used, in a file asked for. An opposite-hand part's copy is made of
+/// the features of the part it mirrors, then a Mirror of all of it, and the
+/// link to that part is broken. In the browser the copy lives in the
+/// assembly, to be saved with it.
+fn make_independent(cad: &mut Cad, comp: u32) {
+    let Some(asm) = cad.asm.as_ref() else { return };
+    let Some(c) = asm.a.comp(comp) else { return };
+    let part = c.part;
+    let Some(slot) = asm.a.slot(part) else { return };
+    if slot.sub.is_some() || slot.hardware.is_some() {
+        return;
+    }
+    let orig = slot.mirror_of.and_then(|o| asm.a.slot(o));
+    let mut doc = match orig {
+        Some(o) => hand_doc(o, &slot.doc.name),
+        None => (*slot.doc).clone(),
+    };
+    let config = orig.map_or(slot.config.clone(), |o| o.config.clone());
     let path = if platform::WEB {
         None
     } else {
         let Some(path) = platform::save_path("Mendy CAD Part", "mendy", &doc.name) else { return };
+        if slot.path.as_deref() == Some(path_text(&path).as_str()) {
+            cad.set_status("That is the file it uses now: give the copy another name.");
+            return;
+        }
         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
             doc.name = stem.to_string();
         }
@@ -2266,20 +2344,31 @@ fn make_independent(cad: &mut Cad, comp: u32) {
         }
         Some(path_text(&path))
     };
+    let hand = orig.is_some();
     let shown = path.clone();
     change(cad, |asm| {
-        if let Some(s) = asm.a.slot_mut(part) {
-            s.doc = Arc::new(doc);
-            s.dirty = path.is_none();
-            s.path = path;
-            s.mirror_of = None;
+        if hand {
+            // All the instances of the opposite hand: they are one part.
+            asm.a.unlink_hand(part, doc, path);
+            if let Some(s) = asm.a.slot_mut(part) {
+                s.config = config;
+            }
+            return;
+        }
+        let id = asm.a.add_part(doc, path.clone());
+        if let Some(s) = asm.a.slot_mut(id) {
             s.config = config;
+            s.dirty = path.is_none();
+        }
+        if let Some(c) = asm.a.comp_mut(comp) {
+            c.part = id;
+            c.number = 1;
         }
     });
     cad.needs_rebuild = true;
     cad.set_status(match shown {
-        Some(p) => format!("Saved as {p}: the part is independent now, and no longer follows the part it mirrored."),
-        None => "The part is independent now: it lives in the assembly and no longer follows the part it mirrored.".into(),
+        Some(p) => format!("Saved as {p}: the component uses this part of its own now."),
+        None => "The component uses a part of its own now, kept in the assembly.".into(),
     });
 }
 
@@ -2733,6 +2822,18 @@ fn any_dirty(a: &Assembly) -> bool {
 
 /// Write the files of parts and subassemblies that were changed here.
 fn write_parts(a: &mut Assembly) -> Result<(), String> {
+    // Opposite-hand parts still linked follow the parts they mirror: their
+    // files are written again from those.
+    let hands: Vec<(String, Document)> = a.parts.iter().filter(|s| s.sub.is_none()).filter_map(|s| {
+        let o = a.slot(s.mirror_of?)?;
+        Some((s.path.clone()?, hand_doc(o, &s.doc.name)))
+    }).collect();
+    for (p, doc) in hands {
+        let text = doc.to_json();
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(text.as_str()) {
+            platform::write_atomic(&p, text).map_err(|e| format!("{p}: {e}"))?;
+        }
+    }
     for s in &mut a.parts {
         if let Some(sub) = s.sub.as_mut().filter(|a| any_dirty(a)) {
             write_parts(Arc::make_mut(sub))?;

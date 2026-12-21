@@ -889,7 +889,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             if icon_button(ui, Icon::SmartDim, big, Some("Smart\nDimension"), tool == Some(SketchTool::SmartDim), in_sketch, "Creates a dimension for one or more selected entities.").clicked() {
                 set_tool(cad, SketchTool::SmartDim);
             }
-            apart(ui);
+            ui.separator();
             let t = |ui: &mut egui::Ui, cad: &mut Cad, i: Icon, l: &str, st: SketchTool, tip: &str| {
                 if icon_button(ui, i, big * 0.8, Some(l), tool == Some(st), in_sketch, tip).clicked() {
                     set_tool(cad, st);
@@ -1102,14 +1102,6 @@ fn run_act(cad: &mut Cad, a: Act) {
 
 /// Toolbar button with a dropdown of related tools. The button shows, and
 /// repeats, the one used last.
-/// A wider gap than a separator alone, between Smart Dimension and the
-/// drawing tools beside it, which are easily clicked one for the other.
-fn apart(ui: &mut egui::Ui) {
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(8.0);
-}
-
 fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, size: f32, items: &[(Icon, &str, Act, &str)]) {
     let shown: Vec<(Icon, &str, &str)> = items.iter().map(|i| (i.0, i.1, i.3)).collect();
     let active: Vec<bool> = items.iter().map(|i| act_active(cad, i.2)).collect();
@@ -3600,7 +3592,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 });
             }
         }
-        FeatureKind::Mirror { features, plane, alone } => {
+        FeatureKind::Mirror { features, plane, .. } => {
             group_opt(ui, "Mirror Face/Plane", |ui| {
                 if sel_box(ui, &[plane_name(cad, plane)], pm.focus == PmFocus::Plane, "").clicked() {
                     pm.focus = PmFocus::Plane;
@@ -3615,13 +3607,6 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     r.from(features);
                 }
             });
-            if features.is_empty() {
-                group_opt(ui, "Options", |ui| {
-                    ui.checkbox(alone, "Opposite hand").on_hover_text("Keeps only the mirrored bodies: the part becomes its own opposite hand.");
-                });
-            } else {
-                *alone = false;
-            }
         }
         FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2, more } => {
             group_opt(ui, "Direction 1", |ui| {
@@ -4720,7 +4705,7 @@ fn sketch3d_ribbon(ui: &mut egui::Ui, cad: &mut Cad, big: f32) {
         }
     };
     tool(ui, cad, Icon::SmartDim, "Smart\nDimension", Tool3::Dim, "A line (its length), an arc or circle (its radius or diameter), two points (between them), or two lines (their angle).", big);
-    apart(ui);
+    ui.separator();
     let s = big * 0.8;
     tool(ui, cad, Icon::Line, "Line", Tool3::Line, "Lines in space: click points; Tab changes the plane; double-click or Esc ends the chain.", s);
     tool(ui, cad, Icon::Centerline, "Centerline", Tool3::Centerline, "Construction lines: held by relations, not part of the path.", s);
@@ -5259,9 +5244,6 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                             if icon_button(ui, i, 22.0, None, false, true, t.label()).clicked() {
                                 set_tool(cad, t);
                                 close = true;
-                            }
-                            if t == SketchTool::SmartDim {
-                                apart(ui);
                             }
                         }
                     } else {

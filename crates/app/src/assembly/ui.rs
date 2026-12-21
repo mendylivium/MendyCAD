@@ -711,7 +711,7 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hand: bool
         (virt && !hw, "Rename Part (F2)", Do::Rename),
         (!virt || hw, "Rename Component (F2)", Do::Rename),
         (virt && !hw && !platform::WEB, "Save Part (in External File)...", Do::SaveExternal),
-        (hand && !sub, "Make Independent...", Do::Independent),
+        ((hand || (own && !virt)) && !sub && !hw, "Make Independent...", Do::Independent),
         (own, "Replace Components...", Do::Replace),
         (true, "Copy", Do::Copy),
         (own, "Delete...", Do::Delete),
@@ -1231,6 +1231,25 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
                 });
             }
         });
+        if m.hand {
+            // (Only where the new files go: nothing to build again.)
+            group_opt(ui, "Opposite Hand Version", |ui| {
+                ui.checkbox(&mut m.files.break_link, "Break link to original part").on_hover_text("The new parts no longer change with the parts they mirror.");
+            });
+            group_opt(ui, "Filenames", |ui| {
+                ui.radio_value(&mut m.files.suffix, false, "Add prefix");
+                ui.radio_value(&mut m.files.suffix, true, "Add suffix");
+                ui.text_edit_singleline(&mut m.files.text);
+                let mut apart = m.files.folder.is_some();
+                if ui.checkbox(&mut apart, "Place files in new folder").changed() {
+                    m.files.folder = apart.then(|| "Mirrored Components".to_string());
+                }
+                if let Some(f) = &mut m.files.folder {
+                    ui.text_edit_singleline(f);
+                }
+                ui.label(egui::RichText::new(format!("For example: {}.mendy", m.files.name("Part1"))).weak());
+            });
+        }
     }
     if d.p.driven.is_some() {
         changed |= driven_fields(ui, asm, d);

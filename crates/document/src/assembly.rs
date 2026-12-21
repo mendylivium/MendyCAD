@@ -224,6 +224,11 @@ pub struct Slot {
     /// The opposite-hand version of another part.
     #[serde(default)]
     pub mirror_of: Option<u32>,
+    /// The opposite-hand version of another part, with the link to it
+    /// broken: built from its own features, it stays as it is when that
+    /// part changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<u32>,
     /// A standard piece of hardware (a screw, nut, bearing...), made from
     /// this description; it lives in the assembly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,13 +382,47 @@ impl Driven {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Mirror {
     pub plane: MateRef,
     /// Make opposite-hand parts. Otherwise the parts are symmetric, about a
     /// plane across their own axis `across`.
     pub hand: bool,
     pub across: StdAxis,
+    /// The files the opposite-hand parts are saved in.
+    #[serde(default, skip_serializing_if = "HandFiles::is_default")]
+    pub files: HandFiles,
+}
+
+/// Where the opposite-hand versions of parts go: files named as their parts
+/// with a prefix or a suffix, beside them or in a folder there.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HandFiles {
+    /// Add the text after the name, not before it.
+    pub suffix: bool,
+    pub text: String,
+    /// Place files in new folder: its name, beside the parts.
+    pub folder: Option<String>,
+    /// Break link to original part: the new part is one of its own, which
+    /// no longer changes with the part it was made from.
+    pub break_link: bool,
+}
+
+impl Default for HandFiles {
+    fn default() -> Self {
+        HandFiles { suffix: false, text: "Mirror".into(), folder: None, break_link: false }
+    }
+}
+
+impl HandFiles {
+    pub fn is_default(&self) -> bool {
+        *self == HandFiles::default()
+    }
+    /// The name of the opposite hand of a part named `name`.
+    pub fn name(&self, name: &str) -> String {
+        if self.suffix { format!("{name}{}", self.text) } else { format!("{}{name}", self.text) }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -458,7 +497,7 @@ impl Assembly {
             return s.id;
         }
         let id = self.new_id();
-        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, hardware: None, config, dirty: false });
+        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, made_from: None, hardware: None, config, dirty: false });
         id
     }
 
@@ -480,7 +519,7 @@ impl Assembly {
             Some(s) => s.id,
             None => {
                 let id = self.new_id();
-                self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: mirror, hardware: None, config, dirty: false });
+                self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: mirror, made_from: None, hardware: None, config, dirty: false });
                 id
             }
         };
@@ -525,15 +564,27 @@ impl Assembly {
         }
     }
 
-    fn opposite(&mut self, part: u32) -> u32 {
+    /// Break link to original part, for an opposite-hand part: it is built
+    /// from `doc` from now on (in the file `path`, if any).
+    pub fn unlink_hand(&mut self, part: u32, doc: Document, path: Option<String>) -> bool {
+        let Some(s) = self.slot_mut(part) else { return false };
+        let Some(o) = s.mirror_of.take() else { return false };
+        s.made_from = Some(o);
+        s.dirty = path.is_none();
+        s.doc = Arc::new(doc);
+        s.path = path;
+        true
+    }
+
+    fn opposite(&mut self, part: u32, files: &HandFiles) -> u32 {
         // Opposite of the opposite: the part itself.
-        if let Some(o) = self.slot(part).and_then(|s| s.mirror_of) {
+        if let Some(o) = self.slot(part).and_then(|s| s.mirror_of.or(s.made_from)).filter(|o| self.slot(*o).is_some()) {
             return o;
         }
-        if let Some(s) = self.parts.iter().find(|s| s.mirror_of == Some(part)) {
+        if let Some(s) = self.parts.iter().find(|s| s.mirror_of == Some(part) || s.made_from == Some(part)) {
             return s.id;
         }
-        let name = format!("Mirror{}", self.slot(part).map_or("", |s| s.doc.name.as_str()));
+        let name = files.name(self.slot(part).map_or("", |s| s.doc.name.as_str()));
         let id = self.add_part(Document::new(&name), None);
         if let Some(s) = self.slot_mut(id) {
             s.mirror_of = Some(part);
@@ -585,7 +636,7 @@ impl Assembly {
             if matches!(&p.along, Along::Ref(r) if gone_ref(r)) {
                 p.along = Along::Std(StdAxis::X);
             }
-            if p.mirror.is_some_and(|m| gone_ref(&m.plane)) || p.driven.as_ref().is_some_and(|d| d.comps().iter().any(|c| gone.contains(c))) {
+            if p.mirror.as_ref().is_some_and(|m| gone_ref(&m.plane)) || p.driven.as_ref().is_some_and(|d| d.comps().iter().any(|c| gone.contains(c))) {
                 p.seeds.clear();
             }
         }
@@ -692,8 +743,8 @@ impl Assembly {
         }
         for seed in &p.seeds {
             let Some(mut c) = self.comp(*seed).cloned() else { continue };
-            if p.mirror.is_some_and(|m| m.hand) {
-                c.part = self.opposite(c.part);
+            if let Some(m) = p.mirror.as_ref().filter(|m| m.hand) {
+                c.part = self.opposite(c.part, &m.files);
             }
             for n in 1..p.count {
                 let want = Instance { pattern: id, seed: *seed, n };
@@ -2515,14 +2566,14 @@ mod tests {
         let seed = Pose { t: DVec3::new(20.0, 3.0, 1.0), q: DQuat::from_scaled_axis(DVec3::new(0.2, 0.5, -0.4)) };
         let plane = (DVec3::X * 2.0, DVec3::X);
         let plane_ref = MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) };
-        let m = Mirror { plane: plane_ref, hand: true, across: StdAxis::X };
+        let m = Mirror { plane: plane_ref, hand: true, across: StdAxis::X, files: Default::default() };
         let p = mirror_pose(&seed, plane, &m, DVec3::ZERO);
         let v = DVec3::new(4.0, -7.0, 9.0);
         // Opposite hand: every point is where the mirror shows it.
         let image = |x: DVec3| DVec3::new(4.0 - x.x, x.y, x.z);
         assert!(p.point(DVec3::new(-v.x, v.y, v.z)).distance(image(seed.point(v))) < 1e-9);
         // A part symmetric about z = 5: likewise.
-        let p = mirror_pose(&seed, plane, &Mirror { hand: false, across: StdAxis::Z, ..m }, DVec3::new(1.0, 1.0, 5.0));
+        let p = mirror_pose(&seed, plane, &Mirror { hand: false, across: StdAxis::Z, ..m.clone() }, DVec3::new(1.0, 1.0, 5.0));
         assert!(p.point(DVec3::new(v.x, v.y, 10.0 - v.z)).distance(image(seed.point(v))) < 1e-9);
         // Mirroring a pose: the same as mirroring what it places.
         let f = seed.flipped();
@@ -2541,16 +2592,37 @@ mod tests {
         assert_eq!(a.comp_name(c), "Inner<1>");
         assert!(a.uses_file("/inner.mendyasm") && !a.uses_file("/p.mendy"));
         assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
-        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, hardware: None, config: None, dirty: true };
+        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, made_from: None, hardware: None, config: None, dirty: true };
         a.spread(&new);
         assert_eq!(a.slot(sub).unwrap().sub.as_ref().unwrap().parts[0].doc.name, "Q");
         // Mirrored, the part stays while its opposite is used.
         let id = a.new_id();
-        let m = Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: true, across: StdAxis::X };
+        let m = Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: true, across: StdAxis::X, files: Default::default() };
         a.patterns.push(Pattern { id, name: "MirrorComponent1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 1.0, count: 2, seeds: vec![c], mirror: Some(m), driven: None });
         a.sync_pattern(id);
         assert_eq!((a.comps.len(), a.parts.len()), (2, 2));
         assert_eq!(a.source(a.comps[1].part).map(|s| (s.0.id, s.1)), Some((sub, true)));
+    }
+
+    /// An opposite hand whose link is broken is kept as it is when the
+    /// mirror is worked out again, and is built from its own features.
+    #[test]
+    fn opposite_hand_unlinked() {
+        let mut a = Assembly::new("A");
+        let part = a.add_part(Document::new("Bracket"), Some("/b.mendy".into()));
+        let c = a.add_comp(part, Pose::default());
+        let id = a.new_id();
+        let files = HandFiles { suffix: true, text: "-L".into(), ..Default::default() };
+        let m = Mirror { plane: MateRef { comp: None, geo: Geo::Plane(StdPlane::Right) }, hand: true, across: StdAxis::X, files };
+        a.patterns.push(Pattern { id, name: "MirrorComponent1".into(), circular: false, along: Along::Std(StdAxis::X), reverse: false, step: 1.0, count: 2, seeds: vec![c], mirror: Some(m), driven: None });
+        a.sync_pattern(id);
+        let hand = a.comps[1].part;
+        assert_eq!(a.slot(hand).unwrap().doc.name, "Bracket-L");
+        assert!(a.unlink_hand(hand, Document::new("Bracket-L"), Some("/b-L.mendy".into())));
+        assert_eq!(a.source(hand).map(|s| (s.0.id, s.1)), Some((hand, false)));
+        a.sync_pattern(id);
+        assert_eq!((a.comps[1].part, a.parts.len()), (hand, 2));
+        assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
     }
 
     #[test]
