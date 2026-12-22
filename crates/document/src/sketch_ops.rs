@@ -1612,7 +1612,7 @@ fn duplicate_mapped(s: &mut Sketch, list: &[EntityId], t: &Placement) -> (Vec<En
             EntityKind::Arc { center, start, end } => EntityKind::Arc { center: map[&center], start: map[&start], end: map[&end] },
             EntityKind::Spline { id } => {
                 let old = s.splines[id].clone();
-                s.splines.push(crate::sketch::SplineData { points: old.points.iter().map(|p| map[p]).collect(), closed: old.closed, handles: old.handles.iter().map(|h| h.map(|v| (t.apply(v) - t.apply(DVec2::ZERO)) / t.scale.max(1e-12))).collect() });
+                s.splines.push(crate::sketch::SplineData { points: old.points.iter().map(|p| map[p]).collect(), closed: old.closed, handles: old.handles.iter().map(|h| h.map(|v| (t.apply(v) - t.apply(DVec2::ZERO)) / t.scale.max(1e-12))).collect(), before: old.before.clone() });
                 EntityKind::Spline { id: s.splines.len() - 1 }
             }
         };

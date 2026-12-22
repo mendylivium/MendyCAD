@@ -125,7 +125,7 @@ fn features_on_letters_stay_sound() {
         let one = base - build(&d).volume;
         d.add_feature(FeatureKind::LinearPattern { features: vec![e], dir: AxisRef::Std(StdAxis::Y), reverse: true, spacing: 25.0, count: 3, dir2: None, more: Default::default() });
         check("pattern", &d, Some((base - 3.0 * one, one * 0.05)));
-        d.add_feature(FeatureKind::Mirror { features: vec![e], plane: PlaneRef::Std(StdPlane::Top), alone: false, bodies: vec![] });
+        d.add_feature(FeatureKind::Mirror { features: vec![e], plane: PlaneRef::Std(StdPlane::Top), alone: false, bodies: vec![], more: Default::default() });
         check("mirror", &d, Some((base - 4.0 * one, one * 0.05)));
     }
     // Wrapped onto a flat face and onto a cone.
@@ -133,7 +133,7 @@ fn features_on_letters_stay_sound() {
         let (mut d, top) = plate();
         let face = build(&d).out.faces.iter().find(|f| f.planar && f.normal.z > 0.99).unwrap().face_ref();
         let t = letters(&mut d, top);
-        d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss }));
+        d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss, scribe: false }));
         check(if deboss { "wrap on a plane, sunk" } else { "wrap on a plane, raised" }, &d, Some((base + if deboss { -a } else { a }, a * 0.03)));
     }
     for deboss in [true, false] {
@@ -151,7 +151,7 @@ fn features_on_letters_stay_sound() {
         let (was, face) = (b.volume, b.out.faces.iter().find(|f| !f.planar).unwrap().face_ref());
         let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 100.0, flip: false });
         let t = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(plane), sketch: text(DVec2::new(0.0, 60.0), 14.0) });
-        d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss }));
+        d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss, scribe: false }));
         let small = a * (14.0f64 / 20.0).powi(2);
         check(if deboss { "wrap on a cone, sunk" } else { "wrap on a cone, raised" }, &d, Some((was + if deboss { -small } else { small }, small * 0.08)));
     }
@@ -180,7 +180,7 @@ fn letters_on_a_cone() {
             let mut t = text(DVec2::new(0.0, 60.0), 14.0);
             (t.texts[0].text, t.texts[0].resolved) = (w.into(), w.into());
             let t = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(plane), sketch: t });
-            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss }));
+            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.0, deboss, scribe: false }));
             let was_mesh = mesh_volume(&build(&{ let mut e = d.clone(); e.rollback = Some(2); e }).out);
             let b = build(&d);
             eprintln!("{w} deboss {deboss}: change {:.1}, by the mesh {:.1}, errors {:?}, unsound {:?}", b.volume - was, mesh_volume(&b.out) - was_mesh, b.out.errors, b.unsound);

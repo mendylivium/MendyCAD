@@ -79,7 +79,7 @@ fn snap(d: f64) -> f64 {
 }
 
 /// Where a polyline crosses a plane, the crossing nearest `near`.
-fn crossing(line: &[DVec3], at: DVec3, n: DVec3, near: DVec3) -> Option<DVec3> {
+pub(crate) fn crossing(line: &[DVec3], at: DVec3, n: DVec3, near: DVec3) -> Option<DVec3> {
     let mut best: Option<DVec3> = None;
     for w in line.windows(2) {
         // An end on the plane, give or take rounding, crosses it.
@@ -191,8 +191,32 @@ struct Station {
     tip: bool,
 }
 
+/// Which way a ring of places goes on at one of them (the first is there
+/// again at the end).
+fn ahead(p: &[DVec3], i: usize) -> DVec3 {
+    let n = p.len() - 1;
+    p[(i % n + 1) % n] - p[(i % n + n - 1) % n]
+}
+
+/// How much longer than its chord a cubic's tangent has to be, to go like an
+/// arc between two directions.
+fn bow(a: DVec3, b: DVec3) -> f64 {
+    let t = a.dot(b).clamp(-1.0, 1.0).acos().max(1e-6);
+    4.0 * (t / 4.0).tan() / (2.0 * (t / 2.0).sin())
+}
+
 pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled: bool, more: &LoftMore) -> Result<Solid, String> {
     let fancy = !more.guides.is_empty() || more.centerline.is_some() || more.start.kind != LoftEndKind::None || more.end.kind != LoftEndKind::None;
+    if more.closed {
+        if sketches.len() < 3 {
+            return Err("Close loft needs three profiles or more.".into());
+        }
+        if ruled || fancy || more.thin.is_some() {
+            return Err("Close loft goes smoothly from the last profile to the first: without guide curves, a centerline, end constraints or Thin Feature.".into());
+        }
+    }
+    let round: Vec<FeatureId> = sketches.iter().copied().chain(sketches.first().copied().filter(|_| more.closed)).collect();
+    let sketches = &round[..];
     if ruled && fancy {
         return Err("A loft straight between profiles takes no guide curves, centerline or end constraints.".into());
     }
@@ -240,11 +264,12 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         .collect();
     let along: Vec<DVec3> = (0..raw.len())
         .map(|i| {
-            let a = if i + 1 < raw.len() { rough[i + 1] - rough[i] } else if i > 0 { rough[i] - rough[i - 1] } else { normals[i] };
+            let a = if more.closed { ahead(&rough, i) } else if i + 1 < raw.len() { rough[i + 1] - rough[i] } else if i > 0 { rough[i] - rough[i - 1] } else { normals[i] };
             if normals[i].dot(a) < 0.0 { -normals[i] } else { normals[i] }
         })
         .collect();
     // The profiles, as rings that match.
+    let mut seam = 0;
     let mut profs: Vec<Prof> = vec![];
     let mut last: Option<(Vec<DVec3>, DVec3, DVec3, usize)> = None;
     for (i, r) in raw.into_iter().enumerate() {
@@ -256,9 +281,22 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
             Raw::Pts(p) => p,
         };
         let before = last.as_ref().map(|(ring, mid, turn, k)| (ring.clone(), *mid, if turn.dot(along[*k]) < 0.0 { -along[i] } else { along[i] }));
-        let ring = loft_ring_n(pts, before.as_ref(), N);
+        let mut ring = loft_ring_n(pts, before.as_ref(), N);
+        if let (true, Some(Prof::Ring(first))) = (more.closed && i + 1 == sketches.len(), profs.first()) {
+            // The first profile again: the very points of it.
+            let near = |p: DVec3| (0..N).min_by(|a, b| first[*a].distance(p).total_cmp(&first[*b].distance(p))).unwrap_or(0);
+            let (s, t) = (near(ring.0[0]), near(ring.0[N / 8]));
+            if (t + N - s) % N > N / 2 {
+                return Err("The profiles do not run round in a loop. Check their order.".into());
+            }
+            seam = s;
+            ring.0 = (0..N).map(|j| first[(j + s) % N]).collect();
+        }
         profs.push(Prof::Ring(ring.0.clone()));
         last = Some((ring.0, ring.1, ring.2, i));
+    }
+    if more.closed && profs.iter().any(|p| matches!(p, Prof::Tip(_))) {
+        return Err("Close loft takes no profile that is a point.".into());
     }
     if profs.iter().all(|p| matches!(p, Prof::Tip(_))) {
         return Err("A loft needs a profile that is not a point.".into());
@@ -274,7 +312,7 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
     let mids: Vec<DVec3> = pts.iter().map(|r| r.iter().copied().sum::<DVec3>() / N as f64).collect();
     // Normals pointing along the loft.
     for i in 0..count {
-        let along = if i + 1 < count { mids[i + 1] - mids[i] } else { mids[i] - mids[i - 1] };
+        let along = if more.closed { ahead(&mids, i) } else if i + 1 < count { mids[i + 1] - mids[i] } else { mids[i] - mids[i - 1] };
         if normals[i].dot(along) < 0.0 {
             normals[i] = -normals[i];
         }
@@ -286,8 +324,71 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         if h < 1e-6 {
             return Err("Two profiles lie in the same place.".into());
         }
-        at.push(at[i - 1] + h);
+        // (Closed, about as long as the arc between them.)
+        at.push(at[i - 1] + if more.closed { h * bow(normals[i - 1], normals[i]) } else { h });
     }
+    // Which way out of its profile each point is, in its plane.
+    let outward = |i: usize, j: usize| -> DVec3 {
+        let Prof::Ring(r) = &profs[i] else { return DVec3::ZERO };
+        let t = r[(j + 1) % N] - r[(j + N - 1) % N];
+        let round = (0..N).map(|q| (r[q] - mids[i]).cross(r[(q + 1) % N] - mids[i])).sum::<DVec3>();
+        t.cross(round).normalize_or_zero()
+    };
+    // The given ways at the ends.
+    let ways = |first: bool, end: &LoftEnd| -> Result<Vec<DVec3>, String> {
+        let i = if first { 0 } else { count - 1 };
+        let n = normals[i];
+        if !matches!(end.kind, LoftEndKind::DirectionVector | LoftEndKind::TangencyToFace) && end.draft_deg == 0.0 {
+            return Ok(vec![n; N]);
+        }
+        if more.centerline.is_some() {
+            return Err("With a centerline an end is free, or square to its profile without a draft angle.".into());
+        }
+        if !(-85.0..=85.0).contains(&end.draft_deg) {
+            return Err("The draft angle of an end must lie between -85 and 85 degrees.".into());
+        }
+        let Prof::Ring(ring) = &profs[i] else {
+            return if end.kind == LoftEndKind::NormalToProfile { Ok(vec![n; N]) } else { Err("This constraint needs a profile that is not a point.".into()) };
+        };
+        if end.kind == LoftEndKind::TangencyToFace {
+            let size = ring.iter().map(|p| p.distance(mids[i])).fold(0.0, f64::max);
+            let tol = (size * 2e-3).max(1e-3);
+            let bodies = state.all();
+            let faces: Vec<_> = bodies.iter().flat_map(|b| b.iter_face()).filter(|f| [0, N / 4, N / 2, 3 * N / 4, N / 8].iter().any(|j| d(f.project(k(ring[*j])).0).distance(ring[*j]) < tol)).collect();
+            return (0..N)
+                .map(|j| {
+                    let t = (ring[(j + 1) % N] - ring[(j + N - 1) % N]).normalize_or_zero();
+                    faces
+                        .iter()
+                        .filter_map(|f| {
+                            let (q, m) = f.project(k(ring[j]));
+                            let m = d(m).normalize_or_zero();
+                            let way = m.cross(t).try_normalize()?;
+                            (d(q).distance(ring[j]) < tol && way.dot(n).abs() > 0.02).then(|| (d(q).distance(ring[j]), if way.dot(n) < 0.0 { -way } else { way }))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|x| x.1)
+                        .ok_or_else(|| "Tangency To Face needs a profile that lies on the edges of a face, with faces of the body leading up to it.".to_string())
+                })
+                .collect();
+        }
+        let along = match (end.kind, &end.along) {
+            (LoftEndKind::DirectionVector, Some(a)) => {
+                let v = resolve_axis(doc, state, a)?.1.normalize();
+                if v.dot(n).abs() < 0.02 {
+                    return Err("The direction lies in the plane of the profile.".into());
+                }
+                if v.dot(n) < 0.0 { -v } else { v }
+            }
+            (LoftEndKind::DirectionVector, None) => return Err("Select the direction vector.".into()),
+            _ => n,
+        };
+        // Out by the angle; toward the last profile that is back in.
+        let (sin, cos) = end.draft_deg.to_radians().sin_cos();
+        let sin = if first { sin } else { -sin };
+        Ok((0..N).map(|j| along * cos + outward(i, j) * sin).collect())
+    };
+    let (way_a, way_b) = (ways(true, &more.start)?, ways(false, &more.end)?);
     // Slopes of each track at each profile.
     let mut slope = vec![vec![DVec3::ZERO; N]; count];
     for j in 0..N {
@@ -303,7 +404,7 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
             match end.kind {
                 LoftEndKind::None if count > 2 => c * 2.0 - slope[o][j],
                 LoftEndKind::None => c,
-                LoftEndKind::NormalToProfile => {
+                _ => {
                     let size = c.length() * end.length.max(0.0);
                     match profs[i] {
                         Prof::Tip(t) => {
@@ -313,7 +414,7 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
                             let dir = flat.try_normalize().unwrap_or(normals[i]);
                             if first { dir * size } else { -dir * size }
                         }
-                        Prof::Ring(_) => normals[i] * size,
+                        Prof::Ring(_) => (if first { way_a[j] } else { way_b[j] }) * size,
                     }
                 }
             }
@@ -321,6 +422,21 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         let (a, b) = (end_slope(true, &more.start), end_slope(false, &more.end));
         slope[0][j] = a;
         slope[count - 1][j] = b;
+    }
+    if more.closed {
+        // Round in a ring: square to every profile, as fast as its tracks
+        // go on both sides of it.
+        let n = count - 1;
+        let speed = |i: usize, j: usize| (pts[i + 1][j] - pts[i][j]).length() * bow(normals[i], normals[i + 1]) / (at[i + 1] - at[i]);
+        for j in 0..N {
+            for i in 1..n {
+                slope[i][j] = normals[i] * (speed(i - 1, j) + speed(i, j)) / 2.0;
+            }
+            let q = (j + seam) % N;
+            let m = normals[0] * (speed(n - 1, j) + speed(0, q)) / 2.0;
+            slope[n][j] = m;
+            slope[0][q] = m;
+        }
     }
     // How far the centerline and each guide miss each profile, so that
     // the sections between follow them as the profiles do.
@@ -390,7 +506,7 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
                         LoftEndKind::None => c,
                         // Square to the profile: the section keeps its
                         // shape as it leaves along the centerline.
-                        LoftEndKind::NormalToProfile => match profs[i] {
+                        _ => match profs[i] {
                             Prof::Ring(_) => DVec3::ZERO,
                             Prof::Tip(_) => {
                                 let away = loc[o][j] - loc[i][j];
@@ -505,7 +621,13 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
     const FINE: usize = 12;
     const MORE: usize = 2;
     let mut stations: Vec<Station> = vec![];
+    // Closed: made in two halves, which part at this profile.
+    let half = count / 2;
+    let mut split = 0;
     for i in 0..count - 1 {
+        if i == half {
+            split = stations.len();
+        }
         stations.push(Station { ring: pts[i].clone(), tip: matches!(profs[i], Prof::Tip(_)) });
         if ruled {
             continue;
@@ -514,6 +636,7 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         // Round a bending centerline, a section at least every 15°.
         let steps = match &fit {
             Some(f) => STEPS.max((f.line.turn(f.at[i], f.at[i + 1]) / (std::f64::consts::PI / 12.0)).ceil() as usize).min(FINE),
+            None if more.closed => STEPS * 2,
             None => STEPS,
         };
         let mut chosen: Vec<usize> = (0..=steps).map(|k| k * FINE / steps).collect();
@@ -545,17 +668,17 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         let mut us: Vec<f64> = chosen.into_iter().filter(|q| *q > 0 && *q < FINE).map(|q| q as f64 / FINE as f64).collect();
         // So too next to an end square to its profile: the skin leaves the
         // end along the line to the next section, not along the track.
-        let square = |end: &LoftEnd| end.kind == LoftEndKind::NormalToProfile;
+        let square = |end: &LoftEnd| end.kind != LoftEndKind::None;
         let near_end: &[f64] = match profs[i + 1] {
             Prof::Tip(_) => &[0.8, 0.93, 0.98],
-            Prof::Ring(_) if i + 2 == count && square(&more.end) => &[0.96],
+            Prof::Ring(_) if (i + 2 == count && square(&more.end)) || (more.closed && (i + 2 == count || i + 1 == half)) => &[0.96],
             Prof::Ring(_) => &[],
         };
         let last = us.last().copied().unwrap_or(0.0);
         us.extend(near_end.iter().copied().filter(|u| *u > last));
         let near_start: &[f64] = match profs[i] {
             Prof::Tip(_) => &[0.02, 0.07, 0.2],
-            Prof::Ring(_) if i == 0 && square(&more.start) => &[0.04],
+            Prof::Ring(_) if (i == 0 && square(&more.start)) || (more.closed && (i == 0 || i == half)) => &[0.04],
             Prof::Ring(_) => &[],
         };
         let first = us.first().copied().unwrap_or(1.0);
@@ -575,6 +698,13 @@ pub(crate) fn build(doc: &Document, state: &State, sketches: &[FeatureId], ruled
         Solid::loft_tips(&sections, ruled, start, end).map_err(|e| format!("The loft could not be made: {e:?}"))
     };
     let rings: Vec<Vec<DVec3>> = stations.iter().filter(|s| !s.tip).map(|s| s.ring.clone()).collect();
+    if more.closed {
+        // Two halves, that meet at the first profile and at one of the others.
+        let halves = vec![skin(&rings[..=split])?, skin(&rings[split..])?];
+        let whole = union_all(halves)?;
+        let [one] = &whole[..] else { return Err("The loft does not close.".into()) };
+        return Ok(one.clone());
+    }
     let Some(thin) = &more.thin else { return skin(&rings) };
     if start.is_some() || end.is_some() {
         return Err("A thin loft cannot begin or end at a point.".into());

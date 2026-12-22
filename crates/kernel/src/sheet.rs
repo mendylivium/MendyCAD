@@ -5,7 +5,7 @@
 use super::*;
 pub use mendy_kernel_types::sheet::{BendNote, Flat};
 use glam::{DMat3, DQuat};
-use mendy_document::extra::{Extra, FlangePlace, FormShape};
+use mendy_document::extra::{BendAllow, Extra, FlangeHow, FlangeMeasure, FlangePlace, FormShape, HemKind, ReliefShape};
 
 #[derive(Clone, Debug)]
 struct Bend {
@@ -18,6 +18,8 @@ struct Bend {
     up: bool,
     angle: f64,
     radius: f64,
+    /// Laid flat by Unfold: how long it is so.
+    flat: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,8 +39,27 @@ struct Panel {
 pub struct Sheet {
     t: f64,
     r: f64,
-    k: f64,
+    calc: Calc,
     panels: Vec<Panel>,
+}
+
+/// How long the flat of a bend is.
+#[derive(Clone, Copy, Debug)]
+struct Calc {
+    k: f64,
+    how: BendAllow,
+}
+
+impl Calc {
+    fn len(&self, angle: f64, r: f64, t: f64) -> f64 {
+        match self.how {
+            BendAllow::KFactor => angle * (r + self.k * t),
+            BendAllow::Allowance(v) => v,
+            BendAllow::Deduction(v) => 2.0 * (r + t) * tan_half(angle) - v,
+        }
+        // (Never quite nothing: the flat has to hang together.)
+        .max(t * 0.01)
+    }
 }
 
 fn b(s: &Solid) -> Boolean<Solid> {
@@ -82,11 +103,15 @@ fn place(s: &Solid, from: &Frame, to: &Frame) -> Solid {
 
 impl Bend {
     fn allowance(&self, s: &Sheet) -> f64 {
-        self.angle * (self.radius + s.k * s.t)
+        self.flat.unwrap_or_else(|| s.calc.len(self.angle, self.radius, s.t))
     }
 
     /// The panel after it, beside a parent that lies like this.
     fn next(&self, parent: &Frame, t: f64) -> Frame {
+        if let Some(l) = self.flat {
+            let dir = |v: DVec2| parent.x * v.x + parent.y * v.y;
+            return Frame { origin: parent.to_world(self.a + self.w * l), x: dir(self.e), y: dir(self.w) };
+        }
         let dir = |v: DVec2| parent.x * v.x + parent.y * v.y;
         let (e, w, n) = (dir(self.e), dir(self.w), parent.normal());
         let (sin, cos) = self.angle.sin_cos();
@@ -105,7 +130,19 @@ impl Bend {
         Frame { origin: parent.to_world(self.a + self.w * self.allowance(s)), x: dir(self.e), y: dir(self.w) }
     }
 
+    /// The strip it is when flat, on its parent; counterclockwise.
+    fn strip(&self, l: f64) -> Vec<DVec2> {
+        let mut v = vec![self.a, self.a + self.e * self.width, self.a + self.e * self.width + self.w * l, self.a + self.w * l];
+        if profile::signed_area(&v) < 0.0 {
+            v.reverse();
+        }
+        v
+    }
+
     fn solid(&self, parent: &Frame, t: f64) -> Result<Solid, String> {
+        if let Some(l) = self.flat {
+            return slab(&self.strip(l), parent, 0.0, t);
+        }
         let dir = |v: DVec2| parent.x * v.x + parent.y * v.y;
         let f = Frame { origin: parent.to_world(self.a), x: dir(self.w), y: parent.normal() };
         let at = |rho: f64, q: f64| if self.up { DVec2::new(rho * q.sin(), t + self.radius - rho * q.cos()) } else { DVec2::new(rho * q.sin(), rho * q.cos() - self.radius) };
@@ -142,6 +179,10 @@ impl Sheet {
     pub(crate) fn scale(&mut self, c: DVec3, f: f64) {
         self.t *= f;
         self.r *= f;
+        match &mut self.calc.how {
+            BendAllow::KFactor => {}
+            BendAllow::Allowance(v) | BendAllow::Deduction(v) => *v *= f,
+        }
         for p in &mut self.panels {
             p.frame.origin = c + (p.frame.origin - c) * f;
             p.outline.iter_mut().chain(p.forms.iter_mut().flatten()).for_each(|q| *q *= f);
@@ -150,6 +191,7 @@ impl Sheet {
                 b.a *= f;
                 b.width *= f;
                 b.radius *= f;
+                b.flat = b.flat.map(|l| l * f);
             }
         }
     }
@@ -398,9 +440,20 @@ fn join(state: &mut State, at: Option<usize>, made: Vec<Solid>) -> Result<(), St
 
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
-        Extra::SheetBase { sketch, thickness, radius, k, depth, mid_plane, reverse } => base(doc, f, state, *sketch, (*thickness, *radius, *k), *depth, *mid_plane, *reverse),
-        Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner } => {
-            let o = FlangeOptions { length: *length, angle_deg: *angle_deg, radius: *radius, place: *place, ends: (*start, *end), reverse: *reverse, relief: *relief };
+        Extra::SheetBase { sketch, thickness, radius, k, depth, mid_plane, reverse, allow } => {
+            if matches!(allow, BendAllow::Allowance(v) | BendAllow::Deduction(v) if *v < 0.0) {
+                return Err("The bend allowance or deduction must not be less than zero.".into());
+            }
+            let there = state.sheets.len();
+            base(doc, f, state, *sketch, (*thickness, *radius, *k), *depth, *mid_plane, *reverse)?;
+            // (A tab takes the one of the sheet it is on.)
+            state.sheets.iter_mut().skip(there).for_each(|s| s.calc.how = *allow);
+            Ok(())
+        }
+        Extra::Unfold { fixed, bends } => refold(state, fixed, bends, true),
+        Extra::Fold { fixed } => refold(state, fixed, &[], false),
+        Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner, how } => {
+            let o = FlangeOptions { length: *length, angle_deg: *angle_deg, radius: *radius, place: *place, ends: (*start, *end), reverse: *reverse, relief: *relief, how: *how };
             // Which of them meet, before anything is cut.
             let mut sides = vec![];
             for r in edges {
@@ -432,7 +485,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             }
             if edges.is_empty() { Err("Select edges of the sheet.".into()) } else { Ok(()) }
         }
-        Extra::Hem { edges, open, length, gap, place, reverse } => {
+        Extra::Hem { edges, open, length, gap, place, reverse, how } => {
             if edges.is_empty() {
                 return Err("Select edges of the sheet.".into());
             }
@@ -446,7 +499,19 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             } else {
                 0.01
             };
-            let o = FlangeOptions { length: *length, angle_deg: 180.0, radius: Some(r), place: *place, ends: (0.0, 0.0), reverse: *reverse, relief: true };
+            let mut o = FlangeOptions { length: *length, angle_deg: 180.0, radius: Some(r), place: *place, ends: (0.0, 0.0), reverse: *reverse, relief: true, how: Default::default() };
+            if how.kind != HemKind::Flat {
+                if how.radius < 1e-2 {
+                    return Err("The radius must be greater than zero.".into());
+                }
+                // Turned on past half round; rolled, there is nothing but the roll.
+                (o.radius, o.angle_deg, o.how.measure) = (Some(how.radius), how.angle_deg, FlangeMeasure::TangentBend);
+                if how.kind == HemKind::Rolled {
+                    o.length = 0.02;
+                } else if !(180.0..270.0).contains(&how.angle_deg) {
+                    return Err("A tear drop hem turns from 180 up to 270 degrees.".into());
+                }
+            }
             for e in edges {
                 flange(f, state, e, &o, [None, None], 0.0)?;
             }
@@ -459,7 +524,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::Jog { sketch, offset, angle_deg, radius, reverse, other_side } => {
             let (si, pi, u, v, up) = drawn_line(doc, state, *sketch, *other_side)?;
             let s = &state.sheets[si];
-            let (t, r, kf) = (s.t, radius.unwrap_or(s.r), s.k);
+            let (t, r, calc) = (s.t, radius.unwrap_or(s.r), s.calc);
             let a = angle_deg.to_radians();
             if !(1.0..=179.0).contains(angle_deg) {
                 return Err("The angle must be from 1 to 179 degrees, and the radius greater than zero.".into());
@@ -473,7 +538,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             let n = bend(state, si, pi, (u, v), *angle_deg, *radius, up)?;
             let p = &state.sheets[si].panels[n];
             let (lo, hi) = p.outline.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(q.x), m.1.max(q.x)));
-            let y = flat.max(1e-6) + a * (r + kf * t) / 2.0;
+            let y = flat.max(1e-6) + calc.len(a, r, t) / 2.0;
             bend(state, si, n, (DVec2::new(hi, y), DVec2::new(lo, y)), *angle_deg, *radius, !up).map(|_| ())
         }
         Extra::Form { sketch, shape, length, width, height, angle_deg, reverse, part, .. } => form(doc, f, state, *sketch, *shape, (*length, *width, *height), *angle_deg, *reverse, part),
@@ -556,7 +621,7 @@ fn rolled(f: &Feature, state: &mut State, chain: &profile::Loop, frame: Frame, (
                 for part in 0..parts {
                     let last = panels.len() - 1;
                     let top = panels[last].outline[2].y;
-                    let c = Bend { parent: last, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: is_up, angle: angle / parts as f64, radius };
+                    let c = Bend { parent: last, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: is_up, angle: angle / parts as f64, radius, flat: None };
                     bends.push(c.solid(&panels[last].frame, t)?);
                     at = c.next(&panels[last].frame, t);
                     panels[last].bent.push((DVec2::new(0.0, top), DVec2::new(depth, top)));
@@ -579,7 +644,7 @@ fn rolled(f: &Feature, state: &mut State, chain: &profile::Loop, frame: Frame, (
     let [one] = &body[..] else { return Err("The strip does not hang together.".into()) };
     state.tools.insert(f.id, Rc::new(Tool { solids: vec![one.clone()], op: Op::Add }));
     state.body.push(one.clone());
-    state.sheets.push(Sheet { t, r, k: kf, panels });
+    state.sheets.push(Sheet { t, r, calc: Calc { k: kf, how: BendAllow::KFactor }, panels });
     Ok(())
 }
 
@@ -606,7 +671,7 @@ fn base(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, (t, r
             made.push((solid, Panel { frame, outline, bent: vec![], from: None, forms: vec![] }));
         }
         for (solid, p) in made {
-            let sheet = Sheet { t, r, k: kf, panels: vec![p] };
+            let sheet = Sheet { t, r, calc: Calc { k: kf, how: BendAllow::KFactor }, panels: vec![p] };
             state.body.push(solid.clone());
             state.sheets.push(sheet);
             state.tools.insert(f.id, Rc::new(Tool { solids: vec![solid], op: Op::Add }));
@@ -666,7 +731,7 @@ fn base(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, (t, r
             }
             let last: &Panel = &panels[i - 1];
             let top = last.outline[2].y;
-            let c = Bend { parent: i - 1, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: a > 0.0, angle: a.abs(), radius: r };
+            let c = Bend { parent: i - 1, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: a > 0.0, angle: a.abs(), radius: r, flat: None };
             solids.push(c.solid(&last.frame, t)?);
             let next = c.next(&last.frame, t);
             panels[i - 1].bent.push((DVec2::new(0.0, top), DVec2::new(depth, top)));
@@ -681,7 +746,7 @@ fn base(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, (t, r
     let body = union_all(solids)?;
     state.tools.insert(f.id, Rc::new(Tool { solids: body.clone(), op: Op::Add }));
     state.body.extend(cleaned(body));
-    state.sheets.push(Sheet { t, r, k: kf, panels });
+    state.sheets.push(Sheet { t, r, calc: Calc { k: kf, how: BendAllow::KFactor }, panels });
     Ok(())
 }
 
@@ -693,16 +758,28 @@ struct FlangeOptions {
     ends: (f64, f64),
     reverse: bool,
     relief: bool,
+    how: FlangeHow,
+}
+
+/// How far before the outside corner a bend begins, for a radius of one: from
+/// a square bend on, one radius.
+fn tan_half(angle: f64) -> f64 {
+    if angle >= std::f64::consts::FRAC_PI_2 { 1.0 } else { (angle / 2.0).tan() }
 }
 
 impl FlangeOptions {
     /// How far the bend begins inside of the edge.
     fn inset(&self, t: f64, r: f64) -> f64 {
-        let tan = (self.angle_deg.to_radians() / 2.0).tan().min(1.0);
+        let tan = tan_half(self.angle_deg.to_radians());
         match self.place {
             FlangePlace::BendOutside => 0.0,
             FlangePlace::MaterialInside => (r + t) * tan,
             FlangePlace::MaterialOutside => r * tan,
+            FlangePlace::VirtualSharp => {
+                let from = if self.how.measure == FlangeMeasure::InnerVirtualSharp { r } else { r + t };
+                from * (self.angle_deg.to_radians() / 2.0).tan().clamp(0.0, 1e4)
+            }
+            FlangePlace::TangentToBend => r + t,
         }
     }
 }
@@ -736,12 +813,18 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
     let sheet = state.sheets[si].clone();
     let at = sheet.body(state).ok_or("The sheet this edge belongs to no longer exists.")?;
     let (t, r) = (sheet.t, radius.unwrap_or(sheet.r));
-    if !(1.0..=180.0).contains(&angle_deg) || r < 1e-3 {
+    let most = if o.how.measure == FlangeMeasure::TangentBend { 350.0 } else { 180.0 };
+    if !(1.0..=most).contains(&angle_deg) || r < 1e-3 {
         return Err("The angle must be from 1 to 180 degrees, and the radius greater than zero.".into());
     }
     let angle = angle_deg.to_radians();
-    // Length is up to where the outsides would meet.
-    let l = length - (r + t) * (angle / 2.0).tan().min(1.0);
+    // Length is up to where the outsides would meet, or the insides, or to
+    // where the bend ends.
+    let l = length - match o.how.measure {
+        FlangeMeasure::OuterVirtualSharp => (r + t) * tan_half(angle),
+        FlangeMeasure::InnerVirtualSharp => r * tan_half(angle),
+        FlangeMeasure::TangentBend => 0.0,
+    };
     if l <= 1e-6 {
         return Err("The flange is shorter than its bend.".into());
     }
@@ -812,7 +895,11 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
     }
     // Beside a bend that does not reach the end of its edge.
     if o.relief {
-        let (wide, deep) = (t * 0.5, t * 0.5);
+        let size = t * o.how.ratio.clamp(0.05, 10.0);
+        let (wide, deep) = match o.how.relief {
+            ReliefShape::Tear => (t * 0.02, t * 0.02),
+            _ => (size, size),
+        };
         for (free, at_end, d) in [(cp.is_none() && (p - p_edge).dot(dir) > gap * 1.5 + 1e-6, p, dir), (cq.is_none() && (q_edge - q).dot(dir) > gap * 1.5 + 1e-6, q, -dir)] {
             if !free {
                 continue;
@@ -822,7 +909,15 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
             if profile::signed_area(&cut) < 0.0 {
                 cut.reverse();
             }
-            let left = bodies_of(b(&body) - b(&slab(&cut, &panel.frame, -t * 0.01, t * 1.01)?))?;
+            let mut tools = b(&body) - b(&slab(&cut, &panel.frame, -t * 0.01, t * 1.01)?);
+            if o.how.relief == ReliefShape::Obround {
+                // Its end round.
+                let c = a - d * (wide / 2.0) - w * deep;
+                let edges = region_edges(&Region { outer: vec![Seg::Circle { center: c, radius: wide / 2.0 }], holes: vec![] }, &panel.frame, panel.frame.normal() * (-t * 0.01))?;
+                let end = Solid::extrude(&edges, k(panel.frame.normal() * (t * 1.02))).map_err(|e| format!("{e:?}"))?;
+                tools = tools - b(&end);
+            }
+            let left = bodies_of(tools)?;
             if let [one] = &left[..] {
                 body = one.clone();
             }
@@ -830,7 +925,7 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
     }
     new.bent.push((p, q));
     let up = far != reverse;
-    let c = Bend { parent: pi, a: q, e: -dir, w, width: p.distance(q), up, angle, radius: r };
+    let c = Bend { parent: pi, a: q, e: -dir, w, width: p.distance(q), up, angle, radius: r, flat: None };
     let frame = c.next(&panel.frame, t);
     let mut outline = vec![DVec2::ZERO, DVec2::new(c.width, 0.0), DVec2::new(c.width, l), DVec2::new(0.0, l)];
     // Cut, or grown, to the plane halfway to the next flange.
@@ -850,7 +945,7 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
         let (x0, x1) = (x_at(0.0), x_at(l));
         // It may stand out beside its bend, if it does not run into the other
         // one when they are flat.
-        let free = |y: f64| c.angle * (r + sheet.k * t) + y - gap_at_miter / 2.0;
+        let free = |y: f64| c.allowance(&sheet) + y - gap_at_miter / 2.0;
         if side == 0 {
             outline[0].x = x0.max(-free(0.0));
             outline[3].x = x1.max(-free(l));
@@ -954,7 +1049,7 @@ fn bend(state: &mut State, si: usize, pi: usize, (u, v): (DVec2, DVec2), angle_d
     // Away from what stays.
     let w = DVec2::new(dir.y, -dir.x);
     let angle = angle_deg.to_radians();
-    let allowance = angle * (r + old.k * t);
+    let allowance = old.calc.len(angle, r, t);
     let line = w.dot(u);
     let stays = clip(&panel.outline, -w, -(line - allowance / 2.0));
     let moves = clip(&panel.outline, w, line + allowance / 2.0);
@@ -971,7 +1066,7 @@ fn bend(state: &mut State, si: usize, pi: usize, (u, v): (DVec2, DVec2), angle_d
     let strip = clip(&clip(&panel.outline, w, line - allowance / 2.0), -w, -(line + allowance / 2.0));
     let span = strip.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(dir.dot(*q)), m.1.max(dir.dot(*q))));
     let start = dir * span.1 + w * (line - allowance / 2.0);
-    let c = Bend { parent: pi, a: start, e: -dir, w, width: span.1 - span.0, up, angle, radius: r };
+    let c = Bend { parent: pi, a: start, e: -dir, w, width: span.1 - span.0, up, angle, radius: r, flat: None };
     let local = |q: DVec2| DVec2::new((q - start).dot(c.e), (q - start).dot(w) - allowance);
     let beyond = |q: DVec2| w.dot(q) > line;
     let mut new = old.clone();
@@ -1049,9 +1144,14 @@ fn bend(state: &mut State, si: usize, pi: usize, (u, v): (DVec2, DVec2), angle_d
 /// A bend laid flat, with what was cut out of it.
 fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Result<Vec<Solid>, String> {
     let l = c.allowance(s);
+    if c.flat.is_some() {
+        let there = bodies_of(b(body) * b(&slab(&c.strip(l), folded, 0.0, s.t)?))?;
+        return Ok(there.iter().map(|p| place(p, folded, flat)).collect());
+    }
     let whole = c.solid(folded, s.t)?;
     let piece = bodies_of(b(body) * b(&whole))?;
     let volume: f64 = piece.iter().map(|p| p.volume()).sum();
+    let l_strip = slab(&c.strip(l), flat, 0.0, s.t)?;
     let ccw = |mut v: Vec<DVec2>| {
         if profile::signed_area(&v) < 0.0 {
             v.reverse();
@@ -1060,16 +1160,19 @@ fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Re
     };
     let at = |x: f64, y: f64| c.a + c.e * x + c.w * y;
     if (volume - whole.volume()).abs() < 1e-7 * whole.volume().max(1.0) {
-        let strip = ccw(vec![at(0.0, 0.0), at(c.width, 0.0), at(c.width, l), at(0.0, l)]);
-        return Ok(vec![slab(&strip, flat, 0.0, s.t)?]);
+        return Ok(vec![l_strip]);
     }
     // Its inside, unrolled: that is where holes are smallest.
     let dir = |v: DVec2| folded.x * v.x + folded.y * v.y;
     let (e, w, n) = (dir(c.e), dir(c.w), folded.normal());
     let center = folded.to_world(c.a) + if c.up { n * (s.t + c.radius) } else { n * -c.radius };
     let down = if c.up { -n } else { n };
-    let mut out = vec![];
-    for p in &piece {
+    // Piece by piece what is missing of the bend, unrolled and cut out of the
+    // strip. (Each has an outline of its own, also where a hole just touches
+    // the side of the bend.)
+    let missing = bodies_of(b(&whole) - b(body))?;
+    let mut out = b(&l_strip);
+    for p in &missing {
         for face in p.iter_face() {
             let Some(SurfaceKind::Cylinder { radius }) = face.surface().map(|s| s.kind) else { continue };
             let axis = face.surface().map(|s| d(s.axis_z)).unwrap_or(e);
@@ -1101,14 +1204,211 @@ fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Re
             loops.sort_by(|a, b| profile::signed_area(b).abs().total_cmp(&profile::signed_area(a).abs()));
             let Some((outer, holes)) = loops.split_first() else { continue };
             let poly = |v: &Vec<DVec2>| ccw(v.iter().map(|q| at(q.x.clamp(0.0, c.width), if q.y < 1e-4 { 0.0 } else if q.y > l - 1e-4 { l } else { q.y })).collect());
-            let mut solid = b(&slab(&poly(outer), flat, 0.0, s.t)?);
+            let mut tool = b(&slab(&poly(outer), flat, -s.t, 2.0 * s.t)?);
             for h in holes {
-                solid = solid - b(&slab(&poly(h), flat, -s.t, 2.0 * s.t)?);
+                tool = tool - b(&slab(&poly(h), flat, -2.0 * s.t, 3.0 * s.t)?);
             }
-            out.extend(bodies_of(solid)?);
+            for t in bodies_of(tool)? {
+                out = out - b(&t);
+            }
         }
     }
-    Ok(out)
+    bodies_of(out)
+}
+
+/// A strip that lies flat bent, with what was cut out of it.
+fn rebent(body: &Solid, s: &Sheet, c: &Bend, flat: &Frame, folded: &Frame) -> Result<Vec<Solid>, String> {
+    let l = c.allowance(s);
+    let whole = slab(&c.strip(l), flat, 0.0, s.t)?;
+    let piece = bodies_of(b(body) * b(&whole))?;
+    let bent = Bend { flat: None, ..c.clone() };
+    let volume: f64 = piece.iter().map(|p| p.volume()).sum();
+    if (volume - whole.volume()).abs() < 1e-7 * whole.volume().max(1.0) {
+        return Ok(vec![bent.solid(folded, s.t)?]);
+    }
+    // Its face, wrapped round the bend: angle zero in the middle of it.
+    let dir = |v: DVec2| folded.x * v.x + folded.y * v.y;
+    let (e, w, n) = (dir(c.e), dir(c.w), folded.normal());
+    let center = folded.to_world(c.a) + if c.up { n * (s.t + c.radius) } else { n * -c.radius };
+    let down = if c.up { -n } else { n };
+    let (sin, cos) = (c.angle / 2.0).sin_cos();
+    let x0 = down * cos + w * sin;
+    let axis = down.cross(w);
+    let along = axis.dot(e).signum();
+    let wrapped = |line: &[Vec<DVec2>], a: f64, z: f64| -> Result<Solid, String> {
+        let uv = line.iter().map(|p| p.iter().map(|q| [std::f64::consts::PI + (q.y / l - 0.5) * c.angle, q.x * along]).collect()).collect();
+        Solid::wrapped(k(center), k(axis), k(-x0), a, z, &super::surface::counterclockwise(uv)).map_err(|e| format!("The bend could not be folded: {e}"))
+    };
+    // What is missing of the strip, piece by piece, wrapped round the bend
+    // and cut out of it. (Each has an outline of its own, also where a hole
+    // just touches the side of the bend.)
+    let missing = bodies_of(b(&whole) - b(body))?;
+    let mut out = b(&bent.solid(folded, s.t)?);
+    for p in &missing {
+        for face in p.iter_face() {
+            // The side its panel has its frame on.
+            let (q, m) = face.project(face.center());
+            if d(m).dot(flat.normal()).abs() < 1.0 - 1e-6 || (d(q) - flat.origin).dot(flat.normal()).abs() > 1e-6 || !matches!(face.surface().map(|s| s.kind), Some(SurfaceKind::Plane)) {
+                continue;
+            }
+            let mut segs: Vec<Vec<DVec2>> = vec![];
+            for edge in face.iter_edge() {
+                let mut pts: Vec<DVec2> = polyline(edge)
+                    .into_iter()
+                    .map(|q| {
+                        let q = flat.to_local(q) - c.a;
+                        let (x, y) = (q.dot(c.e), q.dot(c.w));
+                        DVec2::new(x, if y.abs() < 1e-6 { 0.0 } else if (y - l).abs() < 1e-6 { l } else { y })
+                    })
+                    .collect();
+                pts.dedup_by(|a, b| a.distance(*b) < 1e-7);
+                let (a, z) = (pts[0], pts[pts.len() - 1]);
+                if a.distance(z) < 1e-7 {
+                    // A closed curve, in two halves.
+                    let half = pts.len() / 2;
+                    segs.push(pts[..=half].to_vec());
+                    segs.push(pts[half..].to_vec());
+                } else if pts.iter().all(|q| cross((z - a).normalize(), *q - a).abs() < 1e-7) {
+                    segs.push(vec![a, z]);
+                } else {
+                    segs.push(pts);
+                }
+            }
+            let mut loops: Vec<Vec<Vec<DVec2>>> = vec![];
+            while let Some(first) = segs.pop() {
+                let mut line = vec![first];
+                loop {
+                    let end = *line[line.len() - 1].last().unwrap();
+                    if end.distance(line[0][0]) < 1e-5 && line.len() > 1 {
+                        loops.push(line);
+                        break;
+                    }
+                    let Some(i) = segs.iter().position(|g| g[0].distance(end) < 1e-5 || g[g.len() - 1].distance(end) < 1e-5) else {
+                        return Err("The bend could not be folded: its outline is open.".into());
+                    };
+                    let mut g = segs.remove(i);
+                    if g[0].distance(end) > 1e-5 {
+                        g.reverse();
+                    }
+                    g[0] = end;
+                    line.push(g);
+                }
+            }
+            let area = |v: &Vec<Vec<DVec2>>| profile::signed_area(&v.iter().flatten().copied().collect::<Vec<_>>()).abs();
+            loops.sort_by(|a, b| area(b).total_cmp(&area(a)));
+            let Some((outer, holes)) = loops.split_first() else { continue };
+            let (r1, r2) = (c.radius - (c.radius * 0.5).min(0.1), c.radius + s.t + 0.1);
+            let mut tool = b(&wrapped(outer, r1, r2)?);
+            for h in holes {
+                // An island left standing.
+                tool = tool - b(&wrapped(h, r1 * 0.9, r2 + 0.1)?);
+            }
+            for t in bodies_of(tool)? {
+                out = out - b(&t);
+            }
+        }
+    }
+    bodies_of(out)
+}
+
+/// Unfold and Fold: the bends of the round faces picked (none: all of them)
+/// laid flat, or the flat ones bent again. The panel of `fixed` stays.
+fn refold(state: &mut State, fixed: &Option<FaceRef>, picks: &[FaceRef], flat: bool) -> Result<(), String> {
+    latest(state)?;
+    let info = faces_of(state.all());
+    // Which bend a picked round face belongs to.
+    let mut picked: Vec<(usize, usize)> = vec![];
+    for r in picks {
+        let hit = resolve_face(&info, r).ok_or("A referenced face no longer exists. Edit the feature and reselect it.")?;
+        let all = state.all();
+        let face = all[hit.solid].iter_face().find(|x| x.id() == hit.id).ok_or("The face no longer exists.")?;
+        let surface = face.surface();
+        let Some(SurfaceKind::Cylinder { radius }) = surface.map(|s| s.kind) else { return Err("Select the round faces of bends.".into()) };
+        let (o, z) = surface.map(|s| (d(s.origin), d(s.axis_z))).unwrap();
+        let on = state.sheets.iter().enumerate().find_map(|(si, s)| {
+            s.panels.iter().position(|p| {
+                p.from.as_ref().is_some_and(|c| {
+                    let f = &s.panels[c.parent].frame;
+                    let center = f.to_world(c.a) + if c.up { f.normal() * (s.t + c.radius) } else { f.normal() * -c.radius };
+                    let e = f.x * c.e.x + f.y * c.e.y;
+                    c.flat.is_none() && z.normalize().cross(e).length() < 1e-6 && (o - center).cross(e).length() < 1e-5 && (radius - c.radius).min((radius - c.radius - s.t).abs()).abs() < 1e-5
+                })
+            }).map(|i| (si, i))
+        });
+        picked.push(on.ok_or("Select the round faces of bends that are not flat.")?);
+    }
+    let stays = match fixed {
+        Some(r) => {
+            let hit = resolve_face(&info, r).ok_or("The fixed face no longer exists. Edit the feature and reselect it.")?;
+            state.sheets.iter().enumerate().find_map(|(si, s)| {
+                s.panels.iter().position(|p| {
+                    let (q, z) = (p.frame.to_local(r.point), (r.point - p.frame.origin).dot(p.frame.normal()));
+                    let inside = (0..p.outline.len()).filter(|i| { let (a, b) = (p.outline[*i], p.outline[(i + 1) % p.outline.len()]); (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x }).count() % 2 == 1;
+                    hit.planar && inside && hit.normal.dot(p.frame.normal()).abs() > 1.0 - 1e-6 && (z.abs() < 1e-4 || (z - s.t).abs() < 1e-4)
+                }).map(|i| (si, i))
+            }).ok_or("Select a flat face of the sheet as the fixed face.")?.into()
+        }
+        None => None::<(usize, usize)>,
+    };
+    let mut any = false;
+    for si in 0..state.sheets.len() {
+        let old = state.sheets[si].clone();
+        let mut new = old.clone();
+        let mut turned = vec![false; old.panels.len()];
+        for (i, p) in new.panels.iter_mut().enumerate() {
+            let Some(c) = &mut p.from else { continue };
+            if flat && c.flat.is_none() && (picks.is_empty() || picked.contains(&(si, i))) {
+                c.flat = Some(old.calc.len(c.angle, c.radius, old.t));
+                turned[i] = true;
+            } else if !flat && c.flat.is_some() {
+                c.flat = None;
+                turned[i] = true;
+            }
+        }
+        if !turned.contains(&true) {
+            continue;
+        }
+        any = true;
+        let at = old.body(state).ok_or("The sheet no longer exists.")?;
+        if old.panels.iter().any(|p| !p.forms.is_empty()) {
+            return Err("A sheet with forms pressed into it cannot be unfolded. Put the forms after Fold.".into());
+        }
+        for i in 0..new.panels.len() {
+            if let Some(c) = &new.panels[i].from {
+                new.panels[i].frame = c.next(&new.panels[c.parent].frame, new.t);
+            }
+        }
+        if let Some((_, i)) = stays.filter(|s| s.0 == si) {
+            // All of it moved so that this panel is where it was.
+            let (from, to) = (new.panels[i].frame, old.panels[i].frame);
+            let m = |f: &Frame| DMat3::from_cols(f.x, f.y, f.normal());
+            let q = m(&to) * m(&from).transpose();
+            for p in &mut new.panels {
+                p.frame = Frame { origin: to.origin + q * (p.frame.origin - from.origin), x: q * p.frame.x, y: q * p.frame.y };
+            }
+        }
+        let body = state.body[at].clone();
+        let mut all = vec![];
+        for (i, p) in old.panels.iter().enumerate() {
+            all.extend(old.piece(&body, i)?.iter().map(|x| place(x, &p.frame, &new.panels[i].frame)));
+            let Some(c) = &p.from else { continue };
+            let (f, g) = (&old.panels[c.parent].frame, &new.panels[c.parent].frame);
+            all.extend(match (c.flat.is_some(), turned[i]) {
+                (false, true) => unbent(&body, &old, c, f, g)?,
+                (true, true) => rebent(&body, &old, c, f, g)?,
+                _ => bodies_of(b(&body) * b(&c.solid(f, old.t)?))?.iter().map(|x| place(x, f, g)).collect(),
+            });
+        }
+        let whole = cleaned(union_all(all)?);
+        let [one] = &whole[..] else { return Err("The sheet does not hang together there. A cut may go all the way through a bend.".into()) };
+        state.body[at] = one.clone();
+        state.sheets[si] = new;
+    }
+    match (any, flat) {
+        (true, _) => Ok(()),
+        (_, true) => Err("There is no bend to unfold.".into()),
+        _ => Err("There is no bend to fold: put it after Unfold.".into()),
+    }
 }
 
 fn unrolled(state: &State, s: &Sheet, at: usize) -> Result<(Solid, Vec<(DVec3, DVec3)>, Vec<BendNote>), String> {
@@ -1577,7 +1877,7 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
                     return Err("Two facets do not meet along their bend. Use a smaller radius or fewer facets.".into());
                 }
                 let a = ed * lo + into * edge;
-                let c = Bend { parent: i - 1, a, e: ed, w: into, width: hi - lo, up, angle, radius: r };
+                let c = Bend { parent: i - 1, a, e: ed, w: into, width: hi - lo, up, angle, radius: r, flat: None };
                 let next = c.next(&lf, t);
                 // The facet as seen from where the bend leaves off.
                 let outline: Vec<DVec2> = poly.iter().map(|q| next.to_local(frame0.to_world(*q))).collect();
@@ -1600,7 +1900,7 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
     let [one] = &body[..] else { return Err("The facets do not hang together.".into()) };
     state.tools.insert(f.id, Rc::new(Tool { solids: vec![one.clone()], op: Op::Add }));
     state.body.push(one.clone());
-    state.sheets.push(Sheet { t, r, k: kf, panels });
+    state.sheets.push(Sheet { t, r, calc: Calc { k: kf, how: BendAllow::KFactor }, panels });
     Ok(())
 }
 
@@ -1725,7 +2025,7 @@ fn swept(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, edge
         let mut cur = *r;
         for (i, (angle, up)) in turns.iter().enumerate() {
             let (si, (_, _, _, far, _)) = find_side(state, &cur).ok_or("Select straight edges of flat sides of the sheet that have no bend yet.")?;
-            let o = FlangeOptions { length: lens[i], angle_deg: *angle, radius, place: if i == 0 { place } else { FlangePlace::MaterialInside }, ends: (0.0, 0.0), reverse: far != *up, relief: true };
+            let o = FlangeOptions { length: lens[i], angle_deg: *angle, radius, place: if i == 0 { place } else { FlangePlace::MaterialInside }, ends: (0.0, 0.0), reverse: far != *up, relief: true, how: Default::default() };
             flange(f, state, &cur, &o, [None, None], 0.0)?;
             let p = state.sheets[si].panels.last().unwrap();
             let (a, b) = (p.frame.to_world(p.outline[3]), p.frame.to_world(p.outline[2]));
@@ -1788,7 +2088,7 @@ fn closed_corner(state: &mut State, faces: &[FaceRef], gap: f64) -> Result<(), S
 /// Grow one flange to the plane halfway to the other.
 fn close_one(state: &mut State, si: usize, x: usize, y: usize, corner: DVec2, gap: f64) -> Result<(), String> {
     let sheet = &state.sheets[si];
-    let (t, kf) = (sheet.t, sheet.k);
+    let (t, calc) = (sheet.t, sheet.calc);
     let p = sheet.panels[x].clone();
     let c = p.from.clone().unwrap();
     let w2 = sheet.panels[y].from.as_ref().unwrap().w;
@@ -1815,7 +2115,7 @@ fn close_one(state: &mut State, si: usize, x: usize, y: usize, corner: DVec2, ga
         let xs = [0.0, t].map(|z| (gap / 2.0 - m.dot(f.origin + f.y * yy + n * z - at3)) / along);
         if side0 { xs[0].max(xs[1]) } else { xs[0].min(xs[1]) }
     };
-    let free = |yy: f64| c.angle * (c.radius + kf * t) + yy - gap / 2.0;
+    let free = |yy: f64| c.flat.unwrap_or_else(|| calc.len(c.angle, c.radius, t)) + yy - gap / 2.0;
     let mut o = p.outline.clone();
     let grown = if side0 {
         let (n0, n3) = (x_at(0.0).max(-free(0.0)), x_at(l).max(-free(l)));
@@ -2100,7 +2400,7 @@ fn convert(f: &Feature, state: &mut State, face: &Option<FaceRef>, r: f64, kf: f
                     return Err("Two walls leave no room for the bend between them. Try a smaller bend radius.".into());
                 }
                 let a = pf.to_local(j.e0 - j.out * j.back + e3 * lo);
-                let c = Bend { parent: pi, a, e: e2, w: w2, width: hi - lo, up: j.up, angle: j.angle, radius: r };
+                let c = Bend { parent: pi, a, e: e2, w: w2, width: hi - lo, up: j.up, angle: j.angle, radius: r, flat: None };
                 let next = c.next(&pf, t);
                 if next.normal().dot(n) < 0.999 || (polys[w][0] - next.origin).dot(n).abs() > 1e-4 {
                     return Err("The walls could not be unfolded from the fixed face.".into());
@@ -2141,6 +2441,6 @@ fn convert(f: &Feature, state: &mut State, face: &Option<FaceRef>, r: f64, kf: f
     let [one] = &made[..] else { return Err("The walls do not hang together as one sheet.".into()) };
     state.tools.insert(f.id, Rc::new(Tool { solids: vec![one.clone()], op: Op::Add }));
     state.body[bi] = one.clone();
-    state.sheets.push(Sheet { t, r, k: kf, panels });
+    state.sheets.push(Sheet { t, r, calc: Calc { k: kf, how: BendAllow::KFactor }, panels });
     Ok(())
 }

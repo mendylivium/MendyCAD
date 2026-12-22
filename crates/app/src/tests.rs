@@ -2164,10 +2164,11 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
         edges.push(e);
     }
     let w = draw(r.cad(), crate::ui::property_manager);
-    assert!(w.contains("Angle Distance") && w.contains("Distance Distance"), "{w}");
+    assert!(w.contains("Chamfer Type") && w.contains("Angle Distance"), "{w}");
     if let Some(FeatureKind::Chamfer { distance, more, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
         *distance = 1.;
-        more.kind = ChamferKind::DistanceDistance;
+        // (As picking the type does: the 45 degrees are not a distance.)
+        (more.kind, more.second) = (ChamferKind::DistanceDistance, 0.);
     }
     let w = draw(r.cad(), crate::ui::property_manager);
     assert!(w.contains("Distance 2") && w.contains("Flip direction"), "{w}");

@@ -15,6 +15,7 @@ pub mod weld;
 mod plastic;
 mod dome;
 mod loft;
+mod sweep;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
 pub use mendy_kernel_types::{BodyInfo, BuildOutput, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality};
@@ -427,7 +428,7 @@ impl Kernel {
             let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
             for p in &doc.paints {
                 if let looks::Target::Feature(id) = p.on {
-                    made.insert(id, vec![]);
+                    made.extend(doc.looks_with(id).into_iter().map(|id| (id, vec![])));
                 }
             }
             if made.is_empty() {
@@ -1279,11 +1280,14 @@ fn carrying<'a>(state: &State, all: &'a [Placed], r: &EdgeRef, best: Option<&'a 
     let edges: Vec<Vec<&Edge>> = solids.iter().map(|s| s.iter_edge().collect()).collect();
     let length = |p: &[DVec3]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
     let closed = r.a.distance(r.b) < 1e-6;
+    // The middle is one of the edge as drawn, so it may lie a little inside
+    // a large circle.
+    let drawn = (3e-3 * r.a.distance(r.mid).max(r.b.distance(r.mid))).max(0.01);
     let on = |x: &&Placed| {
         let e = edges[x.0][x.1];
         let off = |p: DVec3| d(e.project(k(p)).0).distance(p);
         let round = !closed || (x.2[0].distance(x.2[x.2.len() - 1]) < 1e-6 && (length(&x.2) - std::f64::consts::PI * r.a.distance(r.mid)).abs() < 0.02 * length(&x.2));
-        round && off(r.a) < 1e-4 && off(r.b) < 1e-4 && off(r.mid) < 0.01
+        round && off(r.a) < 1e-4 && off(r.b) < 1e-4 && off(r.mid) < drawn
     };
     all.iter().filter(on).min_by(|a, b| length(&a.2).total_cmp(&length(&b.2))).or(best)
 }
@@ -1434,7 +1438,10 @@ fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DV
             let (s, t) = (pts[0], *pts.last().unwrap());
             let straight = pts.iter().all(|p| (p - s).cross(t - s).length() < 1e-6 * (t - s).length().max(1.0));
             if straight && s.distance(t) > 1e-9 {
-                Ok((s, (t - s).normalize()))
+                // The way it went when it was picked: which end comes first
+                // is up to the kernel.
+                let way = (t - s).normalize();
+                Ok((s, if way.dot(r.b - r.a) < 0.0 { -way } else { way }))
             } else {
                 circle_from_polyline(&pts).ok_or_else(|| "edge defines no axis".into())
             }
@@ -1649,15 +1656,16 @@ fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
 /// A body hollowed, `open` taken away. OCCT's thick solid sometimes says it
 /// is done when it made something else: on lofted bodies it was seen to
 /// give the body back unchanged. So the result is checked (closed, sound,
-/// less volume than the body inward, more but not past the thickness
-/// outward); if it fails, an inward shell with flat open faces is made
+/// less volume than the body inward; outward the walls alone, which together
+/// with the body fit in its box grown by the thickness); if it fails, an inward shell with flat open faces is made
 /// another way (`carried_shell`), else it is refused.
 fn shelled(solid: &Solid, open: &[&cadrum::Face], t: f64, outward: bool) -> Result<Solid, String> {
-    let (v, area) = (solid.volume(), solid.area());
+    let v = solid.volume();
+    let room = { let [lo, hi] = solid.bounding_box(); let s = d(hi - lo) + DVec3::splat(2.0 * t); s.x * s.y * s.z };
     // By volume: boxes of free-form faces are loose (their control points).
     let fits = |s: &Solid| {
         let w = s.volume();
-        let volume = if outward { w > v && w < v + area * t * 1.5 } else { w > 0.0 && w < v * (1.0 - 1e-6) };
+        let volume = if outward { w > 0.0 && w + v < room * (1.0 + 1e-6) && (w - v).abs() > 1e-9 * v } else { w > 0.0 && w < v * (1.0 - 1e-6) };
         s.is_closed() && s.is_valid() && volume
     };
     let first = solid.shell(if outward { t } else { -t }, open.iter().copied());
@@ -1674,6 +1682,34 @@ fn shelled(solid: &Solid, open: &[&cadrum::Face], t: f64, outward: bool) -> Resu
         return Err(fail());
     }
     carried_shell(solid, open, t).filter(fits).ok_or_else(fail)
+}
+
+/// A shell with the wall at one face of the body (as it was) `to` thick
+/// instead of `t`: the face on the far side of the wall is found, and moved.
+fn wall_of(shell: &Solid, face: &cadrum::Face, t: f64, to: f64, outward: bool) -> Result<Solid, String> {
+    if (to - t).abs() < 1e-9 {
+        return Ok(shell.clone());
+    }
+    if to < 1e-6 {
+        return Err("The thickness of a face must be greater than zero.".into());
+    }
+    // From points of the face, through the wall.
+    let mut at = vec![face.center()];
+    at.extend(face.iter_edge().flat_map(|e| { let p = e.approximation_segments(Tessellation::default()); let m = p[p.len() / 2]; [m, m + (face.center() - m) * 0.1, m + (face.center() - m) * 0.4] }));
+    for p in at {
+        let (on, n) = face.project(p);
+        let n = d(n).normalize_or_zero() * if outward { 1.0 } else { -1.0 };
+        let q = d(on) + n * t;
+        let far = shell.iter_face().find(|g| {
+            let (r, m) = g.project(k(q));
+            d(r).distance(q) < 1e-5 && d(m).normalize_or_zero().dot(n) > 0.999
+        });
+        if let Some(g) = far {
+            let v = shell.offset_faces(&[g.id()], to - t).map_err(|e| format!("The wall of a face cannot be made {to} thick: {e:?}"))?;
+            return v.into_iter().next().ok_or_else(|| "The wall of a face cannot be made that thick.".to_string());
+        }
+    }
+    Err("The wall of a face with a thickness of its own was not found.".into())
 }
 
 /// An inward shell made with booleans: the body carried out through its
@@ -2226,7 +2262,21 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
         }
         FeatureKind::Extrude { sketch, cut, params } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
-            let frame = frame.offset(params.start_offset);
+            let (pend, pdir2) = if params.end == EndCondition::ThroughAllBoth { (EndCondition::ThroughAll, Some((EndCondition::ThroughAll, 0.0))) } else { (params.end, params.dir2) };
+            // From: another plane beside the sketch's, or the height of a vertex.
+            let raised = match &params.from {
+                None => 0.0,
+                Some(UpTo::Vertex(edge, spot)) => (resolve_vertex(state, edge, *spot)? - frame.origin).dot(frame.normal()),
+                Some(UpTo::Surface(p)) => {
+                    let pf = plane_frame(doc, state, p)?;
+                    if pf.normal().cross(frame.normal()).length() > 1e-6 {
+                        return Err("The plane or face to extrude from must be parallel to the sketch.".into());
+                    }
+                    (pf.origin - frame.origin).dot(frame.normal())
+                }
+                Some(UpTo::Body(_)) => return Err("Select a plane, a flat face or a vertex to extrude from.".into()),
+            };
+            let frame = frame.offset(params.start_offset + raised);
             let mut regions = profile_regions(s, &params.contours)?;
             if let Some(t) = params.thin {
                 regions = thin_regions(s, regions, &t)?;
@@ -2245,23 +2295,26 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             // Through All: a boss ends with the model. A cut goes far past it,
             // so that its copies in a pattern or mirror go through wherever
             // they are, and is shown as long as the model is.
-            let both = matches!(params.dir2, Some((EndCondition::ThroughAll, _)));
+            let both = matches!(pdir2, Some((EndCondition::ThroughAll, _)));
             let (mut ahead, mut behind_by) = (0.0, 0.0);
-            if params.end == EndCondition::ThroughAll {
+            if pend == EndCondition::ThroughAll {
                 ahead = model_reach(state, frame.origin, dir);
             }
             if both {
                 behind_by = model_reach(state, frame.origin, -dir);
             }
-            if params.end == EndCondition::ThroughAll && ahead + behind_by == 0.0 {
+            if pend == EndCondition::ThroughAll && ahead + behind_by == 0.0 {
                 // Nothing there to go through: about as long as the sketch is wide.
                 ahead = s.bounds().map_or(10.0, |(lo, hi)| (hi - lo).length().max(1.0));
             }
-            let end = match params.end {
+            let end = match pend {
                 EndCondition::Blind => params.depth,
                 EndCondition::ThroughAll if *cut => big,
                 EndCondition::ThroughAll => ahead,
                 EndCondition::MidPlane => params.depth / 2.0,
+                // As far as can be, and cut back below.
+                EndCondition::UpToNext | EndCondition::UpToBody => big,
+                EndCondition::ThroughAllBoth => unreachable!(),
                 EndCondition::UpToVertex => {
                     let Some(UpTo::Vertex(edge, spot)) = params.up_to else { return Err("Select the vertex to extrude up to.".into()) };
                     let v = resolve_vertex(state, &edge, spot)?;
@@ -2291,10 +2344,30 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     }
                 }
             };
-            let start = match (params.end, params.dir2) {
+            let start = match (pend, pdir2) {
                 (EndCondition::MidPlane, _) => -params.depth / 2.0,
                 (_, Some((EndCondition::ThroughAll, _))) if *cut => -big,
                 (_, Some((EndCondition::ThroughAll, _))) => -behind_by,
+                (_, Some((EndCondition::UpToVertex, _))) => {
+                    let Some(UpTo::Vertex(edge, spot)) = &params.up_to2 else { return Err("Select the vertex Direction 2 ends at.".into()) };
+                    let t = (resolve_vertex(state, edge, *spot)? - frame.origin).dot(dir);
+                    if t > -1e-6 {
+                        return Err("The vertex Direction 2 ends at lies on the side of Direction 1.".into());
+                    }
+                    t
+                }
+                (_, Some((EndCondition::UpToSurface, _))) => {
+                    let Some(UpTo::Surface(p)) = &params.up_to2 else { return Err("Select the face or plane Direction 2 ends at.".into()) };
+                    let pf = plane_frame(doc, state, p)?;
+                    if pf.normal().cross(dir).length() > 1e-6 {
+                        return Err("The surface Direction 2 ends at must be parallel to the sketch.".into());
+                    }
+                    let t = (pf.origin - frame.origin).dot(dir);
+                    if t > -1e-6 {
+                        return Err("The surface Direction 2 ends at lies on the side of Direction 1.".into());
+                    }
+                    t
+                }
                 (_, Some((_, d2))) => -d2,
                 _ => 0.0,
             };
@@ -2317,13 +2390,25 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                         }
                     }
                 }
+                // Cap ends: the wall closed at both ends.
+                if let (Some(cap), Some(_), false) = (params.cap, &params.thin, *cut) {
+                    if params.draft_deg != 0.0 || cap <= 0.0 || 2.0 * cap >= end - start {
+                        return Err("Cap ends needs a thickness less than half the depth, and no draft.".into());
+                    }
+                    for r in regions.iter().filter(|r| !r.holes.is_empty()) {
+                        let edges = region_edges(&Region { outer: r.outer.clone(), holes: vec![] }, &frame, dir * start)?;
+                        let lid = Solid::extrude(&edges, k(dir * cap)).map_err(|e| format!("{e:?}"))?;
+                        tool.push(lid.clone().translate(k(dir * (end - start - cap))));
+                        tool.push(lid);
+                    }
+                }
                 Ok(tool)
             };
-            let shown = if *cut && (both || params.end == EndCondition::ThroughAll) {
+            let shown = if *cut && (both || pend == EndCondition::ThroughAll) {
                 let more = past(ahead + behind_by);
                 let by = |t: f64| if t > 0.0 { t + more } else { 0.0 };
                 let a = if both { -by(behind_by) } else { start };
-                let b = if params.end == EndCondition::ThroughAll { by(ahead) } else { end };
+                let b = if pend == EndCondition::ThroughAll { by(ahead) } else { end };
                 (b - a > 1e-9 && stop.is_none()).then(|| make(a, b)).transpose()?
             } else {
                 None
@@ -2350,6 +2435,14 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     return Err(behind());
                 }
                 tool = kept;
+            }
+            if matches!(pend, EndCondition::UpToNext | EndCondition::UpToBody) {
+                let only = match (pend, &params.up_to) {
+                    (EndCondition::UpToBody, Some(UpTo::Body(m))) => Some(marked(state, std::slice::from_ref(m))?[0]),
+                    (EndCondition::UpToBody, _) => return Err("Select the body to extrude up to.".into()),
+                    _ => None,
+                };
+                tool = up_to_next(state, &tool, frame.origin, dir, big, *cut, only)?;
             }
             let op = if *cut {
                 if params.flip_side { Op::Intersect } else { Op::Cut }
@@ -2394,8 +2487,43 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             crosses_itself(&regions)?;
             // Direction 2 adds an angle the other way, so it starts back by it.
-            let back = if *mid_plane { 0.0 } else { more.angle2_deg.unwrap_or(0.0).max(0.0).to_radians() };
-            let mut ang = (angle_deg.to_radians() + back).clamp(1e-4, std::f64::consts::TAU);
+            // Up To Vertex and Up To Surface: the angle to there, the way it turns.
+            let side = {
+                let c = s.bounds().map_or(frame.origin, |(lo, hi)| frame.to_world((lo + hi) / 2.0)) - pa;
+                (c - ax * c.dot(ax)).try_normalize().unwrap_or_else(|| ax.cross(frame.normal()).normalize_or(DVec3::X))
+            };
+            let up_to = |i: usize, turn: f64| -> Result<Option<f64>, String> {
+                let angle = |v: DVec3| {
+                    let a = v.dot(ax.cross(side)).atan2(v.dot(side)) * turn;
+                    if a < 1e-7 { a + std::f64::consts::TAU } else { a }
+                };
+                match (more.ends[i], &more.up_to[i]) {
+                    (RevolveEnd::Blind, _) => Ok(None),
+                    (RevolveEnd::UpToVertex, Some(UpTo::Vertex(e, spot))) => {
+                        let v = resolve_vertex(state, e, *spot)? - pa;
+                        let v = v - ax * v.dot(ax);
+                        if v.length() < 1e-7 {
+                            return Err("The vertex lies on the axis of revolution.".into());
+                        }
+                        Ok(Some(angle(v)))
+                    }
+                    (RevolveEnd::UpToSurface, Some(UpTo::Surface(p))) => {
+                        let f = plane_frame(doc, state, p)?;
+                        let n = f.normal();
+                        if n.dot(ax).abs() > 1e-6 || (pa - f.origin).dot(n).abs() > 1e-5 {
+                            return Err("The surface to revolve up to must go through the axis of revolution.".into());
+                        }
+                        let v = n.cross(ax);
+                        Ok(Some(angle(v).min(angle(-v))))
+                    }
+                    (RevolveEnd::UpToVertex, _) => Err("Select the vertex to revolve up to.".into()),
+                    (RevolveEnd::UpToSurface, _) => Err("Select the plane or flat face to revolve up to.".into()),
+                }
+            };
+            let way = if *reverse { -1.0 } else { 1.0 };
+            let first = if *mid_plane { None } else { up_to(0, way)? }.unwrap_or(angle_deg.to_radians());
+            let back = if *mid_plane || more.angle2_deg.is_none() { 0.0 } else { up_to(1, -way)?.unwrap_or(more.angle2_deg.unwrap_or(0.0).max(0.0).to_radians()) };
+            let mut ang = (first + back).clamp(1e-4, std::f64::consts::TAU);
             if *reverse {
                 ang = -ang;
             }
@@ -2427,7 +2555,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if pts.is_empty() {
                 return Err("Place at least one hole position (sketch point)".into());
             }
-            let depth = if params.through_all { through_len(state, sketch_extent(s, &frame)) } else { params.depth };
+            let depth = if params.through_all || params.up_to_next { through_len(state, sketch_extent(s, &frame)) } else { params.depth };
             let r = params.diameter / 2.0;
             let eps = 0.01;
             let make = |depth: f64| -> Result<Vec<Solid>, String> {
@@ -2435,7 +2563,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 for &p in &pts {
                     let top = p + n * eps;
                     let mut parts = vec![Solid::cylinder(r, k(-n * (depth + eps))).translate(k(top))];
-                    if params.drill_tip && !params.through_all {
+                    if params.drill_tip && !params.through_all && !params.up_to_next {
                         // 118 degree point
                         let h = r / 59f64.to_radians().tan();
                         parts.push(Solid::cone(r, 0.0, k(-n * h)).translate(k(p - n * depth)));
@@ -2443,7 +2571,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     match params.kind {
                         HoleType::Simple => {}
                         HoleType::Counterbore => {
-                            parts.push(Solid::cylinder(params.cbore_diameter / 2.0, k(-n * (params.cbore_depth + eps))).translate(k(top)));
+                            parts.push(Solid::cylinder(params.cbore_diameter / 2.0, k(-n * (params.cbore_depth + params.head_clearance + eps))).translate(k(top)));
                         }
                         HoleType::Countersink => {
                             let rc = params.csk_diameter / 2.0;
@@ -2454,12 +2582,34 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                             }
                         }
                     }
-                    tool.extend(union_all(parts)?);
+                    // Up To Next: no further than the first wall goes.
+                    let mut whole = union_all(parts)?;
+                    let mut end = None;
+                    if params.up_to_next {
+                        whole = up_to_next(state, &whole, p, -n, depth, true, None)?;
+                    }
+                    // Countersinks where it goes in, and where it comes out.
+                    if params.far_csk.is_some() {
+                        let axis: Vec<Solid> = vec![Solid::cylinder((r * 0.01).max(1e-3), k(-n * depth)).translate(k(p))];
+                        let first = up_to_next(state, &axis, p, -n, depth, true, None).map_err(|_| "A far side countersink needs a wall that the hole goes through.")?;
+                        end = first.iter().map(|s| { let [a, b] = s.bounding_box(); (d(a) + d(b)) / 2.0 }).map(|c| (c - p).dot(-n) * 2.0).fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
+                    }
+                    for (csk, at, way) in [(params.near_csk, Some(0.0), -n), (params.far_csk, end, n)] {
+                        let (Some([dia, angle]), Some(at)) = (csk, at) else { continue };
+                        // On a counterbore, where the head goes in.
+                        let r = if way == -n && params.kind == HoleType::Counterbore { params.cbore_diameter / 2.0 } else { r };
+                        let rc = dia / 2.0;
+                        if rc > r {
+                            let h = (rc - r) / (angle.to_radians() / 2.0).tan();
+                            whole.push(Solid::cone(rc, r, k(way * h)).translate(k(p - n * at)));
+                        }
+                    }
+                    tool.extend(union_all(whole)?);
                 }
                 Ok(tool)
             };
             let tool = union_all(make(depth)?)?;
-            if params.through_all {
+            if params.through_all && !params.up_to_next {
                 let deepest = if params.kind == HoleType::Counterbore { params.cbore_depth } else { 0.0 };
                 let t = model_reach(state, frame.origin, -n).max(deepest).max(params.diameter);
                 let s = make(t + past(t))?;
@@ -2470,6 +2620,11 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             Ok(())
         }
         FeatureKind::Fillet { radius, edges, faces, .. } | FeatureKind::Chamfer { distance: radius, edges, faces, .. } => {
+            if let FeatureKind::Chamfer { more, .. } = &f.kind {
+                if more.kind == ChamferKind::Vertex {
+                    return corner_off(state, f.id, more, [*radius, more.second, more.third]);
+                }
+            }
             if edges.is_empty() && faces.is_empty() {
                 return Err("Select edges or faces".into());
             }
@@ -2524,7 +2679,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::Shell { thickness, faces, outward } => {
+        FeatureKind::Shell { thickness, faces, outward, thick } => {
             if state.body.is_empty() && state.surf.is_empty() {
                 return Err("there is no body to shell".into());
             }
@@ -2559,7 +2714,18 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 if faces.is_empty() || !ids.is_empty() {
                     let solid = &state.body[si];
                     let open: Vec<_> = solid.iter_face().filter(|x| ids.contains(&x.id())).collect();
-                    state.body[si] = shelled(solid, &open, thickness.abs(), *outward)?;
+                    let mut made = shelled(solid, &open, thickness.abs(), *outward)?;
+                    // Multi-thickness Faces: the far side of their walls is
+                    // moved on to where it should be.
+                    for (r, t) in thick {
+                        let Some(fi) = resolve_face(&finfo, r).filter(|f| f.solid == si) else { continue };
+                        if ids.contains(&fi.id) {
+                            return Err("A face cannot be removed and have a thickness of its own.".into());
+                        }
+                        let face = solid.iter_face().find(|x| x.id() == fi.id).ok_or("A face with a thickness of its own no longer exists.")?;
+                        made = wall_of(&made, face, thickness.abs(), t.abs(), *outward)?;
+                    }
+                    state.body[si] = made;
                 }
             }
             state.body.extend(made);
@@ -2591,26 +2757,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             state.paths.insert(f.id, e);
             Ok(())
         }
-        FeatureKind::Sweep { profile: prof, path, cut } => {
-            let (s, frame) = get_sketch(doc, state, *prof)?;
-            let regions = profile::regions(s);
-            let first = regions.first().ok_or("The profile sketch has no closed contours.")?;
-            let near = frame.to_world(first.outer[0].start());
-            let (spine, up) = sweep_path(doc, state, *path, near)?;
-            let one = |l: &profile::Loop| -> Result<Solid, String> {
-                let edges: Vec<Edge> = l.iter().map(|s| seg_edges(s, &frame, DVec3::ZERO)).collect::<Result<_, _>>()?;
-                let orient = if up.length() < 1e-9 { ProfileOrient::Torsion } else { ProfileOrient::Up(k(up)) };
-                Solid::sweep(&edges, &spine, orient).map_err(|e| format!("The profile could not be swept along the path: {e:?}"))
-            };
-            let mut tool = vec![];
-            for r in &regions {
-                let mut b = Boolean::<Solid>::from(&one(&r.outer)?);
-                for h in &r.holes {
-                    b = b - Boolean::<Solid>::from(&one(h)?);
-                }
-                tool.extend(bodies_of(b)?);
-            }
-            let tool = union_all(tool)?;
+        FeatureKind::Sweep { profile: prof, path, cut, more } => {
+            let tool = sweep::build(doc, state, *prof, *path, more)?;
             let op = if *cut { Op::Cut } else { Op::Add };
             apply_to(state, &tool, op)?;
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
@@ -2759,12 +2907,23 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             Ok(())
         }
-        FeatureKind::Mirror { features, plane, alone, bodies } => {
+        FeatureKind::Mirror { features, plane, alone, bodies, more } => {
             let fr = plane_frame(doc, state, plane)?;
             let (o, nrm) = (k(fr.origin), k(fr.normal()));
+            // What it makes of one solid: its image in the plane; with a
+            // second plane, its image in that one, and that of the image.
+            let second = more.second.as_ref().map(|p| plane_frame(doc, state, p)).transpose()?.map(|f| (k(f.origin), k(f.normal())));
+            let images = |s: &Solid| -> Vec<Solid> {
+                let one = s.clone().mirror(o, nrm);
+                match second {
+                    Some((p, n)) if more.seed_only => vec![one, s.clone().mirror(p, n)],
+                    Some((p, n)) => vec![s.clone().mirror(p, n), one.clone().mirror(p, n), one],
+                    None => vec![one],
+                }
+            };
             // Bodies to Mirror: copies of them, joined to what they touch
             // unless Merge solids is off.
-            let picked: Vec<Solid> = marked(state, bodies)?.into_iter().map(|i| state.body[i].clone().mirror(o, nrm)).collect();
+            let picked: Vec<Solid> = marked(state, bodies)?.into_iter().flat_map(|i| images(&state.body[i])).collect();
             if features.is_empty() && !bodies.is_empty() {
                 apply_to(state, &picked, Op::Add)?;
                 state.tools.insert(f.id, Rc::new(Tool { solids: picked, op: Op::Add }));
@@ -2787,8 +2946,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 return Ok(());
             }
             if features.is_empty() {
-                let mirrored: Vec<Solid> = state.body[state.apart..].iter().cloned().map(|s| s.mirror(o, nrm)).collect();
-                let sheets: Vec<Solid> = state.surf.iter().cloned().map(|s| s.mirror(o, nrm)).collect();
+                let mirrored: Vec<Solid> = state.body[state.apart..].iter().flat_map(images).collect();
+                let sheets: Vec<Solid> = state.surf.iter().flat_map(images).collect();
                 state.surf.extend(sheets);
                 let metal: Vec<sheet::Sheet> = state.sheets.iter().map(|s| s.mirrored(fr.origin, fr.normal())).collect();
                 apply_to(state, &mirrored, Op::Add)?;
@@ -2797,10 +2956,10 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             }
             let mut made: Vec<Solid> = vec![];
             let mut ops = vec![];
-            let seen = shown_copies(state, features, |s| vec![s.clone().mirror(o, nrm)]);
+            let seen = shown_copies(state, features, images);
             for id in features {
                 let tool = state.tools.get(id).cloned().ok_or("feature to mirror has no geometry")?;
-                let m: Vec<Solid> = tool.solids.iter().map(|s| s.clone().mirror(o, nrm)).collect();
+                let m: Vec<Solid> = tool.solids.iter().flat_map(images).collect();
                 made.extend(m.iter().cloned());
                 ops.push(tool.op);
                 apply_to(state, &m, tool.op)?;
@@ -2825,7 +2984,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 v = -v;
             }
             let middle = seed_middle(state, features, &marked(state, &more.bodies)?);
-            let mut offsets = vec![];
+            let (mut offsets, mut places) = (vec![], vec![]);
             let s1 = match &more.reach[0] {
                 Some(r) => reach_spacing(doc, state, r, v, *count, middle)?,
                 None => *spacing,
@@ -2850,10 +3009,21 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     if i == 0 && j == 0 || more.skip.contains(&(i, j)) || (more.seed_only && i > 0 && j > 0) {
                         continue;
                     }
-                    offsets.push(v * s1 * i as f64 + v2 * s2 * j as f64);
+                    // (Spacing that grows: by as much more at every step.)
+                    let steps = |n: u32, s: f64, g: f64| s * n as f64 + g * (n as f64 * (n as f64 - 1.0) / 2.0);
+                    let along = steps(i, s1, more.grow[0]);
+                    let first = if more.vary.is_some() { DVec3::ZERO } else { v * along };
+                    offsets.push(first + v2 * steps(j, s2, more.grow[1]));
+                    places.push((along, [i, j]));
                 }
             }
+            if more.grow != [0.0; 2] && offsets.iter().any(|o| o.length() < 1e-6) && more.vary.is_none() {
+                return Err("The spacing increments bring an instance back onto the seed.".into());
+            }
             state.moves.insert(f.id, offsets.iter().map(|o| [DVec3::X, DVec3::Y, DVec3::Z, *o]).collect());
+            if built_again(doc, features, more) {
+                return pattern_built(doc, state, f.id, features, more, &places, |s, i| s.clone().translate(k(offsets[i])));
+            }
             pattern(doc, state, f.id, features, &more.bodies, |s| offsets.iter().map(|o| s.clone().translate(k(*o))).collect())
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
@@ -2868,7 +3038,8 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             } else {
                 total
             };
-            let mut angles: Vec<f64> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| step * i as f64).collect();
+            let more_each = |i: u32| more.grow[0].to_radians() * (i as f64 * (i as f64 - 1.0) / 2.0);
+            let mut steps: Vec<(f64, [u32; 2])> = (1..c).filter(|i| !more.skip.contains(&(*i, 0))).map(|i| (step * i as f64 + more_each(i), [i, 0])).collect();
             // Direction 2: the other way round, or as Direction 1 when
             // symmetric.
             if let Some(r) = &more.round2 {
@@ -2879,16 +3050,198 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 } else {
                     total2
                 };
-                angles.extend((1..c2).filter(|i| !more.skip.contains(&(*i, 1))).map(|i| -step2 * i as f64));
+                steps.extend((1..c2).filter(|i| !more.skip.contains(&(*i, 1))).map(|i| (-step2 * i as f64 - more_each(i), [i, 0])));
             }
+            // (Vary sketch: the dimension grows by the angle, nothing turns.)
+            let places: Vec<(f64, [u32; 2])> = steps.iter().map(|s| (s.0.to_degrees(), s.1)).collect();
+            let angles: Vec<f64> = steps.iter().map(|s| if more.vary.is_some() { 0.0 } else { s.0 }).collect();
             let turns = angles.iter().map(|a| {
                 let q = glam::DQuat::from_axis_angle(ax.normalize_or(DVec3::Z), *a);
                 [q * DVec3::X, q * DVec3::Y, q * DVec3::Z, o - q * o]
             });
             state.moves.insert(f.id, turns.collect());
+            if built_again(doc, features, more) {
+                return pattern_built(doc, state, f.id, features, more, &places, |s, i| s.clone().rotate(k(o), k(ax), angles[i]));
+            }
             pattern(doc, state, f.id, features, &more.bodies, |s| angles.iter().map(|a| s.clone().rotate(k(o), k(ax), *a)).collect())
         }
     }
+}
+
+/// Does the feature end at something, so that a copy of it elsewhere may
+/// have to end otherwise?
+fn ends_at(f: &Feature) -> bool {
+    matches!(&f.kind, FeatureKind::Extrude { params, .. } if matches!(params.end, EndCondition::UpToSurface | EndCondition::UpToVertex | EndCondition::UpToNext | EndCondition::UpToBody) || matches!(params.dir2, Some((EndCondition::UpToSurface | EndCondition::UpToVertex, _))))
+}
+
+/// Are the instances of a pattern to be built one by one, rather than copied?
+fn built_again(doc: &Document, features: &[FeatureId], more: &PatternMore) -> bool {
+    more.vary.is_some() || !more.dims.is_empty() || more.solve && features.iter().filter_map(|id| doc.get(*id)).any(ends_at)
+}
+
+/// A pattern whose instances are not all alike: each is the seed built again
+/// with its own dimensions (Vary sketch, Instances to Vary), and where it
+/// ends at something, built where it goes (Geometry pattern off). `places`:
+/// how far each is along Direction 1, and which one it is in each direction.
+fn pattern_built(doc: &Document, state: &mut State, own: FeatureId, features: &[FeatureId], more: &PatternMore, places: &[(f64, [u32; 2])], place: impl Fn(&Solid, usize) -> Solid) -> Result<(), String> {
+    if features.is_empty() {
+        return Err("Vary sketch and Instances to Vary need a feature to pattern.".into());
+    }
+    let copies: Vec<Solid> = marked(state, &more.bodies)?.into_iter().flat_map(|b| (0..places.len()).map(|i| place(&state.body[b], i)).collect::<Vec<_>>()).collect();
+    let dims = doc.dims();
+    let now = |key: &mendy_document::equation::DimKey| dims.iter().find(|d| d.key == *key).map(|d| d.value).ok_or("A dimension that varies no longer exists. Edit the pattern.");
+    let moves = state.moves.get(&own).cloned().unwrap_or_default();
+    let (mut made, mut ops): (Vec<Solid>, Vec<Op>) = (vec![], vec![]);
+    for (i, (along, step)) in places.iter().enumerate() {
+        let mut values = vec![];
+        if let Some(key) = &more.vary {
+            values.push((*key, now(key)? + along));
+        }
+        for (key, by) in &more.dims {
+            values.push((*key, now(key)? + by[0] * step[0] as f64 + by[1] * step[1] as f64));
+        }
+        let which = if step[1] > 0 { format!("({}, {})", step[0] + 1, step[1] + 1) } else { format!("{}", step[0] + 1) };
+        let varied = if values.is_empty() { doc.clone() } else { doc.varied(&values).map_err(|e| format!("Instance {which}: {e}"))? };
+        let mut st = state.clone();
+        for id in features {
+            let seed = varied.get(*id).ok_or("feature to pattern has no geometry")?;
+            let sketches = seed.kind.inputs();
+            if !values.is_empty() {
+                for s in &sketches {
+                    if let Some(sk) = varied.get(*s).filter(|x| matches!(x.kind, FeatureKind::Sketch { .. })) {
+                        apply_feature(&varied, sk, &mut st)?;
+                    }
+                }
+            }
+            // To end at what is there: its sketch goes there first.
+            let there = more.solve && ends_at(seed);
+            if let (true, Some([x, y, z, o])) = (there, moves.get(i)) {
+                let turn = |p: DVec3| *x * p.x + *y * p.y + *z * p.z;
+                for s in &sketches {
+                    if let Some(f) = st.frames.get_mut(s) {
+                        *f = Frame { origin: turn(f.origin) + *o, x: turn(f.x), y: turn(f.y) };
+                    }
+                }
+            }
+            if there || !values.is_empty() {
+                apply_feature(&varied, seed, &mut st).map_err(|e| format!("Instance {which} cannot be built: {e}"))?;
+            }
+            let tool = st.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
+            let solids: Vec<Solid> = if there { tool.solids.clone() } else { tool.solids.iter().map(|s| place(s, i)).collect() };
+            if tool.op == Op::Add && creates_body(seed) {
+                state.body.extend(solids.iter().cloned());
+            } else {
+                apply_to(state, &solids, tool.op)?;
+            }
+            made.extend(solids);
+            ops.push(tool.op);
+        }
+    }
+    state.body.extend(copies);
+    // Kept, to be mirrored or repeated in turn.
+    if let Some(op) = ops.first().copied().filter(|op| ops.iter().all(|x| x == op)) {
+        state.tools.insert(own, Rc::new(Tool { solids: made, op }));
+    }
+    Ok(())
+}
+
+/// Up To Next, or Up To Body with `only` that one: of an extrusion that goes
+/// far past everything, what lies before the first faces ahead (for a cut,
+/// what it goes through first).
+fn up_to_next(state: &State, tool: &[Solid], from: DVec3, dir: DVec3, big: f64, cut: bool, only: Option<usize>) -> Result<Vec<Solid>, String> {
+    let bodies: Vec<&Solid> = state.body.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)).map(|x| x.1).collect();
+    let none = || "There is nothing ahead for the extrusion to end at. Reverse the direction, or use another end condition.".to_string();
+    if bodies.is_empty() {
+        return Err(none());
+    }
+    // How far along each piece goes.
+    let span = |s: &Solid| {
+        s.iter_edge().flat_map(|e| e.approximation_segments(Tessellation { deflection_linear: 0.1, deflection_angular: 0.3, relative_linear: false })).map(|p| (d(p) - from).dot(dir)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)))
+    };
+    let mut out = vec![];
+    for t in tool {
+        let start = span(t).0;
+        let mut pieces = vec![];
+        if cut {
+            for b in &bodies {
+                pieces.extend(bodies_of(Boolean::<Solid>::from(t) * Boolean::<Solid>::from(*b))?);
+            }
+        } else {
+            let mut rest = Boolean::<Solid>::from(t);
+            for b in &bodies {
+                rest = rest - Boolean::<Solid>::from(*b);
+            }
+            pieces = bodies_of(rest)?;
+        }
+        let spans: Vec<(f64, f64)> = pieces.iter().map(span).collect();
+        // A cut may begin some way before the body.
+        let first = if cut { spans.iter().map(|s| s.0).fold(f64::MAX, f64::min) } else { start };
+        for (p, s) in pieces.into_iter().zip(spans) {
+            if s.0 > first + 1e-4 {
+                continue;
+            }
+            // Part of the profile goes past everything.
+            if s.1 > big - 1.0 {
+                return Err("The faces ahead do not stop all of the profile. Use another end condition.".into());
+            }
+            out.push(p);
+        }
+    }
+    if out.is_empty() { Err(none()) } else { Ok(out) }
+}
+
+/// Chamfer, Vertex: the corner where three straight edges meet cut off by the
+/// plane through a point on each.
+fn corner_off(state: &mut State, own: FeatureId, more: &ChamferMore, by: [f64; 3]) -> Result<(), String> {
+    let (e, spot) = more.vertex.as_ref().ok_or("Select a vertex: click an edge near its end.")?;
+    let v = resolve_vertex(state, e, *spot)?;
+    let si = *resolve_edges(state, std::slice::from_ref(e), &[])?.keys().next().ok_or("The vertex no longer exists.")?;
+    let body = state.body.get(si).ok_or("Select a vertex of a solid body.")?;
+    let mut ways: Vec<(DVec3, f64)> = vec![];
+    for e in body.iter_edge() {
+        let (a, b) = (d(e.start_point()), d(e.end_point()));
+        let other = if a.distance(v) < 1e-6 { b } else if b.distance(v) < 1e-6 { a } else { continue };
+        let pts = polyline(e);
+        let long = other.distance(v);
+        if long < 1e-6 || pts.iter().any(|p| (*p - v).cross((other - v) / long).length() > 1e-5) {
+            return Err("The edges at the vertex must be straight.".into());
+        }
+        let u = (other - v) / long;
+        if ways.iter().all(|w| w.0.dot(u) < 1.0 - 1e-9) {
+            ways.push((u, long));
+        }
+    }
+    let [a, b, c] = ways[..] else { return Err("Three edges must meet at the vertex.".into()) };
+    // (Always in the same order, wherever the edges are in the body.)
+    let mut ways = [a, b, c];
+    let key = |u: DVec3| [u.x, u.y, u.z].map(|x| (x.abs() * 1e6).round() as i64);
+    ways.sort_by_key(|w| { let [x, y, z] = key(w.0); (-x, -y, -z) });
+    let by = [by[0], if by[1] > 0.0 { by[1] } else { by[0] }, if by[2] > 0.0 { by[2] } else { by[0] }];
+    if by.iter().zip(&ways).any(|(t, w)| *t <= 1e-6 || *t >= w.1 - 1e-6) {
+        return Err("A distance is longer than its edge.".into());
+    }
+    let q: Vec<DVec3> = ways.iter().zip(by).map(|(w, t)| v + w.0 * t).collect();
+    let n = (q[1] - q[0]).cross(q[2] - q[0]).normalize_or_zero();
+    let n = if n.dot(v - q[0]) < 0.0 { -n } else { n };
+    let high = (v - q[0]).dot(n);
+    if high < 1e-9 {
+        return Err("The edges at the vertex lie in one plane.".into());
+    }
+    // What lies beyond the plane there, as wide as need be, but only the
+    // piece that has the vertex.
+    let f = Frame::from_normal((q[0] + q[1] + q[2]) / 3.0, n);
+    let size = by.iter().fold(0.0, |a: f64, b| a.max(*b)) * 2.0 + high;
+    let p = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)];
+    let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(p[i], p[(i + 1) % 4])).collect(), holes: vec![] }, &f, DVec3::ZERO)?;
+    let block = Solid::extrude(&edges, k(n * (high * 2.0 + 1.0))).map_err(|e| format!("{e:?}"))?;
+    let near = |s: &Solid| s.iter_edge().any(|e| d(e.start_point()).distance(v) < 1e-5 || d(e.end_point()).distance(v) < 1e-5);
+    let tool: Vec<Solid> = bodies_of(Boolean::<Solid>::from(&block) * Boolean::<Solid>::from(&state.body[si]))?.into_iter().filter(near).collect();
+    if tool.is_empty() {
+        return Err("The corner points inward: there is nothing to cut off.".into());
+    }
+    apply_to(state, &tool, Op::Cut)?;
+    state.tools.insert(own, Rc::new(Tool { solids: tool, op: Op::Cut }));
+    Ok(())
 }
 
 /// The solid bodies that marks pick out, by their centres and volumes.

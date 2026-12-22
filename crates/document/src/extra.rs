@@ -48,6 +48,27 @@ pub enum FlangePlace {
     MaterialInside,
     /// Its inside lies where the edge was.
     MaterialOutside,
+    /// Where its length is measured from, the virtual sharp, lies at the edge.
+    VirtualSharp,
+    /// Its bend, of a right angle or more, touches the plane of the edge.
+    TangentToBend,
+}
+
+/// How long the flat of a bend is: by the K-factor, as given for each bend
+/// (its allowance), or as much shorter than both sides out to their virtual
+/// sharp (its deduction).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub enum BendAllow {
+    #[default]
+    KFactor,
+    Allowance(f64),
+    Deduction(f64),
+}
+
+impl BendAllow {
+    pub fn is_k(&self) -> bool {
+        *self == BendAllow::KFactor
+    }
 }
 
 /// What a surface feature does.
@@ -117,7 +138,7 @@ impl SurfOp {
             SurfOp::Ruled => &[(Pick::Edges, "Edges", "Click edges of a body"), (Pick::Plane, "Reference Plane", "Only for Perpendicular to Plane")],
             SurfOp::Radiate => &[(Pick::Plane, "Reference Plane", "A plane the surface lies parallel to"), (Pick::Edges, "Edges to Radiate", "Click edges that lie parallel to the plane")],
             SurfOp::Knit => &[(Pick::Surfaces, "Surfaces", "Click the surfaces to join")],
-            SurfOp::Extend => &[(Pick::Edges, "Edges", "Click open edges of a surface")],
+            SurfOp::Extend => &[(Pick::Edges, "Edges/Faces to Extend", "Click open edges of a surface"), (Pick::Point, "Up To Point", "A vertex, a point, or an edge near its end"), (Pick::Tools, "Up To Surface", "Click the surface or body to go on to"), (Pick::Plane, "Plane", "Or a plane or flat face")],
             SurfOp::Trim => &[(Pick::Surfaces, "Surfaces to Trim", "Click the surfaces"), (Pick::Tools, "Trim Tool", "A surface or a body"), (Pick::Plane, "Plane", "Or a plane"), (Pick::Sketch, "Sketch", "Or a sketch, as seen along its normal")],
             SurfOp::Untrim => &[(Pick::Faces, "Faces", "Click faces of a surface")],
             SurfOp::MidSurface => &[(Pick::Faces, "Face Pair", "Click two faces that lie opposite each other")],
@@ -141,6 +162,7 @@ pub enum Pick {
     Surfaces,
     Tools,
     Plane,
+    Point,
 }
 
 /// A surface feature. What it refers to depends on `op`; what does not matter
@@ -174,12 +196,17 @@ pub struct Surf {
     /// Trim: both. Thicken: both sides.
     #[serde(default)]
     pub option: bool,
-    /// Ruled: 0 normal, 1 tangent, 2 square to the plane.
+    /// Ruled: 0 normal, 1 tangent, 2 square to the plane. Extend: 1 by the
+    /// distance, 2 up to the point, 3 up to a surface or plane. Trim: 0 or 1
+    /// for the side of the tool, 2 keeps all pieces of the surfaces.
     #[serde(default)]
     pub mode: u32,
     /// Fill: join it to the surfaces around.
     #[serde(default)]
     pub merge: bool,
+    /// Extend: the point it goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<PointRef>,
     /// Freeform: where it is pushed, in percent of the face both ways, how
     /// far, and how widely (0: as far as the edges allow).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -200,7 +227,7 @@ impl Surf {
             SurfOp::ThickenCut => 2.0,
             _ => 10.0,
         };
-        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false, bumps: if op == SurfOp::Freeform { vec![[50.0, 50.0, 5.0, 0.0]] } else { vec![] }, at: vec![] }
+        Surf { op, sketches: vec![], sketches2: vec![], edges: vec![], faces: vec![], bodies: vec![], tools: vec![], plane: None, value, flip: false, option: matches!(op, SurfOp::Knit | SurfOp::Untrim), mode: 1, merge: false, point: None, bumps: if op == SurfOp::Freeform { vec![[50.0, 50.0, 5.0, 0.0]] } else { vec![] }, at: vec![] }
     }
 
     /// Freeform: where point `i` was clicked, if it was.
@@ -249,7 +276,7 @@ impl Surf {
             SurfOp::Fill | SurfOp::Planar => self.edges.is_empty() && self.sketches.is_empty(),
             SurfOp::Ruled => self.edges.is_empty() || (self.mode == 2 && self.plane.is_none()),
             SurfOp::Radiate => self.edges.is_empty() || self.plane.is_none(),
-            SurfOp::Extend => self.edges.is_empty(),
+            SurfOp::Extend => self.edges.is_empty() || (self.mode == 2 && self.point.is_none()) || (self.mode == 3 && self.tools.is_empty() && self.plane.is_none()),
             SurfOp::Offset | SurfOp::Untrim | SurfOp::Freeform => self.faces.is_empty(),
             SurfOp::MidSurface => self.faces.len() != 2,
             SurfOp::Knit | SurfOp::ThickenCut => self.bodies.is_empty(),
@@ -360,6 +387,8 @@ pub enum ExtraKind {
     TabSlot,
     SweptFlange,
     ClosedCorner,
+    Unfold,
+    Fold,
     ConvertSheet,
     TablePattern,
     VariablePattern,
@@ -428,6 +457,243 @@ pub enum GeoRef {
     Curve(FeatureId),
 }
 
+/// What else a thread can do.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadHow {
+    /// How far from the edge it begins.
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub start_deg: f64,
+    /// End condition Revolutions, instead of a length.
+    #[serde(default)]
+    pub revolutions: Option<f64>,
+    /// Multiple start: so many threads beside each other.
+    #[serde(default = "one_start")]
+    pub starts: u32,
+    /// Extrude thread: put on, rather than cut in.
+    #[serde(default)]
+    pub extrude: bool,
+}
+
+fn one_start() -> u32 {
+    1
+}
+
+impl Default for ThreadHow {
+    fn default() -> Self {
+        ThreadHow { offset: 0.0, start_deg: 0.0, revolutions: None, starts: 1, extrude: false }
+    }
+}
+
+/// Face propagation of a draft: which faces beside the neutral face go too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DraftHow {
+    #[default]
+    None,
+    /// All that share an edge with the neutral face.
+    AllFaces,
+    /// Those around holes and pockets in it, and those around its outside.
+    InnerFaces,
+    OuterFaces,
+}
+
+/// Where a gusset stands along the line where its faces meet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GussetAt {
+    Start,
+    #[default]
+    Middle,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GussetHow {
+    #[serde(default)]
+    pub side: RibSide,
+    #[serde(default)]
+    pub at: GussetAt,
+    #[serde(default)]
+    pub offset: f64,
+    /// Polygonal Profile: how high it stands at the end of each side,
+    /// instead of a triangle.
+    #[serde(default)]
+    pub polygon: Option<[f64; 2]>,
+    /// Chamfer: the inner corner cut off, for a weld bead.
+    #[serde(default)]
+    pub chamfer: Option<f64>,
+}
+
+/// The corners of an end cap cut off by so much, or rounded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EndCapHow {
+    #[serde(default)]
+    pub corner: f64,
+    #[serde(default)]
+    pub round: bool,
+}
+
+/// A hem beyond Closed and Open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HemKind {
+    #[default]
+    Flat,
+    TearDrop,
+    Rolled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HemHow {
+    #[serde(default)]
+    pub kind: HemKind,
+    #[serde(default = "hem_angle")]
+    pub angle_deg: f64,
+    #[serde(default = "one_mm")]
+    pub radius: f64,
+}
+
+fn hem_angle() -> f64 {
+    225.0
+}
+
+fn one_mm() -> f64 {
+    1.0
+}
+
+impl Default for HemHow {
+    fn default() -> Self {
+        HemHow { kind: HemKind::Flat, angle_deg: hem_angle(), radius: 1.0 }
+    }
+}
+
+/// From where the length of an edge flange is measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlangeMeasure {
+    #[default]
+    OuterVirtualSharp,
+    InnerVirtualSharp,
+    TangentBend,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReliefShape {
+    #[default]
+    Rectangle,
+    Obround,
+    Tear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FlangeHow {
+    #[serde(default)]
+    pub measure: FlangeMeasure,
+    #[serde(default)]
+    pub relief: ReliefShape,
+    /// How wide and deep the relief is, against the thickness.
+    #[serde(default = "half")]
+    pub ratio: f64,
+}
+
+fn half() -> f64 {
+    0.5
+}
+
+impl Default for FlangeHow {
+    fn default() -> Self {
+        FlangeHow { measure: FlangeMeasure::OuterVirtualSharp, relief: ReliefShape::Rectangle, ratio: 0.5 }
+    }
+}
+
+/// Corners of structural members: the gap for the weld, and End Butt2 (the
+/// other member runs through).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemberHow {
+    #[serde(default)]
+    pub gap: f64,
+    #[serde(default)]
+    pub other_through: bool,
+}
+
+/// Corner types of Trim/Extend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrimCorner {
+    /// The members end at a plane, a face or other bodies.
+    #[default]
+    Trim,
+    /// Two members meet at the plane halfway between them.
+    Miter,
+    /// The member trimmed runs over the other one, which ends at it.
+    Butt1,
+    /// The other member runs through.
+    Butt2,
+}
+
+/// Trim/Extend: its corner type, the trimming bodies, and the gap a weld
+/// needs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrimHow {
+    #[serde(default)]
+    pub corner: TrimCorner,
+    #[serde(default)]
+    pub tools: Vec<BodyMark>,
+    #[serde(default)]
+    pub gap: f64,
+}
+
+impl TrimHow {
+    pub fn is_plain(&self) -> bool {
+        *self == TrimHow::default()
+    }
+}
+
+/// Which side of its sketch a rib is thick on, and which way it goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RibHow {
+    #[serde(default)]
+    pub side: RibSide,
+    /// Extrusion direction: Normal to Sketch, rather than Parallel to it.
+    #[serde(default)]
+    pub normal: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RibSide {
+    First,
+    #[default]
+    Both,
+    Second,
+}
+
+/// How a Projected Curve is made.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Projection {
+    /// Sketch on sketch, rather than on faces.
+    #[serde(default)]
+    pub on_sketch: bool,
+    /// The other sketch, for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onto: Option<FeatureId>,
+    /// Direction of projection, if not square to the sketch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<AxisRef>,
+    /// Reverse projection: to the other side of the sketch.
+    #[serde(default)]
+    pub reverse: bool,
+    /// Bi-directional: to both sides. (Always so before there was a choice.)
+    #[serde(default = "yes")]
+    pub both: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Projection {
+    fn default() -> Self {
+        Projection { on_sketch: false, onto: None, along: None, reverse: false, both: true }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Extra {
     Combine { target: Option<BodyMark>, tools: Vec<BodyMark>, op: CombineOp },
@@ -442,9 +708,18 @@ pub enum Extra {
         #[serde(default)]
         each: Option<[f64; 3]>,
     },
-    Rib { sketch: FeatureId, thickness: f64, flip: bool },
+    Rib {
+        sketch: FeatureId,
+        thickness: f64,
+        flip: bool,
+        #[serde(default)]
+        how: RibHow,
+    },
     /// Cut thread starting at a circular edge.
-    Thread { edge: Option<EdgeRef>, pitch: f64, length: f64, reverse: bool, left_hand: bool },
+    Thread { edge: Option<EdgeRef>, pitch: f64, length: f64, reverse: bool, left_hand: bool,
+        #[serde(default)]
+        how: ThreadHow,
+    },
     /// Copies of features at the points of a sketch.
     SketchPattern { features: Vec<FeatureId>, sketch: FeatureId, #[serde(default, skip_serializing_if = "Vec::is_empty")] bodies: Vec<BodyMark> },
     /// Copies of features spaced along a sketch chain.
@@ -468,7 +743,10 @@ pub enum Extra {
     /// Copies of features, or of a new cut, filling a face or a closed sketch.
     FillPattern { face: Option<FaceRef>, sketch: FeatureId, features: Vec<FeatureId>, create: bool, shape: SeedShape, size: f64, sides: f64, through: bool, depth: f64, reverse: bool, layout: FillLayout, spacing: f64, loop_spacing: f64, stagger_deg: f64, angle_deg: f64, margin: f64 },
     /// Closed contours rolled onto a cylinder, raised or sunk.
-    Wrap { sketch: FeatureId, face: Option<FaceRef>, thickness: f64, deboss: bool },
+    Wrap { sketch: FeatureId, face: Option<FaceRef>, thickness: f64, deboss: bool,
+        #[serde(default)]
+        scribe: bool,
+    },
     /// A pocket in the target, shaped by the bodies that `faces` belong to. The
     /// material goes round the part of them that is picked (keep), or the rest.
     Indent { target: Option<BodyMark>, faces: Vec<FaceRef>, keep: bool, cut: bool, thickness: f64, clearance: f64 },
@@ -476,7 +754,17 @@ pub enum Extra {
     Thicken { bodies: Vec<BodyMark>, thickness: f64, reverse: bool, both: bool },
     /// Sheet metal: a plate from closed contours, or a bent strip along an open
     /// chain. `k` is the K-factor all its bends have.
-    SheetBase { sketch: FeatureId, thickness: f64, radius: f64, k: f64, depth: f64, mid_plane: bool, reverse: bool },
+    SheetBase {
+        sketch: FeatureId,
+        thickness: f64,
+        radius: f64,
+        k: f64,
+        depth: f64,
+        mid_plane: bool,
+        reverse: bool,
+        #[serde(default, skip_serializing_if = "BendAllow::is_k")]
+        allow: BendAllow,
+    },
     /// Flanges along edges of a sheet. An angle of 180 degrees makes a hem.
     EdgeFlange { edges: Vec<EdgeRef>, length: f64, angle_deg: f64, radius: Option<f64>, place: FlangePlace, start: f64, end: f64, reverse: bool,
         /// Neighbouring flanges meet along a miter, this far apart.
@@ -488,6 +776,8 @@ pub enum Extra {
         /// Diameter of a round hole where the bends of two flanges meet; 0 for none.
         #[serde(default)]
         corner: f64,
+        #[serde(default)]
+        how: FlangeHow,
     },
     /// A sheet bent along a line drawn on it.
     SketchedBend { sketch: FeatureId, angle_deg: f64, radius: Option<f64>, reverse: bool, other_side: bool },
@@ -513,7 +803,8 @@ pub enum Extra {
     LoftedBend { from: FeatureId, to: FeatureId, thickness: f64, radius: f64, k: f64, gap: f64, facets: f64, reverse: bool },
     /// The sheet as it is before it is bent.
     FlatPattern {},
-    SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64 },
+    /// `cap`: closed contours get flat ends, and so make a solid.
+    SurfaceExtrude { sketch: FeatureId, depth: f64, mid_plane: bool, reverse: bool, second: bool, depth2: f64, #[serde(default, skip_serializing_if = "std::ops::Not::not")] cap: bool },
     Surf(Surf),
     /// Bodies pushed at a point, or carried from curves onto others, and
     /// smoothly around them.
@@ -591,11 +882,21 @@ pub enum Extra {
     /// Bodies from a file of another program.
     Imported { file: String, data: crate::import::Blob },
     /// Faces turned by an angle about where they meet the neutral plane.
-    Draft { neutral: Option<PlaneRef>, faces: Vec<crate::document::FaceRef>, angle_deg: f64, reverse: bool },
+    Draft { neutral: Option<PlaneRef>, faces: Vec<crate::document::FaceRef>, angle_deg: f64, reverse: bool,
+        #[serde(default)]
+        how: DraftHow,
+    },
     /// Split Line: faces divided where a sketch, projected along its normal, crosses them.
     SplitLine { sketch: FeatureId, faces: Vec<crate::document::FaceRef> },
     /// Projected Curve: a sketch carried along its normal onto faces, as curves in space.
-    ProjectedCurve { sketch: FeatureId, faces: Vec<crate::document::FaceRef> },
+    /// Or, with `how.onto`, the curve that looks like one sketch from its
+    /// plane and like the other from that one's.
+    ProjectedCurve {
+        sketch: FeatureId,
+        faces: Vec<crate::document::FaceRef>,
+        #[serde(default)]
+        how: Projection,
+    },
     /// A reference point, moved by `offset` from where it is.
     RefPoint { at: Option<PointRef>, offset: DVec3 },
     /// A plane through points, edges and planes: three points; an edge and a
@@ -621,13 +922,27 @@ pub enum Extra {
     /// A coordinate system: an origin, and the directions of X and Z.
     CoordSys { origin: Option<PointRef>, x: Option<AxisRef>, z: Option<AxisRef>, flip_x: bool, flip_z: bool },
     /// Weldments: a profile along every line of the sketches, a body each.
-    Member { sketches: Vec<FeatureId>, profile: crate::weld::Profile, corner: Corner, angle_deg: f64, #[serde(default)] mirror: bool },
+    Member { sketches: Vec<FeatureId>, profile: crate::weld::Profile, corner: Corner, angle_deg: f64, #[serde(default)] mirror: bool,
+        #[serde(default)]
+        how: MemberHow,
+    },
     /// Weldments: bodies cut back to a plane or a flat face.
-    TrimExtend { bodies: Vec<BodyMark>, boundary: Option<PlaneRef> },
+    TrimExtend {
+        bodies: Vec<BodyMark>,
+        boundary: Option<PlaneRef>,
+        #[serde(default, skip_serializing_if = "TrimHow::is_plain")]
+        how: TrimHow,
+    },
     /// Weldments: a triangular plate where two flat faces meet.
-    Gusset { faces: [Option<crate::document::FaceRef>; 2], d1: f64, d2: f64, thickness: f64 },
+    Gusset { faces: [Option<crate::document::FaceRef>; 2], d1: f64, d2: f64, thickness: f64,
+        #[serde(default)]
+        how: GussetHow,
+    },
     /// Weldments: a plate closing the open end of a tube.
-    EndCap { face: Option<crate::document::FaceRef>, thickness: f64, inset: f64, inward: bool },
+    EndCap { face: Option<crate::document::FaceRef>, thickness: f64, inset: f64, inward: bool,
+        #[serde(default)]
+        how: EndCapHow,
+    },
     /// A 3D sketch: lines between points in space, chain after chain (a new
     /// one begins at each index in `breaks`), their corners rounded by
     /// `radius` (0: sharp).
@@ -668,6 +983,11 @@ pub enum Extra {
     /// Sheet metal: flanges beside the picked faces run on to the flanges
     /// they meet at a corner, `gap` apart.
     ClosedCorner { faces: Vec<FaceRef>, gap: f64 },
+    /// Bends laid flat, so that cuts can be made across them, and folded
+    /// again by Fold: those of the round faces, or all of them. The flat of
+    /// `fixed` stays where it is.
+    Unfold { fixed: Option<FaceRef>, bends: Vec<FaceRef> },
+    Fold { fixed: Option<FaceRef> },
     /// Sheet metal from a solid with thin flat walls of one thickness (a
     /// shelled box): the wall of the fixed face stays, sharp corners between
     /// walls become bends, and other corners are ripped `gap` wide.
@@ -710,7 +1030,10 @@ pub enum Extra {
     },
     /// Sheet metal: the edge folded back on the sheet, closed (flat on it)
     /// or open (`gap` from it).
-    Hem { edges: Vec<EdgeRef>, open: bool, length: f64, gap: f64, place: FlangePlace, reverse: bool },
+    Hem { edges: Vec<EdgeRef>, open: bool, length: f64, gap: f64, place: FlangePlace, reverse: bool,
+        #[serde(default)]
+        how: HemHow,
+    },
     /// Insert Part: the bodies of another part, linked to its file, turned
     /// about the origin by `angles_deg` (X, then Y, then Z) and moved by `at`;
     /// Mirror Part: first mirrored about a plane (a point and its normal).
@@ -813,6 +1136,8 @@ impl ExtraKind {
             ExtraKind::TabSlot => "Tab and Slot",
             ExtraKind::SweptFlange => "Swept Flange",
             ExtraKind::ClosedCorner => "Closed Corner",
+            ExtraKind::Unfold => "Unfold",
+            ExtraKind::Fold => "Fold",
             ExtraKind::ConvertSheet => "Convert to Sheet Metal",
             ExtraKind::TablePattern => "Table Driven Pattern",
             ExtraKind::VariablePattern => "Variable Pattern",
@@ -835,8 +1160,8 @@ impl ExtraKind {
             ExtraKind::Combine => Extra::Combine { target: None, tools: vec![], op: CombineOp::Add },
             ExtraKind::DeleteBody => Extra::DeleteBody { bodies: vec![], keep: false },
             ExtraKind::Scale => Extra::Scale { bodies: vec![], factor: 1.05, about_center: true, each: None },
-            ExtraKind::Rib => Extra::Rib { sketch: NONE, thickness: 5.0, flip: false },
-            ExtraKind::Thread => Extra::Thread { edge: None, pitch: 1.5, length: 10.0, reverse: false, left_hand: false },
+            ExtraKind::Rib => Extra::Rib { sketch: NONE, thickness: 5.0, flip: false, how: Default::default() },
+            ExtraKind::Thread => Extra::Thread { edge: None, pitch: 1.5, length: 10.0, reverse: false, left_hand: false, how: Default::default() },
             ExtraKind::SketchPattern => Extra::SketchPattern { features: vec![], sketch: NONE, bodies: vec![] },
             ExtraKind::CurvePattern => Extra::CurvePattern { features: vec![], sketch: NONE, count: 4.0, bodies: vec![] },
             ExtraKind::Axis => Extra::Axis { along: None, planes: [None, None] },
@@ -845,12 +1170,12 @@ impl ExtraKind {
             ExtraKind::PlaneNormal => Extra::PlaneNormal { curve: NONE, at_end: false, line: None },
             ExtraKind::Curve => Extra::Curve { points: vec![DVec3::ZERO, DVec3::new(20.0, 10.0, 0.0), DVec3::new(40.0, 0.0, 10.0)], closed: false },
             ExtraKind::FillPattern => Extra::FillPattern { face: None, sketch: NONE, features: vec![], create: true, shape: SeedShape::Circle, size: 5.0, sides: 6.0, through: true, depth: 5.0, reverse: false, layout: FillLayout::Perforation, spacing: 10.0, loop_spacing: 10.0, stagger_deg: 60.0, angle_deg: 0.0, margin: 0.0 },
-            ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false },
+            ExtraKind::Wrap => Extra::Wrap { sketch: NONE, face: None, thickness: 1.0, deboss: false, scribe: false },
             ExtraKind::Indent => Extra::Indent { target: None, faces: vec![], keep: true, cut: false, thickness: 2.0, clearance: 0.0 },
             ExtraKind::Thicken => Extra::Thicken { bodies: vec![], thickness: 2.0, reverse: false, both: false },
-            ExtraKind::SheetBase => Extra::SheetBase { sketch: NONE, thickness: 2.0, radius: 2.0, k: 0.5, depth: 50.0, mid_plane: false, reverse: false },
-            ExtraKind::EdgeFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: None, relief: true, corner: 0.0 },
-            ExtraKind::MiterFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: Some(0.25), relief: true, corner: 0.0 },
+            ExtraKind::SheetBase => Extra::SheetBase { sketch: NONE, thickness: 2.0, radius: 2.0, k: 0.5, depth: 50.0, mid_plane: false, reverse: false, allow: Default::default() },
+            ExtraKind::EdgeFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: None, relief: true, corner: 0.0, how: Default::default() },
+            ExtraKind::MiterFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: Some(0.25), relief: true, corner: 0.0, how: Default::default() },
             ExtraKind::Jog => Extra::Jog { sketch: NONE, offset: 10.0, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
             ExtraKind::Form => Extra::Form { sketch: NONE, shape: FormShape::Louver, length: 40.0, width: 10.0, height: 5.0, angle_deg: 0.0, reverse: false, part: Default::default(), path: String::new() },
             ExtraKind::LoftedBend => Extra::LoftedBend { from: NONE, to: NONE, thickness: 1.0, radius: 1.0, k: 0.5, gap: 1.0, facets: 4.0, reverse: false },
@@ -859,21 +1184,21 @@ impl ExtraKind {
             ExtraKind::Surf(op) => Extra::Surf(Surf::new(op)),
             ExtraKind::Deform => Extra::Deform { kind: DeformKind::Point, bodies: vec![], point: None, face: None, dir: None, distance: 10.0, radius: 20.0, reverse: false, stiffness: Stiffness::Medium, from: vec![], to: vec![] },
             ExtraKind::Flex => Extra::Flex { bodies: vec![], kind: FlexKind::Bending, angle_deg: 45.0, factor: 0.2, distance: 10.0, axis: None, turn_deg: 0.0, trim1: 0.0, trim2: 0.0, shift: [0.0; 2], hold: FlexHold::Middle, reverse: false },
-            ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0 },
+            ExtraKind::SurfaceExtrude => Extra::SurfaceExtrude { sketch: NONE, depth: 10.0, mid_plane: false, reverse: false, second: false, depth2: 10.0, cap: false },
             ExtraKind::DeleteFace => Extra::DeleteFace { faces: vec![], patch: true },
             ExtraKind::Imported => Extra::Imported { file: String::new(), data: Default::default() },
             ExtraKind::Stock => Extra::Stock { part: Default::default(), path: None, body: BodyMark { center: DVec3::ZERO, volume: 0.0, surface: false }, from: NONE },
             ExtraKind::TaperHelix => Extra::TaperHelix { sketch: NONE, pitch: 5.0, revolutions: 5.0, taper_deg: 10.0, spiral: false, clockwise: true, reverse: false },
-            ExtraKind::Draft => Extra::Draft { neutral: None, faces: vec![], angle_deg: 1.0, reverse: false },
+            ExtraKind::Draft => Extra::Draft { neutral: None, faces: vec![], angle_deg: 1.0, reverse: false, how: Default::default() },
             ExtraKind::SplitLine => Extra::SplitLine { sketch: NONE, faces: vec![] },
-            ExtraKind::ProjectedCurve => Extra::ProjectedCurve { sketch: NONE, faces: vec![] },
+            ExtraKind::ProjectedCurve => Extra::ProjectedCurve { sketch: NONE, faces: vec![], how: Projection { both: false, ..Default::default() } },
             ExtraKind::RefPoint => Extra::RefPoint { at: None, offset: DVec3::ZERO },
             ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false },
             ExtraKind::CoordSys => Extra::CoordSys { origin: None, x: None, z: None, flip_x: false, flip_z: false },
-            ExtraKind::Member => Extra::Member { sketches: vec![], profile: crate::weld::Profile::new(crate::weld::Shape::SquareTube, "40 x 40 x 3"), corner: Corner::Miter, angle_deg: 0.0, mirror: false },
-            ExtraKind::TrimExtend => Extra::TrimExtend { bodies: vec![], boundary: None },
-            ExtraKind::Gusset => Extra::Gusset { faces: [None, None], d1: 50.0, d2: 50.0, thickness: 5.0 },
-            ExtraKind::EndCap => Extra::EndCap { face: None, thickness: 5.0, inset: 0.0, inward: false },
+            ExtraKind::Member => Extra::Member { sketches: vec![], profile: crate::weld::Profile::new(crate::weld::Shape::SquareTube, "40 x 40 x 3"), corner: Corner::Miter, angle_deg: 0.0, mirror: false, how: Default::default() },
+            ExtraKind::TrimExtend => Extra::TrimExtend { bodies: vec![], boundary: None, how: Default::default() },
+            ExtraKind::Gusset => Extra::Gusset { faces: [None, None], d1: 50.0, d2: 50.0, thickness: 5.0, how: Default::default() },
+            ExtraKind::EndCap => Extra::EndCap { face: None, thickness: 5.0, inset: 0.0, inward: false, how: Default::default() },
             ExtraKind::Sketch3d => Extra::Sketch3d { pts: vec![], breaks: vec![], closed: false, radius: 0.0, sketch: Some(Box::default()) },
             ExtraKind::MountingBoss => Extra::MountingBoss { face: None, at: DVec3::ZERO, diameter: 8.0, height: 10.0, hole: 2.5, hole_depth: 8.0, fins: 4.0, fin_length: 4.0, fin_height: 6.0, fin_thickness: 1.2 },
             ExtraKind::SnapHook => Extra::SnapHook { face: None, at: DVec3::ZERO, angle_deg: 0.0, height: 10.0, thickness: 1.5, width: 6.0, overhang: 1.0, lip: 2.0 },
@@ -884,6 +1209,8 @@ impl ExtraKind {
             ExtraKind::TabSlot => Extra::TabSlot { edge: None, face: None, count: 2.0, length: 10.0, height: 0.0, clearance: 0.1, through: true },
             ExtraKind::SweptFlange => Extra::SweptFlange { sketch: NONE, edges: vec![], radius: None, place: FlangePlace::MaterialInside, reverse: false },
             ExtraKind::ClosedCorner => Extra::ClosedCorner { faces: vec![], gap: 0.1 },
+            ExtraKind::Unfold => Extra::Unfold { fixed: None, bends: vec![] },
+            ExtraKind::Fold => Extra::Fold { fixed: None },
             ExtraKind::TablePattern => Extra::TablePattern { features: vec![], bodies: vec![], coords: None, points: vec![] },
             ExtraKind::VariablePattern => Extra::VariablePattern { features: vec![], dims: vec![], rows: vec![] },
             ExtraKind::Cavity => Extra::Cavity { target: None, tools: vec![], scale_pct: 0.0, about_center: true },
@@ -894,7 +1221,7 @@ impl ExtraKind {
             ExtraKind::WeldBead => Extra::WeldBead { faces1: vec![], faces2: vec![], size: 3.0 },
             ExtraKind::InsertPart => Extra::InsertPart { part: Default::default(), path: None, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: None, surfaces: true },
             ExtraKind::MirrorPart => Extra::InsertPart { part: Default::default(), path: None, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: Some([DVec3::ZERO, DVec3::X]), surfaces: true },
-            ExtraKind::Hem => Extra::Hem { edges: vec![], open: false, length: 10.0, gap: 1.0, place: FlangePlace::MaterialInside, reverse: false },
+            ExtraKind::Hem => Extra::Hem { edges: vec![], open: false, length: 10.0, gap: 1.0, place: FlangePlace::MaterialInside, reverse: false, how: Default::default() },
             ExtraKind::Intersect => Extra::Intersect { picks: vec![], planes: vec![], exclude: vec![], merge: true, consume: true },
             ExtraKind::ConvertSheet => Extra::ConvertSheet { face: None, radius: 1.0, k: 0.5, gap: 0.1 },
         }
@@ -959,6 +1286,8 @@ impl Extra {
             Extra::TabSlot { .. } => ExtraKind::TabSlot,
             Extra::SweptFlange { .. } => ExtraKind::SweptFlange,
             Extra::ClosedCorner { .. } => ExtraKind::ClosedCorner,
+            Extra::Unfold { .. } => ExtraKind::Unfold,
+            Extra::Fold { .. } => ExtraKind::Fold,
             Extra::TablePattern { .. } => ExtraKind::TablePattern,
             Extra::VariablePattern { .. } => ExtraKind::VariablePattern,
             Extra::Cavity { .. } => ExtraKind::Cavity,
@@ -1015,7 +1344,8 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::SplitLine { sketch, .. } | Extra::ProjectedCurve { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::SplitLine { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::ProjectedCurve { sketch, how, .. } => [Some(*sketch), how.onto.filter(|_| how.on_sketch)].into_iter().flatten().filter(|s| *s != NONE).collect(),
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::Member { sketches, .. } => sketches.clone(),
             Extra::Boundary { one, two, .. } => one.iter().chain(two).copied().collect(),
@@ -1080,7 +1410,7 @@ impl Extra {
                 }
             }
         }
-        if let Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::MoveFace { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
+        if let Extra::ProjectedCurve { how: Projection { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. }, .. } | Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::MoveFace { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
             out.push(*id);
         }
         out
@@ -1209,7 +1539,8 @@ impl Extra {
     pub fn marks(&self) -> Vec<BodyMark> {
         match self {
             Extra::Combine { target, tools, .. } => target.iter().chain(tools).copied().collect(),
-            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::Deform { bodies, .. } | Extra::TrimExtend { bodies, .. } => bodies.clone(),
+            Extra::DeleteBody { bodies, .. } | Extra::Scale { bodies, .. } | Extra::Thicken { bodies, .. } | Extra::Flex { bodies, .. } | Extra::Deform { bodies, .. } => bodies.clone(),
+            Extra::TrimExtend { bodies, how, .. } => bodies.iter().chain(&how.tools).copied().collect(),
             Extra::Surf(s) => s.bodies.iter().chain(&s.tools).copied().collect(),
             Extra::Indent { target, .. } => target.iter().copied().collect(),
             Extra::Cavity { target, tools, .. } => target.iter().chain(tools).copied().collect(),
@@ -1265,6 +1596,8 @@ impl Extra {
             }
             Extra::Gusset { faces, .. } => return faces.iter().flatten().copied().collect(),
             Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => return faces.clone(),
+            Extra::Unfold { fixed, bends } => return fixed.iter().chain(bends).copied().collect(),
+            Extra::Fold { fixed } => return fixed.iter().copied().collect(),
             Extra::TabSlot { face, .. } | Extra::ConvertSheet { face, .. } => return face.iter().copied().collect(),
             Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => return face.iter().copied().collect(),
             Extra::TrimExtend { boundary: Some(PlaneRef::Face(f)), .. } => return vec![*f],
@@ -1322,14 +1655,14 @@ impl Extra {
             Extra::DeleteFace { faces, .. } => faces.is_empty(),
             Extra::MoveFace { faces, how, axis, .. } => faces.is_empty() || (*how == FaceMove::Rotate && axis.is_none()),
             Extra::Stock { .. } | Extra::Imported { .. } | Extra::FlatPattern {} => false,
-            Extra::Draft { neutral, faces, .. } => neutral.is_none() || faces.is_empty(),
+            Extra::Draft { neutral, faces, how, .. } => neutral.is_none() || (faces.is_empty() && *how == DraftHow::None),
             Extra::SplitLine { sketch, .. } => *sketch == NONE,
-            Extra::ProjectedCurve { sketch, faces } => *sketch == NONE || faces.is_empty(),
+            Extra::ProjectedCurve { sketch, faces, how } => *sketch == NONE || if how.on_sketch { how.onto.is_none() } else { faces.is_empty() },
             Extra::RefPoint { at, .. } => at.is_none(),
             Extra::PlaneThrough { refs, .. } => refs.is_empty(),
             Extra::CoordSys { origin, .. } => origin.is_none(),
             Extra::Member { sketches, .. } => sketches.is_empty(),
-            Extra::TrimExtend { bodies, boundary } => bodies.is_empty() || boundary.is_none(),
+            Extra::TrimExtend { bodies, boundary, how } => bodies.is_empty() || (boundary.is_none() && how.tools.is_empty()),
             Extra::Gusset { faces, .. } => faces.iter().any(|f| f.is_none()),
             Extra::EndCap { face, .. } => face.is_none(),
             Extra::Sketch3d { pts, sketch, .. } => match sketch {
@@ -1338,6 +1671,7 @@ impl Extra {
             },
             Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } | Extra::ConvertSheet { face, .. } => face.is_none(),
             Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => faces.is_empty(),
+            Extra::Unfold { .. } | Extra::Fold { .. } => false,
             Extra::TabSlot { edge, face, .. } => edge.is_none() || face.is_none(),
             Extra::SweptFlange { sketch, edges, .. } => *sketch == NONE || edges.is_empty(),
             Extra::TablePattern { features, bodies, points, .. } => (features.is_empty() && bodies.is_empty()) || points.is_empty(),

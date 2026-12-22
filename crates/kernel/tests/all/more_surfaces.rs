@@ -31,7 +31,7 @@ fn mass(d: &Document) -> f64 {
 fn angle() -> (Document, FeatureId) {
     let mut d = Document::new("t");
     let s = on(&mut d, front(), poly(&[v(0., 0.), v(40., 0.), v(40., 30.)], false));
-    let id = x(&mut d, Extra::SurfaceExtrude { sketch: s, depth: 20., mid_plane: false, reverse: false, second: false, depth2: 0. });
+    let id = x(&mut d, Extra::SurfaceExtrude { sketch: s, depth: 20., mid_plane: false, reverse: false, second: false, depth2: 0., cap: false });
     (d, id)
 }
 fn area(o: &BuildOutput) -> f64 { o.faces.iter().map(|f| f.area).sum() }
@@ -71,7 +71,7 @@ fn sheet(o: &BuildOutput) -> BodyMark { let b = o.bodies.iter().find(|b| b.surfa
     near(area(&out(&c)), 5600., 1e-6);
     for features in [vec![], vec![id]] {
         let mut m = one.clone();
-        m.add_feature(FeatureKind::Mirror { features, plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
+        m.add_feature(FeatureKind::Mirror { features, plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![], more: Default::default() });
         assert_eq!(out(&m).bodies.iter().filter(|b| b.surface).count(), 2);
     }
     let mut k = Kernel::new();
@@ -108,7 +108,7 @@ fn cone() -> Document {
         let c = s.add_point(v(0., 20.));
         s.add_entity(EntityKind::Circle { center: c, radius: 3. }, false);
         let s = on(&mut d, PlaneRef::Feature(plane), s);
-        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss });
+        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss, scribe: false });
         let now = mass(&d);
         let flat = 16. * 12. - 9. * PI;
         // Isometric: as large as in the sketch, a little more outside.
@@ -131,7 +131,7 @@ fn cone() -> Document {
         let top = out(&d).faces.iter().find(|f| f.normal.z > 0.9).unwrap().face_ref();
         let plane = d.add_feature(FeatureKind::RefPlane { base: front(), offset: 40., flip: false });
         let s = on(&mut d, PlaneRef::Feature(plane), rect(-5., -5., 5., 5.));
-        x(&mut d, Extra::Wrap { sketch: s, face: Some(top), thickness: 2., deboss });
+        x(&mut d, Extra::Wrap { sketch: s, face: Some(top), thickness: 2., deboss, scribe: false });
         near(out(&d).volume, 24000. + if deboss { -200. } else { 200. }, 1e-3);
 
         let mut d = Document::new("t");
@@ -149,7 +149,7 @@ fn cone() -> Document {
         let face = o.faces.iter().find(|f| !f.planar).unwrap().face_ref();
         let plane = d.add_feature(FeatureKind::RefPlane { base: front(), offset: 40., flip: false });
         let s = on(&mut d, PlaneRef::Feature(plane), rect(-4., -4., 4., 4.));
-        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss });
+        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss, scribe: false });
         let o = out(&d);
         let gain = if deboss { was - o.volume } else { o.volume - was };
         assert!(gain > 60. && gain < 150., "{gain}: either one side or both");

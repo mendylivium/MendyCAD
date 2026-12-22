@@ -9,6 +9,7 @@ use mendy_document::sketch::{Constraint, DefinitionState, EntityKind};
 use mendy_document::*;
 
 use crate::camera::StdView;
+use crate::choice::{Pic, choices, flip_button};
 use crate::commands::{self, KernelRes, NO_SKETCH, ViewRequest};
 use crate::icons::{Badge, Icon, icon_button, paint};
 use crate::scene::{dim_geometry, fmt_mm};
@@ -259,6 +260,9 @@ pub fn ui_system(
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
     labels.0.clear();
     draw_overlays(&ctx, &painter, vp, &mut cad, &vi, &viz, &mut labels);
+    if !recording {
+        crate::dim_tags::draw(&ctx, &painter, vp, &mut cad, &vi);
+    }
     if vp.width() > 250.0 && !recording {
         heads_up_toolbar(&ctx, vp, &mut cad);
     }
@@ -523,7 +527,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     });
                     ui.menu_button("       Sheet Metal", |ui| {
                         use mendy_document::extra::ExtraKind as X;
-                        for k in [X::SheetBase, X::LoftedBend, X::ConvertSheet, X::EdgeFlange, X::MiterFlange, X::Hem, X::SweptFlange, X::SketchedBend, X::Jog, X::ClosedCorner, X::Form] {
+                        for k in [X::SheetBase, X::LoftedBend, X::ConvertSheet, X::EdgeFlange, X::MiterFlange, X::Hem, X::SweptFlange, X::SketchedBend, X::Jog, X::ClosedCorner, X::Unfold, X::Fold, X::Form] {
                             cmd_item(ui, cad, &format!("{}...", k.label()), CadCmd::Extra(k));
                         }
                         if crate::icons::menu_item(ui, "Flatten").clicked() {
@@ -910,7 +914,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             use mendy_document::shapes::Shape as S;
             type T = SketchTool;
             let (on, sz) = (in_sketch, big * 0.8);
-            flyout(ui, cad, "line", on, sz, &[(Icon::Line, "Line", Act::Tool(T::Line), "Sketches a line. Press A for a tangent arc."), (Icon::Centerline, "Centerline", Act::Tool(T::Centerline), "Sketches a construction line."), (Icon::MidLine, "Midpoint\nLine", Act::Tool(T::Shape(S::MidpointLine)), S::MidpointLine.hint())]);
+            flyout(ui, cad, "line", on, sz, &[(Icon::Line, "Line", Act::Tool(T::Line), "Sketches a line. Press A for a tangent arc."), (Icon::Centerline, "Centerline", Act::Tool(T::Centerline), "Sketches a construction line."), (Icon::MidLine, "Midpoint\nLine", Act::Tool(T::Shape(S::MidpointLine)), S::MidpointLine.hint()), (Icon::JogLine, "Jog\nLine", Act::Tool(T::Shape(S::JogLine)), S::JogLine.hint())]);
             flyout(ui, cad, "rect", on, sz, &[
                 (Icon::Rect, "Corner\nRectangle", Act::Tool(T::CornerRect), "Click two opposite corners."),
                 (Icon::CenterRect, "Center\nRectangle", Act::Tool(T::CenterRect), "Click the center, then a corner."),
@@ -926,13 +930,13 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             ]);
             flyout(ui, cad, "circle", on, sz, &[(Icon::Circle, "Circle", Act::Tool(T::Circle), "Click the center, then the radius."), (Icon::PerimeterCircle, "Perimeter\nCircle", Act::Tool(T::Shape(S::PerimeterCircle)), S::PerimeterCircle.hint())]);
             flyout(ui, cad, "arc", on, sz, &[(Icon::Arc, "Centerpoint\nArc", Act::Tool(T::Arc), "Click the center, the start, then the end."), (Icon::TangentArc, "Tangent\nArc", Act::Tool(T::TangentArc), "Click the end of a line or arc, then the end of the new arc."), (Icon::Arc3, "3 Point\nArc", Act::Tool(T::Shape(S::Arc3)), S::Arc3.hint())]);
-            flyout(ui, cad, "ellipse", on, sz, &[(Icon::Ellipse, "Ellipse", Act::Tool(T::Shape(S::Ellipse)), S::Ellipse.hint())]);
+            flyout(ui, cad, "ellipse", on, sz, &[(Icon::Ellipse, "Ellipse", Act::Tool(T::Shape(S::Ellipse)), S::Ellipse.hint()), (Icon::PartialEllipse, "Partial\nEllipse", Act::Tool(T::Shape(S::PartialEllipse)), S::PartialEllipse.hint()), (Icon::Parabola, "Parabola", Act::Tool(T::Shape(S::Parabola)), S::Parabola.hint()), (Icon::Conic, "Conic", Act::Tool(T::Shape(S::Conic)), S::Conic.hint())]);
             flyout(ui, cad, "polygon", on, sz, &[(Icon::Polygon, "Polygon", Act::Tool(T::Shape(S::Polygon)), S::Polygon.hint())]);
-            flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Badged(&Icon::Curve, Badge::Text("f")), "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x).")]);
+            flyout(ui, cad, "spline", on, sz, &[(Icon::Spline, "Spline", Act::Tool(T::Spline), "Sketches a smooth curve through points."), (Icon::Badged(&Icon::Curve, Badge::Text("f")), "Equation\nDriven Curve", Act::Curve, "Draws a curve y = f(x), or x and y by a parameter t.")]);
             flyout(ui, cad, "point", on, sz, &[(Icon::Point, "Point", Act::Tool(T::Point), "Sketches a point."), (Icon::Text, "Text", Act::Tool(T::Text), "Sketches text that can be extruded or cut. Supports variables.")]);
             ui.separator();
             flyout(ui, cad, "skfillet", on, sz, &[(Icon::SkFillet, "Sketch\nFillet", Act::Tool(T::Fillet), "Rounds the corner of two lines."), (Icon::Badged(&Icon::Chamfer, Badge::Sketch), "Sketch\nChamfer", Act::Tool(T::Chamfer), "Bevels the corner of two lines.")]);
-            flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Badged(&Icon::Split, Badge::Sketch), "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there.")]);
+            flyout(ui, cad, "trim", on, sz, &[(Icon::Trim, "Trim\nEntities", Act::Tool(T::Trim), "Click a segment to remove it up to its intersections."), (Icon::Extend, "Extend\nEntities", Act::Tool(T::Extend), "Click a line or arc near the end to extend it to the next entity."), (Icon::Badged(&Icon::Split, Badge::Sketch), "Split\nEntities", Act::Tool(T::SplitEnt), "Click a line or arc to divide it there."), (Icon::Segment, "Segment", Act::Tool(T::Segment), "Marks a line, arc or circle with points equally spaced, or divides it into equal parts.")]);
             flyout(ui, cad, "convert", on, sz, &[(Icon::Convert, "Convert\nEntities", Act::Tool(T::Convert), "Projects model edges onto the sketch plane.")]);
             flyout(ui, cad, "offset", on, sz, &[(Icon::Offset, "Offset\nEntities", Act::Tool(T::Offset), "Offsets a chain of entities.")]);
             flyout(ui, cad, "mirror", on, sz, &[(Icon::Badged(&Icon::Mirror, Badge::Sketch), "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::Badged(&Icon::LinearPattern, Badge::Sketch), "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::Badged(&Icon::CircularPattern, Badge::Sketch), "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
@@ -982,6 +986,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
             flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
             flyout(ui, cad, "closedcorner", on, big, &[(Icon::ClosedCorner, "Closed\nCorner", Act::Cmd(CadCmd::Extra(X::ClosedCorner)), "Runs flanges that meet at a corner on to each other, a gap apart.")]);
+            flyout(ui, cad, "unfold", on, big, &[(Icon::Unfold, "Unfold", Act::Cmd(CadCmd::Extra(X::Unfold)), "Lays bends flat, so that a cut can be made across them."), (Icon::Fold, "Fold", Act::Cmd(CadCmd::Extra(X::Fold)), "Bends back what Unfold laid flat, with the cuts made since.")]);
             flyout(ui, cad, "tabslot", on, big, &[(Icon::TabSlot, "Tab and\nSlot", Act::Cmd(CadCmd::Extra(X::TabSlot)), "Tabs on the edge of one body where it stands on another, and slots for them.")]);
             flyout(ui, cad, "form", on, big, &[(Icon::Form, "Forming\nTool", Act::Cmd(CadCmd::Extra(X::Form)), "Presses louvers, beads or dimples into the sheet.")]);
             ui.separator();
@@ -1202,6 +1207,10 @@ fn shape_icon(s: mendy_document::shapes::Shape) -> Icon {
         S::SlotArc3 | S::SlotArc => Icon::SlotArc,
         S::Polygon => Icon::Polygon,
         S::Ellipse => Icon::Ellipse,
+        S::PartialEllipse => Icon::PartialEllipse,
+        S::Parabola => Icon::Parabola,
+        S::Conic => Icon::Conic,
+        S::JogLine => Icon::JogLine,
     }
 }
 
@@ -1239,6 +1248,7 @@ pub(crate) fn tool_name(tool: SketchTool) -> Option<(&'static str, Icon)> {
         SketchTool::Chamfer => ("Sketch Chamfer", Icon::Chamfer),
         SketchTool::Extend => ("Extend", Icon::Extend),
         SketchTool::SplitEnt => ("Split Entities", Icon::Split),
+        SketchTool::Segment => ("Segment", Icon::Segment),
         SketchTool::Xform(k) => (tool.label(), xform_icon(k)),
         SketchTool::Spline => ("Spline", Icon::Spline),
         SketchTool::Select => return None,
@@ -1342,6 +1352,7 @@ fn hint(cad: &Cad) -> String {
             SketchTool::Shape(k) => k.hint().into(),
             SketchTool::Chamfer => "Click corners, or two lines each; then OK (Enter or right-click).".into(),
             SketchTool::SplitEnt => "Click a line or arc where it should be divided.".into(),
+            SketchTool::Segment => "Click a line, an arc or a circle to mark or divide it equally.".into(),
             SketchTool::Extend => "Click a line or arc near the end to extend.".into(),
             SketchTool::Xform(_) => "Click or box-select entities, set the values, then OK (or right-click).".into(),
             SketchTool::Mirror if s.ts.mirror_pick_axis => "Click the line to mirror about, then OK (or right-click).".into(),
@@ -1572,6 +1583,8 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::TabSlot => Icon::TabSlot,
         X::SweptFlange => Icon::SweptFlange,
         X::ClosedCorner => Icon::ClosedCorner,
+        X::Unfold => Icon::Unfold,
+        X::Fold => Icon::Fold,
         X::ConvertSheet => Icon::ConvertSheet,
         X::Stock | X::Imported => Icon::Part,
     }
@@ -1603,7 +1616,7 @@ pub fn feature_icon(k: &FeatureKind) -> Icon {
     }
 }
 
-fn tree_click(cad: &mut Cad, s: Sel, additive: bool) {
+pub fn tree_click(cad: &mut Cad, s: Sel, additive: bool) {
     // In a sketch, a plane stands for the line where it crosses the sketch.
     if cad.sketch.is_some() {
         if let Some(p) = commands::sel_to_plane(cad, &s) {
@@ -1701,8 +1714,9 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     if let Some(n) = root_row(ui, cad, Icon::Part, &format!("{name}  ({config}<<{config}>_Display State 1>)"), &name, false) {
         commands::rename_document(cad, &n);
     }
-    tree_row(ui, Icon::Folder, "History", 14.0, false, false, true, false);
-    tree_row(ui, Icon::Folder, "Annotations", 14.0, false, false, true, false);
+    let mut action: Option<(FeatureId, &'static str)> = None;
+    crate::history::folder(ui, cad, additive, &mut hover, &mut action);
+    crate::dim_tags::row(ui, cad);
     let material = cad.doc.material.clone();
     let r = tree_row(ui, Icon::Material, &format!("Material <{}>", material.as_deref().unwrap_or("not specified")), 14.0, false, false, material.is_none(), false);
     r.context_menu(|ui| crate::evaluate::material_menu(ui, cad));
@@ -1760,7 +1774,6 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
     }
     let mut row_rects: Vec<(usize, ERect)> = vec![];
-    let mut action: Option<(FeatureId, &'static str)> = None;
     let mut rollback_drawn = false;
     let mut bar: Option<egui::Response> = None;
     // Folders (Add to New Folder): a row before their first feature, the
@@ -1828,6 +1841,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         if traced && cad.trace_seen != cad.traced_for {
             r.scroll_to_me(None);
             cad.trace_seen = cad.traced_for;
+        }
+        if cad.tree_goto == Some(f.id) {
+            r.scroll_to_me(Some(egui::Align::Center));
+            cad.tree_goto = None;
         }
         if is_top {
             row_rects.push((i, r.rect));
@@ -2532,21 +2549,18 @@ pub fn group_icon(ui: &mut egui::Ui, title: &str, icon: Option<Icon>, add: impl 
 /// Width of the icon column at the left of PropertyManager fields.
 const ICON_COL: f32 = 24.0;
 
-fn flip_button(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::click());
-    if resp.hovered() {
-        ui.painter().rect(rect, 2.0, Color32::from_rgb(229, 241, 251), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)), StrokeKind::Inside);
-    }
-    paint(ui.painter(), ERect::from_center_size(rect.center(), egui::Vec2::splat(20.0)), Icon::Flip, true);
-    resp.on_hover_text("Reverse Direction")
-}
-
 /// A row whose field lines up with those that have an icon.
 fn field_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::hover());
         add(ui);
     });
+}
+
+/// The name before a drop-down list, as wide in every row.
+pub fn name_cell(ui: &mut egui::Ui, name: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(62.0, 22.0), egui::Sense::hover());
+    ui.painter_at(r).text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
 }
 
 /// Drop-down list filling the rest of the row.
@@ -2770,6 +2784,60 @@ fn field_icon(p: &egui::Painter, r: ERect, label: &str) -> bool {
     true
 }
 
+/// The icon before a field that shows its name: an angle, a count, a length
+/// across or along, a round one, or the axis it goes along.
+fn kind_icon(p: &egui::Painter, r: ERect, label: &str, unit: &str) {
+    let c = r.center();
+    let ink = Stroke::new(1.3, Color32::from_rgb(60, 70, 90));
+    let blue = Stroke::new(1.6, Color32::from_rgb(30, 100, 210));
+    let has = |t: &[&str]| t.iter().any(|t| label.contains(t));
+    let axis = label.split_whitespace().last().map(|w| w.trim_start_matches('Δ'));
+    if let Some(i) = ["X", "Y", "Z"].iter().position(|a| axis == Some(*a)) {
+        // The arrow of that axis.
+        let (col, d) = [(Color32::from_rgb(214, 52, 44), vec2(1.0, 0.0)), (Color32::from_rgb(36, 152, 66), vec2(0.0, -1.0)), (Color32::from_rgb(28, 100, 214), vec2(-0.75, 0.66))][i];
+        let n = vec2(-d.y, d.x);
+        let (a, b) = (c - d * 8.0, c + d * 8.0);
+        p.line_segment([a, b - d * 4.0], Stroke::new(1.8, col));
+        p.add(egui::Shape::convex_polygon(vec![b, b - d * 6.0 + n * 3.4, b - d * 6.0 - n * 3.4], col, Stroke::NONE));
+        p.circle_filled(a, 2.0, Color32::from_rgb(60, 70, 90));
+    } else if unit == "°" {
+        field_icon(p, r, "Angle");
+    } else if has(&["Radius", "radius"]) {
+        field_icon(p, r, "Radius");
+    } else if has(&["Dia", "Diameter", "Hole", "Bead"]) && !has(&["Depth"]) {
+        p.circle_stroke(c, 6.0, blue);
+        p.line_segment([c + vec2(-7.0, 7.0), c + vec2(7.0, -7.0)], ink);
+    } else if has(&["Thickness"]) {
+        field_icon(p, r, "Thickness");
+    } else if has(&["Number", "Instances", "Sides", "Per quarter"]) {
+        field_icon(p, r, "Instances");
+    } else if has(&["Revolutions", "Pitch"]) {
+        // A thread, and one step of it.
+        let pts = (0..7).map(|i| c + vec2(if i % 2 == 0 { -6.0 } else { -1.0 }, -7.5 + 2.5 * i as f32)).collect();
+        p.add(egui::Shape::line(pts, ink));
+        p.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, 0.0)], blue);
+        for y in [-5.0, 0.0] {
+            p.line_segment([c + vec2(2.5, y), c + vec2(7.5, y)], blue);
+        }
+    } else if unit != "mm" {
+        // A share or a factor.
+        p.line_segment([c + vec2(-5.0, 6.0), c + vec2(5.0, -6.0)], ink);
+        p.circle_stroke(c + vec2(-4.5, -4.0), 2.6, blue);
+        p.circle_stroke(c + vec2(4.5, 4.0), 2.6, blue);
+    } else {
+        // A length: upright for heights and depths.
+        let up = has(&["Height", "height", "Depth", "up"]);
+        let at = |x: f32, y: f32| if up { c + vec2(y, x) } else { c + vec2(x, y) };
+        for x in [-8.0, 8.0] {
+            p.line_segment([at(x, -5.0), at(x, 5.0)], ink);
+        }
+        p.line_segment([at(-7.0, 0.0), at(7.0, 0.0)], blue);
+        for s in [-1.0, 1.0] {
+            p.add(egui::Shape::convex_polygon(vec![at(7.5 * s, 0.0), at(3.5 * s, 2.6), at(3.5 * s, -2.6)], blue.color, Stroke::NONE));
+        }
+    }
+}
+
 /// Number box with up/down arrows, behind an icon or a label. Accepts
 /// arithmetic such as 50/2+5.
 pub fn num_field(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
@@ -2785,9 +2853,17 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
         if field_icon(ui.painter(), probe, label) {
             ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::hover()).1.on_hover_text(label);
         } else {
-            // Room for the whole text, as far as the panel allows.
-            let text = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), Color32::BLACK).size().x + 6.0;
-            let (r, _) = ui.allocate_exact_size(vec2(text.clamp(84.0, (ui.available_width() - 80.0).max(84.0)), 22.0), egui::Sense::hover());
+            // Its kind, its name, and the box, which begins at the same place
+            // in every row unless a longer name needs the room.
+            let (all, gap) = (ui.available_width(), ui.spacing().item_spacing.x);
+            let icon = ui.allocate_exact_size(vec2(ICON_COL, 22.0), egui::Sense::hover()).0;
+            kind_icon(ui.painter(), icon, label, unit);
+            let text = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), Color32::BLACK).size().x + 2.0;
+            let most = (all - ICON_COL - 2.0 * gap - 80.0).max(50.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(text.max((all * 0.56 - ICON_COL - 2.0 * gap).min(120.0)).min(most), 22.0), egui::Sense::hover());
+            if text > r.width() {
+                resp.on_hover_text(label);
+            }
             ui.painter_at(r).text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), Color32::from_rgb(30, 32, 36));
         }
         spin_box_of(ui, id, v, place, speed, None, range, unit)
@@ -2973,7 +3049,7 @@ fn info_row(ui: &mut egui::Ui, text: &str, color: Color32) {
 
 /// Feature Scope: which bodies the feature merges with or cuts.
 fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<Sel>) {
-    let own_body = match &pm.draft {
+    let own_body = match &mut pm.draft {
         FeatureKind::Extrude { cut: false, params, .. } => !params.merge,
         FeatureKind::Revolve { cut: false, .. } | FeatureKind::Sweep { cut: false, .. } | FeatureKind::Loft { cut: false, .. } => {
             let mut merge = !pm.scope.separate;
@@ -2984,10 +3060,11 @@ fn scope_panel(ui: &mut egui::Ui, cad: &Cad, pm: &mut PmState, hot: &mut Option<
             !merge
         }
         // What is mirrored joins what it touches, unless asked not to.
-        FeatureKind::Mirror { .. } => {
+        FeatureKind::Mirror { more, .. } => {
             let mut merge = !pm.scope.separate;
             group_opt(ui, "Options", |ui| {
                 ui.checkbox(&mut merge, "Merge solids").on_hover_text("Off: the mirrored copy stays a body of its own, even where it touches.");
+                ui.checkbox(&mut more.visual, "Propagate visual properties").on_hover_text("What is mirrored gets the appearance of the features mirrored.");
             });
             pm.scope.separate = !merge;
             false
@@ -3089,6 +3166,69 @@ fn contours_box(ui: &mut egui::Ui, cad: &mut Cad, focus: &mut PmFocus, sketch: &
     });
 }
 
+fn plane_name(cad: &Cad, p: &PlaneRef) -> String {
+    match p {
+        PlaneRef::Std(s) => s.name().to_string(),
+        PlaneRef::Feature(id) => cad.feature_name(*id),
+        PlaneRef::Face(_) => "Face<1>".to_string(),
+    }
+}
+
+/// Revolve Type of a direction.
+fn revolve_type(ui: &mut egui::Ui, i: usize, more: &mut RevolveMore, mid_plane: Option<&mut bool>) {
+    let mid = mid_plane.as_ref().is_some_and(|m| **m);
+    let name = |e: RevolveEnd| match e {
+        RevolveEnd::Blind => "Blind",
+        RevolveEnd::UpToVertex => "Up To Vertex",
+        RevolveEnd::UpToSurface => "Up To Surface",
+    };
+    let mut now = (more.ends[i], mid);
+    combo(ui, ["revolve_type1", "revolve_type2"][i], if mid { "Mid-Plane" } else { name(now.0) }, |ui| {
+        for e in [RevolveEnd::Blind, RevolveEnd::UpToVertex, RevolveEnd::UpToSurface] {
+            ui.selectable_value(&mut now, (e, false), name(e));
+        }
+        if mid_plane.is_some() {
+            ui.selectable_value(&mut now, (RevolveEnd::Blind, true), "Mid-Plane");
+        }
+    });
+    if now.0 != more.ends[i] {
+        more.up_to[i] = None;
+    }
+    more.ends[i] = now.0;
+    if let Some(m) = mid_plane {
+        *m = now.1;
+    }
+}
+
+fn body_label(cad: &Cad, m: &BodyMark) -> String {
+    crate::looks::body_for(&cad.out, m).map_or_else(|| "Body<1>".to_string(), |b| cad.body_name(b))
+}
+
+/// The box for a plane or flat face, or a vertex, that an extrusion begins or
+/// ends at; `mine` is its focus.
+fn up_to_box(ui: &mut egui::Ui, cad: &Cad, to: &mut Option<UpTo>, focus: &mut PmFocus, mine: PmFocus, vertex: bool) {
+    let items = match to {
+        Some(UpTo::Surface(p)) if !vertex => vec![plane_name(cad, p)],
+        Some(UpTo::Vertex(..)) if vertex => vec!["Vertex<1>".to_string()],
+        _ => vec![],
+    };
+    // Ready to pick as soon as it is chosen, unless something else is being
+    // picked.
+    let id = egui::Id::new(("up_to_box", mine == PmFocus::From, vertex));
+    if items.is_empty() && !ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        *focus = mine;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, items.is_empty()));
+    let l = sel_list(ui, &items, *focus == mine, if vertex { "Click an edge near the vertex" } else { "Select a planar face or a plane" });
+    if l.clicked {
+        *focus = mine;
+    }
+    if l.removed.is_some() {
+        *to = None;
+        *focus = mine;
+    }
+}
+
 /// Where picks go when the Feature Scope no longer takes them.
 fn first_focus(k: &FeatureKind) -> PmFocus {
     match k {
@@ -3158,11 +3298,6 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     ui.add_space(4.0);
     let names = |cad: &Cad, ids: &[FeatureId]| ids.iter().map(|i| cad.feature_name(*i)).collect::<Vec<_>>();
-    let plane_name = |cad: &Cad, p: &PlaneRef| match p {
-        PlaneRef::Std(s) => s.name().to_string(),
-        PlaneRef::Feature(id) => cad.feature_name(*id),
-        PlaneRef::Face(_) => "Face<1>".to_string(),
-    };
     let axis_name = |a: &AxisRef| match a {
         AxisRef::Std(StdAxis::X) => "X axis".to_string(),
         AxisRef::Std(StdAxis::Y) => "Y axis".to_string(),
@@ -3176,23 +3311,34 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     match &mut pm.draft {
         FeatureKind::Extrude { sketch, cut, params } => {
             group_opt(ui, "From", |ui| {
-                // Remembered here so that typing 0 does not close the field.
-                let id = egui::Id::new(("extrude_from_offset", cad.doc.next_id, pm.editing.map(|f| f.0)));
-                let mut offset = params.start_offset != 0.0 || ui.ctx().data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                let was = offset;
+                let mut kind = params.from_kind();
+                let was = kind;
+                let name = |k: FromKind| match k {
+                    FromKind::SketchPlane => "Sketch Plane",
+                    FromKind::Surface => "Surface/Face/Plane",
+                    FromKind::Vertex => "Vertex",
+                    FromKind::Offset => "Offset",
+                };
                 field_row(ui, |ui| {
-                    combo(ui, "from", if offset { "Offset" } else { "Sketch Plane" }, |ui| {
-                        ui.selectable_value(&mut offset, false, "Sketch Plane");
-                        ui.selectable_value(&mut offset, true, "Offset");
+                    combo(ui, "from", name(kind), |ui| {
+                        for k in [FromKind::SketchPlane, FromKind::Surface, FromKind::Vertex, FromKind::Offset] {
+                            ui.selectable_value(&mut kind, k, name(k));
+                        }
                     });
                 });
-                if offset != was {
-                    params.start_offset = if offset { 10.0 } else { 0.0 };
+                if kind != was {
+                    params.from_as = Some(kind);
+                    params.from = None;
+                    params.start_offset = if kind == FromKind::Offset { 10.0 } else { 0.0 };
+                    pm.focus = if matches!(kind, FromKind::Surface | FromKind::Vertex) { PmFocus::From } else { PmFocus::Sketch };
                 }
-                ui.ctx().data_mut(|d| d.insert_temp(id, offset));
-                if offset {
-                    crate::field_eq::stands_for(&params.start_offset, 5);
-                    num_field(ui, "Distance", &mut params.start_offset, 0.5, -1e6..=1e6, "mm");
+                match kind {
+                    FromKind::SketchPlane => {}
+                    FromKind::Offset => {
+                        crate::field_eq::stands_for(&params.start_offset, 5);
+                        num_field(ui, "Distance", &mut params.start_offset, 0.5, -1e6..=1e6, "mm");
+                    }
+                    FromKind::Surface | FromKind::Vertex => up_to_box(ui, cad, &mut params.from, &mut pm.focus, PmFocus::From, kind == FromKind::Vertex),
                 }
             });
             group_opt(ui, "Direction 1", |ui| {
@@ -3203,16 +3349,32 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     combo(ui, "end1", params.end.label(), |ui| {
                         ui.selectable_value(&mut params.end, EndCondition::Blind, "Blind");
                         ui.selectable_value(&mut params.end, EndCondition::ThroughAll, "Through All");
-                        ui.selectable_value(&mut params.end, EndCondition::MidPlane, "Mid Plane");
+                        ui.selectable_value(&mut params.end, EndCondition::ThroughAllBoth, "Through All - Both");
+                        ui.selectable_value(&mut params.end, EndCondition::UpToNext, "Up To Next");
                         ui.selectable_value(&mut params.end, EndCondition::UpToVertex, "Up To Vertex");
                         ui.selectable_value(&mut params.end, EndCondition::UpToSurface, "Up To Surface");
+                        ui.selectable_value(&mut params.end, EndCondition::UpToBody, "Up To Body");
+                        ui.selectable_value(&mut params.end, EndCondition::MidPlane, "Mid Plane");
                     });
                 });
                 match params.end {
                     EndCondition::Blind | EndCondition::MidPlane => {
                         mm_field(ui, "D1", &mut params.depth, 0.001);
                     }
-                    EndCondition::ThroughAll => {}
+                    EndCondition::ThroughAll | EndCondition::ThroughAllBoth | EndCondition::UpToNext => {}
+                    EndCondition::UpToBody => {
+                        let items: Vec<String> = params.up_to.iter().filter_map(|t| if let UpTo::Body(m) = t { Some(body_label(cad, m)) } else { None }).collect();
+                        if items.is_empty() && *sketch != NO_SKETCH {
+                            pm.focus = PmFocus::UpTo;
+                        }
+                        let l = sel_list(ui, &items, pm.focus == PmFocus::UpTo, "Click a solid body");
+                        if l.clicked {
+                            pm.focus = PmFocus::UpTo;
+                        }
+                        if l.removed.is_some() {
+                            params.up_to = None;
+                        }
+                    }
                     EndCondition::UpToSurface | EndCondition::UpToVertex => {
                         let surface = params.end == EndCondition::UpToSurface;
                         let items = match params.up_to {
@@ -3240,7 +3402,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                             let mut d = params.up_to_offset.abs().max(0.001);
                             let mut beyond = params.up_to_offset < 0.0;
                             mm_field(ui, "Offset", &mut d, 0.001);
-                            ui.checkbox(&mut beyond, "Reverse offset");
+                            crate::choice::reverse(ui, &mut beyond, "Reverse offset");
                             params.up_to_offset = if beyond { -d } else { d };
                         } else {
                             params.up_to_offset = 0.0;
@@ -3258,12 +3420,12 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     ui.checkbox(&mut params.draft_outward, "Draft outward");
                 }
                 if *cut {
-                    ui.checkbox(&mut params.flip_side, "Flip side to cut");
+                    crate::choice::reverse(ui, &mut params.flip_side, "Flip side to cut");
                 } else {
                     ui.checkbox(&mut params.merge, "Merge result");
                 }
             });
-            if params.end != EndCondition::MidPlane {
+            if !matches!(params.end, EndCondition::MidPlane | EndCondition::ThroughAllBoth) {
                 let mut on = params.dir2.is_some();
                 let (mut end2, mut depth2) = params.dir2.unwrap_or((EndCondition::Blind, 10.0));
                 group_check(ui, "Direction 2", &mut on, |ui| {
@@ -3271,8 +3433,13 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         combo(ui, "end2", end2.label(), |ui| {
                             ui.selectable_value(&mut end2, EndCondition::Blind, "Blind");
                             ui.selectable_value(&mut end2, EndCondition::ThroughAll, "Through All");
+                            ui.selectable_value(&mut end2, EndCondition::UpToVertex, "Up To Vertex");
+                            ui.selectable_value(&mut end2, EndCondition::UpToSurface, "Up To Surface");
                         });
                     });
+                    if matches!(end2, EndCondition::UpToVertex | EndCondition::UpToSurface) {
+                        up_to_box(ui, cad, &mut params.up_to2, &mut pm.focus, PmFocus::UpTo2, end2 == EndCondition::UpToVertex);
+                    }
                     if end2 == EndCondition::Blind {
                         crate::field_eq::stands_for(&depth2, 2);
                         mm_field(ui, "D2", &mut depth2, 0.001);
@@ -3294,8 +3461,20 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 });
                 crate::field_eq::stands_for(&thin.thickness, 4);
                 mm_field(ui, "Thickness", &mut thin.thickness, 0.01);
+                if !*cut {
+                    let mut on = params.cap.is_some();
+                    ui.checkbox(&mut on, "Cap ends").on_hover_text("Closes both ends of the wall, for a hollow part");
+                    let mut t = params.cap.unwrap_or(thin.thickness);
+                    if on {
+                        mm_field(ui, "Cap Thickness", &mut t, 0.01);
+                    }
+                    params.cap = on.then_some(t);
+                }
             });
             params.thin = thin_on.then_some(thin);
+            if !thin_on {
+                params.cap = None;
+            }
             contours_box(ui, cad, &mut pm.focus, sketch, &mut params.contours);
         }
         FeatureKind::Revolve { sketch, angle_deg, reverse, mid_plane, axis, edge_axis, more, .. } => {
@@ -3322,16 +3501,27 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if flip_button(ui).clicked() {
                         *reverse = !*reverse;
                     }
-                    ui.checkbox(mid_plane, "Mid-Plane");
+                    revolve_type(ui, 0, more, Some(&mut *mid_plane));
                 });
-                num_field(ui, "Angle", angle_deg, 1.0, 0.1..=360.0, "°");
+                if *mid_plane || more.ends[0] == RevolveEnd::Blind {
+                    num_field(ui, "Angle", angle_deg, 1.0, 0.1..=360.0, "°");
+                } else {
+                    let vertex = more.ends[0] == RevolveEnd::UpToVertex;
+                    up_to_box(ui, cad, &mut more.up_to[0], &mut pm.focus, PmFocus::UpTo, vertex);
+                }
             });
             // Direction 2: an angle the other way (not with Mid-Plane).
             if !*mid_plane {
                 let mut on = more.angle2_deg.is_some();
                 let mut a2 = more.angle2_deg.unwrap_or(30.0);
                 group_check(ui, "Direction 2", &mut on, |ui| {
-                    num_field(ui, "Angle", &mut a2, 1.0, 0.1..=360.0, "°");
+                    ui.horizontal(|ui| revolve_type(ui, 1, more, None));
+                    if more.ends[1] == RevolveEnd::Blind {
+                        num_field(ui, "Angle", &mut a2, 1.0, 0.1..=360.0, "°");
+                    } else {
+                        let vertex = more.ends[1] == RevolveEnd::UpToVertex;
+                        up_to_box(ui, cad, &mut more.up_to[1], &mut pm.focus, PmFocus::UpTo2, vertex);
+                    }
                 });
                 more.angle2_deg = on.then_some(a2.min(360.0 - angle_deg.min(359.9)));
             }
@@ -3358,12 +3548,12 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             let was = (more.kind, more.end_radius.is_some());
             let mut ty = was;
             group_opt(ui, "Fillet Type", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut ty, (FilletKind::Constant, false), "Constant Size");
-                    ui.selectable_value(&mut ty, (FilletKind::Constant, true), "Variable Size");
-                    ui.selectable_value(&mut ty, (FilletKind::Face, false), "Face Fillet");
-                    ui.selectable_value(&mut ty, (FilletKind::FullRound, false), "Full Round Fillet");
-                });
+                choices(ui, &mut ty, &[
+                    ((FilletKind::Constant, false), Pic::FilletConstant, "Constant Size", ""),
+                    ((FilletKind::Constant, true), Pic::FilletVariable, "Variable Size", ""),
+                    ((FilletKind::Face, false), Pic::FilletFace, "Face Fillet", ""),
+                    ((FilletKind::FullRound, false), Pic::FilletRound, "Full Round Fillet", ""),
+                ]);
             });
             if ty != was {
                 more.kind = ty.0;
@@ -3442,12 +3632,29 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             // SolidWorks' Chamfer types.
             // On rows of their own, so that none is cut off in a narrow
             // PropertyManager.
+            let was = more.kind;
             group_opt(ui, "Chamfer Type", |ui| {
-                ui.radio_value(&mut more.kind, ChamferKind::AngleDistance, "Angle Distance");
-                ui.radio_value(&mut more.kind, ChamferKind::DistanceDistance, "Distance Distance");
-                ui.radio_value(&mut more.kind, ChamferKind::Distance, "Equal Distance");
+                choices(ui, &mut more.kind, &[
+                    (ChamferKind::AngleDistance, Pic::ChamferAngle, "Angle Distance", ""),
+                    (ChamferKind::DistanceDistance, Pic::ChamferTwo, "Distance Distance", ""),
+                    (ChamferKind::Distance, Pic::ChamferEqual, "Equal Distance", ""),
+                    (ChamferKind::Vertex, Pic::ChamferVertex, "Vertex", "Cuts off the corner where three edges meet."),
+                ]);
             });
-            hot = edge_items(ui, cad, "Items To Chamfer", edges, faces, pm.focus != PmFocus::Scope);
+            if more.kind != was {
+                // An angle is not a distance, nor the other way round.
+                (more.second, more.third) = (0.0, 0.0);
+            }
+            if more.kind == ChamferKind::Vertex {
+                group_opt(ui, "Items To Chamfer", |ui| {
+                    let items: Vec<String> = more.vertex.iter().map(|_| "Vertex<1>".to_string()).collect();
+                    if sel_list(ui, &items, pm.focus != PmFocus::Scope, "Click an edge near the vertex").removed.is_some() {
+                        more.vertex = None;
+                    }
+                });
+            } else {
+                hot = edge_items(ui, cad, "Items To Chamfer", edges, faces, pm.focus != PmFocus::Scope);
+            }
             group_opt(ui, "Chamfer Parameters", |ui| {
                 match more.kind {
                     ChamferKind::Distance => {
@@ -3467,24 +3674,61 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         mm_field(ui, "Distance 1", distance, 0.001);
                         mm_field(ui, "Distance 2", &mut more.second, 0.001);
                     }
+                    ChamferKind::Vertex => {
+                        let id = egui::Id::new("vertex_equal");
+                        let mut equal = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(more.second <= 0.0 && more.third <= 0.0);
+                        ui.checkbox(&mut equal, "Equal distance");
+                        ui.ctx().data_mut(|d| d.insert_temp(id, equal));
+                        mm_field(ui, "Distance 1", distance, 0.001);
+                        if equal {
+                            (more.second, more.third) = (0.0, 0.0);
+                        } else {
+                            for d in [&mut more.second, &mut more.third] {
+                                if *d <= 0.0 {
+                                    *d = *distance;
+                                }
+                            }
+                            mm_field(ui, "Distance 2", &mut more.second, 0.001);
+                            mm_field(ui, "Distance 3", &mut more.third, 0.001);
+                        }
+                    }
                 }
-                if more.kind != ChamferKind::Distance {
-                    ui.checkbox(&mut more.flip, "Flip direction");
+                if !matches!(more.kind, ChamferKind::Distance | ChamferKind::Vertex) {
+                    crate::choice::reverse(ui, &mut more.flip, "Flip direction");
                 }
             });
         }
         FeatureKind::Extra(e @ mendy_document::extra::Extra::Sketch3d { .. }) => crate::sketch3d::panel(ui, &mut cad.s3, e),
         FeatureKind::Extra(e) => hot = crate::extra_ui::panel(ui, cad, e, &mut pm.focus),
-        FeatureKind::Shell { thickness, faces, outward } => {
+        FeatureKind::Shell { thickness, faces, outward, thick } => {
             group_opt(ui, "Parameters", |ui| {
                 mm_field(ui, "Thickness", thickness, 0.001);
                 ui.checkbox(outward, "Shell outward");
                 let items: Vec<String> = (0..faces.len()).map(|i| format!("Face<{}>", i + 1)).collect();
                 ui.label("Faces to Remove");
-                let l = sel_list(ui, &items, true, "Select faces to remove (optional)");
+                let l = sel_list(ui, &items, pm.focus != PmFocus::Thick, "Select faces to remove (optional)");
+                if l.clicked {
+                    pm.focus = PmFocus::Faces;
+                }
                 hot = l.hot.and_then(|i| faces.get(i)).and_then(|f| crate::scene::find_face(cad, f)).map(Sel::Face);
                 if let Some(r) = l.removed {
                     r.from(faces);
+                }
+            });
+            group_opt(ui, "Multi-thickness Settings", |ui| {
+                let items: Vec<String> = thick.iter().enumerate().map(|(i, t)| format!("Face<{}>  {}", i + 1, crate::units::len(t.1))).collect();
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Thick, "Faces whose wall has a thickness of its own");
+                if l.clicked {
+                    pm.focus = PmFocus::Thick;
+                }
+                if let Some(f) = l.hot.and_then(|i| thick.get(i)).and_then(|f| crate::scene::find_face(cad, &f.0)) {
+                    hot = Some(Sel::Face(f));
+                }
+                if let Some(r) = l.removed {
+                    r.from(thick);
+                }
+                for (i, t) in thick.iter_mut().enumerate() {
+                    mm_field(ui, &format!("Face<{}>", i + 1), &mut t.1, 0.001);
                 }
             });
         }
@@ -3494,33 +3738,121 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 sel_box(ui, &items, true, "Select a sketch holding one circle");
             });
             group_opt(ui, "Parameters", |ui| {
-                num_field(ui, "Pitch", pitch, 0.1, 0.001..=1e5, "mm");
-                num_field(ui, "Revolutions", revolutions, 0.1, 0.01..=1000.0, "");
+                // Defined By: the third of the three follows from the others.
+                let id = egui::Id::new("helix_defined_by");
+                let mut by = ui.ctx().data(|d| d.get_temp::<u8>(id)).unwrap_or(0);
+                let names = ["Pitch and Revolution", "Height and Revolution", "Height and Pitch"];
+                field_row(ui, |ui| {
+                    combo(ui, "helix_by", names[by as usize], |ui| {
+                        for (i, n) in names.into_iter().enumerate() {
+                            ui.selectable_value(&mut by, i as u8, n);
+                        }
+                    });
+                });
+                ui.ctx().data_mut(|d| d.insert_temp(id, by));
+                let mut height = *pitch * *revolutions;
+                if by != 0 && num_field(ui, "Height", &mut height, 0.5, 0.001..=1e6, "mm") {
+                    if by == 1 { *pitch = height / revolutions.max(1e-9) } else { *revolutions = height / pitch.max(1e-9) }
+                }
+                if by != 1 && num_field(ui, "Pitch", pitch, 0.1, 0.001..=1e5, "mm") && by == 2 {
+                    *revolutions = height / pitch.max(1e-9);
+                }
+                if by != 2 && num_field(ui, "Revolutions", revolutions, 0.1, 0.01..=1000.0, "") && by == 1 {
+                    *pitch = height / revolutions.max(1e-9);
+                }
                 num_field(ui, "Start angle", start_deg, 1.0, -360.0..=360.0, "°");
-                ui.label(format!("Height: {}", crate::units::len(*pitch * *revolutions)));
-                ui.checkbox(reverse, "Reverse direction");
-                ui.radio_value(clockwise, true, "Clockwise");
-                ui.radio_value(clockwise, false, "Counterclockwise");
+                ui.label(match by {
+                    0 => format!("Height: {}", crate::units::len(*pitch * *revolutions)),
+                    1 => format!("Pitch: {}", crate::units::len(*pitch)),
+                    _ => format!("Revolutions: {}", crate::scene::fmt_num(*revolutions)),
+                });
+                crate::choice::reverse(ui, reverse, "Reverse direction");
+                choices(ui, clockwise, &[
+                    (true, Pic::Clockwise, "Clockwise", ""),
+                    (false, Pic::Counter, "Counterclockwise", ""),
+                ]);
             });
         }
-        FeatureKind::Sweep { profile, path, .. } => {
+        FeatureKind::Sweep { profile, path, more, .. } => {
             let one = |id: FeatureId| if id == NO_SKETCH { vec![] } else { vec![cad.feature_name(id)] };
             group_opt(ui, "Profile and Path", |ui| {
-                let l = sel_list(ui, &one(*profile), pm.focus == PmFocus::Profile, "Profile: a closed sketch");
-                if l.clicked || l.removed.is_some() {
-                    pm.focus = PmFocus::Profile;
+                let mut round = more.circle.is_some();
+                let was = round;
+                choices(ui, &mut round, &[
+                    (false, Pic::ProfileSketch, "Sketch Profile", ""),
+                    (true, Pic::ProfileCircle, "Circular Profile", ""),
+                ]);
+                if round != was {
+                    more.circle = round.then_some(5.0);
+                    pm.focus = if round && *path == NO_SKETCH { PmFocus::Path } else if round { pm.focus } else { PmFocus::Profile };
                 }
-                if l.removed.is_some() {
-                    *profile = NO_SKETCH;
+                if !round {
+                    let l = sel_list(ui, &one(*profile), pm.focus == PmFocus::Profile, "Profile: a closed sketch");
+                    if l.clicked || l.removed.is_some() {
+                        pm.focus = PmFocus::Profile;
+                    }
+                    if l.removed.is_some() {
+                        *profile = NO_SKETCH;
+                    }
                 }
-                let l = sel_list(ui, &one(*path), pm.focus == PmFocus::Path, "Path: a sketch or a helix");
+                let l = sel_list(ui, &one(*path), pm.focus == PmFocus::Path, "Path: a sketch, a curve or a helix");
                 if l.clicked || l.removed.is_some() {
                     pm.focus = PmFocus::Path;
                 }
                 if l.removed.is_some() {
                     *path = NO_SKETCH;
                 }
+                if let Some(d) = &mut more.circle {
+                    mm_field(ui, "Diameter", d, 0.001);
+                }
             });
+            group_opt(ui, "Guide Curves", |ui| {
+                let items: Vec<String> = more.guides.iter().map(|g| cad.feature_name(*g)).collect();
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Guides, "One or two curves that touch the profile (optional)");
+                if l.clicked {
+                    pm.focus = PmFocus::Guides;
+                }
+                if let Some(r) = l.removed {
+                    r.from(&mut more.guides);
+                }
+            });
+            group_opt(ui, "Orientation and Twist", |ui| {
+                let guided = !more.guides.is_empty();
+                ui.label("Profile Orientation");
+                ui.add_enabled_ui(!guided && more.twist_deg == 0.0, |ui| {
+                    choices(ui, &mut more.keep_normal, &[
+                        (false, Pic::PathFollow, "Follow Path", ""),
+                        (true, Pic::PathConstant, "Keep Normal Constant", "Every section stays parallel to the first one."),
+                    ]);
+                });
+                ui.label("Profile Twist");
+                let id = egui::Id::new("sweep_twist_by");
+                let mut on = more.twist_deg != 0.0 || ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                ui.radio_value(&mut on, false, "None");
+                ui.radio_value(&mut on, true, "Specify Twist Value");
+                ui.ctx().data_mut(|d| d.insert_temp(id, on));
+                if on {
+                    more.keep_normal = false;
+                    num_field(ui, "Twist Angle", &mut more.twist_deg, 1.0, -7200.0..=7200.0, "°");
+                } else {
+                    more.twist_deg = 0.0;
+                }
+            });
+            let mut thin_on = more.thin.is_some();
+            let mut thin = more.thin.unwrap_or(Thin { thickness: 1.0, mid_plane: false, reverse: false });
+            group_check(ui, "Thin Feature", &mut thin_on, |ui| {
+                ui.horizontal(|ui| {
+                    if flip_button(ui).clicked() {
+                        thin.reverse = !thin.reverse;
+                    }
+                    combo(ui, "sweep_thin_type", if thin.mid_plane { "Mid-Plane" } else { "One-Direction" }, |ui| {
+                        ui.selectable_value(&mut thin.mid_plane, false, "One-Direction");
+                        ui.selectable_value(&mut thin.mid_plane, true, "Mid-Plane");
+                    });
+                });
+                mm_field(ui, "Thickness", &mut thin.thickness, 0.01);
+            });
+            more.thin = thin_on.then_some(thin);
         }
         FeatureKind::Loft { sketches, ruled, more, .. } => {
             group_opt(ui, "Profiles", |ui| {
@@ -3544,16 +3876,37 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             });
             group_opt(ui, "Start/End Constraints", |ui| {
                 use mendy_document::LoftEndKind;
-                for (which, end) in [("Start constraint", &mut more.start), ("End constraint", &mut more.end)] {
+                let name = |k: LoftEndKind| match k {
+                    LoftEndKind::None => "None",
+                    LoftEndKind::DirectionVector => "Direction Vector",
+                    LoftEndKind::NormalToProfile => "Normal To Profile",
+                    LoftEndKind::TangencyToFace => "Tangency To Face",
+                };
+                for (n, (which, end)) in [("Start constraint", &mut more.start), ("End constraint", &mut more.end)].into_iter().enumerate() {
                     ui.label(which);
-                    let text = match end.kind {
-                        LoftEndKind::None => "None",
-                        LoftEndKind::NormalToProfile => "Normal To Profile",
-                    };
-                    combo(ui, which, text, |ui| {
-                        ui.selectable_value(&mut end.kind, LoftEndKind::None, "None");
-                        ui.selectable_value(&mut end.kind, LoftEndKind::NormalToProfile, "Normal To Profile");
+                    let was = end.kind;
+                    combo(ui, which, name(end.kind), |ui| {
+                        for k in [LoftEndKind::None, LoftEndKind::DirectionVector, LoftEndKind::NormalToProfile, LoftEndKind::TangencyToFace] {
+                            ui.selectable_value(&mut end.kind, k, name(k));
+                        }
                     });
+                    let mine = PmFocus::LoftDir(n as u8);
+                    if end.kind != was {
+                        pm.focus = if end.kind == LoftEndKind::DirectionVector { mine } else { PmFocus::Sections };
+                    }
+                    if end.kind == LoftEndKind::DirectionVector {
+                        let items: Vec<String> = end.along.iter().map(|a| crate::extra_ui::axis_name(cad, a)).collect();
+                        let l = sel_list(ui, &items, pm.focus == mine, "Click an edge, an axis, a sketch line or a round face");
+                        if l.clicked || l.removed.is_some() {
+                            pm.focus = mine;
+                        }
+                        if l.removed.is_some() {
+                            end.along = None;
+                        }
+                    }
+                    if matches!(end.kind, LoftEndKind::DirectionVector | LoftEndKind::NormalToProfile) {
+                        num_field(ui, "Draft angle", &mut end.draft_deg, 1.0, -85.0..=85.0, "°");
+                    }
                     if end.kind != LoftEndKind::None {
                         num_field(ui, "Tangent length", &mut end.length, 0.01, 0.0..=10.0, "");
                     }
@@ -3583,7 +3936,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             group_check(ui, "Thin Feature", &mut on, |ui| {
                 let thin = more.thin.get_or_insert_with(Default::default);
                 mm_field(ui, "Thickness", &mut thin.thickness, 0.001);
-                ui.checkbox(&mut thin.outward, "Reverse Direction");
+                crate::choice::reverse(ui, &mut thin.outward, "Reverse Direction");
                 ui.checkbox(&mut thin.cap_ends, "Cap ends");
             });
             if on != more.thin.is_some() {
@@ -3591,6 +3944,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             group_opt(ui, "Options", |ui| {
                 ui.checkbox(ruled, "Straight between profiles");
+                ui.checkbox(&mut more.closed, "Close loft").on_hover_text("Goes on from the last profile to the first: three profiles or more, round in a ring.");
             });
         }
         FeatureKind::CopyBody { bodies, copy, count, delta, origin, angles_deg } => {
@@ -3675,10 +4029,23 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 });
             }
         }
-        FeatureKind::Mirror { features, plane, bodies, .. } => {
+        FeatureKind::Mirror { features, plane, bodies, more, .. } => {
             group_opt(ui, "Mirror Face/Plane", |ui| {
                 if sel_box(ui, &[plane_name(cad, plane)], pm.focus == PmFocus::Plane, "").clicked() {
                     pm.focus = PmFocus::Plane;
+                }
+            });
+            group_opt(ui, "Secondary Mirror Face/Plane", |ui| {
+                let items: Vec<String> = more.second.iter().map(|p| plane_name(cad, p)).collect();
+                let l = sel_list(ui, &items, pm.focus == PmFocus::Plane2, "A second plane or flat face (optional)");
+                if l.clicked {
+                    pm.focus = PmFocus::Plane2;
+                }
+                if l.removed.is_some() {
+                    more.second = None;
+                }
+                if more.second.is_some() {
+                    ui.checkbox(&mut more.seed_only, "Mirror seed only").on_hover_text("The second plane mirrors the seed alone, not what the first plane made.");
                 }
             });
             group_opt(ui, "Features to Mirror", |ui| {
@@ -3694,7 +4061,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             bodies_box(ui, cad, "Bodies to Mirror", bodies, &mut pm.focus, &mut hot, hint);
         }
         FeatureKind::LinearPattern { features, dir, reverse, spacing, count, dir2, more } => {
-            let PatternMore { skip, bodies, seed_only, reach: [reach1, reach2], .. } = more;
+            let PatternMore { skip, bodies, seed_only, reach: [reach1, reach2], solve, visual, vary, grow, dims, .. } = more;
             group_opt(ui, "Direction 1", |ui| {
                 if sel_box(ui, &[axis_name(dir)], pm.focus == PmFocus::Axis, "").clicked() {
                     pm.focus = PmFocus::Axis;
@@ -3752,6 +4119,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             bodies_box(ui, cad, "Bodies", bodies, &mut pm.focus, &mut hot, "Click solid bodies to pattern");
             let rows = dir2.as_ref().map_or(1, |d| d.3.max(1));
             skip_ui(ui, skip, (*count).max(1), rows);
+            crate::pattern_ui::options(ui, cad, features, solve, visual, vary, false);
+            crate::pattern_ui::vary(ui, cad, features, grow, dims, dir2.is_some(), false);
         }
         FeatureKind::CircularPattern { features, axis, reverse, angle_deg, count, equal_spacing, more } => {
             group_opt(ui, "Direction 1", |ui| {
@@ -3772,7 +4141,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 count_field(ui, "Instances", count);
                 ui.checkbox(equal_spacing, "Equal spacing");
             });
-            let PatternMore { skip, bodies, round2, .. } = more;
+            let PatternMore { skip, bodies, round2, solve, visual, vary, grow, dims, .. } = more;
             let mut on = round2.is_some();
             ui.checkbox(&mut on, egui::RichText::new("Direction 2").strong());
             if on != round2.is_some() {
@@ -3804,6 +4173,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 None => (1, (*count).max(1)),
             };
             skip_ui(ui, skip, cols, rows);
+            crate::pattern_ui::options(ui, cad, features, solve, visual, vary, true);
+            crate::pattern_ui::vary(ui, cad, features, grow, dims, false, true);
         }
         FeatureKind::RefPlane { base, offset, flip } => {
             group_opt(ui, "First Reference", |ui| {
@@ -3811,7 +4182,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     pm.focus = PmFocus::Plane;
                 }
                 mm_field(ui, "Offset distance", offset, 0.0);
-                ui.checkbox(flip, "Flip offset");
+                crate::choice::reverse(ui, flip, "Flip offset");
             });
         }
         FeatureKind::Sketch { .. } => {}
@@ -3998,8 +4369,10 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
                 ui.checkbox(&mut cad.offset_cap, "Cap ends").on_hover_text("Closes the ends of an open chain with arcs or lines, so it makes a closed profile.");
                 ui.add_enabled_ui(cad.offset_cap, |ui| {
                     ui.indent("offset_cap", |ui| {
-                        ui.radio_value(&mut cad.offset_cap_arcs, true, "Arcs");
-                        ui.radio_value(&mut cad.offset_cap_arcs, false, "Lines");
+                        choices(ui, &mut cad.offset_cap_arcs, &[
+                            (true, Pic::CapArcs, "Arcs", ""),
+                            (false, Pic::CapLines, "Lines", ""),
+                        ]);
                     });
                 });
             });
@@ -4015,9 +4388,11 @@ fn picks_panel(ui: &mut egui::Ui, cad: &mut Cad, sess: &SketchSession, sk: &mend
         }),
         SketchTool::Chamfer => group_opt(ui, "Chamfer Parameters", |ui| {
             // SolidWorks' three kinds.
-            ui.radio_value(&mut cad.chamfer_kind, 1, "Angle-distance");
-            ui.radio_value(&mut cad.chamfer_kind, 2, "Distance-distance");
-            ui.radio_value(&mut cad.chamfer_kind, 0, "Equal distance");
+            choices(ui, &mut cad.chamfer_kind, &[
+                (1, Pic::ChamferAngle, "Angle-distance", ""),
+                (2, Pic::ChamferTwo, "Distance-distance", ""),
+                (0, Pic::ChamferEqual, "Equal distance", ""),
+            ]);
             match cad.chamfer_kind {
                 1 => {
                     mm_field(ui, "Distance", &mut cad.chamfer_dist, 0.001);
@@ -4066,8 +4441,10 @@ fn bodies_box(ui: &mut egui::Ui, cad: &Cad, title: &str, bodies: &mut Vec<BodyMa
 /// reference with the spacing following.
 fn reach_ui(ui: &mut egui::Ui, cad: &Cad, reach: &mut Option<Reach>, spacing: &mut f64, count: &mut u32, focus: &mut PmFocus, slot: u8) {
     let mut up = reach.is_some();
-    ui.radio_value(&mut up, false, "Spacing and instances");
-    ui.radio_value(&mut up, true, "Up to reference");
+    choices(ui, &mut up, &[
+        (false, Pic::BySpacing, "Spacing and instances", ""),
+        (true, Pic::ByReference, "Up to reference", ""),
+    ]);
     if up != reach.is_some() {
         *reach = up.then_some(Reach { to: None, offset: 0.0, flip: false });
         if up {
@@ -4090,7 +4467,7 @@ fn reach_ui(ui: &mut egui::Ui, cad: &Cad, reach: &mut Option<Reach>, spacing: &m
                 *focus = PmFocus::Reach(slot);
             }
             mm_field(ui, "Offset distance", &mut r.offset, 0.0);
-            ui.checkbox(&mut r.flip, "Reverse offset");
+            crate::choice::reverse(ui, &mut r.flip, "Reverse offset");
         }
         None => {
             mm_field(ui, "Spacing", spacing, 0.001);
@@ -4175,13 +4552,13 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
     let before = (params.kind, params.size.clone(), params.fit, params.tapped);
     let inch = params.inch;
     group_opt(ui, "Hole Type", |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut params.kind, HoleType::Counterbore, "Counterbore");
-            ui.selectable_value(&mut params.kind, HoleType::Countersink, "Countersink");
-            ui.selectable_value(&mut params.kind, HoleType::Simple, "Hole");
-        });
+        choices(ui, &mut params.kind, &[
+            (HoleType::Counterbore, Pic::Bore, "Counterbore", ""),
+            (HoleType::Countersink, Pic::Sink, "Countersink", ""),
+            (HoleType::Simple, Pic::Plain, "Hole", ""),
+        ]);
         field_row(ui, |ui| {
-            ui.label("Standard");
+            name_cell(ui, "Standard");
             combo(ui, "hole_std", if inch { "ANSI Inch" } else { "ISO" }, |ui| {
                 for (on, name) in [(false, "ISO"), (true, "ANSI Inch")] {
                     if ui.selectable_label(inch == on, name).clicked() && inch != on {
@@ -4193,7 +4570,7 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
             });
         });
         field_row(ui, |ui| {
-            ui.label("Type");
+            name_cell(ui, "Type");
             match params.kind {
                 HoleType::Counterbore => {
                     let name = if inch { "Socket Head Cap Screw" } else { "Socket Head Cap Screw ISO 4762" };
@@ -4216,7 +4593,7 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
     });
     group_opt(ui, "Hole Specifications", |ui| {
         field_row(ui, |ui| {
-            ui.label("Size");
+            name_cell(ui, "Size");
             let shown = if params.size.is_empty() { "Custom".to_string() } else { params.size.clone() };
             combo(ui, "hole_size", &shown, |ui| {
                 for name in mendy_document::extra::hole_size_names(params.inch) {
@@ -4229,7 +4606,7 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
         let clearance = !(params.kind == HoleType::Simple && params.tapped);
         if clearance {
             field_row(ui, |ui| {
-                ui.label("Fit");
+                name_cell(ui, "Fit");
                 let names = ["Close", "Normal", "Loose"];
                 combo(ui, "hole_fit", names[params.fit.min(2) as usize], |ui| {
                     for (i, n) in names.iter().enumerate() {
@@ -4273,10 +4650,13 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
     });
     group_opt(ui, "End Condition", |ui| {
         field_row(ui, |ui| {
-            combo(ui, "hole_end", if params.through_all { "Through All" } else { "Blind" }, |ui| {
-                ui.selectable_value(&mut params.through_all, false, "Blind");
-                ui.selectable_value(&mut params.through_all, true, "Through All");
+            let mut end = (params.through_all, params.up_to_next);
+            combo(ui, "hole_end", if end.1 { "Up To Next" } else if end.0 { "Through All" } else { "Blind" }, |ui| {
+                ui.selectable_value(&mut end, (false, false), "Blind");
+                ui.selectable_value(&mut end, (true, false), "Through All");
+                ui.selectable_value(&mut end, (true, true), "Up To Next");
             });
+            (params.through_all, params.up_to_next) = end;
         });
         if !params.through_all {
             let tap = params.tapped && params.kind == HoleType::Simple;
@@ -4289,6 +4669,35 @@ pub fn hole_type_ui(ui: &mut egui::Ui, params: &mut HoleParams) {
                 }
             }
             ui.checkbox(&mut params.drill_tip, "Drill point at the bottom (118°)");
+        }
+    });
+    group_opt(ui, "Options", |ui| {
+        if params.kind == HoleType::Counterbore {
+            let mut on = params.head_clearance > 0.0;
+            ui.checkbox(&mut on, "Head clearance").on_hover_text("Room above the head: the counterbore is so much deeper.");
+            if on {
+                params.head_clearance = params.head_clearance.max(0.01);
+                mm_field(ui, "Head Clearance", &mut params.head_clearance, 0.01);
+            } else {
+                params.head_clearance = 0.0;
+            }
+        }
+        let wide = if params.kind == HoleType::Counterbore { params.cbore_diameter } else { params.diameter };
+        for (csk, name, dia) in [(&mut params.near_csk, "Near side countersink", wide), (&mut params.far_csk, "Far side countersink", params.diameter)] {
+            // A countersunk hole has one there already.
+            if name.starts_with("Near") && params.kind == HoleType::Countersink {
+                *csk = None;
+                continue;
+            }
+            let mut on = csk.is_some();
+            ui.checkbox(&mut on, name);
+            if on {
+                let c = csk.get_or_insert([dia * 1.2, 90.0]);
+                mm_field(ui, "Diameter", &mut c[0], 0.01);
+                num_field(ui, "Angle", &mut c[1], 1.0, 30.0..=150.0, "°");
+            } else {
+                *csk = None;
+            }
         }
     });
     if (params.kind, params.size.clone(), params.fit, params.tapped) != before {
@@ -4309,7 +4718,7 @@ fn pattern_panel(ui: &mut egui::Ui, cad: &mut Cad, kind: Xform, sk: &mendy_docum
             let mut body = |ui: &mut egui::Ui, x: &mut XformParams| {
                 let d = &mut x.dirs[k];
                 ui.horizontal(|ui| {
-                    if flip_button(ui).on_hover_text("Reverse Direction").clicked() {
+                    if flip_button(ui).clicked() {
                         d.reverse = !d.reverse;
                     }
                     ui.label("Direction:");
@@ -4341,7 +4750,7 @@ fn pattern_panel(ui: &mut egui::Ui, cad: &mut Cad, kind: Xform, sk: &mendy_docum
         group_opt(ui, "Parameters", |ui| {
             let x = &mut cad.xform;
             ui.horizontal(|ui| {
-                if flip_button(ui).on_hover_text("Reverse Direction").clicked() {
+                if flip_button(ui).clicked() {
                     x.reverse = !x.reverse;
                 }
                 ui.label("Center:");
@@ -4604,11 +5013,21 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         ui.add(egui::Label::new(egui::RichText::new("Click to place hole centers, dimension them, then click OK.").color(ACCENT)).wrap());
     }
     match sess.tool {
+        SketchTool::Segment => group_opt(ui, "Segment Parameters", |ui| {
+            choices(ui, &mut cad.segment_divide, &[
+                (false, Pic::SegmentPoints, "Sketch points", "Points on it, equally spaced"),
+                (true, Pic::SegmentParts, "Sketch segments", "Divided into equal parts"),
+            ]);
+            let mut n = cad.segments as f64;
+            if num_field(ui, "Number of segments", &mut n, 0.1, 2.0..=200.0, "") {
+                cad.segments = n.round() as u32;
+            }
+        }),
         SketchTool::Shape(mendy_document::shapes::Shape::Polygon) => group_opt(ui, "Parameters", |ui| {
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut cad.polygon_inscribed, true, "Inscribed circle").on_hover_text("The corners lie on the circle");
-                ui.radio_value(&mut cad.polygon_inscribed, false, "Circumscribed circle").on_hover_text("The sides touch the circle");
-            });
+            choices(ui, &mut cad.polygon_inscribed, &[
+                (true, Pic::Inscribed, "Inscribed circle", "The corners lie on the circle"),
+                (false, Pic::Circumscribed, "Circumscribed circle", "The sides touch the circle"),
+            ]);
             let mut n = cad.polygon_sides as f64;
             if num_field(ui, "Sides", &mut n, 0.2, 3.0..=100.0, "") {
                 cad.polygon_sides = n.round() as u32;
@@ -4617,7 +5036,7 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         _ => {}
     }
     if crate::spline_ui::selected(cad, &sk).is_some() {
-        group_opt(ui, "Spline", |ui| crate::spline_ui::reset(ui, cad));
+        group_opt(ui, "Spline Parameters", |ui| crate::spline_ui::panel(ui, cad));
     }
     if !sel.is_empty() || sess.tool == SketchTool::Select {
         // Existing relations
@@ -5158,7 +5577,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             (Some(s), _) => s.glyph(),
             _ => None,
         };
-        let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
+        let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
         if drawing {
             if let Some(g) = glyph {
                 // Beside the tool's own icon.
@@ -5220,6 +5639,7 @@ fn hide_show(ui: &mut egui::Ui, cad: &mut Cad, word: &str) {
     menu_check(ui, &mut cad.show_ref_planes, Icon::Badged(&Icon::Plane, Badge::Plus), &format!("{word}Created Planes"));
     crate::prefs::show_items(ui, word);
     menu_check(ui, &mut cad.show_relations, Icon::Relations, &format!("{word}Sketch Relations"));
+    crate::dim_tags::menu(ui, cad, &format!("{word}Feature Dimensions"));
 }
 
 fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {

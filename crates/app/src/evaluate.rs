@@ -92,6 +92,14 @@ pub enum Colors {
     Curvature,
 }
 
+/// Equation Driven Curve: parametric, its x as well, and angles in degrees.
+#[derive(Clone, Debug, Default)]
+pub struct CurveMore {
+    pub parametric: bool,
+    pub fx: String,
+    pub degrees: bool,
+}
+
 pub struct Eval {
     pub measure: bool,
     pub points: Vec<DVec3>,
@@ -134,6 +142,7 @@ pub struct Eval {
     // ---- sketch dialogs ----
     pub curve_open: bool,
     pub curve: (String, f64, f64),
+    pub curve_more: CurveMore,
     pub relations: bool,
     pub only_bad: bool,
 }
@@ -169,6 +178,7 @@ impl Default for Eval {
             check_job: None,
             compare_job: None,
             thick_job: None,
+            curve_more: Default::default(),
             curve_open: false,
             curve: ("10 * sin(x * 9)".to_string(), 0.0, 40.0),
             relations: false,

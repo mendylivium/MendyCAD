@@ -98,8 +98,9 @@ fn square_to(state: &State, parts: &[Solid], face: &Option<FaceRef>, p: DVec3) -
     if let Some(r) = face {
         let faces = faces_like(state.all(), r);
         if let Some(hit) = resolve_face(&faces, r) {
-            if let Ok((_, n)) = state.all()[hit.solid].normal_near(k(p)) {
-                return Ok(d(n));
+            // (Of that face itself: at an edge the body has two.)
+            if let Some(f) = state.all()[hit.solid].iter_face().find(|f| f.id() == hit.id) {
+                return Ok(d(f.project(k(p)).1).normalize_or_zero());
             }
         }
     }

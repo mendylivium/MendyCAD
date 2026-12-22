@@ -72,6 +72,11 @@ fn any(state: &State, m: &BodyMark) -> Result<Solid, String> {
     Ok(state.body[i[0]].clone())
 }
 
+/// How far a point is from the faces of a surface body.
+fn gap_to(s: &Solid, p: DVec3) -> f64 {
+    s.iter_face().map(|f| d(f.project(k(p)).0).distance(p)).fold(f64::INFINITY, f64::min)
+}
+
 fn extent(state: &State) -> f64 {
     let (lo, hi) = state.all().into_iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |m, s| {
         let [a, b] = s.bounding_box();
@@ -283,7 +288,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
             out
         }
         SurfOp::Extend => {
-            if s.value <= 1e-6 {
+            if s.mode < 2 && s.value <= 1e-6 {
                 return Err("The distance must be greater than zero.".into());
             }
             let n = state.body.len();
@@ -293,15 +298,80 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
                     return Err("Select edges of a surface, not of a solid.".into());
                 }
                 let body = &state.surf[i - n];
-                let longer = if s.option {
-                    body.surf_ruled(&e, s.value, 1, k(DVec3::ZERO)).and_then(|mut v| {
-                        v.insert(0, body.clone());
-                        Solid::surf_knit(&v, 1e-3)
-                    })
-                } else {
-                    body.surf_extend(&e, s.value)
+                let by = |len: f64| {
+                    if s.option {
+                        body.surf_ruled(&e, len, 1, k(DVec3::ZERO)).and_then(|mut v| {
+                            v.insert(0, body.clone());
+                            Solid::surf_knit(&v, 1e-3)
+                        })
+                    } else {
+                        body.surf_extend(&e, len)
+                    }
                 };
-                out.extend(longer.map_err(say("The surface could not be extended"))?);
+                let rim: Vec<DVec3> = e.iter().flat_map(|e| e.approximation_segments(SHOWN).into_iter().map(d)).collect();
+                match s.mode {
+                    2 => {
+                        let p = resolve_point(doc, state, s.point.as_ref().ok_or("Select the point to extend up to.")?)?;
+                        // As far as the point, straight; longer where the
+                        // surface curves on the way to it.
+                        let straight = rim.windows(2).map(|w| { let v = w[1] - w[0]; p.distance(w[0] + v * ((p - w[0]).dot(v) / v.length_squared().max(1e-18)).clamp(0.0, 1.0)) }).fold(f64::INFINITY, f64::min);
+                        if !(1e-6..1e9).contains(&straight) {
+                            return Err("The point is at the edge already.".into());
+                        }
+                        let off = |len: f64| by(len).ok().map(|v| v.iter().map(|b| gap_to(b, p)).fold(f64::INFINITY, f64::min));
+                        let (mut lo, mut hi) = (straight, straight * 1.6);
+                        let (near, far) = (off(lo), off(hi));
+                        let len = match (near, far) {
+                            // Nearer yet beyond the straight distance.
+                            (Some(a), Some(b)) if b < a - 1e-6 => {
+                                for _ in 0..22 {
+                                    let m = (lo + hi) / 2.0;
+                                    if off(m).is_some_and(|x| x <= b + 1e-7) { hi = m } else { lo = m }
+                                }
+                                hi
+                            }
+                            _ => straight,
+                        };
+                        out.extend(by(len).map_err(say("The surface could not be extended"))?);
+                    }
+                    3 => {
+                        let tool = match s.tools.first() {
+                            Some(m) => any(state, m)?,
+                            None => {
+                                let fr = plane_frame(doc, state, s.plane.as_ref().ok_or("Select the surface to extend up to.")?)?;
+                                Solid::surf_plane(k(fr.origin), k(fr.normal()), extent(state) * 4.0).map_err(|e| format!("{e}"))?
+                            }
+                        };
+                        let gap = rim.iter().map(|q| gap_to(&tool, *q)).fold(f64::INFINITY, f64::min).max(1e-3);
+                        // What is there already, away from the edges.
+                        let mark = body.points_on().into_iter().map(d).max_by(|a, b| {
+                            let to = |p: &DVec3| rim.iter().map(|q| q.distance(*p)).fold(f64::INFINITY, f64::min);
+                            to(a).total_cmp(&to(b))
+                        }).ok_or("The surface is empty.")?;
+                        let mut done = None;
+                        for more in [1.5, 3.0, 6.0, 12.0, 25.0] {
+                            let Ok(long) = by(gap * more + 0.1) else { continue };
+                            let mut kept = vec![];
+                            let mut cut = true;
+                            for b in &long {
+                                let v: Vec<Solid> = [false, true].iter().filter_map(|o| b.surf_trim(&tool, *o).ok()).flatten().collect();
+                                cut &= v.len() > 1;
+                                // The part it was carried on from.
+                                kept.extend(v.into_iter().map(|x| (gap_to(&x, mark), x)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1));
+                            }
+                            if cut && !kept.is_empty() {
+                                // Every new end at the tool: longer, it must stay the same.
+                                let size: f64 = kept.iter().flat_map(|x| x.iter_face()).map(|f| f.area()).sum();
+                                if done.as_ref().is_some_and(|(was, _): &(f64, Vec<Solid>)| (was - size).abs() < 1e-6 * size.max(1.0)) {
+                                    break;
+                                }
+                                done = Some((size, kept));
+                            }
+                        }
+                        out.extend(done.ok_or("The surface does not reach what it is to be extended up to.")?.1);
+                    }
+                    _ => out.extend(by(s.value).map_err(say("The surface could not be extended"))?),
+                }
                 old.push(i - n);
             }
             swap(state, &old, &out, true);
@@ -324,6 +394,21 @@ pub(super) fn apply(doc: &Document, f: &Feature, s: &Surf, state: &mut State) ->
             let tools = trim_tools(doc, state, s)?;
             let mut out = vec![];
             for i in &picked {
+                if s.mode == 2 && !s.option {
+                    // Divided, and nothing thrown away.
+                    let mut v = vec![state.surf[*i].clone()];
+                    for t in &tools {
+                        v = v.iter().flat_map(|x| {
+                            let both: Vec<Solid> = [false, true].iter().filter_map(|o| x.surf_trim(t, *o).ok()).flatten().collect();
+                            if both.is_empty() { vec![x.clone()] } else { both }
+                        }).collect();
+                    }
+                    if v.len() < 2 {
+                        return Err("The trim tool does not cut through the surface.".into());
+                    }
+                    out.extend(v);
+                    continue;
+                }
                 let mut left = vec![state.surf[*i].clone()];
                 for t in &tools {
                     let mut next = vec![];

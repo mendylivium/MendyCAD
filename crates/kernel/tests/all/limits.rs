@@ -29,8 +29,8 @@ fn boss(d: &mut Document, s: FeatureId, depth: f64) { d.add_feature(FeatureKind:
 fn mass(d: &Document) -> f64 { let mut k = Kernel::new(); k.rebuild(d, None); k.body_props().iter().map(|b| b.volume).sum() }
 fn bounds(o: &BuildOutput) -> (DVec3, DVec3) { o.mesh.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| { let q = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64); (a.min(q), b.max(q)) }) }
 fn edge(o: &BuildOutput, p: DVec3) -> EdgeRef { o.edges.iter().map(|e| e.edge_ref()).min_by(|a, b| a.mid.distance(p).total_cmp(&b.mid.distance(p))).unwrap() }
-fn plate(d: &mut Document, s: Sketch) { let i = on(d, StdPlane::Front, 0., s); x(d, Extra::SheetBase { sketch: i, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false }); }
-fn flange(e: Vec<EdgeRef>) -> Extra { Extra::EdgeFlange { edges: e, length: 25., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0. } }
+fn plate(d: &mut Document, s: Sketch) { let i = on(d, StdPlane::Front, 0., s); x(d, Extra::SheetBase { sketch: i, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false, allow: Default::default() }); }
+fn flange(e: Vec<EdgeRef>) -> Extra { Extra::EdgeFlange { edges: e, length: 25., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0., how: Default::default() } }
 fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::FlatPattern {}); out(&d) }
 fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     let o = out(d);
@@ -51,7 +51,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         let e = edge(&out(&d), DVec3::new(x0 + 30., 40., 2.));
         x(&mut d, flange(vec![e]));
         let one = flat(&d).volume;
-        d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
+        d.add_feature(FeatureKind::Mirror { features: vec![], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![], more: Default::default() });
         let o = out(&d);
         assert_eq!(o.solid_count, if x0 > 1. { 2 } else { 1 });
         let f = flat(&d);
@@ -135,7 +135,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         let o = out(&d);
         assert_eq!(o.solid_count, 0);
         let side = o.faces.iter().find(|f| f.planar && f.normal.x.abs() > 0.9 && f.center.x > 20.).unwrap().face_ref();
-        d.add_feature(FeatureKind::Shell { thickness: 1., faces: vec![side], outward });
+        d.add_feature(FeatureKind::Shell { thickness: 1., faces: vec![side], outward, thick: vec![] });
         let o = out(&d);
         assert_eq!(o.solid_count, 1);
         assert!(o.volume > 2700. && o.volume < 3600., "{outward} {}", o.volume);
@@ -161,7 +161,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
         let mut s = circle(0., 0., 15.);
         if hole { let c = s.add_point(v(0., 0.)); s.add_entity(EntityKind::Circle { center: c, radius: 6. }, false); }
         let s = on(&mut d, StdPlane::Right, 40., s);
-        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss });
+        x(&mut d, Extra::Wrap { sketch: s, face: Some(face), thickness: 1., deboss, scribe: false });
         let o = out(&d);
         assert_eq!(o.solid_count, 1);
         let cap = |r: f64| 2. * PI * (1. - (r / 20.).cos()) / 3. * if deboss { 8000. - 19f64.powi(3) } else { 21f64.powi(3) - 8000. };
@@ -175,7 +175,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     for (height, want) in [(0., 20.), (8., 8.)] {
         let mut d = Document::new("t");
         let c = on(&mut d, StdPlane::Front, 0., circle(0., 0., 20.));
-        x(&mut d, Extra::SurfaceExtrude { sketch: c, depth: 30., mid_plane: false, reverse: false, second: false, depth2: 0. });
+        x(&mut d, Extra::SurfaceExtrude { sketch: c, depth: 30., mid_plane: false, reverse: false, second: false, depth2: 0., cap: false });
         let rim = edge(&out(&d), DVec3::new(-20., 0., 30.));
         surf(&mut d, SurfOp::Fill, |s| { s.edges = vec![rim]; s.option = true; s.value = height });
         let o = out(&d);
@@ -244,7 +244,7 @@ fn points(d: &mut Document, at: &[(f64, f64)]) -> FeatureId {
     boss(&mut d, i, 30.);
     let round = out(&d).faces.iter().find(|f| !f.planar).unwrap().face_ref();
     let l = on(&mut d, StdPlane::Front, 0., poly(&[v(-50., 40.), v(50., 50.)], false));
-    x(&mut d, Extra::SurfaceExtrude { sketch: l, depth: 100., mid_plane: true, reverse: false, second: false, depth2: 0. });
+    x(&mut d, Extra::SurfaceExtrude { sketch: l, depth: 100., mid_plane: true, reverse: false, second: false, depth2: 0., cap: false });
     let m = out(&d).bodies.iter().find(|b| b.surface).map(|b| BodyMark { center: b.center, volume: b.volume, surface: true }).unwrap();
     surf(&mut d, SurfOp::ReplaceFace, |s| { s.faces = vec![round]; s.tools = vec![m] });
     let o = out(&d);

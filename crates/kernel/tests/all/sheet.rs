@@ -20,9 +20,9 @@ fn x(d: &mut Document, e: Extra) -> FeatureId { d.add_feature(FeatureKind::Extra
     o
 }
 #[track_caller] fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
-fn base(sketch: FeatureId) -> Extra { Extra::SheetBase { sketch, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false } }
+fn base(sketch: FeatureId) -> Extra { Extra::SheetBase { sketch, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false, allow: Default::default() } }
 fn edge(o: &BuildOutput, at: DVec3) -> EdgeRef { o.edges.iter().map(|e| e.edge_ref()).min_by(|a, b| a.mid.distance(at).total_cmp(&b.mid.distance(at))).unwrap() }
-fn flange(edges: Vec<EdgeRef>, place: FlangePlace, angle_deg: f64, reverse: bool) -> Extra { Extra::EdgeFlange { edges, length: 25., angle_deg, radius: None, place, start: 0., end: 0., reverse, miter: None, relief: false, corner: 0. } }
+fn flange(edges: Vec<EdgeRef>, place: FlangePlace, angle_deg: f64, reverse: bool) -> Extra { Extra::EdgeFlange { edges, length: 25., angle_deg, radius: None, place, start: 0., end: 0., reverse, miter: None, relief: false, corner: 0., how: Default::default() } }
 fn size(o: &BuildOutput) -> DVec3 {
     let (a, b) = o.mesh.positions.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| { let q = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64); (a.min(q), b.max(q)) });
     b - a
@@ -32,7 +32,7 @@ fn size(o: &BuildOutput) -> DVec3 {
     for reverse in [false, true] {
         let mut d = Document::new("t");
         let s = sk(&mut d, poly(&[v(0., 0.), v(50., 0.), v(50., 30.), v(90., 30.)], false));
-        x(&mut d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: true, reverse });
+        x(&mut d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: true, reverse, allow: Default::default() });
         let o = out(&d);
         assert_eq!(o.solid_count, 1);
         // A left and a right turn: one outside, one inside.
@@ -101,7 +101,7 @@ fn size(o: &BuildOutput) -> DVec3 {
             let s = sk(&mut d, rect(0., 0., 80., 50.));
             x(&mut d, base(s));
             let e = edge(&out(&d), DVec3::new(80., 25., 2.));
-            x(&mut d, Extra::EdgeFlange { edges: vec![e], length: 25., angle_deg: angle, radius: Some(if angle > 170. { 0.5 } else { 3. }), place: FlangePlace::BendOutside, start: 5., end: 10., reverse, miter: None, relief: false, corner: 0. });
+            x(&mut d, Extra::EdgeFlange { edges: vec![e], length: 25., angle_deg: angle, radius: Some(if angle > 170. { 0.5 } else { 3. }), place: FlangePlace::BendOutside, start: 5., end: 10., reverse, miter: None, relief: false, corner: 0., how: Default::default() });
             let o = out(&d);
             assert_eq!(o.solid_count, 1);
             let r = if angle > 170. { 0.5 } else { 3. };
@@ -147,7 +147,7 @@ fn size(o: &BuildOutput) -> DVec3 {
     let s = sk(&mut d, rect(0., 0., 80., 50.));
     let o = { x(&mut d, base(s)); out(&d) };
     let e = edge(&o, DVec3::new(80., 25., 2.));
-    for bad in [flange(vec![], FlangePlace::BendOutside, 90., false), Extra::EdgeFlange { edges: vec![e], length: 2., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0. }, Extra::EdgeFlange { edges: vec![e], length: 20., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 30., end: 30., reverse: false, miter: None, relief: false, corner: 0. }] {
+    for bad in [flange(vec![], FlangePlace::BendOutside, 90., false), Extra::EdgeFlange { edges: vec![e], length: 2., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0., how: Default::default() }, Extra::EdgeFlange { edges: vec![e], length: 20., angle_deg: 90., radius: None, place: FlangePlace::BendOutside, start: 30., end: 30., reverse: false, miter: None, relief: false, corner: 0., how: Default::default() }] {
         let mut t = d.clone();
         x(&mut t, bad);
         assert_eq!(Kernel::new().rebuild(&t, None).errors.len(), 1);
@@ -182,7 +182,7 @@ fn up(d: &mut Document, z: f64, s: Sketch) -> FeatureId {
     d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(p), sketch: s })
 }
 fn circle(x: f64, y: f64, r: f64) -> Sketch { let mut s = Sketch::new(); let c = s.add_point(v(x, y)); s.add_entity(EntityKind::Circle { center: c, radius: r }, false); s }
-fn opt(edges: Vec<EdgeRef>, place: FlangePlace, angle_deg: f64, reverse: bool, miter: Option<f64>, corner: f64, ends: f64, relief: bool) -> Extra { Extra::EdgeFlange { edges, length: 25., angle_deg, radius: None, place, start: ends, end: ends, reverse, miter, relief, corner } }
+fn opt(edges: Vec<EdgeRef>, place: FlangePlace, angle_deg: f64, reverse: bool, miter: Option<f64>, corner: f64, ends: f64, relief: bool) -> Extra { Extra::EdgeFlange { edges, length: 25., angle_deg, radius: None, place, start: ends, end: ends, reverse, miter, relief, corner, how: Default::default() } }
 fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::FlatPattern {}); let f = out(&d); assert_eq!(f.solid_count, 1); f }
 
 #[test] fn miters() {
@@ -316,7 +316,7 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         s.add_line(p[0], p[1], false); s.add_entity(EntityKind::Arc { center: c, start: p[1], end: p[2] }, false); s.add_line(p[2], p[3], false);
         let mut d = Document::new("t");
         let s = sk(&mut d, s);
-        x(&mut d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse });
+        x(&mut d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse, allow: Default::default() });
         let o = out(&d); assert_eq!(o.solid_count, 1);
         let r = if reverse { 30. } else { 28. };
         near(o.volume, 40. * (140. + PI / 4. * ((r + 2.) * (r + 2.) - r * r)), 1e-2);
@@ -330,7 +330,7 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         let s = if two { arcs(&[at(0.), at(PI), at(e)], &[(0., 0.), (0., 0.)]) } else { arcs(&[at(0.), at(e)], &[(0., 0.)]) };
         let mut d = Document::new("t");
         let s = sk(&mut d, s);
-        x(&mut d, Extra::SheetBase { sketch: s, thickness: 0.8, radius: 1., k: 0.5, depth: 300., mid_plane: false, reverse });
+        x(&mut d, Extra::SheetBase { sketch: s, thickness: 0.8, radius: 1., k: 0.5, depth: 300., mid_plane: false, reverse, allow: Default::default() });
         let o = out(&d); assert_eq!(o.solid_count, 1);
         let outer = size(&o); near(outer.x, if reverse { 151.6 } else { 150. }, 0.05); near(outer.z, 300., 1e-3);
         let f = flat(&d); let z = size(&f);
@@ -404,7 +404,7 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         let mut d = Document::new("t");
         let p = |a: f64| (r * a.cos(), r * a.sin());
         let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: arcs(&[p(g), p(-g)], &[(0., 0.)]) });
-        x(&mut d, Extra::SheetBase { sketch: s, thickness: 1., radius: 1., k: 0.44, depth: l, mid_plane: false, reverse });
+        x(&mut d, Extra::SheetBase { sketch: s, thickness: 1., radius: 1., k: 0.44, depth: l, mid_plane: false, reverse, allow: Default::default() });
         let mut k = Kernel::new();
         let whole = { let o = k.rebuild(&d, None); assert!(o.errors.is_empty()); o.volume };
         let c = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: circle(0., l / 2., h / 2.) });
@@ -450,10 +450,133 @@ fn flat(d: &Document) -> BuildOutput { let mut d = d.clone(); x(&mut d, Extra::F
         let s = sk(&mut d, rect(0., 0., 80., 50.));
         x(&mut d, base(s));
         let e = edge(&out(&d), DVec3::new(80., 25., 2.));
-        x(&mut d, Extra::Hem { edges: vec![e], open, length: 10., gap: 1., place: FlangePlace::BendOutside, reverse: false });
+        x(&mut d, Extra::Hem { edges: vec![e], open, length: 10., gap: 1., place: FlangePlace::BendOutside, reverse: false, how: Default::default() });
         let o = out(&d);
         assert_eq!(o.solid_count, 1);
         let l = 10. - (r + 2.);
         near(o.volume, 80. * 50. * 2. + 50. * (l * 2. + PI * ((r + 2f64).powi(2) - r * r) / 2.), 1e-2);
     }
+}
+/// Tear drop and rolled hems; where a flange's length is measured from; and
+/// the shapes of its relief.
+#[test] fn hem_kinds_and_flange_options() {
+    let plate = || { let mut d = Document::new("t"); let s = sk(&mut d, rect(0., 0., 80., 50.)); x(&mut d, base(s)); let e = edge(&out(&d), DVec3::new(80., 25., 2.)); (d, e) };
+    let bare = 80. * 50. * 2.;
+    let bend = |r: f64, deg: f64| f64::to_radians(deg) / 2. * ((r + 2.) * (r + 2.) - r * r);
+    for (kind, angle_deg, long) in [(HemKind::TearDrop, 225., 6.), (HemKind::Rolled, 270., 0.02)] {
+        let (mut d, e) = plate();
+        x(&mut d, Extra::Hem { edges: vec![e], open: false, length: 6., gap: 1., place: FlangePlace::BendOutside, reverse: false, how: HemHow { kind, angle_deg, radius: 3. } });
+        let o = out(&d);
+        assert_eq!(o.solid_count, 1);
+        near(o.volume, bare + 50. * (long * 2. + bend(3., angle_deg)), 1e-2);
+        x(&mut d, Extra::FlatPattern {});
+        near(out(&d).volume, bare + 50. * 2. * (long + f64::to_radians(angle_deg) * 4.), 1e-2);
+    }
+    let made = |start: f64, relief: bool, how: FlangeHow| {
+        let (mut d, e) = plate();
+        x(&mut d, Extra::EdgeFlange { edges: vec![e], length: 25., angle_deg: 90., radius: None, place: FlangePlace::MaterialInside, start, end: start, reverse: false, miter: None, relief, corner: 0., how });
+        let o = out(&d);
+        assert_eq!(o.solid_count, 1);
+        o.volume
+    };
+    for (measure, off) in [(FlangeMeasure::OuterVirtualSharp, 5.), (FlangeMeasure::InnerVirtualSharp, 3.), (FlangeMeasure::TangentBend, 0.)] {
+        near(made(0., false, FlangeHow { measure, ..Default::default() }), bare + 50. * ((25. - off - 5.) * 2. + bend(3., 90.)), 1e-3);
+    }
+    // Ten short of both ends: a notch beside each, as wide as deep.
+    let none = made(10., false, Default::default());
+    let square = none - made(10., true, FlangeHow { ratio: 1., ..Default::default() });
+    let round = none - made(10., true, FlangeHow { ratio: 1., relief: ReliefShape::Obround, ..Default::default() });
+    let tear = none - made(10., true, FlangeHow { relief: ReliefShape::Tear, ..Default::default() });
+    // 2 wide, and from 2 inside of the bend (which begins 5 in) to the edge.
+    near(square, 2. * 2. * (5. + 2.) * 2., 1e-3);
+    near(round - square, 2. * (PI / 2.) * 2., 1e-3);
+    assert!(tear > 0. && tear < 2., "{tear}");
+}
+
+fn meshed(o: &BuildOutput) -> f64 {
+    let p = |i: u32| { let q = o.mesh.positions[i as usize]; DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64) };
+    o.mesh.indices.chunks(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.).sum()
+}
+
+/// Unfold, a cut across the bend, Fold: the hole goes round the bend. (With
+/// a K-factor of one half a bend has as much material as its flat.)
+#[test] fn unfold_cut_and_fold() {
+    let l = PI / 2. * 4.;
+    let cut = |d: &mut Document, s: Sketch| { let h = sk(d, s); d.add_feature(FeatureKind::Extrude { sketch: h, cut: true, params: ExtrudeParams { end: EndCondition::ThroughAllBoth, ..Default::default() } }) };
+    let round = |x: f64, y: f64, r: f64| { let mut s = Sketch::new(); let c = s.add_point(v(x, y)); s.add_entity(EntityKind::Circle { center: c, radius: r }, false); s };
+    for reverse in [false, true] {
+        for (shape, area) in [(round(100. + l / 2., 30., 2.), PI * 4.), (round(100. + l / 2., 30., 8.), PI * 64.), (rect(101., -5., 104., 6.), 3. * 6.), (round(103., 30., 3.), PI * 9.), (round(97., 30., 3.), PI * 9.), (rect(80., 20., 115., 30.), 35. * 10.)] {
+            let mut d = Document::new("t");
+            let s = sk(&mut d, rect(0., 0., 100., 60.));
+            x(&mut d, base(s));
+            let e = edge(&out(&d), DVec3::new(100., 30., 2.));
+            x(&mut d, flange(vec![e], FlangePlace::BendOutside, 90., reverse));
+            let e = edge(&out(&d), DVec3::new(0., 30., 2.));
+            x(&mut d, flange(vec![e], FlangePlace::BendOutside, 60., reverse));
+            let folded = out(&d);
+            // One bend alone, by its round face; the other stays bent.
+            let bend = folded.faces.iter().filter(|f| f.radius.is_some_and(|r| (r - 3.).abs() < 1e-6)).max_by(|a, b| a.center.x.total_cmp(&b.center.x)).unwrap().face_ref();
+            let u = x(&mut d, Extra::Unfold { fixed: None, bends: vec![bend] });
+            let flat = out(&d);
+            near(flat.volume, folded.volume, 1e-3);
+            near(size(&flat).x - size(&folded).x, l + 20. - 5., 1e-3);
+            cut(&mut d, shape);
+            let holed = out(&d);
+            near(flat.volume - holed.volume, area * 2., 1e-2);
+            x(&mut d, Extra::Fold { fixed: None });
+            let again = out(&d);
+            assert_eq!(again.solid_count, 1);
+            // (By the mesh: the exact integral over round faces trimmed by
+            // splines is a little off.)
+            assert!((meshed(&again) - meshed(&holed)).abs() < 1.5 + area * 0.01, "{area} {reverse}: {} and {}", meshed(&again), meshed(&holed));
+            assert!((size(&again) - size(&folded)).length() < 1e-3);
+            // And its flat pattern is the same with the hole in it.
+            x(&mut d, Extra::FlatPattern {});
+            near(meshed(&out(&d)), meshed(&holed), 1.5 + area * 0.01);
+            d.features.pop();
+            // All of the bends, the flange staying where it is.
+            let side = folded.faces.iter().filter(|f| f.planar && f.normal.x > 0.99).max_by(|a, b| a.area.total_cmp(&b.area)).unwrap().face_ref();
+            d.get_mut(u).unwrap().kind = FeatureKind::Extra(Extra::Unfold { fixed: Some(side), bends: vec![] });
+            d.features.truncate(d.features.iter().position(|f| f.id == u).unwrap() + 1);
+            let flat = out(&d);
+            near(flat.volume, folded.volume, 1e-3);
+            near(size(&flat).x, 2., 1e-3);
+        }
+    }
+    // Nothing is flat: there is nothing to fold.
+    let mut d = Document::new("t");
+    let s = sk(&mut d, rect(0., 0., 100., 60.));
+    x(&mut d, base(s));
+    let f = x(&mut d, Extra::Fold { fixed: None });
+    assert!(Kernel::new().rebuild(&d, None).errors.iter().any(|e| *e.0 == f));
+}
+
+/// Bends by their allowance or deduction, and the two other flange positions.
+#[test] fn bend_allowance_and_more_positions() {
+    let long = |allow: BendAllow| {
+        let mut d = Document::new("t");
+        let s = sk(&mut d, rect(0., 0., 100., 60.));
+        x(&mut d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false, allow });
+        let e = edge(&out(&d), DVec3::new(100., 30., 2.));
+        x(&mut d, flange(vec![e], FlangePlace::BendOutside, 90., false));
+        x(&mut d, Extra::FlatPattern {});
+        size(&out(&d)).x
+    };
+    near(long(BendAllow::KFactor), 100. + PI / 2. * 4. + 20., 1e-3);
+    near(long(BendAllow::Allowance(7.)), 100. + 7. + 20., 1e-3);
+    // Both sides to the outer sharp are 105 and 25 long, less the deduction.
+    near(long(BendAllow::Deduction(4.)), 105. + 25. - 4., 1e-3);
+    let wide = |place: FlangePlace, angle: f64| {
+        let mut d = Document::new("t");
+        let s = sk(&mut d, rect(0., 0., 100., 60.));
+        x(&mut d, base(s));
+        let e = edge(&out(&d), DVec3::new(100., 30., 2.));
+        x(&mut d, flange(vec![e], place, angle, false));
+        let o = out(&d);
+        o.faces.iter().filter(|f| f.radius.is_some_and(|r| (r - 5.).abs() < 1e-6)).count()
+            + if (size(&o).x - 100.).abs() < 0.03 { 10 } else { 0 }
+    };
+    // The outside touches the plane of the old edge.
+    assert_eq!(wide(FlangePlace::TangentToBend, 120.), 11);
+    assert_eq!(wide(FlangePlace::VirtualSharp, 90.), 11);
 }

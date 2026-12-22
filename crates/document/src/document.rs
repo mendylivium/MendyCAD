@@ -142,6 +142,12 @@ pub enum EndCondition {
     MidPlane,
     UpToSurface,
     UpToVertex,
+    /// As far as the first faces ahead that stop all of the profile.
+    UpToNext,
+    /// As far as a body.
+    UpToBody,
+    /// Through all to both sides of the sketch.
+    ThroughAllBoth,
 }
 
 /// Target of an Up To end condition.
@@ -149,6 +155,43 @@ pub enum EndCondition {
 pub enum UpTo {
     Surface(PlaneRef),
     Vertex(EdgeRef, crate::sketch::EdgeSpot),
+    Body(BodyMark),
+}
+
+/// From: what an extrusion begins at.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FromKind {
+    #[default]
+    SketchPlane,
+    Surface,
+    Vertex,
+    Offset,
+}
+
+/// What else a sweep can do.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SweepMore {
+    /// Circular Profile: a circle of this diameter along the path, instead
+    /// of a sketch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<f64>,
+    /// Profile Orientation: Keep Normal Constant, rather than Follow Path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_normal: bool,
+    /// Profile Twist: Specify Twist Value, over all of the path.
+    #[serde(default)]
+    pub twist_deg: f64,
+    /// Guide Curves: the profile turns and grows to stay on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<FeatureId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thin: Option<Thin>,
+}
+
+impl SweepMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Thin Feature: a wall instead of a solid.
@@ -167,6 +210,9 @@ impl EndCondition {
             EndCondition::MidPlane => "Mid Plane",
             EndCondition::UpToSurface => "Up To Surface",
             EndCondition::UpToVertex => "Up To Vertex",
+            EndCondition::UpToNext => "Up To Next",
+            EndCondition::UpToBody => "Up To Body",
+            EndCondition::ThroughAllBoth => "Through All - Both",
         }
     }
 }
@@ -202,15 +248,39 @@ pub struct ExtrudeParams {
     /// the whole sketch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contours: Vec<[f64; 2]>,
+    /// From: a plane, a flat face or a vertex the extrusion begins at,
+    /// instead of the sketch plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<UpTo>,
+    /// Where Direction 2 ends, if at a surface or a vertex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to2: Option<UpTo>,
+    /// Cap ends of a thin feature: how thick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<f64>,
+    /// Which of these was chosen, before anything is picked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_as: Option<FromKind>,
 }
 
 fn yes() -> bool {
     true
 }
 
+impl ExtrudeParams {
+    pub fn from_kind(&self) -> FromKind {
+        self.from_as.unwrap_or(match self.from {
+            Some(UpTo::Vertex(..)) => FromKind::Vertex,
+            Some(_) => FromKind::Surface,
+            None if self.start_offset != 0.0 => FromKind::Offset,
+            None => FromKind::SketchPlane,
+        })
+    }
+}
+
 impl Default for ExtrudeParams {
     fn default() -> Self {
-        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0, contours: vec![] }
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0, contours: vec![], from: None, up_to2: None, cap: None, from_as: None }
     }
 }
 
@@ -274,6 +344,8 @@ pub enum ChamferKind {
     AngleDistance,
     /// A distance on each face.
     DistanceDistance,
+    /// The corner where three edges meet cut off, a distance along each.
+    Vertex,
 }
 
 /// Chamfer types of SolidWorks.
@@ -285,6 +357,20 @@ pub struct ChamferMore {
     pub second: f64,
     /// The distance is measured on the other face.
     pub flip: bool,
+    /// Distance 3, and the vertex (an edge, near its end), for a corner.
+    #[serde(default)]
+    pub third: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex: Option<(EdgeRef, crate::sketch::EdgeSpot)>,
+}
+
+/// What an angle of a revolve goes up to, instead of a value.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RevolveEnd {
+    #[default]
+    Blind,
+    UpToVertex,
+    UpToSurface,
 }
 
 impl ChamferMore {
@@ -302,6 +388,10 @@ pub enum LoftEndKind {
     /// Square to the profile's plane. At a point profile: rounded, the
     /// surface leaving the point in its plane, like a dome.
     NormalToProfile,
+    /// Along a line, an edge or an axis.
+    DirectionVector,
+    /// On from the faces of the body that the profile's edges lie on.
+    TangencyToFace,
 }
 
 /// A start or end constraint of a loft.
@@ -313,6 +403,17 @@ pub struct LoftEnd {
     /// usual).
     #[serde(default = "one")]
     pub length: f64,
+    /// Normal To Profile and Direction Vector: opening out (or in, below
+    /// zero) by this angle.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub draft_deg: f64,
+    /// Direction Vector: which way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<AxisRef>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 fn one() -> f64 {
@@ -321,7 +422,7 @@ fn one() -> f64 {
 
 impl Default for LoftEnd {
     fn default() -> Self {
-        Self { kind: LoftEndKind::None, length: 1.0 }
+        Self { kind: LoftEndKind::None, length: 1.0, draft_deg: 0.0, along: None }
     }
 }
 
@@ -343,6 +444,9 @@ pub struct LoftMore {
     /// Thin Feature: a wall of this thickness instead of a solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thin: Option<LoftThin>,
+    /// Close loft: from the last profile on to the first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
 }
 
 /// The wall of a thin loft.
@@ -391,9 +495,58 @@ pub struct PatternMore {
     /// Circular: Direction 2, the other way round the axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round2: Option<Round2>,
+    /// Geometry pattern is off: features that end at a surface or a vertex
+    /// are built again at each instance, to end there. (Else, and always
+    /// before there was a choice, every instance is a copy of the seed.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solve: bool,
+    /// Propagate visual properties: the instances look as the seed does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visual: bool,
+    /// Vary sketch: Direction 1 is this dimension of the seed's sketch, which
+    /// grows by the spacing, the sketch being solved again for each instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vary: Option<crate::equation::DimKey>,
+    /// Instances to Vary: how much the spacing grows from one instance to the
+    /// next (in degrees round an axis), for Direction 1 and 2.
+    #[serde(default, skip_serializing_if = "no_growth")]
+    pub grow: [f64; 2],
+    /// And how much dimensions of the seed grow, in each direction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dims: Vec<(crate::equation::DimKey, [f64; 2])>,
+}
+
+fn no_growth(g: &[f64; 2]) -> bool {
+    *g == [0.0; 2]
+}
+
+/// The second plane of a Mirror, and its options. (Merge solids is in the
+/// feature's scope.)
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct MirrorMore {
+    /// Secondary Mirror Face/Plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<PlaneRef>,
+    /// Mirror seed only: the second plane does not mirror what the first made.
+    #[serde(default)]
+    pub seed_only: bool,
+    /// Propagate visual properties.
+    #[serde(default)]
+    pub visual: bool,
+}
+
+impl MirrorMore {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl PatternMore {
+    /// What a pattern made now begins with.
+    pub fn new() -> Self {
+        PatternMore { solve: true, visual: true, ..Default::default() }
+    }
+
     pub fn is_plain(&self) -> bool {
         *self == Self::default()
     }
@@ -440,6 +593,11 @@ pub struct RevolveMore {
     /// Selected Contours, as in Extrude.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contours: Vec<[f64; 2]>,
+    /// Up To Vertex or Surface, for Direction 1 and 2.
+    #[serde(default)]
+    pub ends: [RevolveEnd; 2],
+    #[serde(default)]
+    pub up_to: [Option<UpTo>; 2],
 }
 
 impl RevolveMore {
@@ -474,6 +632,17 @@ pub struct HoleParams {
     /// How loosely a screw fits (ISO 273): 0 close, 1 normal, 2 loose.
     #[serde(default = "normal_fit")]
     pub fit: u8,
+    /// Up To Next: only through the first wall, instead of all of them.
+    #[serde(default)]
+    pub up_to_next: bool,
+    /// Head clearance of a counterbore: so much deeper.
+    #[serde(default)]
+    pub head_clearance: f64,
+    /// Near side and far side countersinks: diameter and angle.
+    #[serde(default)]
+    pub near_csk: Option<[f64; 2]>,
+    #[serde(default)]
+    pub far_csk: Option<[f64; 2]>,
     /// A plain hole drilled for a tap, not to let a screw through.
     #[serde(default)]
     pub tapped: bool,
@@ -492,7 +661,7 @@ fn normal_fit() -> u8 {
 
 impl Default for HoleParams {
     fn default() -> Self {
-        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false, thread_depth: 0.0, inch: false }
+        Self { kind: HoleType::Simple, diameter: 6.6, depth: 10.0, through_all: true, cbore_diameter: 11.0, cbore_depth: 6.4, csk_diameter: 13.0, csk_angle_deg: 90.0, drill_tip: false, size: "M6".into(), fit: 1, tapped: false, thread_depth: 0.0, inch: false, up_to_next: false, head_clearance: 0.0, near_csk: None, far_csk: None }
     }
 }
 
@@ -608,12 +777,18 @@ pub enum FeatureKind {
         faces: Vec<FaceRef>,
         #[serde(default)]
         outward: bool,
+        /// Multi-thickness Faces, each with the thickness of its wall.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        thick: Vec<(FaceRef, f64)>,
     },
     Extra(crate::extra::Extra),
     /// Helix on the circle of a sketch, for sweeping along.
     Helix { sketch: FeatureId, pitch: f64, revolutions: f64, start_deg: f64, reverse: bool, clockwise: bool },
     /// A profile swept along a sketch or a helix.
-    Sweep { profile: FeatureId, path: FeatureId, cut: bool },
+    Sweep { profile: FeatureId, path: FeatureId, cut: bool,
+        #[serde(default, skip_serializing_if = "SweepMore::is_plain")]
+        more: SweepMore,
+    },
     /// Solid through several profiles.
     Loft {
         sketches: Vec<FeatureId>,
@@ -637,6 +812,8 @@ pub enum FeatureKind {
         /// Bodies to Mirror: these as they are, besides the features.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bodies: Vec<BodyMark>,
+        #[serde(default, skip_serializing_if = "MirrorMore::is_plain")]
+        more: MirrorMore,
     },
     LinearPattern {
         features: Vec<FeatureId>,
@@ -707,8 +884,11 @@ impl FeatureKind {
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
             FeatureKind::Helix { sketch, .. } => vec![*sketch],
-            FeatureKind::Sweep { profile, path, .. } => vec![*profile, *path],
-            FeatureKind::Loft { sketches, more, .. } => sketches.iter().chain(&more.guides).chain(&more.centerline).copied().collect(),
+            FeatureKind::Sweep { profile, path, more, .. } => [Some(*profile).filter(|_| more.circle.is_none()), Some(*path)].into_iter().flatten().chain(more.guides.iter().copied()).collect(),
+            FeatureKind::Loft { sketches, more, .. } => {
+                let along = [more.start.along, more.end.along].into_iter().filter_map(|a| if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = a { Some(id) } else { None });
+                sketches.iter().chain(&more.guides).chain(&more.centerline).copied().chain(along).collect()
+            }
             FeatureKind::Extra(e) => e.inputs(),
             _ => self.sketch_input().into_iter().collect(),
         }
@@ -869,6 +1049,10 @@ pub struct Document {
     /// shown under one name. Nothing to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<Folder>,
+    /// The features made or changed last, the latest first (the History
+    /// folder of the tree). Nothing to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<FeatureId>,
 }
 
 /// A folder of the tree, as SolidWorks' Add to New Folder makes.
@@ -910,7 +1094,7 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![], recent: vec![] }
     }
 
     /// The folder a feature is in.
@@ -1159,6 +1343,43 @@ impl Document {
     }
 
     /// Number of features currently active (not rolled back).
+    /// Puts what is new or no longer as it `was` at the top of `recent`. (To
+    /// ask twice about the same edit changes nothing.)
+    pub fn note_recent(&mut self, was: &Document) {
+        let changed: Vec<FeatureId> = self.features.iter().filter(|f| was.get(f.id) != Some(f)).map(|f| f.id).collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.touch_recent(&changed);
+    }
+
+    /// Puts these at the top of `recent`, the last of them first.
+    pub fn touch_recent(&mut self, changed: &[FeatureId]) {
+        let there: Vec<FeatureId> = self.features.iter().map(|f| f.id).collect();
+        self.recent.retain(|id| !changed.contains(id) && there.contains(id));
+        for id in changed {
+            self.recent.insert(0, *id);
+        }
+        self.recent.truncate(20);
+    }
+
+    /// The feature, and the patterns and mirrors that carry its appearance on
+    /// to what they make of it (Propagate visual properties).
+    pub fn looks_with(&self, id: FeatureId) -> Vec<FeatureId> {
+        let mut out = vec![id];
+        for f in &self.features {
+            let on = match &f.kind {
+                FeatureKind::LinearPattern { features, more, .. } | FeatureKind::CircularPattern { features, more, .. } if more.visual => features,
+                FeatureKind::Mirror { features, more, .. } if more.visual => features,
+                _ => continue,
+            };
+            if on.iter().any(|x| out.contains(x)) {
+                out.push(f.id);
+            }
+        }
+        out
+    }
+
     pub fn active_len(&self) -> usize {
         self.rollback.unwrap_or(self.features.len()).min(self.features.len())
     }

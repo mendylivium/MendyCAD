@@ -202,7 +202,7 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
     let (c, a, b) = (s.add_point(v(0., 0.)), s.add_point(v(20., 0.)), s.add_point(v(0., 20.)));
     s.add_entity(EntityKind::Arc { center: c, start: a, end: b }, false);
     let i = on(&mut d, StdPlane::Front, 0., s);
-    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 30., mid_plane: false, reverse: false, second: false, depth2: 0. }));
+    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 30., mid_plane: false, reverse: false, second: false, depth2: 0., cap: false }));
     let o = out(&d);
     let h = 20. / 2f64.sqrt();
     for (p, want) in [(DVec3::new(h, h, 30.), PI * 10. * 36.), (DVec3::new(20., 0., 15.), (PI * 10. + 6.) * 30.)] {
@@ -243,7 +243,7 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
             let mut d = Document::new("t"); base(&mut d);
             let m = sheets(&out(&d));
             let l = on(&mut d, StdPlane::Top, 0., poly(&[v(10., -20.), v(10., 20.)], false));
-            d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: l, depth: 40., mid_plane: true, reverse: false, second: false, depth2: 0. }));
+            d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: l, depth: 40., mid_plane: true, reverse: false, second: false, depth2: 0., cap: false }));
             let o = out(&d);
             let t: Vec<BodyMark> = sheets(&o).into_iter().filter(|b| (b.center.x - 10.).abs() < 1e-6).collect();
             surf(&mut d, SurfOp::Trim, |s| { s.bodies = m; s.tools = t; s.flip = flip; s.option = both; s.merge = both });
@@ -272,7 +272,7 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
         let mut d = Document::new("t");
         cube(&mut d, 40., 30., 20.);
         let i = on(&mut d, StdPlane::Front, 0., spline(&[v(-10., 10.), v(20., 20.), v(50., 10.)]));
-        d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 60., mid_plane: true, reverse: false, second: false, depth2: 0. }));
+        d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 60., mid_plane: true, reverse: false, second: false, depth2: 0., cap: false }));
         let m = sheets(&out(&d));
         surf(&mut d, SurfOp::CutWith, |s| { s.tools = m; s.flip = flip });
         let o = out(&d);
@@ -309,7 +309,7 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
         let mut d = Document::new("t"); cube(&mut d, 40., 30., 20.);
         let top = face(&out(&d), DVec3::Z);
         let i = on(&mut d, StdPlane::Top, 0., spline(&[v(-10., -z), v(20., -z - 4.), v(50., -z)]));
-        d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 100., mid_plane: true, reverse: false, second: false, depth2: 0. }));
+        d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 100., mid_plane: true, reverse: false, second: false, depth2: 0., cap: false }));
         let m = sheets(&out(&d));
         surf(&mut d, SurfOp::ReplaceFace, |s| { s.faces = vec![top]; s.tools = m });
         let o = out(&d);
@@ -337,4 +337,68 @@ fn plate(d: &mut Document, z: f64, s: Sketch) -> FeatureId { let i = on(d, StdPl
     assert!(!top.is_empty(), "{:?}", o.edges.iter().map(|e| e.edge_ref()).collect::<Vec<_>>());
     surf(&mut d, SurfOp::Radiate, |s| { s.edges = top; s.value = 5.; s.plane = Some(PlaneRef::Std(StdPlane::Front)) });
     near(area(&out(&d)) - area(&o), PI * (225. - 100.), 0.5);
+}
+
+/// Extend up to a point or a surface, Trim that keeps every piece, and a
+/// surface extruded with its ends capped.
+#[test] fn surface_end_conditions() {
+    let line = |a: DVec2, b: DVec2| poly(&[a, b], false);
+    let wall = |d: &mut Document, s: Sketch| { let i = on(d, StdPlane::Front, 0., s); d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 40., mid_plane: true, reverse: false, second: false, depth2: 0., cap: false })) };
+    for linear in [false, true] {
+        let mut d = Document::new("t");
+        plate(&mut d, 0., rect(0., 0., 40., 30.));
+        let e = edge(&out(&d), DVec3::new(20., 0., 0.));
+        let mut t = d.clone();
+        surf(&mut t, SurfOp::Extend, |s| { s.edges = vec![e]; s.option = linear; s.mode = 2; s.point = Some(PointRef::At(DVec3::new(20., -7., 0.))) });
+        near(area(&out(&t)), 40. * 37., 0.01);
+        // To a plane, and to a wall that stands askew.
+        let mut t = d.clone();
+        let p = t.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 12., flip: true });
+        surf(&mut t, SurfOp::Extend, |s| { s.edges = vec![e]; s.option = linear; s.mode = 3; s.plane = Some(PlaneRef::Feature(p)) });
+        near(area(&out(&t)), 40. * 42., 0.01);
+        let mut t = d.clone();
+        wall(&mut t, line(v(-10., -5.), v(60., -20.)));
+        let o = out(&t);
+        let m = sheets(&o).into_iter().max_by(|a, b| b.center.y.total_cmp(&a.center.y)).unwrap();
+        surf(&mut t, SurfOp::Extend, |s| { s.edges = vec![e]; s.option = linear; s.mode = 3; s.tools = vec![m] });
+        let long = 40. * (70f64 * 70. + 15. * 15.).sqrt();
+        near(area(&out(&t)) - long, 40. * 30. + 40. * (5. + 15. / 70. * 30.), 0.01);
+        // It cannot be reached.
+        let mut t = d.clone();
+        surf(&mut t, SurfOp::Extend, |s| { s.edges = vec![e]; s.option = linear; s.mode = 3; s.plane = Some(PlaneRef::Std(StdPlane::Front)) });
+        fails(&t);
+    }
+    // Round a cylinder to a point on it, 30 degrees on.
+    let mut d = Document::new("t");
+    let mut s = Sketch::new();
+    let (c, a, b) = (s.add_point(v(0., 0.)), s.add_point(v(20., 0.)), s.add_point(v(0., 20.)));
+    s.add_entity(EntityKind::Arc { center: c, start: a, end: b }, false);
+    let i = on(&mut d, StdPlane::Front, 0., s);
+    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 30., mid_plane: false, reverse: false, second: false, depth2: 0., cap: false }));
+    let e = edge(&out(&d), DVec3::new(20., 0., 15.));
+    let q = -PI / 6.;
+    surf(&mut d, SurfOp::Extend, |s| { s.edges = vec![e]; s.mode = 2; s.point = Some(PointRef::At(DVec3::new(20. * q.cos(), 20. * q.sin(), 10.))) });
+    near(area(&out(&d)), 30. * 20. * (PI / 2. + PI / 6.), 0.1);
+    // Both pieces stay.
+    let mut d = Document::new("t");
+    plate(&mut d, 0., rect(-30., -20., 30., 20.));
+    let m = sheets(&out(&d));
+    surf(&mut d, SurfOp::Trim, |s| { s.bodies = m; s.plane = Some(PlaneRef::Std(StdPlane::Right)); s.mode = 2 });
+    let o = out(&d);
+    near(area(&o), 2400., 0.01);
+    assert_eq!(o.bodies.len(), 2);
+    // Caps: a solid, with the hole in it. An open contour has no ends to close.
+    let mut d = Document::new("t");
+    let mut s = rect(0., 0., 40., 30.);
+    let c = s.add_point(v(20., 15.));
+    s.add_entity(EntityKind::Circle { center: c, radius: 5. }, false);
+    let i = on(&mut d, StdPlane::Front, 0., s);
+    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 10., mid_plane: false, reverse: false, second: false, depth2: 0., cap: true }));
+    let o = out(&d);
+    near(o.volume, (1200. - PI * 25.) * 10., 1e-3);
+    assert!(o.bodies.iter().all(|b| !b.surface));
+    let mut d = Document::new("t");
+    let i = on(&mut d, StdPlane::Front, 0., line(v(0., 0.), v(10., 0.)));
+    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch: i, depth: 10., mid_plane: false, reverse: false, second: false, depth2: 0., cap: true }));
+    fails(&d);
 }

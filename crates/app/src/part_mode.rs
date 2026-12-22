@@ -42,6 +42,11 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         }
         return;
     }
+    // On a dimension shown on the model: it, not what is behind it.
+    if cad.tags.hot.is_some() {
+        cad.hover = None;
+        return;
+    }
     // Areas of the sketch for Selected Contours take the pointer first.
     if crate::contours::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left)) {
         cad.hover = None;

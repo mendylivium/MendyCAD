@@ -19,11 +19,13 @@ static LAST: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
 const REFS: &[&str] = &[
     "sketch", "sketches", "sketches2", "profile", "path", "curve", "centerline", "guides", "features", "feature", "from", "to", "plane", "axis", "base", "edge_axis", "dir", "tool", "tools", "edges",
     "edge", "faces", "face", "bodies", "body", "remove", "up_to", "contours", "id", "target", "neutral", "along", "ring", "refs", "line", "start_line", "boundary", "keep", "at", "center", "point",
-    "points", "near", "origin", "normal", "mid",
+    "points", "near", "origin", "normal", "mid", "onto", "up_to2", "thick", "second", "vary", "recent",
+    // Seldom meant again.
+    "twist_deg", "vertex", "near_csk", "far_csk",
 ];
 
 /// Choices that need something picked with them.
-const PICKED: &[&str] = &["UpToSurface", "UpToVertex"];
+const PICKED: &[&str] = &["UpToSurface", "UpToVertex", "UpToBody", "Vertex"];
 
 fn key(cmd: CadCmd) -> String {
     format!("{cmd:?}")

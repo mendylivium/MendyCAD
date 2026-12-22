@@ -105,7 +105,7 @@ fn vol(d: &Document, want: f64, tol: f64) {
     s.add_line(ORIGIN, e, false);
     // Top plane: local +y is world -z
     let b = sk(&mut d, s, PlaneRef::Std(StdPlane::Top));
-    d.add_feature(FeatureKind::Sweep { profile: a, path: b, cut: false });
+    d.add_feature(FeatureKind::Sweep { profile: a, path: b, cut: false, more: Default::default() });
     vol(&d, 9. * PI * 25., 0.1);
 
     let mut d = Document::new("t");
@@ -113,7 +113,7 @@ fn vol(d: &Document, want: f64, tol: f64) {
     let h = d.add_feature(FeatureKind::Helix { sketch: c, pitch: 10., revolutions: 3., start_deg: 0., reverse: false, clockwise: false });
     // Profile where the helix starts, on a plane through the axis.
     let p = sk(&mut d, circle(v(20., 0.), 2.), PlaneRef::Std(StdPlane::Top));
-    d.add_feature(FeatureKind::Sweep { profile: p, path: h, cut: false });
+    d.add_feature(FeatureKind::Sweep { profile: p, path: h, cut: false, more: Default::default() });
     let o = Kernel::new().rebuild(&d, None);
     assert!(o.errors.is_empty(), "{:?}", o.errors);
     // One edge a turn: one long edge is approximated too loosely for booleans.

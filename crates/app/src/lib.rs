@@ -3,6 +3,7 @@
 mod assembly;
 mod bodies;
 mod camera;
+mod choice;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod commands;
@@ -10,6 +11,8 @@ mod compact;
 mod config_ui;
 mod contours;
 mod cursor;
+mod dim_tags;
+mod history;
 mod donate;
 mod drawing;
 mod equations_ui;
@@ -30,6 +33,7 @@ pub mod ai;
 #[cfg(not(target_arch = "wasm32"))]
 mod updater;
 mod part_mode;
+mod pattern_ui;
 mod perf;
 mod preview;
 pub mod platform;
@@ -437,7 +441,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
                 title => {
                     use mendy_document::extra::ExtraKind as X;
                     use state::CadCmd as C;
-                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove, X::MoveFace, X::ProjectedCurve, X::Dome, X::TabSlot, X::SweptFlange, X::ClosedCorner, X::ConvertSheet, X::TablePattern, X::VariablePattern, X::Cavity, X::CurveRefs, X::Composite, X::BoundaryBoss, X::BoundaryCut, X::Intersect, X::Hem, X::InsertPart, X::WeldBead].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
+                    let extras = [X::Combine, X::DeleteBody, X::Scale, X::Rib, X::Thread, X::SketchPattern, X::CurvePattern, X::Axis, X::PlaneAngle, X::PlaneMid, X::PlaneNormal, X::Curve, X::TaperHelix, X::FillPattern, X::Wrap, X::Indent, X::SurfaceExtrude, X::DeleteFace, X::Thicken, X::SheetBase, X::EdgeFlange, X::SketchedBend, X::MiterFlange, X::Jog, X::Form, X::LoftedBend, X::Flex, X::Draft, X::SplitLine, X::RefPoint, X::PlaneThrough, X::CoordSys, X::Member, X::TrimExtend, X::Gusset, X::EndCap, X::Sketch3d, X::MountingBoss, X::SnapHook, X::Vent, X::LipGroove, X::MoveFace, X::ProjectedCurve, X::Dome, X::TabSlot, X::SweptFlange, X::ClosedCorner, X::Unfold, X::Fold, X::ConvertSheet, X::TablePattern, X::VariablePattern, X::Cavity, X::CurveRefs, X::Composite, X::BoundaryBoss, X::BoundaryCut, X::Intersect, X::Hem, X::InsertPart, X::WeldBead].into_iter().chain(mendy_document::extra::SurfOp::ALL.map(X::Surf)).map(C::Extra);
                     [C::RevolveBoss, C::RevolveCut, C::Chamfer, C::Shell, C::Split, C::CopyBody, C::Helix, C::SweepBoss, C::SweepCut, C::LoftBoss, C::LoftCut, C::HoleWizard, C::Mirror, C::LinearPattern, C::CircularPattern, C::RefPlane].into_iter().chain(extras).find(|c| c.title() == title)
                 }
             };

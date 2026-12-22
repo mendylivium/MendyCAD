@@ -54,7 +54,7 @@ fn near3(a: DVec3, b: DVec3) {
 fn draft_tapers_the_sides() {
     let mut d = block();
     let sides = vec![face(p(0., 10., 5.), -DVec3::X), face(p(40., 10., 5.), DVec3::X), face(p(20., 0., 5.), -DVec3::Y), face(p(20., 20., 5.), DVec3::Y)];
-    let id = d.add_feature(FeatureKind::Extra(Extra::Draft { neutral: Some(front()), faces: sides.clone(), angle_deg: 5.0, reverse: false }));
+    let id = d.add_feature(FeatureKind::Extra(Extra::Draft { neutral: Some(front()), faces: sides.clone(), angle_deg: 5.0, reverse: false, how: Default::default() }));
     let o = out(&d);
     // Each side turns about its bottom edge: the body is a frustum.
     let t = 10.0 * 5f64.to_radians().tan();
@@ -71,7 +71,7 @@ fn draft_tapers_the_sides() {
     near(r.volume + o.volume, smaller + larger, 2.0);
     // Faces that the neutral plane does not cross the way a draft needs.
     let mut bad = block();
-    bad.add_feature(FeatureKind::Extra(Extra::Draft { neutral: Some(front()), faces: vec![face(p(20., 10., 10.), DVec3::Z)], angle_deg: 5.0, reverse: false }));
+    bad.add_feature(FeatureKind::Extra(Extra::Draft { neutral: Some(front()), faces: vec![face(p(20., 10., 10.), DVec3::Z)], angle_deg: 5.0, reverse: false, how: Default::default() }));
     assert!(!Kernel::new().rebuild(&bad, None).errors.is_empty());
 }
 

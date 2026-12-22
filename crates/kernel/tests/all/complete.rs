@@ -141,7 +141,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let r = sk(&mut d, s);
     let ok = [false, true].into_iter().find(|flip| {
         let mut t = d.clone();
-        t.add_feature(FeatureKind::Extra(Extra::Rib { sketch: r, thickness: 4., flip: *flip }));
+        t.add_feature(FeatureKind::Extra(Extra::Rib { sketch: r, thickness: 4., flip: *flip, how: Default::default() }));
         let o = Kernel::new().rebuild(&t, None);
         o.errors.is_empty() && (o.volume - base - 200. * 4.).abs() < 1e-2
     });
@@ -152,7 +152,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     boss(&mut d, circle(0., 0., 5.), 30., true);
     let o = out(&d);
     let e = o.edges.iter().find(|e| e.points.iter().all(|p| (p.z - 30.).abs() < 1e-6)).unwrap().edge_ref();
-    d.add_feature(FeatureKind::Extra(Extra::Thread { edge: Some(e), pitch: 1.5, length: 12., reverse: false, left_hand: false }));
+    d.add_feature(FeatureKind::Extra(Extra::Thread { edge: Some(e), pitch: 1.5, length: 12., reverse: false, left_hand: false, how: Default::default() }));
     let p = out(&d);
     assert!(p.volume < o.volume - 20. && p.volume > o.volume - 400., "{} {}", p.volume, o.volume);
 }
@@ -291,7 +291,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     d.add_feature(FeatureKind::Fillet { radius: 3., edges: vec![], faces: vec![top], more: Default::default() });
     let o = out(&d);
     let open = o.faces.iter().find(|f| f.planar && f.normal.z < -0.9).unwrap().face_ref();
-    d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![open], outward: false });
+    d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![open], outward: false, thick: vec![] });
     let o = out(&d);
     assert!(o.volume > 30000. && o.volume < 45000., "{}", o.volume);
     // The other way, a notched outline and a hole.
@@ -406,7 +406,150 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     boss(&mut d, rect(-50., 0., 50., 10.), 10., true);
     let fin = boss(&mut d, rect(10., 10., 12., 20.), 10., true);
     let pat = d.add_feature(FeatureKind::LinearPattern { features: vec![fin], dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10., count: 3, dir2: None, more: Default::default() });
-    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![] });
+    d.add_feature(FeatureKind::Mirror { features: vec![fin, pat], plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![], more: Default::default() });
     let o = out(&d);
     near(o.volume, 100. * 10. * 10. + 6. * 2. * 10. * 10., 1e-3);
+}
+
+/// Options of revolves, holes, threads, chamfers, drafts, wraps, sheet metal
+/// and weldments, each against a volume worked out by hand.
+#[test]
+fn options_of_many_features() {
+    use mendy_document::extra::*;
+    use std::f64::consts::PI;
+    let std = PlaneRef::Std;
+    let v = |x: f64, y: f64| DVec2::new(x, y);
+    let p3 = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+    let rect = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let mut s = Sketch::new();
+        let p = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|q| s.add_point(v(q.0, q.1)));
+        (0..4).for_each(|i| { s.add_line(p[i], p[(i + 1) % 4], false); });
+        s
+    };
+    let sk = |d: &mut Document, plane, s: Sketch| d.add_feature(FeatureKind::Sketch { plane, sketch: s });
+    let block = |x0, y0, x1, y1, depth: f64| {
+        let mut d = Document::new("t");
+        let sketch = sk(&mut d, std(StdPlane::Front), rect(x0, y0, x1, y1));
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth, ..Default::default() } });
+        d
+    };
+    let round = |r: f64, depth: f64| {
+        let mut d = Document::new("t");
+        let mut s = Sketch::new();
+        let c = s.add_point(DVec2::ZERO);
+        s.add_entity(EntityKind::Circle { center: c, radius: r }, false);
+        let sketch = sk(&mut d, std(StdPlane::Front), s);
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth, ..Default::default() } });
+        d
+    };
+    let build = |d: &Document| { let o = Kernel::new().rebuild(d, None); assert!(o.errors.is_empty(), "{:?}", o.errors); o };
+    let vol = |d: &Document| build(d).bodies.iter().map(|b| b.volume).sum::<f64>();
+    let near = |what: &str, got: f64, want: f64, by: f64| assert!((got - want).abs() < by, "{what}: {got}, not {want}");
+    let face = |point: DVec3, normal: DVec3| FaceRef { point, normal, radius: 0. };
+
+    // Revolve, Up To Surface: a square 10 to 14 from the Y axis, up to the
+    // Right plane: a quarter turn; reversed, the same the other way; both.
+    let ring = PI * (14. * 14. - 10. * 10.) * 4.;
+    for (reverse, two, part) in [(false, false, 0.25), (true, false, 0.25), (false, true, 0.5)] {
+        let mut d = Document::new("t");
+        let sketch = sk(&mut d, std(StdPlane::Front), rect(10., 0., 14., 4.));
+        let to = Some(UpTo::Surface(std(StdPlane::Right)));
+        let more = RevolveMore { ends: [RevolveEnd::UpToSurface; 2], up_to: [to, to], angle2_deg: two.then_some(1.), ..Default::default() };
+        d.add_feature(FeatureKind::Revolve { sketch, cut: false, angle_deg: 10., axis: None, reverse, mid_plane: false, edge_axis: Some(AxisRef::Std(StdAxis::Y)), more });
+        near("revolve", vol(&d), ring * part, 1e-6);
+    }
+
+    // Holes in two plates 5 thick with 10 between them.
+    let plates = || {
+        let mut d = block(0., 0., 40., 20., 5.);
+        let sketch = sk(&mut d, std(StdPlane::Front), rect(0., 0., 40., 20.));
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 5., start_offset: 15., ..Default::default() } });
+        d
+    };
+    let holed = |params: HoleParams| {
+        let mut d = plates();
+        let mut s = Sketch::new();
+        let c = s.add_point(v(20., 10.));
+        s.add_entity(EntityKind::Point { p: c }, false);
+        let sketch = sk(&mut d, PlaneRef::Face(face(p3(20., 10., 20.), DVec3::Z)), s);
+        d.add_feature(FeatureKind::Hole { sketch, params });
+        8000. - vol(&d)
+    };
+    let hole = HoleParams { kind: HoleType::Simple, diameter: 6., through_all: true, size: String::new(), ..Default::default() };
+    near("through all", holed(hole.clone()), PI * 9. * 10., 1e-6);
+    near("up to next", holed(HoleParams { up_to_next: true, ..hole.clone() }), PI * 9. * 5., 1e-6);
+    // Countersunk 10 wide at 90 degrees: a cone frustum 2 high round the hole.
+    let cone = PI * 2. / 3. * (25. + 15. + 9.) - PI * 9. * 2.;
+    near("near side", holed(HoleParams { up_to_next: true, near_csk: Some([10., 90.]), ..hole.clone() }), PI * 45. + cone, 1e-6);
+    near("far side", holed(HoleParams { up_to_next: true, near_csk: Some([10., 90.]), far_csk: Some([10., 90.]), ..hole.clone() }), PI * 45. + 2. * cone, 1e-6);
+    near("head clearance", holed(HoleParams { kind: HoleType::Counterbore, cbore_diameter: 12., cbore_depth: 2., head_clearance: 1., up_to_next: true, ..hole }), PI * (36. * 3. + 9. * 2.), 1e-6);
+
+    // The corner of a block cut off, 3, 4 and 5 along its edges.
+    let mut d = block(0., 0., 40., 20., 10.);
+    let vertex = Some((EdgeRef { mid: p3(20., 0., 10.), a: p3(0., 0., 10.), b: p3(40., 0., 10.) }, sketch::EdgeSpot::Start));
+    d.add_feature(FeatureKind::Chamfer { distance: 3., edges: vec![], faces: vec![], more: ChamferMore { kind: ChamferKind::Vertex, second: 4., third: 5., vertex, ..Default::default() } });
+    near("vertex", vol(&d), 8000. - 3. * 4. * 5. / 6., 1e-6);
+
+    // Threads: put on, more is there than before; two starts of the same
+    // pitch take as much away as one, give or take the ends.
+    let rod = PI * 25. * 20.;
+    let threaded = |how: ThreadHow| {
+        let mut d = round(5., 20.);
+        d.add_feature(FeatureKind::Extra(Extra::Thread { edge: Some(EdgeRef { mid: p3(-5., 0., 20.), a: p3(5., 0., 20.), b: p3(5., 0., 20.) }), pitch: 1.5, length: 12., reverse: false, left_hand: false, how }));
+        vol(&d) - rod
+    };
+    let plain = threaded(Default::default());
+    assert!(plain < -30., "{plain}");
+    let two = threaded(ThreadHow { starts: 2, ..Default::default() });
+    assert!((two / plain - 1.).abs() < 0.2, "{two} {plain}");
+    let on = threaded(ThreadHow { extrude: true, offset: 2., ..Default::default() });
+    assert!(on > 30., "{on}");
+
+    // Draft of all the faces round the bottom of a block, 3 degrees.
+    let mut d = block(0., 0., 40., 20., 10.);
+    let bottom = Some(PlaneRef::Face(face(p3(20., 10., 0.), -DVec3::Z)));
+    d.add_feature(FeatureKind::Extra(Extra::Draft { neutral: bottom, faces: vec![], angle_deg: 3., reverse: true, how: DraftHow::AllFaces }));
+    let t = 3f64.to_radians().tan() * 10.;
+    // Each side leans by t at the top: a frustum with rectangular ends.
+    let end = |k: f64| (40. + 2. * k) * (20. + 2. * k);
+    let frustum = |k: f64| 10. / 6. * (end(0.) + 4. * end(k / 2.) + end(k));
+    let got = vol(&d);
+    assert!((got - frustum(t)).abs() < 1e-4 || (got - frustum(-t)).abs() < 1e-4, "draft: {got}, not {} or {}", frustum(t), frustum(-t));
+
+    // Scribe: a square on the top; as much volume, one face more.
+    let mut d = block(0., 0., 40., 20., 10.);
+    let faces = build(&d).faces.len();
+    let s = sk(&mut d, std(StdPlane::Front), rect(10., 5., 20., 15.));
+    d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: s, face: Some(face(p3(20., 10., 10.), DVec3::Z)), thickness: 1., deboss: false, scribe: true }));
+    let o = build(&d);
+    near("scribe", o.bodies[0].volume, 8000., 1e-6);
+    assert_eq!(o.faces.len(), faces + 1);
+
+    // Gussets where a floor and a wall meet, 40 long.
+    let ell = || {
+        let mut d = Document::new("t");
+        let mut s = Sketch::new();
+        let p = [(0., 0.), (40., 0.), (40., 5.), (5., 5.), (5., 40.), (0., 40.)].map(|q| s.add_point(v(q.0, q.1)));
+        (0..6).for_each(|i| { s.add_line(p[i], p[(i + 1) % 6], false); });
+        let sketch = sk(&mut d, std(StdPlane::Front), s);
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 40., ..Default::default() } });
+        d
+    };
+    let faces = [Some(face(p3(22., 5., 20.), DVec3::Y)), Some(face(p3(5., 22., 20.), DVec3::X))];
+    let bare = vol(&ell());
+    let gusset = |how: GussetHow| {
+        let mut d = ell();
+        d.add_feature(FeatureKind::Extra(Extra::Gusset { faces, d1: 20., d2: 20., thickness: 4., how }));
+        let o = build(&d);
+        let g = o.bodies.iter().min_by(|a, b| a.volume.total_cmp(&b.volume)).unwrap();
+        (o.bodies.iter().map(|b| b.volume).sum::<f64>() - bare, g.center.z)
+    };
+    let (a, z) = gusset(Default::default());
+    near("gusset", a, 800., 1e-6);
+    near("gusset middle", z, 20., 1e-6);
+    near("gusset chamfer", gusset(GussetHow { chamfer: Some(3.), ..Default::default() }).0, 800. - 18., 1e-6);
+    // 20 x 20 less the triangle above the line from (20, 5) to (5, 20).
+    near("polygon", gusset(GussetHow { polygon: Some([5., 5.]), ..Default::default() }).0, (400. - 112.5) * 4., 1e-6);
+    let ends = [GussetAt::Start, GussetAt::End].map(|at| gusset(GussetHow { at, offset: 1., ..Default::default() }).1);
+    assert!(ends.iter().any(|z| (z - 3.).abs() < 1e-6 || (z - 1.).abs() < 1e-6) && ends.iter().any(|z| (z - 39.).abs() < 1e-6 || (z - 37.).abs() < 1e-6), "{ends:?}");
 }

@@ -10,7 +10,7 @@ fn b(s: &Solid) -> Boolean<Solid> {
 
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
-        Extra::SurfaceExtrude { sketch, depth, mid_plane, reverse, second, depth2 } => {
+        Extra::SurfaceExtrude { sketch, depth, mid_plane, reverse, second, depth2, cap } => {
             let (s, frame) = get_sketch(doc, state, *sketch)?;
             let mut chains = profile::open_chains(s)?;
             for r in profile::regions(s) {
@@ -30,6 +30,19 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 return Err("Depth must be greater than zero".into());
             }
             let mut made = vec![];
+            if *cap {
+                // The same as a solid, contour by contour (with their holes).
+                let regions = profile::regions(s);
+                if regions.is_empty() {
+                    return Err("Cap end needs a closed contour.".into());
+                }
+                for r in &regions {
+                    made.push(Solid::extrude(&region_edges(r, &frame, dir * from)?, k(dir * (to - from))).map_err(|e| format!("{e:?}"))?);
+                }
+                state.body.extend(made.iter().cloned());
+                state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
+                return Ok(());
+            }
             for c in &chains {
                 let edges: Vec<Edge> = c.iter().map(|x| seg_edges(x, &frame, dir * from)).collect::<Result<_, _>>()?;
                 made.extend(Solid::extrude_surface(&edges, k(dir * (to - from))).map_err(|e| format!("{e:?}"))?);
@@ -39,9 +52,27 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::DeleteFace { faces, patch } => delete_face(state, faces, *patch),
-        Extra::Wrap { sketch, face, thickness, deboss } => {
+        Extra::Wrap { sketch, face, thickness, deboss, scribe } => {
             let face = face.as_ref().ok_or("Select the cylindrical face to wrap on.")?;
-            wrap(doc, f, state, *sketch, face, *thickness, *deboss)
+            if !*scribe {
+                return wrap(doc, f, state, *sketch, face, *thickness, *deboss);
+            }
+            // Scribe: embossed on the side, and the face divided where what
+            // stands up goes through it.
+            let info = faces_of(state.all());
+            let hit = resolve_face(&info, face).ok_or("The face no longer exists. Edit the feature and reselect it.")?;
+            let mut aside = state.clone();
+            wrap(doc, f, &mut aside, *sketch, face, 1.0, false)?;
+            let tool = aside.tools.get(&f.id).cloned().ok_or("The sketch could not be scribed.")?;
+            let mut ids = vec![hit.id];
+            for t in &tool.solids {
+                let was: Vec<u64> = state.body[hit.solid].iter_face().map(|x| x.id()).collect();
+                let made = state.body[hit.solid].split_faces(&ids, t).map_err(|e| format!("The sketch could not be scribed: {e}"))?;
+                state.body[hit.solid] = made.into_iter().next().ok_or("The sketch could not be scribed.")?;
+                // The next contour may lie on any piece the face is in now.
+                ids = state.body[hit.solid].iter_face().map(|x| x.id()).filter(|id| ids.contains(id) || !was.contains(id)).collect();
+            }
+            Ok(())
         }
         Extra::Thicken { bodies: marks, thickness, reverse, both } => thicken(f, state, marks, *thickness, *reverse, *both),
         Extra::FillPattern { .. } => fill(doc, f, e, state),
@@ -91,7 +122,7 @@ fn delete_face(state: &mut State, faces: &[FaceRef], patch: bool) -> Result<(), 
 /// counterclockwise there, as the wrapping wants them (a loop the other way
 /// round makes a face of all the surface but the inside of it), as data for
 /// `Solid::wrapped`: each piece's count of points, then the points.
-fn counterclockwise(mut uv: Vec<Vec<[f64; 2]>>) -> Vec<f64> {
+pub(super) fn counterclockwise(mut uv: Vec<Vec<[f64; 2]>>) -> Vec<f64> {
     let all: Vec<[f64; 2]> = uv.iter().flat_map(|p| p.iter().copied()).collect();
     let area: f64 = (0..all.len()).map(|i| { let (p, q) = (all[i], all[(i + 1) % all.len()]); p[0] * q[1] - q[0] * p[1] }).sum();
     if area < 0.0 {
@@ -504,8 +535,26 @@ fn fill(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(),
             let all = state.all();
             let fc = all[hit.solid].iter_face().find(|x| x.id() == hit.id).ok_or("The boundary face no longer exists.")?;
             let mut segs = vec![];
-            for edge in fc.iter_edge() {
-                let p: Vec<DVec2> = polyline(edge).into_iter().map(|q| frame.to_local(q)).collect();
+            for s in weld::rim_segments(&fc, &frame) {
+                // (A full circle reaches as far to each side, so that its
+                // middle is the middle.)
+                let p: Vec<DVec2> = match s {
+                    Seg::Line(a, b) => vec![a, b],
+                    Seg::Circle { center, radius } => (0..=180).map(|i| center + DVec2::from_angle((i % 180) as f64 * 2f64.to_radians()) * radius).collect(),
+                    Seg::Arc { start, mid, end, center } => {
+                        let (a, b) = (start - center, end - center);
+                        let way = if (mid - start).perp_dot(end - mid) > 0.0 { 1.0 } else { -1.0 };
+                        let sweep = (a.perp_dot(b) * way).atan2(a.dot(b)).rem_euclid(TAU) * way;
+                        let n = (sweep.abs() / 2f64.to_radians()).ceil().max(1.0) as usize;
+                        (0..=n).map(|i| center + DVec2::from_angle(sweep * i as f64 / n as f64).rotate(a)).collect()
+                    }
+                    Seg::Spline { mut pts, closed } => {
+                        if closed {
+                            pts.push(pts[0]);
+                        }
+                        pts
+                    }
+                };
                 segs.extend(p.windows(2).map(|w| (w[0], w[1])));
             }
             (frame, Area(segs))

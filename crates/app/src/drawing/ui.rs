@@ -1401,7 +1401,9 @@ fn model_dim_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32
     });
 }
 
-fn set_dimension(cad: &mut Cad, d: &mendy_document::equation::DimInfo, text: &str) {
+/// Gives a dimension of the part a value, or an equation after =. Whether it
+/// could; the status bar says why not.
+pub fn set_dimension(cad: &mut Cad, d: &mendy_document::equation::DimInfo, text: &str) -> bool {
     let before = cad.doc.clone();
     let known = cad.doc.apply_equations();
     let errors = if text.starts_with('=') {
@@ -1412,14 +1414,14 @@ fn set_dimension(cad: &mut Cad, d: &mendy_document::equation::DimInfo, text: &st
             Some(v) => cad.doc.set_dim(d.key, v),
             None => {
                 cad.set_status("Enter a number, or an equation that starts with =.");
-                return;
+                return false;
             }
         }
     };
     if let Some(e) = errors.iter().find(|e| !known.contains(*e)) {
         cad.doc = before;
         cad.set_status(e.clone());
-        return;
+        return false;
     }
     let after = std::mem::replace(&mut cad.doc, before);
     cad.checkpoint();
@@ -1427,6 +1429,7 @@ fn set_dimension(cad: &mut Cad, d: &mendy_document::equation::DimInfo, text: &st
     cad.eq_errors = errors;
     cad.needs_rebuild = true;
     cad.set_status("");
+    true
 }
 
 // ---------------------------------------------------------------------

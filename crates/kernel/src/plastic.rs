@@ -135,6 +135,25 @@ pub(super) fn lip_groove(state: &mut State, face: &Option<FaceRef>, lip: bool, h
     let frame = Frame::from_normal(fi.center, fi.normal);
     let solid = state.all()[fi.solid];
     let face = solid.iter_face().find(|x| x.id() == fi.id).ok_or("The selected face no longer exists.")?;
+    let grow = width + if lip { 0.0 } else { clearance };
+    // The largest of its inner edges, and the same grown outward.
+    let exact = crate::weld::outlines(&face, &frame).into_iter().nth(1).and_then(|l| Some((profile::offset_chain(&l, -grow, true).ok()?, mendy_document::weld::reversed(l))));
+    let (outer, hole) = match exact {
+        Some(x) => x,
+        None => round_hull(&face, &frame, grow)?,
+    };
+    if lip {
+        let tool = prism(outer, vec![hole], &frame, -0.01, height + 0.01)?;
+        apply_to(state, &[tool], Op::Add)
+    } else {
+        let tool = prism(outer, vec![hole], &frame, 0.5, -(height + clearance + 0.5))?;
+        apply_to(state, &[tool], Op::Cut)
+    }
+}
+
+/// The same roughly, for a rim whose inner edge is in pieces: round all of
+/// its points.
+fn round_hull(face: &cadrum::Face, frame: &Frame, grow: f64) -> Result<(Vec<Seg>, Vec<Seg>), String> {
     let mut pts: Vec<DVec2> = vec![];
     for e in face.iter_edge() {
         for p in e.approximation_segments(Tessellation::default()) {
@@ -150,19 +169,9 @@ pub(super) fn lip_groove(state: &mut State, face: &Option<FaceRef>, lip: bool, h
         return Err("The face has no inner edge: select the rim of a shelled part.".into());
     }
     let inner = crate::weld::convex_hull(&inner_pts);
-    let grow = width + if lip { 0.0 } else { clearance };
     let outer = crate::weld::inset_convex(&inner, -grow).ok_or("The rim is too small for this width.")?;
     let ring = |p: &[DVec2]| -> Vec<Seg> { (0..p.len()).map(|i| Seg::Line(p[i], p[(i + 1) % p.len()])).collect() };
-    let hole: Vec<Seg> = {
-        let mut r: Vec<DVec2> = inner.clone();
-        r.reverse();
-        ring(&r)
-    };
-    if lip {
-        let tool = prism(ring(&outer), vec![hole], &frame, -0.01, height + 0.01)?;
-        apply_to(state, &[tool], Op::Add)
-    } else {
-        let tool = prism(ring(&outer), vec![hole], &frame, 0.5, -(height + clearance + 0.5))?;
-        apply_to(state, &[tool], Op::Cut)
-    }
+    let mut r = inner;
+    r.reverse();
+    Ok((ring(&outer), ring(&r)))
 }

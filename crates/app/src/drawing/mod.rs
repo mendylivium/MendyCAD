@@ -5,7 +5,7 @@ mod format;
 pub mod layout;
 pub mod models;
 mod palette;
-mod ui;
+pub mod ui;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

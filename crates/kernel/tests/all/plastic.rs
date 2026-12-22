@@ -24,7 +24,7 @@ fn housing() -> Document {
     }
     let sk = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
     d.add_feature(FeatureKind::Extrude { sketch: sk, cut: false, params: ExtrudeParams { depth: 40., ..Default::default() } });
-    d.add_feature(FeatureKind::Shell { thickness: 2.0, faces: vec![FaceRef { point: p(50., 30., 40.), normal: DVec3::Z, radius: 0.0 }], outward: false });
+    d.add_feature(FeatureKind::Shell { thickness: 2.0, faces: vec![FaceRef { point: p(50., 30., 40.), normal: DVec3::Z, radius: 0.0 }], outward: false, thick: vec![] });
     d
 }
 fn out(d: &Document) -> BuildOutput {

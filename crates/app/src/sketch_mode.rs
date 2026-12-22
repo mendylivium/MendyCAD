@@ -470,11 +470,11 @@ pub fn sketch_input(
         return;
     }
     // The handles of a selected spline.
-    if crate::spline_ui::drag_input(&mut cad, q, px, over, &buttons) {
+    if crate::spline_ui::drag_input(&mut cad, q, px, over, &buttons, keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])) {
         *viz = SnapViz::default();
         return;
     }
-    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Xform(_));
+    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.
     let from = sess.ts.clicks.last().map(|c| c.0);
@@ -1294,6 +1294,12 @@ pub fn sketch_input(
         SketchTool::SplitEnt => {
             if let (true, Some(Sel::SkEntity(e))) = (pressed, hover) {
                 run_op(&mut cad, |s| define::split_entity(s, e, qraw).map(|_| true));
+            }
+        }
+        SketchTool::Segment => {
+            if let (true, Some(Sel::SkEntity(e))) = (pressed, hover) {
+                let (n, divide) = (cad.segments as usize, cad.segment_divide);
+                run_op(&mut cad, |s| define::segment(s, e, n, divide).map(|_| true));
             }
         }
         SketchTool::Shape(kind) => {

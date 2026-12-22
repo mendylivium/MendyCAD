@@ -52,6 +52,20 @@ fn edge(o: &BuildOutput, at: DVec3) -> EdgeRef { o.edges.iter().map(|e| e.edge_r
         assert_eq!(o.solid_count, 1);
         near(o.volume, want, if elliptical { 2.0 } else { 1e-3 });
     }
+    // Round a hole: about the axis, not about a place on the face. What
+    // stands on the ring is the cap less what would be over the hole.
+    let (big, low) = (12.5f64, 7.5f64);
+    for (elliptical, over) in [(false, 2. / 3. * PI * ((big * big - 16.).powf(1.5) - low.powi(3)) - PI * low * 84.), (true, 2. / 3. * PI * 500. * 0.84f64.powf(1.5))] {
+        let mut d = Document::new("t");
+        let mut two = circle(10.);
+        let c = two.add_point(DVec2::ZERO);
+        two.add_entity(EntityKind::Circle { center: c, radius: 4. }, false);
+        let s = on(&mut d, front(), two);
+        extrude(&mut d, s, 20., true);
+        let top = face(&out(&d), DVec3::Z, DVec3::new(7., 0., 20.));
+        x(&mut d, Extra::Dome { faces: vec![top], height: 5., reverse: false, elliptical });
+        near(out(&d).volume, PI * 84. * 20. + over, if elliptical { 2.0 } else { 1e-3 });
+    }
     // A square face: as high as asked, no wider than the face.
     let mut d = Document::new("t");
     let s = on(&mut d, front(), rect(0., 0., 40., 40.));
@@ -95,7 +109,7 @@ fn edge(o: &BuildOutput, at: DVec3) -> EdgeRef { o.edges.iter().map(|e| e.edge_r
 
 fn base(d: &mut Document) {
     let s = on(d, front(), rect(0., 0., 100., 60.));
-    x(d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false });
+    x(d, Extra::SheetBase { sketch: s, thickness: 2., radius: 3., k: 0.5, depth: 40., mid_plane: false, reverse: false, allow: Default::default() });
 }
 
 #[test] fn swept_flanges() {
@@ -135,7 +149,7 @@ fn base(d: &mut Document) {
     base(&mut d);
     let o = out(&d);
     let edges: Vec<EdgeRef> = [(50., 0.), (100., 30.)].iter().map(|p| edge(&o, DVec3::new(p.0, p.1, 0.))).collect();
-    x(&mut d, Extra::EdgeFlange { edges, length: 25., angle_deg: 90., radius: None, place: FlangePlace::MaterialInside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0. });
+    x(&mut d, Extra::EdgeFlange { edges, length: 25., angle_deg: 90., radius: None, place: FlangePlace::MaterialInside, start: 0., end: 0., reverse: false, miter: None, relief: false, corner: 0., how: Default::default() });
     let o = out(&d);
     let before = o.volume;
     let f = face(&o, -DVec3::Y, DVec3::new(50., 0., 15.));
@@ -153,7 +167,7 @@ fn base(d: &mut Document) {
     extrude(&mut d, s, 40., true);
     let o = out(&d);
     let top = face(&o, DVec3::Z, DVec3::new(50., 30., 40.));
-    d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![top], outward: false });
+    d.add_feature(FeatureKind::Shell { thickness: 2., faces: vec![top], outward: false, thick: vec![] });
     let o = out(&d);
     let bottom = face(&o, -DVec3::Z, DVec3::new(50., 30., 0.));
     x(&mut d, Extra::ConvertSheet { face: Some(bottom), radius: 1., k: 0.5, gap: 0.1 });

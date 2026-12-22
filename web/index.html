@@ -25,7 +25,8 @@
 <meta name="twitter:title" content="Mendy CAD in your browser">
 <meta name="twitter:description" content="Parts, assemblies and drawings, right in the browser. Nothing to install.">
 <meta name="twitter:image" content="https://cad.mendyfi.site/og-app.jpg">
-<link rel="icon" href="icon.png">
+<link rel="icon" type="image/png" href="icon.png?v=2" sizes="256x256">
+<link rel="apple-touch-icon" href="icon.png?v=2">
 <style>
   /* No text selection, magnifying glass or menu on a long press of a finger. */
   html, body { margin: 0; height: 100%; overflow: hidden; background: #ededee; font: 15px system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
@@ -38,7 +39,7 @@
 </head>
 <body>
 <div id="holder"><canvas id="view"></canvas></div>
-<div id="loading"><img src="icon.png" alt=""><div><b>Mendy CAD</b></div><div id="note">Loading…</div><div class="small">It runs on your computer; nothing is uploaded. Save keeps documents in this browser.</div></div>
+<div id="loading"><img src="icon.png?v=2" alt=""><div><b>Mendy CAD</b></div><div id="note">Loading…</div><div class="small">It runs on your computer; nothing is uploaded. Save keeps documents in this browser.</div></div>
 <script type="module">
   const loading = document.getElementById("loading"), note = document.getElementById("note");
   // Keep what was logged: the first error tells the cause, later ones ("Module

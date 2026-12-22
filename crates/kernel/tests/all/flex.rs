@@ -33,6 +33,13 @@ fn bounds(o: &BuildOutput) -> (DVec3, DVec3) { o.mesh.positions.iter().fold((DVe
         let mut e = flex(FlexKind::Bending, angle);
         if let Extra::Flex { trim1, trim2, turn_deg, .. } = &mut e { (*trim1, *trim2) = trims; *turn_deg = turn; }
         x(&mut d, e);
+        // Bent 300° over 130 (a radius of 25), ends 40 and 30 long come round
+        // into each other: a kernel that looks for that refuses it.
+        if angle == 300. && trims == (40., 30.) {
+            let o = Kernel::new().rebuild(&d, None);
+            assert!(o.errors.iter().all(|e| e.1.to_string().contains("run into itself")), "{:?}", o.errors);
+            continue;
+        }
         let o = out(&d);
         assert_eq!(o.solid_count, 1);
         // The middle fibre keeps its length, and the volume goes by it.

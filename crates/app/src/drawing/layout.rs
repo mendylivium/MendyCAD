@@ -1167,7 +1167,7 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
             g.text = fmt_len(params.depth, s.d.decimals);
         }
         _ => {
-            let (spot, text) = feature_dim(s, f, key.index, g.value)?;
+            let (spot, text) = feature_dim(s.doc, s.out, f, key.index, g.value, &number(s, key, g.value))?;
             let mut q = a.w.flat(spot);
             // A fillet on an edge seen end on: to its round, not to the
             // corner it took away.
@@ -1186,18 +1186,23 @@ fn model_dim(s: &Source, a: &At, key: DimKey, label: DVec2) -> Option<Measured> 
     Some(g)
 }
 
-/// Where the dimension of a feature without a sketch points, and what it says.
-fn feature_dim(s: &Source, f: &Feature, index: usize, value: f64) -> Option<(DVec3, String)> {
-    let key = mendy_document::equation::DimKey { feature: f.id, index };
+/// The value of a dimension as the drawing writes it.
+fn number(s: &Source, key: DimKey, value: f64) -> String {
     let length = s.doc.dims().iter().any(|d| d.key == key && d.length);
-    let t = if length { fmt_len(value, s.d.decimals) } else { fmt(value, s.d.decimals) };
+    if length { fmt_len(value, s.d.decimals) } else { fmt(value, s.d.decimals) }
+}
+
+/// Where the dimension of a feature without a sketch points, and what it says.
+///
+/// `t`: its value as a text.
+pub fn feature_dim(doc: &Document, out: &BuildOutput, f: &Feature, index: usize, value: f64, t: &str) -> Option<(DVec3, String)> {
     let edge_or_face = |edges: &[EdgeRef], faces: &[FaceRef]| edges.first().map(|e| e.mid).or_else(|| faces.first().map(|x| x.point));
     let middle = |id: FeatureId| {
-        let (lo, hi) = s.doc.sketch(id)?.bounds()?;
-        Some(s.out.frames.get(&id)?.to_world((lo + hi) / 2.0))
+        let (lo, hi) = doc.sketch(id)?.bounds()?;
+        Some(out.frames.get(&id)?.to_world((lo + hi) / 2.0))
     };
     // Patterns point at what they repeat.
-    let seed = |list: &[FeatureId]| list.iter().filter_map(|id| s.doc.get(*id)).find_map(|x| x.kind.sketch_input().and_then(middle));
+    let seed = |list: &[FeatureId]| list.iter().filter_map(|id| doc.get(*id)).find_map(|x| x.kind.sketch_input().and_then(middle));
     Some(match &f.kind {
         FeatureKind::Fillet { edges, faces, .. } => (edge_or_face(edges, faces)?, format!("R{t}")),
         FeatureKind::Chamfer { edges, faces, .. } => (edge_or_face(edges, faces)?, format!("{t} X 45°")),
@@ -1218,9 +1223,9 @@ fn feature_dim(s: &Source, f: &Feature, index: usize, value: f64) -> Option<(DVe
                 (6, HoleType::Countersink) => format!("CSK {t}°"),
                 _ => return None,
             };
-            let sk = s.doc.sketch(*sketch)?;
+            let sk = doc.sketch(*sketch)?;
             let point = sk.live_entities().find_map(|(_, e)| if let mendy_document::sketch::EntityKind::Point { p } = e.kind { Some(sk.p(p)) } else { None });
-            (point.and_then(|p| Some(s.out.frames.get(sketch)?.to_world(p))).or_else(|| middle(*sketch))?, text)
+            (point.and_then(|p| Some(out.frames.get(sketch)?.to_world(p))).or_else(|| middle(*sketch))?, text)
         }
         FeatureKind::LinearPattern { features, .. } => (seed(features)?, if index % 2 == 1 { format!("SPACING {t}") } else { format!("{t}X") }),
         FeatureKind::CircularPattern { features, .. } => (seed(features)?, if index == 1 { format!("{t}°") } else { format!("{t}X") }),
@@ -1682,7 +1687,7 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool, used: 
                         continue;
                     }
                     let Some(d) = s.doc.dims().into_iter().find(|d| d.key == *key) else { continue };
-                    let Some((spot, _)) = feature_dim(s, f, d.key.index, d.value) else { continue };
+                    let Some((spot, _)) = feature_dim(s.doc, s.out, f, d.key.index, d.value, "") else { continue };
                     let mut q = w.flat(spot);
                     // A fillet or chamfer moves the edge in by its size.
                     let size = if matches!(kind, FeatureKind::Fillet { .. } | FeatureKind::Chamfer { .. }) { d.value.abs() } else { 0.0 };

@@ -122,8 +122,11 @@ fn move_face_explains_what_it_cannot_do() {
     // The top face cannot slide sideways: nothing closes the gap it leaves.
     let mut d = block(false);
     d.add_feature(FeatureKind::Extra(mf(vec![top()], FaceMove::Translate, 0.0, p(5., 0., 0.), None, 0.0)));
-    let e = Kernel::new().rebuild(&d, None).errors;
-    assert!(e.values().any(|m| m.contains("cannot")), "{e:?}");
+    let o = Kernel::new().rebuild(&d, None);
+    assert!(o.errors.values().any(|m| m.contains("cannot")), "{:?}", o.errors);
+    // The body stays as it was.
+    assert_eq!(o.bodies.len(), 1);
+    near(o.bodies[0].volume, 40. * 20. * 10., 1e-6);
 }
 
 
@@ -136,7 +139,7 @@ fn projected_curve_and_plane_curves() {
     let c = s.add_point(v(20., 10.));
     s.add_entity(EntityKind::Circle { center: c, radius: 5. }, false);
     let sk = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
-    let id = d.add_feature(FeatureKind::Extra(Extra::ProjectedCurve { sketch: sk, faces: vec![top()] }));
+    let id = d.add_feature(FeatureKind::Extra(Extra::ProjectedCurve { sketch: sk, faces: vec![top()], how: Default::default() }));
     let o = out(&d);
     let curves = &o.curves[&id];
     assert!(!curves.is_empty());
@@ -156,4 +159,53 @@ fn projected_curve_and_plane_curves() {
     let cut = k.plane_curves(&f).unwrap();
     let len: f64 = cut.iter().map(|c| c.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).sum();
     near(len, 120.0, 1e-6);
+}
+
+/// Sketch on Faces to one side only, reversed; and Sketch on Sketch.
+#[test]
+fn projected_curve_ways() {
+    let len = |o: &BuildOutput, id| o.curves[&id].iter().map(|c| c.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).sum::<f64>();
+    let circle = |d: &mut Document, plane: PlaneRef, at: DVec2, r: f64| {
+        let mut s = Sketch::new();
+        let c = s.add_point(at);
+        s.add_entity(EntityKind::Circle { center: c, radius: r }, false);
+        d.add_feature(FeatureKind::Sketch { plane, sketch: s })
+    };
+    let curve = |d: &mut Document, sketch, faces, how| d.add_feature(FeatureKind::Extra(Extra::ProjectedCurve { sketch, faces, how }));
+    let one = Projection { both: false, ..Default::default() };
+    // The top is in front of the Front plane: that way it is met, not the other.
+    for (reverse, met) in [(false, true), (true, false)] {
+        let mut d = block(false);
+        let sk = circle(&mut d, front(), v(20., 10.), 5.);
+        let id = curve(&mut d, sk, vec![top()], Projection { reverse, ..one.clone() });
+        let o = Kernel::new().rebuild(&d, None);
+        assert_eq!(o.errors.is_empty(), met, "{:?}", o.errors);
+        if met {
+            near(len(&o, id), 2.0 * PI * 5.0, 0.2);
+        } else {
+            assert!(o.errors[&id].contains("Reverse Projection"), "{:?}", o.errors);
+        }
+    }
+    // A circle seen from the front, a slanted line seen from above: the
+    // circle's cylinder cut by a plane at 45 degrees, an ellipse.
+    let mut d = Document::new("curve");
+    let a = circle(&mut d, PlaneRef::Std(StdPlane::Front), v(0., 0.), 10.);
+    let mut s = Sketch::new();
+    let (p, q) = (s.add_point(v(-20., -20.)), s.add_point(v(20., 20.)));
+    s.add_line(p, q, false);
+    let b = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    let id = curve(&mut d, a, vec![], Projection { on_sketch: true, onto: Some(b), ..one.clone() });
+    let o = out(&d);
+    // Half axes 10 and 10√2 (Ramanujan).
+    let (m, n) = (10.0 * 2f64.sqrt(), 10.0);
+    near(len(&o, id), PI * (3.0 * (m + n) - ((3.0 * m + n) * (m + 3.0 * n)).sqrt()), 0.3);
+    assert!(o.curves[&id].iter().flatten().all(|p| (p.x.hypot(p.y) - 10.0).abs() < 1e-3 && (p.x.abs() - p.z.abs()).abs() < 1e-3));
+    // The same both ways round.
+    let mut e = d.clone();
+    e.get_mut(id).unwrap().kind = FeatureKind::Extra(Extra::ProjectedCurve { sketch: b, faces: vec![], how: Projection { on_sketch: true, onto: Some(a), ..one.clone() } });
+    near(len(&out(&e), id), len(&o, id), 0.05);
+    // Two sketches on one plane have no such curve.
+    let c = circle(&mut d, PlaneRef::Std(StdPlane::Front), v(0., 0.), 5.);
+    let id = curve(&mut d, a, vec![], Projection { on_sketch: true, onto: Some(c), ..one });
+    assert!(Kernel::new().rebuild(&d, None).errors[&id].contains("parallel"));
 }

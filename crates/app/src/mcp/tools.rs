@@ -203,8 +203,8 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
     use mendy_document::extra::{ExtraKind as K, SurfOp};
     let none = FeatureId(0);
     let mut v: Vec<(String, &'static str, FeatureKind)> = vec![
-        ("Sweep".into(), "A profile sketch moved along a path sketch (pipes, springs with a helix); cut: true removes.", FeatureKind::Sweep { profile: none, path: none, cut: false }),
-        ("Loft".into(), "A solid through two or more profile sketches, in order; cut: true removes. A first or last profile may be a sketch of one point (a tip). more: {\"guides\": [sketch names: curves the surface follows between the profiles, each touching every profile], \"centerline\": a sketch name, \"start\"/\"end\": {\"kind\": \"None\"|\"NormalToProfile\", \"length\": 1}}. NormalToProfile leaves the profile square to its plane; at a point profile it rounds the tip like a dome. \"thin\": {\"thickness\": 1, \"cap_ends\": true, \"outward\": false} makes a wall instead of a solid (use it where shell fails on a free-form loft).", FeatureKind::Loft { sketches: vec![], cut: false, ruled: false, more: Default::default() }),
+        ("Sweep".into(), "A profile sketch moved along a path sketch (pipes, springs with a helix); cut: true removes.", FeatureKind::Sweep { profile: none, path: none, cut: false, more: Default::default() }),
+        ("Loft".into(), "A solid through two or more profile sketches, in order; cut: true removes. A first or last profile may be a sketch of one point (a tip). more: {\"guides\": [sketch names: curves the surface follows between the profiles, each touching every profile], \"centerline\": a sketch name, \"start\"/\"end\": {\"kind\": \"None\"|\"NormalToProfile\"|\"DirectionVector\" (with along: an axis)|\"TangencyToFace\" (on from the faces of the body below), \"length\": 1, \"draft_deg\": 0}, \"closed\": true goes round from the last profile to the first (3 or more)}. NormalToProfile leaves the profile square to its plane; at a point profile it rounds the tip like a dome. \"thin\": {\"thickness\": 1, \"cap_ends\": true, \"outward\": false} makes a wall instead of a solid (use it where shell fails on a free-form loft).", FeatureKind::Loft { sketches: vec![], cut: false, ruled: false, more: Default::default() }),
         ("Helix".into(), "A helix curve on a circle sketch, for springs and threads (then Sweep).", FeatureKind::Helix { sketch: none, pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: false }),
     ];
     let about = |k: K| -> &'static str {
@@ -257,14 +257,14 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::RefPoint => "A reference point: at {\"At\": [x,y,z]}, \"Origin\", or {\"Feature\": id}; plus offset [x,y,z].",
             K::PlaneThrough => "A plane from one to three refs: {\"Point\":{\"At\":[x,y,z]}} (or {\"Point\":{\"Sketch\":[\"Sketch1\", point]}}), {\"Edge\":[x,y,z]}, {\"Plane\":\"front\"}, {\"Line\":{\"Sketch\":[\"Sketch1\", entity]}}, {\"Round\":[x,y,z]} (a cylinder), {\"Curve\":\"Sketch1\"} (at its end). rels, one per ref: null (chosen to suit the others) or \"Parallel\", \"Perpendicular\", \"Coincident\", \"Angle\" (angle_deg), \"Distance\" (offset), \"Mid\", \"Tangent\". A line and a point on it: square to the line there. other: the other of two solutions.",
             K::Member => "Weldments: structural members along every line of the sketches (frames, racks, tables): profile {\"shape\": \"SquareTube\"|\"RectTube\"|\"Pipe\"|\"Angle\"|\"Channel\"|\"Beam\"|\"FlatBar\"|\"RoundBar\", \"size\": \"40 x 40 x 3\" (or \"IPE 100\", \"UPN 80\", \"48.3 x 3.2\"), \"standard\": left out for ISO, or AnsiInch (\"2 x 2 x 1/4\", \"C4 x 5.4\", \"W8 x 31\", \"2 SCH 40\"), As, Bsi, Cisc, Din (adds HEA/HEB), Gb, Is, Jis, Ks, each with its own sizes}, corner Miter|Butt|None. A body each.",
-            K::TrimExtend => "Weldments: members (bodies) cut back to a plane or flat face (boundary), or run on to it.",
+            K::TrimExtend => "Weldments: members (bodies) cut back to a plane or flat face (boundary), or run on to it; or how.tools (bodies) to fit round. how.corner \"Miter\"|\"Butt1\"|\"Butt2\" with one body in bodies and one in how.tools joins two members at a corner, how.gap apart.",
             K::Gusset => "Weldments: a triangular plate between two flat faces that meet (faces: [point, point]), d1, d2, thickness.",
             K::EndCap => "Weldments: a plate on the open end of a tube (face: a point on the end face), thickness, inset, inward.",
             K::MountingBoss => "Plastic parts: a screw boss on a flat face (face: a point on it, at: [x,y,z] where it stands), diameter, height, hole, hole_depth, fins (count), fin_length, fin_height, fin_thickness.",
             K::SnapHook => "Plastic parts: a snap hook beam on a flat face (face, at), angle_deg of the hook in the face, height, thickness, width, overhang, lip.",
             K::Vent => "Plastic parts: parallel slots through a wall (face, at its middle), angle_deg, width (across all), length, slot, rib, depth (0: through that wall only).",
             K::LipGroove => "Plastic parts: on the rim face of a shelled part (face: a point on the rim), a lip (lip: true) along its inner edge, or a groove (lip: false, clearance), height, width.",
-            K::ProjectedCurve => "Projected Curve: a sketch carried along its normal onto faces (points on them), as a 3D curve to sweep along (a groove or wire on a curved face).",
+            K::ProjectedCurve => "Projected Curve, as a 3D curve to sweep along: a sketch carried onto faces (points on them), to one side of it (how.reverse: the other) or to both (how.both); or two sketches on planes at an angle (how.on_sketch, how.onto): the curve that looks like each from its own plane.",
             K::MoveFace => "Move Face: faces of a solid (points on them) moved without a sketch. how \"Offset\" (distance along their normals; reverse), \"Translate\" (delta [x,y,z]; a hole or boss moves with its faces) or \"Rotate\" (axis, angle_deg). Offset a hole's face to make it smaller, a flat face to make the part thicker.",
             K::Sketch3d => "A 3D sketch: lines through points in space (pts [[x,y,z],...]); a new chain begins at each index in breaks; radius rounds the corners. A path for sweeps (pipes) and for structural members.",
             K::CoordSys => "A coordinate system: origin {\"At\": [x,y,z]}, x and z as axes (\"X\", an edge...). Sketches can go on it.",
@@ -272,10 +272,12 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::TabSlot => "Tab and Slot: tabs along a straight edge of a plate (edge) that stands on a face of another body (face), count, length, height (0: that body's thickness), clearance of the slots, through.",
             K::SweptFlange => "Sheet metal: an open profile of lines (sketch on a plane square to the first edge, starting at it) carried along straight edges of the sheet: a flange per line, a bend per corner. radius (null: the sheet's), place, reverse.",
             K::ClosedCorner => "Sheet metal: the flanges of the picked faces (points on flat faces of flanges) run on to the flanges they meet at corners, gap apart.",
+            K::Unfold => "Sheet metal: bends laid flat so that a cut can go across them; put the cut after it, then Fold. bends: points on their round faces (empty: all); fixed: a point on the flat face that stays (null: the first).",
+            K::Fold => "Sheet metal: bends back everything that Unfold laid flat, with the cuts made since. fixed as in Unfold.",
             K::ConvertSheet => "Sheet metal from a solid with thin flat walls of one thickness, e.g. a shelled box (face: a point on a face of the wall that stays put): sharp corners become bends of radius, k (K-factor), others are ripped gap wide. Flatten works on it.",
         }
     };
-    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::ConvertSheet];
+    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::Unfold, K::Fold, K::ConvertSheet];
     for k in kinds {
         v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
     }
@@ -2239,10 +2241,10 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                     "distance_distance" => (ChamferKind::DistanceDistance, positive(a, "distance2")?),
                     t => return Err(format!("There is no chamfer of type {t}.")),
                 };
-                FeatureKind::Chamfer { distance: positive(a, "distance")?, edges, faces, more: ChamferMore { kind, second, flip: flag(a, "flip") } }
+                FeatureKind::Chamfer { distance: positive(a, "distance")?, edges, faces, more: ChamferMore { kind, second, flip: flag(a, "flip"), ..Default::default() } }
             }
         }
-        "shell" => FeatureKind::Shell { thickness: positive(a, "thickness")?, faces: all_of(cad, &a["faces"], face_at)?, outward: flag(a, "outward") },
+        "shell" => FeatureKind::Shell { thickness: positive(a, "thickness")?, faces: all_of(cad, &a["faces"], face_at)?, outward: flag(a, "outward"), thick: vec![] },
         "hole" => {
             let kind = match a["kind"].as_str().unwrap_or("simple") {
                 "simple" => HoleType::Simple,
@@ -2290,6 +2292,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                     tapped: sized.tapped,
                     thread_depth: or(a, "thread_depth", 0.0)?,
                     inch: sized.inch,
+                    ..Default::default()
                 },
             }
         }
@@ -2301,7 +2304,7 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
             let angle = or(a, "angle_deg", 360.0)?;
             FeatureKind::CircularPattern { features: features(cad, a)?, axis: axis(cad, &a["axis"])?, reverse: angle < 0.0, angle_deg: angle.abs(), count: count(a, "count")?, equal_spacing: true, more: PatternMore { skip: skips(a, false), ..Default::default() } }
         }
-        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])?, alone: false, bodies: vec![] },
+        "mirror" => FeatureKind::Mirror { features: features(cad, a)?, plane: plane(cad, &a["plane"])?, alone: false, bodies: vec![], more: Default::default() },
         "reference_plane" => FeatureKind::RefPlane { base: plane(cad, &a["base"])?, offset: number(a, "offset")?, flip: flag(a, "flip") },
         "add_feature" => {
             let mut given = a["kind"].clone();

@@ -70,6 +70,7 @@ pub enum SketchTool {
     Chamfer,
     Extend,
     SplitEnt,
+    Segment,
     Xform(Xform),
 }
 
@@ -164,6 +165,7 @@ impl SketchTool {
             SketchTool::Chamfer => "Sketch Chamfer",
             SketchTool::Extend => "Extend Entities",
             SketchTool::SplitEnt => "Split Entities",
+            SketchTool::Segment => "Segment",
             SketchTool::Xform(Xform::Move) => "Move Entities",
             SketchTool::Xform(Xform::Copy) => "Copy Entities",
             SketchTool::Xform(Xform::Rotate) => "Rotate Entities",
@@ -356,6 +358,8 @@ pub enum PmFocus {
     Edges,
     Faces,
     Plane,
+    /// Secondary Mirror Face/Plane.
+    Plane2,
     Axis,
     Axis2,
     Features,
@@ -363,6 +367,11 @@ pub enum PmFocus {
     SplitTool,
     Bodies,
     UpTo,
+    /// Where Direction 2 of an extrusion ends, and where it is extruded from.
+    UpTo2,
+    From,
+    /// Multi-thickness Faces of a shell.
+    Thick,
     Profile,
     Path,
     Sections,
@@ -370,6 +379,8 @@ pub enum PmFocus {
     Guides,
     /// Centerline of a loft.
     Centerline,
+    /// Direction vector of a loft's start (0) or end (1).
+    LoftDir(u8),
     /// Feature Scope
     Scope,
     /// Selection box of an extra feature.
@@ -750,6 +761,9 @@ pub struct Cad {
     pub polygon_sides: u32,
     /// Polygon: corners on the circle (else the sides touch it).
     pub polygon_inscribed: bool,
+    /// Segment: into how many parts, and made into entities of their own.
+    pub segments: u32,
+    pub segment_divide: bool,
     pub chamfer_dist: f64,
     /// Sketch chamfer: 0 equal distance, 1 angle-distance, 2 distance-distance.
     pub chamfer_kind: u8,
@@ -792,6 +806,15 @@ pub struct Cad {
     /// The name of the document, being typed at the root of its tree.
     pub root_rename: Option<String>,
     pub bodies_open: bool,
+    /// The History folder: open, and up to which edit it has looked.
+    pub history_open: bool,
+    pub history_seen: (u64, u64),
+    /// How many edits were made (see `checkpoint`).
+    pub edits: u64,
+    /// A feature the tree is to scroll to.
+    pub tree_goto: Option<FeatureId>,
+    /// The dimensions shown on the model (Annotations).
+    pub tags: crate::dim_tags::Tags,
     /// Show the tree instead of the PropertyManager.
     pub left_tree: bool,
     /// Flyout FeatureManager tree over the graphics area.
@@ -989,6 +1012,8 @@ impl Default for Cad {
             drag_snap: None,
             polygon_sides: 6,
             polygon_inscribed: true,
+            segments: 3,
+            segment_divide: false,
             chamfer_dist: 2.0,
             chamfer_kind: 0,
             chamfer_dist2: 3.0,
@@ -1027,6 +1052,11 @@ impl Default for Cad {
             body_rename: None,
             root_rename: None,
             bodies_open: true,
+            history_open: false,
+            history_seen: (0, 0),
+            edits: 0,
+            tree_goto: None,
+            tags: Default::default(),
             left_tree: false,
             flyout_open: false,
             param_edit: None,
@@ -1081,6 +1111,9 @@ impl Cad {
             self.dirty_file = true;
             return;
         }
+        // What the edit before this one made or changed, for the History.
+        self.note_history();
+        self.edits += 1;
         // Nothing changed since it was saved or opened: this is that state.
         if !self.dirty_file {
             self.saved_doc = Some(self.doc.clone());

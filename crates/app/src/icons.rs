@@ -92,6 +92,10 @@ pub enum Icon {
     Folder,
     Material,
     Ellipse,
+    PartialEllipse,
+    Parabola,
+    Conic,
+    JogLine,
     Combine,
     DeleteBody,
     Rib,
@@ -163,6 +167,9 @@ pub enum Icon {
     TabSlot,
     SweptFlange,
     ClosedCorner,
+    Unfold,
+    Segment,
+    Fold,
     ConvertSheet,
     EndCap,
     Sketch3d,
@@ -531,6 +538,26 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         Icon::Ellipse => {
             painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.5), vec2(r.width() * 0.42, r.height() * 0.25), blue));
         }
+        Icon::PartialEllipse => {
+            let pts: Vec<Pos2> = (0..=24).map(|i| { let a = -0.4 + i as f32 * 4.2 / 24.0; p(r, 0.5 + 0.42 * a.cos(), 0.5 - 0.27 * a.sin()) }).collect();
+            for e in [pts[0], pts[24]] {
+                painter.circle_filled(e, r.width() * 0.07, RED);
+            }
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::Parabola => {
+            let pts: Vec<Pos2> = (0..=20).map(|i| { let x = -1.0 + i as f32 / 10.0; p(r, 0.5 + 0.38 * x, 0.88 - 0.76 * x * x) }).collect();
+            painter.add(Shape::line(pts, blue));
+            painter.circle_filled(p(r, 0.5, 0.6), r.width() * 0.07, RED);
+        }
+        Icon::Conic => {
+            painter.add(Shape::line(vec![p(r, 0.1, 0.88), p(r, 0.5, 0.08), p(r, 0.9, 0.88)], Stroke::new(1.0, Color32::from_gray(150))));
+            let pts: Vec<Pos2> = (0..=20).map(|i| { let u = i as f32 / 20.0; let (a, b, c) = ((1.0 - u) * (1.0 - u), 3.0 * u * (1.0 - u), u * u); let w = a + b + c; p(r, (0.1 * a + 0.5 * b + 0.9 * c) / w, (0.88 * a + 0.08 * b + 0.88 * c) / w) }).collect();
+            painter.add(Shape::line(pts, blue));
+        }
+        Icon::JogLine => {
+            painter.add(Shape::line(vec![p(r, 0.05, 0.72), p(r, 0.32, 0.72), p(r, 0.32, 0.28), p(r, 0.68, 0.28), p(r, 0.68, 0.72), p(r, 0.95, 0.72)], blue));
+        }
         Icon::Combine => {
             painter.add(Shape::circle_filled(p(r, 0.36, 0.5), r.width() * 0.28, BODY));
             painter.add(Shape::circle_filled(p(r, 0.64, 0.5), r.width() * 0.28, YELLOW));
@@ -826,11 +853,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.85), vec2(r.width() * 0.4, r.height() * 0.09), ring));
             painter.add(Shape::ellipse_stroke(p(r, 0.5, 0.2), vec2(r.width() * 0.18, r.height() * 0.05), ring));
         }
-        Icon::Flip => {
-            arrow(painter, r, (0.36, 0.5), (0.36, 0.08), BLUE, r.width() / 11.0);
-            arrow(painter, r, (0.64, 0.5), (0.64, 0.92), Color32::from_rgb(120, 125, 135), r.width() / 11.0);
-            line(painter, r, (0.1, 0.5), (0.9, 0.5), ink);
-        }
+        Icon::Flip => crate::choice::paint_flip(painter, r, enabled),
         Icon::Slot => {
             painter.rect_stroke(Rect::from_min_max(p(r, 0.06, 0.3), p(r, 0.94, 0.7)), r.height() * 0.2, blue, StrokeKind::Middle);
             painter.circle_filled(p(r, 0.26, 0.5), r.width() * 0.04, INK);
@@ -1374,6 +1397,23 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             poly(painter, r, &[(0.2, 0.66), (0.5, 0.84), (0.5, 0.48), (0.2, 0.3)], Color32::from_rgb(150, 158, 172), ink);
             poly(painter, r, &[(0.8, 0.66), (0.5, 0.84), (0.5, 0.48), (0.8, 0.3)], YELLOW, ink);
             line(painter, r, (0.5, 0.84), (0.5, 0.48), Stroke::new(2.0, RED));
+        }
+        Icon::Segment => {
+            line(painter, r, (0.04, 0.72), (0.96, 0.28), blue);
+            for i in 0..4 {
+                let t = i as f32 / 3.0;
+                painter.circle(p(r, 0.04 + 0.92 * t, 0.72 - 0.44 * t), r.width() * 0.09, if enabled { YELLOW } else { Color32::LIGHT_GRAY }, ink);
+            }
+        }
+        Icon::Unfold | Icon::Fold => {
+            // A bent sheet and a flat one, and which becomes which.
+            let sheet = Stroke::new(r.width() * 0.13, if enabled { Color32::from_rgb(120, 130, 148) } else { Color32::GRAY });
+            let gold = Stroke::new(r.width() * 0.13, if enabled { YELLOW } else { Color32::GRAY });
+            painter.add(Shape::line([(0.06, 0.42), (0.3, 0.42), (0.38, 0.38), (0.42, 0.3), (0.42, 0.06)].iter().map(|q| p(r, q.0, q.1)).collect(), if icon == Icon::Fold { gold } else { sheet }));
+            line(painter, r, (0.1, 0.88), (0.94, 0.88), if icon == Icon::Fold { sheet } else { gold });
+            let (a, b) = ((0.7, 0.2), (0.7, 0.7));
+            let (a, b) = if icon == Icon::Unfold { (a, b) } else { (b, a) };
+            arrow(painter, r, a, b, if enabled { BLUE } else { Color32::GRAY }, r.width() / 11.0);
         }
         Icon::ConvertSheet => {
             block(painter, r, 0.08, 0.4, 0.5, 0.42, 0.2, BODY, BODY);

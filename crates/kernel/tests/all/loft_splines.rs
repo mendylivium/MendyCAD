@@ -84,7 +84,7 @@ fn shell_of_a_free_form_loft_is_hollow_or_refused() {
     let u = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: under });
     d.add_feature(FeatureKind::Extrude { sketch: u, cut: true, params: ExtrudeParams { end: EndCondition::MidPlane, depth: 22.0, ..Default::default() } });
     let solid = volume(&d);
-    d.add_feature(FeatureKind::Shell { thickness: 1.2, faces: vec![FaceRef { point: DVec3::new(0.0, 11.0, 0.0), normal: -DVec3::Y, radius: 0.0 }], outward: false });
+    d.add_feature(FeatureKind::Shell { thickness: 1.2, faces: vec![FaceRef { point: DVec3::new(0.0, 11.0, 0.0), normal: -DVec3::Y, radius: 0.0 }], outward: false, thick: vec![] });
     let out = Kernel::new().rebuild(&d, None);
     if out.errors.is_empty() {
         assert!(out.volume < solid * 0.5, "shelled but still {} of {solid}", out.volume);
@@ -170,7 +170,7 @@ fn loft_to_a_point_is_a_cone_or_a_dome() {
     let (bb, v) = build(LoftEnd::default());
     assert!((bb.1.z - 15.0).abs() < 0.05, "tip at {}", bb.1.z);
     assert!((v - cone).abs() < cone * 0.03, "cone {v} instead of {cone}");
-    let (bb, v) = build(LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0 });
+    let (bb, v) = build(LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0, ..Default::default() });
     assert!((bb.1.z - 15.0).abs() < 0.05, "dome tip at {}", bb.1.z);
     assert!(v > cone * 1.2 && v < area * 15.0 * 2.0 / 3.0 * 1.05, "dome {v}: cone {cone}");
 }
@@ -179,7 +179,7 @@ fn loft_to_a_point_is_a_cone_or_a_dome() {
 /// without options keeps no options in the file.
 #[test]
 fn loft_end_constraints_build_and_plain_lofts_stay_plain() {
-    let (bb, _) = two_ellipses(40.0, &[], |_| LoftMore { start: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.5 }, end: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0 }, ..Default::default() });
+    let (bb, _) = two_ellipses(40.0, &[], |_| LoftMore { start: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.5, ..Default::default() }, end: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0, ..Default::default() }, ..Default::default() });
     assert!((bb.1.z - 40.0).abs() < 0.05);
     let plain = FeatureKind::Loft { sketches: vec![], cut: false, ruled: false, more: LoftMore::default() };
     let json = serde_json::to_string(&plain).unwrap();
@@ -235,7 +235,7 @@ fn car_body_with_guides_as_a_thin_wall() {
         guides.push(d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(plane), sketch: closed(line.iter().map(|(z, y)| [-z, *y]).collect(), false) }));
     }
     let thin = Some(LoftThin { thickness: 1.0, outward: false, cap_ends: true });
-    let more = LoftMore { guides, start: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 0.6 }, thin, ..Default::default() };
+    let more = LoftMore { guides, start: LoftEnd { kind: LoftEndKind::NormalToProfile, length: 0.6, ..Default::default() }, thin, ..Default::default() };
     d.add_feature(FeatureKind::Loft { sketches, cut: false, ruled: false, more });
     let mut under = Sketch::new();
     let c = [(-50.0, -75.0), (50.0, -75.0), (50.0, 75.0), (-50.0, 75.0)].map(|(x, y)| under.add_point(DVec2::new(x, y)));
@@ -312,7 +312,7 @@ fn loft_bends_a_right_angle_between_sections() {
         })
         .collect();
     let line = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: open_spline(&path) });
-    let normal = LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0 };
+    let normal = LoftEnd { kind: LoftEndKind::NormalToProfile, length: 1.0, ..Default::default() };
     d.add_feature(FeatureKind::Loft { sketches: vec![a, b, c], cut: false, ruled: false, more: LoftMore { centerline: Some(line), start: normal, end: normal, ..Default::default() } });
     let mut k = Kernel::new();
     let out = k.rebuild(&d, None);
@@ -322,4 +322,82 @@ fn loft_bends_a_right_angle_between_sections() {
     let bb = mesh_box(&out);
     assert!(bb.1.y < 8.6 && bb.0.y > -8.6, "twisted: y from {} to {}", bb.0.y, bb.1.y);
     assert!((bb.1.z - 60.0).abs() < 2.0, "outside of the bend at z = {}", bb.1.z);
+}
+
+fn ring_at(x: f64, y: f64, r: f64) -> Sketch {
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::new(x, y));
+    s.add_entity(EntityKind::Circle { center: c, radius: r }, false);
+    s
+}
+
+/// Tangency To Face goes on as the wall below does, Direction Vector along
+/// what is picked, and a draft angle opens the end.
+#[test]
+fn loft_ends_by_face_direction_and_draft() {
+    // On a round post, straight (0) or drafted, up to a small circle.
+    let build = |lean: f64, start: LoftEnd| {
+        let mut d = Document::new("ends");
+        let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: ring_at(0., 0., 10.) });
+        let params = ExtrudeParams { depth: 20.0, draft_deg: lean.abs(), draft_outward: lean > 0.0, ..Default::default() };
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params });
+        let below = volume(&d);
+        let mut at = |z: f64, r: f64| {
+            let p = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: z, flip: false });
+            d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(p), sketch: ring_at(0., 0., r) })
+        };
+        let (a, b) = (at(20., 10. + 20. * lean.to_radians().tan()), at(50., 5.));
+        d.add_feature(FeatureKind::Loft { sketches: vec![a, b], cut: false, ruled: false, more: LoftMore { start, ..Default::default() } });
+        volume(&d) - below
+    };
+    let end = |kind: LoftEndKind| LoftEnd { kind, length: 1.0, ..Default::default() };
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 0.004 * b.abs(), "{a} and {b}");
+    let free = build(0., Default::default());
+    let square = build(0., end(LoftEndKind::NormalToProfile));
+    assert!(square > free * 1.02, "{free} {square}");
+    close(build(0., end(LoftEndKind::TangencyToFace)), square);
+    close(build(0., LoftEnd { along: Some(AxisRef::Std(StdAxis::Z)), ..end(LoftEndKind::DirectionVector) }), square);
+    for lean in [15., -10.] {
+        let by_face = build(lean, end(LoftEndKind::TangencyToFace));
+        close(by_face, build(lean, LoftEnd { draft_deg: lean, ..end(LoftEndKind::NormalToProfile) }));
+        let straight = build(lean, end(LoftEndKind::NormalToProfile));
+        assert_eq!(by_face > straight, lean > 0., "{by_face} {straight}");
+    }
+    // A direction in the plane of the profile is refused, and one not given.
+    let fails = |start: LoftEnd| {
+        let mut d = Document::new("ends");
+        let a = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: ring_at(0., 0., 10.) });
+        let p = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 30., flip: false });
+        let b = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(p), sketch: ring_at(0., 0., 5.) });
+        d.add_feature(FeatureKind::Loft { sketches: vec![a, b], cut: false, ruled: false, more: LoftMore { start, ..Default::default() } });
+        assert!(!Kernel::new().rebuild(&d, None).errors.is_empty());
+    };
+    fails(LoftEnd { along: Some(AxisRef::Std(StdAxis::X)), ..end(LoftEndKind::DirectionVector) });
+    fails(end(LoftEndKind::DirectionVector));
+    // No body there to be tangent to.
+    fails(end(LoftEndKind::TangencyToFace));
+}
+
+/// Four circles round the Z axis: nearly a torus.
+#[test]
+fn closed_loft() {
+    for more in [2usize, 3, 4] {
+        let mut d = Document::new("ring");
+        let all = [(StdPlane::Top, 30., 0.), (StdPlane::Right, 0., 30.), (StdPlane::Top, -30., 0.), (StdPlane::Right, 0., -30.)];
+        let ids: Vec<FeatureId> = all[..more].iter().map(|(p, x, y)| d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(*p), sketch: ring_at(*x, *y, 5.) })).collect();
+        d.add_feature(FeatureKind::Loft { sketches: ids, cut: false, ruled: false, more: LoftMore { closed: true, ..Default::default() } });
+        let o = Kernel::new().rebuild(&d, None);
+        if more == 2 {
+            assert!(!o.errors.is_empty());
+            continue;
+        }
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(o.solid_count, 1);
+        let torus = 2. * std::f64::consts::PI.powi(2) * 30. * 25.;
+        assert!((o.volume - torus).abs() < 0.03 * torus, "{more}: {} and {torus}", o.volume);
+        // It goes all the way round.
+        let (lo, hi) = mesh_box(&o);
+        assert!(lo.x < -34. && hi.x > 34. && hi.y > 34., "{lo} {hi}");
+        assert!(more < 4 || lo.y < -34.);
+    }
 }

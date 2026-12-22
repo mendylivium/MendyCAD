@@ -44,7 +44,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     s.add_line(p[0], p[1], false);
     s.add_line(p[1], p[2], false);
     let sketch = sk(&mut d, StdPlane::Front, s);
-    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch, depth: 20., mid_plane: false, reverse: false, second: false, depth2: 0. }));
+    d.add_feature(FeatureKind::Extra(Extra::SurfaceExtrude { sketch, depth: 20., mid_plane: false, reverse: false, second: false, depth2: 0., cap: false }));
     let o = out(&d);
     assert_eq!((o.solid_count, o.bodies.len(), o.faces.len(), o.edges.len()), (0, 1, 2, 7));
     assert!(o.bodies[0].surface && !o.mesh.indices.is_empty());
@@ -79,7 +79,7 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
             let mut s = sketch.clone();
             for p in &mut s.points { p.pos.y *= y; }
             let id = sk(&mut d, StdPlane::Front, s);
-            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: id, face: Some(face), thickness: 1., deboss }));
+            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: id, face: Some(face), thickness: 1., deboss, scribe: false }));
             let want = if deboss { -(100. - 81.) } else { 121. - 100. } / 2. * area / 10.;
             near(mass(&d) - vol, want, 0.1);
         }

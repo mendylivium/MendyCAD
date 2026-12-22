@@ -99,7 +99,8 @@ pub fn derivatives(points: &[DVec2], closed: bool) -> Vec<DVec2> {
 /// As `sample`, with the tangent at some points set by hand (SolidWorks'
 /// spline handles): each piece between two points is a cubic with the
 /// tangents at its ends, the handle's where there is one, else the curve's.
-pub fn sample_with(points: &[DVec2], closed: bool, handles: &[Option<DVec2>]) -> Vec<DVec2> {
+/// `before`: how much stronger the pull is before a point than after it.
+pub fn sample_with(points: &[DVec2], closed: bool, handles: &[Option<DVec2>], before: &[f64]) -> Vec<DVec2> {
     let n = points.len();
     if handles.len() != n || handles.iter().all(|h| h.is_none()) || n < 2 {
         return sample(points, closed);
@@ -107,6 +108,7 @@ pub fn sample_with(points: &[DVec2], closed: bool, handles: &[Option<DVec2>]) ->
     let closed = closed && n >= 3;
     let d = derivatives(points, closed);
     let tan: Vec<DVec2> = (0..n).map(|i| handles[i].unwrap_or(d[i])).collect();
+    let pull = |i: usize| if handles[i].is_some() { before.get(i).copied().unwrap_or(1.0) } else { 1.0 };
     let spans = if closed { n } else { n - 1 };
     let mut out = vec![];
     for i in 0..spans {
@@ -116,7 +118,7 @@ pub fn sample_with(points: &[DVec2], closed: bool, handles: &[Option<DVec2>]) ->
         for k in 0..STEPS {
             let u = k as f64 / STEPS as f64;
             let (u2, u3) = (u * u, u * u * u);
-            out.push(a * (2.0 * u3 - 3.0 * u2 + 1.0) + tan[i] * (h * (u3 - 2.0 * u2 + u)) + b * (-2.0 * u3 + 3.0 * u2) + tan[j] * (h * (u3 - u2)));
+            out.push(a * (2.0 * u3 - 3.0 * u2 + 1.0) + tan[i] * (h * (u3 - 2.0 * u2 + u)) + b * (-2.0 * u3 + 3.0 * u2) + tan[j] * (pull(j) * h * (u3 - u2)));
         }
     }
     if !closed {
@@ -133,7 +135,7 @@ mod tests {
     fn handles_set_the_tangent() {
         let p = [DVec2::new(0., 0.), DVec2::new(10., 5.), DVec2::new(20., -5.), DVec2::new(30., 0.)];
         // Without handles, the same curve; the derivatives follow it.
-        assert_eq!(sample_with(&p, false, &[None; 4]), sample(&p, false));
+        assert_eq!(sample_with(&p, false, &[None; 4], &[]), sample(&p, false));
         let s = sample(&p, false);
         let d = derivatives(&p, false);
         let k = STEPS;
@@ -141,12 +143,17 @@ mod tests {
         assert!(along.dot(d[1].normalize()) > 0.999, "{along} {}", d[1]);
         // A handle straight up at the second point: the curve leaves it upward.
         let h = [None, Some(DVec2::new(0.0, 2.0)), None, None];
-        let s = sample_with(&p, false, &h);
+        let s = sample_with(&p, false, &h, &[]);
         assert!(s[k].distance(p[1]) < 1e-9);
         assert!((s[k + 1] - s[k]).normalize().dot(DVec2::Y) > 0.95, "{}", s[k + 1] - s[k]);
         assert!(s.last().unwrap().distance(p[3]) < 1e-9);
+        // Pulled three times as strongly before the point: only what comes
+        // before it changes, and it still goes through it the same way.
+        let w = sample_with(&p, false, &h, &[1.0, 3.0]);
+        assert!(w[k..] == s[k..] && w[k - 3].distance(s[k - 3]) > 0.1);
+        assert!((w[k] - w[k - 1]).normalize().dot(DVec2::Y) > 0.95, "{}", w[k] - w[k - 1]);
         // Closed too.
-        let c = sample_with(&p, true, &h);
+        let c = sample_with(&p, true, &h, &[]);
         assert_eq!(c.len(), 4 * STEPS);
     }
 

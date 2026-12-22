@@ -215,7 +215,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::Fillet => FeatureKind::Fillet { radius: 2.0, edges: selected_edges(cad), faces: selected_faces(cad), more: Default::default() },
         // Angle Distance at 45° first, as the PropertyManager opens.
         CadCmd::Chamfer => FeatureKind::Chamfer { distance: 1.0, edges: selected_edges(cad), faces: selected_faces(cad), more: ChamferMore { kind: ChamferKind::AngleDistance, second: 45.0, ..Default::default() } },
-        CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad), outward: false },
+        CadCmd::Shell => FeatureKind::Shell { thickness: 1.0, faces: selected_faces(cad), outward: false, thick: vec![] },
         CadCmd::CopyBody => {
             let mut picked: Vec<usize> = vec![];
             for b in cad.selection.iter().filter_map(|s| cad.body_of(s)) {
@@ -233,7 +233,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
         CadCmd::Helix => FeatureKind::Helix { sketch: sketch.unwrap_or(NO_SKETCH), pitch: 5.0, revolutions: 5.0, start_deg: 0.0, reverse: false, clockwise: true },
         CadCmd::SweepBoss | CadCmd::SweepCut => {
             let c = selected_curves(cad);
-            FeatureKind::Sweep { profile: c.first().copied().or(sketch).unwrap_or(NO_SKETCH), path: c.get(1).copied().unwrap_or(NO_SKETCH), cut: cmd == CadCmd::SweepCut }
+            FeatureKind::Sweep { profile: c.first().copied().or(sketch).unwrap_or(NO_SKETCH), path: c.get(1).copied().unwrap_or(NO_SKETCH), cut: cmd == CadCmd::SweepCut, more: Default::default() }
         }
         CadCmd::LoftBoss | CadCmd::LoftCut => {
             let mut sketches = selected_curves(cad);
@@ -249,7 +249,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             remove: vec![],
         },
         CadCmd::HoleWizard => FeatureKind::Hole { sketch: NO_SKETCH, params: HoleParams::default() },
-        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false, bodies: selected_solid_bodies(cad) },
+        CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false, bodies: selected_solid_bodies(cad), more: Default::default() },
         CadCmd::LinearPattern => FeatureKind::LinearPattern {
             features: selected_tool_features(cad),
             dir: selected_edges(cad).first().map(|e| AxisRef::Edge(*e)).unwrap_or(AxisRef::Std(StdAxis::X)),
@@ -257,7 +257,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             spacing: 20.0,
             count: 3,
             dir2: None,
-            more: PatternMore { bodies: selected_solid_bodies(cad), ..Default::default() },
+            more: PatternMore { bodies: selected_solid_bodies(cad), ..PatternMore::new() },
         },
         CadCmd::CircularPattern => FeatureKind::CircularPattern {
             features: selected_tool_features(cad),
@@ -266,7 +266,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
             angle_deg: 360.0,
             count: 4,
             equal_spacing: true,
-            more: PatternMore { bodies: selected_solid_bodies(cad), ..Default::default() },
+            more: PatternMore { bodies: selected_solid_bodies(cad), ..PatternMore::new() },
         },
         CadCmd::RefPlane => FeatureKind::RefPlane { base: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Front)), offset: 10.0, flip: false },
         CadCmd::Extra(k) => FeatureKind::Extra(k.draft()),
@@ -547,6 +547,16 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         }
         return false;
     }
+    if let PmFocus::LoftDir(end) = focus {
+        let Some(a) = crate::extra_ui::axis_of(cad, &s) else { return false };
+        let pm = cad.pm.as_mut().unwrap();
+        let FeatureKind::Loft { more, .. } = &mut pm.draft else { return false };
+        let to = if end == 0 { &mut more.start } else { &mut more.end };
+        to.along = Some(a);
+        pm.focus = PmFocus::Sections;
+        pm.preview_dirty = true;
+        return true;
+    }
     if matches!(focus, PmFocus::Profile | PmFocus::Path | PmFocus::Sections | PmFocus::Guides | PmFocus::Centerline) {
         let Some(f) = &feature else { return false };
         let sketch = matches!(f.kind, FeatureKind::Sketch { .. });
@@ -558,6 +568,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                 pm.focus = PmFocus::Path;
             }
             (FeatureKind::Sweep { path, .. }, PmFocus::Path) if curve => *path = f.id,
+            (FeatureKind::Sweep { more, path, .. }, PmFocus::Guides) if curve && *path != f.id => toggle(&mut more.guides, f.id, |a, b| a == b),
             (FeatureKind::Loft { more, .. }, PmFocus::Guides) if curve => toggle(&mut more.guides, f.id, |a, b| a == b),
             (FeatureKind::Loft { more, .. }, PmFocus::Centerline) if curve => more.centerline = Some(f.id),
             (FeatureKind::Loft { sketches, .. }, _) if sketch => toggle(sketches, f.id, |a, b| a == b),
@@ -566,13 +577,35 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         pm.preview_dirty = true;
         return true;
     }
-    if focus == PmFocus::UpTo {
+    if matches!(focus, PmFocus::UpTo2 | PmFocus::From) {
         let spot = cad.pick_spot;
+        let pm = cad.pm.as_mut().unwrap();
+        if let FeatureKind::Revolve { more, .. } = &mut pm.draft {
+            return revolve_to(more, 1, plane, edge.map(|e| UpTo::Vertex(e, spot))) && { pm.preview_dirty = true; true };
+        }
+        let FeatureKind::Extrude { params, .. } = &mut pm.draft else { return false };
+        // (What is picked says which it is: a flat face or plane, or an edge
+        // for the vertex near the click.)
+        let vertex = edge.map(|e| UpTo::Vertex(e, spot));
+        let wants_vertex = if focus == PmFocus::From { params.from_kind() == FromKind::Vertex } else { matches!(params.dir2, Some((EndCondition::UpToVertex, _))) };
+        let to = if focus == PmFocus::From { &mut params.from } else { &mut params.up_to2 };
+        let Some(t) = (if wants_vertex { vertex } else { plane.map(UpTo::Surface) }) else { return false };
+        *to = Some(t);
+        pm.preview_dirty = true;
+        return true;
+    }
+    if focus == PmFocus::UpTo {
+        let body = cad.body_of(&s).and_then(|b| cad.body_mark(b)).filter(|m| !m.surface);
+        let spot = cad.pick_spot;
+        if let Some(PmState { draft: FeatureKind::Revolve { more, .. }, preview_dirty, .. }) = &mut cad.pm {
+            return revolve_to(more, 0, plane, edge.map(|e| UpTo::Vertex(e, spot))) && { *preview_dirty = true; true };
+        }
         let pm = cad.pm.as_mut().unwrap();
         if let FeatureKind::Extrude { params, .. } = &mut pm.draft {
             let target = match params.end {
                 EndCondition::UpToSurface => plane.map(UpTo::Surface),
                 EndCondition::UpToVertex => edge.map(|e| UpTo::Vertex(e, spot)),
+                EndCondition::UpToBody => body.map(UpTo::Body),
                 _ => None,
             };
             if let Some(t) = target {
@@ -637,6 +670,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         }
         return false;
     }
+    let near_end = cad.pick_spot;
     let pm = cad.pm.as_mut().unwrap();
     let mut used = false;
     match (&mut pm.draft, focus) {
@@ -662,12 +696,25 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
                 used = true;
             }
         }
+        // Vertex: the end of the edge that was clicked near.
+        (FeatureKind::Chamfer { more, .. }, _) if more.kind == ChamferKind::Vertex => {
+            if let Some(e) = edge {
+                more.vertex = Some((e, near_end));
+                used = true;
+            }
+        }
         (FeatureKind::Fillet { edges, faces, .. } | FeatureKind::Chamfer { edges, faces, .. }, _) => {
             if let Some(e) = edge {
                 toggle(edges, e, |a, b| a.mid.distance(b.mid) < 1e-6);
                 used = true;
             } else if let Some(f) = &face {
                 toggle(faces, f.face_ref(), |a, b| a.point.distance(b.point) < 1e-6);
+                used = true;
+            }
+        }
+        (FeatureKind::Shell { thick, thickness, .. }, PmFocus::Thick) => {
+            if let Some(f) = &face {
+                toggle(thick, (f.face_ref(), *thickness * 2.0), |a, b| a.0.point.distance(b.0.point) < 1e-6);
                 used = true;
             }
         }
@@ -680,6 +727,12 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         (FeatureKind::LinearPattern { more, .. }, PmFocus::Reach(i)) => {
             if let (Some(p), Some(r)) = (plane, more.reach.get_mut(i as usize).and_then(|r| r.as_mut())) {
                 r.to = Some(p);
+                used = true;
+            }
+        }
+        (FeatureKind::Mirror { more, .. }, PmFocus::Plane2) => {
+            if let Some(p) = plane {
+                more.second = Some(p);
                 used = true;
             }
         }
@@ -1066,9 +1119,24 @@ pub fn exit_sketch(cad: &mut Cad, keep: bool) {
 // Rebuild
 // ---------------------------------------------------------------------
 
+/// The plane or vertex a direction of a revolve goes up to.
+fn revolve_to(more: &mut RevolveMore, i: usize, plane: Option<PlaneRef>, vertex: Option<UpTo>) -> bool {
+    let to = match more.ends[i] {
+        RevolveEnd::UpToVertex => vertex,
+        RevolveEnd::UpToSurface => plane.map(UpTo::Surface),
+        RevolveEnd::Blind => None,
+    };
+    let hit = to.is_some();
+    if hit {
+        more.up_to[i] = to;
+    }
+    hit
+}
+
 /// Commands still waiting for their sketch or tool.
 fn unfinished(k: &FeatureKind) -> bool {
-    matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. } | FeatureKind::Helix { sketch: NO_SKETCH, .. } | FeatureKind::Sweep { profile: NO_SKETCH, .. } | FeatureKind::Sweep { path: NO_SKETCH, .. })
+    matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. } | FeatureKind::Helix { sketch: NO_SKETCH, .. } | FeatureKind::Sweep { path: NO_SKETCH, .. })
+        || matches!(k, FeatureKind::Sweep { profile: NO_SKETCH, more, .. } if more.circle.is_none())
         || matches!(k, FeatureKind::Loft { sketches, .. } if sketches.len() < 2)
         || matches!(k, FeatureKind::Extra(e) if e.unfinished())
 }

@@ -2,7 +2,7 @@
 
 use super::*;
 pub use mendy_kernel_types::extra::{BodyProps, Clash, Difference, Doing, Gap, Progress, STOPPED};
-use mendy_document::extra::{CombineOp, Extra, FaceMove};
+use mendy_document::extra::{CombineOp, DraftHow, Extra, FaceMove, Projection, RibHow, RibSide, ThreadHow};
 
 pub(super) fn bodies(state: &State, marks: &[BodyMark]) -> Result<Vec<usize>, String> {
     let mut out: Vec<usize> = vec![];
@@ -186,10 +186,10 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             }
             Ok(())
         }
-        Extra::Rib { sketch, thickness, flip } => rib(doc, f, state, *sketch, *thickness, *flip),
-        Extra::Thread { edge, pitch, length, reverse, left_hand } => {
+        Extra::Rib { sketch, thickness, flip, how } => rib(doc, f, state, *sketch, *thickness, *flip, *how),
+        Extra::Thread { edge, pitch, length, reverse, left_hand, how } => {
             let edge = edge.as_ref().ok_or("Select a circular edge.")?;
-            thread(f, state, edge, *pitch, *length, *reverse, *left_hand)
+            thread(f, state, edge, *pitch, *length, *reverse, *left_hand, how)
         }
         Extra::SketchPattern { features, sketch, bodies } => {
             let (s, fr) = get_sketch(doc, state, *sketch)?;
@@ -517,14 +517,14 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
-        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::ConvertSheet { .. } | Extra::Hem { .. } => sheet::apply(doc, f, e, state),
+        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::Unfold { .. } | Extra::Fold { .. } | Extra::ConvertSheet { .. } | Extra::Hem { .. } => sheet::apply(doc, f, e, state),
         Extra::Dome { faces, height, reverse, elliptical } => crate::dome::dome(state, faces, *height, *reverse, *elliptical),
         Extra::TabSlot { edge, face, count, length, height, clearance, through } => crate::dome::tab_slot(state, edge, face, *count, *length, *height, *clearance, *through),
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
         Extra::Flex { .. } => flex::apply(doc, f, e, state),
         Extra::Deform { .. } => crate::deform::apply(doc, f, e, state),
         Extra::FillPattern { .. } | Extra::Thicken { .. } | Extra::Wrap { .. } | Extra::SurfaceExtrude { .. } | Extra::DeleteFace { .. } => surface::apply(doc, f, e, state),
-        Extra::Draft { neutral, faces, angle_deg, reverse } => draft(doc, state, neutral, faces, *angle_deg, *reverse),
+        Extra::Draft { neutral, faces, angle_deg, reverse, how } => draft(doc, state, neutral, faces, *angle_deg, *reverse, *how),
         Extra::MoveFace { faces, how, distance, reverse, delta, axis, angle_deg } => move_face(doc, state, faces, *how, *distance, *reverse, *delta, axis, *angle_deg),
         Extra::Sketch3d { pts, breaks, closed, radius, sketch } => {
             use mendy_document::sketch3d::Seg3;
@@ -574,13 +574,17 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::SnapHook { face, at, angle_deg, height, thickness, width, overhang, lip } => crate::plastic::snap_hook(state, face, *at, *angle_deg, *height, *thickness, *width, *overhang, *lip),
         Extra::Vent { face, at, angle_deg, width, length, slot, rib, depth } => crate::plastic::vent(state, face, *at, *angle_deg, *width, *length, *slot, *rib, *depth),
         Extra::LipGroove { face, lip, height, width, clearance } => crate::plastic::lip_groove(state, face, *lip, *height, *width, *clearance),
-        Extra::Member { sketches, profile, corner, angle_deg, mirror } => crate::weld::member(doc, state, sketches, profile, *corner, *angle_deg, *mirror),
-        Extra::TrimExtend { bodies, boundary } => crate::weld::trim(doc, state, bodies, boundary),
-        Extra::Gusset { faces, d1, d2, thickness } => crate::weld::gusset(state, faces, *d1, *d2, *thickness),
-        Extra::EndCap { face, thickness, inset, inward } => crate::weld::end_cap(state, face, *thickness, *inset, *inward),
+        Extra::Member { sketches, profile, corner, angle_deg, mirror, how } => crate::weld::member(doc, state, sketches, profile, *corner, *angle_deg, *mirror, how),
+        Extra::TrimExtend { bodies, boundary, how } => crate::weld::trim(doc, state, bodies, boundary, how),
+        Extra::Gusset { faces, d1, d2, thickness, how } => crate::weld::gusset(state, faces, *d1, *d2, *thickness, how),
+        Extra::EndCap { face, thickness, inset, inward, how } => crate::weld::end_cap(state, face, *thickness, *inset, *inward, how),
         Extra::SplitLine { sketch, faces } => split_line(doc, state, *sketch, faces),
-        Extra::ProjectedCurve { sketch, faces } => {
-            let made = projected_curve(doc, state, *sketch, faces)?;
+        Extra::ProjectedCurve { sketch, faces, how } => {
+            let made = match how.onto {
+                Some(other) if how.on_sketch => sketch_on_sketch(doc, state, *sketch, other)?,
+                _ if how.on_sketch => return Err("Select a second sketch: the curve follows both.".into()),
+                _ => projected_curve(doc, state, *sketch, faces, how)?,
+            };
             state.paths.insert(f.id, made);
             Ok(())
         }
@@ -646,9 +650,18 @@ fn face_ids(state: &State, faces: &[FaceRef]) -> Result<HashMap<usize, Vec<u64>>
 }
 
 /// Draft: faces turned about where they meet the neutral plane.
-fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &[FaceRef], angle_deg: f64, reverse: bool) -> Result<(), String> {
+fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &[FaceRef], angle_deg: f64, reverse: bool, how: DraftHow) -> Result<(), String> {
     let n = plane_frame(doc, state, neutral.as_ref().ok_or("Select the neutral plane: a plane or a flat face.")?)?;
-    if faces.is_empty() {
+    let mut per = face_ids(state, faces)?;
+    if how != DraftHow::None {
+        let Some(PlaneRef::Face(r)) = neutral else { return Err("To take all faces, or the inner or outer ones, select a flat face as the neutral plane.".into()) };
+        let (i, ids) = around_face(state, r, how)?;
+        let all = per.entry(i).or_default();
+        all.extend(ids);
+        all.sort_unstable();
+        all.dedup();
+    }
+    if per.values().all(Vec::is_empty) {
         return Err("Select the faces to draft.".into());
     }
     if !(angle_deg.abs() > 1e-6 && angle_deg.abs() < 89.0) {
@@ -656,7 +669,7 @@ fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &
     }
     let pull = if reverse { -n.normal() } else { n.normal() };
     let solids = state.body.len();
-    for (i, ids) in face_ids(state, faces)? {
+    for (i, ids) in per {
         if i >= solids {
             return Err("Draft works on solid bodies.".into());
         }
@@ -666,6 +679,41 @@ fn draft(doc: &Document, state: &mut State, neutral: &Option<PlaneRef>, faces: &
         state.body.extend(made);
     }
     Ok(())
+}
+
+/// The faces that share an edge with a flat face: all of them, those around
+/// its outside, or those around the holes in it.
+fn around_face(state: &State, r: &FaceRef, how: DraftHow) -> Result<(usize, Vec<u64>), String> {
+    let info = faces_of(state.all());
+    let hit = resolve_face(&info, r).ok_or("The neutral face no longer exists.")?;
+    let body = state.body.get(hit.solid).ok_or("Draft works on solid bodies.")?;
+    let face = body.iter_face().find(|x| x.id() == hit.id).ok_or("The neutral face no longer exists.")?;
+    let rim: Vec<(u64, Vec<DVec3>)> = face.iter_edge().map(|e| (e.id(), polyline(e))).collect();
+    // Its edges by the loops they make; the outer loop reaches farthest.
+    let mut group: Vec<usize> = (0..rim.len()).collect();
+    for _ in 0..rim.len() {
+        for i in 0..rim.len() {
+            for j in 0..rim.len() {
+                let (a, b) = (&rim[i].1, &rim[j].1);
+                let meet = [a[0], a[a.len() - 1]].iter().any(|p| [b[0], b[b.len() - 1]].iter().any(|q| p.distance(*q) < 1e-6));
+                if meet && group[j] > group[i] {
+                    group[j] = group[i];
+                }
+            }
+        }
+    }
+    let span = |g: usize| {
+        let p: Vec<DVec3> = rim.iter().zip(&group).filter(|x| *x.1 == g).flat_map(|x| x.0.1.iter().copied()).collect();
+        let (lo, hi) = p.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), q| (l.min(*q), h.max(*q)));
+        (hi - lo).length()
+    };
+    let outer = group.iter().copied().max_by(|a, b| span(*a).total_cmp(&span(*b))).ok_or("The neutral face has no edges.")?;
+    let wanted: Vec<u64> = rim.iter().zip(&group).filter(|(_, g)| match how { DraftHow::None => false, DraftHow::AllFaces => true, DraftHow::OuterFaces => **g == outer, DraftHow::InnerFaces => **g != outer }).map(|x| x.0.0).collect();
+    let ids: Vec<u64> = body.iter_face().filter(|x| x.id() != hit.id && x.iter_edge().any(|e| wanted.contains(&e.id()))).map(|x| x.id()).collect();
+    if ids.is_empty() {
+        return Err("The neutral face has no such faces around it.".into());
+    }
+    Ok((hit.solid, ids))
 }
 
 /// Move Face: faces offset along their normals, or moved or turned with
@@ -726,19 +774,36 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
     };
     for (i, ids) in per {
         // Face ids belong to this very shape: not to a copy of it.
-        let healed = state.body[i].heal_faces(&ids).map_err(|_| "The faces cannot be moved this way: the faces around them cannot close the gap they leave. Select all the faces of the hole or boss, or use Offset.")?;
+        let gap = |_| {
+            "The faces cannot be moved this way: the faces around them cannot close the gap they leave. Select all the faces of the hole or boss, or use Offset.".to_string()
+        };
         let orig = state.body[i].clone();
-        let mut added = vec![orig.clone()];
-        apply_op(&mut added, &healed, Op::Cut)?;
-        let mut removed = healed.clone();
-        apply_op(&mut removed, std::slice::from_ref(&orig), Op::Cut)?;
-        let mut out = healed;
-        let added: Vec<Solid> = added.into_iter().filter(|s| s.volume().abs() > 1e-6).map(place).collect::<Result<_, _>>()?;
-        let removed: Vec<Solid> = removed.into_iter().filter(|s| s.volume().abs() > 1e-6).map(place).collect::<Result<_, _>>()?;
-        apply_op(&mut out, &added, Op::Add)?;
-        if !removed.is_empty() {
-            apply_op(&mut out, &removed, Op::Cut)?;
-        }
+        // What the faces made, taken away and put back moved. With `whole`
+        // the piece carried must go all into the material (or all out of it):
+        // one that also bounds what stays open would leave slivers behind.
+        let carry = |healed: Vec<Solid>, whole: bool| -> Result<Vec<Solid>, String> {
+            let mut added = vec![orig.clone()];
+            apply_op(&mut added, &healed, Op::Cut)?;
+            let mut removed = healed.clone();
+            apply_op(&mut removed, std::slice::from_ref(&orig), Op::Cut)?;
+            let sum = |v: &[Solid]| v.iter().map(|s| s.volume()).sum::<f64>();
+            let want = sum(&healed);
+            let mut out = healed;
+            let added: Vec<Solid> = added.into_iter().filter(|s| s.volume().abs() > 1e-6).collect();
+            let removed: Vec<Solid> = removed.into_iter().filter(|s| s.volume().abs() > 1e-6).collect();
+            let want = want + sum(&added) - sum(&removed);
+            let added: Vec<Solid> = added.into_iter().map(place).collect::<Result<_, _>>()?;
+            let removed: Vec<Solid> = removed.into_iter().map(place).collect::<Result<_, _>>()?;
+            apply_op(&mut out, &added, Op::Add)?;
+            if !removed.is_empty() {
+                apply_op(&mut out, &removed, Op::Cut)?;
+            }
+            if whole && (sum(&out) - want).abs() > 1e-6 * want.abs() + 1e-3 {
+                return Err("The faces cannot be moved this way: what they bound would not go along whole.".into());
+            }
+            Ok(out)
+        };
+        let out = carry(state.body[i].heal_faces(&ids).map_err(gap)?, false)?;
         let mut out = out.into_iter();
         state.body[i] = out.next().ok_or("Moving the faces left no solid.")?;
         state.body.extend(out);
@@ -751,9 +816,8 @@ fn msg(e: impl std::fmt::Debug) -> String {
     t.split('"').nth(1).map_or(t.clone(), String::from)
 }
 
-/// Projected Curve: the lines of the sketch carried along its normal (both
-/// ways) onto the faces.
-fn projected_curve(doc: &Document, state: &State, sketch: FeatureId, faces: &[FaceRef]) -> Result<Vec<Edge>, String> {
+/// The lines of a sketch, open ones and closed ones, in space.
+fn lines_of(doc: &Document, state: &State, sketch: FeatureId) -> Result<(Vec<Edge>, Frame), String> {
     let (s, frame) = get_sketch(doc, state, sketch)?;
     let mut chains = profile::open_chains(s)?;
     for r in profile::regions(s) {
@@ -764,13 +828,100 @@ fn projected_curve(doc: &Document, state: &State, sketch: FeatureId, faces: &[Fa
     if edges.is_empty() {
         return Err("The sketch has no lines to project.".into());
     }
+    Ok((edges, frame))
+}
+
+fn along_edge(e: &Edge) -> Vec<DVec3> {
+    e.approximation_segments(SHOWN).into_iter().map(d).collect()
+}
+
+/// Projected Curve, Sketch on Faces: the lines of the sketch carried along
+/// its normal, or the direction given, onto the faces: to one side of the
+/// sketch or to both, and on each face to where they come to it first.
+fn projected_curve(doc: &Document, state: &State, sketch: FeatureId, faces: &[FaceRef], how: &Projection) -> Result<Vec<Edge>, String> {
+    let (edges, frame) = lines_of(doc, state, sketch)?;
     if faces.is_empty() {
         return Err("Select the faces to project onto.".into());
     }
-    let mut out = vec![];
+    let n = frame.normal();
+    let mut dir = match &how.along {
+        Some(a) => resolve_axis(doc, state, a)?.1.normalize_or_zero(),
+        None => n,
+    };
+    if dir.dot(n).abs() < 1e-6 {
+        return Err("The direction of projection lies in the plane of the sketch. Select another.".into());
+    }
+    // The side the sketch looks to, unless reversed.
+    if (dir.dot(n) < 0.0) != how.reverse {
+        dir = -dir;
+    }
+    // How far along the direction a point is from the sketch, and which point
+    // of the sketch it is over.
+    let over = |p: DVec3| {
+        let t = (p - frame.origin).dot(n) / dir.dot(n);
+        (t, p - dir * t)
+    };
+    let (mut out, mut behind, mut missed) = (vec![], false, None);
     for (i, ids) in face_ids(state, faces)? {
         let body = state.all()[i];
-        out.extend(body.project_edges(&edges, &ids, k(frame.normal())).map_err(|e| msg(e))?);
+        for id in ids {
+            let made = match body.project_edges(&edges, &[id], k(dir)) {
+                Ok(made) => made,
+                Err(e) => {
+                    missed = Some(msg(e));
+                    continue;
+                }
+            };
+            if how.both {
+                out.extend(made);
+                continue;
+            }
+            // (Each piece by its middle.)
+            let pts: Vec<Vec<DVec3>> = made.iter().map(along_edge).collect();
+            let mid: Vec<(f64, DVec3)> = pts.iter().map(|p| over(p[p.len() / 2])).collect();
+            let hidden = |i: usize| (0..made.len()).any(|j| j != i && mid[j].0 > -1e-6 && mid[j].0 < mid[i].0 - 1e-6 && {
+                let ways: Vec<(f64, DVec3)> = pts[j].iter().map(|p| over(*p)).collect();
+                ways.windows(2).any(|w| {
+                    let ab = w[1].1 - w[0].1;
+                    let t = ((mid[i].1 - w[0].1).dot(ab) / ab.length_squared().max(1e-18)).clamp(0.0, 1.0);
+                    (w[0].1 + ab * t).distance(mid[i].1) < 0.05 && w[0].0 + (w[1].0 - w[0].0) * t < mid[i].0 - 1e-6
+                })
+            });
+            let keep: Vec<bool> = (0..made.len()).map(|i| mid[i].0 > -1e-6 && !hidden(i)).collect();
+            behind |= mid.iter().any(|m| m.0 <= -1e-6);
+            out.extend(made.into_iter().zip(keep).filter(|x| x.1).map(|x| x.0));
+        }
+    }
+    match (out.is_empty(), behind, missed) {
+        (false, ..) => Ok(out),
+        (_, true, _) => Err("The faces are on the other side of the sketch. Turn on Reverse Projection, or Bi-directional.".into()),
+        (_, _, Some(why)) => Err(why),
+        _ => Err("The sketch does not meet the faces.".into()),
+    }
+}
+
+/// Projected Curve, Sketch on Sketch: each sketch carried along its own
+/// normal is a surface; the curve is where the two cross.
+fn sketch_on_sketch(doc: &Document, state: &State, one: FeatureId, two: FeatureId) -> Result<Vec<Edge>, String> {
+    let ((a, fa), (b, fb)) = (lines_of(doc, state, one)?, lines_of(doc, state, two)?);
+    let (na, nb) = (fa.normal(), fb.normal());
+    if na.cross(nb).length() < 1e-6 {
+        return Err("The two sketches lie on parallel planes: they must be at an angle to each other.".into());
+    }
+    // The surface of the first, as far as the second reaches along it.
+    let (lo, hi) = b.iter().flat_map(along_edge).map(|p| (p - fa.origin).dot(na)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)));
+    let more = (hi - lo) * 0.05 + 1.0;
+    let from = k(na * (lo - more));
+    let moved: Vec<Edge> = a.iter().map(|e| e.clone().translate(from)).collect();
+    let sheets = Solid::extrude_surface(&moved, k(na * (hi - lo + 2.0 * more))).map_err(|e| msg(e))?;
+    let mut out = vec![];
+    for s in &sheets {
+        let ids: Vec<u64> = s.iter_face().map(|f| f.id()).collect();
+        // (Those that do not meet this piece say so; others may.)
+        out.extend(s.project_edges(&b, &ids, k(nb)).unwrap_or_default());
+    }
+    if out.is_empty() {
+        return Err("The two sketches do not meet: seen along both planes, they must overlap.".into());
     }
     Ok(out)
 }
@@ -1001,7 +1152,7 @@ fn indent(f: &Feature, state: &mut State, target: &Option<BodyMark>, faces: &[Fa
     Ok(())
 }
 
-fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickness: f64, flip: bool) -> Result<(), String> {
+fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickness: f64, flip: bool, how: RibHow) -> Result<(), String> {
     let (s, fr) = get_sketch(doc, state, sketch)?;
     let mut lo = DVec2::INFINITY;
     let mut hi = DVec2::NEG_INFINITY;
@@ -1023,12 +1174,26 @@ fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickn
     }
     let (center, r) = ((lo + hi) * 0.5, (hi - lo).max_element() * 0.75 + 10.0);
     let mut tool = vec![];
+    // Which side of the sketch the thickness lies on.
+    let (from, to) = match how.side {
+        RibSide::First => (0.0, thickness),
+        RibSide::Both => (-thickness / 2.0, thickness / 2.0),
+        RibSide::Second => (-thickness, 0.0),
+    };
+    let n = fr.normal();
     for c in profile::open_chains(s)? {
-        let c = if flip { profile::reversed(&c) } else { c };
-        let outer = profile::close_chain(&c, center, r)?;
-        let n = fr.normal();
-        let edges = region_edges(&Region { outer, holes: vec![] }, &fr, n * (-thickness / 2.0))?;
-        let slab = Solid::extrude(&edges, k(n * thickness)).map_err(|e| format!("{e:?}"))?;
+        let slab = if how.normal {
+            // A wall along the lines, square to the sketch, to the model.
+            let outer = profile::ribbon(&c, from, to)?;
+            let edges = region_edges(&Region { outer, holes: vec![] }, &fr, DVec3::ZERO)?;
+            let far = (bhi - blo).length() * 2.0 + thickness + 10.0;
+            Solid::extrude(&edges, k(if flip { n } else { -n } * far)).map_err(|e| format!("{e:?}"))?
+        } else {
+            let c = if flip { profile::reversed(&c) } else { c };
+            let outer = profile::close_chain(&c, center, r)?;
+            let edges = region_edges(&Region { outer, holes: vec![] }, &fr, n * from)?;
+            Solid::extrude(&edges, k(n * thickness)).map_err(|e| format!("{e:?}"))?
+        };
         let mut left = b(&slab);
         for x in &state.body {
             left = left - b(x);
@@ -1050,13 +1215,17 @@ fn rib(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, thickn
     Ok(())
 }
 
-fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f64, reverse: bool, left: bool) -> Result<(), String> {
+fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f64, reverse: bool, left: bool, how: &ThreadHow) -> Result<(), String> {
     let map = resolve_edges(state, std::slice::from_ref(edge), &[])?;
     let (si, ei) = map.into_iter().next().ok_or("The edge no longer exists.")?;
     let pts = polyline(state.body.get(si).ok_or("Select an edge of a solid body.")?.iter_edge().nth(ei[0]).ok_or("The edge no longer exists.")?);
     let (o, n) = circle_from_polyline(&pts).ok_or("Select a circular edge.")?;
     let r = pts[0].distance(o);
     let x = (pts[0] - o).normalize();
+    let starts = how.starts.clamp(1, 12);
+    // How far one turn climbs, with more than one thread beside each other.
+    let lead = pitch * starts as f64;
+    let length = how.revolutions.map_or(length, |n| n * lead);
     let step = (pitch * 0.05).min(length * 0.05);
     // Which way the cylinder runs, and whether it is a shaft or a hole.
     let inside = |dir: DVec3, at: f64| state.body[si].contains(k(o + x * at + dir * step));
@@ -1076,20 +1245,30 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
     if depth >= r * 0.9 || pitch <= 1e-3 || length <= 1e-3 {
         return Err("The pitch does not suit this diameter.".into());
     }
-    let start = o - axis * pitch;
-    let mut spine = crate::helix_edges(r, pitch, (length + pitch) / pitch, axis, x, start)?;
+    // Cut in, it begins a turn before, to run in from outside; put on, right
+    // where it should.
+    let x = glam::DQuat::from_axis_angle(axis, how.start_deg.to_radians()) * x;
+    let run_in = if how.extrude || how.offset > 1e-9 { 0.0 } else { pitch };
+    let start = o + axis * (how.offset - run_in);
+    let mut spine = crate::helix_edges(r, lead, (length + run_in) / lead, axis, x, start)?;
     if left {
         spine = spine.into_iter().map(|e| e.mirror(k(start), k(axis.cross(x)))).collect();
     }
     let s = if shaft { 1.0 } else { -1.0 };
     let c = start + x * r;
     let (open, w) = (pitch * 0.1, pitch * 0.46);
-    let corner = [c + x * (s * open) + axis * w, c - x * (s * depth), c + x * (s * open) - axis * w];
+    // (A thread put on stands out from the shaft, or into the hole.)
+    let corner = if how.extrude {
+        [c - x * (s * open) + axis * w, c + x * (s * depth), c - x * (s * open) - axis * w]
+    } else {
+        [c + x * (s * open) + axis * w, c - x * (s * depth), c + x * (s * open) - axis * w]
+    };
     let prof: Vec<Edge> = (0..3).map(|i| Edge::line(k(corner[i]), k(corner[(i + 1) % 3])).map_err(|e| format!("{e:?}"))).collect::<Result<_, _>>()?;
     let cut = Solid::sweep(&prof, &spine, ProfileOrient::Up(k(axis))).map_err(|e| format!("The thread could not be built: {e:?}"))?;
-    let tool = vec![cut];
-    apply_to(state, &tool, Op::Cut)?;
-    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Cut }));
+    let tool: Vec<Solid> = (0..starts).map(|i| if i == 0 { cut.clone() } else { cut.clone().rotate(k(o), k(axis), std::f64::consts::TAU * i as f64 / starts as f64) }).collect();
+    let op = if how.extrude { Op::Add } else { Op::Cut };
+    apply_to(state, &tool, op)?;
+    state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
     Ok(())
 }
 

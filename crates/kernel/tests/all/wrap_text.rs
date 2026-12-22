@@ -64,7 +64,7 @@ fn letters_wrap_whole() {
             let was = volume(&d).0;
             let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Right), offset: 150.0, flip: false });
             let t = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(plane), sketch: text(w, DVec2::new(0.0, 80.0), 28.0) });
-            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.5, deboss }));
+            d.add_feature(FeatureKind::Extra(Extra::Wrap { sketch: t, face: Some(face), thickness: 1.5, deboss, scribe: false }));
             let began = std::time::Instant::now();
             let (now, o) = volume(&d);
             let ms = began.elapsed().as_millis();

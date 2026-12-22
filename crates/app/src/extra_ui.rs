@@ -2,14 +2,15 @@
 //! dialogs (equation curve, relations).
 
 use bevy_egui::egui;
-use mendy_document::extra::{DeformKind, Stiffness, FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
+use mendy_document::extra::{TrimCorner, DeformKind, Stiffness, FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
 use mendy_document::planes::{PlaneGeo, PlaneRel};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
 
+use crate::choice::{Pic, choices};
 use crate::commands::{NO_SKETCH, sel_to_plane};
 use crate::state::*;
-use crate::ui::{Removed, group_opt, mm_field, num_field, sel_list};
+use crate::ui::{Removed, combo, group_opt, name_cell, mm_field, num_field, sel_list};
 
 /// Edge, round face or reference axis to turn about.
 pub fn axis_of(cad: &Cad, s: &Sel) -> Option<AxisRef> {
@@ -19,6 +20,17 @@ pub fn axis_of(cad: &Cad, s: &Sel) -> Option<AxisRef> {
         Sel::SketchLine(id, e) => Some(AxisRef::Sketch(*id, *e)),
         Sel::Feature(id) if cad.out.axes.contains_key(id) => Some(AxisRef::Feature(*id)),
         _ => None,
+    }
+}
+
+/// An axis as its selection box shows it.
+pub fn axis_name(cad: &Cad, a: &AxisRef) -> String {
+    match a {
+        AxisRef::Std(s) => format!("{s:?} axis"),
+        AxisRef::Edge(_) => "Edge<1>".to_string(),
+        AxisRef::Face(_) => "Face<1>".to_string(),
+        AxisRef::Feature(id) => cad.feature_name(*id),
+        AxisRef::Sketch(id, e) => format!("Line{}@{}", e + 1, cad.feature_name(*id)),
     }
 }
 
@@ -509,6 +521,9 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                 }),
                 Some(Pick::Edges) => edge.is_some_and(|r| {
                     flip(&mut x.edges, r, |y| same_edge(y, &r));
+                    if x.op == SurfOp::Extend && x.mode > 1 && x.edges.len() == 1 && x.point.is_none() && x.tools.is_empty() && x.plane.is_none() {
+                        next = x.mode as u8 - 1;
+                    }
                     true
                 }),
                 Some(Pick::Faces) => face.as_ref().is_some_and(|i| {
@@ -540,16 +555,28 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
                     flip(&mut x.bodies, m, |t| near(t, &m));
                     true
                 }),
-                Some(Pick::Tools) => body.filter(|m| m.surface || x.op == SurfOp::Trim).is_some_and(|m| {
+                // A plane, where Extend waits for a surface.
+                Some(Pick::Tools) if x.op == SurfOp::Extend && body.is_none() && plane.is_some() => {
+                    (x.plane, x.tools) = (plane, vec![]);
+                    true
+                }
+                Some(Pick::Tools) => body.filter(|m| m.surface || matches!(x.op, SurfOp::Trim | SurfOp::Extend)).is_some_and(|m| {
                     if x.op == SurfOp::Trim {
                         flip(&mut x.tools, m, |t| near(t, &m));
                     } else {
                         x.tools = vec![m];
+                        if x.op == SurfOp::Extend {
+                            x.plane = None;
+                        }
                     }
                     true
                 }),
                 Some(Pick::Plane) => plane.is_some_and(|p| {
                     x.plane = Some(p);
+                    true
+                }),
+                Some(Pick::Point) => point.is_some_and(|p| {
+                    x.point = Some(p);
                     true
                 }),
                 None => false,
@@ -655,7 +682,21 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::ConvertSheet { face: to, .. } => match face.as_ref().filter(|i| i.planar) {
+        Extra::Unfold { fixed, bends } => match face.as_ref() {
+            Some(i) if i.planar => {
+                *fixed = Some(i.face_ref());
+                next = 1;
+                true
+            }
+            Some(i) if i.radius.is_some() => {
+                let r = i.face_ref();
+                flip(bends, r, |x| x.point.distance(r.point) < 1e-6 && (x.radius - r.radius).abs() < 1e-6);
+                next = 1;
+                true
+            }
+            _ => false,
+        },
+        Extra::ConvertSheet { face: to, .. } | Extra::Fold { fixed: to } => match face.as_ref().filter(|i| i.planar) {
             Some(i) => {
                 *to = Some(i.face_ref());
                 true
@@ -723,7 +764,23 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::TrimExtend { bodies, boundary } => match (slot, body.filter(|m| !m.surface), plane) {
+        Extra::TrimExtend { bodies, how, .. } if how.corner != TrimCorner::Trim => match body.filter(|m| !m.surface) {
+            // One member, and the other.
+            Some(m) => {
+                *(if slot == 0 { bodies } else { &mut how.tools }) = vec![m];
+                next = 1;
+                true
+            }
+            None => false,
+        },
+        Extra::TrimExtend { how, .. } if slot == 2 => match body.filter(|m| !m.surface) {
+            Some(m) => {
+                flip(&mut how.tools, m, |t| near(t, &m));
+                true
+            }
+            None => false,
+        },
+        Extra::TrimExtend { bodies, boundary, .. } => match (slot, body.filter(|m| !m.surface), plane) {
             (0, Some(m), _) => {
                 flip(bodies, m, |t| near(t, &m));
                 true
@@ -776,7 +833,31 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             _ => false,
         },
-        Extra::SplitLine { sketch: to, faces } | Extra::ProjectedCurve { sketch: to, faces } => match (sketch, face.as_ref()) {
+        // Sketch on sketch: the two of them, in the one box.
+        Extra::ProjectedCurve { sketch: to, how, .. } if how.on_sketch => match sketch {
+            Some(id) if *to == id => {
+                *to = how.onto.take().unwrap_or(NO_SKETCH);
+                true
+            }
+            Some(id) if how.onto == Some(id) => {
+                how.onto = None;
+                true
+            }
+            Some(id) => {
+                if *to == NO_SKETCH { *to = id } else { how.onto = Some(id) }
+                true
+            }
+            None => false,
+        },
+        Extra::ProjectedCurve { how, .. } if slot == 2 => match axis {
+            Some(a) => {
+                how.along = Some(a);
+                next = 1;
+                true
+            }
+            None => false,
+        },
+        Extra::SplitLine { sketch: to, faces } | Extra::ProjectedCurve { sketch: to, faces, .. } => match (sketch, face.as_ref()) {
             (Some(id), _) => {
                 *to = id;
                 next = 1;
@@ -976,7 +1057,13 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
                 r.from(faces);
             }
         }
-        Extra::SplitLine { sketch, faces } | Extra::ProjectedCurve { sketch, faces } => {
+        Extra::ProjectedCurve { sketch, how, .. } if how.on_sketch => match r {
+            Removed::One(1) => how.onto = None,
+            Removed::One(_) => *sketch = how.onto.take().unwrap_or(NO_SKETCH),
+            Removed::All => (*sketch, how.onto) = (NO_SKETCH, None),
+        },
+        Extra::ProjectedCurve { how, .. } if slot == 2 => how.along = None,
+        Extra::SplitLine { sketch, faces } | Extra::ProjectedCurve { sketch, faces, .. } => {
             if slot == 0 {
                 *sketch = NO_SKETCH;
             } else {
@@ -985,13 +1072,11 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         }
         Extra::RefPoint { at, .. } => *at = None,
         Extra::Member { sketches, .. } => r.from(sketches),
-        Extra::TrimExtend { bodies, boundary } => {
-            if slot == 0 {
-                r.from(bodies);
-            } else {
-                *boundary = None;
-            }
-        }
+        Extra::TrimExtend { bodies, boundary, how } => match slot {
+            0 => r.from(bodies),
+            1 if how.corner == TrimCorner::Trim => *boundary = None,
+            _ => r.from(&mut how.tools),
+        },
         Extra::Gusset { faces, .. } => faces[if slot == 0 { 0 } else { 1 }] = None,
         Extra::WeldBead { faces1, faces2, .. } => r.from(if slot == 0 { faces1 } else { faces2 }),
         Extra::EndCap { face, .. } | Extra::MountingBoss { face, .. } | Extra::SnapHook { face, .. } | Extra::Vent { face, .. } | Extra::LipGroove { face, .. } => *face = None,
@@ -1018,6 +1103,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             Some(Pick::Surfaces) => r.from(&mut x.bodies),
             Some(Pick::Tools) => r.from(&mut x.tools),
             Some(Pick::Plane) => x.plane = None,
+            Some(Pick::Point) => x.point = None,
             None => {}
         },
         Extra::Flex { bodies, axis, .. } => {
@@ -1054,6 +1140,8 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             }
         }
         Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => r.from(faces),
+        Extra::Unfold { bends, .. } if slot == 1 => r.from(bends),
+        Extra::Unfold { fixed, .. } | Extra::Fold { fixed } => *fixed = None,
         Extra::ConvertSheet { face, .. } => *face = None,
         Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } => *sketch = NO_SKETCH,
         Extra::LoftedBend { from, to, .. } => *(if slot == 0 { from } else { to }) = NO_SKETCH,
@@ -1119,12 +1207,15 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::TabSlot { edge: Some(r), .. } if slot == 0 => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::TabSlot { face: f, .. } if slot == 1 => face(f.as_ref()),
         Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => face(faces.get(i)),
+        Extra::Unfold { bends, .. } if slot == 1 => face(bends.get(i)),
+        Extra::Unfold { fixed, .. } | Extra::Fold { fixed } => face(fixed.as_ref()),
         Extra::ConvertSheet { face: f, .. } => face(f.as_ref()),
         Extra::Thread { edge: Some(r), .. } => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::DeleteFace { faces, .. } => face(faces.get(i)),
         Extra::MoveFace { faces, .. } if slot == 0 => face(faces.get(i)),
         Extra::Draft { faces, .. } | Extra::SplitLine { faces, .. } | Extra::ProjectedCurve { faces, .. } if slot == 1 => face(faces.get(i)),
         Extra::TrimExtend { bodies, .. } if slot == 0 => body(bodies.get(i)),
+        Extra::TrimExtend { how, .. } if slot == 2 || how.corner != TrimCorner::Trim => body(how.tools.get(i)),
         Extra::Gusset { faces, .. } => face(faces[if slot == 0 { 0 } else { 1 }].as_ref()),
         Extra::WeldBead { faces1, faces2, .. } => face((if slot == 0 { faces1 } else { faces2 }).get(i)),
         Extra::EndCap { face: f, .. } | Extra::MountingBoss { face: f, .. } | Extra::SnapHook { face: f, .. } | Extra::Vent { face: f, .. } | Extra::LipGroove { face: f, .. } => face(f.as_ref()),
@@ -1183,11 +1274,11 @@ fn plane_panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, boxed: &mut dyn FnMu
             match now {
                 PlaneRel::Distance => {
                     mm_field(ui, "Offset", offset, -1e6);
-                    ui.checkbox(other, "Flip offset");
+                    crate::choice::reverse(ui, other, "Flip offset");
                 }
                 PlaneRel::Angle => {
                     num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
-                    ui.checkbox(other, "Flip direction");
+                    crate::choice::reverse(ui, other, "Flip direction");
                 }
                 PlaneRel::Tangent | PlaneRel::Mid if slot == 0 || now == PlaneRel::Tangent => {
                     ui.checkbox(other, "Other side");
@@ -1210,7 +1301,7 @@ fn plane_panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, boxed: &mut dyn FnMu
         }
     }
     group_opt(ui, "Options", |ui| {
-        ui.checkbox(flip, "Flip normal");
+        crate::choice::reverse(ui, flip, "Flip normal");
         if old {
             mm_field(ui, "Offset", offset, -1e6);
         }
@@ -1239,14 +1330,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         Some(PlaneRef::Face(_)) => vec!["Face<1>".to_string()],
         None => vec![],
     };
-    let axis = |a: &Option<AxisRef>| match a {
-        Some(AxisRef::Std(s)) => vec![format!("{s:?} axis")],
-        Some(AxisRef::Edge(_)) => vec!["Edge<1>".to_string()],
-        Some(AxisRef::Face(_)) => vec!["Face<1>".to_string()],
-        Some(AxisRef::Feature(id)) => vec![cad.feature_name(*id)],
-        Some(AxisRef::Sketch(id, e)) => vec![format!("Line{}@{}", e + 1, cad.feature_name(*id))],
-        None => vec![],
-    };
+    let axis = |a: &Option<AxisRef>| a.iter().map(|a| axis_name(cad, a)).collect::<Vec<String>>();
     let one = |id: FeatureId| if id == NO_SKETCH { vec![] } else { vec![cad.feature_name(id)] };
     let mut boxed = |ui: &mut egui::Ui, slot: u8, items: &[String], hint: &str| {
         let l = sel_list(ui, items, *focus == PmFocus::Extra(slot), hint);
@@ -1263,9 +1347,11 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
     match e {
         Extra::Combine { target, tools, op } => {
             group_opt(ui, "Operation Type", |ui| {
-                ui.radio_value(op, CombineOp::Add, "Add");
-                ui.radio_value(op, CombineOp::Subtract, "Subtract");
-                ui.radio_value(op, CombineOp::Common, "Common");
+                choices(ui, op, &[
+                    (CombineOp::Add, Pic::Add, "Add", ""),
+                    (CombineOp::Subtract, Pic::Subtract, "Subtract", ""),
+                    (CombineOp::Common, Pic::Common, "Common", ""),
+                ]);
             });
             group_opt(ui, "Main Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the body to keep"));
             group_opt(ui, "Bodies to Combine", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the other bodies"));
@@ -1274,8 +1360,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Mold Body", |ui| boxed(ui, 0, &target.iter().map(body).collect::<Vec<_>>(), "Click the mold body"));
             group_opt(ui, "Design Component", |ui| boxed(ui, 1, &tools.iter().map(body).collect::<Vec<_>>(), "Click the design bodies"));
             group_opt(ui, "Scale Parameters", |ui| {
-                ui.radio_value(about_center, true, "Centroid");
-                ui.radio_value(about_center, false, "Part origin");
+                choices(ui, about_center, &[
+                    (true, Pic::Centroid, "Centroid", ""),
+                    (false, Pic::Origin, "Part origin", ""),
+                ]);
                 num_field(ui, "Scale", scale_pct, 0.1, -50.0..=100.0, "%");
                 ui.label(egui::RichText::new("How much larger the cavity is than the design, for shrinkage.").size(11.5).weak());
             });
@@ -1360,16 +1448,20 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         }
         Extra::DeleteBody { bodies, keep } => {
             group_opt(ui, "Type", |ui| {
-                ui.radio_value(keep, false, "Delete bodies");
-                ui.radio_value(keep, true, "Keep bodies");
+                choices(ui, keep, &[
+                    (false, Pic::DeleteBodies, "Delete bodies", ""),
+                    (true, Pic::KeepBodies, "Keep bodies", ""),
+                ]);
             });
             group_opt(ui, "Bodies", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies"));
         }
         Extra::Scale { bodies, factor, about_center, each } => {
             group_opt(ui, "Bodies to Scale", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies (none = all of them)"));
             group_opt(ui, "Scale Parameters", |ui| {
-                ui.radio_value(about_center, true, "About the centroid");
-                ui.radio_value(about_center, false, "About the origin");
+                choices(ui, about_center, &[
+                    (true, Pic::Centroid, "About the centroid", ""),
+                    (false, Pic::Origin, "About the origin", ""),
+                ]);
                 let mut uniform = each.is_none();
                 if ui.checkbox(&mut uniform, "Uniform scaling").on_hover_text("Off: a factor for each of X, Y and Z, such as a gear made smaller that keeps its width.").changed() {
                     *each = (!uniform).then_some([*factor; 3]);
@@ -1386,17 +1478,50 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
             });
         }
-        Extra::Rib { sketch, thickness, flip } => {
+        Extra::Rib { sketch, thickness, flip, how } => {
             group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "An open sketch whose ends meet the model"));
             group_opt(ui, "Parameters", |ui| {
-                mm_field(ui, "Thickness", thickness, 0.001);
-                ui.checkbox(flip, "Flip material side");
+                use mendy_document::extra::RibSide;
+                ui.label("Thickness");
+                choices(ui, &mut how.side, &[
+                    (RibSide::First, Pic::SideFirst, "First Side", ""),
+                    (RibSide::Both, Pic::SideBoth, "Both Sides", ""),
+                    (RibSide::Second, Pic::SideSecond, "Second Side", ""),
+                ]);
+                mm_field(ui, "Rib Thickness", thickness, 0.001);
+                ui.label("Extrusion direction");
+                choices(ui, &mut how.normal, &[
+                    (false, Pic::RibParallel, "Parallel to Sketch", ""),
+                    (true, Pic::RibNormal, "Normal to Sketch", ""),
+                ]);
+                crate::choice::reverse(ui, flip, "Flip material side");
             });
         }
-        Extra::Thread { edge, pitch, length, reverse, left_hand } => {
+        Extra::Thread { edge, pitch, length, reverse, left_hand, how } => {
             group_opt(ui, "Thread Location", |ui| boxed(ui, 0, &edge.iter().map(|_| "Edge<1>".to_string()).collect::<Vec<_>>(), "Click the circular edge at the end of a shaft or a hole"));
+            group_opt(ui, "Thread Position", |ui| {
+                mm_field(ui, "Offset", &mut how.offset, 0.0);
+                num_field(ui, "Start Angle", &mut how.start_deg, 1.0, 0.0..=360.0, "°");
+            });
+            group_opt(ui, "End Condition", |ui| {
+                let mut turns = how.revolutions.is_some();
+                choices(ui, &mut turns, &[
+                    (false, Pic::EndLength, "Blind", ""),
+                    (true, Pic::EndTurns, "Revolutions", ""),
+                ]);
+                let climb = *pitch * how.starts.max(1) as f64;
+                if turns {
+                    let n = how.revolutions.get_or_insert((*length / climb).max(1.0));
+                    num_field(ui, "Revolutions", n, 0.5, 0.1..=1000.0, "");
+                } else {
+                    if let Some(n) = how.revolutions.take() {
+                        *length = n * climb;
+                    }
+                    mm_field(ui, "Length", length, 0.05);
+                }
+            });
             group_opt(ui, "Specification", |ui| {
-                egui::ComboBox::from_id_salt("thread_size").selected_text("Metric coarse pitch...").show_ui(ui, |ui| {
+                combo(ui, "thread_size", "Metric coarse pitch...", |ui| {
                     for (n, p) in [("M3", 0.5), ("M4", 0.7), ("M5", 0.8), ("M6", 1.0), ("M8", 1.25), ("M10", 1.5), ("M12", 1.75), ("M16", 2.0), ("M20", 2.5), ("M24", 3.0)] {
                         if ui.selectable_label(*pitch == p, format!("{n} x {p}")).clicked() {
                             *pitch = p;
@@ -1404,10 +1529,23 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     }
                 });
                 mm_field(ui, "Pitch", pitch, 0.05);
-                mm_field(ui, "Length", length, 0.05);
-                ui.radio_value(left_hand, false, "Right-hand thread");
-                ui.radio_value(left_hand, true, "Left-hand thread");
-                ui.checkbox(reverse, "Reverse direction");
+                ui.label("Thread method");
+                choices(ui, &mut how.extrude, &[
+                    (false, Pic::ThreadCut, "Cut thread", ""),
+                    (true, Pic::ThreadExtrude, "Extrude thread", "Puts the thread on the shaft, or into the hole, instead of cutting it."),
+                ]);
+                choices(ui, left_hand, &[
+                    (false, Pic::HandRight, "Right-hand thread", ""),
+                    (true, Pic::HandLeft, "Left-hand thread", ""),
+                ]);
+                let mut many = how.starts > 1;
+                ui.checkbox(&mut many, "Multiple start");
+                let mut n = how.starts.max(2) as f64;
+                if many {
+                    num_field(ui, "Number of Starts", &mut n, 0.1, 2.0..=12.0, "");
+                }
+                how.starts = if many { n.round() as u32 } else { 1 };
+                crate::choice::reverse(ui, reverse, "Reverse direction");
             });
         }
         Extra::SketchPattern { features, sketch, bodies } => {
@@ -1581,8 +1719,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     None => one(*curve),
                 };
                 boxed(ui, 0, &items, "A sketch, a sketch line or a curve");
-                ui.radio_value(at_end, false, "At the start");
-                ui.radio_value(at_end, true, "At the end");
+                choices(ui, at_end, &[
+                    (false, Pic::CurveStart, "At the start", ""),
+                    (true, Pic::CurveEnd, "At the end", ""),
+                ]);
             });
         }
         Extra::MountingBoss { face, at, diameter, height, hole, hole_depth, fins, fin_length, fin_height, fin_thickness } => {
@@ -1635,8 +1775,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         }
         Extra::LipGroove { face, lip, height, width, clearance } => {
             group_opt(ui, "Type", |ui| {
-                ui.radio_value(lip, true, "Lip");
-                ui.radio_value(lip, false, "Groove");
+                choices(ui, lip, &[
+                    (true, Pic::Lip, "Lip", ""),
+                    (false, Pic::Groove, "Groove", ""),
+                ]);
             });
             group_opt(ui, "Rim Face", |ui| boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Click the rim of the shelled part"));
             group_opt(ui, "Parameters", |ui| {
@@ -1677,15 +1819,16 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 ui.checkbox(closed, "Closed");
             });
         }
-        Extra::SurfaceExtrude { sketch, depth, mid_plane, reverse, second, depth2 } => {
+        Extra::SurfaceExtrude { sketch, depth, mid_plane, reverse, second, depth2, cap } => {
             group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch, or a plane to draw one on"));
             group_opt(ui, "Direction 1", |ui| {
-                egui::ComboBox::from_id_salt("surf_end").selected_text(if *mid_plane { "Mid Plane" } else { "Blind" }).show_ui(ui, |ui| {
+                combo(ui, "surf_end", if *mid_plane { "Mid Plane" } else { "Blind" }, |ui| {
                     ui.selectable_value(mid_plane, false, "Blind");
                     ui.selectable_value(mid_plane, true, "Mid Plane");
                 });
                 mm_field(ui, "Depth", depth, 0.001);
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
+                ui.checkbox(cap, "Cap end").on_hover_text("Closes both ends of closed contours: a solid.");
             });
             if !*mid_plane {
                 group_opt(ui, "Direction 2", |ui| {
@@ -1696,13 +1839,13 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 });
             }
         }
-        Extra::Member { sketches, profile, corner, angle_deg, mirror } => {
+        Extra::Member { sketches, profile, corner, angle_deg, mirror, how } => {
             use mendy_document::weld::{Profile, Shape, Standard};
             group_opt(ui, "Selections", |ui| {
                 let st = profile.standard;
                 ui.horizontal(|ui| {
-                    ui.label("Standard");
-                    egui::ComboBox::from_id_salt("weld_standard").selected_text(st.label()).width(150.0).show_ui(ui, |ui| {
+                    name_cell(ui, "Standard");
+                    combo(ui, "weld_standard", st.label(), |ui| {
                         for x in Standard::ALL {
                             if ui.selectable_label(st == x, x.label()).clicked() && st != x {
                                 // The same type, a middle size of the new standard.
@@ -1713,8 +1856,8 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Type");
-                    egui::ComboBox::from_id_salt("weld_type").selected_text(profile.shape.label_in(st)).width(160.0).show_ui(ui, |ui| {
+                    name_cell(ui, "Type");
+                    combo(ui, "weld_type", &profile.shape.label_in(st), |ui| {
                         for s in Shape::ALL {
                             if ui.selectable_label(profile.shape == s, s.label_in(st)).clicked() && profile.shape != s {
                                 let sizes = s.sizes_in(st);
@@ -1724,8 +1867,8 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Size");
-                    egui::ComboBox::from_id_salt("weld_size").selected_text(profile.size.clone()).width(160.0).height(360.0).show_ui(ui, |ui| {
+                    name_cell(ui, "Size");
+                    combo(ui, "weld_size", &profile.size.clone(), |ui| {
                         for z in profile.shape.sizes_in(profile.standard) {
                             if ui.selectable_label(profile.size == z, z).clicked() {
                                 profile.size = z.to_string();
@@ -1739,20 +1882,58 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 boxed(ui, 0, &items, "Click sketches: a member goes along each of their lines");
             });
             group_opt(ui, "Corner Treatment", |ui| {
-                ui.radio_value(corner, mendy_document::extra::Corner::Miter, "End Miter");
-                ui.radio_value(corner, mendy_document::extra::Corner::Butt, "End Butt");
-                ui.radio_value(corner, mendy_document::extra::Corner::None, "None (meet at the lines)");
+                use mendy_document::extra::Corner;
+                let mut now = (*corner, *corner == Corner::Butt && how.other_through);
+                choices(ui, &mut now, &[
+                    ((Corner::Miter, false), Pic::Miter, "End Miter", ""),
+                    ((Corner::Butt, false), Pic::Butt1, "End Butt1", ""),
+                    ((Corner::Butt, true), Pic::Butt2, "End Butt2", "The other member runs through at the corner."),
+                    ((Corner::None, false), Pic::NoCorner, "None", "The members meet at their lines."),
+                ]);
+                (*corner, how.other_through) = now;
+                if *corner != Corner::None {
+                    mm_field(ui, "Weld Gap", &mut how.gap, 0.0);
+                }
             });
             group_opt(ui, "Profile", |ui| {
                 num_field(ui, "Rotation Angle", angle_deg, 5.0, -360.0..=360.0, "°");
                 ui.checkbox(mirror, "Mirror Profile");
             });
         }
-        Extra::TrimExtend { bodies, boundary } => {
-            group_opt(ui, "Bodies to Be Trimmed", |ui| boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click the members to trim or extend"));
-            group_opt(ui, "Trimming Boundary", |ui| boxed(ui, 1, &plane(boundary), "A plane or flat face: they are cut back to it, or run on to it"));
+        Extra::TrimExtend { bodies, boundary, how } => {
+            let mut changed = false;
+            group_opt(ui, "Corner Type", |ui| {
+                changed = choices(ui, &mut how.corner, &[
+                    (TrimCorner::Trim, Pic::TrimOne, "End Trim", "The members end at a plane, a face or other bodies."),
+                    (TrimCorner::Miter, Pic::Miter, "End Miter", "Two members meet at the plane halfway between them."),
+                    (TrimCorner::Butt1, Pic::Butt1, "End Butt1", "The other member ends at the one trimmed."),
+                    (TrimCorner::Butt2, Pic::Butt2, "End Butt2", "The other member runs through."),
+                ]);
+            });
+            let trim = how.corner == TrimCorner::Trim;
+            if changed && !trim {
+                // Two members, one in each box.
+                bodies.truncate(1);
+                how.tools.truncate(1);
+                *boundary = None;
+            }
+            let names = |v: &[BodyMark]| v.iter().map(body).collect::<Vec<_>>();
+            group_opt(ui, "Bodies to Be Trimmed", |ui| boxed(ui, 0, &names(bodies), if trim { "Click the members to trim or extend" } else { "Click a member" }));
+            group_opt(ui, "Trimming Boundary", |ui| {
+                if trim {
+                    ui.label("Face/Plane");
+                    boxed(ui, 1, &plane(boundary), "A plane or flat face: they are cut back to it, or run on to it");
+                    ui.label("Bodies");
+                    boxed(ui, 2, &names(&how.tools), "Or bodies: they are cut to fit round them");
+                } else {
+                    boxed(ui, 1, &names(&how.tools), "Click the member it makes a corner with");
+                }
+                if how.tools.is_empty() || !trim {
+                    mm_field(ui, "Weld Gap", &mut how.gap, 0.0);
+                }
+            });
         }
-        Extra::Gusset { faces, d1, d2, thickness } => {
+        Extra::Gusset { faces, d1, d2, thickness, how } => {
             group_opt(ui, "Supporting Faces", |ui| {
                 boxed(ui, 0, &faces[0].iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "A flat face");
                 boxed(ui, 1, &faces[1].iter().map(|_| "Face<2>".to_string()).collect::<Vec<_>>(), "The flat face it meets");
@@ -1760,31 +1941,90 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Profile", |ui| {
                 mm_field(ui, "D1", d1, 0.01);
                 mm_field(ui, "D2", d2, 0.01);
+                use mendy_document::extra::{GussetAt, RibSide};
+                let mut many = how.polygon.is_some();
+                choices(ui, &mut many, &[
+                    (false, Pic::GussetTriangle, "Triangular Profile", ""),
+                    (true, Pic::GussetPolygon, "Polygonal Profile", ""),
+                ]);
+                if many {
+                    let h = how.polygon.get_or_insert([*d2 * 0.3, *d1 * 0.3]);
+                    mm_field(ui, "Height at D1", &mut h[0], 0.01);
+                    mm_field(ui, "Height at D2", &mut h[1], 0.01);
+                } else {
+                    how.polygon = None;
+                }
+                let mut on = how.chamfer.is_some();
+                ui.checkbox(&mut on, "Chamfer").on_hover_text("Cuts off the inner corner, to leave room for a weld bead.");
+                if on {
+                    mm_field(ui, "Chamfer Size", how.chamfer.get_or_insert(*d1 * 0.1), 0.01);
+                } else {
+                    how.chamfer = None;
+                }
+                ui.label("Thickness");
+                choices(ui, &mut how.side, &[
+                    (RibSide::First, Pic::SideFirst, "Inner Side", ""),
+                    (RibSide::Both, Pic::SideBoth, "Both Sides", ""),
+                    (RibSide::Second, Pic::SideSecond, "Outer Side", ""),
+                ]);
                 mm_field(ui, "Gusset Thickness", thickness, 0.01);
+                ui.label("Location");
+                choices(ui, &mut how.at, &[
+                    (GussetAt::Start, Pic::AtStart, "Start Point", ""),
+                    (GussetAt::Middle, Pic::AtMiddle, "Mid Point", ""),
+                    (GussetAt::End, Pic::AtEnd, "End Point", ""),
+                ]);
+                mm_field(ui, "Offset", &mut how.offset, -1e6);
             });
         }
-        Extra::EndCap { face, thickness, inset, inward } => {
+        Extra::EndCap { face, thickness, inset, inward, how } => {
             group_opt(ui, "Parameters", |ui| {
                 boxed(ui, 0, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "The end face of a tube");
-                ui.radio_value(inward, false, "Outward");
-                ui.radio_value(inward, true, "Inward");
+                choices(ui, inward, &[
+                    (false, Pic::CapOut, "Outward", ""),
+                    (true, Pic::CapIn, "Inward", ""),
+                ]);
                 mm_field(ui, "Thickness", thickness, 0.01);
             });
             group_opt(ui, "Offset", |ui| {
                 mm_field(ui, "Offset Value", inset, 0.0);
             });
+            group_opt(ui, "Corner Treatment", |ui| {
+                let mut now = if how.corner <= 0.0 { 0 } else { 1 + how.round as u8 };
+                let was = now;
+                choices(ui, &mut now, &[
+                    (0, Pic::CornerSharp, "None", ""),
+                    (1, Pic::CornerCut, "Chamfer", ""),
+                    (2, Pic::CornerRound, "Fillet", ""),
+                ]);
+                if now != was {
+                    how.round = now == 2;
+                    how.corner = if now == 0 { 0.0 } else { how.corner.max(3.0) };
+                }
+                if now > 0 {
+                    mm_field(ui, if how.round { "Fillet Size" } else { "Chamfer Distance" }, &mut how.corner, 0.01);
+                }
+            });
         }
-        Extra::Draft { neutral, faces, angle_deg, reverse } => {
+        Extra::Draft { neutral, faces, angle_deg, reverse, how } => {
             group_opt(ui, "Type of Draft: Neutral Plane", |ui| {
                 num_field(ui, "Draft Angle", angle_deg, 0.5, 0.01..=89.0, "°");
             });
             group_opt(ui, "Neutral Plane", |ui| {
                 boxed(ui, 0, &plane(neutral), "A plane or flat face: the faces turn about where they meet it");
-                ui.checkbox(reverse, "Reverse Direction");
+                crate::choice::reverse(ui, reverse, "Reverse Direction");
             });
             group_opt(ui, "Faces to Draft", |ui| {
                 let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
                 boxed(ui, 1, &items, "Click the faces to draft");
+                use mendy_document::extra::DraftHow;
+                ui.label("Face propagation");
+                let names = [(DraftHow::None, "None"), (DraftHow::AllFaces, "All Faces"), (DraftHow::InnerFaces, "Inner Faces"), (DraftHow::OuterFaces, "Outer Faces")];
+                egui::ComboBox::from_id_salt("draft_faces").selected_text(names.iter().find(|n| n.0 == *how).map_or("", |n| n.1)).show_ui(ui, |ui| {
+                    for (h, n) in names {
+                        ui.selectable_value(how, h, n);
+                    }
+                }).response.on_hover_text("Takes the faces beside the neutral face as well: all of them, those around its holes, or those around its outside.");
             });
         }
         Extra::SplitLine { sketch, faces } => {
@@ -1796,14 +2036,30 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 boxed(ui, 1, &items, "Click faces (none: every face it crosses)");
             });
         }
-        Extra::ProjectedCurve { sketch, faces } => {
-            group_opt(ui, "Projection Type: Sketch on faces", |ui| {
-                boxed(ui, 0, &one(*sketch), "The sketch to project");
+        Extra::ProjectedCurve { sketch, faces, how } => {
+            group_opt(ui, "Projection Type", |ui| {
+                choices(ui, &mut how.on_sketch, &[
+                    (false, Pic::OnFaces, "Sketch on Faces", ""),
+                    (true, Pic::OnSketch, "Sketch on Sketch", ""),
+                ]);
             });
-            group_opt(ui, "Faces to Project On", |ui| {
-                let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
-                boxed(ui, 1, &items, "Click the faces");
-            });
+            if how.on_sketch {
+                group_opt(ui, "Sketches to Project", |ui| {
+                    let items: Vec<String> = one(*sketch).into_iter().chain(how.onto.map(|id| cad.feature_name(id))).collect();
+                    boxed(ui, 0, &items, "Two sketches on planes at an angle: the curve looks like each from its own plane");
+                });
+            } else {
+                group_opt(ui, "Sketch to Project", |ui| boxed(ui, 0, &one(*sketch), "The sketch to project"));
+                group_opt(ui, "Projection Faces", |ui| {
+                    let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
+                    boxed(ui, 1, &items, "Click the faces");
+                });
+                group_opt(ui, "Direction of Projection", |ui| {
+                    boxed(ui, 2, &axis(&how.along), "An edge, axis or flat face (left empty: square to the sketch)");
+                    ui.add_enabled(!how.both, egui::Checkbox::new(&mut how.reverse, "Reverse Projection"));
+                    ui.checkbox(&mut how.both, "Bi-directional").on_hover_text("Projects to both sides of the sketch");
+                });
+            }
         }
         Extra::RefPoint { at, offset } => {
             group_opt(ui, "Selections", |ui| {
@@ -1820,11 +2076,11 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Origin", |ui| boxed(ui, 0, &origin.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "A vertex, an edge's middle, a point, or the origin"));
             group_opt(ui, "X Axis", |ui| {
                 boxed(ui, 1, &axis(x), "An edge, axis or face (left empty: along X)");
-                ui.checkbox(flip_x, "Reverse X Axis Direction");
+                crate::choice::reverse(ui, flip_x, "Reverse X Axis Direction");
             });
             group_opt(ui, "Z Axis", |ui| {
                 boxed(ui, 2, &axis(z), "An edge, axis or face (left empty: along Z)");
-                ui.checkbox(flip_z, "Reverse Z Axis Direction");
+                crate::choice::reverse(ui, flip_z, "Reverse Z Axis Direction");
             });
         }
         Extra::DeleteFace { faces, patch } => {
@@ -1836,17 +2092,19 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
             });
             group_opt(ui, "Options", |ui| {
-                ui.radio_value(patch, false, "Delete");
-                ui.radio_value(patch, true, "Delete and Patch");
+                choices(ui, patch, &[
+                    (false, Pic::FaceDelete, "Delete", ""),
+                    (true, Pic::FacePatch, "Delete and Patch", ""),
+                ]);
             });
         }
         Extra::MoveFace { faces, how, distance, reverse, delta, axis: a, angle_deg } => {
             group_opt(ui, "Move Face", |ui| {
-                ui.horizontal(|ui| {
-                    ui.radio_value(how, FaceMove::Offset, "Offset");
-                    ui.radio_value(how, FaceMove::Translate, "Translate");
-                    ui.radio_value(how, FaceMove::Rotate, "Rotate");
-                });
+                choices(ui, how, &[
+                    (FaceMove::Offset, Pic::FaceOffset, "Offset", ""),
+                    (FaceMove::Translate, Pic::FaceMove, "Translate", ""),
+                    (FaceMove::Rotate, Pic::FaceTurn, "Rotate", ""),
+                ]);
                 let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
                 boxed(ui, 0, &items, "Click the faces to move");
                 if ui.small_button("Clear Selections").clicked() {
@@ -1856,7 +2114,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             match how {
                 FaceMove::Offset => group_opt(ui, "Parameters", |ui| {
                     mm_field(ui, "Distance", distance, 0.001);
-                    ui.checkbox(reverse, "Reverse Direction");
+                    crate::choice::reverse(ui, reverse, "Reverse Direction");
                 }),
                 FaceMove::Translate => group_opt(ui, "Parameters", |ui| {
                     num_field(ui, "Delta X", &mut delta.x, 0.5, -1e5..=1e5, "mm");
@@ -1866,7 +2124,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 FaceMove::Rotate => group_opt(ui, "Parameters", |ui| {
                     boxed(ui, 1, &axis(a), "Axis: an edge, an axis or a cylindrical face");
                     num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
-                    ui.checkbox(reverse, "Reverse Direction");
+                    crate::choice::reverse(ui, reverse, "Reverse Direction");
                 }),
             }
         }
@@ -1878,8 +2136,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
                 boxed(ui, 1, &items, "Click a face of the tool, on the side to go round");
                 ui.add_enabled_ui(!*cut, |ui| {
-                    ui.radio_value(keep, true, "Keep selections");
-                    ui.radio_value(keep, false, "Remove selections");
+                    choices(ui, keep, &[
+                        (true, Pic::ToolKeep, "Keep selections", ""),
+                        (false, Pic::ToolRemove, "Remove selections", ""),
+                    ]);
                 });
                 ui.checkbox(cut, "Cut");
             });
@@ -1898,6 +2158,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         Extra::Surf(x) => {
             let op = x.op;
             for (slot, (kind, title, hint)) in op.slots().iter().enumerate() {
+                // What Extend goes up to belongs to its End Condition.
+                if op == SurfOp::Extend && slot > 0 && !matches!((x.mode, kind), (2, Pick::Point) | (3, Pick::Tools | Pick::Plane)) {
+                    continue;
+                }
                 let n = |count: usize, what: &str| (1..=count).map(|i| format!("{what}<{i}>")).collect::<Vec<_>>();
                 let items = match kind {
                     Pick::Sketch | Pick::Sketches => x.sketches.iter().map(|i| cad.feature_name(*i)).collect(),
@@ -1907,6 +2171,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     Pick::Surfaces => x.bodies.iter().map(body).collect(),
                     Pick::Tools => x.tools.iter().map(body).collect(),
                     Pick::Plane => plane(&x.plane),
+                    Pick::Point => x.point.iter().map(|p| point_name(cad, p)).collect(),
                 };
                 group_opt(ui, title, |ui| boxed(ui, slot as u8, &items, hint));
             }
@@ -1915,7 +2180,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 SurfOp::Revolve => {
                     num_field(ui, "Angle", &mut x.value, 1.0, 0.1..=360.0, "°");
                     ui.checkbox(&mut x.option, "Mid Plane");
-                    ui.checkbox(&mut x.flip, "Reverse direction");
+                    crate::choice::reverse(ui, &mut x.flip, "Reverse direction");
                 }
                 SurfOp::Sweep => {
                     ui.label("The profile keeps its angle to the path.");
@@ -1933,18 +2198,20 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 SurfOp::Offset => {
                     mm_field(ui, "Distance", &mut x.value, 0.0);
-                    ui.checkbox(&mut x.flip, "Reverse direction");
+                    crate::choice::reverse(ui, &mut x.flip, "Reverse direction");
                     ui.label("A distance of 0 copies the faces.");
                 }
                 SurfOp::Ruled => {
-                    ui.radio_value(&mut x.mode, 1, "Tangent to Surface");
-                    ui.radio_value(&mut x.mode, 0, "Normal to Surface");
-                    ui.radio_value(&mut x.mode, 2, "Perpendicular to Plane");
+                    choices(ui, &mut x.mode, &[
+                        (1, Pic::RuledTangent, "Tangent to Surface", ""),
+                        (0, Pic::RuledNormal, "Normal to Surface", ""),
+                        (2, Pic::RuledPlane, "Perpendicular to Plane", ""),
+                    ]);
                     mm_field(ui, "Distance", &mut x.value, 0.001);
-                    ui.checkbox(&mut x.flip, "Reverse direction");
+                    crate::choice::reverse(ui, &mut x.flip, "Reverse direction");
                 }
                 SurfOp::Radiate => {
-                    ui.checkbox(&mut x.flip, "Flip radiate direction");
+                    crate::choice::reverse(ui, &mut x.flip, "Flip radiate direction");
                     mm_field(ui, "Radiate Distance", &mut x.value, 0.001);
                 }
                 SurfOp::Knit => {
@@ -1952,13 +2219,34 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     num_field(ui, "Gap Tolerance", &mut x.value, 0.001, 0.0001..=5.0, "mm");
                 }
                 SurfOp::Extend => {
-                    mm_field(ui, "Distance", &mut x.value, 0.001);
-                    ui.radio_value(&mut x.option, false, "Same surface");
-                    ui.radio_value(&mut x.option, true, "Linear");
+                    ui.label("End Condition");
+                    if x.mode < 2 {
+                        x.mode = 1;
+                    }
+                    if choices(ui, &mut x.mode, &[(1, Pic::ReachLength, "Distance", ""), (2, Pic::ReachPoint, "Up To Point", ""), (3, Pic::ReachSurface, "Up To Surface", "")]) {
+                        // Once there are edges, the next pick is what they go
+                        // up to.
+                        *focus = PmFocus::Extra(if x.mode == 1 || x.edges.is_empty() { 0 } else { x.mode as u8 - 1 });
+                    }
+                    if x.mode == 1 {
+                        mm_field(ui, "Distance", &mut x.value, 0.001);
+                    }
+                    ui.label("Extension Type");
+                    choices(ui, &mut x.option, &[
+                        (false, Pic::ExtendSame, "Same surface", ""),
+                        (true, Pic::ExtendLinear, "Linear", ""),
+                    ]);
                 }
                 SurfOp::Trim => {
-                    ui.checkbox(&mut x.flip, "Keep the other side");
-                    ui.checkbox(&mut x.option, "Mutual: trim the tool as well");
+                    ui.label("Trim Type");
+                    choices(ui, &mut x.option, &[(false, Pic::TrimOne, "Standard", "Only the surfaces are trimmed."), (true, Pic::TrimMutual, "Mutual", "The surfaces and the trim tool trim each other.")]);
+                    ui.label("Keep");
+                    let mut keep = if x.mode == 2 && !x.option { 2 } else { x.flip as u32 };
+                    let sides = [(0, Pic::KeepOne, "One side", ""), (1, Pic::KeepOther, "The other side", ""), (2, Pic::KeepAll, "All pieces", "Splits the surfaces and throws nothing away.")];
+                    if choices(ui, &mut keep, &sides[..if x.option { 2 } else { 3 }]) {
+                        x.flip = keep == 1;
+                        x.mode = if keep == 2 { 2 } else { 1 };
+                    }
                     if x.option {
                         let mut other = x.mode == 0;
                         ui.checkbox(&mut other, "Keep the other side of the tool");
@@ -1967,8 +2255,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     }
                 }
                 SurfOp::Untrim => {
-                    ui.radio_value(&mut x.option, true, "Only holes");
-                    ui.radio_value(&mut x.option, false, "All edges");
+                    choices(ui, &mut x.option, &[
+                        (true, Pic::FillHoles, "Only holes", ""),
+                        (false, Pic::FillEdges, "All edges", ""),
+                    ]);
                 }
                 SurfOp::MidSurface => {
                     num_field(ui, "Position", &mut x.value, 1.0, 0.0..=100.0, "%");
@@ -1978,10 +2268,12 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 SurfOp::ThickenCut => {
                     mm_field(ui, "Thickness", &mut x.value, 0.001);
-                    ui.radio_value(&mut x.option, false, "One side");
-                    ui.radio_value(&mut x.option, true, "Both sides");
+                    choices(ui, &mut x.option, &[
+                        (false, Pic::SideSecond, "One side", ""),
+                        (true, Pic::SideBoth, "Both sides", ""),
+                    ]);
                     if !x.option {
-                        ui.checkbox(&mut x.flip, "Reverse direction");
+                        crate::choice::reverse(ui, &mut x.flip, "Reverse direction");
                     }
                 }
                 SurfOp::ReplaceFace => {
@@ -2025,14 +2317,16 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         }
         Extra::Deform { kind, bodies, point, dir, distance, radius, reverse, stiffness, from, to, .. } => {
             group_opt(ui, "Deform Type", |ui| {
-                ui.radio_value(kind, DeformKind::Point, "Point");
-                ui.radio_value(kind, DeformKind::CurveToCurve, "Curve to curve");
+                choices(ui, kind, &[
+                    (DeformKind::Point, Pic::DeformPoint, "Point", ""),
+                    (DeformKind::CurveToCurve, Pic::DeformCurve, "Curve to curve", ""),
+                ]);
             });
             match kind {
                 DeformKind::Point => {
                     group_opt(ui, "Deform Point", |ui| {
                         boxed(ui, 0, &point.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "Click a place on a face, a vertex or an edge");
-                        ui.checkbox(reverse, "Reverse direction");
+                        crate::choice::reverse(ui, reverse, "Reverse direction");
                         mm_field(ui, "Deform distance", distance, 0.0);
                         boxed(ui, 1, &axis(dir), "Direction: an edge, an axis or a flat face (none = square to the face)");
                     });
@@ -2053,17 +2347,17 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Shape Options", |ui| {
                 ui.label("Stiffness");
-                ui.radio_value(stiffness, Stiffness::Minimum, "Minimum");
-                ui.radio_value(stiffness, Stiffness::Medium, "Medium");
-                ui.radio_value(stiffness, Stiffness::Maximum, "Maximum");
+                choices(ui, stiffness, &[
+                    (Stiffness::Minimum, Pic::StiffLow, "Minimum", ""),
+                    (Stiffness::Medium, Pic::StiffMid, "Medium", ""),
+                    (Stiffness::Maximum, Pic::StiffHigh, "Maximum", ""),
+                ]);
             });
         }
         Extra::Flex { bodies, kind, angle_deg, factor, distance, axis: a, turn_deg, trim1, trim2, shift, hold, reverse } => {
             group_opt(ui, "Flex Input", |ui| {
                 boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click bodies (none = all of them)");
-                for (k, name) in [(FlexKind::Bending, "Bending"), (FlexKind::Twisting, "Twisting"), (FlexKind::Tapering, "Tapering"), (FlexKind::Stretching, "Stretching")] {
-                    ui.radio_value(kind, k, name);
-                }
+                choices(ui, kind, &[(FlexKind::Bending, Pic::Bend, "Bending", ""), (FlexKind::Twisting, Pic::Twist, "Twisting", ""), (FlexKind::Tapering, Pic::Taper, "Tapering", ""), (FlexKind::Stretching, Pic::Stretch, "Stretching", "")]);
                 match kind {
                     FlexKind::Bending => num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°"),
                     FlexKind::Twisting => num_field(ui, "Angle", angle_deg, 1.0, -3600.0..=3600.0, "°"),
@@ -2078,28 +2372,32 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Triad", |ui| {
                 boxed(ui, 1, &axis(a), "Axis: an edge, a round face or an axis (none = the longest way)");
-                ui.checkbox(reverse, "Reverse axis");
+                crate::choice::reverse(ui, reverse, "Reverse axis");
                 num_field(ui, "Rotation", turn_deg, 1.0, -360.0..=360.0, "°");
                 num_field(ui, "Offset X", &mut shift[0], 0.5, -1e5..=1e5, "mm");
                 num_field(ui, "Offset Y", &mut shift[1], 0.5, -1e5..=1e5, "mm");
                 ui.label("Stays in place:");
-                ui.radio_value(hold, FlexHold::Middle, "The middle");
-                ui.radio_value(hold, FlexHold::First, "Trim plane 1");
-                ui.radio_value(hold, FlexHold::Second, "Trim plane 2");
+                choices(ui, hold, &[
+                    (FlexHold::Middle, Pic::HoldMiddle, "The middle", ""),
+                    (FlexHold::First, Pic::HoldFirst, "Trim plane 1", ""),
+                    (FlexHold::Second, Pic::HoldSecond, "Trim plane 2", ""),
+                ]);
             });
         }
         Extra::Thicken { bodies, thickness, reverse, both } => {
             group_opt(ui, "Thicken Parameters", |ui| {
                 boxed(ui, 0, &bodies.iter().map(body).collect::<Vec<_>>(), "Click the surface bodies");
-                ui.radio_value(both, false, "One side");
-                ui.radio_value(both, true, "Both sides");
+                choices(ui, both, &[
+                    (false, Pic::SideSecond, "One side", ""),
+                    (true, Pic::SideBoth, "Both sides", ""),
+                ]);
                 mm_field(ui, "Thickness", thickness, 0.001);
                 if !*both {
-                    ui.checkbox(reverse, "Reverse direction");
+                    crate::choice::reverse(ui, reverse, "Reverse direction");
                 }
             });
         }
-        Extra::SheetBase { sketch, thickness, radius, k, depth, mid_plane, reverse } => {
+        Extra::SheetBase { sketch, thickness, radius, k, depth, mid_plane, reverse, allow } => {
             let open = cad.doc.sketch(*sketch).is_some_and(|s| profile::regions(s).is_empty());
             group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "Closed contours, one open chain of lines and arcs, or a plane to draw on"));
             if open {
@@ -2111,32 +2409,89 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             group_opt(ui, "Sheet Metal Parameters", |ui| {
                 mm_field(ui, "Thickness", thickness, 0.01);
                 mm_field(ui, "Bend Radius", radius, 0.01);
-                ui.checkbox(reverse, "Reverse thickness");
+                crate::choice::reverse(ui, reverse, "Reverse thickness");
             });
             group_opt(ui, "Bend Allowance", |ui| {
-                num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+                use mendy_document::extra::BendAllow;
+                let way = |a: &BendAllow| match a {
+                    BendAllow::KFactor => 0,
+                    BendAllow::Allowance(_) => 1,
+                    BendAllow::Deduction(_) => 2,
+                };
+                let names = ["K-Factor", "Bend Allowance", "Bend Deduction"];
+                let (was, mut now) = (way(allow), way(allow));
+                combo(ui, "bend_allow", names[was], |ui| {
+                    for (i, n) in names.iter().enumerate() {
+                        ui.selectable_value(&mut now, i, *n);
+                    }
+                });
+                if now != was {
+                    // As long as it was, for a right angle.
+                    let (r, t) = (*radius, *thickness);
+                    let flat = match allow {
+                        BendAllow::KFactor => std::f64::consts::FRAC_PI_2 * (r + *k * t),
+                        BendAllow::Allowance(v) => *v,
+                        BendAllow::Deduction(v) => 2.0 * (r + t) - *v,
+                    };
+                    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+                    *allow = match now {
+                        0 => BendAllow::KFactor,
+                        1 => BendAllow::Allowance(round(flat)),
+                        _ => BendAllow::Deduction(round((2.0 * (r + t) - flat).max(0.0))),
+                    };
+                }
+                match allow {
+                    BendAllow::KFactor => {
+                        num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
+                    }
+                    BendAllow::Allowance(v) => {
+                        mm_field(ui, "Allowance", v, 0.0);
+                    }
+                    BendAllow::Deduction(v) => {
+                        mm_field(ui, "Deduction", v, 0.0);
+                    }
+                }
             });
         }
-        Extra::Hem { edges, open, length, gap, place, reverse } => {
+        Extra::Hem { edges, open, length, gap, place, reverse, how } => {
             group_opt(ui, "Edges", |ui| {
                 let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
                 boxed(ui, 0, &items, "Click straight edges of the sheet ");
-                ui.checkbox(reverse, "Reverse Direction");
-                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
-                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+                crate::choice::reverse(ui, reverse, "Reverse Direction");
+                choices(ui, place, &[
+                    (FlangePlace::MaterialInside, Pic::FlangeInside, "Material Inside", ""),
+                    (FlangePlace::BendOutside, Pic::FlangeBend, "Bend Outside", ""),
+                ]);
             });
             group_opt(ui, "Type and Size", |ui| {
+                use mendy_document::extra::HemKind;
                 ui.horizontal(|ui| {
-                    ui.selectable_value(open, false, "Closed");
-                    ui.selectable_value(open, true, "Open");
+                    let mut now = (*open, how.kind);
+                    choices(ui, &mut now, &[
+                        ((false, HemKind::Flat), Pic::HemClosed, "Closed", ""),
+                        ((true, HemKind::Flat), Pic::HemOpen, "Open", ""),
+                        ((false, HemKind::TearDrop), Pic::HemTear, "Tear Drop", ""),
+                        ((false, HemKind::Rolled), Pic::HemRolled, "Rolled", ""),
+                    ]);
+                    if now.1 != how.kind {
+                        how.angle_deg = if now.1 == HemKind::Rolled { 270.0 } else { 225.0 };
+                    }
+                    (*open, how.kind) = now;
                 });
-                mm_field(ui, "Length", length, 0.01);
+                if how.kind != HemKind::Rolled {
+                    mm_field(ui, "Length", length, 0.01);
+                }
+                if how.kind != HemKind::Flat {
+                    let most = if how.kind == HemKind::Rolled { 345.0 } else { 269.0 };
+                    num_field(ui, "Angle", &mut how.angle_deg, 1.0, 181.0..=most, "°");
+                    mm_field(ui, "Radius", &mut how.radius, 0.01);
+                }
                 if *open {
                     mm_field(ui, "Gap Distance", gap, 0.002);
                 }
             });
         }
-        Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner } => {
+        Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner, how } => {
             group_opt(ui, "Flange Parameters", |ui| {
                 let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
                 boxed(ui, 0, &items, "Click straight edges of the sheet");
@@ -2146,7 +2501,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 if let Some(r) = radius {
                     mm_field(ui, "Radius", r, 0.01);
                 }
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
             });
             group_opt(ui, "Angle", |ui| {
                 num_field(ui, "Angle", angle_deg, 1.0, 1.0..=180.0, "°");
@@ -2158,13 +2513,23 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Flange Length", |ui| {
                 mm_field(ui, "Length", length, 0.01);
+                use mendy_document::extra::FlangeMeasure;
+                choices(ui, &mut how.measure, &[
+                    (FlangeMeasure::OuterVirtualSharp, Pic::SharpOuter, "Outer Virtual Sharp", "From where the outsides of the sheet would meet"),
+                    (FlangeMeasure::InnerVirtualSharp, Pic::SharpInner, "Inner Virtual Sharp", "From where the insides of the sheet would meet"),
+                    (FlangeMeasure::TangentBend, Pic::SharpTangent, "Tangent Bend", "From the end of the bend"),
+                ]);
                 mm_field(ui, "Start Offset", start, 0.0);
                 mm_field(ui, "End Offset", end, 0.0);
             });
             group_opt(ui, "Flange Position", |ui| {
-                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
-                ui.radio_value(place, FlangePlace::MaterialOutside, "Material Outside");
-                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+                choices(ui, place, &[
+                    (FlangePlace::MaterialInside, Pic::FlangeInside, "Material Inside", ""),
+                    (FlangePlace::MaterialOutside, Pic::FlangeOutside, "Material Outside", ""),
+                    (FlangePlace::BendOutside, Pic::FlangeBend, "Bend Outside", ""),
+                    (FlangePlace::VirtualSharp, Pic::FlangeSharp, "Bend from Virtual Sharp", "The virtual sharp its length is measured from lies at the edge."),
+                    (FlangePlace::TangentToBend, Pic::FlangeTangent, "Tangent to Bend", "The bend touches the plane of the edge. For angles of 90 degrees and more."),
+                ]);
             });
             group_opt(ui, "Corners", |ui| {
                 let mut on = miter.is_some();
@@ -2175,6 +2540,17 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 }
                 mm_field(ui, "Corner Hole", corner, 0.0);
                 ui.checkbox(relief, "Relief beside short bends");
+                if *relief {
+                    use mendy_document::extra::ReliefShape;
+                    choices(ui, &mut how.relief, &[
+                        (ReliefShape::Rectangle, Pic::ReliefRect, "Rectangle", ""),
+                        (ReliefShape::Obround, Pic::ReliefObround, "Obround", ""),
+                        (ReliefShape::Tear, Pic::ReliefTear, "Tear", ""),
+                    ]);
+                    if how.relief != ReliefShape::Tear {
+                        num_field(ui, "Relief Ratio", &mut how.ratio, 0.05, 0.05..=2.0, "");
+                    }
+                }
             });
         }
         Extra::SweptFlange { sketch, edges, radius, place, reverse } => {
@@ -2190,12 +2566,14 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 if let Some(r) = radius {
                     mm_field(ui, "Radius", r, 0.01);
                 }
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
             });
             group_opt(ui, "Flange Position", |ui| {
-                ui.radio_value(place, FlangePlace::MaterialInside, "Material Inside");
-                ui.radio_value(place, FlangePlace::MaterialOutside, "Material Outside");
-                ui.radio_value(place, FlangePlace::BendOutside, "Bend Outside");
+                choices(ui, place, &[
+                    (FlangePlace::MaterialInside, Pic::FlangeInside, "Material Inside", ""),
+                    (FlangePlace::MaterialOutside, Pic::FlangeOutside, "Material Outside", ""),
+                    (FlangePlace::BendOutside, Pic::FlangeBend, "Bend Outside", ""),
+                ]);
             });
         }
         Extra::ClosedCorner { faces, gap } => {
@@ -2205,6 +2583,26 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             });
             group_opt(ui, "Parameters", |ui| {
                 mm_field(ui, "Gap Distance", gap, 0.0);
+            });
+        }
+        Extra::Unfold { fixed, bends } => {
+            group_opt(ui, "Selections", |ui| {
+                ui.label("Fixed face");
+                boxed(ui, 0, &fixed.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "A flat face that stays in place (none: the first one)");
+                ui.label("Bends to unfold");
+                let items: Vec<String> = (1..=bends.len()).map(|i| format!("Bend<{i}>")).collect();
+                boxed(ui, 1, &items, "Click the round faces of bends (none: all of them)");
+                if !bends.is_empty() && ui.button("Collect All Bends").clicked() {
+                    bends.clear();
+                }
+                ui.label(egui::RichText::new("Cut across the flat bends, then bend them back with Fold.").size(11.5).weak());
+            });
+        }
+        Extra::Fold { fixed } => {
+            group_opt(ui, "Selections", |ui| {
+                ui.label("Fixed face");
+                boxed(ui, 0, &fixed.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "A flat face that stays in place (none: the first one)");
+                ui.label("All the bends that are flat are folded.");
             });
         }
         Extra::ConvertSheet { face, radius, k, gap } => {
@@ -2225,7 +2623,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 let items: Vec<String> = (1..=faces.len()).map(|i| format!("Face<{i}>")).collect();
                 boxed(ui, 0, &items, "Click flat faces to put a dome on");
                 mm_field(ui, "Distance", height, 0.01);
-                ui.checkbox(reverse, "Reverse direction (pressed in)");
+                crate::choice::reverse(ui, reverse, "Reverse direction (pressed in)");
                 ui.checkbox(elliptical, "Elliptical dome");
             });
         }
@@ -2252,7 +2650,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 if let Some(r) = radius {
                     mm_field(ui, "Radius", r, 0.01);
                 }
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
                 ui.checkbox(other_side, "Other side stays");
             });
         }
@@ -2267,16 +2665,15 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 if let Some(r) = radius {
                     mm_field(ui, "Radius", r, 0.01);
                 }
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
                 ui.checkbox(other_side, "Other side stays");
             });
         }
         Extra::Form { sketch, shape, length, width, height, angle_deg, reverse, part, path } => {
             group_opt(ui, "Positions", |ui| boxed(ui, 0, &one(*sketch), "A sketch with points, on a flat face of the sheet"));
             group_opt(ui, "Shape", |ui| {
-                for (s, name) in [(mendy_document::extra::FormShape::Louver, "Louver"), (mendy_document::extra::FormShape::Bead, "Bead"), (mendy_document::extra::FormShape::Dimple, "Dimple"), (mendy_document::extra::FormShape::Own, "A part of my own")] {
-                    ui.radio_value(shape, s, name);
-                }
+                use mendy_document::extra::FormShape;
+                choices(ui, shape, &[(FormShape::Louver, Pic::Louver, "Louver", ""), (FormShape::Bead, Pic::Bead, "Bead", ""), (FormShape::Dimple, Pic::Dimple, "Dimple", ""), (FormShape::Own, Pic::OwnForm, "A part of my own", "")]);
                 let own = *shape == mendy_document::extra::FormShape::Own;
                 if own {
                     ui.horizontal(|ui| {
@@ -2288,7 +2685,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     });
                     ui.label("Its origin goes to the point, its Z axis into the sheet. Faces painted red break through.");
                     num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
-                    ui.checkbox(reverse, "Reverse direction");
+                    crate::choice::reverse(ui, reverse, "Reverse direction");
                 }
                 if own {
                     return;
@@ -2301,7 +2698,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 if *shape != mendy_document::extra::FormShape::Dimple {
                     num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
                 }
-                ui.checkbox(reverse, "Reverse direction");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
             });
         }
         Extra::LoftedBend { from, to, thickness, radius, k, gap, facets, reverse } => {
@@ -2319,21 +2716,28 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 mm_field(ui, "Thickness", thickness, 0.01);
                 mm_field(ui, "Bend Radius", radius, 0.01);
                 mm_field(ui, "Gap at the seam", gap, 0.0);
-                ui.checkbox(reverse, "Reverse thickness");
+                crate::choice::reverse(ui, reverse, "Reverse thickness");
             });
             group_opt(ui, "Bend Allowance", |ui| {
                 num_field(ui, "K-Factor", k, 0.01, 0.0..=1.0, "");
             });
         }
-        Extra::Wrap { sketch, face, thickness, deboss } => {
+        Extra::Wrap { sketch, face, thickness, deboss, scribe } => {
             group_opt(ui, "Wrap Type", |ui| {
-                ui.radio_value(deboss, false, "Emboss");
-                ui.radio_value(deboss, true, "Deboss");
+                let mut now = if *scribe { 2 } else { *deboss as u8 };
+                choices(ui, &mut now, &[
+                    (0, Pic::Emboss, "Emboss", ""),
+                    (1, Pic::Deboss, "Deboss", ""),
+                    (2, Pic::Scribe, "Scribe", "Only draws the sketch on the face, dividing it."),
+                ]);
+                (*deboss, *scribe) = (now == 1, now == 2);
             });
             group_opt(ui, "Wrap Parameters", |ui| {
                 boxed(ui, 0, &one(*sketch), "Closed sketch; round faces: on a plane parallel to the axis");
                 boxed(ui, 1, &face.iter().map(|_| "Face<1>".to_string()).collect::<Vec<_>>(), "Face to wrap on");
-                mm_field(ui, "Thickness", thickness, 0.001);
+                if !*scribe {
+                    mm_field(ui, "Thickness", thickness, 0.001);
+                }
             });
         }
         Extra::FillPattern { face, sketch, features, create, shape, size, sides, through, depth, reverse, layout, spacing, loop_spacing, stagger_deg, angle_deg, margin } => {
@@ -2342,9 +2746,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 boxed(ui, 0, &items, "A planar face or a closed sketch");
             });
             group_opt(ui, "Pattern Layout", |ui| {
-                for (l, name) in [(FillLayout::Perforation, "Perforation"), (FillLayout::Circular, "Circular"), (FillLayout::Square, "Square"), (FillLayout::Polygon, "Polygon")] {
-                    ui.radio_value(layout, l, name);
-                }
+                choices(ui, layout, &[(FillLayout::Perforation, Pic::FillPerforation, "Perforation", ""), (FillLayout::Circular, Pic::FillCircles, "Circular", ""), (FillLayout::Square, Pic::FillSquares, "Square", ""), (FillLayout::Polygon, Pic::FillPolygons, "Polygon", "")]);
                 mm_field(ui, "Spacing", spacing, 0.1);
                 if *layout == FillLayout::Perforation {
                     num_field(ui, "Stagger Angle", stagger_deg, 1.0, 10.0..=170.0, "°");
@@ -2355,18 +2757,18 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 num_field(ui, "Angle", angle_deg, 1.0, -360.0..=360.0, "°");
             });
             group_opt(ui, "Features and Faces", |ui| {
-                ui.radio_value(create, false, "Selected features");
-                ui.radio_value(create, true, "Create seed cut");
+                choices(ui, create, &[
+                    (false, Pic::SeedFeature, "Selected features", ""),
+                    (true, Pic::SeedCut, "Create seed cut", ""),
+                ]);
                 if *create {
-                    for (s, name) in [(SeedShape::Circle, "Circle"), (SeedShape::Square, "Square"), (SeedShape::Diamond, "Diamond"), (SeedShape::Polygon, "Polygon")] {
-                        ui.radio_value(shape, s, name);
-                    }
+                    choices(ui, shape, &[(SeedShape::Circle, Pic::SeedCircle, "Circle", ""), (SeedShape::Square, Pic::SeedSquare, "Square", ""), (SeedShape::Diamond, Pic::SeedDiamond, "Diamond", ""), (SeedShape::Polygon, Pic::SeedPolygon, "Polygon", "")]);
                     mm_field(ui, "Size", size, 0.01);
                     ui.checkbox(through, "Through All");
                     if !*through {
                         mm_field(ui, "Depth", depth, 0.001);
                     }
-                    ui.checkbox(reverse, "Reverse direction");
+                    crate::choice::reverse(ui, reverse, "Reverse direction");
                 } else {
                     boxed(ui, 1, &features.iter().map(|f| cad.feature_name(*f)).collect::<Vec<_>>(), "Pick features in the tree");
                 }
@@ -2379,16 +2781,20 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
         Extra::TaperHelix { sketch, pitch, revolutions, taper_deg, spiral, clockwise, reverse } => {
             group_opt(ui, "Sketch", |ui| boxed(ui, 0, &one(*sketch), "A sketch holding one circle"));
             group_opt(ui, "Parameters", |ui| {
-                ui.radio_value(spiral, false, "Tapered helix");
-                ui.radio_value(spiral, true, "Flat spiral");
+                choices(ui, spiral, &[
+                    (false, Pic::HelixTaper, "Tapered helix", ""),
+                    (true, Pic::HelixFlat, "Flat spiral", ""),
+                ]);
                 mm_field(ui, "Pitch", pitch, 0.001);
                 num_field(ui, "Revolutions", revolutions, 0.1, 0.1..=200.0, "");
                 if !*spiral {
                     num_field(ui, "Taper", taper_deg, 1.0, -80.0..=80.0, "°");
                 }
-                ui.checkbox(reverse, "Reverse direction");
-                ui.radio_value(clockwise, true, "Clockwise");
-                ui.radio_value(clockwise, false, "Counterclockwise");
+                crate::choice::reverse(ui, reverse, "Reverse direction");
+                choices(ui, clockwise, &[
+                    (true, Pic::Clockwise, "Clockwise", ""),
+                    (false, Pic::Counter, "Counterclockwise", ""),
+                ]);
             });
         }
     }
@@ -2428,19 +2834,33 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
         let mut ok = false;
         egui::Window::new("Equation Driven Curve").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
             let (text, x0, x1) = &mut cad.eval.curve;
+            let more = &mut cad.eval.curve_more;
+            choices(ui, &mut more.parametric, &[
+                (false, Pic::Explicit, "Explicit", ""),
+                (true, Pic::Parametric, "Parametric", ""),
+            ]);
+            let v = if more.parametric { "t" } else { "x" };
+            if more.parametric {
+                ui.horizontal(|ui| {
+                    ui.label("x(t) =");
+                    ui.add(egui::TextEdit::singleline(&mut more.fx).desired_width(220.0).hint_text("10 * cos(t)"));
+                });
+            }
             ui.horizontal(|ui| {
-                ui.label("y =");
-                ui.add(egui::TextEdit::singleline(text).desired_width(220.0).hint_text("10 * sin(x * 9)"));
+                ui.label(if more.parametric { "y(t) =" } else { "y =" });
+                ui.add(egui::TextEdit::singleline(text).desired_width(220.0).hint_text(if more.parametric { "10 * sin(t)" } else { "10 * sin(x / 5)" }));
             });
-            num_field(ui, "X start", x0, 0.5, -1e5..=1e5, "mm");
-            num_field(ui, "X end", x1, 0.5, -1e5..=1e5, "mm");
+            num_field(ui, &format!("Start  {v}1"), x0, 0.5, -1e5..=1e5, "");
+            num_field(ui, &format!("End  {v}2"), x1, 0.5, -1e5..=1e5, "");
+            ui.checkbox(&mut more.degrees, "Angles in degrees").on_hover_text("Off: sin, cos and tan take radians, as is usual for curves.");
             ui.label(egui::RichText::new("Global variables can be used, in quotes.").weak());
             ok = ui.button("OK").clicked();
         });
         if ok {
             let (text, x0, x1) = cad.eval.curve.clone();
             let doc = cad.doc.clone();
-            open = !crate::sketch_mode::run_op(cad, |s| define::equation_curve(s, &text, x0, x1, &mut |n: &str| doc.eval_var(n)).map(|_| true));
+            let more = cad.eval.curve_more.clone();
+            open = !crate::sketch_mode::run_op(cad, |s| define::equation_curve_with(s, more.parametric.then_some(more.fx.as_str()), &text, x0, x1, !more.degrees, &mut |n: &str| doc.eval_var(n)).map(|_| true));
         }
         cad.eval.curve_open = open;
     }

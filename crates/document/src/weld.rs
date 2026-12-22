@@ -364,12 +364,16 @@ fn polygon(p: &[DVec2]) -> Vec<Seg> {
     (0..p.len()).map(|i| Seg::Line(p[i], p[(i + 1) % p.len()])).collect()
 }
 
-fn reversed(l: Vec<Seg>) -> Vec<Seg> {
+pub fn reversed(l: Vec<Seg>) -> Vec<Seg> {
     l.into_iter()
         .rev()
         .map(|s| match s {
             Seg::Line(a, b) => Seg::Line(b, a),
             Seg::Arc { start, mid, end, center } => Seg::Arc { start: end, mid, end: start, center },
+            Seg::Spline { mut pts, closed } => {
+                pts.reverse();
+                Seg::Spline { pts, closed }
+            }
             other => other,
         })
         .collect()

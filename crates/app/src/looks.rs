@@ -84,7 +84,8 @@ fn put(doc: &Document, out: &BuildOutput, first: usize, list: &mut Vec<Appearanc
                 }
             }
             (Target::Feature(id), 1) => {
-                if let Some(made) = out.made.get(id).filter(|m| !m.is_empty()) {
+                let made: Vec<usize> = doc.looks_with(*id).iter().filter_map(|x| out.made.get(x)).flatten().copied().collect();
+                if !made.is_empty() {
                     let n = add(&p.look);
                     made.iter().filter(|f| **f < out.faces.len()).for_each(|f| face[first + f] = n);
                 }
@@ -102,7 +103,7 @@ fn put(doc: &Document, out: &BuildOutput, first: usize, list: &mut Vec<Appearanc
 /// Features with an appearance whose faces the last rebuild did not find:
 /// the appearance was put on after it.
 pub fn needs_made(doc: &Document, out: &BuildOutput) -> bool {
-    doc.paints.iter().any(|p| matches!(p.on, Target::Feature(id) if !out.made.contains_key(&id)))
+    doc.paints.iter().any(|p| matches!(p.on, Target::Feature(id) if doc.looks_with(id).iter().any(|id| !out.made.contains_key(id))))
 }
 
 /// Which faces the features with appearances made, in a number.

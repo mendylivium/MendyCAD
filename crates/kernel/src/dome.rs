@@ -46,7 +46,11 @@ pub(super) fn dome(state: &mut State, faces: &[FaceRef], height: f64, reverse: b
         let face = state.body[fi.solid].iter_face().find(|x| x.id() == fi.id).ok_or("A selected face no longer exists.")?;
         let edges: Vec<Edge> = face.iter_edge().cloned().collect();
         let n = if reverse { -fi.normal } else { fi.normal };
-        let c = fi.center;
+        let prism = Solid::extrude(&edges, k(n * (height * 1.5 + 1.0))).map_err(|e| format!("The dome could not be made: {e:?}"))?;
+        // The middle of the face, also where that lies in a hole (the centre
+        // of the picked place is always on the face).
+        let m = d(prism.center());
+        let c = m - fi.normal * (m - fi.center).dot(fi.normal);
         let mut reach: f64 = 0.0;
         for e in &edges {
             for p in e.approximation_segments(Tessellation::default()) {
@@ -57,7 +61,6 @@ pub(super) fn dome(state: &mut State, faces: &[FaceRef], height: f64, reverse: b
         if reach < 1e-6 {
             return Err("The face has no size.".into());
         }
-        let prism = Solid::extrude(&edges, k(n * (height * 1.5 + 1.0))).map_err(|e| format!("The dome could not be made: {e:?}"))?;
         let cap = if elliptical {
             // Half an ellipse turned about the normal.
             let x = Frame::from_normal(c, n).x;

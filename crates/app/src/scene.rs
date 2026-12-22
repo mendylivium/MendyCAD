@@ -742,7 +742,7 @@ pub fn find_edge(cad: &Cad, r: &EdgeRef) -> Option<usize> {
 }
 
 pub fn waiting_for_plane(cad: &Cad) -> bool {
-    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::HoleFace | PmFocus::SplitTool) || matches!(p.focus, PmFocus::Extra(slot) if crate::extra_ui::wants_plane(&p.draft, slot)) || (p.focus == PmFocus::UpTo && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.end == EndCondition::UpToSurface)) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
+    cad.awaiting_sketch_plane || cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Plane | PmFocus::Plane2 | PmFocus::HoleFace | PmFocus::SplitTool) || matches!(p.focus, PmFocus::Extra(slot) if crate::extra_ui::wants_plane(&p.draft, slot)) || (p.focus == PmFocus::UpTo && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.end == EndCondition::UpToSurface)) || (p.focus == PmFocus::UpTo2 && matches!(&p.draft, FeatureKind::Extrude { params, .. } if matches!(params.dir2, Some((EndCondition::UpToSurface, _))))) || (p.focus == PmFocus::From && matches!(&p.draft, FeatureKind::Extrude { params, .. } if params.from_kind() == FromKind::Surface)) || (p.focus == PmFocus::Sketch && sketch_missing(p)))
 }
 
 fn sketch_missing(pm: &crate::state::PmState) -> bool {

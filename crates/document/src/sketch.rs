@@ -41,11 +41,15 @@ pub struct SplineData {
     /// point; empty when none is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handles: Vec<Option<DVec2>>,
+    /// How strongly the curve is pulled before each point, against after it
+    /// (Tangent Weighting 1 over 2): 1, or empty, is as strongly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<f64>,
 }
 
 impl SplineData {
     pub fn new(points: Vec<PointId>, closed: bool) -> SplineData {
-        SplineData { points, closed, handles: vec![] }
+        SplineData { points, closed, handles: vec![], before: vec![] }
     }
 }
 
@@ -554,7 +558,7 @@ impl Sketch {
         }
         let Some(s) = self.spline(e) else { return vec![] };
         let p: Vec<DVec2> = s.points.iter().map(|p| self.p(*p)).collect();
-        let mut out = crate::spline::sample_with(&p, s.closed, &s.handles);
+        let mut out = crate::spline::sample_with(&p, s.closed, &s.handles, &s.before);
         if s.closed && !out.is_empty() {
             out.push(out[0]);
         }

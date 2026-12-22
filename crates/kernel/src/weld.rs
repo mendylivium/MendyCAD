@@ -3,6 +3,7 @@
 //! gussets; end caps. Each makes bodies of its own, as in SolidWorks.
 
 use super::*;
+use mendy_document::extra::{EndCapHow, GussetAt, GussetHow, MemberHow, RibSide, TrimCorner, TrimHow};
 pub use mendy_kernel_types::weld::Member;
 use mendy_document::extra::Corner;
 use mendy_document::weld::Profile;
@@ -85,7 +86,7 @@ fn prism(profile: &Profile, x: DVec3, y: DVec3, from: DVec3, to: DVec3) -> Resul
     Solid::extrude(&edges, k(to - from)).map_err(|e| format!("The member could not be made: {e:?}"))
 }
 
-pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], profile: &Profile, corner: Corner, angle_deg: f64, mirror: bool) -> Result<(), String> {
+pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], profile: &Profile, corner: Corner, angle_deg: f64, mirror: bool, how: &MemberHow) -> Result<(), String> {
     let segs = segments(doc, state, sketches)?;
     let half = profile.half()?;
     let reach = half.length();
@@ -124,9 +125,9 @@ pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], 
                     // Where one would mirror onto the other.
                     let n = (-u - v).normalize();
                     grow(&mut from, &mut to);
-                    cuts.push((p, -n));
+                    cuts.push((p + n * (how.gap / 2.0), -n));
                 }
-                Corner::Butt if i < j => {
+                Corner::Butt if (i < j) != how.other_through => {
                     // On over the other one, to its far side.
                     let (_, xj, yj) = frames[j];
                     let h = reach_along(xj, yj, half, u);
@@ -139,7 +140,7 @@ pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], 
                     let m = ((-u) - wj * wj.dot(-u)).try_normalize().ok_or("A member runs along another.")?;
                     let h = reach_along(xj, yj, half, m);
                     grow(&mut from, &mut to);
-                    cuts.push((p + m * h, -m));
+                    cuts.push((p + m * (h + how.gap), -m));
                 }
                 Corner::None => {}
             }
@@ -154,39 +155,152 @@ pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], 
     Ok(())
 }
 
-/// Trim/Extend: members cut back to a plane, or run on to it.
-pub(super) fn trim(doc: &Document, state: &mut State, marks: &[BodyMark], boundary: &Option<PlaneRef>) -> Result<(), String> {
-    let plane = plane_frame(doc, state, boundary.as_ref().ok_or("Select the face or plane to trim to.")?)?;
-    let (o, n) = (plane.origin, plane.normal());
+/// The structural member a body is, by its axis.
+fn member_of(state: &State, i: usize) -> Option<Member> {
+    let c = state.info[i].center;
+    let off = |m: &Member| (c - m.frame.origin).cross(m.dir).length();
+    state.members.iter().filter(|m| off(m) < m.reach * 1.01).min_by(|a, b| off(a).total_cmp(&off(b))).cloned()
+}
+
+/// How far a body reaches along the axis of its member.
+fn span(body: &Solid, m: &Member) -> (f64, f64) {
+    faces_of([body]).iter().map(|f| (f.center - m.frame.origin).dot(m.dir)).fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)))
+}
+
+/// The member with more of its profile from `a` to `b` along its axis.
+fn longer(body: &Solid, m: &Member, a: f64, b: f64) -> Result<Solid, String> {
+    let piece = prism(&m.profile, m.frame.x, m.frame.y, m.frame.origin + m.dir * a, m.frame.origin + m.dir * b)?;
+    // (One wall, without lines where the pieces met.)
+    cleaned(bodies_of(Boolean::<Solid>::from(body) + Boolean::<Solid>::from(&piece))?).into_iter().max_by(|a, b| a.volume().total_cmp(&b.volume())).ok_or("The member could not be extended.".into())
+}
+
+/// Trim/Extend: members cut back to a plane or to other bodies, or run on to
+/// them; or two members made into a corner.
+pub(super) fn trim(doc: &Document, state: &mut State, marks: &[BodyMark], boundary: &Option<PlaneRef>, how: &TrimHow) -> Result<(), String> {
     if marks.is_empty() {
         return Err("Select the bodies to trim.".into());
     }
-    for i in extra::bodies(state, marks)? {
+    if how.gap < 0.0 {
+        return Err("The gap must not be less than zero.".into());
+    }
+    let tools = if how.tools.is_empty() { vec![] } else { extra::bodies(state, &how.tools)? };
+    let picked = extra::bodies(state, marks)?;
+    if picked.iter().any(|i| tools.contains(i)) {
+        return Err("A body cannot trim itself. Select another trimming body.".into());
+    }
+    if how.corner != TrimCorner::Trim {
+        let ([a], [b]) = (&picked[..], &tools[..]) else { return Err("This corner type joins two members: select one body to trim, and one trimming body.".into()) };
+        return corner(state, *a, *b, how);
+    }
+    if !tools.is_empty() {
+        for i in picked {
+            let mut body = state.body[i].clone();
+            for j in &tools {
+                let tool = &state.body[*j];
+                if let Some(m) = member_of(state, i) {
+                    // Where the other body lies along the member; one that
+                    // does not reach it runs on through it first.
+                    let (lo, hi) = span(&body, &m);
+                    let (tl, th) = tool.points_on().into_iter().map(|p| (d(p) - m.frame.origin).dot(m.dir)).fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+                    if tl > hi - m.reach {
+                        body = longer(&body, &m, hi - m.reach, th + m.reach)?;
+                    } else if th < lo + m.reach {
+                        body = longer(&body, &m, tl - m.reach, lo + m.reach)?;
+                    }
+                }
+                let was = body.volume();
+                let left = bodies_of(Boolean::<Solid>::from(&body) - Boolean::<Solid>::from(tool))?;
+                // The part that was there.
+                let one = left.into_iter().max_by(|a, b| a.volume().total_cmp(&b.volume())).ok_or("A member was cut away entirely.")?;
+                if (was - one.volume()).abs() < 1e-9 * was.max(1.0) {
+                    return Err("A member does not meet the trimming body.".into());
+                }
+                body = one;
+            }
+            state.body[i] = body;
+        }
+        return Ok(());
+    }
+    let plane = plane_frame(doc, state, boundary.as_ref().ok_or("Select the face, plane or bodies to trim to.")?)?;
+    let (o, n) = (plane.origin, plane.normal());
+    for i in picked {
         let c = state.info[i].center;
         let side = (c - o).dot(n).signum();
         let side = if side == 0.0 { 1.0 } else { side };
         let mut body = state.body[i].clone();
         // A member that does not reach it runs on to it.
-        let near = state.members.iter().filter(|m| (c - m.frame.origin).cross(m.dir).length() < m.reach * 1.01).min_by(|a, b| (c - a.frame.origin).cross(a.dir).length().total_cmp(&(c - b.frame.origin).cross(b.dir).length())).cloned();
-        if let Some(m) = near.filter(|m| m.dir.dot(n).abs() > 1e-6) {
+        if let Some(m) = member_of(state, i).filter(|m| m.dir.dot(n).abs() > 1e-6) {
             let t = (o - m.frame.origin).dot(n) / m.dir.dot(n);
-            let pts: Vec<f64> = faces_of([&body]).iter().map(|f| (f.center - m.frame.origin).dot(m.dir)).collect();
-            let (lo, hi) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(*t), b.max(*t)));
+            let (lo, hi) = span(&body, &m);
             let pad = m.reach * 12.0;
-            let more = if t > hi { Some((hi - m.reach, t + pad)) } else if t < lo { Some((t - pad, lo + m.reach)) } else { None };
-            if let Some((a, b)) = more {
-                let piece = prism(&m.profile, m.frame.x, m.frame.y, m.frame.origin + m.dir * a, m.frame.origin + m.dir * b)?;
-                body = bodies_of(Boolean::<Solid>::from(&body) + Boolean::<Solid>::from(&piece))?.into_iter().max_by(|a, b| a.volume().total_cmp(&b.volume())).ok_or("The member could not be extended.")?;
+            if t > hi {
+                body = longer(&body, &m, hi - m.reach, t + pad)?;
+            } else if t < lo {
+                body = longer(&body, &m, t - pad, lo + m.reach)?;
             }
         }
-        state.body[i] = cut(body, o, -n * side)?;
+        state.body[i] = cut(body, o + n * (side * how.gap), -n * side)?;
     }
+    Ok(())
+}
+
+/// Two members that were made on their own joined at a corner: where their
+/// axes come nearest each other.
+fn corner(state: &mut State, a: usize, b: usize, how: &TrimHow) -> Result<(), String> {
+    let not = "Miter and butt corners join structural members.";
+    let (ma, mb) = (member_of(state, a).ok_or(not)?, member_of(state, b).ok_or(not)?);
+    let (oa, ob, da, db) = (ma.frame.origin, mb.frame.origin, ma.dir, mb.dir);
+    let c = da.dot(db);
+    let den = 1.0 - c * c;
+    if den < 1e-9 {
+        return Err("The members are parallel: they make no corner.".into());
+    }
+    let r = ob - oa;
+    let (ta, tb) = ((r.dot(da) - r.dot(db) * c) / den, (r.dot(da) * c - r.dot(db)) / den);
+    let (pa, pb) = (oa + da * ta, ob + db * tb);
+    if pa.distance(pb) > ma.reach + mb.reach {
+        return Err("The members pass each other too far apart to make a corner.".into());
+    }
+    let p = (pa + pb) / 2.0;
+    // From the corner along each.
+    let away = |i: usize, dir: DVec3| if (state.info[i].center - p).dot(dir) < 0.0 { -dir } else { dir };
+    let (ua, ub) = (away(a, da), away(b, db));
+    // Both on past the corner, as far as a sharp one needs.
+    let long = |i: usize, m: &Member, t: f64, u: DVec3| -> Result<Solid, String> {
+        let (lo, hi) = span(&state.body[i], m);
+        let pad = (ma.reach + mb.reach) * 6.0;
+        if u.dot(m.dir) < 0.0 { longer(&state.body[i], m, (hi - m.reach).min(t), hi.max(t) + pad) } else { longer(&state.body[i], m, lo.min(t) - pad, (lo + m.reach).max(t)) }
+    };
+    let (sa, sb) = (long(a, &ma, ta, ua)?, long(b, &mb, tb, ub)?);
+    let (na, nb) = match how.corner {
+        TrimCorner::Miter => {
+            let n = (ua - ub).normalize();
+            (cut(sa, p + n * (how.gap / 2.0), -n)?, cut(sb, p - n * (how.gap / 2.0), n)?)
+        }
+        _ => {
+            // `x` runs over `y`, to its far side, and `y` ends at it.
+            let over = |x: Solid, ux: DVec3, mx: &Member, y: Solid, uy: DVec3, my: &Member| -> Result<(Solid, Solid), String> {
+                let far = reach_along(my.frame.x, my.frame.y, my.profile.half()?, ux);
+                let m = (uy - mx.dir * mx.dir.dot(uy)).normalize();
+                let near = reach_along(mx.frame.x, mx.frame.y, mx.profile.half()?, m);
+                Ok((cut(x, p - ux * far, -ux)?, cut(y, p + m * (near + how.gap), -m)?))
+            };
+            if how.corner == TrimCorner::Butt1 {
+                over(sa, ua, &ma, sb, ub, &mb)?
+            } else {
+                let (y, x) = over(sb, ub, &mb, sa, ua, &ma)?;
+                (x, y)
+            }
+        }
+    };
+    state.body[a] = na;
+    state.body[b] = nb;
     Ok(())
 }
 
 /// A gusset: a triangle where two flat faces meet, `d1` along the first and
 /// `d2` along the second, as thick as given, halfway along where they meet.
-pub(super) fn gusset(state: &mut State, faces: &[Option<FaceRef>; 2], d1: f64, d2: f64, thickness: f64) -> Result<(), String> {
+pub(super) fn gusset(state: &mut State, faces: &[Option<FaceRef>; 2], d1: f64, d2: f64, thickness: f64, how: &GussetHow) -> Result<(), String> {
     let info = faces_of(state.all());
     let [Some(a), Some(b)] = faces else { return Err("Select two flat faces that meet.".into()) };
     let (fa, fb) = (resolve_face(&info, a).ok_or("A selected face no longer exists.")?, resolve_face(&info, b).ok_or("A selected face no longer exists.")?);
@@ -206,23 +320,124 @@ pub(super) fn gusset(state: &mut State, faces: &[Option<FaceRef>; 2], d1: f64, d
     let e = e.normalize();
     let mid = (fa.center + fb.center) / 2.0;
     let p = on + e * (mid - on).dot(e);
-    let along = |c: DVec3| ((c - p) - e * (c - p).dot(e)).try_normalize();
-    let (u, v) = (along(fa.center).ok_or("The first face lies on the line where they meet.")?, along(fb.center).ok_or("The second face lies on the line where they meet.")?);
+    // Into the face from that line: to where its middle is, or, should that
+    // lie on the line, out of the other face.
+    let along = |c: DVec3, n: DVec3, other: DVec3| {
+        let out = (c - p) - e * (c - p).dot(e);
+        out.try_normalize().filter(|_| out.length() > 1e-6).unwrap_or_else(|| { let v = n.cross(e).normalize(); if v.dot(other) < 0.0 { -v } else { v } })
+    };
+    let (u, v) = (along(fa.center, n1, n2), along(fb.center, n2, n1));
     let x = u;
     let y = (v - x * v.dot(x)).try_normalize().ok_or("The faces are folded flat onto each other.")?;
     let n = x.cross(y);
-    let frame = Frame { origin: p - n * thickness / 2.0, x, y };
-    let q = DVec2::new(v.dot(x), v.dot(y)) * d2;
-    let tri = vec![profile::Seg::Line(DVec2::ZERO, DVec2::new(d1, 0.0)), profile::Seg::Line(DVec2::new(d1, 0.0), q), profile::Seg::Line(q, DVec2::ZERO)];
+    // Where along the line the faces meet on: the part both have.
+    let reach = |i: &FaceInfo| {
+        let s = state.all()[i.solid];
+        let f = s.iter_face().find(|f| f.id() == i.id);
+        f.into_iter().flat_map(|f| f.iter_edge().flat_map(polyline).collect::<Vec<_>>()).map(|q| (q - p).dot(n)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)))
+    };
+    let ((a0, a1), (b0, b1)) = (reach(fa), reach(fb));
+    let (lo, hi) = (a0.max(b0), a1.min(b1));
+    let half = thickness / 2.0;
+    let along = match how.at {
+        GussetAt::Middle => 0.0,
+        GussetAt::Start => lo + half,
+        GussetAt::End => hi - half,
+    } + how.offset;
+    let along = along + match how.side { RibSide::First => -half, RibSide::Both => 0.0, RibSide::Second => half };
+    let frame = Frame { origin: p + n * (along - half), x, y };
+    let (ux, vx) = (DVec2::X, DVec2::new(v.dot(x), v.dot(y)));
+    let mut at = vec![ux * d1, vx * d2];
+    if let Some([h1, h2]) = how.polygon {
+        if h1 <= 0.0 || h2 <= 0.0 || h1 >= d2 || h2 >= d1 {
+            return Err("The heights at the ends of the gusset must be less than its sides.".into());
+        }
+        at = vec![ux * d1, ux * d1 + vx * h1, ux * h2 + vx * d2, vx * d2];
+    }
+    match how.chamfer {
+        Some(c) if c > 0.0 => {
+            if c >= d1.min(d2) {
+                return Err("The chamfer is larger than the gusset.".into());
+            }
+            at.extend([vx * c, ux * c]);
+        }
+        _ => at.push(DVec2::ZERO),
+    }
+    let tri: Vec<profile::Seg> = (0..at.len()).map(|i| profile::Seg::Line(at[i], at[(i + 1) % at.len()])).collect();
     let edges = region_edges(&Region { outer: tri, holes: vec![] }, &frame, DVec3::ZERO)?;
     let plate = Solid::extrude(&edges, k(n * thickness)).map_err(|e| format!("The gusset could not be made: {e:?}"))?;
     state.body.push(plate);
     Ok(())
 }
 
+/// The edges of a flat face as lines, arcs and curves in `frame`.
+pub(super) fn rim_segments(face: &cadrum::Face, frame: &Frame) -> Vec<profile::Seg> {
+    let fine = Tessellation { deflection_linear: 1e-5, deflection_angular: 0.05, relative_linear: true };
+    face.iter_edge()
+        .filter_map(|e| {
+            let p: Vec<DVec2> = e.approximation_segments(fine).into_iter().map(|p| frame.to_local(d(p))).collect();
+            let (a, b) = (*p.first()?, *p.last()?);
+            let (closed, size) = (a.distance(b) < 1e-7, p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>());
+            let u = (b - a).normalize_or_zero();
+            if !closed && p.iter().all(|q| (*q - a).perp_dot(u).abs() < 1e-7 * size.max(1.0)) {
+                return Some(profile::Seg::Line(a, b));
+            }
+            let (m, o) = if closed { (p[p.len() / 3], p[2 * p.len() / 3]) } else { (p[p.len() / 2], b) };
+            let (m1, o1) = (m - a, o - a);
+            let k = 2.0 * m1.perp_dot(o1);
+            if k.abs() > 1e-12 {
+                let c = a + DVec2::new(o1.y * m1.length_squared() - m1.y * o1.length_squared(), m1.x * o1.length_squared() - o1.x * m1.length_squared()) / k;
+                let r = c.distance(a);
+                if p.iter().all(|q| (q.distance(c) - r).abs() < 1e-6 * r.max(1.0)) {
+                    return Some(if closed { profile::Seg::Circle { center: c, radius: r } } else { profile::Seg::Arc { start: a, mid: m, end: b, center: c } });
+                }
+            }
+            Some(profile::Seg::Spline { pts: if closed { p[..p.len() - 1].to_vec() } else { p }, closed })
+        })
+        .collect()
+}
+
+/// The loops those make, each counterclockwise, the largest first. (None, if
+/// they do not close.)
+pub(super) fn outlines(face: &cadrum::Face, frame: &Frame) -> Vec<profile::Loop> {
+    let mut segs = rim_segments(face, frame);
+    let end = |s: &profile::Seg| match s {
+        profile::Seg::Line(_, b) => *b,
+        profile::Seg::Arc { end, .. } => *end,
+        profile::Seg::Circle { .. } => s.start(),
+        profile::Seg::Spline { pts, closed } => if *closed { pts[0] } else { pts[pts.len() - 1] },
+    };
+    let mut loops: Vec<(f64, DVec2, profile::Loop)> = vec![];
+    while let Some(s) = segs.pop() {
+        let mut l = vec![s];
+        while end(&l[l.len() - 1]).distance(l[0].start()) > 1e-5 {
+            let at = end(&l[l.len() - 1]);
+            let Some(i) = segs.iter().position(|s| s.start().distance(at) < 1e-5 || end(s).distance(at) < 1e-5) else { return vec![] };
+            let s = segs.swap_remove(i);
+            l.push(if s.start().distance(at) < 1e-5 { s } else { mendy_document::weld::reversed(vec![s]).remove(0) });
+        }
+        let p = profile::loop_polygon(&l);
+        let area = (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>() / 2.0;
+        let mid = p.iter().sum::<DVec2>() / p.len() as f64;
+        loops.push((area.abs(), mid, if area < 0.0 { mendy_document::weld::reversed(l) } else { l }));
+    }
+    // (Of some as large as each other always the same one.)
+    let much = |x: f64| (x * 1e4).round();
+    loops.sort_by(|a, b| if (a.0 - b.0).abs() > 1e-6 * a.0 { b.0.total_cmp(&a.0) } else { much(a.1.x).total_cmp(&much(b.1.x)).then(much(a.1.y).total_cmp(&much(b.1.y))) });
+    loops.into_iter().map(|l| l.2).collect()
+}
+
+/// Nowhere bent inward?
+fn convex(l: &profile::Loop) -> bool {
+    let p = profile::loop_polygon(l);
+    let area = |p: &[DVec2]| (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f64>().abs();
+    let hull = area(&convex_hull(&p));
+    hull - area(&p) < 1e-6 * hull
+}
+
 /// An end cap: a plate the shape of the outside of a tube's end, made
 /// smaller by `inset`, outward (or inward) from the end face.
-pub(super) fn end_cap(state: &mut State, face: &Option<FaceRef>, thickness: f64, inset: f64, inward: bool) -> Result<(), String> {
+pub(super) fn end_cap(state: &mut State, face: &Option<FaceRef>, thickness: f64, inset: f64, inward: bool, how: &EndCapHow) -> Result<(), String> {
     let info = faces_of(state.all());
     let r = face.as_ref().ok_or("Select the end face of a tube.")?;
     let f = resolve_face(&info, r).ok_or("The selected face no longer exists.")?;
@@ -253,7 +468,11 @@ pub(super) fn end_cap(state: &mut State, face: &Option<FaceRef>, thickness: f64,
     let far = pts.iter().map(|p| p.length()).fold(0.0, f64::max);
     let rim: Vec<&DVec2> = pts.iter().filter(|p| p.length() > far * 0.5).collect();
     let round = rim.len() >= 16 && rim.iter().all(|p| (p.length() - far).abs() < far * 1e-3);
-    let outer = if round {
+    // As it is, if nothing of it is bent inward.
+    let exact = outlines(&face, &frame).into_iter().next().filter(convex);
+    let outer = if let Some(l) = exact {
+        if inset.abs() > 1e-9 { profile::offset_chain(&l, inset, true).map_err(|_| "The offset is larger than the tube.")? } else { l }
+    } else if round {
         if far - inset <= 1e-6 {
             return Err("The offset is larger than the tube.".into());
         }
@@ -263,6 +482,7 @@ pub(super) fn end_cap(state: &mut State, face: &Option<FaceRef>, thickness: f64,
         let hull = if inset.abs() > 1e-9 { inset_convex(&hull, inset).ok_or("The offset is larger than the tube.")? } else { hull };
         (0..hull.len()).map(|i| profile::Seg::Line(hull[i], hull[(i + 1) % hull.len()])).collect()
     };
+    let outer = if how.corner > 1e-9 { corners_off(outer, how.corner, how.round)? } else { outer };
     let n = frame.normal();
     let (start, dir) = if inward { (-n * thickness, n * thickness) } else { (DVec3::ZERO, n * thickness) };
     let edges = region_edges(&Region { outer, holes: vec![] }, &frame, start)?;
@@ -315,4 +535,42 @@ pub(super) fn inset_convex(p: &[DVec2], by: f64) -> Option<Vec<DVec2>> {
     }
     let area: f64 = (0..out.len()).map(|i| out[i].perp_dot(out[(i + 1) % out.len()])).sum();
     (out.len() >= 3 && area > 0.0).then_some(out)
+}
+
+/// An outline of lines with its sharp corners cut off, or rounded, by `c`.
+fn corners_off(l: profile::Loop, c: f64, round: bool) -> Result<profile::Loop, String> {
+    let n = l.len();
+    let ends: Vec<Option<(DVec2, DVec2)>> = l.iter().map(|s| if let profile::Seg::Line(a, b) = s { Some((*a, *b)) } else { None }).collect();
+    let mut out = vec![];
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let sharp = |a: usize, b: usize| match (ends[a], ends[b]) {
+            (Some((p, q)), Some((r, s))) => (q - p).normalize_or_zero().dot((s - r).normalize_or_zero()) < 0.99,
+            _ => false,
+        };
+        let Some((a, b)) = ends[i] else { out.push(l[i].clone()); continue };
+        let u = (b - a).normalize_or_zero();
+        let from = if sharp((i + n - 1) % n, i) { a + u * c } else { a };
+        let to = if sharp(i, next) { b - u * c } else { b };
+        if (to - from).dot(u) <= 1e-6 {
+            return Err("The corners cut off meet each other. Use a smaller size.".into());
+        }
+        out.push(profile::Seg::Line(from, to));
+        if sharp(i, next) {
+            let (r, s) = ends[next].unwrap_or((b, b));
+            let on = r + (s - r).normalize_or_zero() * c;
+            if round {
+                // Touching both sides.
+                let w = (s - r).normalize_or_zero();
+                let half = (-u).angle_to(w).abs() / 2.0;
+                let radius = c * half.tan();
+                let m = (w - u).normalize_or_zero();
+                let center = b + m * (c / half.cos());
+                out.push(profile::Seg::Arc { start: to, mid: center - m * radius, end: on, center });
+            } else {
+                out.push(profile::Seg::Line(to, on));
+            }
+        }
+    }
+    Ok(out)
 }
