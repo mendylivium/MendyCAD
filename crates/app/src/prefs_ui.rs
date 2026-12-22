@@ -515,7 +515,7 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
         }
         Page::Printing => {
             head(ui, "3D Printing");
-            crate::print::ui::options_page(ui);
+            crate::print::options_page(ui);
         }
         Page::Plugins => {
             head(ui, "Plugins");

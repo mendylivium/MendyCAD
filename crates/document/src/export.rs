@@ -74,43 +74,48 @@ fn xml(t: &str) -> String {
 
 /// A 3MF package: the bodies as objects of one build, in millimetres.
 pub fn three_mf(bodies: &[MeshBody]) -> Vec<u8> {
-    three_mf_painted(bodies, &[])
+    let items: Vec<usize> = (1..=bodies.len()).collect();
+    three_mf_package(&three_mf_meshes(bodies), &items)
 }
 
-/// How a 3MF from OrcaSlicer or Bambu Studio says which filament prints a
-/// triangle (`paint_color`): 1 is "4", 2 "8", 3 "0C", 4 "1C" and so on; 0
-/// (the object's own filament) is no attribute. A whole triangle is a leaf of
-/// their triangle selector: two bits of no split, then the state in two bits,
-/// or 0b11 and four bits of the state less 3; in hex digits, last first.
-pub fn paint_code(filament: u8) -> String {
-    match filament {
-        0 => String::new(),
-        1 | 2 => (4 * filament).to_string(),
-        n => format!("{:X}C", (n - 3).min(15)),
+/// A 3MF package for a slicer: the bodies as the parts of one object, so
+/// that they stay where they are to each other.
+pub fn three_mf_whole(name: &str, bodies: &[MeshBody]) -> Vec<u8> {
+    if bodies.len() < 2 {
+        return three_mf(bodies);
     }
+    let whole = bodies.len() + 1;
+    let mut objects = three_mf_meshes(bodies);
+    objects += &format!("  <object id=\"{whole}\" name=\"{}\" type=\"model\">\n   <components>\n", xml(name));
+    for i in 1..whole {
+        objects += &format!("    <component objectid=\"{i}\"/>\n");
+    }
+    objects += "   </components>\n  </object>\n";
+    three_mf_package(&objects, &[whole])
 }
 
-/// A 3MF package whose triangles may be painted: `paint[b][t]` is the
-/// filament (1 the first, 0 the object's own) of triangle `t` of body `b`.
-pub fn three_mf_painted(bodies: &[MeshBody], paint: &[Vec<u8>]) -> Vec<u8> {
-    let mut model = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <metadata name=\"Application\">Mendy CAD</metadata>\n <resources>\n");
+/// Each body as an object of a 3MF, numbered from 1.
+fn three_mf_meshes(bodies: &[MeshBody]) -> String {
+    let mut out = String::new();
     for (i, b) in bodies.iter().enumerate() {
-        model += &format!("  <object id=\"{}\" name=\"{}\" type=\"model\">\n   <mesh>\n    <vertices>\n", i + 1, xml(&b.name));
+        out += &format!("  <object id=\"{}\" name=\"{}\" type=\"model\">\n   <mesh>\n    <vertices>\n", i + 1, xml(&b.name));
         for p in &b.points {
-            model += &format!("     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n", num(p.x), num(p.y), num(p.z));
+            out += &format!("     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>\n", num(p.x), num(p.y), num(p.z));
         }
-        model += "    </vertices>\n    <triangles>\n";
-        let states = paint.get(i);
-        for (k, t) in b.triangles.iter().enumerate() {
-            let code = paint_code(states.and_then(|s| s.get(k)).copied().unwrap_or(0));
-            let attr = if code.is_empty() { String::new() } else { format!(" paint_color=\"{code}\"") };
-            model += &format!("     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"{attr}/>\n", t[0], t[1], t[2]);
+        out += "    </vertices>\n    <triangles>\n";
+        for t in &b.triangles {
+            out += &format!("     <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>\n", t[0], t[1], t[2]);
         }
-        model += "    </triangles>\n   </mesh>\n  </object>\n";
+        out += "    </triangles>\n   </mesh>\n  </object>\n";
     }
-    model += " </resources>\n <build>\n";
-    for i in 0..bodies.len() {
-        model += &format!("  <item objectid=\"{}\"/>\n", i + 1);
+    out
+}
+
+/// The package around the objects; `items` are those that are printed.
+fn three_mf_package(objects: &str, items: &[usize]) -> Vec<u8> {
+    let mut model = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\n <metadata name=\"Application\">Mendy CAD</metadata>\n <resources>\n{objects} </resources>\n <build>\n");
+    for i in items {
+        model += &format!("  <item objectid=\"{i}\"/>\n");
     }
     model += " </build>\n</model>\n";
     let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>\n";
@@ -352,6 +357,15 @@ mod tests {
             assert_eq!((back.points.len(), back.triangles.len()), (8, 12), "{ext}");
         }
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        // Two as the parts of one object: only that is printed, and both are in it.
+        let mut far = m.clone();
+        far.points.iter_mut().for_each(|p| p.x += 50.0);
+        let two = three_mf_whole("Pair", &[m.clone(), far]);
+        let model = &crate::import::zip::files(&two, ".model").unwrap()[0].1;
+        assert_eq!(String::from_utf8_lossy(model).matches("<item ").count(), 1);
+        let back = crate::import::mesh::read("3mf", &two).unwrap();
+        assert_eq!((back.points.len(), back.triangles.len()), (16, 24));
+        assert!(back.points.iter().any(|p| p.x > 50.0));
         // Every edge is shared by two triangles: closed.
         let mut edges: HashMap<(usize, usize), i32> = HashMap::new();
         for t in &m.triangles {

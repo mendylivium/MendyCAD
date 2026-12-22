@@ -1042,9 +1042,6 @@ pub struct Document {
     /// Views saved by name (View Orientation > New View).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<NamedView>,
-    /// The 3D printing plate: how the bodies lie on the bed, and the presets.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plate: Option<crate::print::Plate>,
     /// Folders of the FeatureManager tree: features next to each other,
     /// shown under one name. Nothing to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1089,12 +1086,12 @@ impl Document {
     /// nothing needs to be built again.
     pub fn only_looks_differ(&self, o: &Document) -> bool {
         let mut a = self.clone();
-        (a.look, a.paints, a.decals, a.scene, a.color, a.plate) = (o.look.clone(), o.paints.clone(), o.decals.clone(), o.scene.clone(), o.color, o.plate.clone());
+        (a.look, a.paints, a.decals, a.scene, a.color) = (o.look.clone(), o.paints.clone(), o.decals.clone(), o.scene.clone(), o.color);
         a == *o
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], plate: None, folders: vec![], recent: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![] }
     }
 
     /// The folder a feature is in.

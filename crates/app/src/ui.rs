@@ -165,48 +165,6 @@ pub fn ui_system(
         }
         return Ok(());
     }
-    if crate::print::printing(&cad) {
-        // The app's own bars, as when editing a part in place: only the
-        // CommandManager's tab and the panel at the left are the workspace's.
-        if cad.in_assembly() {
-            crate::assembly::menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
-        } else {
-            menu_bar(&mut root, &mut cad, &kernel, &mut bar, &mut quit);
-        }
-        crate::print::ui::ribbon(&mut root, &mut cad);
-        status_bar(&mut root, &mut cad);
-        crate::drawing::document_tabs(&mut root, &mut cad);
-        #[cfg(not(target_arch = "wasm32"))]
-        crate::ai::panel(&mut root, &mut cad);
-        let (vp, keys) = crate::print::ui::workspace(&mut root, &mut cad, &vi);
-        if crate::prefs::get().triad {
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
-            triad(&painter, vp, &vi, true);
-        }
-        popups(&ctx, &mut cad, &vi);
-        layout.viewport = to_rect(vp);
-        labels.0.clear();
-        titlebar::edges(&ctx, &mut bar);
-        quit |= window.finish(bar);
-        let pos = ctx.pointer_latest_pos();
-        let over_layer = pos.and_then(|p| ctx.layer_id_at(p)).is_some_and(is_ui_layer);
-        layout.pointer_over_ui = cad.prompt.is_some() || cad.notice.is_some() || pos.is_none_or(|p| !vp.contains(p)) || over_layer || ctx.egui_is_using_pointer() && !buttons.pressed(MouseButton::Middle);
-        layout.keyboard_free = !keys && !ctx.egui_wants_keyboard_input() && cad.prompt.is_none();
-        if buttons.just_pressed(MouseButton::Middle) {
-            layout.mid_drag_started_in_vp = !layout.pointer_over_ui;
-        }
-        if !buttons.pressed(MouseButton::Middle) {
-            layout.mid_drag_started_in_vp = false;
-        }
-        if let Some(g) = touch.gesture.as_mut().filter(|g| g.over_ui.is_none()) {
-            let p = to_pos(g.start);
-            g.over_ui = Some(!vp.contains(p) || ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background));
-        }
-        if quit && commands::confirm_discard(&mut cad, crate::prompt::Next::Quit) {
-            exit.write(AppExit::Success);
-        }
-        return Ok(());
-    }
     let assembly = cad.in_assembly();
     let recording = cad.asm.as_ref().is_some_and(|a| a.locked());
     let compact = !assembly && ctx.viewport_rect().width() < crate::compact::WIDTH;
@@ -419,11 +377,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                 });
                 ui.menu_button("Edit", |ui| {
-                    if crate::icons::menu_item_on(ui, cad.print_history().map_or(!cad.undo.is_empty(), |h| h.0), "Undo   Ctrl+Z").clicked() {
+                    if crate::icons::menu_item_on(ui, !cad.undo.is_empty(), "Undo   Ctrl+Z").clicked() {
                         cad.undo();
                         ui.close();
                     }
-                    if crate::icons::menu_item_on(ui, cad.print_history().map_or(!cad.redo.is_empty(), |h| h.1), "Redo   Ctrl+Y").clicked() {
+                    if crate::icons::menu_item_on(ui, !cad.redo.is_empty(), "Redo   Ctrl+Y").clicked() {
                         cad.redo();
                         ui.close();
                     }
@@ -441,15 +399,12 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         ui.close();
                     }
                     ui.separator();
-                    let mut c = cad.doc.color;
-                    ui.horizontal(|ui| {
-                        ui.label("Appearance:");
-                        let r = ui.color_edit_button_rgb(&mut c);
-                        if r.changed() {
-                            cad.doc.color = c;
-                        }
-                        crate::theme::swatch(ui, &r, egui::Rgba::from_rgb(c[0], c[1], c[2]).into());
-                    });
+                    // (For what is selected, or else the whole part.)
+                    if crate::icons::menu_row(ui, Some(Icon::Appearance), true, "Appearance...").clicked() {
+                        let level = crate::looks_ui::selected_level(cad);
+                        crate::looks_ui::start_look(cad, level);
+                        ui.close();
+                    }
                 });
                 ui.menu_button("View", |ui| {
                     display_menu(ui, cad);
@@ -578,8 +533,8 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     cmd_item(ui, cad, "3D Sketch", CadCmd::Extra(mendy_document::extra::ExtraKind::Sketch3d));
                 });
                 ui.menu_button("Tools", |ui| {
-                    if crate::icons::menu_item(ui, "Selection Filter (F5)").on_hover_text("Lets only faces, edges or vertices be selected.").clicked() {
-                        cad.filter.shown = !cad.filter.shown;
+                    if crate::icons::menu_toggle(ui, cad.filter.visible(), Icon::Filter, "Selection Filter   F5").on_hover_text("Lets only faces, edges or vertices be selected.").clicked() {
+                        cad.filter.toggle();
                         ui.close();
                     }
                     if crate::icons::menu_item(ui, "Hardware...").on_hover_text("Standard screws, nuts, washers, pins and bearings (ISO).").clicked() {
@@ -707,7 +662,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
             if q(ui, Icon::Save, "Save (Ctrl+S)") {
                 commands::save_doc(cad, false);
             }
-            let (back, forth) = cad.print_history().unwrap_or((!cad.undo.is_empty(), !cad.redo.is_empty()));
+            let (back, forth) = (!cad.undo.is_empty(), !cad.redo.is_empty());
             if icon_button(ui, Icon::Undo, 18.0, None, false, back, "Undo (Ctrl+Z)").clicked() {
                 cad.undo();
             }
@@ -825,27 +780,6 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     cad.cm_tab = t;
                 }
             }
-        });
-    });
-}
-
-/// A CommandManager with one tab of its own, as in a workspace such as 3D
-/// Printing: the same frame, buttons and tab as the part's.
-pub fn command_manager_one(ui: &mut egui::Ui, tab: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Panel::top("cmdmgr").frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| {
-        let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll_one").auto_shrink([false, true]);
-        scroll.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(68.0);
-                add(ui);
-            })
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let txt = egui::RichText::new(tab).size(12.5).color(ACCENT);
-            let resp = ui.add(egui::Button::new(txt).fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(200, 200, 205))).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
-            let r = resp.rect;
-            ui.painter().line_segment([r.left_top() + vec2(1.0, 0.5), r.right_top() + vec2(-1.0, 0.5)], Stroke::new(2.0, ACCENT));
         });
     });
 }
@@ -1298,9 +1232,7 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
                     }
                     ui.separator();
                 }
-                if crate::print::printing(cad) {
-                    crate::print::ui::status_right(ui, cad);
-                } else if let Some(s) = &cad.sketch {
+                if let Some(s) = &cad.sketch {
                     ui.label(egui::RichText::new(format!("Editing {}", cad.feature_name(s.feature))).size(12.0));
                     ui.separator();
                     if let Some(sk) = cad.active_sketch() {
@@ -1333,9 +1265,6 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
 }
 
 fn hint(cad: &Cad) -> String {
-    if let Some(h) = crate::print::ui::hint(cad) {
-        return h;
-    }
     if let Some(s) = &cad.sketch {
         return match s.tool {
             SketchTool::Line | SketchTool::Centerline => "Click to start, click to continue the chain. Press A (or return to the start point) for a tangent arc. Double-click or Esc to end.".into(),
@@ -2217,15 +2146,15 @@ fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
         let mut picked = crate::print::sources_of(cad, bodies);
         let comps: Vec<u32> = cad.asm.as_ref().map_or(vec![], |a| cad.selection.iter().filter_map(|s| a.comp_of(s)).collect());
         for c in comps {
-            if !picked.contains(&mendy_document::print::Source::Component(c)) {
-                picked.push(mendy_document::print::Source::Component(c));
+            if !picked.contains(&crate::print::Source::Component(c)) {
+                picked.push(crate::print::Source::Component(c));
             }
         }
         return print_assembly_items(ui, cad, picked);
     }
     let several = cad.out.bodies.iter().filter(|b| !b.surface).count() > 1;
     if !several {
-        let r = crate::icons::menu_item(ui, "3D Printing").on_hover_text("On a printer's bed, to slice with OrcaSlicer").clicked();
+        let r = crate::icons::menu_item(ui, "3D Printing").on_hover_text("Opens it in the slicer you choose: Bambu Studio, OrcaSlicer, Prusa EasyPrint or another.").clicked();
         if r {
             let s = crate::print::sources_of(cad, bodies);
             crate::print::request(cad, s);
@@ -2234,11 +2163,11 @@ fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
     }
     let icon = Some(crate::icons::Icon::Printer);
     if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Part").on_hover_text("All the bodies together, placed as they are in the model.").clicked() {
-        crate::print::request(cad, vec![mendy_document::print::Source::Part]);
+        crate::print::request(cad, vec![crate::print::Source::Part]);
         return true;
     }
     let label = if bodies.len() > 1 { format!("3D Printing: Selected Bodies ({})", bodies.len()) } else { "3D Printing: Selected Body".into() };
-    let tip = if bodies.is_empty() { "Select a body first." } else { "Only what is selected, the bodies as they are in the model to each other (Split to Bodies puts them apart)." };
+    let tip = if bodies.is_empty() { "Select a body first." } else { "Only what is selected, the bodies as they are in the model to each other." };
     if crate::icons::menu_row(ui, icon, !bodies.is_empty(), &label).on_hover_text(tip).clicked() {
         let s = crate::print::sources_of(cad, bodies);
         crate::print::request(cad, s);
@@ -2250,14 +2179,14 @@ fn print_items(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
 /// 3D Printing in an assembly's menu: the whole assembly (its hardware
 /// left out), or the components `picked`, together as they are placed.
 /// True once chosen.
-pub fn print_assembly_items(ui: &mut egui::Ui, cad: &mut Cad, picked: Vec<mendy_document::print::Source>) -> bool {
+pub fn print_assembly_items(ui: &mut egui::Ui, cad: &mut Cad, picked: Vec<crate::print::Source>) -> bool {
     let icon = Some(crate::icons::Icon::Printer);
-    if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out (Split to Components puts them apart).").clicked() {
-        crate::print::request(cad, vec![mendy_document::print::Source::Part]);
+    if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out.").clicked() {
+        crate::print::request(cad, vec![crate::print::Source::Part]);
         return true;
     }
     let label = if picked.len() > 1 { format!("3D Printing: Selected Components ({})", picked.len()) } else { "3D Printing: Selected Component".into() };
-    let tip = if picked.is_empty() { "Select a component first." } else { "Only what is selected, together as placed in the assembly (Split to Components puts them apart)." };
+    let tip = if picked.is_empty() { "Select a component first." } else { "Only what is selected, together as placed in the assembly." };
     if crate::icons::menu_row(ui, icon, !picked.is_empty(), &label).on_hover_text(tip).clicked() {
         crate::print::request(cad, picked);
         return true;
@@ -2286,7 +2215,7 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
 /// Whether a layer under the mouse is the user interface rather than the
 /// viewport: any but the background, and the panels kept in it.
 pub fn is_ui_layer(l: egui::LayerId) -> bool {
-    l.order != egui::Order::Background || l.id == egui::Id::new(crate::side::ID) || crate::print::ui::OVERLAYS.iter().any(|n| l.id == egui::Id::new(*n))
+    l.order != egui::Order::Background || l.id == egui::Id::new(crate::side::ID)
 }
 
 /// File ▸ Export: every format the model can be written as.
@@ -2874,11 +2803,6 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
 /// The number box of num_field alone (white, with up/down arrows), as wide
 /// as the room left in the row. `step`: what an arrow adds (else from the
 /// speed). A unit of "mm" is a length, shown in the document's units.
-#[allow(clippy::too_many_arguments)]
-pub fn spin_box(ui: &mut egui::Ui, id: egui::Id, v: &mut f64, place: usize, speed: f64, step: Option<f64>, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
-    spin_box_of(ui, id, v, place, speed, step, range, unit)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn spin_box_of(ui: &mut egui::Ui, id: egui::Id, v: &mut f64, place: usize, speed: f64, step: Option<f64>, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
     {
@@ -5860,6 +5784,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::stored::window(ctx, cad);
     crate::stored::name_window(ctx, cad);
     crate::donate::window(ctx, cad);
+    crate::print::window(ctx, cad);
     if cad.about {
         let mut open = true;
         egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {

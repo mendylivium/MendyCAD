@@ -176,7 +176,7 @@ fn advance(mut splash: ResMut<Splash>, cad: Res<Cad>, time: Res<Time<Real>>, mut
         camera.is_active = active;
     }
     if layers.is_none_or(|l| *l != RenderLayers::none()) != show {
-        commands.entity(e).insert(if !show { RenderLayers::none() } else if crate::print::printing(&cad) { RenderLayers::layer(crate::print::LAYER) } else { RenderLayers::default() });
+        commands.entity(e).insert(if !show { RenderLayers::none() } else { RenderLayers::default() });
     }
 }
 

@@ -77,11 +77,8 @@ reflections.
 
 ### 3D printing
 
-Place parts on a printer's bed, slice them with OrcaSlicer, and send the job to a
-Bambu, Klipper or OctoPrint printer. Each color of the model can have its own
-filament.
-
-![A pump body on the bed of a printer](docs/images/printing.webp)
+Post Process ▸ 3D Printing opens a part, some of its bodies or a whole assembly in
+the slicer you use: Bambu Studio, OrcaSlicer, Prusa EasyPrint, or another you choose.
 
 ### AI Assistant
 
@@ -129,7 +126,7 @@ were built through the MCP commands by the programs in
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views, of the open model or any other; View Palette; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision, body and cut list tables; title block, several sheets |
 | **Appearance** | A library of appearances (metal, plastic, wood, glass, textures) for parts, bodies, features and faces, dragged onto the model or picked; decals, scenes with lights and reflections; shaded, hidden lines removed or visible, wireframe |
 | **Render** | Final Render: a path tracer with a floor, shadows, reflections and denoising; saved as PNG |
-| **3D printing** | Printer profiles, filaments and process settings from OrcaSlicer; several parts and colors on a plate; layer preview, print time and filament; G-code, 3MF, and sending to Bambu (with AMS), Klipper and OctoPrint printers |
+| **3D printing** | Opens the part, the bodies or components picked, or the assembly without its screws in Bambu Studio, OrcaSlicer, Prusa EasyPrint or another slicer you choose; STL and 3MF |
 | **Plugins** | Programs that add commands, such as the included Gear Generator; more from the plugin catalog under Options |
 | **AI assistant** | Chat beside the model: say what to build, and it does it. With Claude Code (your Claude subscription), or your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access), with skills that teach them Mendy CAD |

@@ -11,6 +11,7 @@ use crate::state::Cad;
 const INK: Color32 = Color32::from_rgb(60, 60, 60);
 const BLUE: Color32 = Color32::from_rgb(0, 102, 204);
 const ISSUES: &str = "https://github.com/mendylivium/MendyCAD/issues/new";
+const RELEASES: &str = "https://github.com/mendylivium/MendyCAD/releases";
 pub const DOWNLOAD: &str = "https://cad.mendyfi.site/#download";
 pub const SEARCH_W: f32 = 210.0;
 
@@ -57,18 +58,22 @@ pub fn newer(theirs: &str, ours: &str) -> bool {
     parts(theirs) > parts(ours)
 }
 
-/// How wide the tools are.
-pub fn width() -> f32 {
-    let version = if crate::platform::WEB { 0.0 } else { 74.0 };
-    SEARCH_W + 6.0 + 28.0 + version
+/// Beside the search box: the bug and the version.
+const REST: f32 = 6.0 + 28.0 + 74.0;
+
+/// How wide the tools are where there is `room` for them: on a narrow page
+/// (a tablet) the search box gives way, not the version.
+pub fn width(room: f32) -> f32 {
+    (room - REST).clamp(110.0, SEARCH_W) + REST
 }
 
 /// Draw them in `r`, from its left.
 pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
     let mut x = r.left();
     let row = |x: f32, w: f32| egui::Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(w, 22.0));
-    search_box(ui, cad, row(x, SEARCH_W));
-    x += SEARCH_W + 6.0;
+    let search = r.width() - REST;
+    search_box(ui, cad, row(x, search));
+    x += search + 6.0;
     // Report a bug.
     let b = row(x, 26.0);
     let resp = ui.interact(b, egui::Id::new("report_bug"), egui::Sense::click());
@@ -81,6 +86,14 @@ pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
     }
     x += 28.0;
     if crate::platform::WEB {
+        // The page is always the version that is out: only which one it is.
+        let v = row(x, 70.0);
+        let resp = ui.interact(v, egui::Id::new("version_check"), egui::Sense::click());
+        ui.painter().rect(v, 3.0, if resp.hovered() { Color32::from_rgb(208, 212, 219) } else { Color32::TRANSPARENT }, Stroke::new(1.0, Color32::from_rgb(200, 204, 210)), egui::StrokeKind::Inside);
+        ui.painter().text(v.center(), Align2::CENTER_CENTER, env!("CARGO_PKG_VERSION"), FontId::proportional(11.5), INK);
+        if resp.on_hover_text(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"), " in the browser. Click to see what is new.")).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES));
+        }
         return;
     }
     check();
@@ -233,6 +246,13 @@ fn search_box(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_search_box_gives_way() {
+        assert_eq!(super::width(2000.0), super::SEARCH_W + super::REST);
+        assert_eq!(super::width(270.0), 270.0);
+        assert_eq!(super::width(0.0), 110.0 + super::REST);
+    }
+
     #[test]
     fn versions_compare_as_numbers() {
         assert!(super::newer("0.6.10", "0.6.9"));

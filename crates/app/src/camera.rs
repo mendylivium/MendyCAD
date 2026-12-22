@@ -182,9 +182,7 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
     commands.entity(cam).with_children(|c| {
-        // Lights the 3D Printing workspace's layer too.
-        let both = bevy::camera::visibility::RenderLayers::from_layers(&[0, crate::print::LAYER]);
-        c.spawn((DirectionalLight { illuminance: 3600.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.3, 0.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y), both.clone()));
+        c.spawn((DirectionalLight { illuminance: 3600.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(0.3, 0.5, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
         // Background gradient quad, kept just in front of the far plane.
         let mut m = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default());
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-0.5f32, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]]);
@@ -200,7 +198,6 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             Transform::from_xyz(0.0, 0.0, -BACKOFF * 1.99),
             Background,
             bevy::light::NotShadowCaster,
-            both,
         ));
     });
 }
@@ -251,11 +248,7 @@ pub fn navigate(
 
     let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
-    let middle = match (crate::print::pivot(&cad).filter(|p| p.is_finite()), usable_box(cad.out.bbox)) {
-        (Some(p), _) => p,
-        (None, Some((lo, hi))) => (lo + hi) * 0.5,
-        (None, None) => Vec3::ZERO,
-    };
+    let middle = usable_box(cad.out.bbox).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5);
     let delta = motion.delta;
     // A middle click on a vertex, an edge or a face: the view turns about
     // it from now on; on nothing, about the middle of the model again.
@@ -267,12 +260,12 @@ pub fn navigate(
     }
     if !buttons.pressed(MouseButton::Middle) {
         if let (Some((_, moved)), Some(c)) = (cam.mid.take(), cursor) {
-            if moved < 3.0 && over_vp && crate::print::pivot(&cad).is_none() {
+            if moved < 3.0 && over_vp {
                 cam.pivot = crate::view::pick_pivot(&cad, &vi, c).map(|p| (cad.uid, p));
             }
         }
     }
-    let chosen = cam.pivot.filter(|p| p.0 == cad.uid && crate::print::pivot(&cad).is_none()).map(|p| p.1);
+    let chosen = cam.pivot.filter(|p| p.0 == cad.uid).map(|p| p.1);
     let pivot = match chosen {
         Some(crate::view::Pivot::Point(p) | crate::view::Pivot::Axis(p, _)) => p,
         None => middle,
@@ -409,8 +402,7 @@ pub fn navigate(
     let vp = layout.viewport.size().max(Vec2::ONE);
     // Zooming narrows the view angle instead of moving the eye, so the eye
     // never enters the model.
-    // 3D Printing has its own, on at first.
-    let perspective = cad.print.as_ref().filter(|w| w.open).map_or(cad.perspective, |w| w.perspective);
+    let perspective = cad.perspective;
     // Without perspective, sliding the target along the view changes
     // nothing that is seen; kept level with the middle of the model, panning,
     // zooming at the cursor and turning about a far point can never carry the
@@ -467,7 +459,7 @@ pub fn navigate(
 /// The mark of the pivot picked with a middle click, red as in SolidWorks.
 pub fn draw_pivot(cad: Res<Cad>, vi: Res<crate::view::ViewInfo>, q: Query<&CadCamera>, mut ov: Gizmos<crate::scene::Overlay>) {
     let Ok(cam) = q.single() else { return };
-    let Some(c) = cam.pivot.filter(|p| p.0 == cad.uid && crate::print::pivot(&cad).is_none()).map(|p| p.1) else { return };
+    let Some(c) = cam.pivot.filter(|p| p.0 == cad.uid).map(|p| p.1) else { return };
     let red = Color::srgb(0.9, 0.1, 0.1);
     let at = |p: Vec3| vi.scale * vi.magnify(vi.depth(p));
     match c {

@@ -5,6 +5,7 @@ use bevy_egui::egui;
 use mendy_document::{DVec3, EdgeRef, FeatureKind};
 use mendy_kernel::BuildOutput;
 
+use crate::icons::{Icon, icon_button};
 use crate::state::{Cad, Sel};
 
 /// What the Selection Filter lets through. All off: anything.
@@ -20,6 +21,17 @@ pub struct Filter {
 impl Filter {
     pub fn active(&self) -> bool {
         self.faces || self.edges || self.vertices
+    }
+
+    /// The toolbar stays while a filter is on, so that it is seen why
+    /// something cannot be selected.
+    pub fn visible(&self) -> bool {
+        self.shown || self.active()
+    }
+
+    /// F5: shows the toolbar, or closes it, and its filters go off with it.
+    pub fn toggle(&mut self) {
+        *self = Filter { shown: !self.visible(), ..Default::default() };
     }
 
     pub fn takes_face(&self) -> bool {
@@ -184,27 +196,38 @@ pub fn add_edges(cad: &mut Cad, edges: &[usize]) {
 /// The Selection Filter toolbar near the top of the graphics area: shown
 /// with F5, and while a filter is on.
 pub fn window(ctx: &egui::Context, cad: &mut Cad, viewport: bevy::math::Rect) {
-    if !cad.filter.shown && !cad.filter.active() {
+    if !cad.filter.visible() {
         return;
     }
     egui::Area::new("selection_filter".into()).fixed_pos(egui::pos2(viewport.min.x + 12.0, viewport.min.y + 48.0)).order(egui::Order::Foreground).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| toolbar(ui, cad));
+        egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| toolbar(ui, cad));
     });
 }
 
-/// The Selection Filter toolbar.
+/// The Selection Filter toolbar: a button with a picture for each filter.
 pub fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
+    const SIZE: f32 = 18.0;
     let f = &mut cad.filter;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Selection Filter").strong());
-        ui.toggle_value(&mut f.faces, "Faces (X)").on_hover_text("Filter Faces: only faces can be selected.");
-        ui.toggle_value(&mut f.edges, "Edges (E)").on_hover_text("Filter Edges: only edges can be selected.");
-        ui.toggle_value(&mut f.vertices, "Vertices (V)").on_hover_text("Filter Vertices: only the ends of edges can be selected.");
-        if ui.button("Clear All Filters").clicked() {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(egui::RichText::new("Selection Filter").size(12.0));
+        ui.add_space(3.0);
+        for (on, icon, tip) in [
+            (&mut f.vertices, Icon::PickVertex, "Filter Vertices (V): only the ends of edges can be selected."),
+            (&mut f.edges, Icon::PickEdge, "Filter Edges (E): only edges can be selected."),
+            (&mut f.faces, Icon::PickFace, "Filter Faces (X): only faces can be selected."),
+        ] {
+            if icon_button(ui, icon, SIZE, None, *on, true, tip).clicked() {
+                *on = !*on;
+            }
+        }
+        ui.separator();
+        let active = f.active();
+        if icon_button(ui, Icon::FilterOff, SIZE, None, false, active, "Clear All Filters: anything can be selected.").clicked() && active {
             *f = Filter { shown: true, ..Default::default() };
         }
-        if ui.small_button("Close").on_hover_text("Hide this toolbar (F5)").clicked() {
-            f.shown = false;
+        if icon_button(ui, Icon::Cross, SIZE, None, false, true, "Close (F5): the filters go off as well.").clicked() {
+            *f = Filter::default();
         }
     });
 }
@@ -263,6 +286,12 @@ mod tests {
         assert!(!f.takes_face() && f.takes_edge() && !f.takes_other() && !f.only_vertices());
         f = Filter { vertices: true, ..Default::default() };
         assert!(f.only_vertices() && !f.takes_edge());
+        // A filter put on with its key shows the toolbar; F5 closes it then.
+        assert!(f.visible());
+        f.toggle();
+        assert!(!f.visible() && f == Filter::default());
+        f.toggle();
+        assert!(f.visible() && !f.active());
     }
 }
 

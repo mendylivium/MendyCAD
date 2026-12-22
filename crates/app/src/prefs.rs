@@ -377,7 +377,6 @@ pub fn apply(
     }
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::view_aids::FloorGrid>().0.line.width = 1.0;
-    gizmos.config_mut::<crate::print::PrintEdges>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
     gizmos.config_mut::<crate::scene::Behind>().0.line.width = p.sketch_width * 0.7;

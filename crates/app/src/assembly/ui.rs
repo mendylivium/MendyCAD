@@ -224,7 +224,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
             if q(ui, Icon::Save, true, "Save (Ctrl+S)") {
                 commands::save_doc(cad, false);
             }
-            let (back, forth) = cad.print_history().unwrap_or_else(|| cad.asm.as_ref().map_or((false, false), |a| (a.can_undo(), a.can_redo())));
+            let (back, forth) = cad.asm.as_ref().map_or((false, false), |a| (a.can_undo(), a.can_redo()));
             if q(ui, Icon::Undo, back, "Undo (Ctrl+Z)") {
                 cad.undo();
             }
@@ -724,12 +724,12 @@ fn comp_menu(ui: &mut egui::Ui, c: &Component, sub: bool, virt: bool, hand: bool
     }
     crate::ui::post_process_submenu(ui, |ui| {
         let icon = Some(crate::icons::Icon::Printer);
-        if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out (Split to Components puts them apart).").clicked() {
+        if crate::icons::menu_row(ui, icon, true, "3D Printing: Whole Assembly").on_hover_text("All the components together, placed as they are in the assembly; screws, nuts and other hardware are left out.").clicked() {
             out = Some(Do::PrintWhole);
             ui.close();
         }
         let label = if picked > 1 { format!("3D Printing: Selected Components ({picked})") } else { "3D Printing: Selected Component".into() };
-        if crate::icons::menu_row(ui, icon, true, &label).on_hover_text("Only what is selected, together as placed in the assembly (Split to Components puts them apart).").clicked() {
+        if crate::icons::menu_row(ui, icon, true, &label).on_hover_text("Only what is selected, together as placed in the assembly.").clicked() {
             out = Some(Do::Print);
             ui.close();
         }

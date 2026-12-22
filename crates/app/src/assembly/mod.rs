@@ -57,7 +57,7 @@ pub fn record_video(cad: &mut Cad, path: std::path::PathBuf) {
     video::ask(cad, video::Wish { format, fps: 30.0, from: 0.0, to: 3600.0, scale: 1.0, path });
 }
 use motion::After;
-pub use ui::{bars, menu_bar, overlays, panel};
+pub use ui::{bars, overlays, panel};
 
 /// What the Mate command is making.
 #[derive(Clone, Debug)]
@@ -2092,12 +2092,12 @@ fn act(cad: &mut Cad, comp: u32, what: Do) {
         Do::Independent => make_independent(cad, comp),
         Do::Print => {
             // The components selected, together as they are in the assembly.
-            use mendy_document::print::Source;
+            use crate::print::Source;
             let Some(asm) = cad.asm.as_ref() else { return };
             let s: Vec<Source> = asm.print_picks(&cad.selection, comp).into_iter().map(Source::Component).collect();
             crate::print::request(cad, s);
         }
-        Do::PrintWhole => crate::print::request(cad, vec![mendy_document::print::Source::Part]),
+        Do::PrintWhole => crate::print::request(cad, vec![crate::print::Source::Part]),
         Do::Config(n) => {
             let Some(asm) = cad.asm.as_ref() else { return };
             let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };

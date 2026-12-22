@@ -22,7 +22,7 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
         }
     }
     // Measuring selects as in a part (see `part_input`).
-    if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home || crate::print::printing(&cad) {
+    if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home {
         return;
     }
     if cad.asm.as_ref().is_some_and(|a| a.in_motion()) || cad.look_drag.is_some() || cad.look_drop.is_some() {

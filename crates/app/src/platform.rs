@@ -326,6 +326,14 @@ pub fn write_atomic(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) 
     std::fs::write(path, bytes)
 }
 
+/// Show a folder in the system's own window for files.
+pub fn show_folder(path: &std::path::Path) {
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if !WEB {
+        let _ = std::process::Command::new(program).arg(path).spawn();
+    }
+}
+
 /// Show a PDF, to be printed from there.
 pub fn show_pdf(name: &str, bytes: &[u8]) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]

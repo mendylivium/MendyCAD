@@ -52,7 +52,7 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             }
             for (i, name) in names.into_iter().enumerate() {
-                let icon = if i == 1 { Icon::Drawing } else if cad.print_tab { Icon::Printer } else if cad.in_assembly() { Icon::Assembly } else { Icon::Part };
+                let icon = if i == 1 { Icon::Drawing } else if cad.in_assembly() { Icon::Assembly } else { Icon::Part };
                 if doc_tab(ui, icon, cad.in_drawing == (i == 1), &name).clicked() {
                     if i == 1 {
                         make(cad);

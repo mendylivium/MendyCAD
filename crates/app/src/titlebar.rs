@@ -100,7 +100,7 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
     crate::search::set_mode(if cad.home { 0 } else if cad.in_drawing { 3 } else if cad.in_assembly() { 2 } else { 1 });
     menu_commands(cad);
     let buttons = if web { 46.0 } else { 3.0 * W };
-    let tools = crate::topbar::width();
+    let tools = crate::topbar::width(ui.available_width() - buttons - GAP);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(buttons + tools + GAP), 22.0), egui::Sense::hover());
     // Out to the edges of the panel, past its margins.
     let full = egui::Rect::from_min_max(rect.min - vec2(0.0, 2.0), pos2(rect.right() + 6.0, rect.bottom() + 2.0));

@@ -1890,10 +1890,6 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
                 None => file.text.map(String::into_bytes),
             },
         };
-        // A 3D printing project of ours: in the 3D Printing tab.
-        if file.name.to_lowercase().ends_with(".3mf") && let Ok(b) = &bytes && crate::print::open_project(cad, &file.name, file.path.clone(), b) {
-            return;
-        }
         crate::import_ui::open_later(cad, &file.name, file.path.as_deref(), bytes);
         return;
     }
@@ -1929,11 +1925,6 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
 }
 
 pub fn save_doc(cad: &mut Cad, save_as: bool) {
-    // The 3D Printing tab: its beds, as a 3MF.
-    if cad.print_tab {
-        crate::print::save_project(cad, save_as);
-        return;
-    }
     if cad.in_assembly() {
         crate::assembly::save(cad, save_as);
         return;

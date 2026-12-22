@@ -676,7 +676,7 @@ fn library_panel(ui: &mut egui::Ui, cad: &mut Cad) {
     });
 }
 
-fn selected_level(cad: &Cad) -> Level {
+pub fn selected_level(cad: &Cad) -> Level {
     if cad.selection.iter().any(|s| matches!(s, Sel::Face(_))) {
         Level::Face
     } else if cad.selection.iter().any(|s| matches!(s, Sel::Feature(_))) {

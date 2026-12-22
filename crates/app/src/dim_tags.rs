@@ -107,7 +107,7 @@ fn depth(cad: &Cad, sketch: FeatureId, cut: bool, p: &ExtrudeParams) -> Option<(
 
 /// Can they be shown now? (Not over a sketch or a feature being edited.)
 fn wanted(cad: &Cad) -> bool {
-    cad.tags.on && cad.sketch.is_none() && cad.pm.is_none() && !cad.in_assembly() && !cad.in_drawing && !cad.home && !crate::print::printing(cad)
+    cad.tags.on && cad.sketch.is_none() && cad.pm.is_none() && !cad.in_assembly() && !cad.in_drawing && !cad.home
 }
 
 pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Cad, vi: &ViewInfo) {

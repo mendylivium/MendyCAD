@@ -44,13 +44,6 @@ pub mod looks_ui;
 pub mod photo;
 pub mod prefs;
 mod prompt;
-// The 3D Printing workspace runs OrcaSlicer, a program of its own: not in the
-// browser, and left out of a build without the `printing` feature. Then a
-// small stand-in saves a 3MF for the user's slicer instead.
-#[cfg(all(feature = "printing", not(target_arch = "wasm32")))]
-pub mod print;
-#[cfg(not(all(feature = "printing", not(target_arch = "wasm32"))))]
-#[path = "print_off.rs"]
 pub mod print;
 pub mod prefs_ui;
 pub mod units;
@@ -127,9 +120,6 @@ pub fn run() {
         .init_gizmo_group::<scene::Behind>()
         .init_gizmo_group::<scene::Dims>()
         .init_gizmo_group::<scene::BehindDashed>()
-        .init_gizmo_group::<print::PrintGizmos>()
-        .init_gizmo_group::<print::PrintEdges>()
-        .init_gizmo_group::<print::PrintHidden>()
         .insert_non_send(KernelRes::new())
         .init_resource::<state::Cad>()
         .init_resource::<ui::UiLayout>()
@@ -145,7 +135,7 @@ pub fn run() {
         .init_resource::<perf::Motion>()
         .add_systems(Update, (perf::detect, perf::watch.after(camera::navigate), perf::light_edges.after(perf::watch)))
         .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
-        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, print::setup, tablet::spawn_lens))
+        .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, tablet::spawn_lens))
         .add_systems(Update, tablet::lens.after(camera::navigate).after(view::update_view_info))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
         .add_systems(PostUpdate, theme::darken.after(bevy_egui::EguiPostUpdateSet::ProcessOutput).before(bevy_egui::EguiPostUpdateSet::PostProcessOutput))
@@ -175,7 +165,7 @@ pub fn run() {
             )
                 .chain(),
         )
-        .add_systems(Update, (print::enter_system, print::sync, print::draw).chain().after(scene::draw_scene))
+        .add_systems(Update, print::system.after(commands::rebuild_system))
         .add_systems(Update, (debug_automation, close_window, platform::keep_work))
         .add_plugins((desktop_only, splash::plugin))
         .run();
@@ -428,7 +418,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             cad.ai_open = true;
             cad.ai_text = t;
         }
-        // The 3D Printing workspace with all the parts on the plate: MENDY_PRINT=1.
+        // The window that asks for the slicer: MENDY_PRINT=1.
         if std::env::var("MENDY_PRINT").is_ok() {
             crate::print::request(&mut cad, vec![]);
         }

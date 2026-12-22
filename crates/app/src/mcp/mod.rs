@@ -1352,117 +1352,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    #[cfg(feature = "printing")]
-    fn parts_go_to_one_printing_tab_of_several_beds() {
-        let mut ai = Ai::new();
-        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
-        // 120 wide, 100 deep: two fit on a 220 mm bed, one behind the other.
-        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [120, 30, 100] }));
-        // Sent: the 3D Printing tab comes to the front, the part behind it.
-        crate::print::post_process(&mut ai.0, &ai.1, vec![]).unwrap();
-        assert!(ai.0.print_tab && ai.0.dirty_file);
-        assert_eq!(ai.0.tabs.len(), 1);
-        assert_eq!(crate::tabs::title(&ai.0).0, "3D Printing *");
-        // Sent again, twice: the same tab, beside what is there, then on a
-        // new bed when the first is full.
-        for n in 2..=3 {
-            crate::tabs::switch(&mut ai.0, 0);
-            assert!(!ai.0.print_tab);
-            crate::print::post_process(&mut ai.0, &ai.1, vec![]).unwrap();
-            assert!(ai.0.print_tab);
-            assert_eq!(ai.0.tabs.len(), 1, "one 3D Printing tab");
-            assert_eq!(ai.0.print.as_ref().unwrap().plate.items.len(), n);
-        }
-        let ws = ai.0.print.as_mut().unwrap();
-        let beds: Vec<Option<usize>> = ws.plate.items.iter().map(|i| ws.bed_of(i)).collect();
-        assert_eq!(beds, [Some(0), Some(0), Some(1)]);
-        assert_eq!((ws.plate.bed_count(), ws.active()), (2, 1));
-        assert!(ws.plate.items.iter().all(|i| !ws.off_bed(i) && !ws.overlaps(i)));
-        // The bed worked on is what is sliced: one object, from its corner.
-        assert_eq!(ws.stls().len(), 1);
-        ws.plate.active = 0;
-        assert_eq!(ws.stls().len(), 2);
-        // Saved as a 3MF and opened again: the same beds.
-        let dir = std::env::temp_dir().join(format!("mendy-print-tab-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("Beds.3mf");
-        ai.0.path = Some(file.clone());
-        crate::print::save_project(&mut ai.0, false);
-        assert!(!ai.0.dirty_file);
-        // To try in a slicer by hand.
-        if let Ok(to) = std::env::var("MENDY_KEEP_PROJECT") {
-            std::fs::copy(&file, to).ok();
-        }
-        assert_eq!(ai.0.doc.name, "Beds");
-        let bytes = std::fs::read(&file).unwrap();
-        let mut other = Cad::default();
-        assert!(crate::print::open_project(&mut other, "Beds.3mf", Some(file.clone()), &bytes));
-        assert!(other.print_tab && !other.dirty_file);
-        let (a, b) = (ai.0.print.as_ref().unwrap(), other.print.as_ref().unwrap());
-        assert_eq!(b.plate.items, a.plate.items);
-        assert_eq!(b.plate.bed_count(), 2);
-        assert_eq!(b.plate.items.iter().map(|i| b.bed_of(i)).collect::<Vec<_>>(), beds);
-        assert_eq!(b.mesh(&b.plate.items[2]).unwrap().triangles.len(), a.mesh(&a.plate.items[2]).unwrap().triangles.len());
-        // A 3MF of parts alone is not a project.
-        assert!(!crate::print::open_project(&mut other, "Parts.3mf", None, &mendy_document::export::three_mf(&[])));
-        // A bed taken away with what is on it; Undo puts it back.
-        let ws = ai.0.print.as_mut().unwrap();
-        ws.delete_bed(0);
-        assert_eq!((ws.plate.bed_count(), ws.plate.items.len()), (1, 1));
-        assert_eq!(ws.bed_of(&ws.plate.items[0]), Some(0), "the second bed moved up");
-        ws.undo(true);
-        assert_eq!((ws.plate.bed_count(), ws.plate.items.len()), (2, 3));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    #[cfg(feature = "printing")]
-    fn a_part_is_laid_on_the_bed_for_printing() {
-        let mut ai = Ai::new();
-        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
-        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [40, 30, 10] }));
-        let presets = ai.ok("slice_for_printing", json!({ "list_presets": true }));
-        assert!(presets["filaments"].as_array().unwrap().iter().any(|f| f == "Generic PLA"), "{presets}");
-        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
-        let ws = ai.0.print.as_mut().unwrap();
-        assert_eq!(ws.plate.items.len(), 1);
-        let item = ws.plate.items[0].clone();
-        assert!(!ws.off_bed(&item));
-        let (lo, hi) = ws.bounds(&item).unwrap();
-        // On the bed, in its middle.
-        assert!(lo.y.abs() < 1e-6, "{lo}");
-        let ([w, d, _], _) = ws.bed();
-        assert!(((lo.x + hi.x) / 2.0 - w / 2.0).abs() < 1e-6 && ((lo.z + hi.z) / 2.0 + d / 2.0).abs() < 1e-6, "{lo} {hi}");
-        // Laid on its largest side: 40 x 30 down, 10 high.
-        ws.orient(item.id);
-        let (lo, hi) = ws.bounds(ws.plate.item(item.id).unwrap()).unwrap();
-        assert!(lo.y.abs() < 1e-6 && (hi.y - lo.y - 10.0).abs() < 1e-6, "{lo} {hi}");
-        // Turned on its side and back down.
-        ws.turn(item.id, mendy_document::DQuat::from_axis_angle(mendy_document::DVec3::X, std::f64::consts::FRAC_PI_2));
-        let (lo, hi) = ws.bounds(ws.plate.item(item.id).unwrap()).unwrap();
-        let h = hi.y - lo.y;
-        assert!(lo.y.abs() < 1e-6 && ((h - 30.0).abs() < 1e-6 || (h - 40.0).abs() < 1e-6), "{lo} {hi}");
-        ws.copy(&[item.id]);
-        assert_eq!(ws.plate.items.len(), 2);
-        assert!(ws.plate.items.iter().all(|i| !ws.off_bed(i)));
-        ws.set("layer_height", "0.28".into());
-        let json: Value = serde_json::from_str(&ws.json(mendy_document::print::presets::Kind::Process)).unwrap();
-        assert_eq!(json["layer_height"], "0.28");
-        let stl = ws.stls();
-        assert_eq!(stl.len(), 2);
-        crate::print::keep_in_document(&mut ai.0);
-        assert_eq!(ai.0.doc.plate.as_ref().unwrap().items.len(), 2);
-        crate::print::leave(&mut ai.0);
-        assert!(!crate::print::printing(&ai.0));
-        // The plate goes with the file.
-        let text = serde_json::to_string(&ai.0.doc).unwrap();
-        let back: mendy_document::Document = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.plate.unwrap().changes.get("layer_height").map(String::as_str), Some("0.28"));
-    }
-
     /// A red base of 40 x 20 x 3 with two round "letters" 2 high on it, bodies of their own.
-    #[cfg(feature = "printing")]
     fn base_and_letters(ai: &mut Ai) {
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "polyline", "points": [[0, 0], [40, 0], [40, 20], [0, 20]], "closed": true }], "name": "Base Sketch" }));
@@ -1472,65 +1362,53 @@ mod tests {
         ai.ok("set_appearance", json!({ "color": [1, 0, 0], "body": 0 }));
     }
 
-    /// A part of several bodies (a keychain: a base and its letters) is
-    /// printed whole, or only the bodies asked for.
-    #[test]
-    #[cfg(feature = "printing")]
-    fn a_part_of_several_bodies_is_printed_whole_or_by_body() {
-        use mendy_document::print::Source;
-        let mut ai = Ai::new();
-        base_and_letters(&mut ai);
-        let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
-        // Two bodies asked for together: one object, the letters where they
-        // are to each other (as a hinge printed in place); split, two loose.
-        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(2), Source::Body(1)]).unwrap();
-        assert_eq!(items(&ai), [Source::Group(vec![Source::Body(1), Source::Body(2)])]);
-        let ws = ai.0.print.as_mut().unwrap();
-        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
-        assert!((hi - lo - mendy_document::DVec3::new(28.0, 2.0, 8.0)).length() < 1e-6 && lo.y.abs() < 1e-6, "{lo} {hi}");
-        let id = ws.plate.items[0].id;
-        ws.split(&[id]);
-        assert_eq!(ws.plate.items.len(), 2);
-        crate::print::leave(&mut ai.0);
-        // All the bodies of the part: the whole part.
-        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(0), Source::Body(1), Source::Body(2)]).unwrap();
-        assert_eq!(items(&ai), [Source::Part]);
-        ai.0.print.as_mut().unwrap().undo(true);
-        crate::print::leave(&mut ai.0);
-        // Whole: one item, the letters still on the base; Undo gives the bodies back.
-        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Part]).unwrap();
-        assert_eq!(items(&ai), [Source::Part]);
-        let ws = ai.0.print.as_mut().unwrap();
-        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
-        assert!((hi - lo - mendy_document::DVec3::new(40.0, 5.0, 20.0)).length() < 1e-6 && lo.y.abs() < 1e-6, "{lo} {hi}");
-        assert_eq!(ws.look_colors(), [[255, 0, 0]]);
-        assert_eq!(ws.stls().len(), 1);
-        ws.undo(true);
-        assert_eq!(ws.plate.items.len(), 2);
-        // Split and joined in the workspace.
-        ws.whole();
-        assert_eq!(ws.plate.items.len(), 1);
-        let id = ws.plate.items[0].id;
-        ws.split(&[id]);
-        assert_eq!(ws.plate.items.len(), 3);
-        assert!(ws.plate.items.iter().all(|i| ws.bounds(i).unwrap().0.y.abs() < 1e-6 && !ws.off_bed(i)));
-        // Only a body.
-        crate::print::enter(&mut ai.0, &ai.1, vec![Source::Body(1)]).unwrap();
-        assert_eq!(items(&ai), [Source::Body(1)]);
-        crate::print::leave(&mut ai.0);
-        // Nothing said and no plate yet: the whole part.
-        ai.0.print = None;
-        ai.0.doc.plate = None;
-        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
-        assert_eq!(items(&ai), [Source::Part]);
+    /// The size and the number of points of a 3MF, read back.
+    fn printed(ai: &Ai, sources: &[crate::print::Source]) -> (String, mendy_document::DVec3) {
+        let (name, bytes) = crate::print::three_mf(&ai.0, &ai.1, sources).unwrap();
+        let m = mendy_document::import::mesh::read("3mf", &bytes).unwrap();
+        let (lo, hi) = m.points.iter().fold((mendy_document::DVec3::INFINITY, mendy_document::DVec3::NEG_INFINITY), |(l, h), p| (l.min(*p), h.max(*p)));
+        // In the middle of the bed, and on it.
+        assert!(lo.z.abs() < 1e-4 && (lo.x + hi.x).abs() < 1e-4 && (lo.y + hi.y).abs() < 1e-4, "{lo} {hi}");
+        (name, hi - lo)
     }
 
-    /// An assembly goes on the bed whole, as it is assembled, without its
-    /// screws; or the components asked for, together; split and joined there.
+    /// A part of several bodies (a keychain: a base and its letters) is
+    /// printed whole, or only the bodies asked for, as they are to each other.
     #[test]
-    #[cfg(feature = "printing")]
+    fn a_part_of_several_bodies_is_printed_whole_or_by_body() {
+        use crate::print::{self, Source};
+        let mut ai = Ai::new();
+        base_and_letters(&mut ai);
+        let near = |a: mendy_document::DVec3, b: [f64; 3]| (a - mendy_document::DVec3::from_array(b)).length() < 1e-3;
+        // What is up in the model is up on the bed.
+        let (name, size) = printed(&ai, &[Source::Part]);
+        assert!(name == ai.0.doc.name && near(size, [40.0, 20.0, 5.0]), "{name} {size}");
+        let (_, size) = printed(&ai, &[Source::Body(1), Source::Body(2)]);
+        assert!(near(size, [28.0, 8.0, 2.0]), "{size}");
+        let (name, size) = printed(&ai, &[Source::Body(1)]);
+        assert!(name == ai.0.body_name(1) && near(size, [8.0, 8.0, 2.0]), "{name} {size}");
+        // Asked for in a menu: the window opens; nothing said is the whole part.
+        print::request(&mut ai.0, vec![]);
+        let what = ai.0.print_req.take().unwrap();
+        print::open(&mut ai.0, what);
+        assert_eq!(ai.0.slicer.as_ref().unwrap().sources, [Source::Part]);
+        // With nothing to print it does not.
+        let mut empty = Ai::new();
+        empty.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        print::open(&mut empty.0, vec![Source::Part]);
+        assert!(empty.0.slicer.is_none());
+        // Files that still have the plate of older versions open.
+        let mut v: Value = serde_json::from_str(&ai.0.doc.to_json()).unwrap();
+        v["plate"] = json!({ "printer": "X", "filament": "", "process": "", "items": [] });
+        assert!(mendy_document::Document::from_json(&v.to_string()).unwrap() == ai.0.doc);
+    }
+
+    /// An assembly is printed whole, as it is assembled, without its screws;
+    /// or the components asked for.
+    #[test]
     fn an_assembly_is_printed_whole_without_its_hardware() {
-        use mendy_document::print::Source;
+        use crate::print::{Source, bodies_of};
+        use crate::state::Sel;
         let dir = std::env::temp_dir().join(format!("mendy-asm-print-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut ai = Ai::new();
@@ -1540,97 +1418,17 @@ mod tests {
         assert_eq!(comps.len(), 3, "two plates and a screw");
         // Faces of both plates picked in the model (Ctrl+click): both are printed.
         {
-            use crate::state::Sel;
             let a = ai.0.asm.as_ref().unwrap();
             let face_of = |c: u32| ai.0.out.faces.iter().position(|f| a.bodies_of(c).contains(&f.solid)).unwrap();
             let picked = vec![Sel::Face(face_of(comps[0])), Sel::Face(face_of(comps[1]))];
             assert_eq!(a.print_picks(&picked, comps[1]), [comps[0], comps[1]]);
             assert_eq!(a.print_picks(&picked, comps[2]), [comps[2]], "the screw, not among them, alone");
         }
-        let (base, top) = (Source::Component(comps[0]), Source::Component(comps[1]));
-        let items = |ai: &Ai| ai.0.print.as_ref().unwrap().plate.items.iter().map(|i| i.source.clone()).collect::<Vec<_>>();
-        // Nothing said: the whole assembly, one item, the plates stacked and no screw.
-        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
-        assert_eq!(items(&ai), [Source::Part]);
-        let ws = ai.0.print.as_mut().unwrap();
-        assert_eq!(ws.whole, [base.clone(), top.clone()]);
-        let (lo, hi) = ws.bounds(&ws.plate.items[0]).unwrap();
-        assert!((hi - lo - mendy_document::DVec3::new(60.0, 40.0, 18.0)).length() < 1e-6, "{lo} {hi}");
-        // Split to components: the two plates apart; joined again.
-        let id = ws.plate.items[0].id;
-        ws.split(&[id]);
-        assert_eq!(items(&ai), [base.clone(), top.clone()]);
-        let ws = ai.0.print.as_mut().unwrap();
-        let ids: Vec<u32> = ws.plate.items.iter().map(|i| i.id).collect();
-        ws.join(&ids);
-        assert_eq!(items(&ai), [Source::Part]);
-        crate::print::leave(&mut ai.0);
-        // The screw and the top plate asked for: one object, nothing else on the bed.
-        let screw = Source::Component(comps[2]);
-        crate::print::enter(&mut ai.0, &ai.1, vec![screw.clone(), top.clone()]).unwrap();
-        assert_eq!(items(&ai), [Source::Group(vec![top.clone(), screw.clone()])]);
-        crate::print::leave(&mut ai.0);
-        // Both plates asked for: that is the whole assembly.
-        crate::print::enter(&mut ai.0, &ai.1, vec![top.clone(), base.clone()]).unwrap();
-        assert_eq!(items(&ai), [Source::Part]);
-        let ws = ai.0.print.as_mut().unwrap();
-        ws.whole();
-        assert_eq!(ws.plate.items.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// With OrcaSlicer installed, as slices_a_box_with_orca.
-    #[test]
-    #[ignore]
-    #[cfg(feature = "printing")]
-    fn slices_a_whole_part_in_two_filaments_with_orca() {
-        let g = std::env::temp_dir().join(format!("mendy-whole-{}.gcode", std::process::id()));
-        let mut ai = Ai::new();
-        base_and_letters(&mut ai);
-        crate::print::enter(&mut ai.0, &ai.1, vec![]).unwrap();
-        let ws = ai.0.print.as_mut().unwrap();
-        ws.set_colour(0, [1.0, 1.0, 1.0]);
-        assert_eq!(ws.add_look_filaments(), 1);
-        let r = ai.ok("slice_for_printing", json!({ "settings": { "layer_height": "0.2", "initial_layer_print_height": "0.2" }, "path": g.to_string_lossy() }));
-        eprintln!("{r}");
-        assert_eq!(r["objects"].as_array().unwrap().len(), 1);
-        assert_eq!(r["layers"].as_u64(), Some(25), "{r}");
-        let path = mendy_document::print::gcode::read(&std::fs::read_to_string(&g).unwrap());
-        use mendy_document::print::gcode::Feature;
-        // The base of the red filament, the letters on it of the white one.
-        let wide = |l: usize, tool: u32| {
-            let x = &path.layers[l];
-            let xs: Vec<f32> = path.moves[x.start..x.end].iter().filter(|m| m.feature == Feature::OuterWall && m.tool as u32 == tool).map(|m| m.to[0]).collect();
-            xs.iter().fold(f32::MIN, |a, b| a.max(*b)) - xs.iter().fold(f32::MAX, |a, b| a.min(*b))
-        };
-        assert!((wide(5, 1) - 40.0).abs() < 1.0, "{}", wide(5, 1));
-        assert!((wide(20, 0) - 28.0).abs() < 1.0, "{}", wide(20, 0));
-        let _ = std::fs::remove_file(&g);
-    }
-
-    /// With OrcaSlicer installed: cargo test -p mendy-cad slices_a_box_with_orca -- --ignored
-    #[test]
-    #[ignore]
-    fn slices_a_box_with_orca() {
-        let dir = std::env::temp_dir().join(format!("mendy-slice-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let g = dir.join("Box.gcode").to_string_lossy().into_owned();
-        let mut ai = Ai::new();
-        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
-        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [20, 20, 10] }));
-        ai.fails("slice_for_printing", json!({ "settings": { "no_such_setting": "1" } }));
-        let r = ai.ok("slice_for_printing", json!({ "settings": { "layer_height": "0.25", "sparse_infill_density": "10%" }, "path": g }));
-        eprintln!("{r}");
-        assert_eq!(r["layers"].as_u64(), Some(80), "{r}");
-        assert!(r["seconds"].as_f64().unwrap() > 60.0, "{r}");
-        assert!(r["filament_g"].as_f64().unwrap() > 1.0, "{r}");
-        let text = std::fs::read_to_string(&g).unwrap();
-        let path = mendy_document::print::gcode::read(&text);
-        assert_eq!(path.layers.len(), 80);
-        // In the middle of the 220 mm bed.
-        let xs: Vec<f32> = path.moves.iter().filter(|m| m.feature == mendy_document::print::gcode::Feature::OuterWall).map(|m| m.to[0]).collect();
-        let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
-        assert!((lo - 100.0).abs() < 1.0 && (hi - 120.0).abs() < 1.0, "{lo} {hi}");
+        assert_eq!(bodies_of(&ai.0, &[Source::Part]).len(), 2);
+        let (_, size) = printed(&ai, &[Source::Part]);
+        assert!((size - mendy_document::DVec3::new(60.0, 18.0, 40.0)).length() < 1e-3, "{size}");
+        assert_eq!(bodies_of(&ai.0, &[Source::Component(comps[2]), Source::Component(comps[1])]).len(), 2);
+        assert_eq!(bodies_of(&ai.0, &[Source::Component(comps[2])]).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

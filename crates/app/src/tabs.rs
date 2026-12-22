@@ -178,9 +178,6 @@ pub fn unsaved(c: &Cad) -> bool {
 /// Its name on the tab, and its icon.
 pub fn title(c: &Cad) -> (String, Icon) {
     let star = if unsaved(c) { " *" } else { "" };
-    if c.print_tab {
-        return (format!("{}{star}", c.doc.name), Icon::Printer);
-    }
     if c.in_drawing {
         if let Some(d) = &c.drawing {
             return (format!("{} - Drawing{star}", d.d.name), Icon::Drawing);

@@ -1,11 +1,11 @@
 ---
 name: mendy-printing
-description: Use when a Mendy CAD part or assembly is meant for 3D printing (FDM): designing it to print well, exporting STL or 3MF, and slicing it with OrcaSlicer for print time, filament and G-code.
+description: Use when a Mendy CAD part or assembly is meant for 3D printing (FDM): designing it to print well, checking walls, fits and overhangs, and exporting STL or 3MF for the user's slicer.
 ---
 
 # 3D printing from Mendy CAD
 
-A part prints well when it was designed for the layers it is made of. Decide how it will lie on the bed while modelling it, then slice it to check time, filament and supports.
+A part prints well when it was designed for the layers it is made of. Decide how it will lie on the bed while modelling it. Mendy CAD does not slice: the model goes to the user's slicer.
 
 ## Design for printing (FDM, 0.4 mm nozzle)
 
@@ -24,37 +24,15 @@ Write these as checks (`mendy-checking`): minimum wall, hole sizes with their al
 
 - `export {"path": ".../Part.3mf"}` (or `.stl`) writes the model for any slicer. In an assembly the components are written as they are placed.
 
-## Slice
+## To the slicer
 
-`slice_for_printing` slices the part as it lies on the plate of Post Process > 3D Printing (laid out if there is no plate yet), with OrcaSlicer installed on the computer.
-
-1. `slice_for_printing {"list_presets": true}`: the printer, filament and process presets there are. Use the user's printer; ask when there are several.
-2. `slice_for_printing {"printer": ..., "filament": ..., "process": ..., "settings": {...}}`: the print time, filament used and layers. `path` writes the G-code too.
-3. `settings` takes OrcaSlicer's keys, with values as text:
-
-| key | example |
-|---|---|
-| `layer_height` | `"0.2"` |
-| `sparse_infill_density` | `"20%"` |
-| `wall_loops` | `"3"` |
-| `enable_support` | `"1"` |
-| `support_type` | `"tree(auto)"` |
-| `brim_type` | `"no_brim"` |
-| `nozzle_temperature` | `"215"` |
-
-An unknown key is an error, so nothing is sliced with a setting that was ignored.
-
-## Several colors
-
-- Give faces, features or bodies their own appearance (`set_appearance`); each color becomes a filament on the plate.
-- An assembly is printed whole: each component keeps its color. Hardware (screws, nuts) is left out.
-- The slicer adds a color change between layers when the colors are stacked, or a filament change per line when they lie side by side; the time grows with every change.
+The user opens it with Post Process > 3D Printing (right-click the model, or Tools), which asks for Bambu Studio, OrcaSlicer, Prusa EasyPrint or another slicer they choose. The whole part, only the bodies or components selected, or the assembly without its screws and bought parts can be sent. The pieces stay as they are to each other, what is up in the model is up on the printer, and the slicer can split them. Printer, filament, supports and colors are chosen there.
 
 ## Report
 
-Say how it lies on the bed, the print time, the filament in grams or metres, whether supports are needed, and which design checks passed.
+Say how it should lie on the bed, whether supports are needed, the settings that matter (walls, infill, layer height) with the reason, and which design checks passed. Print time and filament come from the slicer: do not guess them.
 
 ```text
-Plate, flat face down: 1 h 12 min, 14.3 g PLA, no supports.
-Walls 1.6 mm, holes 3.2 mm for M3 (0.2 mm allowance).
+Plate, flat face down, no supports. 3 walls, since the M3 holes take the load.
+Walls 1.6 mm, holes 3.2 mm for M3 (0.2 mm allowance). Saved as Plate.3mf.
 ```

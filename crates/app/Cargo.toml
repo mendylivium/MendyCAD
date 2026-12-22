@@ -16,16 +16,13 @@ name = "gear-generator"
 path = "../../plugins/gear-generator/src/main.rs"
 
 [features]
-default = ["printing", "occt"]
+default = ["occt"]
 # OpenCASCADE, which builds the models.
 occt = ["mendy-kernel/occt"]
 # Our own modelling kernel, mendy-brep, still being worked on and not in what
 # is released: with both there is a choice in the options, with this one alone
 # no C++ is needed.
 own = ["mendy-kernel/own"]
-# Post Process > 3D Printing with OrcaSlicer. Without it (and in the browser)
-# that command saves a 3MF for the user's slicer.
-printing = ["dep:rustls"]
 
 [dependencies]
 mendy-document = { path = "../document" }
@@ -51,8 +48,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 mendy-gear-generator = { path = "../../plugins/gear-generator" }
 # Plugins from the catalog: the download is the one it lists.
 sha2 = "0.11"
-# Send to Printer: Bambu Lab printers on the local network (FTPS, MQTT).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 # Only for the window icon; the version must be the one Bevy uses.
 winit = { version = "0.30", default-features = false }
 

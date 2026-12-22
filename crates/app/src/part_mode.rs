@@ -23,7 +23,7 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
     }
     // Components are dragged as well as selected (see `assembly`).
     let assembly = cad.in_assembly();
-    if cad.sketch.is_some() || (assembly && !cad.eval.measure) || crate::print::printing(&cad) {
+    if cad.sketch.is_some() || (assembly && !cad.eval.measure) {
         return;
     }
     // An appearance dragged from the library or waiting for where it goes.
@@ -301,7 +301,7 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         cad.needs_rebuild = true;
     }
     // Drawings have their own; nothing while the model is built elsewhere.
-    if !layout.keyboard_free || cad.in_drawing || cad.lent || crate::print::printing(&cad) {
+    if !layout.keyboard_free || cad.in_drawing || cad.lent {
         return;
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -397,7 +397,7 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     }
     // The Selection Filter: F5 shows it; X, E and V filter faces, edges and vertices.
     if keys.just_pressed(KeyCode::F5) {
-        cad.filter.shown = !cad.filter.shown;
+        cad.filter.toggle();
     }
     if cad.sketch.is_none() && !cad.in_assembly() && !keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
         let f = &mut cad.filter;

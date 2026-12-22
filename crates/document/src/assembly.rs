@@ -444,9 +444,6 @@ pub struct Assembly {
     /// Views saved by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<crate::document::NamedView>,
-    /// The 3D printing plate: how the components lie on the bed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plate: Option<crate::print::Plate>,
     /// While some components are isolated: those hidden before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated: Option<Vec<u32>>,
@@ -454,7 +451,7 @@ pub struct Assembly {
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], views: vec![], plate: None, isolated: None }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], views: vec![], isolated: None }
     }
 
     pub fn new_id(&mut self) -> u32 {
