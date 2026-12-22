@@ -8,7 +8,7 @@ use cadrum::DVec3;
 fn a_fault_comes_back_as_an_error() {
     let try_all = || {
         for i in 0..40 {
-            let e = fault_on_purpose(i % 4 == 3).unwrap_err();
+            let Err(e) = fault_on_purpose(i % 4 == 3) else { panic!("{i}: no fault") };
             assert!(e.contains("broke down"), "{e}");
             // What works goes on working after it.
             let c = cadrum::Solid::cube(DVec3::ZERO, DVec3::splat(10.0));

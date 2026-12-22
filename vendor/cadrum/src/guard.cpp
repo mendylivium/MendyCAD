@@ -1,5 +1,7 @@
 #include "guard.h"
 
+#include <cstdint>
+
 #if defined(_WIN32) && defined(_MSC_VER)
 
 #include <windows.h>
@@ -7,7 +9,8 @@
 
 namespace cadrum {
 
-// Only what a fault raises. C++ exceptions, breakpoints and all else go on.
+// What a fault raises, and C++ exceptions nobody caught before (0xE06D7363).
+// Breakpoints and all else go on.
 static int is_fault(unsigned long code) {
     switch (code) {
     case EXCEPTION_ACCESS_VIOLATION:
@@ -15,6 +18,7 @@ static int is_fault(unsigned long code) {
     case EXCEPTION_ILLEGAL_INSTRUCTION:
     case EXCEPTION_INT_DIVIDE_BY_ZERO:
     case EXCEPTION_STACK_OVERFLOW:
+    case 0xE06D7363:
         return EXCEPTION_EXECUTE_HANDLER;
     default:
         return EXCEPTION_CONTINUE_SEARCH;
@@ -113,19 +117,28 @@ int run_guarded(void (*f)(void*), void* p) {
 
 namespace cadrum {
 
-static int deeper(volatile char* above) {
+// (Told in no way that lets the compiler see that it cannot be meant.)
+static volatile std::uintptr_t s_nowhere = 0;
+static volatile int s_deep = 0;
+
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static int deeper(int n, volatile char* above) {
     volatile char here[4096];
-    here[0] = above ? above[0] : 1;
-    return deeper(here) + here[0];
+    here[n % 4096] = above != nullptr ? above[0] : 1;
+    if (n < s_deep) return here[0];
+    int more = deeper(n + 1, here);
+    return more + here[n % 4096];
 }
 
 void fault_on_purpose(bool overflow) {
     if (overflow) {
-        volatile int n = deeper(nullptr);
-        (void)n;
+        s_deep = deeper(0, nullptr) * 0;
     } else {
-        int* volatile nowhere = nullptr;
-        *nowhere = 1;
+        *reinterpret_cast<volatile int*>(s_nowhere) = 1;
     }
 }
 
