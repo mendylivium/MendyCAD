@@ -72,6 +72,18 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     }
 }
 
+/// The way most give: as wide as the window, with the cup before its words.
+fn kofi(ui: &mut egui::Ui) -> bool {
+    let resp = ui.add(egui::Button::new("").fill(Color32::from_rgb(0, 102, 204)).corner_radius(6.0).min_size(vec2(ui.available_width(), 46.0)));
+    let text = ui.painter().layout_no_wrap("Support Development on Ko-fi".into(), FontId::proportional(16.0), Color32::WHITE);
+    let (cup_w, gap) = (26.0, 12.0);
+    let left = resp.rect.center().x - (cup_w + gap + text.size().x) / 2.0;
+    let y = resp.rect.center().y;
+    cup(ui.painter(), pos2(left + cup_w / 2.0, y), cup_w, Color32::from_rgb(32, 32, 32));
+    ui.painter().galley(pos2(left + cup_w + gap, y - text.size().y / 2.0), text, Color32::WHITE);
+    resp.on_hover_text(URL).clicked()
+}
+
 fn choice(ctx: &egui::Context, cad: &mut Cad) -> bool {
     let (mut go, mut close) = (false, false);
     crate::prompt::modal(ctx, "donate", "Support", 460.0, |ui| {
@@ -88,10 +100,11 @@ fn choice(ctx: &egui::Context, cad: &mut Cad) -> bool {
         ui.add_space(4.0);
         ui.add(egui::Label::new("Supporting is entirely up to you. Mendy CAD is free and open source, with no subscription. Thank you!").wrap());
         ui.add_space(12.0);
+        go = kofi(ui);
+        ui.add_space(4.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = crate::prompt::button(ui, "Maybe Later", false);
-            cad.donate_qr = crate::prompt::button(ui, "GCash", true);
-            go = crate::prompt::button(ui, "Ko-fi", true);
+            cad.donate_qr = ui.add(egui::Button::new(RichText::new("GCash").size(12.0)).min_size(vec2(60.0, 24.0))).on_hover_text("Scan a code with GCash or a bank app").clicked();
         });
     });
     if go {
