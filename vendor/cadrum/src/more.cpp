@@ -1610,6 +1610,7 @@ Bodies deform(const TopoDS_Solid& shape, uint32_t kind, rust::Slice<const double
 }
 
 bool solid_valid(const TopoDS_Solid& shape) {
+    return guarded_or<bool>(false, [&]() -> bool {
     // Mendy CAD: a triangulation kept for display that an operation left
     // stale is not a fault of the body.
     if (!shape.IsNull()) drop_stale(shape);
@@ -1619,6 +1620,7 @@ bool solid_valid(const TopoDS_Solid& shape) {
 #else
     return !shape.IsNull() && BRepCheck_Analyzer(shape, true, true).IsValid();
 #endif
+    });
 }
 
 Bodies solid_fixed(const TopoDS_Solid& shape) {

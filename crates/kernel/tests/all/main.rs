@@ -7,6 +7,8 @@ mod complete;
 mod copy_slot_spline;
 mod drawing;
 mod equations_text;
+#[cfg(not(feature = "own"))]
+mod faults;
 mod features;
 mod features_with_text;
 mod deform;

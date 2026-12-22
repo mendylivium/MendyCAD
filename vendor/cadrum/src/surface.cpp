@@ -397,10 +397,12 @@ bool edge_is_seam(const TopoDS_Edge& edge, const TopoDS_Face& face) {
 }
 
 bool solid_is_closed(const TopoDS_Solid& shape) {
+    return guarded_or<bool>(false, [&]() -> bool {
     for (TopExp_Explorer x(shape, TopAbs_SHELL); x.More(); x.Next()) {
         if (!BRep_Tool::IsClosed(x.Current())) return false;
     }
     return true;
+    });
 }
 
 std::unique_ptr<TopoDS_Solid> solid_share(const TopoDS_Solid& shape) {

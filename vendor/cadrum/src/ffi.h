@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rust/cxx.h"
+#include "guard.h"
 
 // Types used directly in function signatures — keep minimal so that
 // the cxx-generated bridge objects do not compile heavy OCCT headers.

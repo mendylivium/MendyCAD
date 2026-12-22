@@ -723,9 +723,11 @@ std::unique_ptr<TopoDS_Solid> transform_mirror(
 // ==================== Shape Queries ====================
 
 double shape_volume(const TopoDS_Solid& shape) {
+    return guarded_or<double>(0.0, [&]() -> double {
     GProp_GProps props;
     BRepGProp::VolumeProperties(shape, props);
     return props.Mass();
+    });
 }
 
 // Mendy CAD: the volume of `a` less that of `b`, where the two share most of
@@ -733,6 +735,7 @@ double shape_volume(const TopoDS_Solid& shape) {
 // of the volume (the flux through it) is the same in both, so only the faces
 // not shared, with their sides, are integrated.
 double volume_change(const TopoDS_Solid& a, const TopoDS_Solid& b) {
+    return guarded_or<double>(0.0, [&]() -> double {
     struct Key { size_t operator()(const TopoDS_Shape& s) const { return std::hash<const void*>()(s.TShape().get()) ^ static_cast<size_t>(s.Orientation()); } };
     struct Same { bool operator()(const TopoDS_Shape& x, const TopoDS_Shape& y) const { return x.IsEqual(y); } };
     std::unordered_set<TopoDS_Shape, Key, Same> in_a, in_b;
@@ -754,15 +757,18 @@ double volume_change(const TopoDS_Solid& a, const TopoDS_Solid& b) {
         return props.Mass();
     };
     return share(in_a, in_b) - share(in_b, in_a);
+    });
 }
 
 void shape_center_of_mass(const TopoDS_Solid& shape,
     double& x, double& y, double& z)
 {
+    guarded_void([&] {
     GProp_GProps props;
     BRepGProp::VolumeProperties(shape, props);
     gp_Pnt com = props.CentreOfMass();
     x = com.X(); y = com.Y(); z = com.Z();
+    });
 }
 
 void shape_inertia_tensor(const TopoDS_Solid& shape,
@@ -770,6 +776,7 @@ void shape_inertia_tensor(const TopoDS_Solid& shape,
     double& m10, double& m11, double& m12,
     double& m20, double& m21, double& m22)
 {
+    guarded_void([&] {
     // OCCT's MatrixOfInertia() is expressed about the center of mass, but the
     // Rust-side API returns the tensor about the world origin so collections
     // can aggregate by plain matrix sum (parallel-axis theorem is already
@@ -789,20 +796,25 @@ void shape_inertia_tensor(const TopoDS_Solid& shape,
     m02 = ic.Value(1,3) - mass * dx * dz;
     m12 = ic.Value(2,3) - mass * dy * dz;
     m10 = m01; m20 = m02; m21 = m12;
+    });
 }
 
 bool shape_contains_point(const TopoDS_Solid& shape, double x, double y, double z) {
+    return guarded_or<bool>(false, [&]() -> bool {
     BRepClass3d_SolidClassifier classifier(shape, gp_Pnt(x, y, z), 1e-6);
     return classifier.State() == TopAbs_IN;
+    });
 }
 
 void shape_bounding_box(const TopoDS_Solid& shape,
     double& xmin, double& ymin, double& zmin,
     double& xmax, double& ymax, double& zmax)
 {
+    guarded_void([&] {
     Bnd_Box box;
     BRepBndLib::Add(shape, box, false);
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+    });
 }
 
 // ==================== Meshing ====================
@@ -897,17 +909,21 @@ void drop_stale(const TopoDS_Shape& shape) {
 static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angular, bool relative, uint8_t keep);
 
 MeshData mesh_shape(const std::vector<TopoDS_Solid>& solids, double linear, double angular, bool relative, uint8_t keep) {
+    return guarded_or<MeshData>(MeshData{}, [&]() -> MeshData {
     return mesh_compound(compound_of(solids), linear, angular, relative, keep);
+    });
 }
 
 // Only some faces of a body, their triangles kept on them as for keep 1: a
 // preview of what a feature changed need not mesh the whole model.
 MeshData mesh_faces(const std::vector<TopoDS_Face>& faces, double linear, double angular, bool relative) {
+    return guarded_or<MeshData>(MeshData{}, [&]() -> MeshData {
     BRep_Builder builder;
     TopoDS_Compound compound;
     builder.MakeCompound(compound);
     for (const auto& f : faces) builder.Add(compound, f);
     return mesh_compound(compound, linear, angular, relative, 1);
+    });
 }
 
 static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angular, bool relative, uint8_t keep) {
@@ -1072,9 +1088,11 @@ uint64_t edge_tshape_id(const TopoDS_Edge& edge) {
 }
 
 double face_surface_area(const TopoDS_Face& face) {
+    return guarded_or<double>(0.0, [&]() -> double {
     GProp_GProps props;
     BRepGProp::SurfaceProperties(face, props);
     return props.Mass();
+    });
 }
 
 uint32_t face_surface(const TopoDS_Face& face,
@@ -1134,10 +1152,12 @@ uint32_t face_surface(const TopoDS_Face& face,
 void face_center_of_mass(const TopoDS_Face& face,
     double& x, double& y, double& z)
 {
+    guarded_void([&] {
     GProp_GProps props;
     BRepGProp::SurfaceProperties(face, props);
     gp_Pnt center = props.CentreOfMass();
     x = center.X(); y = center.Y(); z = center.Z();
+    });
 }
 
 bool face_project_point(const TopoDS_Face& face,
@@ -1145,6 +1165,7 @@ bool face_project_point(const TopoDS_Face& face,
     double& cpx, double& cpy, double& cpz,
     double& nx, double& ny, double& nz)
 {
+    return guarded_or<bool>(false, [&]() -> bool {
     // Default normal = zero. Returned when BRepLProp can't define a normal
     // at the closest hit (e.g. degenerate surface point or zero first
     // derivative). Caller can detect via `normal.length() == 0`.
@@ -1232,6 +1253,7 @@ bool face_project_point(const TopoDS_Face& face,
     } catch (const Standard_Failure&) {
         return false;
     }
+    });
 }
 
 // ==================== Edge Methods ====================
@@ -1239,6 +1261,7 @@ bool face_project_point(const TopoDS_Face& face,
 rust::Vec<double> edge_approximation_segments(
     const TopoDS_Edge& edge, double linear, double angular, bool relative)
 {
+    return guarded_or<rust::Vec<double>>(rust::Vec<double>(), [&]() -> rust::Vec<double> {
     rust::Vec<double> out;
     try {
         // Mirror mesh_shape's relative semantics: when relative, scale the chord
@@ -1267,6 +1290,7 @@ rust::Vec<double> edge_approximation_segments(
         out.clear();
     }
     return out;
+    });
 }
 
 std::unique_ptr<TopoDS_Edge> make_helix_edge(
@@ -1447,6 +1471,7 @@ void edge_tangents(const TopoDS_Edge& edge,
     double& sx, double& sy, double& sz,
     double& ex, double& ey, double& ez)
 {
+    guarded_void([&] {
     sx = 0.0; sy = 0.0; sz = 0.0;
     ex = 0.0; ey = 0.0; ez = 0.0;
     try {
@@ -1464,6 +1489,7 @@ void edge_tangents(const TopoDS_Edge& edge,
             ex = ve.X(); ey = ve.Y(); ez = ve.Z();
         }
     } catch (const Standard_Failure&) {}
+    });
 }
 
 double precision_confusion() {
@@ -1475,6 +1501,7 @@ bool edge_project_point(const TopoDS_Edge& edge,
     double& cpx, double& cpy, double& cpz,
     double& tx, double& ty, double& tz)
 {
+    return guarded_or<bool>(false, [&]() -> bool {
     cpx = 0.0; cpy = 0.0; cpz = 0.0;
     tx = 0.0; ty = 0.0; tz = 0.0;
     try {
@@ -1511,6 +1538,7 @@ bool edge_project_point(const TopoDS_Edge& edge,
     } catch (const Standard_Failure&) {
         return false;
     }
+    });
 }
 
 std::unique_ptr<TopoDS_Edge> deep_copy_edge(const TopoDS_Edge& edge) {
