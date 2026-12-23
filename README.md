@@ -259,7 +259,21 @@ Cloudflare Pages.
 
 If you like using Mendy CAD, you can help its development by
 [donating on Ko-fi](https://ko-fi.com/mendyliv). Donations go into new features
-and fixes for everyone who uses it. Bug reports and code are just as welcome.
+and fixes for everyone who uses it. Bug reports and ideas are just as welcome.
+
+## Bug reports and ideas
+
+[Issues](https://github.com/mendylivium/MendyCAD/issues) are open to everyone: bugs,
+questions, and features that you miss. For a bug, it helps to say
+
+- the version (the number at the top right of the window) and your system,
+- what you did, what happened, and what you expected,
+- if you can, a screenshot and the file it happens with.
+
+**Pull requests are not accepted**, and are closed without a review, so please do not
+spend your time on one. Open an issue instead, and describe what is wrong or what you
+would like. You are free to change your own copy, and to share it, as the
+[license](#license) says.
 
 ## Independence and trademarks
 
