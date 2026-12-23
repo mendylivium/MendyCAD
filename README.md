@@ -153,19 +153,22 @@ written.
 1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
    - **Windows:** `mendy-cad-windows-x64-setup.exe` (or the `.zip`, to run it without installing)
    - **Linux:** `mendy-cad-linux-x64.tar.gz`
-2. On Windows, run the installer. It needs no administrator, and opens `.mendy`,
-   `.mendyasm` and `.mendydrw` files by double-click. Windows may warn about a program
-   it does not know. On Linux, extract the archive.
+2. On Windows, run the installer. It needs no administrator, opens `.mendy`,
+   `.mendyasm` and `.mendydrw` files by double-click, and shows them with a picture
+   of the model in Explorer. Windows may warn about a program it does not know. On
+   Linux, extract the archive.
 
 On Linux, the included script adds Mendy CAD and its icon to the applications
 menu, opens `.mendy`, `.mendyasm` and `.mendydrw` files by double-click, and shows
-them with a picture of the model in file managers such as GNOME Files (files saved
-with version 0.14.7 or later):
+them with a picture of the model in file managers such as GNOME Files:
 
 ```bash
 tar -xzf mendy-cad-linux-x64.tar.gz
 ./mendy-cad/install.sh
 ```
+
+A file saved before version 0.14.7, or in the browser version, gets its picture when
+it is opened. For whole folders at once: `mendy-cad --pictures <files or folders>`.
 
 To undo it, run `./mendy-cad/install.sh --remove`. You can also run
 `./mendy-cad/mendy-cad` without installing.

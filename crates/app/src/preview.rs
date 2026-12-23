@@ -117,6 +117,77 @@ pub fn finish(waits: Waiting, shot: &Shot) {
     }
 }
 
+/// Has the file there no picture yet: one saved by a program from before
+/// there were any, or in the browser?
+pub fn missing(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = vec![];
+    let read = std::fs::File::open(path).and_then(|f| f.take(2 + HEAD.len() as u64).read_to_end(&mut start));
+    read.is_ok() && start.starts_with(b"{\n") && &start[2..] != HEAD.as_bytes()
+}
+
+/// Its picture put into a file that has none. The file is as old as it was:
+/// nothing of the model changed.
+pub fn add(path: &Path, shot: &Shot) -> bool {
+    let Shot::Now(Some(p)) = shot else { return false };
+    if p.is_empty() || !missing(path) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let time = std::fs::metadata(path).and_then(|m| m.modified());
+    if crate::platform::write_atomic(path, put(&text, Some(p))).is_err() {
+        return false;
+    }
+    if let (Ok(t), Ok(f)) = (time, std::fs::File::options().write(true).open(path)) {
+        let _ = f.set_modified(t);
+    }
+    true
+}
+
+/// `mendy-cad --pictures <files or folders>`: pictures for all of the files
+/// there that have none, without a window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn add_from_command_line(places: Vec<PathBuf>) {
+    let mut files = vec![];
+    let mut open = places;
+    while let Some(p) = open.pop() {
+        if p.is_dir() {
+            // (A link may lead back to where it is.)
+            let inner = std::fs::read_dir(&p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()));
+            open.extend(inner.map(|e| e.path()));
+        } else if ["mendy", "mendyasm", "mendydrw"].iter().any(|x| p.extension().is_some_and(|e| e == *x)) && missing(&p) {
+            files.push(p);
+        }
+    }
+    files.sort();
+    let (n, mut done) = (files.len(), 0);
+    let mut kernel = mendy_kernel::Kernel::new();
+    for (i, p) in files.into_iter().enumerate() {
+        let ok = picture_of(&p, &mut kernel).is_some_and(|s| add(&p, &s));
+        done += ok as usize;
+        println!("{} of {n}: {}{}", i + 1, p.display(), if ok { "" } else { " (no picture could be made)" });
+    }
+    println!("{done} of {n} files have their picture now.");
+}
+
+/// The picture of a file, opened for that alone.
+#[cfg(not(target_arch = "wasm32"))]
+fn picture_of(path: &Path, kernel: &mut mendy_kernel::Kernel) -> Option<Shot> {
+    let mut cad = Cad::default();
+    crate::bodies::open_source(&mut cad, path.to_path_buf());
+    // (An assembly may need more than one: its parts, then itself.)
+    for _ in 0..8 {
+        if up_to_date(&cad) {
+            break;
+        }
+        crate::commands::rebuild(&mut cad, kernel);
+    }
+    if !up_to_date(&cad) {
+        return None;
+    }
+    if cad.in_drawing { crate::drawing::front_page(&mut cad, kernel).map(|p| sheet(&p)) } else { Some(model(&cad)) }
+}
+
 impl Waiting {
     pub fn is_for(&self, path: &Path) -> bool {
         self.path == path
@@ -148,6 +219,29 @@ mod tests {
         assert!(Drawing::from_json(&text).unwrap().0 == d);
         let a = Assembly::new("Asm");
         assert!(Assembly::from_json(&put(&a.to_json(), Some("AAAA"))).unwrap() == a);
+    }
+
+    #[test]
+    fn a_file_without_a_picture_gets_one() {
+        let dir = std::env::temp_dir().join(format!("mendy-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mendy");
+        let plain = Document::new("a").to_json();
+        std::fs::write(&path, &plain).unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert!(missing(&path));
+        // Nothing to see yet: the file stays as it is.
+        assert!(!add(&path, &Shot::Now(None)) && !add(&path, &Shot::Later));
+        assert!(add(&path, &Shot::Now(Some("AAAA".into()))));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!((of(&text), put(&text, None)), (Some("AAAA"), plain));
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+        // One that has a picture keeps it; no file, or another kind, is let be.
+        assert!(!missing(&path) && !add(&path, &Shot::Now(Some("BBBB".into()))));
+        std::fs::write(&path, "[]").unwrap();
+        assert!(!missing(&path) && !missing(&dir.join("none.mendy")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

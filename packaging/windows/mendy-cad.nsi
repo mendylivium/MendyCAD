@@ -18,6 +18,10 @@ Unicode true
 !include WinVer.nsh
 
 !define APP "Mendy CAD"
+; The library that gives Explorer the pictures of our files (crates/thumbnails,
+; the class of its shell.rs), and what Explorer calls such a one.
+!define THUMBS "{3e83f000-2caf-4d5c-afa5-aff6816f434a}"
+!define PROVIDER "{E357FCCD-A995-4576-B01F-234630154E96}"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\MendyCAD"
 
 Name "${APP}"
@@ -81,6 +85,8 @@ FunctionEnd
   WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}\DefaultIcon" "" '"$INSTDIR\mendy-cad.exe",0'
   WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}\shell\open\command" "" '"$INSTDIR\mendy-cad.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\.${ext}" "" "MendyCAD.${ext}"
+  WriteRegStr HKCU "Software\Classes\MendyCAD.${ext}\ShellEx\${PROVIDER}" "" "${THUMBS}"
+  WriteRegStr HKCU "Software\Classes\.${ext}\ShellEx\${PROVIDER}" "" "${THUMBS}"
 !macroend
 
 !macro UnType ext
@@ -89,6 +95,7 @@ FunctionEnd
   ReadRegStr $0 HKCU "Software\Classes\.${ext}" ""
   StrCmp $0 "MendyCAD.${ext}" 0 +2
   DeleteRegKey HKCU "Software\Classes\.${ext}"
+  DeleteRegKey HKCU "Software\Classes\.${ext}\ShellEx\${PROVIDER}"
 !macroend
 
 Section "${APP}" Main
@@ -126,7 +133,19 @@ Section "Desktop shortcut" Desktop
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\mendy-cad.exe"
 SectionEnd
 
-Section "Open Mendy CAD files by double-click" Types
+Section "Open Mendy CAD files by double-click, with pictures" Types
+  ; Explorer may have the one of the version before loaded still: each has a
+  ; name of its own, and those no longer in use go.
+  Delete "$INSTDIR\mendy-thumbnails-*.dll"
+  SetOverwrite try
+  File "/oname=mendy-thumbnails-${VERSION}.dll" "${SOURCE}\thumbnails\mendy_thumbnails.dll"
+  SetOverwrite on
+  ; (This program is a 32-bit one, Explorer is not.)
+  SetRegView 64
+  WriteRegStr HKCU "Software\Classes\CLSID\${THUMBS}" "" "Mendy CAD Thumbnails"
+  WriteRegStr HKCU "Software\Classes\CLSID\${THUMBS}\InprocServer32" "" "$INSTDIR\mendy-thumbnails-${VERSION}.dll"
+  WriteRegStr HKCU "Software\Classes\CLSID\${THUMBS}\InprocServer32" "ThreadingModel" "Apartment"
+  SetRegView lastused
   !insertmacro Type mendy "Mendy CAD Part"
   !insertmacro Type mendyasm "Mendy CAD Assembly"
   !insertmacro Type mendydrw "Mendy CAD Drawing"
@@ -142,6 +161,7 @@ Section "Uninstall"
   Delete "$INSTDIR\msvcp140*.dll"
   Delete "$INSTDIR\vccorlib140.dll"
   Delete "$INSTDIR\vcruntime140*.dll"
+  Delete "$INSTDIR\mendy-thumbnails-*.dll"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\plugins"
   RMDir "$INSTDIR"
@@ -150,6 +170,9 @@ Section "Uninstall"
   !insertmacro UnType mendy
   !insertmacro UnType mendyasm
   !insertmacro UnType mendydrw
+  SetRegView 64
+  DeleteRegKey HKCU "Software\Classes\CLSID\${THUMBS}"
+  SetRegView lastused
   DeleteRegKey HKCU "${UNINST}"
   ${RefreshShellIcons}
 SectionEnd

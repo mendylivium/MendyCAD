@@ -56,6 +56,14 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p mendy-cad -p mendy-gear-generator
 
+      # The pictures of our files in Explorer: a library of its own, which needs
+      # no Visual C++ runtime beside it.
+      - name: Build the thumbnails (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p mendy-thumbnails --target-dir target/thumbnails
+
       # Only by hand (Run workflow): does a fault within OpenCASCADE come back
       # as an error on this system?
       - name: Test the guard round OpenCASCADE
@@ -99,6 +107,8 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
           if (-not $crt) { throw 'The Visual C++ runtime was not found.' }
+          New-Item -ItemType Directory -Force -Path "$pkg\thumbnails" | Out-Null
+          Copy-Item target/thumbnails/release/mendy_thumbnails.dll "$pkg\thumbnails"
           New-Item -ItemType Directory -Force -Path "$pkg\plugins\gear-generator" | Out-Null
           Copy-Item target/release/gear-generator.exe, plugins/gear-generator/plugin.json "$pkg\plugins\gear-generator"
           New-Item -ItemType Directory -Force -Path "$pkg\plugins\gear-generator\icons" | Out-Null
@@ -112,6 +122,12 @@ jobs:
           # Made where the script is, so that its paths are found.
           & $nsis -V2 "-DVERSION=$version" "-DSOURCE=$pkg" "-DOUT=$PWD\dist\mendy-cad-${{ matrix.name }}-setup.exe" packaging\windows\mendy-cad.nsi
           if ($LASTEXITCODE) { throw 'makensis failed.' }
+
+      # Only by hand: installs it, and asks Windows for the picture of a file.
+      - name: Test the pictures in Explorer
+        if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: packaging/windows/test-thumbnails.ps1 (Resolve-Path dist/mendy-cad-${{ matrix.name }}-setup.exe)
 
       # Straight onto the release: no artifact, so nothing fills the
       # storage of Actions (0.5 GB).

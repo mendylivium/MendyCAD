@@ -35,7 +35,7 @@ mod updater;
 mod part_mode;
 mod pattern_ui;
 mod perf;
-mod preview;
+pub mod preview;
 pub mod platform;
 mod stored;
 pub mod import_ui;

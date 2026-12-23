@@ -16,6 +16,12 @@ fn main() {
         mendy_app::mcp::skills::install_from_command_line(std::env::args().nth(2));
         return;
     }
+    // Pictures for the file manager into files that have none.
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().nth(1).as_deref() == Some("--pictures") {
+        mendy_app::preview::add_from_command_line(std::env::args_os().skip(2).map(Into::into).collect());
+        return;
+    }
     // Started by the agent of the chat panel.
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::args().nth(1).as_deref() == Some("--mcp-chat") {
