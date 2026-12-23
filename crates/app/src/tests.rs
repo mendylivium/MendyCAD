@@ -3796,3 +3796,100 @@ fn look_at_assemblies() {
         }
     }
 }
+
+/// In a sketch a face of the model is selected as outside of one, and
+/// Convert Entities takes what was selected before it.
+#[test] fn faces_are_selected_in_a_sketch() {
+    let mut r = Rig::new();
+    r.block();
+    r.click(5., 3., 10.);
+    crate::ui::sketch_button(r.cad());
+    r.step();
+    r.tool(SketchTool::Select);
+    r.at(DVec3::new(5., 3., 10.));
+    r.step();
+    assert!(matches!(r.cad().hover, Some(Sel::Face(_))), "{:?}", r.cad().hover);
+    r.click(5., 3., 10.);
+    assert!(matches!(r.cad().selection[..], [Sel::Face(_)]), "{:?}", r.cad().selection);
+    // A box dragged from the face is a box still.
+    r.drag(DVec3::new(5., 3., 10.), DVec3::new(9., 6., 10.));
+    assert!(r.cad().selection.is_empty(), "{:?}", r.cad().selection);
+    // Inside a contour it is the entities around it that are meant.
+    r.tool(SketchTool::Circle);
+    r.click(-10., 0., 10.);
+    r.click(-6., 0.5, 10.);
+    r.tool(SketchTool::Select);
+    r.click(-10., 1., 10.);
+    assert!(matches!(r.cad().selection[..], [Sel::SkEntity(_)]), "{:?}", r.cad().selection);
+    r.click(5., 3., 10.);
+    assert!(matches!(r.cad().selection[..], [Sel::Face(_)]), "{:?}", r.cad().selection);
+    set_tool(r.cad(), SketchTool::Convert);
+    r.step();
+    let n = r.sk().live_entities().filter(|(_, e)| e.converted.is_some() && e.reference.is_none()).count();
+    assert_eq!(n, 4, "the edges of the face");
+    assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Select);
+}
+
+/// A sketch shown while another is edited can be picked at once, and what
+/// was picked before that stays picked.
+#[test] fn a_sketch_shown_while_sketching_can_be_picked() {
+    let mut r = Rig::new();
+    let circle = |r: &mut Rig, x: f64| {
+        r.front_sketch();
+        let s = r.cad().active_sketch_mut().unwrap();
+        let center = s.add_point(DVec2::new(x, 0.));
+        s.add_entity(EntityKind::Circle { center, radius: 4. }, false);
+        commands::exit_sketch(r.cad(), true);
+        r.step();
+        r.cad().doc.features.last().unwrap().id
+    };
+    let first = circle(&mut r, -20.);
+    circle(&mut r, 20.);
+    r.cad().doc.set_visible(first, false);
+    r.front_sketch();
+    let offered = |r: &mut Rig| r.cad().out.edges.iter().filter(|e| e.solid == usize::MAX).count();
+    assert_eq!(offered(&mut r), 1);
+    r.tool(SketchTool::Convert);
+    r.click(24., 0., 0.);
+    r.click(-16., 0., 0.);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().ts.convert.len(), 1);
+    r.cad().doc.set_visible(first, true);
+    commands::offer_sketches(r.cad());
+    assert_eq!(offered(&mut r), 2);
+    r.click(-16., 0., 0.);
+    r.key(KeyCode::Enter);
+    let mut at: Vec<f64> = r.sk().live_entities().filter_map(|(_, e)| match e.kind { EntityKind::Circle { center, .. } => Some(center), _ => None }).collect::<Vec<_>>().into_iter().map(|c| r.sk().p(c).x).collect();
+    at.sort_by(f64::total_cmp);
+    assert!(at.len() == 2 && (at[0] + 20.).abs() < 0.05 && (at[1] - 20.).abs() < 0.05, "{at:?}");
+    r.cad().doc.set_visible(first, false);
+    commands::offer_sketches(r.cad());
+    assert_eq!(offered(&mut r), 1);
+}
+
+/// Zoom to Fit centers the part, not the origin its sketch is drawn from.
+#[test] fn zoom_to_fit_centers_a_part_far_from_the_origin() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    {
+        let s = r.cad().active_sketch_mut().unwrap();
+        let p: Vec<_> = [(300., 200.), (340., 200.), (340., 220.), (300., 220.)].iter().map(|(x, y)| s.add_point(DVec2::new(*x, *y))).collect();
+        for i in 0..4 { s.add_line(p[i], p[(i + 1) % 4], false); }
+        s.add_line(ORIGIN, p[0], true);
+    }
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    let depth = { let (a, b) = r.cad().out.bbox.unwrap(); b.z - a.z };
+    let near = |r: &mut Rig, why: &str| {
+        let (t, _) = crate::part_mode::scene_fit(r.cad(), Quat::IDENTITY, Vec2::new(1000., 800.)).unwrap();
+        assert!(t.distance(Vec3::new(320., 210., depth as f32 * 0.5)) < 1e-2, "{why}: {t}");
+    };
+    near(&mut r, "the sketch used up");
+    let id = r.cad().doc.features[0].id;
+    r.cad().doc.set_visible(id, true);
+    near(&mut r, "the sketch shown");
+    commands::start_sketch(r.cad(), PlaneRef::Std(StdPlane::Front), AfterSketch::None);
+    r.step();
+    near(&mut r, "in a new sketch");
+}

@@ -200,6 +200,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     if !platform::WEB && item(ui, "AI Access (MCP)...") {
                         cad.mcp_open = true;
                     }
+                    crate::profiles::menu(ui, cad);
                     if item(ui, "Options...") {
                         crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                     }

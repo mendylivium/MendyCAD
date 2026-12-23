@@ -4,6 +4,7 @@ use bevy_egui::egui::{self, Color32, RichText, Stroke, vec2};
 use mendy_document::units::{Length, Mass, SYSTEMS, Units};
 
 use crate::prefs::{self, Back, DEFAULT, Prefs, SCHEMES};
+use crate::profiles::{self, Profile, Profiles};
 use crate::state::Cad;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,21 +50,140 @@ pub struct Draft {
     color: [f32; 3],
     /// The plugin's theme chosen, when theme is 2.
     custom: String,
+    /// The user profiles; the options of the one chosen are `p` and `custom`.
+    profiles: Profiles,
+    /// As they are kept.
+    kept: Profiles,
+    /// A name being typed: of a new profile, or of the one chosen.
+    naming: Option<(bool, String)>,
+}
+
+impl Draft {
+    fn new(cad: &Cad, page: Page) -> Draft {
+        let mut p = prefs::get();
+        p.reverse_wheel = cad.reverse_wheel;
+        let profiles = profiles::load();
+        Draft { page, p, before: p, units: cad.units(), color: cad.doc.color, custom: crate::theme::chosen(), kept: profiles.clone(), profiles, naming: None }
+    }
+
+    /// What was changed goes to the profile it was changed in.
+    fn put_back(&mut self) {
+        let x = &mut self.profiles.list[self.profiles.now];
+        (x.prefs, x.custom) = (self.p, self.custom.clone());
+    }
+
+    fn choose(&mut self, i: usize) {
+        self.put_back();
+        self.take(i);
+    }
+
+    fn take(&mut self, i: usize) {
+        self.profiles.now = i;
+        let x = self.profiles.active();
+        (self.p, self.custom) = (x.prefs, x.custom.clone());
+    }
+
+    /// The name typed: a new profile, with the options as they are here, or
+    /// another name for the one chosen.
+    fn name(&mut self) -> Result<(), &'static str> {
+        let Some((new, name)) = self.naming.clone() else { return Ok(()) };
+        if let Some(e) = self.profiles.problem(&name, (!new).then_some(self.profiles.now)) {
+            return Err(e);
+        }
+        let name = name.trim().to_string();
+        if new {
+            self.put_back();
+            let x = Profile { name, ..self.profiles.active().clone() };
+            self.profiles.list.push(x);
+            self.profiles.now = self.profiles.list.len() - 1;
+        } else {
+            let i = self.profiles.now;
+            self.profiles.list[i].name = name;
+        }
+        self.naming = None;
+        Ok(())
+    }
+
+    /// The one chosen is deleted; the one before it is chosen.
+    fn delete(&mut self) {
+        if self.profiles.list.len() > 1 {
+            self.profiles.list.remove(self.profiles.now);
+            self.take(self.profiles.now.saturating_sub(1));
+        }
+    }
 }
 
 pub fn open(cad: &mut Cad, page: Page) {
-    let mut p = prefs::get();
-    p.reverse_wheel = cad.reverse_wheel;
-    cad.options = Some(Box::new(Draft { page, p, before: p, units: cad.units(), color: cad.doc.color, custom: crate::theme::chosen() }));
+    cad.options = Some(Box::new(Draft::new(cad, page)));
+}
+
+/// Another profile from now on.
+pub fn switch(cad: &mut Cad, i: usize) {
+    let mut d = Draft::new(cad, Page::General);
+    if i < d.profiles.list.len() {
+        d.choose(i);
+        finish(cad, &d);
+        cad.set_status(format!("User profile: {}", d.profiles.active().name));
+    }
+}
+
+/// Whose options these are, over all pages.
+fn profile_row(ui: &mut egui::Ui, d: &mut Draft) {
+    ui.horizontal(|ui| {
+        ui.label("User profile");
+        if let Some((new, name)) = &mut d.naming {
+            let new = *new;
+            let r = ui.add(egui::TextEdit::singleline(name).desired_width(200.0).hint_text("Name"));
+            if ui.memory(|m| m.focused().is_none()) && !r.lost_focus() {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let (name, but) = (name.clone(), (!new).then_some(d.profiles.now));
+            let why = d.profiles.problem(&name, but);
+            let done = ui.add_enabled(why.is_none(), egui::Button::new(if new { "Create" } else { "Rename" })).clicked();
+            let back = ui.button("Back").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if back {
+                d.naming = None;
+            } else if done || enter {
+                let _ = d.name();
+            } else if let Some(w) = why.filter(|_| !name.trim().is_empty()) {
+                ui.label(RichText::new(w).weak());
+            }
+            return;
+        }
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("user_profile").width(200.0).selected_text(d.profiles.active().name.as_str()).show_ui(ui, |ui| {
+            for (i, p) in d.profiles.list.iter().enumerate() {
+                if ui.selectable_label(i == d.profiles.now, &p.name).clicked() {
+                    pick = Some(i);
+                }
+            }
+        });
+        if let Some(i) = pick.filter(|i| *i != d.profiles.now) {
+            d.choose(i);
+        }
+        if ui.button("New...").on_hover_text("Another profile, with the options as they are here to start from").clicked() {
+            d.naming = Some((true, String::new()));
+        }
+        if ui.button("Rename...").clicked() {
+            d.naming = Some((false, d.profiles.active().name.clone()));
+        }
+        if ui.add_enabled(d.profiles.list.len() > 1, egui::Button::new("Delete")).on_hover_text("Delete this profile and its options (kept if you Cancel)").clicked() {
+            d.delete();
+        }
+    })
+    .response
+    .on_hover_text("The System Options of each person who uses this computer. Tools > User Profile changes to another at any time. Printers, plugins and the AI assistant are the same for all of them.");
 }
 
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     let Some(mut d) = cad.options.take() else { return };
     let (mut shown, mut ok, mut cancel) = (true, false, false);
+    let naming = d.naming.is_some();
     let in_doc = DOCUMENT.iter().any(|x| x.0 == d.page);
     let name = SYSTEM.iter().chain(&DOCUMENT).find(|x| x.0 == d.page).map_or("", |x| x.1);
     let title = if in_doc { format!("Document Properties - {name}") } else { format!("System Options - {name}") };
-    let h = (ctx.content_rect().height() - 330.0).clamp(240.0, 430.0);
+    let h = (ctx.content_rect().height() - 365.0).clamp(240.0, 430.0);
     egui::Window::new(title).id(egui::Id::new("options")).default_pos(egui::pos2(300.0, 206.0)).open(&mut shown).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.set_width(640.0);
         ui.horizontal(|ui| {
@@ -76,6 +196,10 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             }
         });
         ui.separator();
+        if !in_doc && !crate::platform::WEB {
+            profile_row(ui, &mut d);
+            ui.separator();
+        }
         ui.allocate_ui_with_layout(vec2(640.0, h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.set_max_height(h);
             ui.allocate_ui_with_layout(vec2(150.0, h), egui::Layout::top_down_justified(egui::Align::Min), |ui| {
@@ -110,7 +234,8 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         });
     });
     let free = ctx.memory(|m| m.focused().is_none());
-    cancel |= free && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    // (Esc while a profile is named only ends that.)
+    cancel |= free && !naming && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if ok {
         finish(cad, &d);
     } else if shown && !cancel {
@@ -123,7 +248,13 @@ pub fn finish(cad: &mut Cad, d: &Draft) {
     if d.p.theme == 2 {
         crate::theme::choose(&d.custom);
     }
-    if let Err(e) = prefs::set(d.p) {
+    let mut profiles = d.profiles.clone();
+    let x = &mut profiles.list[profiles.now];
+    (x.prefs, x.custom) = (d.p, d.custom.clone());
+    // (Someone alone at the computer needs no file of them.)
+    let named = profiles.list.len() > 1 || d.kept.list.len() > 1 || profiles.active().name != d.kept.active().name;
+    let kept = if named && profiles != d.kept { profiles.save() } else { Ok(()) };
+    if let Err(e) = kept.and_then(|_| prefs::set(d.p)) {
         cad.set_status(format!("The options could not be saved: {e}"));
     }
     let (p, b) = (&d.p, &d.before);
@@ -543,5 +674,40 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
                 swatch(ui, "Color of the part", &mut d.color);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_profile_has_its_own_options() {
+        let mut cad = Cad::default();
+        let mut d = Draft::new(&cad, Page::General);
+        assert_eq!((d.profiles.list.len(), d.profiles.active().name.as_str()), (1, profiles::FIRST));
+        d.p.zoom_speed = 2.0;
+        // A new one starts with the options as they are.
+        d.naming = Some((true, " ana ".into()));
+        d.name().unwrap();
+        assert_eq!((d.profiles.active().name.as_str(), d.p.zoom_speed), ("ana", 2.0));
+        d.p.theme = 1;
+        d.p.style = 2;
+        d.choose(0);
+        assert_eq!((d.p.theme, d.p.style, d.p.zoom_speed), (0, 0, 2.0));
+        d.naming = Some((false, "ANA".into()));
+        assert!(d.name().is_err());
+        d.naming = Some((false, "Ben".into()));
+        d.name().unwrap();
+        assert_eq!(d.profiles.active().name, "Ben");
+        d.choose(1);
+        assert_eq!((d.p.theme, d.p.style), (1, 2));
+        // The view that is open follows the profile chosen.
+        finish(&mut cad, &d);
+        assert_eq!(cad.display, d.p.display());
+        d.delete();
+        assert_eq!((d.profiles.list.len(), d.profiles.active().name.as_str(), d.p.theme), (1, "Ben", 0));
+        d.delete();
+        assert_eq!(d.profiles.list.len(), 1);
     }
 }

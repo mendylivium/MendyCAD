@@ -46,6 +46,7 @@ pub mod prefs;
 mod prompt;
 pub mod print;
 pub mod prefs_ui;
+pub mod profiles;
 pub mod units;
 mod recent;
 mod remember;

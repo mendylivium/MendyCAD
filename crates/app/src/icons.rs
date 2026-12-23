@@ -101,6 +101,7 @@ pub enum Icon {
     Rib,
     Thread,
     Axis,
+    User,
     Curve,
     Measure,
     Section,
@@ -781,6 +782,11 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
                 let y = 0.2 + i as f32 * 0.15;
                 line(painter, r, (0.24, y + 0.06), (0.76, y - 0.04), Stroke::new(1.6, YELLOW));
             }
+        }
+        Icon::User => {
+            painter.add(Shape::circle_filled(p(r, 0.5, 0.3), r.width() * 0.19, YELLOW));
+            painter.add(Shape::circle_stroke(p(r, 0.5, 0.3), r.width() * 0.19, ink));
+            poly(painter, r, &[(0.12, 0.92), (0.16, 0.72), (0.32, 0.58), (0.68, 0.58), (0.84, 0.72), (0.88, 0.92)], BLUE, ink);
         }
         Icon::Axis => {
             line(painter, r, (0.1, 0.9), (0.9, 0.1), blue);

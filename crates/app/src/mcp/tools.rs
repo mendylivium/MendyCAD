@@ -545,6 +545,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             cad.checkpoint();
             cad.doc.set_visible(id, a["visible"].as_bool().unwrap_or(true));
+            commands::offer_sketches(cad);
             json!({ "ok": true, "name": name, "visible": cad.doc.visible(id) })
         }
         "suppress_feature" => {

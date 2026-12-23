@@ -130,7 +130,7 @@ were built through the MCP commands by the programs in
 | **Plugins** | Programs that add commands, such as the included Gear Generator; more from the plugin catalog under Options |
 | **AI assistant** | Chat beside the model: say what to build, and it does it. With Claude Code (your Claude subscription), or your own API key for Claude, ChatGPT, Gemini, OpenRouter or a local model (Ollama). Right-click a face, edge, feature or component to attach a comment for it; attach pictures and text files |
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access), with skills that teach them Mendy CAD |
-| **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, light or dark theme, floor grid and view cube, background, graphics, mouse, sketch and drawing defaults; type any unit anywhere (1in, 3/8", 2.5cm) |
+| **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, light or dark theme, floor grid and view cube, background, graphics, mouse, sketch and drawing defaults; a user profile for each person at the computer; type any unit anywhere (1in, 3/8", 2.5cm) |
 | **Import** | STEP, BREP, STL, OBJ and 3MF as solids; meshes converted into real faces (Convert Mesh); DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
 | **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings, in tabs; PDF and DXF of drawings; STEP, STL, OBJ, 3MF and IFC export, including one STL per body |
 | **Updates** | Click the version in the title bar to download and install a new one |

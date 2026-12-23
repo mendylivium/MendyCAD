@@ -559,7 +559,21 @@ fn shown_box(cad: &Cad) -> Option<(DVec3, DVec3)> {
     found
 }
 
-fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
+/// The box around what is drawn in a sketch. `part`: there is a part as well,
+/// which the centerlines from the origin, and what stands for the model and
+/// its planes in the sketch, must not draw the view away from.
+fn drawn_box(s: &mendy_document::sketch::Sketch, part: bool) -> Option<(DVec2, DVec2)> {
+    use mendy_document::sketch::EntityKind;
+    let around = |lines: bool| {
+        s.live_entities()
+            .filter(|(_, e)| e.reference.is_none() && e.plane.is_none() && (lines || !e.construction))
+            .flat_map(|(i, e)| if let EntityKind::Point { p } = e.kind { vec![s.p(p)] } else { mendy_document::sketch_ops::entity_samples(s, i) })
+            .fold(None, |b: Option<(DVec2, DVec2)>, p| Some(b.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p)))))
+    };
+    around(false).or_else(|| if part { None } else { around(true) })
+}
+
+pub(crate) fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     let mut any = false;
@@ -570,10 +584,16 @@ fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
         hi = hi.max(b);
         any = true;
     }
+    let part = any;
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if let FeatureKind::Sketch { sketch, .. } = &f.kind {
+            // Nor a sketch that is not drawn (one a feature has used up).
+            let edited = cad.sketch.as_ref().is_some_and(|s| s.feature == f.id);
+            if !edited && !crate::extra_ui::sketch_shown(cad, f.id) {
+                continue;
+            }
             let Some(frame) = cad.out.frames.get(&f.id) else { continue };
-            if let Some((a, b)) = sketch.bounds().filter(|(a, b)| a.is_finite() && b.is_finite()) {
+            if let Some((a, b)) = drawn_box(sketch, part).filter(|(a, b)| a.is_finite() && b.is_finite()) {
                 // While it is edited, its dimensions should show, too.
                 let (mut a, mut b) = (a, b);
                 if cad.sketch.as_ref().is_some_and(|s| s.feature == f.id) {

@@ -496,7 +496,7 @@ pub fn sync_meshes(
             }
         }
         if let Some(Sel::Face(f)) = cad.hover {
-            if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| matches!(s.tool, SketchTool::Convert | SketchTool::Offset)) {
+            if cad.mode() == Mode::Part || cad.sketch.as_ref().is_some_and(|s| matches!(s.tool, SketchTool::Select | SketchTool::Convert | SketchTool::Offset)) {
                 faces.push((f, rgba(crate::prefs::hover(), 0.35)));
             }
         }

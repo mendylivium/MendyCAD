@@ -674,9 +674,16 @@ pub fn sketch_input(
             _ => hover.or(model.map(|m| Sel::Edge(m.edge))),
         },
     };
+    // With nothing drawn there, the face of the model a click would select.
+    let face = match cursor {
+        Some(c) if sess.tool == SketchTool::Select && over && q.is_some() && sess.drag.is_none() && hover.is_none() && model.is_none() => crate::view::pick_face(&cad, &vi, c).map(|f| Sel::Face(f.0)),
+        _ => None,
+    };
+    let face = face.filter(|_| q.is_none_or(|q| crate::contours::areas(&mut cad, sess.feature).is_none_or(|a| a.at(q).is_none())));
+    let hover_shown = hover.or(face);
     // Off the view, what the tree points at (a feature) is the tree's to say.
     if over || hover.is_some() || !matches!(cad.hover, Some(Sel::Feature(_))) {
-        cad.hover = hover;
+        cad.hover = hover_shown;
     }
 
     // Arc sweep tracking.
@@ -1623,11 +1630,32 @@ pub fn take_selection(cad: &mut Cad, picked: &[Sel]) {
     let normal = cad.sketch.as_ref().map_or(DVec3::Z, |s| s.frame.normal());
     let flat = |f: &usize| cad.out.faces.get(*f).is_some_and(|f| f.planar && f.normal.dot(normal).abs() > 0.01);
     let faces: Vec<Sel> = picked.iter().copied().filter(|s| matches!(s, Sel::Face(f) if flat(f))).collect();
+    // Model edges: selected in a sketch, they are in it as what stands for them.
+    let edges: Vec<usize> = picked
+        .iter()
+        .filter_map(|s| match s {
+            Sel::Edge(e) => Some(*e),
+            Sel::SkEntity(e) => {
+                let e = &sk.entities[*e];
+                let from = e.converted.filter(|_| e.reference == Some(EdgeSpot::Edge))?;
+                cad.out.edges.iter().position(|x| x.edge_ref() == from)
+            }
+            _ => None,
+        })
+        .collect();
+    let all: Vec<Sel> = edges.iter().map(|e| Sel::Edge(*e)).chain(picked.iter().copied().filter(|s| matches!(s, Sel::Face(_)))).collect();
     let Some(s) = &mut cad.sketch else { return };
     match s.tool {
         SketchTool::Offset => {
             s.ts.offset_picks = ents;
             s.ts.offset_shapes = faces;
+            s.ts.offset_edges = edges;
+        }
+        // What was selected first is converted right away.
+        SketchTool::Convert if !all.is_empty() => {
+            s.ts.convert = all;
+            apply_convert(cad);
+            return;
         }
         SketchTool::Fillet | SketchTool::Chamfer => s.ts.corners = corners.into_iter().chain(pair).collect(),
         _ => return,
@@ -2627,8 +2655,15 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                     }
                 }
             } else {
-                // A click inside a closed contour selects the entities around it.
-                for e in contour_at(cad.active_sketch().unwrap(), q, px) {
+                // A click inside a closed contour selects the entities around it;
+                // elsewhere, the face of the model there.
+                let around = contour_at(cad.active_sketch().unwrap(), q, px);
+                if around.is_empty() {
+                    if let Some((f, _)) = crate::view::pick_face(cad, vi, cur) {
+                        cad.toggle_select(Sel::Face(f), additive);
+                    }
+                }
+                for e in around {
                     let e = Sel::SkEntity(e);
                     if !cad.selection.contains(&e) {
                         cad.selection.push(e);

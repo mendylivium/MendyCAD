@@ -1697,6 +1697,44 @@ pub fn apply_preview(cad: &mut Cad, o: PreviewOut) {
     }
 }
 
+/// In a sketch, the other sketches shown can be picked like model edges: to
+/// convert, snap and relate to (they are drawn as sketches, not as edges:
+/// `solid` is none).
+fn shown_lines(cad: &Cad) -> Vec<mendy_kernel::EdgeInfo> {
+    let Some((s, n)) = cad.sketch.as_ref().and_then(|s| Some((s, cad.doc.index_of(s.feature)? + 1))) else { return vec![] };
+    let lines = mendy_document::sketch_ops::sketch_edges(&cad.doc, &cad.out.frames, n, s.feature, false);
+    lines.into_iter().map(|p| mendy_kernel::EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }).collect()
+}
+
+/// A sketch was shown or hidden while another is edited: from now on it can,
+/// or cannot, be picked there. What a tool has picked already stays picked.
+pub fn offer_sketches(cad: &mut Cad) {
+    // (Else the rebuild that is due does it.)
+    if cad.sketch.is_none() || cad.needs_rebuild {
+        return;
+    }
+    let first = cad.out.edges.iter().position(|e| e.solid == usize::MAX).unwrap_or(cad.out.edges.len());
+    let old = cad.out.edges.split_off(first);
+    let new = shown_lines(cad);
+    let now = |i: usize| match i.checked_sub(first) {
+        None => Some(i),
+        Some(k) => old.get(k).and_then(|o| new.iter().position(|e| e.points == o.points)).map(|k| first + k),
+    };
+    let moved = |s: &mut Sel| match s {
+        Sel::Edge(e) => now(*e).map(|k| *e = k).is_some(),
+        _ => true,
+    };
+    if let Some(s) = cad.sketch.as_mut() {
+        s.ts.convert.retain_mut(moved);
+        s.ts.dim_picks.retain_mut(moved);
+        s.ts.offset_edges = s.ts.offset_edges.iter().filter_map(|e| now(*e)).collect();
+    }
+    cad.selection.retain_mut(moved);
+    cad.hover = None;
+    cad.out.edges.extend(new);
+    cad.out_changed();
+}
+
 /// Bring the model up to date with the document.
 pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     if cad.in_assembly() {
@@ -1769,14 +1807,9 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             cad.set_status(format!("{name} lost what it was built on. Rolled back to it: fix it, then Roll to End."));
         }
     }
-    // In a sketch, the other sketches shown can be picked like model edges:
-    // to convert, snap and relate to (they are drawn as sketches, not as
-    // edges: `solid` is none).
-    if let (Some(s), Some(n)) = (&cad.sketch, upto) {
-        let lines = mendy_document::sketch_ops::sketch_edges(&cad.doc, &out.frames, n, s.feature, false);
-        out.edges.extend(lines.into_iter().map(|p| mendy_kernel::EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }));
-    }
     cad.out = out;
+    let lines = shown_lines(cad);
+    cad.out.edges.extend(lines);
     cad.refresh_hidden();
     cad.out_changed();
     cad.needs_rebuild = false;

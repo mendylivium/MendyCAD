@@ -634,6 +634,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cad.mcp_open = true;
                         ui.close();
                     }
+                    crate::profiles::menu(ui, cad);
                     if crate::icons::menu_item(ui, "Options...").clicked() {
                         crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
                         ui.close();
@@ -2023,6 +2024,7 @@ fn show_hide(cad: &mut Cad, id: FeatureId) {
     }
     cad.selection.clear();
     cad.hover = None;
+    commands::offer_sketches(cad);
 }
 
 /// Solid Bodies / Surface Bodies folder: expands to the list of bodies.
