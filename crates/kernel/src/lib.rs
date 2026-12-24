@@ -802,6 +802,24 @@ impl Kernel {
         })
     }
 
+    /// Some bodies only, by their numbers (those of surfaces after the solid ones).
+    pub fn write_step_of<W: std::io::Write>(&self, bodies: &[usize], w: &mut W) -> Result<(), String> {
+        guarded(|| Solid::write_step(self.some(bodies)?, w).map_err(|e| format!("{e:?}")))
+    }
+
+    pub fn write_stl_of<W: std::io::Write>(&self, bodies: &[usize], w: &mut W) -> Result<(), String> {
+        guarded(|| {
+            let mesh = Solid::mesh(self.some(bodies)?, Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
+            mesh.write_stl(w).map_err(|e| format!("{e:?}"))
+        })
+    }
+
+    fn some(&self, bodies: &[usize]) -> Result<Vec<&Solid>, String> {
+        let all = self.last.all();
+        let v: Vec<&Solid> = bodies.iter().filter_map(|i| all.get(*i).copied()).collect();
+        if v.is_empty() { Err("There is no such body.".into()) } else { Ok(v) }
+    }
+
     /// One body only.
     pub fn write_stl_body<W: std::io::Write>(&self, body: usize, w: &mut W) -> Result<(), String> {
         guarded(|| {
@@ -823,9 +841,18 @@ impl Kernel {
     /// The same, with the face each triangle is of: its number in the
     /// body's faces, in their order.
     pub fn mesh_bodies_faces(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<(mendy_document::export::MeshBody, Vec<u32>)>, String> {
+        self.mesh_some(None, name)
+    }
+
+    /// The same of some bodies only, in the order of the model.
+    pub fn mesh_bodies_of(&self, bodies: &[usize], name: &dyn Fn(usize) -> String) -> Result<Vec<mendy_document::export::MeshBody>, String> {
+        Ok(self.mesh_some(Some(bodies), name)?.into_iter().map(|b| b.0).collect())
+    }
+
+    fn mesh_some(&self, only: Option<&[usize]>, name: &dyn Fn(usize) -> String) -> Result<Vec<(mendy_document::export::MeshBody, Vec<u32>)>, String> {
         guarded(|| {
             let mut out = vec![];
-            for (i, s) in self.last.body.iter().enumerate() {
+            for (i, s) in self.last.body.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o.contains(i))) {
                 let mesh = Solid::mesh([s], Tessellation { deflection_linear: 0.001, deflection_angular: 0.2, relative_linear: true }).map_err(|e| format!("{e:?}"))?;
                 let pts: Vec<DVec3> = mesh.vertices.iter().map(|p| d(*p)).collect();
                 let tris: Vec<[usize; 3]> = mesh.indices.chunks(3).filter(|c| c.len() == 3).map(|c| [c[0], c[1], c[2]]).collect();

@@ -31,7 +31,7 @@ pub struct SaveBodies {
     version: u64,
 }
 
-fn file_name(s: &str) -> String {
+pub fn file_name(s: &str) -> String {
     let s: String = s.chars().map(|c| if "/\\:*?\"<>|[]".contains(c) { '-' } else { c }).collect();
     s.trim().trim_end_matches('-').to_string()
 }

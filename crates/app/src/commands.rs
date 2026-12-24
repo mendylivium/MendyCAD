@@ -2051,28 +2051,46 @@ impl Format {
 
 /// The model written in one of the formats.
 pub fn export_bytes(cad: &Cad, kernel: &mendy_kernel::Kernel, f: Format) -> Result<Vec<u8>, String> {
+    export_bytes_of(cad, kernel, f, None)
+}
+
+/// The same of some bodies only, by their numbers.
+pub fn export_bytes_of(cad: &Cad, kernel: &mendy_kernel::Kernel, f: Format, only: Option<&[usize]>) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     match f {
-        Format::Step => kernel.write_step(&mut bytes)?,
-        Format::Stl => kernel.write_stl(&mut bytes)?,
+        Format::Step => match only {
+            Some(b) => kernel.write_step_of(b, &mut bytes)?,
+            None => kernel.write_step(&mut bytes)?,
+        },
+        Format::Stl => match only {
+            Some(b) => kernel.write_stl_of(b, &mut bytes)?,
+            None => kernel.write_stl(&mut bytes)?,
+        },
         Format::Obj | Format::ThreeMf => {
-            let bodies = kernel.mesh_bodies(&|i| cad.body_name(i))?;
+            let bodies = meshes_of(cad, kernel, only)?;
             bytes = if f == Format::Obj { mendy_document::export::obj(&bodies).into_bytes() } else { mendy_document::export::three_mf(&bodies) };
         }
-        Format::Ifc => bytes = ifc_text(cad, kernel)?.into_bytes(),
+        Format::Ifc => bytes = ifc_text(cad, kernel, only)?.into_bytes(),
     }
     Ok(bytes)
 }
 
+fn meshes_of(cad: &Cad, kernel: &mendy_kernel::Kernel, only: Option<&[usize]>) -> Result<Vec<mendy_document::export::MeshBody>, String> {
+    match only {
+        Some(b) => kernel.mesh_bodies_of(b, &|i| cad.body_name(i)),
+        None => kernel.mesh_bodies(&|i| cad.body_name(i)),
+    }
+}
+
 /// The model as IFC4, for Revit and other BIM programs: each body with the
 /// color and appearance most of its faces have.
-pub fn ifc_text(cad: &Cad, kernel: &mendy_kernel::Kernel) -> Result<String, String> {
+pub fn ifc_text(cad: &Cad, kernel: &mendy_kernel::Kernel, only: Option<&[usize]>) -> Result<String, String> {
     use mendy_document::export::{IfcBody, ifc};
-    let meshes = kernel.mesh_bodies(&|i| cad.body_name(i))?;
+    let meshes = meshes_of(cad, kernel, only)?;
     let bodies = meshes
         .into_iter()
-        .enumerate()
-        .map(|(i, mesh)| {
+        .zip((0..).filter(|i| only.is_none_or(|o| o.contains(i))))
+        .map(|(mesh, i)| {
             let mut count: Vec<(&mendy_document::looks::Appearance, usize)> = vec![];
             for f in (0..cad.out.faces.len()).filter(|f| cad.out.faces[*f].solid == i) {
                 if let Some(a) = cad.looks.of(f) {
@@ -2098,7 +2116,26 @@ pub fn export(cad: &mut Cad, kernel: &KernelRes, step: bool) {
 }
 
 pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
-    let step = format == Format::Step;
+    export_some(cad, kernel, format, None);
+}
+
+/// What the Export menu of a body asked for.
+pub fn export_asked(cad: &mut Cad, kernel: &KernelRes) {
+    if cad.export_req.is_some() && let Some((format, bodies)) = cad.export_req.take() {
+        export_some(cad, kernel, format, Some(bodies));
+    }
+}
+
+/// The name a file of the model gets, or of these bodies of it.
+pub fn export_name(cad: &Cad, only: Option<&[usize]>) -> String {
+    match only {
+        Some([b]) => crate::bodies::file_name(&format!("{}-{}", cad.doc.name, cad.body_name(*b))),
+        Some(b) => crate::bodies::file_name(&format!("{}-{} bodies", cad.doc.name, b.len())),
+        None => cad.doc.name.clone(),
+    }
+}
+
+fn export_some(cad: &mut Cad, kernel: &KernelRes, format: Format, only: Option<Vec<usize>>) {
     if wait_for_build(cad) {
         return;
     }
@@ -2106,7 +2143,7 @@ pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
         cad.set_status("Finish the current sketch or command before exporting.");
         return;
     }
-    let _ = step;
+    let file = export_name(cad, only.as_deref());
     let (name, ext) = match format {
         Format::Step => ("STEP AP214", "step"),
         Format::Stl => ("STL", "stl"),
@@ -2115,8 +2152,8 @@ pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
         Format::Ifc => ("IFC 4 (Revit, BIM)", "ifc"),
     };
     if platform::WEB {
-        let file = format!("{}.{ext}", cad.doc.name);
-        match export_bytes(cad, &kernel.0, format) {
+        let file = format!("{file}.{ext}");
+        match export_bytes_of(cad, &kernel.0, format, only.as_deref()) {
             Ok(bytes) => {
                 platform::download(&file, &bytes);
                 cad.set_status(format!("Downloaded {file}"));
@@ -2125,8 +2162,8 @@ pub fn export_as(cad: &mut Cad, kernel: &KernelRes, format: Format) {
         }
         return;
     }
-    let Some(p) = platform::save_path(name, ext, &cad.doc.name) else { return };
-    let r = export_bytes(cad, &kernel.0, format).and_then(|b| platform::write_atomic(&p, b).map_err(|e| e.to_string()));
+    let Some(p) = platform::save_path(name, ext, &file) else { return };
+    let r = export_bytes_of(cad, &kernel.0, format, only.as_deref()).and_then(|b| platform::write_atomic(&p, b).map_err(|e| e.to_string()));
     match r {
         Ok(()) => cad.set_status(format!("Exported {}", p.display())),
         Err(e) => cad.set_status(format!("Export failed: {e}")),

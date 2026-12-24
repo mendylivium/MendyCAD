@@ -275,6 +275,7 @@ pub fn ui_system(
     }
     crate::assembly::pack::windows(&ctx, &mut cad);
     context_menu(&ctx, &mut cad, &vi);
+    commands::export_asked(&mut cad, &kernel);
     crate::select::select_other(&ctx, &mut cad);
     crate::sketch3d::modify_window(&ctx, &mut cad);
 
@@ -2279,17 +2280,48 @@ pub fn export_menu(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
 /// "Post Process ▸" drawn like the other rows of a menu, with its arrow,
 /// in an egui menu and in the viewport's right-click popup alike.
 pub fn post_process_submenu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    popup_submenu(ui, Icon::Printer, "Post Process", add);
+}
+
+/// Export ▸ for some bodies of the part: these alone go into the file. True
+/// once chosen.
+pub fn export_bodies_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> bool {
+    use crate::icons::{Badge, menu_row};
+    use commands::Format;
+    let title = if bodies.len() > 1 { format!("Export Selected Bodies ({})", bodies.len()) } else { "Export Selected Body".into() };
+    let mut chosen = None;
+    popup_submenu(ui, Icon::Badged(&Icon::Save, Badge::Send), &title, |ui| {
+        for (icon, text, tip, format) in [
+            (Icon::Part, "STEP...", "Exact solids, for other CAD programs.", Format::Step),
+            (Icon::Body, "STL...", "For 3D printing and other programs.", Format::Stl),
+            (Icon::Printer, "3MF (3D printing)...", "", Format::ThreeMf),
+            (Icon::Appearance, "OBJ...", "", Format::Obj),
+            (Icon::Member, "IFC (Revit, BIM)...", "IFC 4 for Revit, ArchiCAD and other BIM programs.", Format::Ifc),
+        ] {
+            let r = menu_row(ui, Some(icon), true, text);
+            if (if tip.is_empty() { r } else { r.on_hover_text(tip) }).clicked() {
+                chosen = Some(format);
+                ui.close();
+            }
+        }
+    });
+    let Some(format) = chosen else { return false };
+    cad.export_req = Some((format, bodies.to_vec()));
+    true
+}
+
+/// A submenu in an egui menu and in the viewport's right-click popup alike.
+fn popup_submenu(ui: &mut egui::Ui, picture: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     use egui::containers::menu::{SubMenuButton, is_in_menu};
     if is_in_menu(ui) {
-        crate::icons::submenu(ui, Icon::Printer, "Post Process", add);
+        crate::icons::submenu(ui, picture, label, add);
         return;
     }
     let wide = ui.min_rect().width().max(150.0);
-    let label = "        Post Process";
-    let icon = |ui: &egui::Ui, r: ERect| crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(16.0, 16.0)), Icon::Printer, true);
+    let icon = |ui: &egui::Ui, r: ERect| crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(16.0, 16.0)), picture, true);
     // A popup of our own (not an egui menu): the submenu opens on hover and
     // stays while the mouse goes over to it.
-    let id = ui.id().with("post_process_sub");
+    let id = ui.id().with(("popup_submenu", label));
     let (rect, resp) = ui.allocate_exact_size(vec2(wide, 22.0), egui::Sense::click());
     let last: Option<ERect> = ui.data(|d| d.get_temp(id));
     let ptr = ui.ctx().pointer_hover_pos();
@@ -2359,6 +2391,12 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
     if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Save Body as Part...").clicked() {
         crate::bodies::start(cad, Some(group.clone()));
         ui.close();
+    }
+    if !cad.in_assembly() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) {
+        let solid: Vec<usize> = group.iter().copied().filter(|b| cad.out.bodies.get(*b).is_some_and(|x| !x.surface)).collect();
+        if export_bodies_menu(ui, cad, &solid) {
+            ui.close();
+        }
     }
     if cad.out.bodies.get(body).is_some_and(|b| !b.surface) {
         post_process_menu(ui, cad, &group);
@@ -6196,7 +6234,7 @@ fn named_views(ui: &mut egui::Ui, cad: &mut Cad, vi: &ViewInfo) {
 fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some((at, hit)) = cad.context_menu else { return };
     let mut close = false;
-    let mut chose_print = false;
+    let mut chose_sub = false;
     let resp = egui::Area::new("ctxmenu".into()).fixed_pos(to_pos(at)).order(egui::Order::Foreground).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_min_width(160.0);
@@ -6266,7 +6304,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                         }
                         // What is selected, when it is one of them.
                         let picked = selected_solids(cad);
-                        chose_print = post_process_menu(ui, cad, if picked.contains(&b) { &picked } else { std::slice::from_ref(&b) });
+                        chose_sub = post_process_menu(ui, cad, if picked.contains(&b) { &picked } else { std::slice::from_ref(&b) });
                     }
                 }
                 Some(Sel::Edge(e)) => {
@@ -6361,6 +6399,10 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 if cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Save Body as Part...") {
                     crate::bodies::start(cad, Some(vec![b]));
                 }
+                if !cad.in_assembly() && cad.out.bodies.get(b).is_some_and(|x| !x.surface) {
+                    let picked = selected_solids(cad);
+                    chose_sub |= export_bodies_menu(ui, cad, if picked.contains(&b) { &picked } else { std::slice::from_ref(&b) });
+                }
                 if item(ui, "Isolate") {
                     cad.isolate(&[b]);
                 }
@@ -6399,7 +6441,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     // A press in its submenu (another popup) is not outside.
     let in_submenu = |p: egui::Pos2| ctx.layer_id_at(p).is_some_and(|l| l != resp.response.layer_id && l.order == egui::Order::Foreground);
     let clicked_outside = ctx.input(|i| i.pointer.primary_pressed()) && ctx.pointer_latest_pos().is_some_and(|p| !resp.response.rect.contains(p) && !in_submenu(p));
-    if close || chose_print || clicked_outside {
+    if close || chose_sub || clicked_outside {
         cad.context_menu = None;
     }
 }

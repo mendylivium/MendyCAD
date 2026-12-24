@@ -261,3 +261,31 @@ fn projected_curve_ways() {
     let id = curve(&mut d, a, vec![], Projection { on_sketch: true, onto: Some(c), ..one });
     assert!(Kernel::new().rebuild(&d, None).errors[&id].contains("parallel"));
 }
+
+/// The underside of a plate between two walls, slid past one of them: nothing
+/// may stand out farther than the face goes (it stood out once more as far).
+#[test]
+fn a_plate_slid_past_a_thin_wall() {
+    let mut d = Document::new("channel");
+    let mut s = Sketch::new();
+    let at = [v(0., 0.), v(6., 0.), v(6., 40.), v(94., 40.), v(94., 0.), v(100., 0.), v(100., 46.), v(0., 46.)].map(|p| s.add_point(p));
+    for i in 0..8 {
+        s.add_line(at[i], at[(i + 1) % 8], false);
+    }
+    let s = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 30.0, ..Default::default() } });
+    let was = Kernel::new().rebuild(&d, None).volume;
+    for by in [20.0, 3.0] {
+        let mut d = d.clone();
+        let under = FaceRef { point: p(50., 40., 15.), normal: p(0., -1., 0.), radius: 0.0 };
+        d.add_feature(FeatureKind::Extra(mf(vec![under], FaceMove::Translate, 0.0, p(by, 0., 0.), None, 0.0)));
+        let o = Kernel::new().rebuild(&d, None);
+        if !o.errors.is_empty() {
+            // Better none than one that is wrong.
+            near(o.volume, was, 1e-3);
+            continue;
+        }
+        let far = o.mesh.positions.iter().map(|p| p[0]).fold(0.0, f32::max);
+        assert!(far as f64 <= 94.0 + by.max(6.0) + 1e-3, "{by}: out to {far}");
+    }
+}

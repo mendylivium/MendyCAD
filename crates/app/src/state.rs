@@ -840,6 +840,8 @@ pub struct Cad {
     pub asm: Option<Box<crate::assembly::Asm>>,
     /// Post Process ▸ 3D Printing asked for: what is printed.
     pub print_req: Option<Vec<crate::print::Source>>,
+    /// Export asked for in the menu of a body: the format, and which bodies.
+    pub export_req: Option<(crate::commands::Format, Vec<usize>)>,
     /// The window that asks which slicer it is opened in.
     pub slicer: Option<Box<crate::print::Ask>>,
     /// The areas of the sketch picked in Selected Contours, kept while it
@@ -1070,6 +1072,7 @@ impl Default for Cad {
             in_drawing: false,
             asm: None,
             print_req: None,
+            export_req: None,
             slicer: None,
             contour_areas: None,
             contour_hot: None,

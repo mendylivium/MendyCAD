@@ -803,9 +803,24 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
                 if ends.iter().all(|e| e.is_empty()) {
                     return Err("nothing of it ends in the open".into());
                 }
-                let far = ends.iter().flatten().map(|p| p.distance(go(*p))).fold(0.0, f64::max) * 1.5 + 0.1;
-                let out = |v: Vec<Solid>, boss: bool| v.into_iter().map(|s| drawn_out(s, &orig, boss, far)).collect::<Result<Vec<_>, String>>();
-                (out(added, true)?, out(removed, false)?)
+                // A hole well past them, or, where that runs into something,
+                // as far as they go out of their own place. A boss only where
+                // it comes away from the body, and no farther than that: its
+                // other end goes in deeper, but not out on the far side.
+                let gap = |(p, n): (DVec3, DVec3)| -n.dot(go(p) - p);
+                let all = |v: &[Solid], boss: bool| v.iter().flat_map(|s| end_triangles(s, &orig, boss)).collect::<Vec<_>>();
+                let (roots, mouths) = (all(&added, true), all(&removed, false));
+                if roots.iter().any(|e| gap(*e) < 1e-9 && !out.iter().any(|s| s.contains(k(go(e.0))))) {
+                    return Err("it comes out on the other side".into());
+                }
+                let far = mouths.iter().map(|(p, _)| p.distance(go(*p))).fold(0.0, f64::max) * 1.5 + 0.1;
+                let least = mouths.iter().map(|e| gap(*e).abs()).fold(0.0, f64::max) * 1.1 + 0.1;
+                let away = roots.iter().map(|e| gap(*e)).fold(0.0, f64::max) * 1.1 + 0.1;
+                let out = |v: &[Solid], boss: bool| {
+                    let long = |s: &Solid, far: f64| drawn_out(s.clone(), &orig, boss, far, &|e| !boss || gap(e) >= 1e-9);
+                    v.iter().map(|s| if boss { long(s, away) } else { long(s, far).or_else(|_| long(s, least.min(far))) }).collect::<Result<Vec<_>, String>>()
+                };
+                (out(&added, true)?, out(&removed, false)?)
             } else {
                 (added, removed)
             };
@@ -866,10 +881,10 @@ fn end_triangles(piece: &Solid, body: &Solid, boss: bool) -> Vec<(DVec3, DVec3)>
     all.into_iter().map(|(_, p, n)| (p + n * BESIDE, n)).filter(|(p, _)| body.contains(k(*p)) == boss).collect()
 }
 
-/// A piece with its open ends `far` farther out; not where something of the
+/// A piece with its open ends (those `which` says) `far` farther out; not where something of the
 /// body is in the way there (or, for a boss, where the body ends).
-fn drawn_out(piece: Solid, body: &Solid, boss: bool, far: f64) -> Result<Solid, String> {
-    let ends = ends_of(&piece, body, boss);
+fn drawn_out(piece: Solid, body: &Solid, boss: bool, far: f64, which: &dyn Fn((DVec3, DVec3)) -> bool) -> Result<Solid, String> {
+    let ends: Vec<DVec3> = end_triangles(&piece, body, boss).into_iter().filter(|e| which(*e)).map(|e| e.0).collect();
     let ids: Vec<u64> = piece
         .iter_face()
         .filter(|f| {
@@ -885,7 +900,7 @@ fn drawn_out(piece: Solid, body: &Solid, boss: bool, far: f64) -> Result<Solid, 
     let [long] = <[Solid; 1]>::try_from(made).map_err(|_| "its ends come apart".to_string())?;
     let shared: f64 = bodies_of(b(&long) * b(body))?.iter().map(|s| s.volume()).sum();
     let tol = 1e-6 * was.abs() + 1e-3;
-    if if boss { long.volume() - shared > was + tol } else { shared > tol } {
+    if if boss { long.volume() - shared > tol } else { shared > tol } {
         return Err("something is in the way".into());
     }
     Ok(long)

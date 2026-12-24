@@ -4002,3 +4002,39 @@ fn look_at_assemblies() {
     r.step();
     assert!(texts(&mut r).is_empty());
 }
+
+/// Export in the menu of a body: only that one goes into the file.
+#[test]
+fn one_body_exported() {
+    use commands::Format;
+    let mut r = Rig::new();
+    let mut doc = block_part();
+    doc.name = "Block".into();
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(50.0, 0.0), (60.0, 0.0), (60.0, 10.0), (50.0, 10.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    for i in 0..4 {
+        s.add_line(p[i], p[(i + 1) % 4], false);
+    }
+    let id = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    doc.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
+    r.cad().doc = doc;
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert_eq!(r.cad().out.bodies.len(), 2);
+    let small = (0..2).find(|b| r.cad().out.bodies[*b].center.x > 49.0).unwrap();
+    let (name, bodies) = (r.cad().body_name(small), [small]);
+    assert_eq!(commands::export_name(r.cad(), Some(&bodies)), format!("Block-{name}"));
+    assert_eq!(commands::export_name(r.cad(), Some(&[0, 1])), "Block-2 bodies");
+    let write = |f: Format, only: Option<&[usize]>| commands::export_bytes_of(r.0.get_resource::<Cad>().unwrap(), &r.0.get_non_send::<KernelRes>().unwrap().0, f, only).unwrap();
+    let count = |f: Format, only: Option<&[usize]>, what: &str| String::from_utf8_lossy(&write(f, only)).matches(what).count();
+    for (f, what) in [(Format::Step, "MANIFOLD_SOLID_BREP("), (Format::Obj, "\no "), (Format::Ifc, "IFCBUILDINGELEMENTPROXY(")] {
+        assert_eq!((count(f, None, what), count(f, Some(&bodies), what)), (2, 1), "{f:?}");
+    }
+    // Triangles of the small block alone: twelve of them, from x 50 to 60.
+    let stl = write(Format::Stl, Some(&bodies));
+    let number = |at: usize| f32::from_le_bytes(stl[at..at + 4].try_into().unwrap());
+    let n = u32::from_le_bytes(stl[80..84].try_into().unwrap()) as usize;
+    assert_eq!((n, stl.len()), (12, 84 + 12 * 50));
+    assert!((0..n * 3).all(|k| { let x = number(84 + (k / 3) * 50 + 12 + (k % 3) * 12); (49.99..=60.01).contains(&x) }));
+    assert!(write(Format::ThreeMf, Some(&bodies)).len() < write(Format::ThreeMf, None).len());
+}
