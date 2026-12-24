@@ -1371,6 +1371,11 @@ impl Kernel {
     }
 
     pub(crate) fn cut_bodies(&self, f: &Frame, hidden: &[bool]) -> Result<State, String> {
+        self.cut_pieces(f, hidden).map(|x| x.0)
+    }
+
+    /// The same, and which body each piece is of.
+    fn cut_pieces(&self, f: &Frame, hidden: &[bool]) -> Result<(State, Vec<usize>), String> {
         let mut size = 100.0f64;
         for s in &self.last.body {
             let [p, q] = s.bounding_box();
@@ -1380,14 +1385,15 @@ impl Kernel {
         let p = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)];
         let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(p[i], p[(i + 1) % 4])).collect(), holes: vec![] }, f, DVec3::ZERO)?;
         let half = Solid::extrude(&edges, k(f.normal() * size)).map_err(|e| format!("{e:?}"))?;
-        let mut body = vec![];
+        let (mut body, mut of) = (vec![], vec![]);
         for (i, s) in self.last.body.iter().enumerate() {
             if hidden.get(i).copied().unwrap_or(false) {
                 continue;
             }
             body.extend(bodies_of(b(s) - b(&half))?);
+            of.resize(body.len(), i);
         }
-        Ok(State { body, ..Default::default() })
+        Ok((State { body, ..Default::default() }, of))
     }
 
     pub(crate) fn cut_by_line(&self, right: DVec3, up: DVec3, line: &[DVec2], dir: DVec2, hidden: &[bool]) -> Result<State, String> {
@@ -1448,10 +1454,11 @@ impl Kernel {
     }
 
     /// The model cut by a plane: what lies on its negative side.
-    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
+    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<Cut, String> {
         guarded(|| {
-            let out = output(&self.cut_bodies(f, hidden)?);
-            Ok((out.mesh, out.edges))
+            let (state, of) = self.cut_pieces(f, hidden)?;
+            let out = output(&state);
+            Ok(Cut { mesh: out.mesh, edges: out.edges, faces: out.faces, of })
         })
     }
 

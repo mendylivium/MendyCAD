@@ -736,6 +736,12 @@ impl Material for Veil {
     }
 }
 
+/// Is it dark behind the model? Faint lines are light there.
+pub fn dark_view(cad: &Cad) -> bool {
+    let (a, b) = back_colors(cad);
+    ((Vec3::from(a) + Vec3::from(b)) * 0.5).dot(Vec3::new(0.2126, 0.7152, 0.0722)) <= 0.45
+}
+
 /// The colors behind the model.
 pub fn back_colors(cad: &Cad) -> ([f32; 3], [f32; 3]) {
     let (s, p) = (scene_of(cad), crate::prefs::get());

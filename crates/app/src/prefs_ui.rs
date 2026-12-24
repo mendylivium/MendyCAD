@@ -295,7 +295,7 @@ fn reset(d: &mut Draft) {
         }
         Page::Display => {
             (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality);
-            (p.floor_grid, p.view_cube) = (n.floor_grid, n.view_cube);
+            (p.floor_grid, p.view_cube, p.section_rest, p.section_hatch) = (n.floor_grid, n.view_cube, n.section_rest, n.section_hatch);
             (p.profile, p.max_fps, p.light_moving, p.cache) = (n.profile, n.max_fps, n.light_moving, n.cache);
         }
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.dims, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.dims, n.part),
@@ -517,8 +517,11 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             ui.checkbox(&mut p.relations, "Sketch relations");
             ui.checkbox(&mut p.origin, "Origin");
             ui.checkbox(&mut p.triad, "Reference triad");
-            ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid on the plane of the sketch being drawn, or of the last one; with no sketch yet, the Front Plane (XY)");
+            ui.checkbox(&mut p.floor_grid, "Floor grid").on_hover_text("A grid under the model, with the axes in their colors; while a sketch is open it lies on the plane of the sketch");
             ui.checkbox(&mut p.view_cube, "View cube").on_hover_text("A cube with the axes in the lower left of the view, in place of the triad; click a face to look at it");
+            head(ui, "Section View");
+            ui.checkbox(&mut p.section_rest, "Show the part cut away").on_hover_text("What the section plane takes off is still seen, faintly");
+            ui.checkbox(&mut p.section_hatch, "Hatch the cut faces");
             head(ui, "Performance");
             performance(ui, p);
             head(ui, "Graphics");

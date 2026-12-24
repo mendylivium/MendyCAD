@@ -5300,7 +5300,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let (x, y) = (f.x.normalize(), f.y.normalize());
         let corner = |u: f64, v: f64| to_pos(vi.to_screen_d(c + x * (u * half) + y * (v * half)));
         let rim = Color32::from_rgb(70, 110, 190);
-        painter.add(egui::Shape::convex_polygon(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], Color32::from_rgba_unmultiplied(110, 150, 220, 40), Stroke::new(1.2, rim)));
+        painter.add(egui::Shape::convex_polygon(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], Color32::from_rgba_unmultiplied(110, 150, 220, 14), Stroke::new(1.4, rim)));
         let (a, b) = (vi.to_screen_d(c), vi.to_screen_d(c + f.normal() * (half * 0.5)));
         let u = (b - a).normalize_or_zero();
         let col = if s.hot { Color32::from_rgb(255, 140, 0) } else { Color32::from_rgb(40, 90, 200) };
@@ -5564,6 +5564,9 @@ fn hide_show(ui: &mut egui::Ui, cad: &mut Cad, word: &str) {
     menu_check(ui, &mut cad.show_planes, Icon::Plane, &format!("{word}Planes"));
     menu_check(ui, &mut cad.show_ref_planes, Icon::Badged(&Icon::Plane, Badge::Plus), &format!("{word}Created Planes"));
     crate::prefs::show_items(ui, word);
+    if cad.eval.section.is_some() {
+        crate::prefs::section_items(ui);
+    }
     menu_check(ui, &mut cad.show_relations, Icon::Relations, &format!("{word}Sketch Relations"));
     crate::dim_tags::menu(ui, cad, &format!("{word}Feature Dimensions"));
 }
@@ -5578,6 +5581,13 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 }
                 if icon_button(ui, Icon::Section, 20.0, None, cad.eval.section.is_some(), true, "Section View").clicked() {
                     cad.eval.toggle_section();
+                }
+                if cad.eval.section.is_some() {
+                    let mut p = crate::prefs::get();
+                    if icon_button(ui, Icon::Badged(&Icon::Section, crate::icons::Badge::Eye), 20.0, None, p.section_rest, true, "Show the Part Cut Away").clicked() {
+                        p.section_rest = !p.section_rest;
+                        let _ = crate::prefs::set(p);
+                    }
                 }
                 if icon_button(ui, Icon::PrevView, 20.0, None, false, true, "Previous View").clicked() {
                     cad.view_requests.push(ViewRequest::Previous);

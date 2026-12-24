@@ -3893,3 +3893,33 @@ fn look_at_assemblies() {
     r.step();
     near(&mut r, "in a new sketch");
 }
+
+/// A sketch selected in the tree shows its dimensions with their numbers, a
+/// feature its own and those of its sketch; changed there, the model follows.
+#[test] fn a_selected_sketch_shows_its_dimensions() {
+    let mut r = Rig::new();
+    r.block();
+    let (sketch, boss) = (r.cad().doc.features[0].id, r.cad().doc.features[1].id);
+    r.cad().selection.clear();
+    r.cad().home = false;
+    let texts = |r: &mut Rig| { let mut v: Vec<String> = crate::dim_tags::shown_now(r.cad()).into_iter().map(|x| x.1).collect(); v.sort(); v };
+    assert!(texts(&mut r).is_empty());
+    r.cad().hover = Some(Sel::Feature(sketch));
+    assert_eq!(texts(&mut r), ["20", "40"]);
+    r.cad().hover = None;
+    r.cad().selection = vec![Sel::Feature(sketch)];
+    assert_eq!(texts(&mut r), ["20", "40"]);
+    r.cad().selection = vec![Sel::Feature(boss)];
+    assert_eq!(texts(&mut r), ["10", "20", "40"]);
+    let key = crate::dim_tags::shown_now(r.cad()).into_iter().find(|x| x.1 == "40").unwrap().0;
+    let d = r.cad().doc.dims().into_iter().find(|d| d.key == key).unwrap();
+    assert!(crate::drawing::ui::set_dimension(r.cad(), &d, "50"));
+    r.step();
+    r.vol(10000.);
+    assert!(r.cad().is_selected(Sel::Feature(boss)), "what is selected stays so");
+    assert_eq!(texts(&mut r), ["10", "20", "50"]);
+    // Not over a sketch that is edited.
+    commands::edit_sketch(r.cad(), sketch);
+    r.step();
+    assert!(texts(&mut r).is_empty());
+}

@@ -41,6 +41,17 @@ pub struct FaceInfo {
     pub solid: usize,
 }
 
+/// The model on one side of a plane, to be looked at.
+#[derive(Clone, Default)]
+pub struct Cut {
+    pub mesh: RenderMesh,
+    pub edges: Vec<EdgeInfo>,
+    /// Its faces: `solid` counts the pieces.
+    pub faces: Vec<FaceInfo>,
+    /// Which body of the model each piece is of.
+    pub of: Vec<usize>,
+}
+
 impl FaceInfo {
     /// A cylinder or cone, for a plane to be tangent to or go through.
     pub fn round(&self) -> Option<mendy_document::planes::PlaneGeo> {

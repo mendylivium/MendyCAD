@@ -1,6 +1,6 @@
-//! Annotations ▸ Show Feature Dimensions: the dimensions of all the features
-//! of the part, on the model. A double click on one changes it, without its
-//! sketch or feature being opened.
+//! The dimensions of a sketch or feature selected in the tree, on the model;
+//! with Annotations ▸ Show Feature Dimensions, those of all the features. A
+//! click on one changes it, without its sketch or feature being opened.
 
 use bevy::math::DVec3;
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
@@ -46,15 +46,37 @@ pub struct Tags {
     pub hot: Option<DimKey>,
     pub edit: Option<Editing>,
     /// What the list was made for, and the list.
-    made: Option<(u64, u64, usize, usize, mendy_document::units::Units)>,
+    made: Option<(u64, u64, usize, usize, mendy_document::units::Units, Option<Vec<FeatureId>>)>,
     list: Vec<Tag>,
 }
 
-/// All of them, of the features built.
-fn all(cad: &Cad) -> Vec<Tag> {
+/// Whose dimensions are shown, if not those of all: what is selected in the
+/// tree, a feature with its sketch, and (`also`) the sketch pointed at.
+fn chosen(cad: &Cad, also: bool) -> Option<Vec<FeatureId>> {
+    if cad.tags.on {
+        return None;
+    }
+    let mut out: Vec<FeatureId> = vec![];
+    let mut put = |id: FeatureId| if !out.contains(&id) { out.push(id) };
+    for s in &cad.selection {
+        if let Sel::Feature(id) = s {
+            put(*id);
+            if let Some(k) = cad.doc.get(*id).and_then(|f| f.kind.sketch_input()) {
+                put(k);
+            }
+        }
+    }
+    if let Some(Sel::Feature(id)) = cad.hover.filter(|h| also && matches!(h, Sel::Feature(id) if cad.doc.sketch(*id).is_some())) {
+        put(id);
+    }
+    Some(out)
+}
+
+/// All of them, of the features built; or of these only.
+fn all(cad: &Cad, only: Option<&[FeatureId]>) -> Vec<Tag> {
     let mut out = vec![];
     let numbers = cad.doc.dims();
-    for f in cad.doc.features.iter().take(cad.doc.active_len()).filter(|f| !f.suppressed) {
+    for f in cad.doc.features.iter().take(cad.doc.active_len()).filter(|f| !f.suppressed && only.is_none_or(|o| o.contains(&f.id))) {
         let sum = |key: DimKey, t: String| if cad.doc.link(key).is_some() { format!("Σ {t}") } else { t };
         if let Some(sk) = cad.doc.sketch(f.id) {
             let Some(frame) = cad.out.frames.get(&f.id) else { continue };
@@ -107,7 +129,7 @@ fn depth(cad: &Cad, sketch: FeatureId, cut: bool, p: &ExtrudeParams) -> Option<(
 
 /// Can they be shown now? (Not over a sketch or a feature being edited.)
 fn wanted(cad: &Cad) -> bool {
-    cad.tags.on && cad.sketch.is_none() && cad.pm.is_none() && !cad.in_assembly() && !cad.in_drawing && !cad.home
+    (cad.tags.on || cad.tags.edit.is_some() || cad.selection.iter().chain(&cad.hover).any(|s| matches!(s, Sel::Feature(_)))) && cad.sketch.is_none() && cad.pm.is_none() && !cad.in_assembly() && !cad.in_drawing && !cad.home
 }
 
 pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Cad, vi: &ViewInfo) {
@@ -116,9 +138,10 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
         cad.tags.edit = None;
         return;
     }
-    let now = (cad.edits, cad.shape_version, cad.undo.len(), cad.redo.len(), crate::units::now());
+    let only = chosen(cad, true);
+    let now = (cad.edits, cad.shape_version, cad.undo.len(), cad.redo.len(), crate::units::now(), only);
     if cad.tags.made.as_ref() != Some(&now) {
-        cad.tags.list = all(cad);
+        cad.tags.list = all(cad, now.5.as_deref());
         cad.tags.made = Some(now);
     }
     let list = std::mem::take(&mut cad.tags.list);
@@ -143,6 +166,13 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
             At::Flat { text, lines: l, arrows: a } => {
                 lines.extend(l.iter().map(|l| [s(l.0), s(l.1)]));
                 arrows.extend(a.iter().map(|(p, d)| { let q = s(*p); (q, (s(*p + *d) - q).normalized()) }));
+                // No room between them: the arrows come from outside.
+                if let [(a, u), (b, w)] = arrows[..] {
+                    if u.dot(w) < -0.99 && a.distance(b) < 40.0 && !t.text.contains('Ø') {
+                        lines.extend([[a, a + u * 18.0], [b, b + w * 18.0]]);
+                        arrows = vec![(a, -u), (b, -w)];
+                    }
+                }
                 (s(*text), 0)
             }
             At::Along(a, b) => {
@@ -182,10 +212,12 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
         }
         places.push((i, Rect::from_center_size(at, size), g, lines, arrows));
     }
-    let hot = mouse.and_then(|m| places.iter().rposition(|p| p.1.contains(m)));
+    // (Those of a sketch only pointed at go as soon as the pointer is on them.)
+    let stay = chosen(cad, false);
+    let hot = mouse.and_then(|m| places.iter().rposition(|p| p.1.contains(m) && stay.as_ref().is_none_or(|s| s.contains(&list[p.0].key.feature))));
     for (n, (i, r, g, lines, arrows)) in places.iter().enumerate() {
         let t = &list[*i];
-        let col = if hot == Some(n) { lit } else if cad.is_selected(Sel::Feature(t.key.feature)) { picked } else { plain };
+        let col = if hot == Some(n) { lit } else if cad.tags.on && cad.is_selected(Sel::Feature(t.key.feature)) { picked } else { plain };
         let kp = crate::theme::keep(painter, vp);
         for l in lines {
             kp.line_segment(*l, Stroke::new(1.0, col));
@@ -208,11 +240,15 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
         let b = Rect::from_min_size(r.left_bottom() + vec2(0.0, 4.0), g.size() + vec2(8.0, 4.0));
         painter.rect(b, 2.0, Color32::from_rgb(255, 255, 225), Stroke::new(1.0, Color32::from_rgb(170, 170, 150)), egui::StrokeKind::Inside);
         painter.galley(b.min + vec2(4.0, 2.0), g, Color32::BLACK);
-        let (once, twice, more) = ctx.input(|i| (i.pointer.primary_clicked(), i.pointer.button_double_clicked(egui::PointerButton::Primary), i.modifiers.ctrl || i.modifiers.shift));
-        if twice {
-            open(cad, key, r.right_bottom());
-        } else if once {
-            cad.toggle_select(Sel::Feature(key.feature), more);
+        let (once, more) = ctx.input(|i| (i.pointer.primary_clicked(), i.modifiers.ctrl || i.modifiers.shift));
+        if once {
+            // (Where only those of what is selected are shown, it stays so.)
+            if cad.tags.on {
+                cad.toggle_select(Sel::Feature(key.feature), more);
+            }
+            if !more && cad.tags.edit.as_ref().is_none_or(|e| e.key != key) {
+                open(cad, key, r.right_bottom());
+            }
         }
     }
     cad.tags.list = list;
@@ -289,7 +325,7 @@ fn editor(ctx: &egui::Context, vp: Rect, cad: &mut Cad) {
 /// The row of the tree, and what it can do.
 pub fn row(ui: &mut egui::Ui, cad: &mut Cad) {
     let r = crate::ui::tree_row(ui, crate::icons::Icon::Folder, "Annotations", 14.0, false, false, !cad.tags.on, false);
-    let tip = if cad.tags.on { "The dimensions of the part are shown: double-click one to change it. Double-click here to hide them." } else { "Double-click to show the dimensions of all the features on the model." };
+    let tip = if cad.tags.on { "The dimensions of the part are shown: click one to change it. Double-click here to hide them." } else { "Double-click to show the dimensions of all the features on the model." };
     let r = r.on_hover_text(tip);
     if r.double_clicked() {
         cad.tags.on = !cad.tags.on;
@@ -306,3 +342,12 @@ pub fn menu(ui: &mut egui::Ui, cad: &mut Cad, text: &str) -> bool {
     crate::icons::menu_check(ui, &mut cad.tags.on, crate::icons::Icon::SmartDim, text).changed()
 }
 
+
+/// What is shown now, as text (for the tests).
+#[cfg(test)]
+pub fn shown_now(cad: &Cad) -> Vec<(DimKey, String)> {
+    if !wanted(cad) {
+        return vec![];
+    }
+    all(cad, chosen(cad, true).as_deref()).into_iter().map(|t| (t.key, t.text)).collect()
+}

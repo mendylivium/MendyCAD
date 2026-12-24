@@ -424,8 +424,15 @@ pub fn navigate(
         // Keep the edges just in front of their faces in both projections.
         let bias = if cam.eye.is_some() { -0.0003 } else { -0.00001 };
         gizmos.config_mut::<DefaultGizmoConfigGroup>().0.depth_bias = bias;
-        // The grid on a face being sketched on, likewise.
+    }
+    // The grid on a face being sketched on, likewise; as a floor it is behind
+    // the shadow that lies on it.
+    let bias = if cam.eye.is_some() { 0.0003 } else { 0.00001 } * if cad.sketch.is_some() { -1.0 } else { 1.0 };
+    if gizmos.config::<crate::view_aids::FloorGrid>().0.depth_bias != bias {
         gizmos.config_mut::<crate::view_aids::FloorGrid>().0.depth_bias = bias;
+        // (Its axes over its other lines, which hide them even where they have
+        // all but faded out.)
+        gizmos.config_mut::<crate::view_aids::FloorAxes>().0.depth_bias = bias - bias.abs() * 0.4;
     }
     tf.translation = cam.target - cam.forward() * cam.eye.unwrap_or(BACKOFF);
     tf.rotation = cam.rot;

@@ -18,7 +18,7 @@ mod loft;
 mod sweep;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
-pub use mendy_kernel_types::{BodyInfo, BuildOutput, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality};
+pub use mendy_kernel_types::{BodyInfo, BuildOutput, Cut, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality};
 use mendy_kernel_types::{cache_budget, image_quality, polyline_mid};
 use mendy_document::profile::{self, Region, Seg};
 use mendy_document::sketch::{EdgeSpot, EntityKind, Sketch};

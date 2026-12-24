@@ -211,7 +211,8 @@ fn near(a: f64, b: f64, tol: f64) { assert!((a - b).abs() < tol, "{a} vs {b}") }
     let c = k.interference().unwrap();
     assert_eq!(c.len(), 1);
     near(c[0].volume, 1000., 1e-3);
-    let (m, e) = k.section(&StdPlane::Right.frame(), &[]).unwrap();
+    let c = k.section(&StdPlane::Right.frame(), &[]).unwrap();
+    let (m, e) = (c.mesh, c.edges);
     assert!(!e.is_empty() && m.positions.iter().all(|p| p[0] < 1e-3));
     assert!(k.check().is_empty());
     assert!(o.times.len() == 4);

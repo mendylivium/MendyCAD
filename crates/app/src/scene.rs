@@ -186,10 +186,13 @@ pub fn sync_edges(cad: Res<Cad>, store: Res<GizmoConfigStore>, mut lines: ResMut
     like_edges(&mut g, &store);
     let kept = kept_edges(&cad);
     let col = crate::prefs::edge();
+    let (hatch, dark) = (crate::prefs::get().section_hatch, crate::looks::dark_view(&cad));
+    // On a dark background dark lines so faint would not be seen.
+    let faint = if dark { Color::srgba(0.85, 0.88, 0.94, 0.22) } else { col.with_alpha(0.28) };
     let k = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (cad.uid, cad.out_version, kept, cad.eval.version, cad.eval.section.is_some(), &cad.hidden).hash(&mut h);
+        (cad.uid, cad.out_version, kept, cad.eval.version, cad.eval.section.is_some(), hatch, dark, &cad.hidden).hash(&mut h);
         col.to_srgba().to_f32_array().map(f32::to_bits).hash(&mut h);
         h.finish()
     };
@@ -199,9 +202,19 @@ pub fn sync_edges(cad: Res<Cad>, store: Res<GizmoConfigStore>, mut lines: ResMut
     *key = k;
     let mut a = GizmoAsset::new();
     if kept {
-        let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
+        let cut = cad.eval.section.as_ref().map(|s| s.cut.edges.as_slice());
         for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
             a.linestrip(e.points.iter().map(|p| p.as_vec3()), col);
+        }
+    }
+    if let Some(s) = &cad.eval.section {
+        if hatch {
+            for ([p, q], dark) in &s.hatch {
+                a.line(*p, *q, if *dark { Color::srgba(0.75, 0.78, 0.84, 0.4) } else { col.with_alpha(0.55) });
+            }
+        }
+        for e in s.rest.iter().flat_map(|r| &r.0.edges) {
+            a.linestrip(e.points.iter().map(|p| p.as_vec3()), faint);
         }
     }
     if let Some(mut x) = lines.get_mut(&g.handle) {
@@ -393,6 +406,19 @@ pub(crate) fn indexed_colored(m: &RenderMesh, tris: Option<&[usize]>, colors: &[
     Some(mesh)
 }
 
+/// A mesh with a color for each triangle, or none of its own.
+fn colored(m: &RenderMesh, colors: &[[f32; 4]]) -> Mesh {
+    if colors.is_empty() || colors.len() != m.tri_face.len() {
+        return to_bevy_mesh(m, None, None);
+    }
+    indexed_colored(m, None, colors).unwrap_or_else(|| {
+        let all: Vec<usize> = (0..colors.len()).collect();
+        let mut mesh = to_bevy_mesh(m, Some(&all), None);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.iter().flat_map(|c| [*c; 3]).collect::<Vec<[f32; 4]>>());
+        mesh
+    })
+}
+
 fn rgba(c: Color, a: f32) -> [f32; 4] {
     let s = c.to_srgba();
     // Vertex colors are linear.
@@ -425,7 +451,7 @@ pub fn sync_meshes(
                 });
                 let colors = if cad.eval.tri_colors.is_empty() { &cad.tint } else { &cad.eval.tri_colors };
                 *m = non_empty(if let Some(s) = &cad.eval.section {
-                    to_bevy_mesh(&s.mesh, None, None)
+                    colored(&s.cut.mesh, &s.colors)
                 } else if !colors.is_empty() && colors.len() == cad.out.mesh.tri_face.len() {
                     match indexed_colored(&cad.out.mesh, shown.as_deref(), colors) {
                         Some(mesh) => mesh,
@@ -444,15 +470,23 @@ pub fn sync_meshes(
         // The transparent ones on their own, faint.
         let see = cad.see_through.contains(&true);
             if let Some(mut g) = ghost.single().ok().and_then(|g| meshes.get_mut(&g.0)) {
-                let faces = &cad.out.mesh.tri_face;
-                let tris: Vec<usize> = if see && cad.eval.section.is_none() { (0..faces.len()).filter(|t| cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_see_through(f.solid) && !cad.body_hidden(f.solid))).collect() } else { vec![] };
-                let tint = |t: usize| cad.tint.get(t).copied().unwrap_or([0.6, 0.6, 0.6, 1.0]);
-                let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
-                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| {
-                    let c = tint(*t);
-                    [[c[0], c[1], c[2], 0.15]; 3]
-                }).collect::<Vec<[f32; 4]>>());
-                *g = non_empty(mesh);
+                *g = non_empty(if let Some((rest, colors)) = cad.eval.section.as_ref().and_then(|s| s.rest.as_ref()) {
+                    // What a section takes off.
+                    let c = cad.doc.color;
+                    let one = Color::srgb(c[0], c[1], c[2]).to_linear();
+                    let faint: Vec<[f32; 4]> = (0..rest.mesh.tri_face.len()).map(|t| colors.get(t).copied().unwrap_or([one.red, one.green, one.blue, 1.0])).map(|c| [c[0], c[1], c[2], 0.07]).collect();
+                    colored(&rest.mesh, &faint)
+                } else {
+                    let faces = &cad.out.mesh.tri_face;
+                    let tris: Vec<usize> = if see && cad.eval.section.is_none() { (0..faces.len()).filter(|t| cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_see_through(f.solid) && !cad.body_hidden(f.solid))).collect() } else { vec![] };
+                    let tint = |t: usize| cad.tint.get(t).copied().unwrap_or([0.6, 0.6, 0.6, 1.0]);
+                    let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| {
+                        let c = tint(*t);
+                        [[c[0], c[1], c[2], 0.15]; 3]
+                    }).collect::<Vec<[f32; 4]>>());
+                    mesh
+                });
             }
         }
         let shown = matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some();
@@ -757,7 +791,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     let edge_col = crate::prefs::edge();
     // Model edges
     if cad.display != DisplayStyle::Shaded {
-        let cut = cad.eval.section.as_ref().map(|s| s.edges.as_slice());
+        let cut = cad.eval.section.as_ref().map(|s| s.cut.edges.as_slice());
         for e in cut.unwrap_or(&cad.out.edges).iter().filter(|e| cut.is_some() || !cad.body_hidden(e.solid) && e.solid != usize::MAX) {
             let pts = e.points.iter().map(|p| p.as_vec3());
             // The lines themselves are kept on the GPU (`sync_edges`).
@@ -1125,12 +1159,14 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             ov.linestrip(pts, c);
         }
     }
-    if active || cad.sketch.is_none() {
+    // (Those of another one that is selected are drawn with their numbers, to
+    // be changed there: dim_tags.)
+    if active {
         for (ci, c) in sk.live_constraints() {
-            if !c.kind.is_dimension() || (!active && lit.is_none()) {
+            if !c.kind.is_dimension() {
                 continue;
             }
-            let col = if active && (cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci))) {
+            let col = if cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci)) {
                 if cad.is_selected(Sel::SkConstraint(ci)) { crate::prefs::select() } else { crate::prefs::hover() }
             } else if sk.report.bad_constraints.contains(&ci) {
                 crate::prefs::over()

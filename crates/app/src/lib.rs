@@ -117,6 +117,7 @@ pub fn run() {
         .add_plugins(EguiPlugin::default())
         .init_gizmo_group::<scene::Overlay>()
         .init_gizmo_group::<view_aids::FloorGrid>()
+        .init_gizmo_group::<view_aids::FloorAxes>()
         .init_gizmo_group::<scene::Dashed>()
         .init_gizmo_group::<scene::Behind>()
         .init_gizmo_group::<scene::Dims>()
@@ -238,7 +239,10 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
     }
     let Ok(h) = q.single() else { return };
     // Analysis colors must not be tinted.
-    let plain = cad.eval.tri_colors.is_empty() && (cad.tint.is_empty() || cad.eval.section.is_some());
+    let plain = match &cad.eval.section {
+        Some(s) => s.colors.is_empty(),
+        None => cad.eval.tri_colors.is_empty() && cad.tint.is_empty(),
+    };
     let [r, g, b] = if plain { cad.doc.color } else { [1.0; 3] };
     if let Some(mut m) = mats.get_mut(&h.0) {
         let c = Color::srgb(r, g, b);

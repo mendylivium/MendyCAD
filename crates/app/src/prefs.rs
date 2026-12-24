@@ -34,6 +34,10 @@ pub struct Prefs {
     pub origin: bool,
     /// A grid on the plane one sketches on (`view_aids::grid_plane`).
     pub floor_grid: bool,
+    /// Section View: what is cut away is still seen, faintly.
+    pub section_rest: bool,
+    /// Section View: the faces of the cut are hatched.
+    pub section_hatch: bool,
     /// A cube in the corner that shows and turns the view.
     pub view_cube: bool,
     pub antialias: bool,
@@ -112,6 +116,8 @@ pub const DEFAULT: Prefs = Prefs {
     triad: true,
     origin: true,
     floor_grid: false,
+    section_rest: true,
+    section_hatch: true,
     view_cube: false,
     antialias: true,
     edge_width: 1.4,
@@ -308,6 +314,17 @@ pub fn show_items(ui: &mut bevy_egui::egui::Ui, word: &str) {
     }
 }
 
+/// Section View: is what is cut away seen, and the cut hatched?
+pub fn section_items(ui: &mut bevy_egui::egui::Ui) {
+    let mut p = get();
+    use crate::icons::{Badge, Icon, menu_check};
+    let a = menu_check(ui, &mut p.section_rest, Icon::Badged(&Icon::Section, Badge::Eye), "Section: Part Cut Away").changed();
+    let b = menu_check(ui, &mut p.section_hatch, Icon::Section, "Section: Hatching").changed();
+    if a || b {
+        let _ = set(p);
+    }
+}
+
 /// The origin hides and shows from its row in the tree, too.
 pub fn origin_menu(ui: &mut bevy_egui::egui::Ui) {
     let mut p = get();
@@ -377,6 +394,7 @@ pub fn apply(
     }
     gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width = p.edge_width;
     gizmos.config_mut::<crate::view_aids::FloorGrid>().0.line.width = 1.0;
+    gizmos.config_mut::<crate::view_aids::FloorAxes>().0.line.width = 1.7;
     gizmos.config_mut::<crate::scene::Overlay>().0.line.width = p.sketch_width;
     gizmos.config_mut::<crate::scene::Dashed>().0.line.width = p.sketch_width * 0.75;
     gizmos.config_mut::<crate::scene::Behind>().0.line.width = p.sketch_width * 0.7;

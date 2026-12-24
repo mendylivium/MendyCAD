@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use crate::extra::{BodyProps, Clash, Difference, Gap, Progress};
 use crate::sheet::Flat;
-use crate::{BuildOutput, EdgeInfo, Engine, FaceInfo, RenderMesh, engine};
+use crate::{BuildOutput, Cut, Engine, FaceInfo, RenderMesh, engine};
 
 /// The solids put together under one key of an assembly.
 type Leaves = Vec<(Arc<Document>, Pose, bool)>;
@@ -393,7 +393,7 @@ impl Kernel {
         if self.own { self.ours.plane_curves(f) } else { self.occt.plane_curves(f) }
     }
 
-    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<(RenderMesh, Vec<EdgeInfo>), String> {
+    pub fn section(&self, f: &Frame, hidden: &[bool]) -> Result<Cut, String> {
         if self.own { self.ours.section(f, hidden) } else { self.occt.section(f, hidden) }
     }
 

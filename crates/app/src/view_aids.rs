@@ -15,6 +15,10 @@ use crate::view::ViewInfo;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct FloorGrid;
 
+/// The two axes of the floor grid and the marks on them: a little wider.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct FloorAxes;
+
 /// Fewest pixels between the finest lines, where they have faded out.
 const FINEST_PX: f32 = 8.0;
 
@@ -57,11 +61,18 @@ fn grid_fade(d: f32, start: f32, end: f32) -> f32 {
     }
 }
 
-/// The plane the grid lies on: the sketch's while one is open, else the
-/// Top Plane, as a floor. Its origin, the two ways its lines run, and its
-/// normal.
+/// The plane the grid lies on: the sketch's while one is open, else a floor
+/// right under the model, level with the Top Plane (on it while there is no
+/// model). Its origin, the two ways its lines run, and its normal.
 fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
-    let f = cad.sketch.as_ref().map_or_else(|| mendy_document::StdPlane::Top.frame(), |s| s.frame);
+    let floor = || {
+        let f = mendy_document::StdPlane::Top.frame();
+        // (Where the shadow lies, see `looks::shadow`: a hair lower than what
+        // stands on it.)
+        let low = cad.out.bbox.map_or(0.0, |(lo, hi)| lo.y - (hi.y - lo.y).max(lo.distance(hi) * 0.02) * 0.0021);
+        mendy_document::Frame { origin: bevy::math::DVec3::new(0.0, low, 0.0), ..f }
+    };
+    let f = cad.sketch.as_ref().map_or_else(floor, |s| s.frame);
     let (x, y) = (f.x.as_vec3().normalize_or_zero(), f.y.as_vec3().normalize_or_zero());
     let n = x.cross(y).normalize_or_zero();
     if n != Vec3::ZERO {
@@ -70,12 +81,33 @@ fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
     (Vec3::ZERO, Vec3::X, Vec3::NEG_Z, Vec3::Y)
 }
 
+/// The color of an axis of the grid: of the triad's axis it runs along, and
+/// on a plane at a slant red across and green up.
+fn axis_color(d: Vec3, across: bool, light: bool) -> Vec3 {
+    let c = if d.x.abs() > 0.999 {
+        [0.86, 0.22, 0.20]
+    } else if d.y.abs() > 0.999 {
+        [0.20, 0.66, 0.25]
+    } else if d.z.abs() > 0.999 {
+        [0.22, 0.42, 0.95]
+    } else if across {
+        [0.86, 0.22, 0.20]
+    } else {
+        [0.20, 0.66, 0.25]
+    };
+    // (Lighter where the background is dark.)
+    let c = Vec3::from(c);
+    if light { c * 0.9 } else { c.lerp(Vec3::ONE, 0.22) }
+}
+
 /// The floor grid, around what is looked at, as in other CAD programs:
 /// cells of a power of ten of millimeters with finer cells in them, which
 /// grow into the main cells as one zooms in. It lies on the plane of the
 /// sketch (`grid_plane`), square to the sketch's origin. Its lines are a
-/// shade off the background, and it fades out away from the middle.
-pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
+/// shade off the background, and it fades out away from the middle. The two
+/// lines through its origin are axes: in color, with a mark at each line that
+/// crosses them.
+pub fn floor_grid(mut g: Gizmos<FloorGrid>, mut axes: Gizmos<FloorAxes>, vi: Res<ViewInfo>, cad: Res<Cad>) {
     let p = crate::prefs::get();
     if !p.floor_grid || cad.home || vi.viewport.width() < 2.0 {
         return;
@@ -95,13 +127,12 @@ pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
     let mid = if facing.abs() > 0.15 { vi.target + fwd * (-height / facing).clamp(-reach, reach) } else { vi.target };
     let mid = mid - n * (mid - origin).dot(n);
     // A shade off the background: darker on a light one, lighter on a dark.
-    let bg = (Vec3::from(p.top) + Vec3::from(p.bottom)) * 0.5;
-    let light = bg.dot(Vec3::new(0.2126, 0.7152, 0.0722)) > 0.45;
+    let light = !crate::looks::dark_view(&cad);
     let ink = if light { Vec3::new(0.10, 0.14, 0.22) } else { Vec3::new(0.86, 0.89, 0.95) };
     let (minor_a, major_a) = if light { (0.16, 0.32) } else { (0.12, 0.25) };
     let (step, t) = grid_level(px);
     // Lines along one way, spaced along the other, from the plane's origin.
-    for (dir, off) in [(ax, ay), (ay, ax)] {
+    for (dir, off, across) in [(ax, ay, true), (ay, ax, false)] {
         let c0 = (mid - origin).dot(off);
         let along0 = (mid - origin).dot(dir);
         let (first, last) = (((c0 - end) / step).ceil() as i64, ((c0 + end) / step).floor() as i64);
@@ -110,7 +141,9 @@ pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
         }
         for k in first..=last {
             let (w, m) = grid_weight(k, t);
-            let a = w * (minor_a + (major_a - minor_a) * m);
+            let axis = k == 0;
+            let a = if axis { 0.85 } else { w * (minor_a + (major_a - minor_a) * m) };
+            let ink = if axis { axis_color(dir, across, light) } else { ink };
             // From the middle, across the lines.
             let c = k as f32 * step - c0;
             let half = (end * end - c * c).max(0.0).sqrt();
@@ -135,7 +168,24 @@ pub fn floor_grid(mut g: Gizmos<FloorGrid>, vi: Res<ViewInfo>, cad: Res<Cad>) {
                 pts.push(at(solid, a));
             }
             pts.extend(rim.iter().map(|&(u, a)| at(u, a)));
+            if axis {
+                axes.linestrip_gradient(pts);
+                continue;
+            }
             g.linestrip_gradient(pts);
+            // Marks on the other axis, where this line crosses it.
+            let far = ((k as f32 * step - c0).powi(2) + along0 * along0).sqrt();
+            let fade = grid_fade(far, start, end);
+            // (Not those that have all but faded out, nor over the axis itself:
+            // it would be broken there.)
+            if w * fade > 0.12 {
+                let half = px * (4.0 + 4.0 * m);
+                let at = origin + off * (k as f32 * step);
+                let c = axis_color(off, !across, light);
+                for side in [dir, -dir] {
+                    axes.line(at + side * px, at + side * half, Color::srgba(c.x, c.y, c.z, 0.85 * w * fade));
+                }
+            }
         }
     }
 }
