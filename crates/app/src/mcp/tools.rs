@@ -571,7 +571,13 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             let (id, old) = (f.id, f.kind.clone());
             let mut v = serde_json::to_value(&old).map_err(|e| e.to_string())?;
             merge(&mut v, &a["changes"]);
-            let kind: FeatureKind = serde_json::from_value(v).map_err(|e| format!("These parameters do not fit: {e}"))?;
+            let mut kind: FeatureKind = serde_json::from_value(v).map_err(|e| format!("These parameters do not fit: {e}"))?;
+            // Other pieces of a split, by number: not where the ones before were.
+            if let (FeatureKind::Split { remove, marks, .. }, FeatureKind::Split { remove: was, .. }) = (&mut kind, &old) {
+                if remove != was {
+                    marks.clear();
+                }
+            }
             if std::mem::discriminant(&kind) != std::mem::discriminant(&old) {
                 return Err("A feature cannot become one of another kind.".into());
             }

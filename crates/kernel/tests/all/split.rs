@@ -20,7 +20,7 @@ fn block() -> Document {
 }
 fn split(d: &mut Document, pts: &[(f64, f64)], closed: bool, remove: Vec<usize>) -> FeatureId {
     let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: sketch_of(pts, closed) });
-    d.add_feature(FeatureKind::Split { tool: SplitTool::Sketch(s), remove })
+    d.add_feature(FeatureKind::Split { tool: SplitTool::Sketch(s), remove, marks: vec![] })
 }
 #[track_caller]
 fn check(d: &Document, bodies: usize, volume: f64) {
@@ -42,8 +42,31 @@ const ZIGZAG: [(f64, f64); 4] = [(-5., -15.), (-5., 0.), (5., 0.), (5., 15.)];
     assert_eq!(v, vec![2000., 6000.]);
 }
 #[test] fn closed_contour() { let mut d = block(); split(&mut d, &[(-5., -5.), (5., -5.), (5., 5.), (-5., 5.)], true, vec![]); check(&d, 2, 8000.); }
-#[test] fn plane() { let mut d = block(); d.add_feature(FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Std(StdPlane::Right)), remove: vec![] }); check(&d, 2, 8000.); }
-#[test] fn removed_body_is_gone() { let mut d = block(); d.add_feature(FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Std(StdPlane::Right)), remove: vec![0] }); check(&d, 1, 4000.); }
+#[test] fn plane() { let mut d = block(); d.add_feature(FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Std(StdPlane::Right)), remove: vec![], marks: vec![] }); check(&d, 2, 8000.); }
+#[test] fn removed_body_is_gone() { let mut d = block(); d.add_feature(FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Std(StdPlane::Right)), remove: vec![0], marks: vec![] }); check(&d, 1, 4000.); }
+/// The numbers of the pieces may change: what is discarded is found by where
+/// it was.
+#[test] fn the_same_piece_goes_whatever_its_number() {
+    for side in [-1.0, 1.0] {
+        let mut d = block();
+        let id = split(&mut d, &[(10., -15.), (10., 15.)], false, vec![]);
+        let o = Kernel::new().rebuild(&d, None);
+        let n = o.split[&id].iter().position(|p| (p.0.x - 10.0) * side > 0.0).unwrap();
+        let set = |d: &mut Document, n: usize| if let FeatureKind::Split { remove, .. } = &mut d.get_mut(id).unwrap().kind { *remove = vec![n]; };
+        set(&mut d, n);
+        let left = Kernel::new().rebuild(&d, None).volume;
+        assert!((left - if side > 0.0 { 6000.0 } else { 2000.0 }).abs() < 0.01, "{left}");
+        d.note_split(&o.split);
+        let noted = d.clone();
+        d.note_split(&o.split);
+        assert!(d == noted && !serde_json::to_string(&d).unwrap().contains("\"marks\":[]"));
+        // Numbered the other way round (as by another kernel).
+        set(&mut d, 1 - n);
+        assert_eq!(Kernel::new().rebuild(&d, None).volume, left);
+        d.note_split(&o.split);
+        assert!(d == noted);
+    }
+}
 #[test] fn cut_and_boss_keep_bodies_apart() {
     let mut d = block();
     split(&mut d, &ZIGZAG, false, vec![]);

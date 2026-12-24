@@ -11,6 +11,7 @@ mod compact;
 mod config_ui;
 mod contours;
 mod cursor;
+mod cut;
 mod dim_tags;
 mod history;
 mod donate;

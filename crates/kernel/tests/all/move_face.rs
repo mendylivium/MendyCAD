@@ -113,6 +113,58 @@ fn rotate_turns_a_hole_about_an_axis() {
     near(c.y, 20. * a.sin() + 10. * a.cos(), 1e-6);
 }
 
+/// A hole through a plate leans, and still goes through it: it is not left
+/// closed by a skin where the flat ends of what filled it leaned as well.
+#[test]
+fn a_leaning_hole_stays_open() {
+    let mut d = block(true);
+    let a = 10f64.to_radians();
+    d.add_feature(FeatureKind::Extra(mf(vec![hole_face()], FaceMove::Rotate, 0.0, DVec3::ZERO, Some(AxisRef::Std(StdAxis::X)), 10.0)));
+    let o = out(&d);
+    near(o.volume, 8000. - PI * 9. * 10. / a.cos(), 1e-3);
+    assert_eq!((o.solid_count, o.faces.len()), (1, 7));
+}
+
+/// The inside of a pipe leans, farther than its wall is thick: it comes out
+/// on one side, and the ends stay open.
+#[test]
+fn the_inside_of_a_pipe_leans() {
+    let (big, small, long, a) = (20.0f64, 19.0f64, 60.0f64, 2f64.to_radians());
+    let mut d = Document::new("pipe");
+    let mut s = Sketch::new();
+    for r in [big, small] {
+        let center = s.add_point(v(0., 0.));
+        s.add_entity(EntityKind::Circle { center, radius: r }, false);
+    }
+    let s = d.add_feature(FeatureKind::Sketch { plane: front(), sketch: s });
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: long, ..Default::default() } });
+    let inside = FaceRef { point: p(0., 0., long / 2.), normal: DVec3::ZERO, radius: small };
+    d.add_feature(FeatureKind::Extra(mf(vec![inside], FaceMove::Rotate, 0.0, DVec3::ZERO, Some(AxisRef::Std(StdAxis::X)), 2.0)));
+    let o = Kernel::new().rebuild(&d, None);
+    if !o.errors.is_empty() {
+        // Better none than one that is wrong.
+        near(o.volume, PI * (big * big - small * small) * long, 1e-3);
+        return;
+    }
+    // What is left at each height, by strips.
+    let (n, m) = (400, 2000);
+    let want: f64 = (0..n)
+        .map(|i| {
+            let z = (i as f64 + 0.5) / n as f64 * long;
+            let shift = z * a.tan();
+            let hole: f64 = (0..m)
+                .map(|j| {
+                    let x = small * ((j as f64 + 0.5) / m as f64 * 2.0 - 1.0);
+                    let (h, g) = ((small * small - x * x).sqrt() / a.cos(), (big * big - x * x).sqrt());
+                    ((shift + h).min(g) - (shift - h).max(-g)).max(0.0) * 2.0 * small / m as f64
+                })
+                .sum();
+            (PI * big * big - hole) * long / n as f64
+        })
+        .sum();
+    near(o.volume, want, want * 1e-3);
+}
+
 #[test]
 fn move_face_explains_what_it_cannot_do() {
     // No axis to turn about.

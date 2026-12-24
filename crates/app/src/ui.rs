@@ -3923,7 +3923,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 num_field(ui, "Origin Z", &mut origin.z, 0.5, -1e6..=1e6, "mm");
             });
         }
-        FeatureKind::Split { tool, remove } => {
+        FeatureKind::Split { tool, remove, marks } => {
             group_opt(ui, "Trim Tools", |ui| {
                 let items = match tool {
                     SplitTool::Sketch(NO_SKETCH) => vec![],
@@ -3943,6 +3943,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         if !keep {
                             remove.push(i);
                         }
+                        // (Noted anew once it is built.)
+                        marks.clear();
                     }
                 }
             });

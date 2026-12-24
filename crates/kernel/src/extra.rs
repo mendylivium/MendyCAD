@@ -772,6 +772,10 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
             None => s.translate(k(delta)),
         })
     };
+    let go = |p: DVec3| match turn {
+        Some((o, d)) => o + glam::DQuat::from_axis_angle(d.normalize(), if reverse { -angle_deg } else { angle_deg }.to_radians()) * (p - o),
+        None => p + delta,
+    };
     for (i, ids) in per {
         // Face ids belong to this very shape: not to a copy of it.
         let gap = |_| {
@@ -781,7 +785,9 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
         // What the faces made, taken away and put back moved. With `whole`
         // the piece carried must go all into the material (or all out of it):
         // one that also bounds what stays open would leave slivers behind.
-        let carry = |healed: Vec<Solid>, whole: bool| -> Result<Vec<Solid>, String> {
+        // `long`: and drawn out where they end in the open (or in the body, a
+        // boss), as a hole through a plate must still go through it leaning.
+        let carry = |healed: Vec<Solid>, whole: bool, long: bool| -> Result<Vec<Solid>, String> {
             let mut added = vec![orig.clone()];
             apply_op(&mut added, &healed, Op::Cut)?;
             let mut removed = healed.clone();
@@ -792,6 +798,17 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
             let added: Vec<Solid> = added.into_iter().filter(|s| s.volume().abs() > 1e-6).collect();
             let removed: Vec<Solid> = removed.into_iter().filter(|s| s.volume().abs() > 1e-6).collect();
             let want = want + sum(&added) - sum(&removed);
+            let ends = [(&added, true), (&removed, false)].map(|(v, boss)| v.iter().flat_map(|s| ends_of(s, &orig, boss)).collect::<Vec<_>>());
+            let (added, removed) = if long {
+                if ends.iter().all(|e| e.is_empty()) {
+                    return Err("nothing of it ends in the open".into());
+                }
+                let far = ends.iter().flatten().map(|p| p.distance(go(*p))).fold(0.0, f64::max) * 1.5 + 0.1;
+                let out = |v: Vec<Solid>, boss: bool| v.into_iter().map(|s| drawn_out(s, &orig, boss, far)).collect::<Result<Vec<_>, String>>();
+                (out(added, true)?, out(removed, false)?)
+            } else {
+                (added, removed)
+            };
             let added: Vec<Solid> = added.into_iter().map(place).collect::<Result<_, _>>()?;
             let removed: Vec<Solid> = removed.into_iter().map(place).collect::<Result<_, _>>()?;
             apply_op(&mut out, &added, Op::Add)?;
@@ -801,14 +818,77 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
             if whole && (sum(&out) - want).abs() > 1e-6 * want.abs() + 1e-3 {
                 return Err("The faces cannot be moved this way: what they bound would not go along whole.".into());
             }
+            // A hole that was open there is open still, not closed by a skin;
+            // and a boss stands on the body still, with no gap under it.
+            let holds = |p: DVec3| out.iter().any(|s| s.contains(k(p)));
+            if ends[0].iter().any(|p| !holds(go(*p))) || ends[1].iter().any(|p| holds(go(*p))) {
+                return Err("The faces cannot be moved this way: what they bound would come off, or be closed up.".into());
+            }
             Ok(out)
         };
-        let out = carry(state.body[i].heal_faces(&ids).map_err(gap)?, false)?;
+        let out = {
+            let healed = state.body[i].heal_faces(&ids).map_err(gap)?;
+            carry(healed.clone(), false, false).or_else(|e| carry(healed, false, true).map_err(|_| e))?
+        };
         let mut out = out.into_iter();
         state.body[i] = out.next().ok_or("Moving the faces left no solid.")?;
         state.body.extend(out);
     }
     Ok(())
+}
+
+/// How far beside a face it is asked what is there.
+const BESIDE: f64 = 0.01;
+
+/// The places just outside a piece (the filling of a hole, or a boss) where it
+/// ends in the open, a boss in the body: not at its walls.
+fn ends_of(piece: &Solid, body: &Solid, boss: bool) -> Vec<DVec3> {
+    end_triangles(piece, body, boss).into_iter().map(|x| x.0).collect()
+}
+
+/// The same, and the way out there.
+fn end_triangles(piece: &Solid, body: &Solid, boss: bool) -> Vec<(DVec3, DVec3)> {
+    let Ok(m) = super::mesh_of(&[piece], &super::faces_of([piece].into_iter())) else { return vec![] };
+    let at = |i: u32| { let p = m.positions[i as usize]; DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) };
+    let mut all: Vec<(f64, DVec3, DVec3)> = m
+        .indices
+        .chunks_exact(3)
+        .filter_map(|t| {
+            let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+            let n = (b - a).cross(c - a);
+            Some((n.length(), (a + b + c) / 3.0, n.try_normalize()?))
+        })
+        .collect();
+    // (The largest of them tell enough.)
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.truncate(400);
+    // (Its walls lie on the body's own faces: there it is the other way round.)
+    all.into_iter().map(|(_, p, n)| (p + n * BESIDE, n)).filter(|(p, _)| body.contains(k(*p)) == boss).collect()
+}
+
+/// A piece with its open ends `far` farther out; not where something of the
+/// body is in the way there (or, for a boss, where the body ends).
+fn drawn_out(piece: Solid, body: &Solid, boss: bool, far: f64) -> Result<Solid, String> {
+    let ends = ends_of(&piece, body, boss);
+    let ids: Vec<u64> = piece
+        .iter_face()
+        .filter(|f| {
+            ends.iter().any(|p| d(f.project(k(*p)).0).distance(*p) < BESIDE * 1.01)
+        })
+        .map(|f| f.id())
+        .collect();
+    if ids.is_empty() {
+        return Ok(piece);
+    }
+    let was = piece.volume();
+    let made = piece.offset_faces(&ids, far).map_err(msg)?;
+    let [long] = <[Solid; 1]>::try_from(made).map_err(|_| "its ends come apart".to_string())?;
+    let shared: f64 = bodies_of(b(&long) * b(body))?.iter().map(|s| s.volume()).sum();
+    let tol = 1e-6 * was.abs() + 1e-3;
+    if if boss { long.volume() - shared > was + tol } else { shared > tol } {
+        return Err("something is in the way".into());
+    }
+    Ok(long)
 }
 
 fn msg(e: impl std::fmt::Debug) -> String {

@@ -799,8 +799,14 @@ pub enum FeatureKind {
     },
     /// Move bodies, or make `count` copies, each one step further.
     CopyBody { bodies: Vec<BodyMark>, copy: bool, count: u32, delta: DVec3, origin: DVec3, angles_deg: DVec3 },
-    /// Cut bodies apart; `remove` lists the resulting bodies to discard.
-    Split { tool: SplitTool, remove: Vec<usize> },
+    /// Cut bodies apart; `remove` lists the resulting bodies to discard, and
+    /// `marks` which those were: their order is not always the same.
+    Split {
+        tool: SplitTool,
+        remove: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        marks: Vec<BodyMark>,
+    },
     Hole { sketch: FeatureId, params: HoleParams },
     Mirror {
         features: Vec<FeatureId>,
@@ -975,6 +981,23 @@ impl Scope {
 pub fn mark_gap(m: &BodyMark, center: DVec3, volume: f64) -> Option<f64> {
     let ratio = volume / m.volume;
     (0.5..2.0).contains(&ratio).then(|| center.distance(m.center) + ratio.ln().abs())
+}
+
+/// Which of the pieces of a Split (center and volume of each) are discarded:
+/// those at the marks, or by number where there are none for them.
+pub fn discarded(remove: &[usize], marks: &[BodyMark], pieces: &[(DVec3, f64)]) -> Vec<usize> {
+    let mut out: Vec<usize> = vec![];
+    if marks.len() == remove.len() {
+        for m in marks {
+            let near = (0..pieces.len()).filter(|i| !out.contains(i)).filter_map(|i| Some((i, mark_gap(m, pieces[i].0, pieces[i].1)?)));
+            out.extend(near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0));
+        }
+    }
+    if out.len() != remove.len() {
+        out = remove.to_vec();
+    }
+    out.sort();
+    out
 }
 
 /// Recognises a body again after a rebuild.
@@ -1243,6 +1266,24 @@ impl Document {
         self.shown.retain(|s| s.0 != id);
         if self.visible(id) != on {
             self.shown.push((id, on));
+        }
+    }
+
+    /// The pieces each Split came to, as they were just built: what it
+    /// discards is noted by where it is as well (`discarded`).
+    pub fn note_split(&mut self, split: &HashMap<FeatureId, Vec<(DVec3, f64)>>) {
+        for f in &mut self.features {
+            let (FeatureKind::Split { remove, marks, .. }, Some(pieces)) = (&mut f.kind, split.get(&f.id)) else { continue };
+            let gone = discarded(remove, marks, pieces);
+            if gone.is_empty() || gone.iter().any(|i| *i >= pieces.len()) {
+                continue;
+            }
+            let now: Vec<BodyMark> = gone.iter().map(|i| BodyMark { center: pieces[*i].0, volume: pieces[*i].1, surface: false }).collect();
+            // (Not for the last digits of a number.)
+            let same = marks.len() == now.len() && marks.iter().zip(&now).all(|(a, b)| a.center.distance(b.center) < 1e-6 && (a.volume - b.volume).abs() < 1e-6 * b.volume.abs());
+            if !same || *remove != gone {
+                (*remove, *marks) = (gone, now);
+            }
         }
     }
 

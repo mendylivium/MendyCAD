@@ -2881,7 +2881,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             state.tools.insert(f.id, Rc::new(Tool { solids: made, op: Op::Add }));
             Ok(())
         }
-        FeatureKind::Split { tool, remove } => {
+        FeatureKind::Split { tool, remove, marks } => {
             if state.body.is_empty() {
                 return Err("There is no body to split.".into());
             }
@@ -2907,12 +2907,13 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if state.body.len() == before {
                 return Err("The split does not pass through the body.".into());
             }
-            let pieces = state.body.iter().map(|s| (d(s.center()), s.volume())).collect();
+            let pieces: Vec<(DVec3, f64)> = state.body.iter().map(|s| (d(s.center()), s.volume())).collect();
+            let gone = mendy_document::document::discarded(remove, marks, &pieces);
             state.split.insert(f.id, pieces);
             let mut i = 0;
             state.body.retain(|_| {
                 i += 1;
-                !remove.contains(&(i - 1))
+                !gone.contains(&(i - 1))
             });
             if state.body.is_empty() {
                 return Err("Keep at least one body.".into());

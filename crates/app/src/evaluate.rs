@@ -8,8 +8,9 @@ use mendy_document::*;
 use mendy_kernel::extra::{Clash, Doing, Progress, STOPPED};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, mpsc};
-use mendy_kernel::{Cut, EdgeInfo, FaceInfo, Kernel, RenderMesh};
+use mendy_kernel::{EdgeInfo, Kernel, RenderMesh};
 
+use crate::cut::Half;
 use crate::scene::fmt_mm;
 use crate::state::{Cad, Sel};
 use crate::ui::num_field;
@@ -30,22 +31,18 @@ pub struct Section {
     pub dialog: bool,
     /// What is left, and the color of each of its triangles (none: the color
     /// of the part).
-    pub cut: Cut,
+    pub cut: Half,
     pub colors: Vec<[f32; 4]>,
     /// The hatching of the faces of the cut, and whether it lies on something
     /// dark.
     pub hatch: Vec<([Vec3; 2], bool)>,
     /// What is cut away, if it is to be seen, with its colors.
-    pub rest: Option<(Cut, Vec<[f32; 4]>)>,
+    pub rest: Option<(Half, Vec<[f32; 4]>)>,
     /// The arrow being dragged: where it was grabbed, along it (mm).
     pub drag: Option<f64>,
     /// The arrow is under the mouse or held.
     pub hot: bool,
     key: String,
-    rest_key: String,
-    /// The last cut took long: while the arrow is dragged, no second one.
-    slow: bool,
-    error: Option<String>,
 }
 
 /// `v` turned by `deg` about the unit axis `k`.
@@ -56,7 +53,7 @@ fn turned(v: DVec3, k: DVec3, deg: f64) -> DVec3 {
 
 impl Section {
     fn new() -> Section {
-        Section { plane: StdPlane::Front, picked: None, taken: None, offset: 0.0, rot_x: 0.0, rot_y: 0.0, flip: false, dialog: true, cut: Cut::default(), colors: vec![], hatch: vec![], rest: None, drag: None, hot: false, key: String::new(), rest_key: String::new(), slow: false, error: None }
+        Section { plane: StdPlane::Front, picked: None, taken: None, offset: 0.0, rot_x: 0.0, rot_y: 0.0, flip: false, dialog: true, cut: Half::default(), colors: vec![], hatch: vec![], rest: None, drag: None, hot: false, key: String::new() }
     }
 
     /// The plane before the offset and the reverse: the one chosen, turned.
@@ -94,42 +91,16 @@ impl Section {
     }
 }
 
-/// The face of the model that a face of a cut model is of, among those of its
-/// body; none for a face of the cut itself.
-fn face_of(f: &FaceInfo, all: &[FaceInfo], body: &[usize]) -> Option<usize> {
-    let alike = |g: &FaceInfo| {
-        f.planar == g.planar && if f.planar {
-            f.normal.dot(g.normal) > 0.99999 && (f.center - g.center).dot(g.normal).abs() < 1e-4
-        } else {
-            match (f.axis, g.axis) {
-                (Some((o, d)), Some((p, e))) => f.cone == g.cone && d.dot(e).abs() > 0.99999 && (o - p).cross(e).length() < 1e-3 && (f.cone || f.radius.zip(g.radius).is_none_or(|(a, b)| (a - b).abs() < 1e-4)),
-                (None, None) => f.ball.zip(g.ball).is_none_or(|(a, b)| a.distance(b) < 1e-3),
-                _ => false,
-            }
-        }
-    };
-    body.iter().copied().filter(|i| alike(&all[*i])).min_by(|a, b| all[*a].center.distance(f.center).total_cmp(&all[*b].center.distance(f.center)))
-}
-
-/// Which faces of the model each face of a cut one is of, and for each piece
-/// of it the body's own color: that of its largest face.
-fn faces_of(cad: &Cad, cut: &Cut) -> Vec<Option<usize>> {
-    let mut of: std::collections::HashMap<usize, Vec<usize>> = Default::default();
-    for (i, f) in cad.out.faces.iter().enumerate() {
-        of.entry(f.solid).or_default().push(i);
-    }
-    cut.faces.iter().map(|f| face_of(f, &cad.out.faces, of.get(cut.of.get(f.solid)?)?)).collect()
-}
-
-/// The colors of the model on a cut of it, those of its appearances among
-/// them, one for each triangle. None if it is all of the part's color.
-fn cut_colors(cad: &Cad, cut: &Cut, faces: &[Option<usize>]) -> Vec<[f32; 4]> {
+/// The colors of the model, those of its appearances among them: of each face,
+/// then of each body (that of its largest face), as `cut::Half` counts them.
+/// None if it is all of the part's color.
+fn cut_colors(cad: &Cad) -> Option<Vec<[f32; 4]>> {
     let mesh = &cad.out.mesh;
     let tinted = !cad.tint.is_empty() && cad.tint.len() == mesh.tri_face.len();
     let linear = |c: [f32; 3]| Color::srgb(c[0], c[1], c[2]).to_linear().to_f32_array();
     let mut face: Vec<Option<[f32; 4]>> = (0..cad.out.faces.len()).map(|i| cad.looks.of(i).map(|a| linear(a.color))).collect();
     if !tinted && face.iter().all(|c| c.is_none()) {
-        return vec![];
+        return None;
     }
     if tinted {
         for (f, c) in mesh.tri_face.iter().zip(&cad.tint) {
@@ -139,62 +110,18 @@ fn cut_colors(cad: &Cad, cut: &Cut, faces: &[Option<usize>]) -> Vec<[f32; 4]> {
         }
     }
     let plain = linear(cad.doc.color);
-    face.iter_mut().for_each(|c| { c.get_or_insert(plain); });
-    let mut body: std::collections::HashMap<usize, (f64, [f32; 4])> = Default::default();
-    for (f, c) in cad.out.faces.iter().zip(&face) {
-        if let Some(c) = c {
-            let b = body.entry(f.solid).or_insert((-1.0, *c));
-            if f.area > b.0 {
-                *b = (f.area, *c);
-            }
+    let mut all: Vec<[f32; 4]> = face.into_iter().map(|c| c.unwrap_or(plain)).collect();
+    let mut body: Vec<(f64, [f32; 4])> = vec![];
+    for (f, c) in cad.out.faces.iter().zip(&all) {
+        if body.len() <= f.solid {
+            body.resize(f.solid + 1, (-1.0, plain));
+        }
+        if f.area > body[f.solid].0 {
+            body[f.solid] = (f.area, *c);
         }
     }
-    let color = |i: usize| -> [f32; 4] {
-        faces.get(i).copied().flatten().and_then(|g| face[g]).or_else(|| body.get(cut.of.get(cut.faces.get(i)?.solid)?).map(|b| b.1)).unwrap_or([0.6, 0.6, 0.6, 1.0])
-    };
-    let of: Vec<[f32; 4]> = (0..cut.faces.len()).map(color).collect();
-    cut.mesh.tri_face.iter().map(|f| of.get(*f).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])).collect()
-}
-
-/// Hatching: lines `step` apart in the plane `f`, over triangles of it, each
-/// with the number of the body it is of. Bodies beside each other lean the
-/// other way, and those after them lie closer.
-fn hatching(f: &Frame, step: f64, tris: &[(usize, [DVec3; 3])]) -> Vec<(usize, [Vec3; 2])> {
-    const LEAN: [f64; 4] = [45.0, 135.0, 30.0, 150.0];
-    let (x, y) = (f.x.normalize(), f.y.normalize());
-    let mut lines: std::collections::BTreeMap<(usize, i64), Vec<[f64; 2]>> = Default::default();
-    let way = |body: usize| {
-        let (s, c) = LEAN[body % 4].to_radians().sin_cos();
-        (x * c + y * s, y * c - x * s, step * if body % 4 > 1 { 0.7 } else { 1.0 })
-    };
-    for (body, t) in tris {
-        let (along, over, step) = way(*body);
-        let p = t.map(|p| ((p - f.origin).dot(along), (p - f.origin).dot(over)));
-        let (lo, hi) = p.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, p| (m.0.min(p.1), m.1.max(p.1)));
-        for k in (lo / step).ceil() as i64..=(hi / step).floor() as i64 {
-            let v = k as f64 * step;
-            let mut at: Vec<f64> = (0..3).filter_map(|i| { let (a, b) = (p[i], p[(i + 1) % 3]); ((a.1 < v) != (b.1 < v)).then(|| a.0 + (b.0 - a.0) * (v - a.1) / (b.1 - a.1)) }).collect();
-            at.sort_by(f64::total_cmp);
-            if let [a, .., b] = at[..] {
-                lines.entry((*body, k)).or_default().push([a, b]);
-            }
-        }
-    }
-    let mut out = vec![];
-    for ((body, k), mut v) in lines {
-        let (along, over, step) = way(body);
-        v.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        // Pieces that touch are one line.
-        let mut runs: Vec<[f64; 2]> = vec![];
-        for [a, b] in v {
-            match runs.last_mut() {
-                Some(l) if a <= l[1] + step * 1e-3 => l[1] = l[1].max(b),
-                _ => runs.push([a, b]),
-            }
-        }
-        out.extend(runs.into_iter().filter(|r| r[1] - r[0] > step * 1e-3).map(|r| (body, r.map(|u| (f.origin + along * u + over * (k as f64 * step)).as_vec3()))));
-    }
-    out
+    all.extend(body.into_iter().map(|b| b.1));
+    Some(all)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -318,7 +245,7 @@ impl Eval {
 }
 
 pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
-    section(ctx, cad, kernel);
+    section(ctx, cad);
     colors(ctx, cad);
     if cad.eval.measure {
         measure(ctx, cad);
@@ -491,7 +418,7 @@ pub fn windows(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
     }
 }
 
-fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
+fn section(ctx: &egui::Context, cad: &mut Cad) {
     let Some(mut s) = cad.eval.section.take() else { return };
     let mut keep = true;
     if s.dialog {
@@ -565,9 +492,6 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
                 let _ = crate::prefs::set(p);
             }
             ui.label(egui::RichText::new("Drag the arrow to move the plane.").weak().small());
-            if let Some(e) = &s.error {
-                ui.label(egui::RichText::new(e.as_str()).color(Color32::from_rgb(190, 0, 0)));
-            }
             ui.separator();
             ui.horizontal(|ui| {
                 if crate::picture_ui::labeled(ui, crate::icons::Icon::Cross, "Cancel").clicked() {
@@ -591,51 +515,23 @@ fn section(ctx: &egui::Context, cad: &mut Cad, kernel: &Kernel) {
         return;
     }
     let key = format!("{:?} {:?} {} {} {} {} {} {:?}", s.plane, s.picked.as_ref().map(|p| p.1), s.offset, s.rot_x, s.rot_y, s.flip, cad.out_version, cad.hidden);
-    let key = format!("{key} {}", cad.looks.stamp);
+    let rest = crate::prefs::get().section_rest;
+    let key = format!("{key} {} {rest}", cad.looks.stamp);
     let moving = cad.asm.as_ref().is_some_and(|a| a.moving());
     if key != s.key && !moving {
-        #[cfg(not(target_arch = "wasm32"))]
-        let began = std::time::Instant::now();
-        match kernel.section(&s.frame(), &cad.hidden) {
-            Ok(cut) => {
-                let f = s.frame();
-                let faces = faces_of(cad, &cut);
-                s.colors = cut_colors(cad, &cut, &faces);
-                // The faces of the cut itself: on the plane, and of no face
-                // that was there.
-                let at = |t: usize| [0, 1, 2].map(|k| Vec3::from(cut.mesh.positions[cut.mesh.indices[t * 3 + k] as usize]).as_dvec3());
-                let new = |i: usize| cut.faces.get(i).is_some_and(|x| x.planar && x.normal.dot(f.normal()) > 0.99999 && (x.center - f.origin).dot(f.normal()).abs() < 1e-4) && faces[i].is_none();
-                let tris: Vec<(usize, [DVec3; 3])> = (0..cut.mesh.tri_face.len()).filter(|t| new(cut.mesh.tri_face[*t])).map(|t| (cut.of.get(cut.faces[cut.mesh.tri_face[t]].solid).copied().unwrap_or(0), at(t))).collect();
-                let dark = |c: [f32; 4]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722 < 0.08;
-                let plain = { let c = cad.doc.color; dark(Color::srgb(c[0], c[1], c[2]).to_linear().to_f32_array()) };
-                let mut on: std::collections::HashMap<usize, bool> = Default::default();
-                for (t, c) in cut.mesh.tri_face.iter().zip(&s.colors) {
-                    if let Some(b) = cut.faces.get(*t).filter(|_| new(*t)).and_then(|f| cut.of.get(f.solid)) {
-                        on.entry(*b).or_insert_with(|| dark(*c));
-                    }
-                }
-                s.hatch = hatching(&f, (cad.model_extent() as f64 / 70.0).max(1e-3), &tris).into_iter().map(|(b, l)| (l, on.get(&b).copied().unwrap_or(plain))).collect();
-                s.cut = cut;
-                s.error = None;
-            }
-            Err(e) => s.error = Some(e),
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            s.slow = began.elapsed().as_millis() > 120;
-        }
-        s.key = key.clone();
-        cad.eval.version += 1;
-    }
-    // What is cut away: the same plane from its other side.
-    let want = if crate::prefs::get().section_rest { key } else { String::new() };
-    if want != s.rest_key && !moving && !(s.slow && s.drag.is_some()) {
-        let f = s.frame();
-        s.rest = (!want.is_empty()).then(|| kernel.section(&Frame { origin: f.origin, x: f.x, y: -f.y }, &cad.hidden).ok()).flatten().map(|cut| {
-            let colors = cut_colors(cad, &cut, &faces_of(cad, &cut));
-            (cut, colors)
-        });
-        s.rest_key = want;
+        // (The triangles that are shown are cut, not the solids: it follows the
+        // mouse then, whatever the model.)
+        let halves = crate::cut::halves(&cad.out, &s.frame(), &cad.hidden, Some((cad.model_extent() as f64 / 70.0).max(1e-3)));
+        let colors = cut_colors(cad);
+        let of = |h: &Half| colors.as_ref().map_or(vec![], |c| h.mesh.tri_face.iter().map(|t| c.get(*t).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])).collect::<Vec<_>>());
+        let dark = |c: [f32; 4]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722 < 0.08;
+        let plain = { let c = cad.doc.color; Color::srgb(c[0], c[1], c[2]).to_linear().to_f32_array() };
+        let on = |body: usize| dark(colors.as_ref().and_then(|c| c.get(cad.out.faces.len() + body).copied()).unwrap_or(plain));
+        s.hatch = halves.hatch.iter().map(|(b, l)| (*l, on(*b))).collect();
+        s.colors = of(&halves.kept);
+        s.rest = rest.then(|| { let c = of(&halves.rest); (halves.rest, c) });
+        s.cut = halves.kept;
+        s.key = key;
         cad.eval.version += 1;
     }
     cad.eval.section = Some(s);
@@ -1338,26 +1234,8 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
 mod tests {
     use super::*;
 
-    /// Lines of the hatching: as far as the triangles go, one over two that
-    /// touch, and bodies beside each other leaning the other way.
-    #[test]
-    fn hatched() {
-        let f = StdPlane::Front.frame();
-        let q = |x: f64, y: f64| f.origin + f.x * x + f.y * y;
-        let square = |b: usize, x: f64| [(b, [q(x, 0.0), q(x + 10.0, 0.0), q(x + 10.0, 10.0)]), (b, [q(x, 0.0), q(x + 10.0, 10.0), q(x, 10.0)])];
-        let one = hatching(&f, 1.0, &square(0, 0.0));
-        // Across a square of 10 there is room for 14 lines at 45 degrees.
-        assert!((14..=15).contains(&one.len()), "{}", one.len());
-        for (_, [a, b]) in &one {
-            assert!(((b.x - a.x) - (b.y - a.y)).abs() < 1e-4 && a.z.abs() < 1e-6);
-            assert!([a, b].iter().all(|p| p.x > -1e-4 && p.x < 10.0001 && p.y > -1e-4 && p.y < 10.0001));
-        }
-        let both = hatching(&f, 1.0, &[square(0, 0.0), square(1, 10.0)].concat());
-        assert!(both.iter().any(|(_, [a, b])| ((b.x - a.x) + (b.y - a.y)).abs() < 1e-4) && both.len() > one.len());
-    }
-
-    /// A cut model keeps the colors of its bodies, on the cut as well, and only
-    /// the faces of the cut are of none that was there.
+    /// A cut model keeps the colors of its faces, and the cut has that of its
+    /// body.
     #[test]
     fn a_section_in_colors() {
         let mut doc = Document::new("x");
@@ -1372,21 +1250,18 @@ mod tests {
         };
         block(&mut doc, 0.0);
         block(&mut doc, 20.0);
-        let mut k = Kernel::new();
-        let mut cad = Cad { out: k.rebuild(&doc, None), ..Default::default() };
+        let mut cad = Cad { out: Kernel::new().rebuild(&doc, None), ..Default::default() };
+        assert!(cut_colors(&cad).is_none());
         let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
         cad.tint = cad.out.mesh.tri_face.iter().map(|f| if cad.out.faces[*f].solid == 0 { red } else { blue }).collect();
+        let colors = cut_colors(&cad).unwrap();
+        assert_eq!(colors.len(), cad.out.faces.len() + 2);
         let f = Frame { origin: DVec3::Y * 4.0, ..StdPlane::Top.frame() };
-        for f in [f, Frame { y: -f.y, ..f }] {
-            let cut = k.section(&f, &[]).unwrap();
-            assert_eq!(cut.of, [0, 1]);
-            let faces = faces_of(&cad, &cut);
-            let new: Vec<usize> = (0..faces.len()).filter(|i| faces[*i].is_none()).collect();
-            assert_eq!(new.len(), 2, "one face of the cut on each");
-            assert!(new.iter().all(|i| cut.faces[*i].normal.dot(f.normal()) > 0.999 && (cut.faces[*i].area - 100.0).abs() < 1e-6));
-            let colors = cut_colors(&cad, &cut, &faces);
-            assert!(cut.mesh.tri_face.iter().zip(&colors).all(|(t, c)| *c == if cut.faces[*t].center.x < 15.0 { red } else { blue }));
+        let h = crate::cut::halves(&cad.out, &f, &[], None);
+        for m in [&h.kept.mesh, &h.rest.mesh] {
+            assert!(m.indices.chunks_exact(3).zip(&m.tri_face).all(|(t, f)| colors[*f] == if m.positions[t[0] as usize][0] < 15.0 { red } else { blue }));
         }
+        assert!(h.kept.mesh.tri_face.iter().any(|t| *t == cad.out.faces.len()) && h.kept.mesh.tri_face.iter().any(|t| *t == cad.out.faces.len() + 1));
     }
 
     #[test]

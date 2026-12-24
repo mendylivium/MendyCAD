@@ -247,6 +247,7 @@ pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
                 _ => SplitTool::Sketch(NO_SKETCH),
             },
             remove: vec![],
+            marks: vec![],
         },
         CadCmd::HoleWizard => FeatureKind::Hole { sketch: NO_SKETCH, params: HoleParams::default() },
         CadCmd::Mirror => FeatureKind::Mirror { features: selected_tool_features(cad), plane: selected_plane(cad).unwrap_or(PlaneRef::Std(StdPlane::Right)), alone: false, bodies: selected_solid_bodies(cad), more: Default::default() },
@@ -641,9 +642,10 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
             _ => plane.map(SplitTool::Plane),
         };
         let pm = cad.pm.as_mut().unwrap();
-        if let (Some(t), FeatureKind::Split { tool, remove }) = (picked, &mut pm.draft) {
+        if let (Some(t), FeatureKind::Split { tool, remove, marks }) = (picked, &mut pm.draft) {
             *tool = t;
             remove.clear();
+            marks.clear();
             pm.preview_dirty = true;
             return true;
         }
@@ -1815,6 +1817,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             cad.set_status(format!("{} lost the face or edges it was drawn on. It stays where it was: Edit Sketch Plane gives it another plane.", cad.feature_name(*id)));
         }
     }
+    cad.doc.note_split(&out.split);
     cad.out = out;
     let lines = shown_lines(cad);
     cad.out.edges.extend(lines);
