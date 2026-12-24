@@ -343,6 +343,9 @@ pub struct Sketch {
     /// Sketch Plane gives it another, instead of jumping to some other face.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plane_lost: bool,
+    /// Where it lay then: it stays there meanwhile, and what is made of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_plane: Option<crate::Frame>,
     /// Copies made by sketch patterns, that follow their seeds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<LinkedCopy>,
@@ -362,7 +365,7 @@ impl Default for Sketch {
 
 impl Sketch {
     pub fn new() -> Self {
-        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, linked: vec![], pictures: vec![], report: SolveReport::default() };
+        let mut s = Sketch { points: vec![], entities: vec![], constraints: vec![], texts: vec![], splines: vec![], plane_lost: false, last_plane: None, linked: vec![], pictures: vec![], report: SolveReport::default() };
         s.points.push(SketchPoint { pos: DVec2::ZERO, fixed: true, deleted: false });
         s
     }

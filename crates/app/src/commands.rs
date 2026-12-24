@@ -1003,7 +1003,7 @@ pub fn plane_picked(cad: &mut Cad, p: PlaneRef) {
     cad.checkpoint();
     if let Some(FeatureKind::Sketch { plane, sketch }) = cad.doc.get_mut(id).map(|f| &mut f.kind) {
         *plane = p;
-        sketch.plane_lost = false;
+        (sketch.plane_lost, sketch.last_plane) = (false, None);
     }
     cad.set_status(format!("{} is on its new plane.", cad.feature_name(id)));
     cad.needs_rebuild = true;
@@ -1770,30 +1770,36 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     let upto = cad.sketch.as_ref().and_then(|s| cad.doc.index_of(s.feature)).map(|i| i + 1);
     mark_from_sketch(cad);
     let deleted = cad.after_delete.take();
-    let problems = kernel.sync_converted_upto(&mut cad.doc, deleted.as_ref().map(|d| d.from), upto);
+    let mut problems = kernel.sync_converted_upto(&mut cad.doc, deleted.as_ref().map(|d| d.from), upto);
     let mut out = kernel.rebuild(&cad.doc, upto);
     out.errors.extend(problems.iter().cloned());
     // What broke because of a delete: the bar goes right under the first of
-    // it, to be fixed there, and nothing after it is built meanwhile.
+    // it, to be fixed there, and nothing after it is built meanwhile. A sketch
+    // that lost its face or edges is not broken: it stays as it was, marked,
+    // and so does what is made of it.
     if let Some(Deleted { from, errors: before, frames }) = deleted.filter(|_| upto.is_none()) {
         // A sketch on a face that went: its plane is now some other face.
-        // It keeps an error there instead (Edit Sketch Plane).
+        // It stays where it was instead, with an error (Edit Sketch Plane).
         let moved = |a: &Frame, b: &Frame| a.origin.distance(b.origin) > 1e-6 || a.normal().dot(b.normal()) < 1.0 - 1e-9;
         let mut lost = false;
         for f in cad.doc.features.iter_mut().skip(from) {
             if let FeatureKind::Sketch { plane: PlaneRef::Face(_), sketch } = &mut f.kind {
-                if frames.get(&f.id).is_some_and(|a| out.frames.get(&f.id).is_none_or(|b| moved(a, b))) {
-                    sketch.plane_lost = true;
+                let was = frames.get(&f.id).filter(|a| out.frames.get(&f.id).is_none_or(|b| moved(a, b)));
+                if let Some(was) = was {
+                    (sketch.plane_lost, sketch.last_plane) = (true, Some(*was));
                     lost = true;
                 }
             }
         }
         if lost {
+            // (Its converted edges, too, are looked for from where it lies.)
+            problems = kernel.sync_converted_upto(&mut cad.doc, Some(from), upto);
             out = kernel.rebuild(&cad.doc, upto);
+            // (What truly fails says why itself.)
             out.errors.extend(problems.iter().cloned());
         }
         let n = cad.doc.active_len();
-        if let Some(i) = cad.doc.features[..n].iter().position(|f| out.errors.contains_key(&f.id) && !before.contains(&f.id)) {
+        if let Some(i) = cad.doc.features[..n].iter().position(|f| out.errors.contains_key(&f.id) && !before.contains(&f.id) && !problems.iter().any(|p| p.0 == f.id)) {
             let name = cad.doc.features[i].name.clone();
             // A sketch shows under the feature made of it: the bar goes under that.
             let id = cad.doc.features[i].id;
@@ -1805,6 +1811,8 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
                 out.errors.extend(problems.into_iter().filter(|p| on.contains(&p.0)));
             }
             cad.set_status(format!("{name} lost what it was built on. Rolled back to it: fix it, then Roll to End."));
+        } else if let Some((id, _)) = problems.iter().find(|p| !before.contains(&p.0)) {
+            cad.set_status(format!("{} lost the face or edges it was drawn on. It stays where it was: Edit Sketch Plane gives it another plane.", cad.feature_name(*id)));
         }
     }
     cad.out = out;

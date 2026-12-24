@@ -1161,7 +1161,7 @@ impl Document {
                 FeatureKind::Sketch { plane: p, sketch } => {
                     if let Some(q) = &plane {
                         *p = q.clone();
-                        sketch.plane_lost = false;
+                        (sketch.plane_lost, sketch.last_plane) = (false, None);
                     }
                     crate::sketch_ops::unlink_all(sketch);
                     sketch.solve();

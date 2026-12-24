@@ -624,7 +624,8 @@ impl Kernel {
     }
 
     /// Re-project converted ("On Edge") sketch entities onto their edges.
-    /// Call before rebuilding; returns the sketches whose edges are missing.
+    /// Call before rebuilding; returns the sketches whose edges are missing,
+    /// or the face they lie on.
     /// `strict_from` (after a delete, the first feature below it): there an
     /// edge is only followed along its own line or circle. One that is gone
     /// is not looked for among the others: the entity stays where it is and
@@ -647,6 +648,10 @@ impl Kernel {
         for i in 0..n {
             let id = doc.features[i].id;
             let FeatureKind::Sketch { sketch, .. } = &doc.features[i].kind else { continue };
+            // Built where it was, but it is to be told.
+            if sketch.plane_lost && sketch.last_plane.is_some() && !doc.features[i].suppressed {
+                problems.push((id, LOST.to_string()));
+            }
             if doc.features[i].suppressed || !sketch.live_entities().any(|(_, e)| e.converted.is_some() || e.plane.is_some()) {
                 continue;
             }
@@ -742,6 +747,8 @@ impl Kernel {
                 self.synced.insert(seen);
             }
         }
+        // (A lost face is the first thing to put right: that is what is told.)
+        problems.sort_by_key(|p| p.1 == LOST);
         problems
     }
 
@@ -2244,13 +2251,18 @@ fn get_sketch<'a>(doc: &'a Document, state: &State, id: FeatureId) -> Result<(&'
     Ok((s, f))
 }
 
+/// What a sketch says whose face was deleted.
+const LOST: &str = "The face it was sketched on is gone. Right-click it: Edit Sketch Plane.";
+
 fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), String> {
     match &f.kind {
         FeatureKind::Sketch { plane, sketch } => {
-            if sketch.plane_lost {
-                return Err("The face it was sketched on is gone. Right-click it: Edit Sketch Plane.".into());
-            }
-            let fr = plane_frame(doc, state, plane)?;
+            // (Where it was last, if that is known: `sync_converted` tells.)
+            let fr = match sketch.last_plane {
+                Some(f) if sketch.plane_lost => f,
+                _ if sketch.plane_lost => return Err(LOST.into()),
+                _ => plane_frame(doc, state, plane)?,
+            };
             state.frames.insert(f.id, fr);
             Ok(())
         }

@@ -440,9 +440,8 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
             crate::assembly::delete_selected(&mut cad);
         }
     } else if keys.just_pressed(KeyCode::Delete) && cad.sketch.is_none() && cad.pm.is_none() {
-        let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
         if cad.confirm_delete.is_none() {
-            commands::ask_delete(&mut cad, feats);
+            crate::ui::delete_selected_features(&mut cad);
         }
     }
     if keys.just_pressed(KeyCode::KeyZ) {

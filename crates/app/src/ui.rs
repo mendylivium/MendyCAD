@@ -692,9 +692,22 @@ fn cmd_item(ui: &mut egui::Ui, cad: &mut Cad, label: &str, c: CadCmd) {
     }
 }
 
-fn delete_selected_features(cad: &mut Cad) {
+/// Delete, with nothing open: the features selected; or bodies selected go to
+/// Delete/Keep Body, which leaves the features that made them.
+pub fn delete_selected_features(cad: &mut Cad) {
     let feats: Vec<FeatureId> = cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some(*f) } else { None }).collect();
-    commands::ask_delete(cad, feats);
+    let bodies: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::Body(b) = s { Some(*b) } else { None }).collect();
+    if feats.is_empty() && !bodies.is_empty() {
+        delete_bodies(cad, &bodies);
+    } else {
+        commands::ask_delete(cad, feats);
+    }
+}
+
+/// Delete/Keep Body, with these in it.
+fn delete_bodies(cad: &mut Cad, bodies: &[usize]) {
+    cad.selection = bodies.iter().map(|b| Sel::Body(*b)).collect();
+    commands::start_command(cad, CadCmd::Extra(mendy_document::extra::ExtraKind::DeleteBody));
 }
 
 pub fn set_tool(cad: &mut Cad, t: SketchTool) {
@@ -2337,6 +2350,10 @@ fn body_menu(ui: &mut egui::Ui, cad: &mut Cad, body: usize) {
     if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Move/Copy Body...").clicked() {
         cad.selection = group.iter().map(|b| Sel::Body(*b)).collect();
         commands::start_command(cad, CadCmd::CopyBody);
+        ui.close();
+    }
+    if cad.pm.is_none() && cad.sketch.is_none() && !cad.in_assembly() && crate::icons::menu_item(ui, "Delete/Keep Body...").clicked() {
+        delete_bodies(cad, &group);
         ui.close();
     }
     if cad.out.bodies.get(body).is_some_and(|b| !b.surface) && crate::icons::menu_item(ui, "Save Body as Part...").clicked() {
@@ -6335,6 +6352,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                 if cad.pm.is_none() && cad.sketch.is_none() && cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Move/Copy Body...") {
                     cad.selection = vec![Sel::Body(b)];
                     commands::start_command(cad, CadCmd::CopyBody);
+                }
+                if cad.pm.is_none() && cad.sketch.is_none() && !cad.in_assembly() && item(ui, "Delete/Keep Body...") {
+                    delete_bodies(cad, &[b]);
                 }
                 if cad.out.bodies.get(b).is_some_and(|x| !x.surface) && item(ui, "Save Body as Part...") {
                     crate::bodies::start(cad, Some(vec![b]));

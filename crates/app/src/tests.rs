@@ -1871,6 +1871,85 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
     assert!(r.cad().out.errors.is_empty() && r.cad().doc.rollback.is_none());
 }
 
+/// An STL traced over (Convert Entities, Extrude without Merge result): it can
+/// go, as a body or with its feature, and what was drawn on it stays (issue 37).
+#[test] fn a_traced_mesh_can_go() {
+    let mut r = Rig::new();
+    // A box of 40 x 20 x 10, as triangles.
+    let p = |i: usize| [if i & 1 > 0 { 20 } else { -20 }, if i & 2 > 0 { 10 } else { -10 }, if i & 4 > 0 { 10 } else { 0 }];
+    let mut stl = "solid box\n".to_string();
+    for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            stl += "facet normal 0 0 0\nouter loop\n";
+            for v in t.map(p) {
+                stl += &format!("vertex {} {} {}\n", v[0], v[1], v[2]);
+            }
+            stl += "endloop\nendfacet\n";
+        }
+    }
+    stl += "endsolid\n";
+    crate::import_ui::open(r.cad(), "box.stl", None, Ok(stl.into_bytes())).unwrap();
+    // (Built at once, not in pieces between frames.)
+    r.cad().opening = false;
+    r.step();
+    { let c = r.cad(); assert_eq!(c.out.bodies.len(), 1, "{:?} {:?}", c.status, c.out.errors); }
+    r.vol(8000.);
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Convert);
+    r.click(5., 3., 10.);
+    r.key(KeyCode::Enter);
+    assert_eq!(r.lines(), 4);
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    let Some(FeatureKind::Extrude { params, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) else { panic!() };
+    (params.merge, params.depth) = (false, 5.0);
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(12000.);
+    assert_eq!(r.cad().out.bodies.len(), 2, "not merged");
+    let names: Vec<String> = r.cad().doc.features.iter().map(|f| f.name.clone()).collect();
+    let [mesh, sketch, boss] = [0, 1, 2].map(|i| r.cad().doc.features[i].id);
+
+    // The body of the mesh selected, and Delete: Delete/Keep Body.
+    let b = r.cad().out.bodies.iter().position(|b| (b.volume - 8000.).abs() < 1.).unwrap();
+    r.cad().selection = vec![Sel::Body(b)];
+    crate::ui::delete_selected_features(r.cad());
+    r.step();
+    commands::commit_pm(r.cad());
+    r.step();
+    r.vol(4000.);
+    assert_eq!((r.cad().doc.features.len(), r.cad().out.bodies.len()), (4, 1));
+    r.cad().undo();
+    r.step();
+    r.vol(12000.);
+
+    // Its feature deleted, as Confirm Delete has it.
+    let gone = commands::delete_features_with(r.cad(), &[mesh], false, true);
+    assert_eq!(gone, names[..1]);
+    r.step();
+    let depth = |r: &mut Rig, v: f64| {
+        let o = &r.cad().out;
+        assert!((o.volume - v).abs() < 0.01 && o.bodies.len() == 1 && o.errors.len() == 1 && o.errors[&sketch].contains("Edit Sketch Plane"), "{} {:?}", o.volume, o.errors);
+        assert!(o.bbox.unwrap().0.z > 9.99 && r.cad().doc.rollback.is_none());
+    };
+    depth(&mut r, 4000.);
+    // Edited meanwhile, saved and opened: still where it was.
+    if let Some(FeatureKind::Extrude { params, .. }) = r.cad().doc.get_mut(boss).map(|f| &mut f.kind) {
+        params.depth = 10.0;
+    }
+    let json = r.cad().doc.to_json();
+    r.cad().doc = Document::from_json(&json).unwrap();
+    r.cad().needs_rebuild = true;
+    r.step();
+    depth(&mut r, 8000.);
+    // On another plane, it is right again.
+    commands::start_replane(r.cad(), sketch);
+    commands::plane_picked(r.cad(), PlaneRef::Std(StdPlane::Front));
+    r.step();
+    assert!(r.cad().doc.sketch(sketch).is_some_and(|s| !s.plane_lost && s.last_plane.is_none()));
+    assert!(r.cad().out.bbox.unwrap().0.z.abs() < 1e-6);
+}
+
 /// Render Tools: the part as the renderer sees it, with its appearance, in
 /// front of the viewport's background.
 #[test] fn rendered_with_its_appearance() {
