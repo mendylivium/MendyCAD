@@ -1,11 +1,18 @@
 # Installs Mendy CAD with this setup, asks Windows for the thumbnail of a file
 # of ours as Explorer does, and takes it off again. For the release workflow,
-# which runs as an administrator: Windows gives such a program no extension that
-# only one user has. So a user is made, and it is all done as that one.
-param([string]$Setup, [string]$Log)
+# which runs as an administrator, as everything does where User Account Control
+# is off: Windows gives such a program no extension that only one user has, so
+# the setup installs it for all. That is tried first; then a user is made, who
+# has no such rights, and it is all done once more as that one.
+param([string]$Setup, [string]$Log, [switch]$Admin)
 $ErrorActionPreference = 'Stop'
 
 if (-not $Log) {
+    $own = Join-Path $env:TEMP 'thumbnail-admin.txt'
+    & $PSCommandPath -Setup $Setup -Log $own -Admin
+    Get-Content $own
+    if (-not (Select-String -Quiet -Path $own -Pattern '^DONE')) { throw 'No thumbnails as an administrator.' }
+
     $at = Join-Path $env:PUBLIC 'thumbnail-test'
     New-Item -ItemType Directory -Force -Path $at | Out-Null
     icacls $at /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
@@ -26,14 +33,18 @@ if (-not $Log) {
 
 try {
     Set-Content $Log "As $(whoami)"
-    # (It was started with the folders of the administrator.)
-    $own = Join-Path (Split-Path $env:PUBLIC) 'thumbs'
-    $env:USERPROFILE = $own; $env:APPDATA = "$own\AppData\Roaming"; $env:LOCALAPPDATA = "$own\AppData\Local"; $env:TEMP = $env:TMP = "$own\AppData\Local\Temp"
-    New-Item -ItemType Directory -Force -Path $env:TEMP, $env:APPDATA | Out-Null
+    if (-not $Admin) {
+        # (It was started with the folders of the administrator.)
+        $own = Join-Path (Split-Path $env:PUBLIC) 'thumbs'
+        $env:USERPROFILE = $own; $env:APPDATA = "$own\AppData\Roaming"; $env:LOCALAPPDATA = "$own\AppData\Local"; $env:TEMP = $env:TMP = "$own\AppData\Local\Temp"
+        New-Item -ItemType Directory -Force -Path $env:TEMP, $env:APPDATA | Out-Null
+    }
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\Mendy CAD'
     $class = 'HKCU:\Software\Classes\CLSID\{3e83f000-2caf-4d5c-afa5-aff6816f434a}'
+    $all = $class -replace '^HKCU', 'HKLM'
     Start-Process -Wait -FilePath $Setup -ArgumentList '/S', "/D=$dir"
     if (-not (Test-Path (Get-ItemProperty "$class\InprocServer32").'(default)')) { throw 'The library was not installed.' }
+    if ((Test-Path $all) -ne [bool]$Admin) { throw "Installed for all users: $(Test-Path $all)." }
 
     Add-Type -AssemblyName System.Drawing
     Add-Type -TypeDefinition @'
@@ -80,7 +91,8 @@ try {
     Start-Process -Wait -FilePath $Setup -ArgumentList '/S', "/D=$dir"
     if (-not (Test-Path (Get-ItemProperty "$class\InprocServer32").'(default)')) { throw 'The library is gone after installing again.' }
     Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir"
-    if (Test-Path $class) { throw 'Its class is still registered.' }
+    if ((Test-Path $class) -or (Test-Path $all)) { throw 'Its class is still registered.' }
+    if (Test-Path 'HKLM:\Software\Classes\.mendy') { throw 'The file type is still registered for all users.' }
     if (Test-Path 'HKCU:\Software\Classes\.mendy') { throw 'The file type is still registered.' }
     Add-Content $Log 'DONE: thumbnails work.'
 } catch {

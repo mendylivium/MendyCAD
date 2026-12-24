@@ -22,6 +22,8 @@ Unicode true
 ; the class of its shell.rs), and what Explorer calls such a one.
 !define THUMBS "{3e83f000-2caf-4d5c-afa5-aff6816f434a}"
 !define PROVIDER "{E357FCCD-A995-4576-B01F-234630154E96}"
+; Where that library lies for all users, in a folder only administrators write to.
+!define SHARED "$COMMONFILES64\Mendy CAD"
 !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\MendyCAD"
 
 Name "${APP}"
@@ -98,6 +100,46 @@ FunctionEnd
   DeleteRegKey HKCU "Software\Classes\.${ext}\ShellEx\${PROVIDER}"
 !macroend
 
+; Where Explorer runs as an administrator (User Account Control is off, or it
+; is the built-in Administrator), Windows does not load a class that only one
+; user has: the pictures are set up for all users as well. This installer then
+; has the rights for it without asking; anywhere else the first step fails, and
+; what the user has will do.
+!macro AllType ext
+  WriteRegStr HKLM "Software\Classes\.${ext}\ShellEx\${PROVIDER}" "" "${THUMBS}"
+!macroend
+
+Function ForAll
+  ClearErrors
+  CreateDirectory "${SHARED}"
+  FileOpen $0 "${SHARED}\mendy-cad.tmp" w
+  IfErrors done
+  FileClose $0
+  Delete "${SHARED}\mendy-cad.tmp"
+  Delete "${SHARED}\mendy-thumbnails-*.dll"
+  SetOutPath "${SHARED}"
+  SetOverwrite try
+  File "/oname=mendy-thumbnails-${VERSION}.dll" "${SOURCE}\thumbnails\mendy_thumbnails.dll"
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
+  SetRegView 64
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}" "" "Mendy CAD Thumbnails"
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}\InprocServer32" "" "${SHARED}\mendy-thumbnails-${VERSION}.dll"
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}\InprocServer32" "ThreadingModel" "Apartment"
+  !insertmacro AllType mendy
+  !insertmacro AllType mendyasm
+  !insertmacro AllType mendydrw
+  SetRegView lastused
+  done:
+  ClearErrors
+FunctionEnd
+
+!macro UnAllType ext
+  DeleteRegKey HKLM "Software\Classes\.${ext}\ShellEx\${PROVIDER}"
+  DeleteRegKey /ifempty HKLM "Software\Classes\.${ext}\ShellEx"
+  DeleteRegKey /ifempty HKLM "Software\Classes\.${ext}"
+!macroend
+
 Section "${APP}" Main
   SectionIn RO
   Call WaitClosed
@@ -149,6 +191,15 @@ Section "Open Mendy CAD files by double-click, with pictures" Types
   !insertmacro Type mendy "Mendy CAD Part"
   !insertmacro Type mendyasm "Mendy CAD Assembly"
   !insertmacro Type mendydrw "Mendy CAD Drawing"
+  Call ForAll
+  ; Only icons in all folders: a setting of Windows (Folder Options, View;
+  ; also "Adjust for best performance").
+  ReadRegDWORD $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" "IconsOnly"
+  ${If} $0 == 1
+    MessageBox MB_YESNO|MB_ICONQUESTION "Windows is set to always show icons, never pictures of files. Show pictures (thumbnails) of files in folders?" /SD IDNO IDNO keep
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" "IconsOnly" 0
+    keep:
+  ${EndIf}
   ${RefreshShellIcons}
 SectionEnd
 
@@ -172,6 +223,13 @@ Section "Uninstall"
   !insertmacro UnType mendydrw
   SetRegView 64
   DeleteRegKey HKCU "Software\Classes\CLSID\${THUMBS}"
+  ; What was set up for all users, as far as this one may.
+  DeleteRegKey HKLM "Software\Classes\CLSID\${THUMBS}"
+  !insertmacro UnAllType mendy
+  !insertmacro UnAllType mendyasm
+  !insertmacro UnAllType mendydrw
+  Delete "${SHARED}\mendy-thumbnails-*.dll"
+  RMDir "${SHARED}"
   SetRegView lastused
   DeleteRegKey HKCU "${UNINST}"
   ${RefreshShellIcons}
