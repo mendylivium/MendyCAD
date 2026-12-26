@@ -12,7 +12,7 @@ use crate::nurbs::{End, Sheet, Spline, slopes};
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::DVec3;
-use std::collections::HashMap;
+use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// What to do to an edge.
@@ -58,7 +58,7 @@ pub fn seam(b: &Body, uses: &Uses, e: &E) -> Option<Seam> {
 /// The edges that go on smoothly from these, with them.
 pub fn chain(b: &Body, uses: &Uses, from: &[(E, Cut)]) -> Vec<(E, Cut)> {
     let mut out: Vec<(E, Cut)> = vec![];
-    let mut at: HashMap<*const Vert, Vec<E>> = HashMap::new();
+    let mut at: HashMap<*const Vert, Vec<E>> = HashMap::default();
     for e in b.edges() {
         for v in &e.v {
             at.entry(Arc::as_ptr(v)).or_default().push(e.clone());
@@ -88,7 +88,9 @@ pub fn chain(b: &Body, uses: &Uses, from: &[(E, Cut)]) -> Vec<(E, Cut)> {
                 let j = !Arc::ptr_eq(&g.v[0], v) as usize;
                 let x = g.c.tangent(if j == 0 { g.a } else { g.b }) * if j == 0 { 1.0 } else { -1.0 };
                 let Some(z) = seam(b, uses, g) else { continue };
-                if x.dot(d) < 0.9999 || z.convex != s.convex {
+                // (Free forms go on into each other less exactly than lines do.)
+                let free = [&e, g].iter().any(|e| matches!(e.c, Curve::Spline(_)));
+                if x.dot(d) < if free { 0.999 } else { 0.9999 } || z.convex != s.convex {
                     continue;
                 }
                 // The faces must go on as well as the edge.
@@ -135,13 +137,41 @@ struct Along<'a> {
     cut: Cut,
     /// Points past its ends, if the curve is not simply longer.
     simple: bool,
+    /// Sections square to the edge instead of to the way of the ball's centre,
+    /// from the first place to the last; at which ends they must be as flat
+    /// as the others are all along. (See `tool`.)
+    square: Option<(f64, f64, [bool; 2])>,
 }
 
 impl Along<'_> {
+    /// How much the way of the centre counts at a place.
+    fn own(&self, t: f64) -> f64 {
+        let Some((a, b, flat)) = self.square else { return 1.0 };
+        let k = (t - a) / (b - a);
+        let near = |x: f64| { let y = (1.0 - x / 0.3).clamp(0.0, 1.0); y * y * (3.0 - 2.0 * y) };
+        (if flat[0] { near(k) } else { 0.0 }).max(if flat[1] { near(1.0 - k) } else { 0.0 })
+    }
+    /// Where the two surfaces meet, in the plane through `q` square to `d`.
+    fn on_both(&self, mut q: DVec3, d: DVec3) -> Option<DVec3> {
+        let (a, b) = (&self.s.s[0], &self.s.s[1]);
+        for _ in 0..20 {
+            let s = planes(&[a.grad(q), b.grad(q), d], &[-a.sd(q), -b.sd(q), 0.0])?;
+            q += s;
+            if s.length() < 1e-12 {
+                break;
+            }
+        }
+        Some(q)
+    }
     fn edge_at(&self, t: f64) -> Option<(DVec3, DVec3)> {
         let e = &self.s.e;
-        if self.simple || (t >= e.a && t <= e.b) {
+        if self.simple {
             return Some((e.c.p(t), e.c.tangent(t)));
+        }
+        if t >= e.a && t <= e.b {
+            // (One from a file may lie a little off the faces it is between.)
+            let (p, d) = (e.c.p(t), e.c.tangent(t));
+            return Some((self.on_both(p, d).filter(|q| q.distance(p) < 1e-3 * (1.0 + e.length().min(100.0))).unwrap_or(p), d));
         }
         // On along where the two surfaces meet.
         let x = if t < e.a { e.a } else { e.b };
@@ -152,21 +182,68 @@ impl Along<'_> {
         let mut d = d;
         for _ in 0..steps {
             q += d * ((t - x) * speed / steps as f64);
-            for _ in 0..20 {
-                let (a, b) = (&self.s.s[0], &self.s.s[1]);
-                let s = planes(&[a.grad(q), b.grad(q), d], &[-a.sd(q), -b.sd(q), 0.0])?;
-                q += s;
-                if s.length() < 1e-12 {
-                    break;
-                }
-            }
+            q = self.on_both(q, d)?;
             let n = self.s.s[0].grad(q).cross(self.s.s[1].grad(q)).normalize_or_zero();
             d = if n.dot(d) < 0.0 { -n } else { n };
         }
         Some((q, d))
     }
+    /// How far a slope goes on each face: away from the edge along it, in the
+    /// plane square to it.
+    fn rims(&self, e: DVec3, d: DVec3, l: [f64; 2]) -> Option<[DVec3; 2]> {
+        let mut p = [e; 2];
+        for i in 0..2 {
+            let n = self.s.s[i].normal_at(e) * if self.s.f[i].flip { -1.0 } else { 1.0 };
+            let into = n.cross(d) * if i == 0 { 1.0 } else { -1.0 };
+            let s = &self.s.s[i];
+            let mut q = e + into * l[i];
+            for _ in 0..40 {
+                let w = (q - e).normalize();
+                let x = planes(&[s.grad(q), d, w], &[-s.sd(q), (e - q).dot(d), l[i] - (q - e).dot(w)])?;
+                q += x;
+                if x.length() < 1e-12 {
+                    break;
+                }
+            }
+            p[i] = q;
+        }
+        Some(p)
+    }
+    /// Where along it a slope begins or ceases to come as far as that on both
+    /// faces (see `section`): its rims have a bend there.
+    fn bends(&self, t0: f64, t1: f64) -> Vec<f64> {
+        let Cut::Slope(a, b) = self.cut else { return vec![] };
+        let at = |t: f64| -> Option<[bool; 2]> {
+            let (e, d) = self.edge_at(t)?;
+            let p = self.rims(e, d, [a, b])?;
+            Some([0, 1].map(|i| self.leaves(&p, i) > 0.0))
+        };
+        let ts: Vec<(f64, Option<[bool; 2]>)> = (0..=32).map(|k| t0 + (t1 - t0) * k as f64 / 32.0).map(|t| (t, at(t))).collect();
+        let mut out = vec![];
+        for w in ts.windows(2) {
+            let (Some(x), Some(y)) = (w[0].1, w[1].1) else { continue };
+            for i in (0..2).filter(|i| x[*i] != y[*i]) {
+                let (mut lo, mut hi) = (w[0].0, w[1].0);
+                for _ in 0..50 {
+                    let m = (lo + hi) * 0.5;
+                    if at(m).is_some_and(|z| z[i] == x[i]) { lo = m } else { hi = m }
+                }
+                out.push((lo + hi) * 0.5);
+            }
+        }
+        out.sort_by(f64::total_cmp);
+        out.dedup_by(|a, b| (*a - *b).abs() < (t1 - t0) * 1e-5);
+        out
+    }
+    /// Of the line across a slope: how steeply it leaves the body where it
+    /// begins on that face (below zero: it goes into it).
+    fn leaves(&self, p: &[DVec3; 2], i: usize) -> f64 {
+        let n = self.s.s[i].normal_at(p[i]) * if self.s.f[i].flip { -1.0 } else { 1.0 };
+        (p[1 - i] - p[i]).normalize_or_zero().dot(n) * if self.s.convex { 1.0 } else { -1.0 } - 1e-9
+    }
     fn section(&self, t: f64) -> Option<Section> {
         let (e, d) = self.edge_at(t)?;
+        let own = self.own(t);
         let f = &self.s.f;
         let out = |i: usize| if f[i].flip { -1.0 } else { 1.0 };
         let k = ((t - self.s.e.a) / (self.s.e.b - self.s.e.a)).clamp(0.0, 1.0);
@@ -177,6 +254,12 @@ impl Along<'_> {
                 let goal = [side * r * out(0), side * r * out(1)];
                 let mut c = e;
                 let mut t = d;
+                // Square to the plane the section is in.
+                let way = |g: [DVec3; 2]| {
+                    let n = g[0].cross(g[1]).normalize_or_zero();
+                    let n = if n.dot(d) < 0.0 { -n } else { n };
+                    if own < 1.0 { (d * (1.0 - own) + n * own).normalize_or_zero() } else { n }
+                };
                 for i in 0..60 {
                     // There already: the centre may be on an axis, where
                     // there is no telling which way the face is.
@@ -186,10 +269,18 @@ impl Along<'_> {
                     let g = [self.s.s[0].grad(c), self.s.s[1].grad(c)];
                     let g = if i == 0 { [self.s.s[0].grad(e), self.s.s[1].grad(e)] } else { g };
                     if i > 0 {
-                        let n = g[0].cross(g[1]).normalize_or_zero();
-                        t = if n.dot(d) < 0.0 { -n } else { n };
+                        t = way(g);
                     }
-                    let s = planes(&[g[0], g[1], t], &[goal[0] - self.s.s[0].sd(c), goal[1] - self.s.s[1].sd(c), (e - c).dot(t)])?;
+                    // Where the ball is larger than the bend its centre goes
+                    // round, the plane through the edge turns by more than it
+                    // was turned: then how it turns must be known as well.
+                    let turn = (i >= 8).then(|| {
+                        let h = 1e-4 * r;
+                        let at = |c: DVec3| (e - c).dot(way([self.s.s[0].grad(c), self.s.s[1].grad(c)]));
+                        DVec3::from_array(DVec3::AXES.map(|x| (at(c + x * h) - at(c - x * h)) / (2.0 * h)))
+                    });
+                    let third = turn.filter(|g| g.is_finite() && g.length() > 1e-6).map_or(t, |g| -g);
+                    let s = planes(&[g[0], g[1], third], &[goal[0] - self.s.s[0].sd(c), goal[1] - self.s.s[1].sd(c), (e - c).dot(t)])?;
                     let l = s.length();
                     c += if l > 3.0 * r { s * (3.0 * r / l) } else { s };
                     if l < 1e-12 * (1.0 + r) {
@@ -208,23 +299,27 @@ impl Along<'_> {
                 ok.then_some(Section { e, c, p, t, r })
             }
             Cut::Slope(a, b) => {
-                // Away from the edge along each face, in the plane square to it.
-                let l = [a, b];
-                let mut p = [e; 2];
+                let mut p = self.rims(e, d, [a, b])?;
+                // On faces that bend up from the edge the line may leave the
+                // body before it gets to its end: it counts up to there only.
+                let was = p;
                 for i in 0..2 {
-                    let n = self.s.s[i].normal_at(e) * out(i);
-                    let into = n.cross(d) * if i == 0 { 1.0 } else { -1.0 };
-                    let s = &self.s.s[i];
-                    let mut q = e + into * l[i];
-                    for _ in 0..40 {
-                        let w = (q - e).normalize();
-                        let x = planes(&[s.grad(q), d, w], &[-s.sd(q), (e - q).dot(d), l[i] - (q - e).dot(w)])?;
-                        q += x;
-                        if x.length() < 1e-12 {
-                            break;
+                    if self.leaves(&was, i) > 0.0 {
+                        let (a, b) = (was[i], was[1 - i]);
+                        let s = &self.s.s[i];
+                        let (mut x, mut y) = (0.0, ((e - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0));
+                        // (Apart from the end itself, where it is on the face.)
+                        let side = out(i) * -side;
+                        let off = |k: f64| side * s.sd(a + (b - a) * k) / k;
+                        if off(y) >= 0.0 {
+                            continue;
                         }
+                        for _ in 0..60 {
+                            let m = (x + y) * 0.5;
+                            if off(m) > 0.0 { x = m } else { y = m }
+                        }
+                        p[i] = s.foot(a + (b - a) * (x + y) * 0.5);
                     }
-                    p[i] = q;
                 }
                 Some(Section { e, c: e, p, t: d, r: 0.0 })
             }
@@ -247,7 +342,8 @@ fn within(s: &Surf, o: DVec3, n: DVec3, a: &V, b: &V) -> Option<E> {
     let region = Bbox::of([a.p, b.p]).grow(l * 0.6 + 1e-3);
     let plane = Surf::plane(o, n);
     let (u, v) = (s.uv(a.p), s.uv_near(b.p, s.uv(a.p)));
-    let d = (v - u).abs() * 0.6 + glam::DVec2::splat(1e-6);
+    // (Along a straight edge the plane may lean by a hair.)
+    let d = (v - u).abs() * 0.6 + glam::DVec2::splat(1e-6 + l * 1e-4);
     let m = isect::meet(s, &plane, &region, [(u.min(v) - d, u.max(v) + d), (glam::DVec2::splat(-l * 2.0), glam::DVec2::splat(l * 2.0))]);
     for c in &m.c {
         let closed = c.c.p(c.a).distance(c.c.p(c.b)) < 1e-9;
@@ -292,6 +388,21 @@ fn round_edge(s: &Section, a: &V, b: &V) -> E {
 /// The tool for one edge, from parameter `t0` to `t1` (`round`: all the way
 /// round and back).
 fn tool(a: &Along, t0: f64, t1: f64, round: bool) -> Option<Body> {
+    tool_by(a, t0, t1, round).or_else(|| {
+        // Across a bend that is smaller than the ball, planes square to the
+        // centre's way come to the edge in the wrong order. Those square to
+        // the edge do not; but an end is cut off flat, so there they must be
+        // the same.
+        if a.simple || round || matches!(a.cut, Cut::Slope(..)) {
+            return None;
+        }
+        let b = Along { square: Some((t0, t1, [false; 2])), ..*a };
+        let flat = [t0, t1].map(|t| b.section(t).map(|s| { let n = (s.p[0] - s.c).cross(s.p[1] - s.c).normalize_or_zero(); n.cross(s.t).length() > 1e-8 }));
+        tool_by(&Along { square: Some((t0, t1, [flat[0]?, flat[1]?])), ..*a }, t0, t1, round)
+    })
+}
+
+fn tool_by(a: &Along, t0: f64, t1: f64, round: bool) -> Option<Body> {
     let f = &a.s.s;
     let e = &a.s.e;
     let (s0, s1, sm) = (a.section(t0)?, a.section(t1)?, a.section(0.5 * (t0 + t1))?);
@@ -307,7 +418,9 @@ fn tool(a: &Along, t0: f64, t1: f64, round: bool) -> Option<Body> {
     match &e.c {
         Curve::Line { d, .. } if same_r => {
             let moved = |p: DVec3, s: &Section| (p - s.e) - d * (p - s.e).dot(*d);
-            if check.iter().all(|s| (0..2).all(|i| (moved(s.p[i], s) - moved(s0.p[i], &s0)).length() < eps) && (moved(s.c, s) - moved(s0.c, &s0)).length() < eps) {
+            // (And the edge itself where the line is: one drawn anew may not.)
+            let there = |s: &Section| { let v = s.e - s0.e; (v - d * v.dot(*d)).length() < eps };
+            if check.iter().all(there) && check.iter().all(|s| (0..2).all(|i| (moved(s.p[i], s) - moved(s0.p[i], &s0)).length() < eps) && (moved(s.c, s) - moved(s0.c, &s0)).length() < eps) {
                 let line = |p: DVec3| Curve::Line { o: p, d: *d };
                 let s = if slope { Surf::Plane { f: Frame::with_x(s0.p[0], d.cross(s0.p[1] - s0.p[0]), *d) } } else { Surf::Cylinder { f: Frame::with_x(s0.c, *d, s0.p[0] - s0.c), r: s0.r } };
                 kind = Some(([line(s0.e), line(s0.p[0]), line(s0.p[1])], s, (0.0, t1 - t0)));
@@ -434,6 +547,10 @@ fn fitted(a: &Along, t0: f64, t1: f64, round: bool) -> Option<([Curve; 3], Surf,
     if t1 > a.s.e.b {
         ts.extend([0.5 * (t1 + a.s.e.b), t1]);
     }
+    // (What is cut off at both ends may leave nothing.)
+    if !(t1 > t0) || ts.windows(2).any(|w| !(w[1] > w[0])) {
+        return None;
+    }
     while ts.len() < 9 {
         ts = ts.windows(2).flat_map(|w| [w[0], 0.5 * (w[0] + w[1])]).chain([t1]).collect();
     }
@@ -477,9 +594,13 @@ fn fitted(a: &Along, t0: f64, t1: f64, round: bool) -> Option<([Curve; 3], Surf,
                 more.push((t, x));
             }
         }
+        // (Closer and closer about one place: it jumps there.)
+        if more.iter().any(|(t, _)| { let i = ts.partition_point(|y| y < t); ts[i] - ts[i - 1] < 1e-5 * (t1 - t0) }) {
+            return None;
+        }
         if more.is_empty() || ts.len() > 600 {
             let c = [Curve::Spline(edge), Curve::Spline(sheet.iso(true, 0.0)), Curve::Spline(sheet.iso(true, 1.0))];
-            return Some((c, Surf::Sheet(sheet), (t0, t1)));
+            return Some((c, Surf::Sheet(sheet.into()), (t0, t1)));
         }
         for (t, x) in more {
             let i = ts.partition_point(|y| *y < t);
@@ -528,22 +649,205 @@ fn behind(f: &F, near: &Bbox) -> Option<Body> {
     if f.flip { combine(&make::block(b.lo, b.hi), &ball, Op::Cut).ok().map(|m| m.body) } else { Some(ball) }
 }
 
+/// What a blend leaves of the body behind the face `f` on the far side of its
+/// edge, about the corner `o` at the edge's end `k` (or of what is free, where
+/// it fills in).
+fn left_by(a: &Along, k: usize, f: &F, o: DVec3, room: f64) -> Option<Body> {
+    let e = &a.s.e;
+    let (end, out) = if k == 0 { (e.a, -1.0) } else { (e.b, 1.0) };
+    let step = room / e.c.eval(end)[1].length();
+    if step * 1.8 > e.b - e.a {
+        return None;
+    }
+    let near = Bbox::of([o]).grow(room);
+    let (p, q) = (end - out * step * 1.8, end + out * step);
+    let t = tool(a, p.min(q), p.max(q), false)?;
+    let w = behind(f, &near)?;
+    let w = combine(&make::block(near.lo, near.hi), &w, if a.s.convex { Op::Common } else { Op::Cut }).ok()?.body;
+    let w = combine(&w, &t, Op::Cut).ok()?.body;
+    (!w.faces.is_empty()).then_some(w)
+}
+
+/// So little (mm) goes unseen where it keeps the rest from being done.
+const FLAT: f64 = 8e-3;
+
 /// Do all of this to a body.
 pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
+    let all = chain(b, &b.uses(), cuts);
+    if let Some(m) = in_turn(b, &all) {
+        return in_one(b, attached(b, m), &all);
+    }
+    let mut left = 0;
+    let m = blend_but(b, &all, &[], 1e-5, &mut left);
+    // Edges that are all but flat are in the way of the others sooner than
+    // anyone would see whether they are round.
+    match m {
+        Err(_) if !crate::many::stopped() && left > 0 => blend_but(b, &all, &[], FLAT, &mut 0).or(m),
+        _ => m,
+    }
+    .and_then(|m| in_one(b, attached(b, m), &all))
+}
+
+/// Only what has not come apart: one deeper than the wall behind it is thick
+/// would cut the wall right through.
+fn in_one(b: &Body, m: crate::boolean::Made, all: &[(E, Cut)]) -> Res<crate::boolean::Made> {
+    if !b.closed() || m.body.shells().len() <= b.shells().len() || m.body.solids().len() <= b.solids().len() {
+        return Ok(m);
+    }
+    Err(match all.iter().map(|x| x.1).max_by(|x, y| size(x).total_cmp(&size(y))) {
+        Some(c @ Cut::Round(..)) => format!("a radius of {} does not fit the faces", size(&c)),
+        Some(c) => format!("a chamfer of {} does not fit the faces", size(&c)),
+        None => "it comes apart".into(),
+    })
+}
+
+/// What is filled in where an edge is cut in is there to fill the corner of
+/// the body: a piece of the result with none of the body in it is filling
+/// whose corner was taken off by a round beside it (where the two meet at
+/// an end), and goes, however large. Every piece with any of the body in it
+/// stays. Where that cannot be told, all stays.
+fn attached(b: &Body, mut m: crate::boolean::Made) -> crate::boolean::Made {
+    let parts = m.body.solids();
+    if parts.len() < 2 || parts.iter().map(|p| p.faces.len()).sum::<usize>() != m.body.faces.len() {
+        return m;
+    }
+    let none_of = |p: &Body| combine(p, b, Op::Common).is_ok_and(|x| x.body.faces.is_empty());
+    let keep: Vec<bool> = crate::many::spread(&parts, |p| !none_of(p));
+    if keep.iter().all(|k| *k) || !keep.iter().any(|k| *k) {
+        return m;
+    }
+    m.body = Body::new(parts.into_iter().zip(keep).filter(|x| x.1).flat_map(|x| x.0.faces).collect());
+    let left: HashSet<u64> = m.body.faces.iter().map(|f| f.id).collect();
+    m.from.retain(|x| left.contains(&x[0]));
+    m
+}
+
+/// Where an edge that stands out meets one where the body is cut in, at the
+/// end of a face: what is filled in there goes first, and the other then runs
+/// on over its end, as a ball would roll. `None` if there is no such place, or
+/// it does not work out.
+fn in_turn(b: &Body, all: &[(E, Cut)]) -> Option<crate::boolean::Made> {
     let uses = b.uses();
-    let all = chain(b, &uses, cuts);
+    let seams: Vec<(Seam, Cut)> = all.iter().filter_map(|(e, c)| Some((seam(b, &uses, e)?, *c))).collect();
+    // Which of them, at which end, and which of its faces goes on there.
+    let mut on: Vec<(usize, usize, usize)> = vec![];
+    for (i, (s, _)) in seams.iter().enumerate().filter(|x| x.1.0.convex && !x.1.0.e.closed()) {
+        for k in 0..2 {
+            for (o, _) in seams.iter().filter(|x| !x.0.convex && !x.0.e.closed() && x.0.e.v.iter().any(|v| Arc::ptr_eq(v, &s.e.v[k]))) {
+                let both: Vec<usize> = (0..2).filter(|q| o.f.iter().any(|f| Arc::ptr_eq(f, &s.f[*q]))).collect();
+                if let [q] = both[..] {
+                    if on.iter().any(|x| (x.0, x.1) == (i, k)) {
+                        return None;
+                    }
+                    on.push((i, k, 1 - q));
+                }
+            }
+        }
+    }
+    if on.is_empty() {
+        return None;
+    }
+    let filled: Vec<(E, Cut)> = seams.iter().filter(|x| !x.0.convex).map(|x| (x.0.e.clone(), x.1)).collect();
+    let one = blend_but(b, &filled, &[], 1e-5, &mut 0).ok()?;
+    // (The ends of what is filled in are one with the faces they lie in.)
+    let was: HashMap<u64, u64> = one.from.iter().map(|p| (p[0], p[1])).collect();
+    let (body, new) = crate::clean::clean_if(&one.body, &|f, g| was.contains_key(&f.id) != was.contains_key(&g.id));
+    let was: HashMap<u64, u64> = new.iter().filter_map(|p| was.get(&p[1]).map(|o| (p[0], *o))).collect();
+    let (uses, edges) = (body.uses(), body.edges());
+    let mut rest: Vec<(E, Cut)> = vec![];
+    let mut ends: Vec<V> = vec![];
+    for (i, (s, cut)) in seams.iter().enumerate().filter(|x| x.1.0.convex) {
+        let there = |p: DVec3| s.e.near(p).1 < 1e-6;
+        let parts: Vec<Seam> = edges.iter().filter(|g| there(g.mid()) && g.v.iter().all(|v| there(v.p))).filter_map(|g| seam(&body, &uses, g)).filter(|g| g.convex).collect();
+        let whole = matches!(&parts[..], [p] if (p.e.length() - s.e.length()).abs() < 1e-6);
+        if parts.is_empty() || !whole && matches!(cut, Cut::Round(a, b) if (a - b).abs() > 1e-9) {
+            return None;
+        }
+        // (An edge may go the other way than it did.)
+        let by = |g: &Seam, first: bool| match *cut {
+            Cut::Slope(a, b) if !first => Cut::Slope(b, a),
+            Cut::Round(a, b) if whole && g.e.v[0].p.distance(s.e.v[0].p) > g.e.v[1].p.distance(s.e.v[0].p) => Cut::Round(b, a),
+            c => c,
+        };
+        rest.extend(parts.iter().map(|g| (g.e.clone(), by(g, was.get(&g.f[0].id) == Some(&s.f[0].id)))));
+        for (_, k, side) in on.iter().filter(|x| x.0 == i) {
+            let v = s.e.v[*k].p;
+            let mut at = parts.iter().flat_map(|g| &g.e.v).min_by(|a, b| a.p.distance(v).total_cmp(&b.p.distance(v)))?.clone();
+            let mut more = 0;
+            while more < 8 {
+                let next = edges.iter().filter(|g| !g.closed() && g.v.iter().any(|v| Arc::ptr_eq(v, &at)) && !rest.iter().any(|r| Arc::ptr_eq(&r.0, g)));
+                let Some((g, q)) = next.filter_map(|g| seam(&body, &uses, g)).filter(|g| g.convex).find_map(|g| {
+                    let [x, y] = [0, 1].map(|q| was.get(&g.f[q].id).copied());
+                    let it = Some(s.f[*side].id);
+                    if x == it && y.is_none() { Some((g, 0)) } else if y == it && x.is_none() { Some((g, 1)) } else { None }
+                }) else { break };
+                rest.push((g.e.clone(), by(&g, q == *side)));
+                at = g.e.v.iter().find(|v| !Arc::ptr_eq(v, &at))?.clone();
+                more += 1;
+            }
+            if more == 0 {
+                return None;
+            }
+            ends.push(at);
+        }
+    }
+    ends.retain(|v| rest.iter().filter(|r| r.0.v.iter().any(|w| Arc::ptr_eq(v, w))).count() == 1);
+    // What is filled in there goes on into a wall: the round stops if the edge
+    // does go on along that, or runs out on it.
+    let at_end = |v: &V| {
+        let of = |g: &E| g.c.tangent(if Arc::ptr_eq(&g.v[0], v) { g.a } else { g.b }) * if Arc::ptr_eq(&g.v[0], v) { 1.0 } else { -1.0 };
+        let last = rest.iter().find(|r| r.0.v.iter().any(|w| Arc::ptr_eq(v, w))).map(|r| &r.0)?;
+        let goes_on = edges.iter().any(|g| !Arc::ptr_eq(g, last) && !g.closed() && g.v.iter().any(|w| Arc::ptr_eq(v, w)) && of(g).dot(of(last)) < -0.999 && seam(&body, &uses, g).is_some_and(|g| g.convex));
+        let new = uses[&Arc::as_ptr(last)].iter().map(|u| &body.faces[u.0]).find(|f| !was.contains_key(&f.id))?;
+        let wall = || body.faces.iter().find(|f| !Arc::ptr_eq(f, new) && f.cos().any(|c| c.e.v.iter().any(|w| Arc::ptr_eq(v, w))) && f.normal(v.p).dot(new.normal(v.p)) > 0.999).cloned();
+        if goes_on { None } else { wall() }
+    };
+    let ends: Vec<(DVec3, Option<F>)> = ends.iter().map(|v| (v.p, at_end(v))).collect();
+    let mut two = blend_but(&body, &rest, &ends, 1e-5, &mut 0).ok()?;
+    two.from = two.from.iter().filter_map(|p| was.get(&p[1]).map(|o| [p[0], *o])).collect();
+    Some(two)
+}
+
+/// The larger of its two sides.
+fn size(c: &Cut) -> f64 {
+    let (Cut::Round(x, y) | Cut::Slope(x, y)) = *c;
+    x.max(y)
+}
+
+/// Without the edges so flat that the round would take off no more than
+/// `least`, unless they all are. `left`: how many more would go by `FLAT`.
+/// `ends`: where they end although their edge goes on smoothly, or the wall
+/// they run out on there.
+fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64, left: &mut usize) -> Res<crate::boolean::Made> {
+    let uses = b.uses();
     let mut seams = vec![];
-    for (e, c) in &all {
+    for (e, c) in all {
         match seam(b, &uses, e) {
             Some(s) => seams.push((s, *c)),
             // One where the faces go on smoothly has nothing to round.
             None => {}
         }
     }
+    // Nor has one that is so nearly smooth that the round would take off less
+    // than can be seen or made, beside others that do change something.
+    let flat = |x: &(Seam, Cut), least: f64| {
+        let p = x.0.e.mid();
+        let turn = x.0.f[0].normal(p).angle_between(x.0.f[1].normal(p));
+        match x.1 {
+            Cut::Round(a, b) => a.max(b) * turn * turn / 8.0 < least,
+            Cut::Slope(a, b) => a.max(b) * turn / 2.0 < least,
+        }
+    };
+    if !seams.iter().all(|x| flat(x, least)) {
+        seams.retain(|x| !flat(x, least));
+    }
+    if seams.iter().any(|x| !flat(x, FLAT)) {
+        *left = seams.iter().filter(|x| flat(x, FLAT)).count();
+    }
     if seams.is_empty() {
         return Err("the faces go on smoothly there: there is no edge to work on".into());
     }
-    let mut faces_at: HashMap<*const Vert, Vec<F>> = HashMap::new();
+    let mut faces_at: HashMap<*const Vert, Vec<F>> = HashMap::default();
     for f in &b.faces {
         for c in f.cos() {
             for v in &c.e.v {
@@ -567,8 +871,11 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
         if crate::many::stopped() {
             return Err("stopped".into());
         }
-        let simple = matches!(s.e.c, Curve::Line { .. } | Curve::Circle { .. });
-        let along = Along { s, cut: *cut, simple };
+        // (A straight one of a file may lie off the faces it is between: then it
+        // is drawn anew, where they do meet.)
+        let on = || [0.0, 0.3, 0.6, 1.0].iter().all(|k| { let p = s.e.c.p(s.e.a + (s.e.b - s.e.a) * k); s.s.iter().all(|f| f.sd(p).abs() < 2e-6) });
+        let simple = matches!(s.e.c, Curve::Line { .. } | Curve::Circle { .. }) && (s.e.closed() || on());
+        let along = Along { s, cut: *cut, simple, square: None };
         let fail = || match cut {
             Cut::Round(a, b) => format!("a radius of {} does not fit the faces", a.max(*b)),
             Cut::Slope(a, b) => format!("a chamfer of {} does not fit the faces", a.max(*b)),
@@ -598,17 +905,18 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
         }
         let mut t = [s.e.a, s.e.b];
         let mut trims: Vec<(F, DVec3, f64)> = vec![];
-        let mut halves: Vec<(DVec3, DVec3, f64)> = vec![];
+        let mut over: Vec<(DVec3, DVec3, DVec3)> = vec![];
+        let mut halves: Vec<(DVec3, DVec3, f64, Option<(Along, usize, F)>)> = vec![];
         for k in 0..2 {
             let v = &s.e.v[k];
             let out = s.e.c.tangent(t[k]) * if k == 0 { -1.0 } else { 1.0 };
             // Others of them from here on. A smooth one: up to it. One at an
             // angle: both up to the plane halfway.
-            let others: Vec<(DVec3, &Seam, bool)> = seams
+            let others: Vec<(DVec3, &Seam, bool, Cut)> = seams
                 .iter()
                 .enumerate()
                 .filter(|(j, (o, _))| *j != i && o.convex == s.convex && !o.e.closed())
-                .flat_map(|(_, (o, _))| (0..2).filter(|q| Arc::ptr_eq(&o.e.v[*q], v)).map(move |q| (o.e.c.tangent(if q == 0 { o.e.a } else { o.e.b }) * if q == 0 { 1.0 } else { -1.0 }, o, q != k)))
+                .flat_map(|(_, (o, c))| (0..2).filter(|q| Arc::ptr_eq(&o.e.v[*q], v)).map(move |q| (o.e.c.tangent(if q == 0 { o.e.a } else { o.e.b }) * if q == 0 { 1.0 } else { -1.0 }, o, q != k, *c)))
                 .collect();
             if let Some(x) = others.iter().find(|x| x.0.cross(out).length() < 1e-5 && x.0.dot(out) > 0.0) {
                 if let Some(to) = handed(b, &uses, &along, x.1, x.2, v, t[k], out) {
@@ -616,86 +924,231 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
                 }
                 continue;
             }
+            if matches!(cut, Cut::Round(..))
+                && let Some((_, wall)) = ends.iter().find(|x| x.0.distance(v.p) < 1e-7)
+            {
+                if let Some(f) = wall {
+                    let Cut::Round(a, b) = *cut else { unreachable!() };
+                    trims.push((f.clone(), v.p, a.max(b) * 2.0));
+                }
+                continue;
+            }
+            if let Some(to) = dies(&along, k) {
+                t[k] = to;
+                continue;
+            }
             let mut mitre = None;
-            if let [(d, o, _)] = others[..] {
+            if let [(d, o, same, c2)] = others[..] {
                 let apart: Vec<&F> = o.f.iter().filter(|f| !s.f.iter().any(|g| Arc::ptr_eq(f, g))).collect();
                 if let [f] = apart[..] {
                     let inward = (f.normal(v.p).dot(out) < 0.0) == s.convex;
                     let c = d.dot(out);
                     if (inward && c > -0.5) || c > 0.97 {
-                        mitre = Some(((d + out).normalize(), ((1.0 - c) / (1.0 + c)).sqrt()));
+                        // Two straight ones alike do meet in that plane; others
+                        // only nearly so: each goes up to what the other leaves.
+                        let plain = [&s.e.c, &o.e.c].iter().all(|c| matches!(c, Curve::Line { .. }));
+                        let simple = matches!(o.e.c, Curve::Line { .. } | Curve::Circle { .. });
+                        let to = (inward && c < 0.97 && !plain).then(|| (Along { s: o, cut: c2, simple, square: None }, if same { 1 - k } else { k }, f.clone()));
+                        mitre = Some(((d + out).normalize(), ((1.0 - c) / (1.0 + c)).sqrt(), to));
                     }
                 }
             }
             let sec = along.section(t[k]).ok_or_else(fail)?;
             let l = sec.p[0].distance(sec.e).max(sec.p[1].distance(sec.e));
             let mut more = l * 0.05;
-            if let Some((n, x)) = mitre {
-                more = l * (x * 1.5 + 0.05);
-                halves.push((v.p, n, (more + l) * 1.2));
+            let alone = mitre.is_none();
+            let (mut bare, mut into) = (true, false);
+            if let Some((n, x, to)) = mitre {
+                more = l * (x * 1.5 + if to.is_some() { 0.2 } else { 0.05 });
+                halves.push((v.p, n, (more + l) * 1.2, to));
             }
-            for f in faces_at.get(&Arc::as_ptr(v)).into_iter().flatten().filter(|_| mitre.is_none()) {
-                if Arc::ptr_eq(f, &s.f[0]) || Arc::ptr_eq(f, &s.f[1]) {
+            for f in faces_at.get(&Arc::as_ptr(v)).into_iter().flatten().filter(|_| alone) {
+                // (Nor by the other half of one of its own faces: a cone or a
+                // hole that came in two.)
+                // (Or by the next facet of something round, all but level with it.)
+                let n = f.normal(v.p);
+                if s.f.iter().any(|g| crate::clean::one(f, g) || g.normal(v.p).distance(n) < 2e-3) {
                     continue;
                 }
-                let n = f.normal(v.p);
                 let c = n.dot(out);
-                more = more.max((l * (1.0 - c * c).max(0.0).sqrt() / c.abs().max(0.05) + l * if matches!(f.s, Surf::Plane { .. }) { 0.1 } else { 1.0 }).min(12.0 * l));
+                // (Nor by one in the same plane as one of its own that looks the
+                // other way: they only touch there.)
+                if s.convex && c.abs() < 1e-3 && s.f.iter().any(|g| matches!((&f.s, &g.s), (Surf::Plane { .. }, Surf::Plane { .. })) && g.normal(v.p).dot(n) < -1.0 + 1e-9) {
+                    continue;
+                }
+                // (One along it never stops what is put on.)
+                // (Nor does a free form that it all but runs along, for nothing is
+                // cut off at one of those: only far past its end would it come
+                // out of it, and by then out of the faces it is between.)
+                if matches!(f.s, Surf::Sheet(_)) && c.abs() < 0.05 {
+                    continue;
+                }
+                bare &= c.abs() < 1e-3;
+                into |= c < -1e-3;
+                if !s.convex && c.abs() < 1e-3 {
+                    continue;
+                }
+                // (A round one falls away from its plane by no more than that.)
+                let bend = match &f.s {
+                    Surf::Plane { .. } => 0.1,
+                    Surf::Cylinder { r, .. } | Surf::Sphere { r, .. } if *r > l => (0.1 + 1.5 * (r - (r * r - l * l).sqrt()) / l).min(1.0),
+                    _ => 1.0,
+                };
+                more = more.max((l * (1.0 - c * c).max(0.0).sqrt() / c.abs().max(0.05) + l * bend).min(12.0 * l));
                 // It must stop there: at material if it is taken off, where
                 // there is none if it is put on.
                 if (c < -1e-6) == s.convex && c.abs() > 1e-6 {
                     trims.push((f.clone(), v.p, l));
                 }
             }
+            // Nothing stands there that it could run into, or that falls away:
+            // it ends with its edge.
+            if alone && bare {
+                more = 0.0;
+            }
             for t in trims.iter_mut().filter(|t| t.1 == v.p) {
                 t.2 = (more + l) * 1.2;
             }
             let speed = s.e.c.eval(t[k])[1].length();
-            t[k] += more / speed * if k == 0 { -1.0 } else { 1.0 };
+            let by = more / speed * if k == 0 { -1.0 } else { 1.0 };
+            // Past a wall that it runs into there may be a hole, and past the
+            // end of the material more of it: no farther than where all of it
+            // is through, then.
+            let mut far = 1.0;
+            if alone && more > l * 0.3 {
+                let want = if s.convex { Side::Out } else { Side::In };
+                let gone = |i: usize| along.section(t[k] + by * i as f64 / 8.0).map(|x| {
+                    let m = (x.p[0] + x.p[1] + x.e) / 3.0;
+                    [x.p[0], x.p[1], x.e].iter().all(|p| b.at(*p + (m - *p) * 0.05) == want)
+                });
+                if let Some(i) = (1..8).find(|i| gone(*i) == Some(true))
+                    && (i + 1..=8).any(|j| gone(j) == Some(false))
+                {
+                    far = i as f64 / 8.0;
+                }
+                // Or its edge itself runs into another wall there (the next
+                // tooth of a wheel), while the rest still leaves the last one
+                // at a shallow angle: that wall ends it as well.
+                let edge = |x: f64| along.section(t[k] + by * x).map(|x| b.at(x.e + ((x.p[0] + x.p[1]) * 0.5 - x.e) * 0.05));
+                const N: usize = 24;
+                let mut past = false;
+                let into = (1..=N).map(|i| i as f64 / N as f64).take_while(|x| *x <= far).find(|x| match edge(*x) {
+                    Some(w) if w == want => { past = true; false }
+                    Some(Side::On) | None => false,
+                    Some(_) => past,
+                });
+                if let Some(mut hi) = into {
+                    let mut lo = hi - 1.0 / N as f64;
+                    for _ in 0..30 {
+                        let x = (lo + hi) * 0.5;
+                        if edge(x) == Some(want) { lo = x } else { hi = x }
+                    }
+                    if let Some(x) = along.section(t[k] + by * hi) {
+                        let q = x.e + ((x.p[0] + x.p[1]) * 0.5 - x.e) * 0.05;
+                        let wall = b.faces.iter().filter(|f| f.bbox().dist(q) < 1e-3).map(|f| (f.nearest(q).distance(q), f)).min_by(|a, b| a.0.total_cmp(&b.0));
+                        if let Some((d, f)) = wall && d < 1e-3 && (f.normal(q).dot(out) < -1e-3) == s.convex && f.normal(q).dot(out).abs() > 1e-3 {
+                            trims.push((f.clone(), v.p, (more + l) * 1.2));
+                        }
+                    }
+                }
+            }
+            t[k] += by * far;
+            // (Not into a wall: there it is to go on.)
+            if alone && !s.convex && !into && more > 0.0 {
+                over.extend(along.section(t[k] - by * far * 0.02).map(|x| (v.p, out, (x.e + x.top()) * 0.5)));
+            }
         }
         if let Curve::Circle { .. } = s.e.c {
-            // Not into itself.
-            let over = (t[1] - t[0]) - TAU * 0.98;
+            // Not into itself; but past its ends, however little is left open.
+            let long = s.e.b - s.e.a;
+            let over = (t[1] - t[0]) - (TAU * 0.98).max(long + (TAU - long) * 0.6);
             if over > 0.0 {
                 t = [t[0] + over * 0.5, t[1] - over * 0.5];
             }
         }
-        let mut x = tool(&along, t[0], t[1], false).ok_or_else(fail)?;
-        for (f, end, room) in trims {
-            // An edge that comes through that surface again further on is cut
-            // off only here.
-            let gone = |p: DVec3| if f.flip { f.s.sd(p) > 1e-6 } else { f.s.sd(p) < -1e-6 } == s.convex;
-            let again = (1..16).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 16.0)).any(|p| p.distance(end) > room && gone(p) && f.s.foot(p).distance(p) > 1e-6);
-            let near = if again { Bbox::of([end]).grow(room) } else { x.bbox() };
-            if let Some(w) = behind(&f, &near) {
-                let m = if again {
-                    let here = make::block(near.lo, near.hi);
-                    let w = combine(&here, &w, if s.convex { Op::Common } else { Op::Cut })?.body;
-                    combine(&x, &w, Op::Cut)?.body
-                } else {
-                    combine(&x, &w, if s.convex { Op::Cut } else { Op::Common })?.body
+        // In pieces where its rims have a bend.
+        let mut at: Vec<f64> = vec![t[0]];
+        at.extend(along.bends(t[0], t[1]));
+        at.push(t[1]);
+        for w in at.windows(2) {
+            let mut x = tool(&along, w[0], w[1], false).ok_or_else(fail)?;
+            let mid = if at.len() > 2 { s.e.c.p((w[0] + w[1]) * 0.5) } else { s.e.mid() };
+            for (f, end, room) in &trims {
+                let (end, room) = (*end, *room);
+                // An edge that comes through that surface again further on is cut
+                // off only here.
+                let gone = |p: DVec3| if f.flip { f.s.sd(p) > 1e-6 } else { f.s.sd(p) < -1e-6 } == s.convex;
+                let again = (1..16).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 16.0)).any(|p| p.distance(end) > room && gone(p) && f.s.foot(p).distance(p) > 1e-6);
+                // One that comes through it already before that, as it does where
+                // it runs all but along a round wall: only what lies past its
+                // end can be cut off by that one.
+                let soon = (1..64).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 64.0)).any(|p| p.distance(end) <= room && gone(p) && f.s.foot(p).distance(p) > 1e-3 * room);
+                let again = again || soon;
+                let near = if again { Bbox::of([end]).grow(room) } else { x.bbox() };
+                if let Some(w) = behind(f, &near) {
+                    let m = if again {
+                        let mut here = make::block(near.lo, near.hi);
+                        if soon {
+                            let out = if end.distance(s.e.v[0].p) < end.distance(s.e.v[1].p) { -s.e.c.tangent(s.e.a) } else { s.e.c.tangent(s.e.b) };
+                            here = combine(&here, &half(end, out, &near.grow(1.0)), Op::Common)?.body;
+                        }
+                        let w = combine(&here, &w, if s.convex { Op::Common } else { Op::Cut })?.body;
+                        combine(&x, &w, Op::Cut)?.body
+                    } else {
+                        combine(&x, &w, if s.convex { Op::Cut } else { Op::Common })?.body
+                    };
+                    // The part by the edge itself.
+                    x = m.solids().into_iter().min_by(|a, b| a.nearest(mid).0.distance(mid).total_cmp(&b.nearest(mid).0.distance(mid))).ok_or_else(fail)?;
+                }
+            }
+            // Those walls stand at its ends: between them the whole edge has its
+            // blend still, or it would stop short without a word.
+            if !trims.is_empty() {
+                let reach = |t: f64| along.section(t).map(|x| x.p[0].distance(x.e).max(x.p[1].distance(x.e)) * 2.0);
+                let bare = |t: f64| {
+                    let p = s.e.c.p(t);
+                    reach(t).is_some_and(|l| s.e.v.iter().all(|v| v.p.distance(p) > l)) && x.nearest(p).0.distance(p) > 1e-2
                 };
-                // The part by the edge itself.
-                let at = s.e.mid();
-                x = m.solids().into_iter().min_by(|a, b| a.nearest(at).0.distance(at).total_cmp(&b.nearest(at).0.distance(at))).ok_or_else(fail)?;
+                let (lo, hi) = (w[0].min(w[1]).max(s.e.a), w[0].max(w[1]).min(s.e.b));
+                if (1..16).any(|i| bare(lo + (hi - lo) * i as f64 / 16.0)) {
+                    return Err(fail());
+                }
             }
-        }
-        for (o, n, room) in halves {
-            // An edge that comes back through the plane between the two is cut
-            // off only here.
-            let again = (1..32).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 32.0)).any(|p| p.distance(o) > room && (p - o).dot(n) > -room);
-            let w = if again {
-                let here = Bbox::of([o]).grow(room);
-                combine(&make::block(here.lo, here.hi), &half(o, n, &here.grow(1.0)), Op::Common)?.body
-            } else {
-                half(o, n, &x.bbox().grow(1.0))
-            };
-            x = combine(&x, &w, Op::Cut)?.body;
-            if x.faces.is_empty() {
-                return Err(fail());
+            // What the wall at its end did not stop, a hole it goes round or a
+            // corner that falls away, ends with the edge.
+            for (o, n, p) in &over {
+                if x.at(*p) == Side::In {
+                    x = combine(&x, &half(*o, *n, &x.bbox().grow(1.0)), Op::Cut)?.body;
+                    if x.faces.is_empty() {
+                        return Err(fail());
+                    }
+                }
             }
+            for (o, n, room, to) in &halves {
+                let (o, n, room) = (*o, *n, *room);
+                if let Some(w) = to.as_ref().and_then(|(a, k, f)| left_by(a, *k, f, o, room)) {
+                    x = combine(&x, &w, Op::Cut)?.body;
+                    if x.faces.is_empty() {
+                        return Err(fail());
+                    }
+                    continue;
+                }
+                // An edge that comes back through the plane between the two is cut
+                // off only here.
+                let again = (1..32).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 32.0)).any(|p| p.distance(o) > room && (p - o).dot(n) > -room);
+                let w = if again {
+                    let here = Bbox::of([o]).grow(room);
+                    combine(&make::block(here.lo, here.hi), &half(o, n, &here.grow(1.0)), Op::Common)?.body
+                } else {
+                    half(o, n, &x.bbox().grow(1.0))
+                };
+                x = combine(&x, &w, Op::Cut)?.body;
+                if x.faces.is_empty() {
+                    return Err(fail());
+                }
+            }
+            tools.push((s.convex, up_to_walls(x, s, &walls).ok_or_else(fail)?));
         }
-        tools.push((s.convex, up_to_walls(x, s, &walls).ok_or_else(fail)?));
     }
     // Corners where three equal rounds meet.
     let mut seen: Vec<*const Vert> = vec![];
@@ -764,9 +1217,67 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
     if made.body.faces.is_empty() {
         return Err("nothing would be left".into());
     }
+    // None of them may be there still, but for a bit where two of them all but
+    // touch: over a face with no room for it one is filled up or cut away by
+    // the next, and the other would stay sharp without a word.
+    for (s, cut) in &seams {
+        let (Cut::Round(x, y) | Cut::Slope(x, y)) = *cut;
+        let r = x.max(y);
+        let stays = |p: &DVec3| {
+            let turn = s.f[0].normal(*p).angle_between(s.f[1].normal(*p));
+            r * turn * turn > 0.1 * r.min(1.0) && s.e.v.iter().all(|v| s.e.closed() || v.p.distance(*p) > 2.5 * r) && made.body.at(*p) == Side::On
+        };
+        if (1..16).map(|i| s.e.c.p(s.e.a + (s.e.b - s.e.a) * i as f64 / 16.0)).filter(stays).count() > 5 {
+            return Err(match cut {
+                Cut::Round(..) => format!("a radius of {r} does not fit the faces"),
+                Cut::Slope(..) => format!("a chamfer of {r} does not fit the faces"),
+            });
+        }
+    }
+    let (tidy, new) = crate::clean::edges(&made.body, true);
+    for (o, n) in new {
+        if let Some(x) = origin.get(&o).copied() {
+            origin.insert(n, x);
+        }
+    }
+    made.body = tidy;
     made.from = made.body.faces.iter().filter_map(|f| origin.get(&f.id).map(|o| [f.id, *o])).collect();
     Ok(made)
 }
+
+/// Where an edge flattens out toward an end, as it does between two rounds
+/// that run into the same wall: the place along it up to which there is
+/// something to take off (`THIN` deep). Past that nobody would see it.
+fn dies(a: &Along, k: usize) -> Option<f64> {
+    const THIN: f64 = 1e-3;
+    let (s, e) = (a.s, &a.s.e);
+    let turn = |p: DVec3| s.f[0].normal(p).angle_between(s.f[1].normal(p));
+    // (A slope is a straight line between two faces that may bend more than
+    // they are apart: then it leaves the body before the edge is flat.)
+    let deep = |t: f64| match a.cut {
+        Cut::Round(x, y) => x.max(y) * turn(e.c.p(t)).powi(2) / 8.0,
+        Cut::Slope(..) => a.section(t).map_or(0.0, |x| {
+            let n = (s.f[0].normal(x.e) + s.f[1].normal(x.e)).normalize_or_zero();
+            (x.e - (x.p[0] + x.p[1]) * 0.5).dot(n) * if s.convex { 1.0 } else { -1.0 }
+        }),
+    };
+    let (mut x, mut y) = ((e.a + e.b) * 0.5, if k == 0 { e.a } else { e.b });
+    let gone = match a.cut {
+        Cut::Round(..) => turn(e.v[k].p) <= 1e-3,
+        Cut::Slope(..) => turn(e.v[k].p) < 0.1 && deep(y) <= THIN,
+    };
+    if !gone || deep(x) < THIN * 4.0 {
+        return None;
+    }
+    for _ in 0..40 {
+        let m = (x + y) * 0.5;
+        if deep(m) > THIN { x = m } else { y = m }
+    }
+    Some(x)
+}
+
+/// Three degrees.
+const SLIGHT: f64 = 0.99863;
 
 /// A face narrower than the blend may go wholly if it goes on beyond (another
 /// face in the same surface), or if a wall stands there, which the blend then
@@ -791,6 +1302,10 @@ fn runs_over(b: &Body, uses: &Uses, s: &Seam, i: usize, x: &Section) -> Result<V
             last = g.clone();
             continue;
         }
+        // (On one of those it went on to, below.)
+        if !Arc::ptr_eq(&last, f) && last.trim().has(&last, last.s.foot(p), 1e-6) != Side::Out {
+            continue;
+        }
         // Off it, over this edge.
         let e = last.cos().map(|c| &c.e).min_by(|a, b| a.near(p).1.total_cmp(&b.near(p).1)).ok_or(())?;
         // Where the next face goes on smoothly the ball would have to follow.
@@ -798,6 +1313,22 @@ fn runs_over(b: &Body, uses: &Uses, s: &Seam, i: usize, x: &Section) -> Result<V
         if next.convex != s.convex {
             let w = if Arc::ptr_eq(&next.f[0], &last) { &next.f[1] } else { &next.f[0] };
             return if n.dot(w.normal(p)).abs() < 0.9 { Ok(vec![w.clone()]) } else { Err(()) };
+        }
+        // The next facet of something round, that turns away from it by no more
+        // than can be seen: over that it goes.
+        if s.convex && next.convex {
+            let w = if Arc::ptr_eq(&next.f[0], &last) { &next.f[1] } else { &next.f[0] };
+            if matches!((&f.s, &w.s), (Surf::Plane { .. }, Surf::Plane { .. })) && w.normal(p).dot(n) > SLIGHT {
+                last = w.clone();
+                continue;
+            }
+        }
+        // Over the rim of a hole in the face, past which the face goes on: what
+        // is taken off there takes the rim with it.
+        let round = |l: &Loop| l.iter().any(|c| Arc::ptr_eq(&c.e, e));
+        let mine = |l: &Loop| l.iter().any(|c| Arc::ptr_eq(&c.e, &s.e) || c.e.v.iter().any(|v| s.e.v.iter().any(|w| Arc::ptr_eq(v, w))));
+        if s.convex && last.loops.len() > 1 && last.loops.iter().any(|l| round(l) && !mine(l)) {
+            return Ok(vec![]);
         }
         // A size the face has no room for is a mistake, most likely.
         return Err(());

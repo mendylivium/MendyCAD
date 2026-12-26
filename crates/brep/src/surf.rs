@@ -17,9 +17,13 @@ pub enum Surf {
     Sphere { f: Frame, r: f64 },
     /// `u` goes round the axis, `v` round the tube. Where the tube is wider
     /// than its ring it meets itself on the axis: only what is outside then,
-    /// between the two points there, as between the poles of a sphere.
+    /// between the two points there, as between the poles of a sphere. With
+    /// `r` below zero it is the far side of the tube, past the axis: a shape
+    /// like a lemon, between the same two points.
     Torus { f: Frame, r: f64, t: f64 },
-    Sheet(Sheet),
+    /// Shared: one may have many thousands of control points, and every
+    /// piece of a face divided along it lies on it.
+    Sheet(std::sync::Arc<Sheet>),
 }
 
 impl Surf {
@@ -264,7 +268,7 @@ impl Surf {
             Surf::Cone { f, r, k } => (Surf::Cone { f: t.surf_frame(f), r: r * s, k: *k }, false),
             Surf::Sphere { f, r } => (Surf::Sphere { f: t.surf_frame(f), r: r * s }, false),
             Surf::Torus { f, r, t: q } => (Surf::Torus { f: t.surf_frame(f), r: r * s, t: q * s }, false),
-            Surf::Sheet(x) => (Surf::Sheet(x.map(|p| t.p(p))), t.mirrors()),
+            Surf::Sheet(x) => (Surf::Sheet(x.map(|p| t.p(p)).into()), t.mirrors()),
         }
     }
     /// Moved outward along its normals.
@@ -274,14 +278,14 @@ impl Surf {
             Surf::Cylinder { f, r } => (r + d > TOL).then_some(Surf::Cylinder { f: *f, r: r + d })?,
             Surf::Cone { f, r, k } => Surf::Cone { f: *f, r: r + d * (1.0 + k * k).sqrt(), k: *k },
             Surf::Sphere { f, r } => (r + d > TOL).then_some(Surf::Sphere { f: *f, r: r + d })?,
-            Surf::Torus { f, r, t } => (t + d > TOL).then_some(Surf::Torus { f: *f, r: *r, t: t + d })?,
-            Surf::Sheet(s) => Surf::Sheet(offset_sheet(s, d)?),
+            Surf::Torus { f, r, t } => (t + d > TOL && r + t + d > TOL).then_some(Surf::Torus { f: *f, r: *r, t: t + d })?,
+            Surf::Sheet(s) => Surf::Sheet(offset_sheet(s, d)?.into()),
         })
     }
     /// One that goes on past the sides of a spline; others have no sides.
     pub fn longer(&self, by: f64) -> Surf {
         match self {
-            Surf::Sheet(s) => Surf::Sheet(s.longer(by)),
+            Surf::Sheet(s) => Surf::Sheet(s.longer(by).into()),
             s => s.clone(),
         }
     }
@@ -304,7 +308,7 @@ impl Surf {
             }
             (Surf::Cylinder { f, r }, Surf::Cylinder { f: g, r: q }) => ((r - q).abs() < ON && f.z.cross(g.z).length() * far(f) < ON && on(g.o, f) < ON).then_some(true),
             (Surf::Sphere { f, r }, Surf::Sphere { f: g, r: q }) => ((r - q).abs() < ON && f.o.distance(g.o) < ON).then_some(true),
-            (Surf::Torus { f, r, t }, Surf::Torus { f: g, r: a, t: b }) => ((r - a).abs() < ON && (t - b).abs() < ON && f.o.distance(g.o) < ON && f.z.cross(g.z).length() * r < ON).then_some(true),
+            (Surf::Torus { f, r, t }, Surf::Torus { f: g, r: a, t: b }) => ((r - a).abs() < ON && (t - b).abs() < ON && f.o.distance(g.o) < ON && f.z.cross(g.z).length() * r.abs() < ON).then_some(true),
             (Surf::Cone { f, r, k }, Surf::Cone { f: g, r: a, k: b }) => {
                 let c = f.z.dot(g.z).signum();
                 let (p, q) = (f.o - f.z * (r / k), g.o - g.z * (a / b));
@@ -350,7 +354,7 @@ impl Surf {
     pub fn sheet(&self, u: (f64, f64), v: (f64, f64)) -> Sheet {
         let line = |a: DVec3, b: DVec3| Spline { deg: 1, knots: vec![v.0, v.0, v.1, v.1], cps: vec![a, b], w: vec![] };
         let (sp, axis) = match self {
-            Surf::Sheet(s) => return s.clone(),
+            Surf::Sheet(s) => return Sheet::clone(s),
             Surf::Plane { .. } => {
                 return Sheet::new(1, 1, vec![u.0, u.0, u.1, u.1], vec![v.0, v.0, v.1, v.1], vec![self.p(u.0, v.0), self.p(u.0, v.1), self.p(u.1, v.0), self.p(u.1, v.1)], vec![]);
             }
@@ -389,16 +393,22 @@ pub fn folded(s: &Sheet, u: f64, v: f64, d: f64) -> bool {
 
 /// A spline surface at a distance from another: through points of it, taken
 /// closely enough that it is off by very little.
-fn offset_sheet(s: &Sheet, d: f64) -> Option<Sheet> {
+fn offset_sheet(s: &std::sync::Arc<Sheet>, d: f64) -> Option<Sheet> {
+    let me = Surf::Sheet(s.clone());
     let off = |us: &[f64], vs: &[f64]| -> Vec<DVec3> {
         let at = us.iter().flat_map(|u| vs.iter().map(move |v| (*u, *v)));
         let one = |(e, (u, v)): ([DVec3; 3], (f64, f64))| {
             let n = e[1].cross(e[2]);
-            let n = if n.length_squared() > 1e-20 * (e[1].length_squared() + e[2].length_squared()).powi(2) { n.normalize() } else { Surf::Sheet(s.clone()).normal(u, v) };
+            let n = if n.length_squared() > 1e-20 * (e[1].length_squared() + e[2].length_squared()).powi(2) { n.normalize() } else { me.normal(u, v) };
             e[0] + n * d
         };
         s.net(us, vs).into_iter().zip(at).map(one).collect()
     };
+    // What is straight one way (a curve carried along) is so after it, where
+    // the normal stays the same along each line: only the curve is fitted.
+    if (s.dv == 1) != (s.du == 1) && let Some(x) = offset_straight(s, &off) {
+        return Some(x);
+    }
     // As close as it needs, where it needs it.
     let start = |k: Vec<f64>| -> Vec<f64> {
         let m = 12usize.div_ceil(k.len() - 1);
@@ -418,8 +428,9 @@ fn offset_sheet(s: &Sheet, d: f64) -> Option<Sheet> {
         };
         let mid = |w: &[f64]| 0.5 * (w[0] + w[1]);
         let some = |t: &[f64], i: usize| t.iter().copied().skip(i % 3).step_by(3).collect::<Vec<f64>>();
-        let by_u: Vec<f64> = us.windows(2).enumerate().map(|(i, w)| far(&[mid(w)], &some(&vs, i))).collect();
-        let by_v: Vec<f64> = vs.windows(2).enumerate().map(|(i, w)| far(&some(&us, i), &[mid(w)])).collect();
+        let long = |us: &[f64], vs: &[f64]| { let p = out.net(us, vs); let n = p.len() / 2; (0..n).map(|i| if us.len() == 2 { p[i][0].distance(p[i + n][0]) } else { p[2 * i][0].distance(p[2 * i + 1][0]) }).fold(0.0, f64::max) };
+        let by_u: Vec<f64> = us.windows(2).enumerate().map(|(i, w)| { let v = some(&vs, i); kinked(far(&[mid(w)], &v), || long(w, &v)) }).collect();
+        let by_v: Vec<f64> = vs.windows(2).enumerate().map(|(i, w)| { let u = some(&us, i); kinked(far(&u, &[mid(w)]), || long(&u, w)) }).collect();
         let all = by_u.iter().chain(&by_v).copied().fold(0.0, f64::max);
         if all < 2e-6 || us.len() * vs.len() > 40_000 {
             return (all < 1e-2).then_some(out);
@@ -427,6 +438,74 @@ fn offset_sheet(s: &Sheet, d: f64) -> Option<Sheet> {
         us = closer(&us, &by_u);
         vs = closer(&vs, &by_v);
     }
+}
+
+/// The same of one that is straight one way, if it is so still.
+fn offset_straight(s: &Sheet, off: &dyn Fn(&[f64], &[f64]) -> Vec<DVec3>) -> Option<Sheet> {
+    let along_v = s.dv == 1;
+    if if along_v { s.closed_v } else { s.closed_u } {
+        return None;
+    }
+    let (bend, line) = (crate::nurbs::breaks(s.du, &s.ku), crate::nurbs::breaks(s.dv, &s.kv));
+    let (bend, line) = if along_v { (bend, line) } else { (line, bend) };
+    let at = |t: &[f64], l: &[f64]| -> Vec<Vec<DVec3>> {
+        // (For each of the lines' ends, those along the curve.)
+        let p = if along_v { off(t, l) } else { off(l, t) };
+        (0..l.len()).map(|j| (0..t.len()).map(|i| if along_v { p[i * l.len() + j] } else { p[j * t.len() + i] }).collect()).collect()
+    };
+    let m = 12usize.div_ceil(bend.len() - 1);
+    let mut ts: Vec<f64> = bend.windows(2).flat_map(|w| (0..m).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / m as f64)).collect();
+    ts.push(*bend.last()?);
+    // Is every line straight still, and gone through as evenly?
+    for w in line.windows(2) {
+        let q = at(&ts, &[w[0], 0.7 * w[0] + 0.3 * w[1], 0.5 * (w[0] + w[1]), w[1]]);
+        let straight = |i: usize| q[1][i].distance(q[0][i].lerp(q[3][i], 0.3)).max(q[2][i].distance(q[0][i].lerp(q[3][i], 0.5))) < 1e-9 * (1.0 + q[0][i].distance(q[3][i]));
+        if !(0..ts.len()).all(straight) {
+            return None;
+        }
+    }
+    let closed = if along_v { s.closed_u } else { s.closed_v };
+    loop {
+        let rows: Option<Vec<Spline>> = at(&ts, &line).into_iter().map(|mut p| {
+            if closed {
+                *p.last_mut()? = p[0];
+            }
+            Some(Spline::hermite(&ts, &p, &crate::nurbs::slopes(&ts, &p, if closed { crate::nurbs::End::Periodic } else { crate::nurbs::End::NotAKnot })?))
+        }).collect();
+        let rows = rows?;
+        let mids: Vec<f64> = ts.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+        let mut by: Vec<f64> = at(&mids, &line).iter().zip(&rows).fold(vec![0.0f64; mids.len()], |mut by, (p, r)| {
+            by.iter_mut().zip(p).zip(&mids).for_each(|((b, p), t)| *b = b.max(r.eval(*t)[0].distance(*p)));
+            by
+        });
+        for (e, w) in by.iter_mut().zip(ts.windows(2)) {
+            *e = kinked(*e, || rows.iter().map(|r| r.eval(w[0])[0].distance(r.eval(w[1])[0])).fold(0.0, f64::max));
+        }
+        if by.iter().copied().fold(0.0, f64::max) < 2e-6 {
+            let (k, n) = (rows[0].knots.clone(), rows[0].cps.len());
+            let mut l = vec![line[0]];
+            l.extend(&line);
+            l.push(*line.last()?);
+            return Some(if along_v {
+                Sheet::new(3, 1, k, l, (0..n).flat_map(|i| rows.iter().map(move |r| r.cps[i])).collect(), vec![])
+            } else {
+                Sheet::new(1, 3, l, k, rows.iter().flat_map(|r| r.cps.iter().copied()).collect(), vec![])
+            });
+        }
+        // (Where it folds over it is for the other way.)
+        if ts.len() > 5000 {
+            return None;
+        }
+        ts = closer(&ts, &by);
+    }
+}
+
+/// How far a piece this long is off, for whether to halve it. A surface with a
+/// slight kink in it (other programs join their curves so) comes apart there
+/// when it is moved: no number of pieces is close to that, and what was fitted
+/// goes across it.
+fn kinked(e: f64, long: impl Fn() -> f64) -> f64 {
+    if (2e-6..1e-3).contains(&e) && long() * 1e-3 < e { 0.0 } else { e }
 }
 
 /// Halved where what was fitted through them is off, and nowhere much wider
@@ -459,7 +538,7 @@ pub fn fitted(us: &[f64], vs: &[f64], closed_u: bool, closed_v: bool, f: &dyn Fn
 }
 
 /// The same, the points given: for each of `us` those of all `vs`.
-fn through(us: &[f64], vs: &[f64], closed_u: bool, closed_v: bool, at: Vec<DVec3>) -> Option<Sheet> {
+pub(crate) fn through(us: &[f64], vs: &[f64], closed_u: bool, closed_v: bool, at: Vec<DVec3>) -> Option<Sheet> {
     let end = |c: bool| if c { crate::nurbs::End::Periodic } else { crate::nurbs::End::NotAKnot };
     let (mut rows, mut kv) = (vec![], vec![]);
     for (i, p) in at.chunks(vs.len()).enumerate() {
@@ -472,7 +551,7 @@ fn through(us: &[f64], vs: &[f64], closed_u: bool, closed_v: bool, at: Vec<DVec3
         if closed_v {
             *p.last_mut()? = p[0];
         }
-        let s = Spline::hermite(vs, &p, &crate::nurbs::slopes(vs, &p, end(closed_v))?);
+        let s = Spline::even(vs, &p, &crate::nurbs::slopes(vs, &p, end(closed_v))?);
         kv = s.knots;
         rows.push(std::rc::Rc::new(s.cps));
     }
@@ -480,7 +559,7 @@ fn through(us: &[f64], vs: &[f64], closed_u: bool, closed_v: bool, at: Vec<DVec3
     let (mut cols, mut ku) = (vec![], vec![]);
     for j in 0..nv {
         let p: Vec<DVec3> = rows.iter().map(|r| r[j]).collect();
-        let s = Spline::hermite(us, &p, &crate::nurbs::slopes(us, &p, end(closed_u))?);
+        let s = Spline::even(us, &p, &crate::nurbs::slopes(us, &p, end(closed_u))?);
         ku = s.knots;
         cols.push(s.cps);
     }

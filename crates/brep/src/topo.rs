@@ -9,7 +9,7 @@ use crate::math::*;
 use crate::surf::Surf;
 use crate::trim::Trim;
 use glam::DVec3;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -143,6 +143,12 @@ pub struct Tris {
     pub crossed: Vec<E>,
 }
 
+impl Tris {
+    pub fn area(&self) -> f64 {
+        self.t.iter().map(|t| { let [a, b, c] = t.map(|i| self.p[i as usize]); (b - a).cross(c - a).length() / 2.0 }).sum()
+    }
+}
+
 #[derive(Debug)]
 pub struct Fac {
     pub id: u64,
@@ -233,15 +239,15 @@ impl Body {
     }
     /// The edges, each once, in the order they are met.
     pub fn edges(&self) -> Vec<E> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         self.faces.iter().flat_map(|f| f.cos()).filter(|c| seen.insert(Arc::as_ptr(&c.e))).map(|c| c.e.clone()).collect()
     }
     pub fn verts(&self) -> Vec<V> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hash::HashSet::default();
         self.faces.iter().flat_map(|f| f.cos()).flat_map(|c| c.e.v.iter()).filter(|v| seen.insert(Arc::as_ptr(v))).cloned().collect()
     }
     pub fn uses(&self) -> Uses {
-        let mut m: Uses = HashMap::new();
+        let mut m: Uses = HashMap::default();
         for (i, f) in self.faces.iter().enumerate() {
             for (j, l) in f.loops.iter().enumerate() {
                 for (k, c) in l.iter().enumerate() {
@@ -256,7 +262,7 @@ impl Body {
     }
     /// Is every edge used as often one way as the other?
     pub fn closed(&self) -> bool {
-        let mut m: HashMap<*const Edg, i32> = HashMap::new();
+        let mut m: HashMap<*const Edg, i32> = HashMap::default();
         for c in self.faces.iter().flat_map(|f| f.cos()) {
             *m.entry(Arc::as_ptr(&c.e)).or_default() += if c.fwd { 1 } else { -1 };
         }
@@ -271,8 +277,8 @@ impl Body {
     /// The same body elsewhere. `keep`: its parts keep their ids.
     pub fn map(&self, t: &Tr, keep: bool) -> Body {
         let id = |i: u64| if keep { i } else { new_id() };
-        let mut vs: HashMap<*const Vert, V> = HashMap::new();
-        let mut es: HashMap<*const Edg, E> = HashMap::new();
+        let mut vs: HashMap<*const Vert, V> = HashMap::default();
+        let mut es: HashMap<*const Edg, E> = HashMap::default();
         let mirror = t.mirrors();
         let faces = self
             .faces
@@ -329,7 +335,7 @@ impl Body {
                 root[a] = b;
             }
         }
-        let mut at: HashMap<usize, usize> = HashMap::new();
+        let mut at: HashMap<usize, usize> = HashMap::default();
         let mut out: Vec<Vec<usize>> = vec![];
         for i in 0..self.faces.len() {
             let r = find(&mut root, i);
@@ -348,16 +354,30 @@ impl Body {
         let (p, d) = (e.c.p(t), e.c.tangent(t));
         let x = d.any_orthonormal_vector();
         // The way into each face, and whether material follows it going round.
-        let mut a: Vec<(f64, bool, usize)> = u
-            .iter()
-            .map(|k| {
-                let (f, c) = (&self.faces[k.0], self.co(*k));
-                let n = f.normal(p);
-                let w = n.cross(c.dir(t));
-                (angle_about(d, x, w), c.fwd, k.0)
-            })
-            .collect();
-        a.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let round = |h: f64| -> Vec<(f64, bool, usize)> {
+            let mut a: Vec<_> = u
+                .iter()
+                .map(|k| {
+                    let (f, c) = (&self.faces[k.0], self.co(*k));
+                    let w = f.normal(p).cross(c.dir(t));
+                    let w = if h > 0.0 { f.s.foot(p + w.normalize_or_zero() * h) - p } else { w };
+                    (angle_about(d, x, w), c.fwd, k.0)
+                })
+                .collect();
+            a.sort_by(|a, b| a.0.total_cmp(&b.0));
+            a
+        };
+        let mut a = round(0.0);
+        let mut same = 1e-7;
+        // Those that begin the same way, as a flat face beside a round one it
+        // touches, part only further on.
+        if (0..a.len()).any(|i| { let g = (a[(i + 1) % a.len()].0 - a[i].0).rem_euclid(TAU); g < 1e-4 || g > TAU - 1e-4 }) {
+            let h = (e.length() * 0.1).min(1e-2);
+            let b = round(h);
+            if b.iter().all(|x| x.0.is_finite()) {
+                (a, same) = (b, (1e-9 / h).max(1e-6));
+            }
+        }
         // Two that lie on each other have nothing between them: the one with
         // its material before it comes first.
         let m = a.len();
@@ -365,10 +385,10 @@ impl Body {
         let widest = (0..m).max_by(|i, j| gap(*i).total_cmp(&gap(*j))).unwrap_or(0);
         a.rotate_left((widest + 1) % m);
         let first = a[0].0;
-        a.iter_mut().for_each(|x| x.0 = (x.0 - first + 1e-6).rem_euclid(TAU));
+        a.iter_mut().for_each(|x| x.0 = (x.0 - first + 1e-5).rem_euclid(TAU));
         for _ in 0..m {
             for i in 1..m {
-                if a[i].0 - a[i - 1].0 < 1e-7 && a[i].1 && !a[i - 1].1 {
+                if a[i].0 - a[i - 1].0 < same && a[i].1 && !a[i - 1].1 {
                     a.swap(i, i - 1);
                 }
             }

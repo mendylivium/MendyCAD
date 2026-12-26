@@ -21,7 +21,9 @@ fn carry(from: &mut Cad, to: &mut Cad) {
     to.quit = from.quit;
     to.side = from.side;
     to.out_version = to.out_version.max(from.out_version) + 1;
+    let was = to.shape_version;
     to.shape_version = to.shape_version.max(from.shape_version) + 1;
+    crate::sim::renumbered(to, was);
     to.preview_version = to.preview_version.max(from.preview_version) + 1;
     to.tab_next = from.tab_next;
     // Copy in one document, paste in another (as SolidWorks does).

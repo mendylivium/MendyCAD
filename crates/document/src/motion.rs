@@ -115,8 +115,8 @@ pub struct Motor {
 }
 
 /// A coil spring between two components, or a component and the assembly.
-/// The study is kinematic: the spring does not push. It is drawn between its
-/// ends and gets shorter and longer as they move, and its force is known.
+/// It is drawn between its ends and gets shorter and longer as they move, and
+/// its force is known; in a Motion Analysis it pushes them too.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spring {
     pub id: u32,
@@ -135,11 +135,67 @@ pub struct Spring {
     pub free_length: f64,
     /// Spring rate, N/mm.
     pub stiffness: f64,
+    /// N s/mm against how fast it gets longer or shorter (Motion Analysis).
+    #[serde(default)]
+    pub damping: f64,
     #[serde(default)]
     pub suppressed: bool,
     /// Its color, red, green, blue from 0 to 1; steel if none.
     #[serde(default)]
     pub color: Option<[f32; 3]>,
+}
+
+/// A push on a component, or a moment that turns it (Motion Analysis).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Force {
+    pub id: u32,
+    pub name: String,
+    /// It turns the component instead of pushing it.
+    pub turn: bool,
+    /// Where, and along or about what: a face or an edge.
+    pub on: MateRef,
+    #[serde(default)]
+    pub reverse: bool,
+    /// The direction stays as it is when the component turns.
+    #[serde(default)]
+    pub still: bool,
+    /// N, or N mm.
+    pub much: f64,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: Option<f64>,
+    #[serde(default)]
+    pub suppressed: bool,
+}
+
+/// What makes a study a Motion Analysis: the components have weight, and
+/// forces move them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Physics {
+    /// m/s2; 0: none.
+    pub gravity: f64,
+    /// X, Y or Z, and towards its positive end.
+    pub axis: usize,
+    pub up: bool,
+    /// Components that no mate joins stop each other.
+    pub touch: bool,
+    pub friction: f64,
+    /// 0: nothing comes back from a hit; 1: all of it.
+    pub bounce: f64,
+}
+
+impl Default for Physics {
+    fn default() -> Self {
+        Physics { gravity: 9.80665, axis: 1, up: false, touch: true, friction: 0.2, bounce: 0.2 }
+    }
+}
+
+impl Physics {
+    /// mm/s2
+    pub fn pull(&self) -> DVec3 {
+        [DVec3::X, DVec3::Y, DVec3::Z][self.axis.min(2)] * self.gravity * if self.up { 1000.0 } else { -1000.0 }
+    }
 }
 
 /// Where a spring is held on a face, an edge or a vertex.
@@ -281,6 +337,11 @@ pub struct Study {
     pub motors: Vec<Motor>,
     #[serde(default)]
     pub springs: Vec<Spring>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forces: Vec<Force>,
+    /// None: an animation, in which only motors and keys move things.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<Physics>,
     pub keys: Vec<Key>,
     pub mode: Mode,
     /// View keys move the view.
@@ -289,7 +350,7 @@ pub struct Study {
 
 impl Study {
     pub fn new(id: u32, name: String) -> Study {
-        Study { id, name, duration: 5.0, fps: 30.0, motors: vec![], springs: vec![], keys: vec![], mode: Mode::Once, views: true }
+        Study { id, name, duration: 5.0, fps: 30.0, motors: vec![], springs: vec![], forces: vec![], physics: None, keys: vec![], mode: Mode::Once, views: true }
     }
 
     pub fn frames(&self) -> usize {
@@ -343,6 +404,7 @@ impl Study {
             m.relative = m.relative.filter(|c| comp(*c));
         }
         self.springs.retain(|s| [s.a.comp, s.b.comp].into_iter().all(|c| c.is_none_or(comp)));
+        self.forces.retain(|f| f.on.comp.is_some_and(comp));
         self.keys.retain(|k| match k.on {
             Target::View | Target::Explode => true,
             Target::Place(c) | Target::Look(c) => comp(c),
@@ -389,7 +451,7 @@ impl Engine {
     }
 
     /// Radians or millimetres.
-    fn at(&self, t: f64) -> f64 {
+    pub(crate) fn at(&self, t: f64) -> f64 {
         let v = self.profile.at(t - self.start, self.rotary);
         if self.rotary { v.to_radians() } else { v }
     }
@@ -405,7 +467,7 @@ pub struct Track {
 }
 
 impl Track {
-    fn at(&self, t: f64) -> Value {
+    pub(crate) fn at(&self, t: f64) -> Value {
         let s = Study { keys: self.keys.clone(), ..Study::new(0, String::new()) };
         self.keys.first().and_then(|k| s.value(k.on, Some(self.base), t)).unwrap_or(self.base)
     }
@@ -651,7 +713,7 @@ mod spring_tests {
 
     fn spring() -> Spring {
         let end = MateRef { comp: None, geo: Geo::Origin };
-        Spring { id: 1, name: "Spring1".into(), a: end, b: end, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 60.0, stiffness: 1.5, suppressed: false, color: None }
+        Spring { id: 1, name: "Spring1".into(), a: end, b: end, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 60.0, stiffness: 1.5, damping: 0.0, suppressed: false, color: None }
     }
 
     #[test]

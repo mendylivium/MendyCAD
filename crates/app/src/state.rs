@@ -445,13 +445,14 @@ pub enum CmTab {
     Sheet,
     Weldments,
     Evaluate,
+    Simulation,
     Render,
     /// The plugins' buttons; shown when there are some.
     Plugins,
 }
 
 impl CmTab {
-    pub const ALL: [CmTab; 8] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Weldments, CmTab::Evaluate, CmTab::Render, CmTab::Plugins];
+    pub const ALL: [CmTab; 9] = [CmTab::Features, CmTab::Sketch, CmTab::Surfaces, CmTab::Sheet, CmTab::Weldments, CmTab::Evaluate, CmTab::Simulation, CmTab::Render, CmTab::Plugins];
 
     /// Its name on the tab.
     pub fn name(self) -> &'static str {
@@ -462,6 +463,7 @@ impl CmTab {
             CmTab::Sheet => "Sheet Metal",
             CmTab::Weldments => "Weldments",
             CmTab::Evaluate => "Evaluate",
+            CmTab::Simulation => "Simulation",
             CmTab::Render => "Render Tools",
             CmTab::Plugins => "Plugins",
         }
@@ -835,6 +837,8 @@ pub struct Cad {
     /// Right-click menu of a table row.
     pub eq_menu: Option<(EqRow, bevy_egui::egui::Pos2)>,
     pub eval: crate::evaluate::Eval,
+    /// The study that is open, and what it found.
+    pub sim: crate::sim::Sim,
     /// The drawing of this part, and whether it is in front.
     pub drawing: Option<Box<crate::drawing::Dwg>>,
     pub in_drawing: bool,
@@ -1071,6 +1075,7 @@ impl Default for Cad {
             eq_before: None,
             eq_menu: None,
             eval: Default::default(),
+            sim: Default::default(),
             drawing: None,
             in_drawing: false,
             asm: None,

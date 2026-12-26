@@ -168,3 +168,50 @@ fn sweeps() {
     assert!(Solid::sweep(&ring(6.0, 0.0), [&l[0], &arc], up).is_err(), "wider than the bend");
     assert!(Solid::sweep(&sq, std::iter::empty::<&Edge>(), up).is_err());
 }
+
+/// Between sections with not as many corners each: every one divided where
+/// any of them has a corner, so that none is pulled aside.
+#[test]
+fn lofts_between_unlike_corners() {
+    let pi = std::f64::consts::PI;
+    let many = |n: usize, r: f64, turn: f64, z: f64| {
+        let p: Vec<DVec3> = (0..n).map(|i| (turn + i as f64 * 2.0 * pi / n as f64).sin_cos()).map(|(s, c)| DVec3::new(r * c, r * s, z)).collect();
+        Edge::polygon(&p).unwrap()
+    };
+    let area = |n: usize, r: f64| n as f64 * 0.5 * r * r * (2.0 * pi / n as f64).sin();
+    for (n, m) in [(6, 4), (3, 4), (5, 3), (8, 3), (4, 6)] {
+        for turn in [0.0, 0.1, 0.3, 0.7] {
+            for ruled in [false, true] {
+                let s = Solid::loft([&many(n, 3.0, 0.0, 0.0), &many(m, 2.1, turn, 7.5)], ruled).unwrap();
+                whole("unlike", &s);
+                let (a, b) = (area(n, 3.0), area(m, 2.1));
+                let like = 7.5 * (a + b + (a * b).sqrt()) / 3.0;
+                assert!((s.volume() - like).abs() < 0.035 * like, "{n} to {m} turned {turn}: {} for {like}", s.volume());
+                assert!(s.iter_face().count() < n + m + 2, "{n} to {m}: {} faces", s.iter_face().count());
+            }
+        }
+    }
+    // A round one between them, and an open row.
+    let s = Solid::loft([&many(6, 3.0, 0.0, 0.0), &ring(2.5, 4.0), &many(4, 2.1, 0.2, 8.0)], false).unwrap();
+    whole("by a circle", &s);
+    let row = |p: &[(f64, f64)], z: f64| p.windows(2).map(|w| Edge::line(DVec3::new(w[0].0, w[0].1, z), DVec3::new(w[1].0, w[1].1, z)).unwrap()).collect::<Vec<_>>();
+    let s = Solid::surf_loft(&[row(&[(0.0, 0.0), (4.0, 3.0), (9.0, 0.0)], 0.0), row(&[(0.0, 0.0), (3.0, 3.0), (6.0, 3.0), (9.0, 0.0)], 5.0)], false).unwrap();
+    assert!(s[0].iter_face().count() >= 3);
+}
+
+/// A surface drawn out at a side where it stands still at some places, and not
+/// between them: by as much as was asked, not for miles.
+#[test]
+fn a_side_that_stands_still_here_and_there() {
+    let wide = |j: usize| if j % 2 == 1 { 1.0 } else { 0.0 };
+    let cps = (0..2).flat_map(|i| (0..9).map(move |j| glam::DVec3::new(i as f64 * wide(j), j as f64, 0.0))).collect();
+    let mut kv = vec![0.0];
+    kv.extend((0..9).map(|j| j as f64 / 8.0));
+    kv.push(1.0);
+    let s = mendy_brep::nurbs::Sheet::new(1, 1, vec![0.0, 0.0, 1.0, 1.0], kv, cps, vec![]);
+    for end in [false, true] {
+        let x: Vec<f64> = s.longer_at(false, end, 0.1).cps.iter().map(|p| p.x).collect();
+        let (lo, hi) = (x.iter().copied().fold(f64::INFINITY, f64::min), x.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        assert!(if end { hi > 1.09 && hi < 1.11 && lo > -0.01 } else { lo < -0.09 && lo > -0.11 && hi < 1.01 }, "{end}: {lo} to {hi}");
+    }
+}

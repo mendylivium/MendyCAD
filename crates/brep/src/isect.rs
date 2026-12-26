@@ -17,11 +17,13 @@ pub struct Near<'a> {
     trust: f64,
     /// The last point was beside the edge of it.
     beside: bool,
+    /// The place on a spline that was nearest to the last point.
+    foot: DVec3,
 }
 
 impl<'a> Near<'a> {
     pub fn new(s: &'a Surf) -> Self {
-        Near { s, q: None, trust: 1e-4, beside: false }
+        Near { s, q: None, trust: 1e-4, beside: false, foot: DVec3::ZERO }
     }
     /// How far out of it a point is, and the way out.
     pub fn sd(&mut self, p: DVec3) -> (f64, DVec3) {
@@ -43,6 +45,7 @@ impl<'a> Near<'a> {
             }
         }
         self.q = Some(q);
+        self.foot = p - d;
         if n == DVec3::ZERO {
             n = self.s.normal(q.x, q.y);
         }
@@ -50,6 +53,17 @@ impl<'a> Near<'a> {
         // Beside the edge of it, the distance itself counts.
         self.beside = d.length() > x.abs() * 1.01 + 1e-9;
         (if self.beside { d.length() * if x < 0.0 { -1.0 } else { 1.0 } } else { x }, n)
+    }
+    /// The same, but beside a spline the way to its rim.
+    pub fn away(&mut self, p: DVec3) -> (f64, DVec3) {
+        let x = self.sd(p);
+        match (self.s, self.q) {
+            (Surf::Sheet(s), Some(q)) if self.beside => {
+                let d = p - s.eval(q.x, q.y)[0];
+                (d.length(), d.normalize_or_zero())
+            }
+            _ => x,
+        }
     }
     /// Was the last point at the rim of a spline, or past it?
     fn at_rim(&self) -> bool {
@@ -87,6 +101,35 @@ pub struct Hits {
 /// Where a stretch of curve meets a surface; touching counts within `tol`.
 pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
     let mut out = vec![];
+    // A line and an extrusion: seen along the way that is drawn, a line and
+    // the curve it is drawn of.
+    if let (Curve::Line { o, d }, Surf::Sheet(x)) = (c, s)
+        && let Some((base, way)) = x.drawn()
+        && d.cross(*way).length() > 1e-4 * way.length()
+    {
+        let long = way.length();
+        let w = *way / long;
+        let m = d.cross(w).normalize();
+        let across = w.cross(m);
+        let (lo, hi) = base.range();
+        let base = Curve::Spline(base.clone());
+        let h = hits(&base, lo, hi, &Surf::plane(*o, m), tol);
+        if !h.on {
+            let k = d.dot(across);
+            for u in h.t {
+                let q = base.p(u);
+                let t = (q - *o).dot(across) / k;
+                let up = (*o + *d * t - q).dot(w);
+                let slack = tol / k.abs().max(1e-3);
+                if up > -tol && up < long + tol && t > a - slack && t < b + slack {
+                    out.push(t.clamp(a, b));
+                }
+            }
+            out.sort_by(f64::total_cmp);
+            out.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+            return Hits { t: out, on: false };
+        }
+    }
     let on = (0..=8).all(|i| {
         let p = c.p(a + (b - a) * (i as f64 / 8.0));
         s.sd(p).abs() < tol
@@ -109,11 +152,12 @@ pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
     let mut f = |t: f64| {
         let e = c.eval(t);
         let (d, g) = n.sd(e[0]);
-        (d, g.dot(e[1]), e[1].length())
+        (d, g.dot(e[1]), e[1].length(), n.foot)
     };
     let size = size_of(s);
     let ts = c.pieces(a, b);
-    let mut stack: Vec<(f64, (f64, f64, f64), f64, (f64, f64, f64), u32)> = vec![];
+    type At = (f64, f64, f64, DVec3);
+    let mut stack: Vec<(f64, At, f64, At, u32)> = vec![];
     let v: Vec<_> = ts.iter().map(|t| f(*t)).collect();
     for i in (0..ts.len() - 1).rev() {
         stack.push((ts[i], v[i], ts[i + 1], v[i + 1], 0));
@@ -121,11 +165,20 @@ pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
     while let Some((t0, f0, t1, f1, depth)) = stack.pop() {
         let h = t1 - t0;
         let l = f0.2.max(f1.2) * h * 1.2;
-        let opposite = (f0.0 > 0.0) != (f1.0 > 0.0);
+        // (An end on the surface is on the side the curve leaves it to: there
+        // may be another crossing a little further on.)
+        let side = |f: f64, slope: f64| if f.abs() > 1e-13 || slope == 0.0 { f > 0.0 } else { slope > 0.0 };
+        let (up0, up1) = (side(f0.0, f0.1), side(f1.0, -f1.1));
+        let opposite = up0 != up1;
         if !opposite && f0.0.abs() + f1.0.abs() > l + 2.0 * tol {
             continue;
         }
-        if l > 0.35 * size && depth < 24 || depth < 2 {
+        // (What is nearest is somewhere else at the other end: another turn of
+        // a thread. Which side that is on tells nothing of this one.
+        // Nor do the distances then change as they say themselves they do.)
+        let went = f0.3.distance(f1.3);
+        let odd = (f1.0 - f0.0 - h * (f0.1 + f1.1) * 0.5).abs() > 0.05 * l + 1e-9;
+        if l > 0.35 * size && depth < 24 || depth < 2 || depth < 10 && (odd || went > 3.0 * l + 1e-6) || depth < 5 && went > l + 1e-6 {
             let m = 0.5 * (t0 + t1);
             let fm = f(m);
             stack.push((m, fm, t1, f1, depth + 1));
@@ -139,8 +192,15 @@ pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
             out.push(t1);
         }
         let g = std::cell::RefCell::new(&mut f);
+        // Such an end is left by a hair for what is looked for.
+        let off = |t: f64, by: f64, f: f64, up: bool| {
+            let x = t + by * 1e-7;
+            let fx = if f.abs() > 1e-13 { f } else { (g.borrow_mut())(x).0 };
+            if f.abs() > 1e-13 || fx == 0.0 || (fx > 0.0) != up { (t, f) } else { (x, fx) }
+        };
+        let ((s0, g0), (s1, _)) = (off(t0, h, f0.0, up0), off(t1, -h, f1.0, up1));
         if opposite {
-            let x = bisect(t0, t1, f0.0, |t| (g.borrow_mut())(t).0);
+            let x = bisect(s0, s1, g0, |t| (g.borrow_mut())(t).0);
             // The near side may change far from it: then the sign jumps
             // without a crossing.
             let fx = (g.borrow_mut())(x);
@@ -167,10 +227,16 @@ pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
             let fm = (g.borrow_mut())(m).0;
             if fm * sg < -1e-9 {
                 // Through and back.
-                let x = bisect(t0, m, f0.0, |t| (g.borrow_mut())(t).0);
-                let y = bisect(m, t1, fm, |t| (g.borrow_mut())(t).0);
+                let x = bisect(s0, m, g0, |t| (g.borrow_mut())(t).0);
+                let y = bisect(m, s1, fm, |t| (g.borrow_mut())(t).0);
                 let close = c.p(x).distance(c.p(y)) < 2.0 * tol;
-                if close { out.push(m) } else { out.extend([x, y]) }
+                if close {
+                    out.push(m);
+                } else {
+                    // (Not where only the near side of it changes.)
+                    let on = |t: &f64| (g.borrow_mut())(*t).0.abs() < tol.max(1e-6);
+                    out.extend([x, y].into_iter().filter(on));
+                }
             } else if fm.abs() < tol {
                 out.push(m);
             }
@@ -184,11 +250,20 @@ pub fn hits(c: &Curve, a: f64, b: f64, s: &Surf, tol: f64) -> Hits {
     }
     out.sort_by(f64::total_cmp);
     out.dedup_by(|x, y| c.p(*x).distance(c.p(*y)) < 1e-7);
+    // Along a stretch that lies on it, a curve goes through it any number of
+    // times, by rounding: only where that begins and ends counts.
+    if out.len() > 8 {
+        let with = |x: f64, y: f64| [0.5, 0.2, 0.8].iter().all(|k| s.sd(c.p(x + (y - x) * k)).abs() < tol);
+        let on: Vec<bool> = out.windows(2).map(|w| with(w[0], w[1])).collect();
+        let n = out.len();
+        let mut i = 0;
+        out.retain(|_| { i += 1; i == 1 || i == n || !(on[i - 2] && on[i - 1]) });
+    }
     Hits { t: out, on: false }
 }
 
 /// Where surfaces meet: the curves, and points where those cross.
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Meet {
     pub c: Vec<Piece>,
     pub nodes: Vec<DVec3>,
@@ -286,6 +361,16 @@ pub fn meet_but(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], k
         return c;
     }
     trace(s, t, region, spans, known, starts)
+}
+
+/// Where two round surfaces of one size touch as they cross: two curves go
+/// through each of these points.
+pub fn nodes(s: &Surf, t: &Surf) -> Vec<DVec3> {
+    let (Surf::Cylinder { f, r }, Surf::Cylinder { f: g, r: q }) = (s, t) else { return vec![] };
+    if (r - q).abs() >= 1e-8 || f.z.cross(g.z).length() < 1e-9 {
+        return vec![];
+    }
+    exact(s, t, &Bbox::EMPTY).map_or(vec![], |m| m.nodes)
 }
 
 fn exact(s: &Surf, t: &Surf, region: &Bbox) -> Option<Meet> {
@@ -414,8 +499,72 @@ fn exact(s: &Surf, t: &Surf, region: &Bbox) -> Option<Meet> {
             }
             None
         }
+        (Surf::Sheet(x), _) => x.drawn().and_then(|(c, way)| across_drawn(c, *way, t, region)),
         _ => None,
     }
+}
+
+/// Where a curve drawn along a straight way (an extrusion) goes through another
+/// surface, if that is known exactly: through a plane it is the curve itself
+/// laid into it, and what is drawn the same way is met along straight lines.
+/// `None` where they touch, or nearly so.
+fn across_drawn(c: &Spline, way: DVec3, s: &Surf, region: &Bbox) -> Option<Meet> {
+    let d = way.normalize();
+    let (a, b) = c.range();
+    let mut base = c.clone();
+    match s {
+        Surf::Plane { f } => {
+            let k = f.z.dot(d);
+            if k.abs() > 1e-3 {
+                for p in &mut base.cps {
+                    *p += d * ((f.o - *p).dot(f.z) / k);
+                }
+                return Some(Meet { c: vec![Piece { c: Curve::Spline(base), a, b }], nodes: vec![] });
+            }
+            if k.abs() > 1e-10 {
+                return None;
+            }
+        }
+        Surf::Cylinder { f, .. } if f.z.cross(d).length() < 1e-10 => {}
+        Surf::Sheet(y) => {
+            // The curve at half the height of the other one: laid flat, for
+            // where each begins is no matter.
+            let (o, up) = y.drawn()?;
+            if up.cross(d).length() > 1e-10 * up.length() {
+                return None;
+            }
+            let h = o.cps.iter().map(|p| p.dot(d));
+            let (lo, hi) = h.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            if hi - lo > up.length() * 0.5 {
+                return None;
+            }
+            let at = (lo + hi + up.dot(d)) * 0.5;
+            for p in &mut base.cps {
+                *p += d * (at - p.dot(d));
+            }
+        }
+        _ => return None,
+    }
+    let c = Curve::Spline(base);
+    let h = hits(&c, a, b, s, ON);
+    if h.on {
+        return None;
+    }
+    let mut near = Near::new(s);
+    let mut out: Vec<DVec3> = vec![];
+    for t in h.t {
+        let p = c.p(t);
+        let e = c.tangent(t);
+        // (Side by side there: they may meet once more close by, or not at all.)
+        let flat = (e - d * e.dot(d)).normalize_or_zero();
+        if flat.dot(near.sd(p).1).abs() < 5e-3 {
+            return None;
+        }
+        if !out.iter().any(|q| (*q - p - d * (*q - p).dot(d)).length() < 1e-7) {
+            out.push(p);
+        }
+    }
+    Some(Meet { c: out.into_iter().filter_map(|p| clipped(p, d, region)).collect(), nodes: vec![] })
 }
 
 /// The same as `onto`, solved in the parameters of a spline from where the
@@ -474,17 +623,33 @@ fn onto_sheet(a: &mut Near, b: &mut Near, p: DVec3, t: DVec3, rough: bool) -> Op
 }
 
 /// The point on both surfaces near `p`, held to the plane square to `t`.
-fn onto(a: &mut Near, b: &mut Near, p: DVec3, t: DVec3) -> Option<DVec3> {
+/// Farther off than `room` it is not looked for: side by side, they would
+/// only meet a long way from here.
+fn onto(a: &mut Near, b: &mut Near, p: DVec3, t: DVec3, room: f64) -> Option<DVec3> {
     let was = [a.q, b.q];
     if let Some(q) = onto_sheet(a, b, p, t, false) {
         return Some(q);
     }
     [a.q, b.q] = was;
     let mut q = p;
+    let mut off = [f64::INFINITY; 4];
+    let spline = t == DVec3::ZERO && [a.s, b.s].iter().any(|s| matches!(s, Surf::Sheet(_)));
     for i in 0..30 {
         let ((d, n), (e, m)) = (a.sd(q), b.sd(q));
+        // Two that lie along each other without meeting: it wanders between
+        // them, and each step beside a spline takes long.
+        if spline {
+            let now = d.abs() + e.abs();
+            if i > 7 && now > off[i % 4] * 0.7 && now > 1e-9 {
+                return None;
+            }
+            off[i % 4] = now;
+        }
         let step = if t == DVec3::ZERO { planes(&[n, m], &[-d, -e])? } else { planes(&[n, m, t], &[-d, -e, -(q - p).dot(t)])? };
         q += step;
+        if q.distance_squared(p) > room * room {
+            return None;
+        }
         if step.length() < 1e-11 || (i > 12 && step.length() < 1e-9) {
             return Some(q);
         }
@@ -509,6 +674,8 @@ enum Stop {
     Out,
     /// The surfaces touch there.
     Flat,
+    /// The tip of one of them, where it has no one normal.
+    Tip(DVec3),
 }
 
 impl Walk<'_> {
@@ -550,6 +717,29 @@ impl Walk<'_> {
         q -= n * d;
         (self.b.sd(q).0.abs() < 1e-6 && q.distance(p) < self.big * 0.02).then_some(q)
     }
+    /// Does the way end at a tip of either surface (of a cone, or where a ring
+    /// goes over its axis)? Then to that, exactly.
+    fn to_tip(&mut self, v: &mut Vec<Step>) -> Option<DVec3> {
+        let l = v.last()?.p;
+        let near = self.big * 1e-3;
+        let tips = |s: &Surf| -> Vec<DVec3> { if let Surf::Cone { .. } | Surf::Torus { .. } = s { s.poles().into_iter().map(|v| s.p(0.0, v)).collect() } else { vec![] } };
+        let q = tips(self.a.s).into_iter().chain(tips(self.b.s)).find(|q| q.distance(l) < near)?;
+        if self.a.sd(q).0.abs() > 1e-6 || self.b.sd(q).0.abs() > 1e-6 {
+            return None;
+        }
+        // (The last steps, short as they are, say little of the way there.)
+        while v.len() > 2 && v[v.len() - 1].p.distance(q) < self.big * 1e-5 {
+            v.pop();
+        }
+        let l = v.last()?;
+        let d = (q - l.p).try_normalize()?;
+        if d.dot(l.t) < 0.5 {
+            return None;
+        }
+        let t = (d * (2.0 * d.dot(l.t)) - l.t).normalize();
+        v.push(Step { p: q, t });
+        Some(q)
+    }
     /// The last step, to where the surfaces touch.
     fn to_touch(&mut self, v: &mut Vec<Step>) -> Option<DVec3> {
         let q = self.touch(v.last()?.p)?;
@@ -579,6 +769,7 @@ impl Walk<'_> {
             // Where a spline ends, so does the curve: at its rim, not before.
             let mut ends = false;
             let past = self.a.at_rim() || self.b.at_rim();
+            let here = [self.a.q, self.b.q];
             while h > if ends && past { self.big * 1e-4 } else { least } {
                 let was = [self.a.q, self.b.q];
                 let mut q = onto_sheet(&mut self.a, &mut self.b, p + t * h, t, false);
@@ -588,7 +779,7 @@ impl Walk<'_> {
                     // (With a spline a long step that is not found at once is
                     // sooner tried shorter.)
                     if !ends && h < self.big * 0.01 || !matches!(self.a.s, Surf::Sheet(_)) {
-                        q = onto(&mut self.a, &mut self.b, p + t * h, t);
+                        q = onto(&mut self.a, &mut self.b, p + t * h, t, f64::INFINITY);
                     }
                 }
                 if let Some(q) = q.filter(|q| q.distance(p) < 2.0 * h) {
@@ -605,11 +796,16 @@ impl Walk<'_> {
                         }
                     }
                 }
+                // (From here again, not from where that led.)
+                [self.a.q, self.b.q] = here;
                 h *= 0.5;
             }
             let Some((q, u, more)) = made else {
                 if ends {
                     return (v, Stop::Out);
+                }
+                if let Some(q) = self.to_tip(&mut v) {
+                    return (v, Stop::Tip(q));
                 }
                 // A touching point just ahead, most likely.
                 return (v, Stop::Flat);
@@ -733,6 +929,11 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
                 if flat.iter().any(|f| f.0.distance(p) < f.1 + r * 0.5) {
                     continue;
                 }
+                // (On each other: no way leads from here to where they meet.)
+                if d.abs() < 2e-7 && apart < FLAT {
+                    flat.push((p, r * 0.5));
+                    continue;
+                }
                 pair.0.q = Some(m);
                 pair.1.q = nb.q;
                 if let Some(q) = onto_sheet(&mut pair.0, &mut pair.1, p, DVec3::ZERO, true).filter(|q| q.distance(p) < r * 2.0) {
@@ -758,7 +959,17 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
     let mut walk = Walk { a: Near::new(s), b: Near::new(t), region, big };
     (walk.a.trust, walk.b.trust) = ((big * 0.01).max(1e-4), (big * 0.01).max(1e-4));
     // Those where the two surfaces touch.
-    let ties: Vec<DVec3> = starts.iter().copied().filter(|p| walk.a.sd(*p).1.cross(walk.b.sd(*p).1).length() < 5e-3).collect();
+    let mut ties: Vec<DVec3> = starts.iter().copied().filter(|p| walk.a.sd(*p).1.cross(walk.b.sd(*p).1).length() < 5e-3).collect();
+    // The tip of a cone that lies on the other surface as nearly as can be
+    // told: what passes it by a hair goes through it.
+    for (s, t) in [(s, t), (t, s)] {
+        if let Surf::Cone { .. } = s {
+            for q in s.poles().into_iter().map(|v| s.p(0.0, v)).filter(|q| region.has(*q) && t.sd(*q).abs() < ON) {
+                ties.push(q);
+                out.nodes.push(q);
+            }
+        }
+    }
     let given = known.len();
     let mut looks: Vec<std::cell::OnceCell<crate::curve::Looked>> = vec![];
     let mut done: Vec<Vec<DVec3>> = known;
@@ -771,13 +982,13 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
         }
         walk.a.q = None;
         walk.b.q = None;
-        let Some(mut q) = onto(&mut walk.a, &mut walk.b, p, DVec3::ZERO) else { continue };
+        let Some(mut q) = onto(&mut walk.a, &mut walk.b, p, DVec3::ZERO, 12.0 * r) else { continue };
         // Beside a thin region: from there towards it.
         for _ in 0..4 {
             if region.has(q) || region.dist(q) > r {
                 break;
             }
-            let Some(n) = onto(&mut walk.a, &mut walk.b, q.clamp(region.lo, region.hi), DVec3::ZERO) else { break };
+            let Some(n) = onto(&mut walk.a, &mut walk.b, q.clamp(region.lo, region.hi), DVec3::ZERO, f64::INFINITY) else { break };
             q = n;
         }
         if q.distance(p) > 3.0 * r || !region.has(q) || walk.a.sd(q).0.abs() > 1e-7 || walk.b.sd(q).0.abs() > 1e-7 {
@@ -799,6 +1010,7 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
         if done.iter().enumerate().any(|(i, v)| on(i, v)) {
             continue;
         }
+        let before = out.nodes.len();
         let (mut v, stop) = walk.go(q, 1.0);
         if v.is_empty() {
             continue;
@@ -808,12 +1020,16 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
             let s = Step { p: v[0].p, t: v[0].t };
             v.push(s);
         } else {
-            if let Stop::Flat = stop {
-                out.nodes.extend(walk.to_touch(&mut v));
+            match stop {
+                Stop::Flat => out.nodes.extend(walk.to_touch(&mut v)),
+                Stop::Tip(q) => out.nodes.push(q),
+                _ => {}
             }
             let (mut w, stop) = walk.go(q, -1.0);
-            if let Stop::Flat = stop {
-                out.nodes.extend(walk.to_touch(&mut w));
+            match stop {
+                Stop::Flat => out.nodes.extend(walk.to_touch(&mut w)),
+                Stop::Tip(q) => out.nodes.push(q),
+                _ => {}
             }
             let mut w: Vec<Step> = w.into_iter().skip(1).map(|s| Step { p: s.p, t: -s.t }).collect();
             w.reverse();
@@ -823,7 +1039,22 @@ fn trace(s: &Surf, t: &Surf, region: &Bbox, spans: [(DVec2, DVec2); 2], known: V
         if v.len() < 2 {
             continue;
         }
+        // (Found by walking to it, a place where they touch is only nearly
+        // there: one that was given before is it.)
+        let close = (big * 0.02).min(2e-3);
+        for q in out.nodes.drain(before..).collect::<Vec<_>>() {
+            if !ties.iter().any(|t| t.distance(q) < close) {
+                ties.push(q);
+                out.nodes.push(q);
+            }
+        }
         for v in tied(v, &ties, big) {
+            // (Out from a place where they touch and back to it within a hair:
+            // begun so near to it that no way out was found.)
+            let (q, z) = (v[0].p, v[v.len() - 1].p);
+            if q.distance(z) < 1e-7 && ties.iter().any(|t| t.distance(q) < 1e-7) && v.iter().all(|s| s.p.distance(q) < close * 10.0) {
+                continue;
+            }
             done.push(v.iter().map(|s| s.p).collect());
             out.c.push(through(&v));
             looks.push(Default::default());
@@ -839,13 +1070,17 @@ fn tied(v: Vec<Step>, ties: &[DVec3], big: f64) -> Vec<Vec<Step>> {
     let reach = (big * 0.02).min(2e-3);
     let turned = |c: DVec3, t: DVec3| (c * (2.0 * c.dot(t)) - t).normalize();
     for (at, q) in ties.iter().enumerate() {
-        // Each cuts once: two close together would else take turns for ever.
-        let ties = &ties[at + 1..];
+        // Not those before it any more: two close together would else take
+        // turns for ever. (It itself may be passed twice.)
+        let ties = &ties[at..];
         let n = v.len();
-        if v[0].p.distance(*q) < 1e-7 || v[n - 1].p.distance(*q) < 1e-7 {
-            continue;
-        }
-        let Some((i, d)) = v.windows(2).map(|w| seg_dist(*q, w[0].p, w[1].p)).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+        // (One that begins or ends there may come through it once more: a loop
+        // on either side of a place where a bend only touches.)
+        // (Well away first: near it a path may turn and come back at once.)
+        let away = |s: &Step| s.p.distance(*q) > big * 0.04;
+        let from = if v[0].p.distance(*q) < 1e-7 { v.iter().position(away).unwrap_or(n) } else { 0 };
+        let to = if v[n - 1].p.distance(*q) < 1e-7 { v.iter().rposition(away).unwrap_or(0) } else { n - 1 };
+        let Some((i, d)) = v.windows(2).map(|w| seg_dist(*q, w[0].p, w[1].p)).enumerate().take(to).skip(from).min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
         if d > reach {
             continue;
         }

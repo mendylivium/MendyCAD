@@ -1,0 +1,13 @@
+[package]
+name = "mendy-fea"
+version.workspace = true
+edition = "2024"
+description = "Simulation: solids divided into tetrahedra, and how they bend, shake, buckle and get warm"
+
+[dependencies]
+glam.workspace = true
+robust = "1.2"
+
+# The browser starts no threads and works on one.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1.12"

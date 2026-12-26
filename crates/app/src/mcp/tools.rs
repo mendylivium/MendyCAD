@@ -54,6 +54,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "list_dimensions", about: "All dimensions of the part, like D1@Sketch1, with their values.", args: NONE, need: &[], reads: true },
     Tool { name: "measure", about: "Measure the model. a alone: a face or edge (kind, area or length, center, normal, diameter and axis of round ones). a and b: also the smallest distance between them, the normal distance of parallel flat faces or straight edges, the angle between them, the distance between the axes of parallel round faces, and between centers or points with dX, dY, dZ. Each is {\"face\": [x, y, z] on it, or index}, {\"edge\": ...} or {\"point\": [x, y, z]}.", args: r#"{"a":{"type":"object","description":"{\"face\": [x, y, z] or index}, {\"edge\": ...} or {\"point\": [x, y, z]}"},"b":{"type":"object","description":"The same, to measure between them"}}"#, need: &["a"], reads: true },
     Tool { name: "mass_properties", about: "Volume, area, center of mass, bounding box and, if materials are set, mass.", args: NONE, need: &[], reads: true },
+    Tool { name: "simulate", about: "Simulation: a study of the open part or assembly by finite elements, made and run. static gives stress, displacement and factor of safety; frequency the speeds it rings at; buckling how many times the loads it takes before it gives way; thermal settled temperatures; drop a fall on a hard floor; airflow how hard air or water pushes (drag); topology the same part with less material. In an assembly its bodies are bonded, in contact or free (touching), and bolts can hold them. The parts need materials (set_appearance), except for airflow. Answers with the result in words, or that it is still running: then ask simulation_results.", args: crate::sim::ai::ARGS, need: &[], reads: false },
+    Tool { name: "simulation_results", about: "What the study run last found: in words, the places of highest stress, frequencies or load factors. Waits a little while it is still running.", args: NONE, need: &[], reads: true },
     Tool { name: "check_interference", about: "Bodies or components that overlap. Overlaps of Toolbox fasteners (screws in tapped holes) are listed apart, under fasteners.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
     Tool { name: "open_document", about: "Open a .mcpart part, .mcasm assembly or .mcdrw drawing (or one of an older version: .mendy, .mendyasm, .mendydrw); or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
@@ -97,8 +99,10 @@ const TOOLS: &[Tool] = &[
     Tool { name: "move_component", about: "Place a component, turn it, fix or free it, hide it or show it see-through. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"transparent":{"type":"boolean","description":"Seen through, to show what is inside"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"},"configuration":{"type":"string","description":"The configuration of its part it uses"}}"#, need: &["component"], reads: false },
     Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear (ratio [teeth of a, teeth of b], else the sizes of the faces; the second turns ratio[0]/ratio[1] times as far; flip: the same way, as by a belt or an internal gear), hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"},"misaligned":{"type":"object","description":"concentric: holes slightly out of line with those of another concentric mate between the same two components; {\"linked\": its name (else the one most out of line), \"split\": \"symmetric\" (half each, default), \"this\" (this one exact) or \"linked\" (that one exact)}"},"ratio":{"type":"array","items":{"type":"number"},"description":"gear: teeth of the first and of the second"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
-    Tool { name: "add_spring", about: "Add a coil spring to the motion study of the open assembly, between a face, edge or vertex of one component and one of another (or of the assembly). It is drawn between them, shorter and longer as they move; run_motion tells its length and force at each time. The study is kinematic: the spring does not push. A round face or edge holds it at its middle.", args: r#"{"a":{"type":"object","description":"First end: {\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"b":{"type":"object","description":"Second end, on another component"},"diameter":{"type":"number","description":"Mean coil diameter, mm (20)"},"wire":{"type":"number","description":"Wire diameter, mm (2)"},"coils":{"type":"number","description":"Active coils (from the length if left out)"},"free_length":{"type":"number","description":"mm; as far apart as the ends are now if left out"},"stiffness":{"type":"number","description":"Spring rate, N/mm (1)"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1 (steel if left out)"}}"#, need: &["a", "b"], reads: false },
+    Tool { name: "add_spring", about: "Add a coil spring to the motion study of the open assembly, between a face, edge or vertex of one component and one of another (or of the assembly). It is drawn between them, shorter and longer as they move; run_motion tells its length and force at each time. In an animation it does not push; in a motion analysis (motion_analysis) it does, with its stiffness and damping. A round face or edge holds it at its middle.", args: r#"{"a":{"type":"object","description":"First end: {\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"b":{"type":"object","description":"Second end, on another component"},"diameter":{"type":"number","description":"Mean coil diameter, mm (20)"},"wire":{"type":"number","description":"Wire diameter, mm (2)"},"coils":{"type":"number","description":"Active coils (from the length if left out)"},"free_length":{"type":"number","description":"mm; as far apart as the ends are now if left out"},"stiffness":{"type":"number","description":"Spring rate, N/mm (1)"},"damping":{"type":"number","description":"N s/mm, for a motion analysis (0)"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1 (steel if left out)"}}"#, need: &["a", "b"], reads: false },
     Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]; smooth between them unless smooth: false, then straight, at an even speed from point to point).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"smooth":{"type":"boolean","description":"table: false for straight lines between the points"},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
+    Tool { name: "motion_analysis", about: "Make the motion study in front (one is made if there is none) a motion analysis: components have the mass of their materials and are moved by gravity, springs and forces as well as motors, joined by their mates, and components that no mate joins stop each other. Then run_motion also returns motor torques and power, mate forces, contact force and speeds. on: false makes it a plain animation again.", args: r#"{"on":{"type":"boolean"},"gravity":{"type":"number","description":"m/s2 (9.80665; 0 for none)"},"down":{"type":"string","enum":["-x","x","-y","y","-z","z"],"description":"Where things fall to (-y)"},"contact":{"type":"boolean","description":"Components stop each other (true)"},"friction":{"type":"number","description":"0.2"},"bounce":{"type":"number","description":"0: nothing comes back from a hit, 1: all of it (0.2)"}}"#, need: &[], reads: false },
+    Tool { name: "add_force", about: "Add a force or a torque on a component to the motion study in front, which becomes a motion analysis. It acts at a face or edge, along its normal, direction or axis.", args: r#"{"kind":{"type":"string","enum":["force","torque"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"value":{"type":"number","description":"N, or N m for a torque"},"reverse":{"type":"boolean"},"keep_direction":{"type":"boolean","description":"The direction does not turn with the component"},"start":{"type":"number","description":"Seconds"},"end":{"type":"number","description":"Seconds"}}"#, need: &["kind", "on", "value"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
@@ -392,7 +396,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     if part_only && !scene_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
-    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
+    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_force" | "motion_analysis" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
     let mut done = match tool {
@@ -400,6 +404,8 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "guide" => return Ok(text(super::skills::answer(Some("mendy-modeling"), None)?)),
         "skill" => return Ok(text(super::skills::answer(a["name"].as_str().or(a["skill"].as_str()), a["file"].as_str())?)),
         "measure" => measure(cad, a)?,
+        "simulate" => crate::sim::ai::simulate(cad, a)?,
+        "simulation_results" => crate::sim::ai::results(cad, 10.0)?,
         "render_view" => return render(cad, kernel, a),
         "list_faces" => faces(cad, a),
         "list_edges" => edges(cad, a),
@@ -710,11 +716,40 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 Some(c) if c.len() == 3 && c.iter().all(|x| x.as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))) => Some([0, 1, 2].map(|i| c[i].as_f64().unwrap_or(0.0) as f32)),
                 Some(_) => return Err("color: three numbers from 0 to 1, red, green, blue.".into()),
             };
-            let s = mendy_document::motion::Spring { a: ea, b: eb, diameter: or(a, "diameter", fresh.diameter)?, wire: or(a, "wire", fresh.wire)?, coils: or(a, "coils", 0.0)?, free_length: or(a, "free_length", 0.0)?, stiffness: or(a, "stiffness", fresh.stiffness)?, color, ..fresh };
+            let s = mendy_document::motion::Spring { a: ea, b: eb, diameter: or(a, "diameter", fresh.diameter)?, wire: or(a, "wire", fresh.wire)?, coils: or(a, "coils", 0.0)?, free_length: or(a, "free_length", 0.0)?, stiffness: or(a, "stiffness", fresh.stiffness)?, damping: or(a, "damping", 0.0)?, color, ..fresh };
             let name = crate::assembly::add_spring(cad, s)?;
             commands::rebuild(cad, kernel);
             let now: Vec<Value> = crate::assembly::springs_now(cad).into_iter().map(|(n, l, f)| json!({ "name": n, "length": l, "force_n": f })).collect();
             json!({ "ok": true, "created": name, "springs": now })
+        }
+        "motion_analysis" => {
+            use mendy_document::motion::Physics;
+            if cad.asm.as_ref().is_some_and(|x| x.study().is_none() && !x.a.studies.is_empty()) {
+                crate::assembly::open_first_study(cad);
+            }
+            let was = cad.asm.as_ref().and_then(|x| x.study().and_then(|s| s.physics)).unwrap_or_default();
+            let down = a["down"].as_str().unwrap_or("");
+            let axis = match down.trim_start_matches('-') { "x" => 0, "y" => 1, "z" => 2, _ => was.axis };
+            let p = Physics {
+                gravity: or(a, "gravity", was.gravity)?.clamp(0.0, 1000.0),
+                axis,
+                up: if down.is_empty() { was.up } else { !down.starts_with('-') },
+                touch: a["contact"].as_bool().unwrap_or(was.touch),
+                friction: or(a, "friction", was.friction)?.clamp(0.0, 2.0),
+                bounce: or(a, "bounce", was.bounce)?.clamp(0.0, 1.0),
+            };
+            crate::assembly::set_physics(cad, (a["on"] != false).then_some(p));
+            commands::rebuild(cad, kernel);
+            json!({ "ok": true })
+        }
+        "add_force" => {
+            let on = crate::assembly::motor_ref(cad, &mate_part(cad, &a["on"])?).filter(|r| r.comp.is_some()).ok_or("The force needs a face or an edge of a component.")?;
+            let turn = a["kind"] == "torque";
+            let much = a["value"].as_f64().filter(|v| v.is_finite()).ok_or("value must be a number.")?;
+            let f = mendy_document::motion::Force { turn, on, reverse: flag(a, "reverse") != (much < 0.0), still: flag(a, "keep_direction"), much: much.abs() * if turn { 1000.0 } else { 1.0 }, start: or(a, "start", 0.0)?, end: a["end"].as_f64(), ..crate::assembly::new_force() };
+            let name = crate::assembly::add_force(cad, f)?;
+            commands::rebuild(cad, kernel);
+            json!({ "ok": true, "created": name })
         }
         "add_motion_key" => {
             // The study of an assembly just opened is not in front yet.
@@ -762,8 +797,14 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                     at
                 })
                 .collect();
+            let asked: Vec<f64> = a["times"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            let took: Vec<Value> = crate::assembly::took(cad, &asked).into_iter().map(|(n, u, most, t, at)| json!({ "name": n, "unit": u, "most": most, "at_time": t, "at_times": at })).collect();
             crate::assembly::show_time(cad, or(a, "show_at", 0.0)?);
-            json!({ "stopped": r.err(), "at": times })
+            let mut out = json!({ "stopped": r.err(), "at": times });
+            if !took.is_empty() {
+                out["analysis"] = took.into();
+            }
+            out
         }
         "make_drawing" => {
             let fresh = cad.drawing.is_none();

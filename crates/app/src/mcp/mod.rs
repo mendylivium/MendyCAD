@@ -1932,6 +1932,171 @@ mod tests {
     }
 
     #[test]
+    fn skill_simulation_example() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part" }));
+        let r = ai.ok("batch", skill_blocks("mendy-simulation", "SKILL.md", &scratch("simulation")).remove(0));
+        let done = |ai: &mut Ai, mut v: Value| {
+            for _ in 0..60 {
+                if v["running"].is_null() {
+                    break;
+                }
+                v = ai.ok("simulation_results", json!({}));
+            }
+            v
+        };
+        let v = done(&mut ai, r["steps"][2]["result"].clone());
+        assert_eq!((v["kind"].clone(), v["up_to_date"].clone()), (json!("Static"), json!(true)), "{v}");
+        let top = v["highest_stress"][0]["von_mises_mpa"].as_f64().unwrap();
+        assert!((27.0..45.0).contains(&top), "{v}");
+        assert!(v["highest_stress"][0]["at"][0].as_f64().unwrap() < 12.0, "where it is held: {v}");
+        // Half the load, the same study.
+        let again = ai.ok("simulate", json!({ "study": "Static 1", "loads": [{ "type": "force", "value": 50, "direction": "-z", "faces": [[100, 0, 0]] }] }));
+        let again = done(&mut ai, again);
+        assert!((again["highest_stress"][0]["von_mises_mpa"].as_f64().unwrap() / top - 0.5).abs() < 0.01, "{again}");
+        let f = ai.ok("simulate", json!({ "kind": "frequency", "fixtures": [{ "type": "fixed", "faces": [[0, 0, 0]] }], "modes": 2 }));
+        let f = done(&mut ai, f);
+        // 0.1615 h / L2 sqrt(E / rho)
+        let first = f["frequencies_hz"][0].as_f64().unwrap();
+        assert!((790.0..860.0).contains(&first), "{f}");
+        assert!(ai.raw("simulate", json!({ "loads": [{ "type": "force", "value": 5 }] }))["isError"] == true);
+    }
+
+    /// The same bracket falls, stands in the wind and gets lighter.
+    #[test]
+    fn simulation_of_a_fall_wind_and_less_material() {
+        let mut ai = Ai::new();
+        ai.ok("batch", json!({ "commands": [
+            { "command": "new_document", "params": { "kind": "part" } },
+            { "command": "box", "params": { "center": [0, 0, 10], "size": [80, 10, 20] } },
+            { "command": "set_appearance", "params": { "material": "Plain Carbon Steel" } },
+        ] }));
+        let go = |ai: &mut Ai, a: Value| {
+            let clock = std::time::Instant::now();
+            let mut v = ai.ok("simulate", a);
+            while !v["running"].is_null() {
+                assert!(clock.elapsed().as_secs() < 400, "{v}");
+                v = ai.ok("simulation_results", json!({}));
+            }
+            println!("{:?}: {v:#}", clock.elapsed());
+            v
+        };
+        let v = go(&mut ai, json!({ "kind": "drop", "fineness": 0.5, "drop": { "height": 500, "direction": "-z" } }));
+        assert_eq!(v["kind"], "Drop Test");
+        assert!(v["result"].to_string().contains("3.13"), "sqrt(2 g h): {v}");
+        // A stop at once is density x speed of sound x speed: 128 MPa.
+        assert!((60.0..500.0).contains(&v["highest_stress"][0]["von_mises_mpa"].as_f64().unwrap()), "{v}");
+        let v = go(&mut ai, json!({ "kind": "airflow", "fineness": 0.6, "wind": { "speed": 20, "direction": "y" } }));
+        // A plate across the wind: 1.1 to 1.4.
+        assert!((v["front_area_mm2"].as_f64().unwrap() - 1600.0).abs() < 1.0, "{v}");
+        assert!((0.8..1.7).contains(&v["drag_coefficient"].as_f64().unwrap()), "{v}");
+        assert!(v["force_n"][1].as_f64().unwrap() > 0.2, "{v}");
+        let v = go(&mut ai, json!({ "kind": "topology", "keep": 40, "fixtures": [{ "type": "fixed", "faces": [[-40, 0, 10]] }], "loads": [{ "type": "force", "value": 200, "direction": "-z", "faces": [[40, 0, 10]] }], "alike_across": ["y"] }));
+        assert!(v["result"][0].as_str().unwrap().starts_with("4") || v["result"][0].as_str().unwrap().starts_with("3"), "{v}");
+        // A bar loses less with its middle than with its sides.
+        let far: f64 = v["result"][1].as_str().unwrap().split(' ').find_map(|w| w.parse().ok()).unwrap();
+        assert!(far < 3.0, "{v}");
+        let file = scratch("lighter").join("lighter.stl");
+        let r = ai.ok("simulate", json!({ "study": "Topology 1", "save_stl": file }));
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), 84 + 50 * r["triangles"].as_u64().unwrap());
+    }
+
+    /// A block falls on a plate and stays there; a motor turns an arm against
+    /// its weight.
+    #[test]
+    fn motion_analysis_of_an_assembly() {
+        let dir = scratch("falling");
+        let file = |n: &str| dir.join(format!("{n}.mcpart")).to_string_lossy().replace('\\', "/");
+        let mut ai = Ai::new();
+        let part = |n: &str, center: Value, size: Value, hole: bool| {
+            let mut c = vec![json!({ "command": "new_document", "params": { "kind": "part" } }), json!({ "command": "box", "params": { "center": center, "size": size } })];
+            if hole {
+                c.push(json!({ "command": "cylinder", "params": { "base": [0, 0, 0], "diameter": 9, "height": 10, "cut": true } }));
+            }
+            c.push(json!({ "command": "set_appearance", "params": { "material": "Plain Carbon Steel" } }));
+            c.push(json!({ "command": "save_document", "params": { "path": file(n) } }));
+            json!({ "commands": c })
+        };
+        ai.ok("batch", part("Base", json!([0, 0, 5]), json!([200, 60, 10]), true));
+        ai.ok("batch", part("Block", json!([0, 0, 10]), json!([20, 20, 20]), false));
+        ai.ok("batch", part("Arm", json!([50, 0, 5]), json!([100, 20, 10]), true));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Base") }));
+        ai.ok("insert_component", json!({ "path": file("Block"), "position": [-70, 0, 60] }));
+        ai.ok("motion_analysis", json!({ "down": "-z", "bounce": 0.0 }));
+        let clock = std::time::Instant::now();
+        let r = ai.ok("run_motion", json!({ "duration": 0.5, "times": [0.1, 0.5] }));
+        println!("fell in {:?}: {r:#}", clock.elapsed());
+        assert!(r["stopped"].is_null(), "{r}");
+        let z = |i: usize| r["at"][i]["components"][1]["position"][2].as_f64().unwrap();
+        assert!((z(0) - (60.0 - 4903.3 * 0.01)).abs() < 0.3, "{r}");
+        assert!((z(1) - 10.0).abs() < 0.05, "{r}");
+        let of = |r: &Value, n: &str| r["analysis"].as_array().unwrap().iter().find(|x| x["name"] == n).unwrap().clone();
+        // At rest it presses with its weight.
+        let weight = 8000.0 * 7800e-9 * 9.80665;
+        let press = of(&r, "Contact force")["at_times"][1].as_f64().unwrap();
+        assert!((press / weight - 1.0).abs() < 0.01, "{press} against {weight}");
+
+        ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+        ai.ok("insert_component", json!({ "path": file("Base") }));
+        ai.ok("insert_component", json!({ "path": file("Arm"), "position": [0, 0, 30] }));
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": [4.5, 0, 5] }, "b": { "face": [4.5, 0, 35] } }));
+        ai.ok("add_mate", json!({ "kind": "coincident", "a": { "face": [90, 20, 10] }, "b": { "face": [90, 5, 30] } }));
+        ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": [4.5, 0, 15] }, "value": 30 }));
+        ai.ok("motion_analysis", json!({ "down": "-y" }));
+        let clock = std::time::Instant::now();
+        let r = ai.ok("run_motion", json!({ "duration": 2, "times": [0.02, 0.5, 1] }));
+        println!("turned in {:?}: {:#}", clock.elapsed(), r["analysis"]);
+        assert!(r["stopped"].is_null(), "{r}");
+        let t = of(&r, "RotaryMotor1: torque");
+        let want = 7.8e-6 * 20_000.0 * 9.80665 * 0.05;
+        assert!((t["most"].as_f64().unwrap().abs() / want - 1.0).abs() < 0.02, "{t} against {want}");
+        assert!(t["at_times"][1].as_f64().unwrap().abs() < 0.1 * want, "upright it takes nothing: {t}");
+    }
+
+    /// Two plates of an assembly that only touch, held together by a bolt.
+    #[test]
+    fn simulation_of_a_bolted_assembly() {
+        let dir = scratch("bolted");
+        let file = dir.join("Plate.mcpart").to_string_lossy().replace('\\', "/");
+        let mut ai = Ai::new();
+        ai.ok("batch", json!({ "commands": [
+            { "command": "new_document", "params": { "kind": "part" } },
+            { "command": "box", "params": { "center": [0, 0, 5], "size": [60, 40, 10] } },
+            { "command": "cylinder", "params": { "base": [0, 0, 0], "diameter": 9, "height": 10, "cut": true } },
+            { "command": "set_appearance", "params": { "material": "Plain Carbon Steel" } },
+            { "command": "save_document", "params": { "path": file } },
+            { "command": "new_document", "params": { "kind": "assembly" } },
+            { "command": "insert_component", "params": { "path": file } },
+            { "command": "insert_component", "params": { "path": file, "position": [0, 0, 10] } },
+        ] }));
+        let done = |ai: &mut Ai, mut v: Value| {
+            for _ in 0..60 {
+                if v["running"].is_null() {
+                    break;
+                }
+                v = ai.ok("simulation_results", json!({}));
+            }
+            v
+        };
+        let v = ai.ok("simulate", json!({ "kind": "static", "touching": "contact", "element_size": 6,
+            "fixtures": [{ "type": "fixed", "faces": [[-30, 0, 5]] }],
+            "loads": [{ "type": "force", "value": 1000, "direction": "z", "faces": [[30, 5, 15]] }],
+            "bolts": [{ "faces": [[4.5, 0, 5], [4.5, 0, 15]], "diameter": 8 }] }));
+        let v = done(&mut ai, v);
+        println!("{v:#}");
+        let notes = v["notes"].to_string();
+        assert!(notes.contains("Bolt-1 (M8) pulls with") && notes.contains("Contact: 1 pair") && (notes.contains("Fixed-1 pushes back with 1000 N") || notes.contains("Fixed-1 pushes back with 999.")), "{notes}");
+        assert_eq!(v["up_to_date"], true);
+        // The entries stay on their components when these are moved.
+        ai.ok("move_component", json!({ "component": "Plate<2>", "position": [100, 0, 10] }));
+        let i = crate::sim::studies(&ai.0)[0].items.iter().find(|i| i.name == "Force-1").unwrap().clone();
+        let f = crate::sim::faces_of(&ai.0, &i);
+        assert_eq!(f.len(), 1);
+        assert!((ai.0.out.faces[f[0]].center.x - 130.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn skill_assembly_example() {
         let dir = scratch("assembly");
         let mut ai = Ai::new();

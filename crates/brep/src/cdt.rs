@@ -3,18 +3,40 @@
 
 use glam::DVec2;
 use robust::{Coord, incircle, orient2d};
-use std::collections::{HashMap, HashSet};
+use crate::hash::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 const NONE: usize = usize::MAX;
+
+/// Asked for very often, of small numbers that mean no harm.
+#[derive(Default)]
+pub struct Quick(u64);
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+    fn write(&mut self, b: &[u8]) {
+        for x in b {
+            self.write_usize(*x as usize);
+        }
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.0 = (self.0.rotate_left(5) ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
 
 pub struct Cdt {
     pub p: Vec<DVec2>,
     pub t: Vec<[usize; 3]>,
     /// The triangle across from each corner.
     adj: Vec<[usize; 3]>,
-    fixed: HashSet<(usize, usize)>,
+    fixed: std::collections::HashSet<(usize, usize), BuildHasherDefault<Quick>>,
     last: usize,
     at: Vec<usize>,
+    /// Those within the rim, kept up as points are added (empty if not asked
+    /// for: see `hold`), and which have changed since it was emptied.
+    pub within: Vec<bool>,
+    pub touched: Vec<usize>,
 }
 
 fn c(p: DVec2) -> Coord<f64> {
@@ -34,7 +56,7 @@ impl Cdt {
         let m = (lo + hi) * 0.5;
         let r = (hi - lo).max_element().max(1e-9) * 1000.0;
         let p = vec![m + DVec2::new(-r * 1.7, -r), m + DVec2::new(r * 1.7, -r), m + DVec2::new(0.0, r * 2.0)];
-        Cdt { p, t: vec![[0, 1, 2]], adj: vec![[NONE; 3]], fixed: HashSet::new(), last: 0, at: vec![0, 0, 0] }
+        Cdt { p, t: vec![[0, 1, 2]], adj: vec![[NONE; 3]], fixed: Default::default(), last: 0, at: vec![0, 0, 0], within: vec![], touched: vec![] }
     }
     fn find(&mut self, q: DVec2) -> (usize, Option<usize>) {
         let mut t = self.last;
@@ -59,12 +81,25 @@ impl Cdt {
             from = t;
             t = go;
         }
+        // (Among fixed edges the way there may go round in circles.)
+        let holds = |t: usize| { let v = self.t[t]; (0..3).all(|i| orient(self.p[v[(i + 1) % 3]], self.p[v[(i + 2) % 3]], q) >= 0.0) };
+        if !holds(t) {
+            t = (0..self.t.len()).find(|t| holds(*t)).unwrap_or(t);
+        }
         let v = self.t[t];
         let on = (0..3).find(|i| orient(self.p[v[(i + 1) % 3]], self.p[v[(i + 2) % 3]], q) == 0.0);
         (t, on)
     }
+    /// The same, where it is known to be near a triangle.
+    pub fn add_near(&mut self, q: DVec2, t: usize) -> usize {
+        self.last = t;
+        self.add(q)
+    }
     /// The index of the point; that of one already there, if any.
     pub fn add(&mut self, q: DVec2) -> usize {
+        if !q.is_finite() {
+            return 0;
+        }
         let (t, on) = self.find(q);
         self.last = t;
         for v in self.t[t] {
@@ -90,6 +125,7 @@ impl Cdt {
             self.t[t] = [a, b, n];
             self.t.push([a, n, d]);
             self.adj.push([NONE, n_da, t]);
+            self.new_of(t);
             self.adj[t] = [NONE, t2, n_ab];
             self.relink(n_da, t, t2);
             if o != NONE {
@@ -101,6 +137,7 @@ impl Cdt {
                 self.t[o] = [e, d, n];
                 self.t.push([e, n, b]);
                 self.adj.push([t, o_be, o]);
+                self.new_of(o);
                 self.adj[o] = [t2, o2, o_ed];
                 self.relink(o_be, o, o2);
                 self.adj[t][0] = o2;
@@ -124,6 +161,8 @@ impl Cdt {
             self.adj[t] = [t1, t2, nd];
             self.adj.push([t2, t, na]);
             self.adj.push([t, t1, nb]);
+            self.new_of(t);
+            self.new_of(t);
             self.relink(na, t, t1);
             self.relink(nb, t, t2);
             for (v, x) in [(a, t), (b, t), (d, t1), (n, t)] {
@@ -133,6 +172,13 @@ impl Cdt {
         }
         self.legal(check);
         n
+    }
+    /// The triangle just made is a part of `t`.
+    fn new_of(&mut self, t: usize) {
+        if !self.within.is_empty() {
+            self.within.push(self.within[t]);
+            self.touched.extend([t, self.within.len() - 1]);
+        }
     }
     fn relink(&mut self, t: usize, old: usize, new: usize) {
         if t != NONE {
@@ -162,6 +208,9 @@ impl Cdt {
         self.at[b] = t;
         self.at[e] = t;
         self.at[d] = o;
+        if !self.within.is_empty() {
+            self.touched.extend([t, o]);
+        }
         o
     }
     fn legal(&mut self, mut check: Vec<(usize, usize)>) {
@@ -175,7 +224,7 @@ impl Cdt {
             if self.fixed.contains(&key(b, d)) {
                 continue;
             }
-            let j = self.adj[o].iter().position(|x| *x == t).unwrap();
+            let Some(j) = self.adj[o].iter().position(|x| *x == t) else { continue };
             let e = self.t[o][j];
             if incircle(c(self.p[a]), c(self.p[b]), c(self.p[d]), c(self.p[e])) > 0.0 {
                 let o = self.flip(t, i);

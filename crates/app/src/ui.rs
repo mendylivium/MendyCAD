@@ -205,7 +205,7 @@ pub fn ui_system(
             left_panel(&mut root, &mut cad);
         }
     } else {
-        let wanted = cad.pm.is_some() || cad.look_edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool.waits());
+        let wanted = cad.pm.is_some() || cad.sim.edit.is_some() || cad.look_edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool.waits());
         if crate::side::shown(&mut cad, wanted) {
             left_panel(&mut root, &mut cad);
         }
@@ -217,6 +217,10 @@ pub fn ui_system(
     // ---- viewport overlays ----
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(vp);
     labels.0.clear();
+    if !recording {
+        crate::sim::frame(&ctx, &mut cad);
+        crate::sim::overlay(&ctx, vp, &mut cad, &vi);
+    }
     draw_overlays(&ctx, &painter, vp, &mut cad, &vi, &viz, &mut labels);
     if !recording {
         crate::dim_tags::draw(&ctx, &painter, vp, &mut cad, &vi);
@@ -972,6 +976,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
                 cad.cut_list_open = !cad.cut_list_open;
             }
         }
+        CmTab::Simulation => crate::sim::ribbon(ui, cad, big),
         CmTab::Render => crate::photo::ribbon(ui, cad, big),
         CmTab::Plugins => {
             if !crate::plugins::has_ribbon() {
@@ -1369,6 +1374,13 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, Color32::from_rgb(205, 208, 214)));
+        // The study below the features, as wide.
+        if !show_pm && !display && !configs && !cad.in_assembly() && cad.sketch.is_none() && (cad.cm_tab == CmTab::Simulation || cad.sim.open.is_some()) {
+            let h = ui.available_height();
+            egui::Panel::bottom("sim_tree").resizable(true).default_size(h * 0.55).size_range(60.0..=(h - 60.0).max(61.0)).frame(egui::Frame::new().fill(TREE_BG).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("sim_scroll").auto_shrink([false, false]).show(ui, |ui| crate::sim::tree(ui, cad));
+            });
+        }
         egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else if display { "display_scroll" } else if configs { "config_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
             if display {
                 crate::looks_ui::panel(ui, cad);
@@ -1380,6 +1392,8 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 feature_tree(ui, cad);
             } else if cad.pm.is_some() {
                 property_manager(ui, cad);
+            } else if cad.sim.edit.is_some() {
+                crate::sim::editor(ui, cad);
             } else {
                 sketch_pm(ui, cad);
             }
@@ -1389,7 +1403,7 @@ fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
 
 /// Is there something for the PropertyManager to show?
 fn pm_wanted(cad: &Cad) -> bool {
-    cad.pm.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool != SketchTool::Select || cad.selection.iter().any(|x| matches!(x, Sel::SkEntity(_) | Sel::SkPoint(_) | Sel::SkConstraint(_))))
+    cad.pm.is_some() || cad.sim.edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool != SketchTool::Select || cad.selection.iter().any(|x| matches!(x, Sel::SkEntity(_) | Sel::SkPoint(_) | Sel::SkConstraint(_))))
 }
 
 /// While the PropertyManager covers the tree, SolidWorks shows the tree as a
@@ -2808,6 +2822,12 @@ fn kind_icon(p: &egui::Painter, r: ERect, label: &str, unit: &str) {
         p.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, 0.0)], blue);
         for y in [-5.0, 0.0] {
             p.line_segment([c + vec2(2.5, y), c + vec2(7.5, y)], blue);
+        }
+    } else if matches!(unit, "m/s" | "mm/s" | "m/s²") {
+        // Something that goes, and what it leaves behind.
+        p.arrow(c + vec2(-3.0, 0.0), vec2(9.0, 0.0), blue);
+        for (y, x) in [(-4.0, -4.0), (0.0, -7.0), (4.0, -4.0)] {
+            p.line_segment([c + vec2(x, y), c + vec2(x + 4.0, y)], ink);
         }
     } else if unit != "mm" {
         // A share or a factor.
@@ -5677,6 +5697,20 @@ fn heads_up_toolbar(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
 fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     let in_sketch = cad.sketch.is_some();
     let in_pm = cad.pm.is_some();
+    if cad.sim.edit.is_some() && !in_sketch && !in_pm {
+        egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, Icon::Check, 30.0, None, false, true, "OK").clicked() {
+                    crate::sim::accept(cad);
+                }
+                if icon_button(ui, Icon::Cross, 30.0, None, false, true, "Cancel").clicked() {
+                    cad.sim.edit = None;
+                }
+            });
+        });
+        return;
+    }
     if !in_sketch && !in_pm {
         // A part or subassembly opened from an assembly: the way back, as
         // Edit Component in SolidWorks.

@@ -1,6 +1,7 @@
 //! Motion studies: calculating them, playing them, and recording videos.
 
 use bevy::prelude::{DetectChangesMut, Quat, Query, Res, ResMut, Time, Vec3};
+use mendy_document::dynamics::Needs;
 use mendy_document::motion::*;
 
 use super::*;
@@ -18,6 +19,9 @@ struct Basis {
     patterns: Vec<Pattern>,
     parts: Vec<usize>,
     motors: Vec<Motor>,
+    springs: Vec<Spring>,
+    forces: Vec<Force>,
+    physics: Option<Physics>,
     keys: Vec<Key>,
     duration: f64,
     fps: f64,
@@ -32,6 +36,10 @@ impl Basis {
             patterns: a.patterns.clone(),
             parts: a.parts.iter().map(|p| p.sub.as_ref().map_or(Arc::as_ptr(&p.doc) as usize, |s| Arc::as_ptr(s) as usize)).collect(),
             motors: s.motors.clone(),
+            // (Those of an animation change nothing.)
+            springs: s.springs.iter().filter(|_| s.physics.is_some()).map(|x| Spring { color: None, name: String::new(), ..x.clone() }).collect(),
+            forces: s.forces.iter().filter(|_| s.physics.is_some()).cloned().collect(),
+            physics: s.physics,
             keys: s.keys.iter().copied().filter(|k| matches!(k.on, Target::Place(_) | Target::Mate(_))).collect(),
             duration: s.duration,
             fps: s.fps,
@@ -64,6 +72,9 @@ struct Calc {
     comps: Vec<Component>,
     frames: Vec<Places>,
     after: After,
+    /// Moved by forces.
+    live: Option<Box<super::forces::Live>>,
+    needs: Vec<Needs>,
 }
 
 struct Done {
@@ -72,6 +83,12 @@ struct Done {
     frames: Vec<Places>,
     /// It could not go on from here.
     fault: Option<(f64, String)>,
+    /// What it took from picture to picture, and by which mates.
+    needs: Vec<Needs>,
+    owners: Vec<u32>,
+    engines: Vec<u32>,
+    /// Which calculation this is.
+    serial: u64,
 }
 
 pub(super) struct Motion {
@@ -161,7 +178,7 @@ impl Asm {
         self.motion.shown.as_deref().unwrap_or(&self.a.comps)
     }
 
-    pub(super) fn visible_pose(&self, comp: u32) -> Option<Pose> {
+    pub(crate) fn visible_pose(&self, comp: u32) -> Option<Pose> {
         self.visible().iter().find(|c| c.id == comp).map(|c| c.pose)
     }
 
@@ -237,7 +254,10 @@ impl Asm {
         }
         let comps = self.a.comps.clone();
         let frames = vec![places_of(&comps)];
-        Ok(Calc { study: s.id, sim: Sim::new(bodies, ties, engines, values, places), ids, owners, basis: Basis::of(&self.a, s), comps, frames, after })
+        let sim = Sim::new(bodies, ties, engines, values, places);
+        let live = s.physics.map(|p| super::forces::Live::new(self, s, &p, &sim, &ids)).transpose()?.map(Box::new);
+        let needs = live.iter().map(|_| Needs::default()).collect();
+        Ok(Calc { study: s.id, sim, ids, owners, basis: Basis::of(&self.a, s), comps, frames, after, live, needs })
     }
 
     /// One more picture. False if it is done.
@@ -248,7 +268,15 @@ impl Asm {
         let t = s.duration * n as f64 / total as f64;
         let mut fault = None;
         if n <= total {
-            match c.sim.advance(t) {
+            let went = match &mut c.live {
+                Some(l) => l.advance(t).map(|()| {
+                    l.place(&mut c.sim.bodies);
+                    c.sim.t = t;
+                    c.needs.push(l.needs());
+                }),
+                None => c.sim.advance(t),
+            };
+            match went {
                 Ok(()) => {
                     // Flexible subassemblies and patterns follow.
                     let model = std::mem::replace(&mut self.a.comps, std::mem::take(&mut c.comps));
@@ -272,7 +300,9 @@ impl Asm {
             }
         }
         if fault.is_some() || c.frames.len() > total {
-            self.motion.done = Some(Done { study: c.study, basis: c.basis, frames: c.frames, fault });
+            static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.motion.done = Some(Done { study: c.study, basis: c.basis, frames: c.frames, fault, needs: c.needs, owners: c.owners, engines: c.sim.engines.iter().map(|e| e.motor).collect(), serial });
             return false;
         }
         self.motion.calc = Some(c);
@@ -325,6 +355,41 @@ impl Asm {
         self.motion.t = t;
         self.motion.sync = true;
     }
+}
+
+/// What a calculated movement is known by, for the plots.
+pub(super) struct Known<'a> {
+    pub needs: &'a [Needs],
+    pub owners: &'a [u32],
+    pub engines: &'a [u32],
+    pub serial: u64,
+    frames: &'a [Places],
+}
+
+impl Known<'_> {
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The components as they are in a picture.
+    pub fn comps(&self, asm: &Asm, i: usize) -> Vec<Component> {
+        let mut comps = asm.a.comps.clone();
+        for (id, pose, flex) in self.frames.get(i).into_iter().flatten() {
+            if let Some(c) = comps.iter_mut().find(|c| c.id == *id) {
+                (c.pose, c.flex) = (*pose, flex.clone());
+            }
+        }
+        comps
+    }
+
+    pub fn pose(&self, comp: u32, i: usize) -> Option<Pose> {
+        self.frames.get(i)?.iter().find(|p| p.0 == comp).map(|p| p.1)
+    }
+}
+
+pub(super) fn known(asm: &Asm) -> Option<Known<'_>> {
+    let d = asm.motion.done.as_ref().filter(|_| asm.fresh())?;
+    Some(Known { needs: &d.needs, owners: &d.owners, engines: &d.engines, serial: d.serial, frames: &d.frames })
 }
 
 fn places_of(comps: &[Component]) -> Places {
@@ -657,8 +722,12 @@ pub fn arrows(cad: &Cad) -> Vec<Vec<Vec3>> {
     let mut list: Vec<Motor> = vec![];
     match &asm.pm {
         Some(Pm { draft: Draft::Motor(d), .. }) if d.m.on.comp.is_some() => list.push(d.m.clone()),
+        Some(Pm { draft: Draft::Force(d), .. }) if d.f.on.comp.is_some() => list.push(super::forces::as_motor(&d.f)),
         Some(_) => {}
-        None => list.extend(asm.study().into_iter().flat_map(|s| s.motors.iter().filter(|m| asm.motion.ui.motor == Some(m.id)).cloned())),
+        None => {
+            list.extend(asm.study().into_iter().flat_map(|s| s.motors.iter().filter(|m| asm.motion.ui.motor == Some(m.id)).cloned()));
+            list.extend(asm.study().into_iter().flat_map(|s| s.forces.iter().filter(|m| asm.motion.ui.motor == Some(m.id)).map(super::forces::as_motor)));
+        }
     }
     list.iter().filter_map(|m| arrow(asm, m)).flatten().collect()
 }

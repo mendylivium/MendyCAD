@@ -118,7 +118,7 @@ fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel
 
 fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<Sel>, right: bool, ctrl: bool) {
     // Move and Rotate Component drag; the other commands pick.
-    if (asm.pm.is_some() && drag_rule(asm).is_none()) || asm.visible_explode() != 0.0 || cad.needs_rebuild {
+    if cad.sim.edit.is_some() || (asm.pm.is_some() && drag_rule(asm).is_none()) || asm.visible_explode() != 0.0 || cad.needs_rebuild {
         return;
     }
     let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };

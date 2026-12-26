@@ -122,6 +122,29 @@ impl Spline {
         knots.extend([t[n - 1]; 4]);
         Spline { deg: 3, knots, cps, w: vec![] }
     }
+    /// The same where the derivatives are those of `slopes`, so that it bends
+    /// evenly (C2): each knot once, and half the control points.
+    pub fn even(t: &[f64], p: &[DVec3], d: &[DVec3]) -> Spline {
+        let n = t.len();
+        if n < 3 {
+            return Spline::hermite(t, p, d);
+        }
+        let mut knots = vec![t[0]; 3];
+        knots.extend(t);
+        knots.extend([t[n - 1]; 3]);
+        // How it bends at a point, by what is on either side.
+        let bend = |i: usize| {
+            let of = |j: usize, a: usize| { let h = t[j + 1] - t[j]; let s = (p[j + 1] - p[j]) * (6.0 / h); if a == j { (s - d[j] * 4.0 - d[j + 1] * 2.0) / h } else { (d[j] * 2.0 + d[j + 1] * 4.0 - s) / h } };
+            if i == 0 { of(0, 0) } else if i == n - 1 { of(n - 2, n - 1) } else { (of(i - 1, i) + of(i, i)) * 0.5 }
+        };
+        let mut cps = vec![p[0]];
+        for i in 0..n {
+            let (a, c) = (t[i.saturating_sub(1)] - t[i], t[(i + 1).min(n - 1)] - t[i]);
+            cps.push(p[i] + d[i] * ((a + c) / 3.0) + bend(i) * (a * c / 6.0));
+        }
+        cps.push(p[n - 1]);
+        Spline { deg: 3, knots, cps, w: vec![] }
+    }
     /// The cubic through points that bends evenly (C2), as chord lengths go.
     pub fn through(p: &[DVec3], end: End) -> Option<Spline> {
         let mut t = vec![0.0];
@@ -485,6 +508,8 @@ pub struct Sheet {
     /// The same by patches of it, so that far ones need no look.
     patches: std::sync::OnceLock<Vec<Patch>>,
     extent: std::sync::OnceLock<f64>,
+    /// See `drawn`.
+    drawn: std::sync::OnceLock<Option<(Spline, DVec3)>>,
 }
 
 /// Nodes `i.0..i.1` by `j.0..j.1` of the grid, the box they are in, and how
@@ -503,16 +528,35 @@ impl PartialEq for Sheet {
     }
 }
 
+thread_local! {
+    /// How often a nearest place on a spline surface was asked for.
+    static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+/// What something gives, and how often it asked for a nearest place on a
+/// spline surface: that is what takes long, and is the same on every computer.
+pub fn asked<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let was = ASKED.with(|a| a.get());
+    let x = f();
+    (x, ASKED.with(|a| a.get()) - was)
+}
+
 impl Sheet {
     pub fn new(du: usize, dv: usize, ku: Vec<f64>, kv: Vec<f64>, cps: Vec<DVec3>, w: Vec<f64>) -> Sheet {
         let (nu, nv) = (ku.len() - du - 1, kv.len() - dv - 1);
         debug_assert_eq!(nu * nv, cps.len());
-        let mut s = Sheet { du, dv, ku, kv, nu, nv, cps, w, closed_u: false, closed_v: false, grid: Default::default(), patches: Default::default(), extent: Default::default() };
+        let mut s = Sheet { du, dv, ku, kv, nu, nv, cps, w, closed_u: false, closed_v: false, grid: Default::default(), patches: Default::default(), extent: Default::default(), drawn: Default::default() };
         let far = Bbox::of(s.cps.iter().copied()).size().max(1e-9) * 1e-7;
         s.closed_u = (0..nv).all(|j| s.cps[j].distance(s.cps[(nu - 1) * nv + j]) < far);
         s.closed_v = (0..nu).all(|i| s.cps[i * nv].distance(s.cps[i * nv + nv - 1]) < far);
         // Every point of a side together in one place is a pole, not a seam.
         s
+    }
+    /// Where it is drawn together within its sides: points that are all of a
+    /// line across it (a bend as tight as its pipe, stretched). Every `u` is
+    /// right there.
+    pub fn pinched(&self) -> Vec<DVec3> {
+        let far = self.extent() * 1e-9;
+        (1..self.nv.max(1) - 1).filter(|j| (1..self.nu).all(|i| self.cps[i * self.nv + j].distance(self.cps[*j]) < far)).map(|j| self.cps[j]).collect()
     }
     pub fn range(&self) -> [(f64, f64); 2] {
         [(self.ku[self.du], self.ku[self.nu]), (self.kv[self.dv], self.kv[self.nv])]
@@ -617,7 +661,7 @@ impl Sheet {
         [s, su, sv, (p[3] - su * (2.0 * w[1]) - s * w[3]) / w[0], (p[4] - sv * w[1] - su * w[2] - s * w[4]) / w[0], (p[5] - sv * (2.0 * w[2]) - s * w[5]) / w[0]]
     }
     pub fn map(&self, f: impl Fn(DVec3) -> DVec3) -> Sheet {
-        Sheet { cps: self.cps.iter().map(|p| f(*p)).collect(), grid: Default::default(), patches: Default::default(), extent: Default::default(), ..self.clone() }
+        Sheet { cps: self.cps.iter().map(|p| f(*p)).collect(), grid: Default::default(), patches: Default::default(), extent: Default::default(), drawn: Default::default(), ..self.clone() }
     }
     /// Parameters to look at: some in every span.
     pub fn steps(deg: usize, knots: &[f64]) -> Vec<f64> {
@@ -633,8 +677,59 @@ impl Sheet {
     }
     pub fn grid(&self) -> &(Vec<f64>, Vec<f64>, Vec<DVec3>) {
         self.grid.get_or_init(|| {
-            let (us, vs) = (Self::steps(self.du, &self.ku), Self::steps(self.dv, &self.kv));
-            let pts = self.net(&us, &vs).into_iter().map(|p| p[0]).collect();
+            let (mut us, mut vs) = (Self::steps(self.du, &self.ku), Self::steps(self.dv, &self.kv));
+            let tiny = self.extent() * 1e-9;
+            // Toward a side that is all one point the valleys run together.
+            for along_u in [true, false] {
+                for end in [false, true] {
+                    let (x, other) = if along_u { (&us, &vs) } else { (&vs, &us) };
+                    let t = if end { x[x.len() - 1] } else { x[0] };
+                    let row: Vec<DVec3> = if along_u { self.net(&[t], other) } else { self.net(other, &[t]) }.into_iter().map(|p| p[0]).collect();
+                    if row.iter().any(|p| p.distance(row[0]) > tiny) {
+                        continue;
+                    }
+                    let n = x.len();
+                    let (a, b, c) = if end { (x[n - 1], x[n - 2], x[n - 3]) } else { (x[0], x[1], x[2]) };
+                    let x = if along_u { &mut us } else { &mut vs };
+                    x.extend([0.125, 0.25, 0.5, 0.75].map(|k| a + (b - a) * k));
+                    x.push(0.5 * (b + c));
+                    x.sort_by(f64::total_cmp);
+                }
+            }
+            let mut pts: Vec<DVec3> = self.net(&us, &vs).into_iter().map(|p| p[0]).collect();
+            let small = self.extent() * 0.01;
+            // Closer together where it bends much from one to the next: a
+            // valley could lie unseen between them.
+            for _ in 0..3 {
+                let (n, m) = (us.len(), vs.len());
+                if n.max(m) > 150 {
+                    break;
+                }
+                let bent = |a: DVec3, b: DVec3, c: DVec3| a.distance(c) > small && (b - a).dot(c - b) < 0.8 * a.distance(b) * b.distance(c);
+                let more = |x: &[f64], other: usize, at: &dyn Fn(usize, usize) -> DVec3| {
+                    let mut cut = vec![false; x.len()];
+                    for i in 1..x.len() - 1 {
+                        if (0..other).any(|j| bent(at(i - 1, j), at(i, j), at(i + 1, j))) {
+                            (cut[i - 1], cut[i]) = (true, true);
+                        }
+                    }
+                    let mut v = vec![];
+                    for (i, t) in x.iter().enumerate() {
+                        v.push(*t);
+                        if cut[i] {
+                            v.push(0.5 * (t + x[i + 1]));
+                        }
+                    }
+                    v
+                };
+                let nu = more(&us, m, &|i, j| pts[i * m + j]);
+                let nv = more(&vs, n, &|j, i| pts[i * m + j]);
+                if nu.len() == n && nv.len() == m {
+                    break;
+                }
+                (us, vs) = (nu, nv);
+                pts = self.net(&us, &vs).into_iter().map(|p| p[0]).collect();
+            }
             (us, vs, pts)
         })
     }
@@ -731,8 +826,30 @@ impl Sheet {
         };
         by(us, i, u, self.closed_u) && by(vs, j, v, self.closed_v)
     }
+    /// Is it a curve drawn along a straight way, all of it the same way (an
+    /// extrusion)? The curve where that begins, and the way to its end.
+    pub fn drawn(&self) -> Option<&(Spline, DVec3)> {
+        self.drawn
+            .get_or_init(|| {
+                let [_, (a, b)] = self.range();
+                let n = self.nv;
+                let t = self.cps[n - 1] - self.cps[0];
+                if self.closed_v || t.length() < 1e-6 {
+                    return None;
+                }
+                let at: Vec<f64> = (0..n).map(|j| (self.kv[j + 1..=j + self.dv].iter().sum::<f64>() / self.dv as f64 - a) / (b - a)).collect();
+                let off = 1e-10 * (1.0 + t.length() + self.extent());
+                let same = |i: usize| {
+                    let o = i * n;
+                    (0..n).all(|j| (self.cps[o + j] - self.cps[o] - t * at[j]).length() < off && (self.w.is_empty() || (self.w[o + j] - self.w[o]).abs() < 1e-12 * self.w[o].abs()))
+                };
+                (0..self.nu).all(same).then(|| (self.iso(false, a), t))
+            })
+            .as_ref()
+    }
     /// The parameters of the nearest point, beginning anywhere.
     pub fn nearest(&self, p: DVec3) -> (f64, f64) {
+        ASKED.with(|a| a.set(a.get() + 1));
         let (us, vs, pts) = self.grid();
         let m = vs.len();
         let at = |i: usize, j: usize| pts[i * m + j].distance_squared(p);
@@ -756,14 +873,19 @@ impl Sheet {
             for i in x.i.0..x.i.1 {
                 for j in x.j.0..x.j.1 {
                     let d = at(i, j);
-                    if d <= reach * reach && (i, j) != (deep.1, deep.2) && (i == 0 || at(i - 1, j) >= d) && (i + 1 == us.len() || at(i + 1, j) >= d) && (j == 0 || at(i, j - 1) >= d) && (j + 1 == m || at(i, j + 1) >= d) {
+                    // (Or lowest along a side: where it is folded thin, the
+                    // other side of the fold may come nearer inward.)
+                    let along_j = (j == 0 || at(i, j - 1) >= d) && (j + 1 == m || at(i, j + 1) >= d);
+                    let along_i = (i == 0 || at(i - 1, j) >= d) && (i + 1 == us.len() || at(i + 1, j) >= d);
+                    let side = (!self.closed_u && (i == 0 || i + 1 == us.len()) && along_j) || (!self.closed_v && (j == 0 || j + 1 == m) && along_i);
+                    if d <= reach * reach && (i, j) != (deep.1, deep.2) && (along_i && along_j || side) {
                         low.push((d, i, j));
                     }
                 }
             }
         }
         low.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, i, j) in low.into_iter().take(3) {
+        for (_, i, j) in low.into_iter().take(4) {
             let x = go(i, j);
             if x.0 < best.0 - 1e-18 {
                 best = x;
@@ -784,8 +906,26 @@ impl Sheet {
         let e = self.nearest_eval(p, u, v, beyond);
         (e.0, e.1)
     }
+    /// From a pole at `(u, v)`, a side of constant `v` (or `u`): the way along
+    /// which it goes nearest to a point, if any does.
+    fn out_of(&self, p: DVec3, u: f64, v: f64, along_u: bool) -> Option<(f64, f64)> {
+        let (us, vs, _) = self.grid();
+        let [(a, _), (c, _)] = self.range();
+        let mut best = (0.0, (u, v));
+        for t in if along_u { us } else { vs } {
+            let q = if along_u { (*t, v) } else { (u, *t) };
+            let e = self.eval(q.0, q.1);
+            let (d, low) = if along_u { (e[2], v <= c) } else { (e[1], u <= a) };
+            let down = (p - e[0]).dot(d) * if low { 1.0 } else { -1.0 } / d.length().max(1e-300);
+            if down > best.0 {
+                best = (down, q);
+            }
+        }
+        (best.0 > 1e-9).then_some(best.1)
+    }
     /// The same, with the point and its derivatives.
     pub fn nearest_eval(&self, p: DVec3, mut u: f64, mut v: f64, beyond: f64) -> (f64, f64, [DVec3; 6]) {
+        ASKED.with(|a| a.set(a.get() + 1));
         let [(mut a, mut b), (mut c, mut d)] = self.range();
         if !self.closed_u {
             (a, b) = (a - (b - a) * beyond, b + (b - a) * beyond);
@@ -797,6 +937,8 @@ impl Sheet {
         (u, v) = (hold(u, a, b, self.closed_u), hold(v, c, d, self.closed_v));
         let mut e = self.eval(u, v);
         let mut dist = e[0].distance_squared(p);
+        let tiny = (self.extent() * 1e-9).powi(2);
+        let mut left = false;
         for _ in 0..40 {
             let [s, su, sv, suu, suv, svv] = e;
             let r = s - p;
@@ -805,6 +947,16 @@ impl Sheet {
             // At a side that holds it back, only along the side.
             let stuck_u = !self.closed_u && ((u <= a && gu > 0.0) || (u >= b && gu < 0.0));
             let stuck_v = !self.closed_v && ((v <= c && gv > 0.0) || (v >= d && gv < 0.0));
+            // Where a side is all one point (a pole), another way out of it may
+            // go down: any is as good a place as this one.
+            if !left && ((stuck_v && su.length_squared() < tiny) || (stuck_u && sv.length_squared() < tiny)) {
+                left = true;
+                if let Some((nu, nv)) = self.out_of(p, u, v, stuck_v) {
+                    (u, v) = (nu, nv);
+                    e = self.eval(u, v);
+                    continue;
+                }
+            }
             let (mut x, mut y);
             if stuck_u && stuck_v {
                 break;
@@ -814,20 +966,36 @@ impl Sheet {
             } else {
                 let mut det = hu * hv - huv * huv;
                 let mut off = huv;
+                let (lu, lv) = (su.length_squared(), sv.length_squared());
                 if det <= 1e-14 * hu.abs() * hv.abs() || hu <= 0.0 {
                     // Not a valley here: as if it were flat (Gauss-Newton).
-                    (hu, off, hv) = (su.dot(su), su.dot(sv), sv.dot(sv));
+                    (hu, off, hv) = (lu, su.dot(sv), lv);
                     det = hu * hv - off * off;
-                    if det <= 1e-14 * hu * hv {
-                        (hu, hv, off) = (hu.max(1e-30), hv.max(1e-30), 0.0);
-                        det = hu * hv;
-                    }
                 }
-                x = (-gu * hv + gv * off) / det;
-                y = (-gv * hu + gu * off) / det;
+                if lu < tiny || lv < tiny || det <= 1e-14 * hu * hv {
+                    // Each for itself; along what is one point there is
+                    // nowhere to go.
+                    x = if lu < tiny { 0.0 } else { -gu / lu };
+                    y = if lv < tiny { 0.0 } else { -gv / lv };
+                } else {
+                    x = (-gu * hv + gv * off) / det;
+                    y = (-gv * hu + gu * off) / det;
+                }
             }
-            x = x.clamp(-(b - a) * 0.2, (b - a) * 0.2);
-            y = y.clamp(-(d - c) * 0.2, (d - c) * 0.2);
+            // A step that would go out over a side it stands on goes along it
+            // only: the rest of it was meant for both together.
+            let out = |t: f64, step: f64, lo: f64, hi: f64, closed: bool| !closed && ((t <= lo && step < 0.0) || (t >= hi && step > 0.0));
+            if out(u, x, a, b, self.closed_u) && sv.length_squared() >= tiny {
+                (x, y) = (0.0, -gv / if hv > 0.0 { hv } else { sv.length_squared() });
+            } else if out(v, y, c, d, self.closed_v) && su.length_squared() >= tiny {
+                (x, y) = (-gu / if hu > 0.0 { hu } else { su.length_squared() }, 0.0);
+            }
+            // Not too far at once, and still the same way: where the two run
+            // almost alike, one cut short without the other goes uphill.
+            let much = (x.abs() / ((b - a) * 0.2)).max(y.abs() / ((d - c) * 0.2));
+            if much > 1.0 {
+                (x, y) = (x / much, y / much);
+            }
             if (su * x + sv * y).length_squared() < 1e-26 {
                 break;
             }
@@ -884,10 +1052,16 @@ impl Sheet {
                 e.length()
             })
             .fold(0.0, f64::max);
+        // (And along all of it by its control points: some places may stand
+        // still at that side where others do not.)
+        let fast = (0..m).map(|j| self.cps[at(last, j)].distance(self.cps[at(step, j)]) * (deg as f64 / t)).fold(fast, f64::max);
         if fast < 1e-9 {
             return self.clone();
         }
-        let x = by / fast;
+        // (Where it all but stands still at that side it would go on for ever
+        // in its parameters, and far off where it does not quite: no farther
+        // than a few times what there is of it.)
+        let x = (by / fast).min(4.0 * if along_v { d - c } else { b - a });
         let new: Vec<Vec<glam::DVec4>> = (1..=deg).map(|i| (0..m).map(|j| hom(last, j) + slope(j) * (x * i as f64 / deg as f64)).collect()).collect();
         if !self.w.is_empty() && new.iter().flatten().any(|p| p.w < 1e-6) {
             return self.clone();

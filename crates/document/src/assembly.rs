@@ -441,6 +441,9 @@ pub struct Assembly {
     pub scene: Option<crate::looks::Scene>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<crate::motion::Study>,
+    /// Studies of what it bears.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub simulations: Vec<crate::simulation::Study>,
     /// Views saved by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<crate::document::NamedView>,
@@ -451,7 +454,7 @@ pub struct Assembly {
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], views: vec![], isolated: None }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], simulations: vec![], views: vec![], isolated: None }
     }
 
     pub fn new_id(&mut self) -> u32 {
@@ -1254,22 +1257,22 @@ fn nudged(r: &Rigid, x: &[f64], l: f64) -> Pose {
     r.pose.moved(r.pose.point(r.pivot), DQuat::from_scaled_axis(w), DVec3::new(x[0], x[1], x[2]))
 }
 
-struct System<'a> {
-    ties: &'a [Tie],
-    pulls: &'a [Pull],
-    drives: &'a [Drive],
-    start: Vec<Rigid>,
-    l: f64,
+pub(crate) struct System<'a> {
+    pub(crate) ties: &'a [Tie],
+    pub(crate) pulls: &'a [Pull],
+    pub(crate) drives: &'a [Drive],
+    pub(crate) start: Vec<Rigid>,
+    pub(crate) l: f64,
     /// Where the unknowns of each body begin.
-    slot: Vec<Option<usize>>,
-    n: usize,
+    pub(crate) slot: Vec<Option<usize>>,
+    pub(crate) n: usize,
 }
 
 const PULL: f64 = 0.03;
 const KEEP: f64 = 0.003;
 
 impl System<'_> {
-    fn tie(&self, t: &Tie, pa: Option<&Pose>, pb: Option<&Pose>, out: &mut Vec<f64>) {
+    pub(crate) fn tie(&self, t: &Tie, pa: Option<&Pose>, pb: Option<&Pose>, out: &mut Vec<f64>) {
         let still = Pose::default();
         let (a, b) = (t.ga.placed(pa.unwrap_or(&still)), t.gb.placed(pb.unwrap_or(&still)));
         match t.kind {
@@ -1364,7 +1367,7 @@ impl System<'_> {
         out.extend((DVec3::new(off.x, off.y, off.z) * 2.0 * self.l * KEEP).to_array());
     }
 
-    fn drive(&self, d: &Drive, body: &Pose, rel: Option<&Pose>, out: &mut Vec<f64>) {
+    pub(crate) fn drive(&self, d: &Drive, body: &Pose, rel: Option<&Pose>, out: &mut Vec<f64>) {
         let now = rel.map_or(*body, |r| body.within(r));
         let (o, a) = d.axis;
         out.push(if d.rotary {
@@ -1391,7 +1394,8 @@ impl System<'_> {
 
     /// For each tie and pull: its residuals, and for every unknown it depends
     /// on their derivatives.
-    fn rows(&self, b: &[Rigid]) -> Vec<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn rows(&self, b: &[Rigid]) -> Vec<(Vec<f64>, Vec<(usize, Vec<f64>)>)> {
         const H: f64 = 1e-5;
         let eval = |k: usize, body: usize, pose: &Pose, out: &mut Vec<f64>| {
             out.clear();

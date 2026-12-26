@@ -163,7 +163,7 @@ pub fn set_scene(cad: &mut Cad, s: Scene) {
 
 /// Is the model shown as it looks, rather than cut open or colored for analysis?
 fn natural(cad: &Cad) -> bool {
-    cad.eval.section.is_none() && cad.eval.tri_colors.is_empty()
+    cad.eval.section.is_none() && cad.eval.tri_colors.is_empty() && !cad.sim.showing()
 }
 
 /// Does the plain mesh leave this face to an appearance?

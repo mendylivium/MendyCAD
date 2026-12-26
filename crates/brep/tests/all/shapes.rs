@@ -8,6 +8,7 @@ use mendy_brep::make::*;
 use mendy_brep::math::*;
 use mendy_brep::nurbs::{End, Spline};
 use mendy_brep::topo::*;
+use mendy_brep::{Edge, Solid};
 
 fn places() -> Vec<Tr> {
     vec![Tr::translation(DVec3::ZERO), Tr::rotation(DVec3::new(3.0, -2.0, 1.0), DVec3::new(0.3, 0.7, -0.5), 1.1), Tr::mirroring(DVec3::new(1.0, 0.0, 2.0), DVec3::new(0.2, 1.0, 0.4)), Tr::scaling(DVec3::new(5.0, 1.0, 0.0), 2.5)]
@@ -126,5 +127,32 @@ fn splines() {
         assert!((b.volume() - v * ang / TAU).abs() < 1e-3, "{} {}", b.volume(), v * ang / TAU);
         let m = mesh_volume(&b, "vase");
         assert!((m - b.volume()).abs() < 0.02 * b.volume());
+    }
+}
+
+/// A hole that touches the outline in one point is a hole, whichever way its
+/// curve runs, also where both are told edge by edge.
+#[test]
+fn a_hole_that_touches_the_outline() {
+    let p = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let rim = |at: f64| vec![Edge::line(p(0.0, 0.0), p(30.0, 0.0)).unwrap(), Edge::line(p(30.0, 0.0), p(30.0, 20.0)).unwrap(), Edge::line(p(30.0, 20.0), p(at, 20.0)).unwrap(), Edge::line(p(at, 20.0), p(0.0, 20.0)).unwrap(), Edge::line(p(0.0, 20.0), p(0.0, 0.0)).unwrap()];
+    for turn in [1.0, -1.0] {
+        // Round (12, 14), beginning at (12, 20) on the outline.
+        let h = Edge::circle(6.0, DVec3::Z * turn).unwrap();
+        let at = h.start_point();
+        let h = h.rotate(DVec3::ZERO, DVec3::Z, PI / 2.0 - at.y.atan2(at.x)).translate(p(12.0, 14.0));
+        assert!(h.start_point().distance(p(12.0, 20.0)) < 1e-9);
+        for k in 0..6 {
+            let mut e = rim(12.0);
+            e.insert(k, h.share());
+            let s = Solid::extrude(&e, DVec3::Z * 5.0).unwrap();
+            assert!((s.volume() - (600.0 - PI * 36.0) * 5.0).abs() < 1e-6, "{turn} {k}: {}", s.volume());
+            assert!(s.is_valid());
+            // And what is made with it goes on being so.
+            let bar = Solid::cube(p(-5.0, 9.0) + DVec3::Z, DVec3::new(35.0, 25.0, 3.0));
+            let (cut, both) = ((&s - &bar).build_vec().unwrap(), (&s * &bar).build_vec().unwrap());
+            let v = |v: &[Solid]| v.iter().map(|s| s.volume()).sum::<f64>();
+            assert!((v(&cut) + v(&both) - s.volume()).abs() < 1e-3, "{} {}", v(&cut), v(&both));
+        }
     }
 }

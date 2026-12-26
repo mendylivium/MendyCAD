@@ -176,7 +176,7 @@ pub fn compose<'a>(items: impl IntoIterator<Item = (&'a BuildOutput, Pose, Label
     for (part, pose, label) in items {
         let (f0, e0, b0, v0) = (out.faces.len(), out.edges.len(), out.bodies.len(), out.mesh.positions.len() as u32);
         let put = |p: &DVec3| pose.point(*p);
-        out.faces.extend(part.faces.iter().map(|f| FaceInfo { center: put(&f.center), normal: pose.dir(f.normal), axis: f.axis.map(|(o, d)| (pose.point(o), pose.dir(d))), ball: f.ball.map(|c| pose.point(c)), solid: f.solid + b0, edges: f.edges.iter().map(|e| e + e0).collect(), ..f.clone() }));
+        out.faces.extend(part.faces.iter().map(|f| FaceInfo { center: put(&f.center), also: f.also.iter().map(put).collect(), ring: f.ring.map(|(c, r)| (pose.point(c), r)), normal: pose.dir(f.normal), axis: f.axis.map(|(o, d)| (pose.point(o), pose.dir(d))), ball: f.ball.map(|c| pose.point(c)), solid: f.solid + b0, edges: f.edges.iter().map(|e| e + e0).collect(), ..f.clone() }));
         out.edges.extend(part.edges.iter().map(|e| EdgeInfo { points: e.points.iter().map(put).collect(), fine: e.fine.iter().map(put).collect(), solid: e.solid + b0, index: e.index }));
         out.mesh.positions.extend(part.mesh.positions.iter().map(|p| pose.point(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).as_vec3().to_array()));
         out.mesh.normals.extend(part.mesh.normals.iter().map(|n| pose.dir(DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64)).as_vec3().to_array()));

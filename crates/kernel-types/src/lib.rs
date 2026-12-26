@@ -24,6 +24,9 @@ pub struct FaceInfo {
     /// Other points that could as well be its center (a face with a hole in
     /// its middle: the nearest points of the rim). Only from our own kernel.
     pub also: Vec<DVec3>,
+    /// Where that rim is a circle about its middle any point of it could be:
+    /// the circle, centre and radius. Only from our own kernel.
+    pub ring: Option<(DVec3, f64)>,
     pub area: f64,
     /// Radius of cylinders, spheres and cones.
     pub radius: Option<f64>,

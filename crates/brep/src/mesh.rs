@@ -6,7 +6,7 @@ use crate::curve::Fine;
 use crate::math::*;
 use crate::surf::Surf;
 use crate::topo::*;
-use crate::trim::{Round, unroll};
+use crate::trim::{Bay, Round, unroll};
 use glam::{DVec2, DVec3};
 use std::sync::Arc;
 
@@ -51,7 +51,16 @@ impl Fac {
 /// space: were it on the side itself, that side would be broken up there and
 /// not in the face beyond.
 fn apart(rings: &mut [Ring]) {
-    if rings.len() < 2 {
+    // (One loop may touch itself as well, where it comes by a point twice.)
+    let pinched: Vec<bool> = rings
+        .iter()
+        .map(|r| {
+            let mut v: Vec<DVec2> = r.n.iter().map(|n| n.q).collect();
+            v.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+            v.windows(2).any(|w| w[0].distance_squared(w[1]) < 1e-18)
+        })
+        .collect();
+    if rings.len() < 2 && !pinched.contains(&true) {
         return;
     }
     let boxes: Vec<(DVec2, DVec2)> = rings.iter().map(|r| r.n.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |b, n| (b.0.min(n.q), b.1.max(n.q)))).collect();
@@ -60,7 +69,7 @@ fn apart(rings: &mut [Ring]) {
     let mut moves = vec![];
     for i in 0..rings.len() {
         for j in 0..rings.len() {
-            if i == j || rings[i].wind != DVec2::ZERO || rings[j].wind != DVec2::ZERO || boxes[i].0.cmpgt(boxes[j].1 + eps).any() || boxes[j].0.cmpgt(boxes[i].1 + eps).any() {
+            if (i == j && !pinched[i]) || rings[i].wind != DVec2::ZERO || rings[j].wind != DVec2::ZERO || boxes[i].0.cmpgt(boxes[j].1 + eps).any() || boxes[j].0.cmpgt(boxes[i].1 + eps).any() {
                 continue;
             }
             for k in 0..rings[j].n.len() {
@@ -94,6 +103,7 @@ fn step(bend: f64, chord: f64, angle: f64) -> f64 {
 
 fn triangulate(f: &Fac, fine: Fine) -> Tris {
     let (s, mut rounds) = unroll(f, fine, true);
+    let bays = Bay::all(&s, f, &rounds);
     if f.flip {
         for r in &mut rounds {
             r.pts.reverse();
@@ -133,11 +143,12 @@ fn triangulate(f: &Fac, fine: Fine) -> Tris {
     let chord = if fine.relative { fine.chord * size / 3f64.sqrt() } else { fine.chord }.max(1e-6);
     let angle = fine.angle.clamp(0.02, 1.0);
     if let Surf::Plane { .. } = s {
-        return finish(f, &s, &rings, pts, &own, DVec2::ONE, chord, angle, false);
+        return finish(f, &s, &rings, pts, &own, DVec2::ONE, chord, angle, None);
     }
     // How far apart points may be in each parameter.
     let (lo, hi) = f.trim().span();
     let mut h = DVec2::INFINITY;
+    let (mut most, mut long) = (DVec2::ZERO, DVec2::ZERO);
     let m = if let Surf::Sheet(_) = s { 9 } else { 4 };
     for i in 0..m {
         for j in 0..m {
@@ -145,8 +156,16 @@ fn triangulate(f: &Fac, fine: Fine) -> Tris {
             let (e, b) = (s.eval(q.x, q.y), s.bend(q));
             let x = |bend: f64, d: DVec3| step(bend, chord, angle) / d.length().max(1e-12);
             h = h.min(DVec2::new(x(b[0], e[1]), x(b[1], e[2])));
+            most = most.max(DVec2::new(b[0], b[1]));
+            long = long.max(DVec2::new(e[1].length(), e[2].length()));
         }
     }
+    // Rows close together want points as close along them: a piece that
+    // strays from the surface by as much as the rows are apart stands up from
+    // it (small rounds along large circles).
+    let row = (h * long).min((hi - lo) * long);
+    let x = |bend: f64, row: f64, long: f64| if row.is_finite() { (8.0 * 0.15 * row / bend.max(1e-12)).sqrt() / long.max(1e-12) } else { f64::INFINITY };
+    h = h.min(DVec2::new(x(most.x, row.y, long.x), x(most.y, row.x, long.y)));
     h.x = h.x.max((hi.x - lo.x) / 400.0);
     h.y = h.y.max((hi.y - lo.y) / 400.0);
     let mid = (lo + hi) * 0.5;
@@ -163,6 +182,9 @@ fn triangulate(f: &Fac, fine: Fine) -> Tris {
     if !h.x.is_finite() {
         h.x = (h.y * lv * 8.0 / lu).min((hi.x - lo.x).max(1e-9));
     }
+    // (No wider than the face by much: what is measured by them would come to
+    // nothing. Along the lines of a cone, rounding makes them endless.)
+    h = h.min((hi - lo).max(DVec2::splat(1e-9)) * 4.0);
     if !f.trim().sliver {
         close(&s, &mut rings, &mut pts, h);
     }
@@ -175,16 +197,25 @@ fn triangulate(f: &Fac, fine: Fine) -> Tris {
         return Tris::default();
     }
     nest(&s, &mut rings);
-    finish(f, &s, &rings, pts, &own, h, chord, angle, true)
+    finish(f, &s, &rings, pts, &own, h, chord, angle, Some(&bays))
 }
 
 /// Put in what bounds the face only in its parameters: poles, and a cut
 /// where it goes right round.
 fn close(s: &Surf, rings: &mut Vec<Ring>, pts: &mut Vec<DVec3>, h: DVec2) {
     let (mu, mv) = (s.period_u(), s.period_v());
-    let mut ring = |v: f64, sign: f64, pole: bool| {
+    // (All of a pole is one point: it is given the places of those of the loops,
+    // so that a cut from one of them comes straight in.)
+    let mut ring = |v: f64, sign: f64, pole: bool, round: &[f64]| {
         let m = mu.unwrap();
         let u0 = if let Surf::Sheet(x) = s { x.range()[0].0 } else { 0.0 };
+        if pole && round.len() > 2 {
+            pts.push(s.p(u0, v));
+            let mut u: Vec<f64> = round.iter().map(|u| wrap(*u, u0, m) * sign).collect();
+            u.sort_by(f64::total_cmp);
+            u.dedup();
+            return Ring { n: u.into_iter().map(|u| Node { q: DVec2::new(u * sign, v), id: pts.len() - 1 }).collect(), wind: DVec2::new(m * sign, 0.0) };
+        }
         let n = ((m / h.x).ceil() as usize).clamp(8, 400);
         let mut r = Ring { n: vec![], wind: DVec2::new(m * sign, 0.0) };
         for i in 0..n {
@@ -198,18 +229,19 @@ fn close(s: &Surf, rings: &mut Vec<Ring>, pts: &mut Vec<DVec3>, h: DVec2) {
     };
     let net: f64 = rings.iter().map(|r| r.wind.x.signum() * ((r.wind.x != 0.0) as i32 as f64)).sum();
     let (low, high) = s.ends();
+    let round: Vec<f64> = rings.iter().flat_map(|r| &r.n).map(|n| n.q.x).collect();
     if mu.is_some() && net > 0.0 {
         if let Some(v) = high {
-            rings.push(ring(v, -1.0, true));
+            rings.push(ring(v, -1.0, true, &round));
         }
     } else if mu.is_some() && net < 0.0 {
         if let Some(v) = low {
-            rings.push(ring(v, 1.0, true));
+            rings.push(ring(v, 1.0, true, &round));
         }
     } else if mu.is_some() && rings.iter().all(|r| r.wind == DVec2::ZERO && area(r) <= 0.0) {
         if let (Some(a), Some(b)) = (low, high) {
-            rings.push(ring(a, 1.0, true));
-            rings.push(ring(b, -1.0, true));
+            rings.push(ring(a, 1.0, true, &[]));
+            rings.push(ring(b, -1.0, true, &[]));
         } else if let Some(m) = mv {
             // A whole ring: cut it where nothing is in the way, along one
             // parameter, or the other, or both together.
@@ -470,7 +502,10 @@ fn nest(s: &Surf, rings: &mut [Ring]) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize, usize)], h: DVec2, chord: f64, angle: f64, curved: bool) -> Tris {
+fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize, usize)], h: DVec2, chord: f64, angle: f64, bays: Option<&[Bay]>) -> Tris {
+    let curved = bays.is_some();
+    // Beyond the edges, though not beyond the straight pieces of them.
+    let beyond = |q: DVec2| bays.is_some_and(|b| b.iter().any(|b| b.holds(s, q)));
     // A cone that comes near its tip is laid out flat instead. (Not a slender
     // one, which bends much more across than its length shows.)
     let mut tip = None;
@@ -481,7 +516,10 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
             (lo, hi, a, b) = (lo.min(q), hi.max(q), a.min(n.q.x), b.max(n.q.x));
         }
         if lo < k.abs().min(0.3) * hi {
-            tip = Some((*r, *k, (1.0 + k * k).sqrt(), 0.5 * (a + b)));
+            // (One nearly flat fills the whole turn: a little less of it, or
+            // its two sides could lie over each other.)
+            let l = (1.0 + k * k).sqrt();
+            tip = Some((*r, *k, l, 0.5 * (a + b), (k.abs() / l).min(6.0 / (b - a)) * k.signum()));
         }
     }
     // So is a dome of a ring that goes over its axis, about the point there:
@@ -491,21 +529,23 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
         let q = || rings.iter().flat_map(|r| &r.n).map(|n| n.q);
         let (a, b) = q().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.x), b.max(q.x)));
         let far = |side: f64| q().map(|q| w - side * q.y).fold((f64::INFINITY, 0f64), |(a, b), d| (a.min(d), b.max(d)));
-        dome = [-1.0, 1.0].into_iter().find(|side| far(*side).0 < 0.3 * far(*side).1 && far(-*side).0 > 0.1).map(|side| (side * w, *t, 0.5 * (a + b), (6.0 / (b - a)).min(1.0)));
+        dome = [-1.0, 1.0].into_iter().find(|side| far(*side).0 < 0.3 * far(*side).1 && far(-*side).0 > 0.1 * w.min(1.0)).map(|side| (side * w, *t, 0.5 * (a + b), (6.0 / (b - a)).min(1.0)));
     }
+    // (The point in the middle is one, not some a rounding apart.)
+    let still = |d: f64| if d.abs() < 1e-10 { 0.0 } else { d };
     let there = |q: DVec2| match tip {
         None => match dome {
             None => q / h,
-            Some((w, t, m, k)) => DVec2::from_angle((q.x - m) * k * w.signum()) * ((w - q.y).abs() * t),
+            Some((w, t, m, k)) => DVec2::from_angle((q.x - m) * k * w.signum()) * still((w - q.y).abs() * t),
         },
-        Some((r, k, l, m)) => DVec2::from_angle(-(q.x - m) * k / l) * ((r + k * q.y) / k.abs() * l),
+        Some((r, k, l, m, turn)) => DVec2::from_angle(-(q.x - m) * turn) * still((r + k * q.y) / k.abs() * l),
     };
     let back = |p: DVec2| match tip {
         None => match dome {
             None => p * h,
             Some((w, t, m, k)) => DVec2::new(p.to_angle() * w.signum() / k + m, w - w.signum() * p.length() / t),
         },
-        Some((r, k, l, m)) => DVec2::new(-p.to_angle() * l / k + m, (p.length() / l * k.abs() - r) / k),
+        Some((r, k, l, m, turn)) => DVec2::new(-p.to_angle() / turn + m, (p.length() / l * k.abs() - r) / k),
     };
     let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
     for n in rings.iter().flat_map(|r| &r.n) {
@@ -565,7 +605,7 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
         c.t.iter().map(|v| v.iter().all(|i| *i >= 3) && in_rim((c.p[v[0]] + c.p[v[1]] + c.p[v[2]]) / 3.0)).collect()
     };
     if curved {
-        let mut inside = within_rim(&c);
+        c.within = within_rim(&c);
         // Rows of points within, each half a step off the last.
         let d = hi - lo;
         let plain = rings.len() == 1 && rings[0].n.len() < 4096;
@@ -588,7 +628,7 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
             }
             // Not too near the rim.
             let cell = 1.0;
-            let mut near: std::collections::HashMap<(i64, i64), Vec<(DVec2, DVec2)>> = Default::default();
+            let mut near: crate::hash::HashMap<(i64, i64), Vec<(DVec2, DVec2)>> = Default::default();
             for (a, b) in &lines {
                 let (p, q) = (c.p[*a], c.p[*b]);
                 let (x0, x1) = ((p.x.min(q.x) / cell).floor() as i64 - 1, (p.x.max(q.x) / cell).floor() as i64 + 1);
@@ -611,7 +651,7 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
                         (*a + e * t).distance(q) > 0.45
                     })
                 });
-                if free && within(rings, h, q) {
+                if free && within(rings, h, q) && !beyond(q * h) {
                     let n = c.p.len();
                     if c.add(q) == n {
                         pts.push(s.at(q * h));
@@ -619,22 +659,29 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
                     }
                 }
             }
-            inside = within_rim(&c);
         }
         // Then wherever a triangle still strays from the surface.
         let waist = s.waist();
         // (A dome has no rows of points that bring it nearer already.)
         let loose = if dome.is_some() { 1.0 } else { 2.5 };
-        for _ in 0..10 {
+        let mut look: Vec<usize> = (0..c.t.len()).collect();
+        let mut seen = vec![0u8; c.t.len()];
+        for round in 1..=40 {
             let mut add = vec![];
-            for (t, v) in c.t.iter().enumerate() {
-                if !inside[t] {
+            // (After the first time only those that have changed.)
+            seen.resize(c.t.len(), 0);
+            for t in &look {
+                seen[*t] = round;
+            }
+            for &t in &look {
+                let v = &c.t[t];
+                if !c.within[t] {
                     continue;
                 }
                 for i in 0..3 {
                     let (a, b) = (v[(i + 1) % 3], v[(i + 2) % 3]);
                     let o = c.across(t, i);
-                    if c.is_fixed(a, b) || o < t || ids[a] == ids[b] {
+                    if o < t && seen[o] == round || ids[a] == ids[b] || c.is_fixed(a, b) {
                         continue;
                     }
                     let pm = (c.p[a] + c.p[b]) * 0.5;
@@ -644,6 +691,9 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
                         continue;
                     }
                     let m = s.at(back(pm));
+                    if beyond(back(pm)) {
+                        continue;
+                    }
                     if let Some(w) = waist {
                         // From a point on the axis it goes straight out,
                         // whatever angle stands there for that point.
@@ -658,21 +708,30 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
                         }
                     }
                     if m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * loose || (s.normal(qa.x, qa.y).angle_between(s.normal(qb.x, qb.y)) > angle * 2.0 && m.distance((pts[ids[a]] + pts[ids[b]]) * 0.5) > chord * 0.2) {
-                        add.push((pm, m));
+                        add.push((pm, m, t));
                     }
                 }
             }
             if add.is_empty() || c.p.len() + add.len() > 60_000 {
                 break;
             }
-            for (q, m) in add {
+            c.touched.clear();
+            for (q, m, t) in add {
                 let n = c.p.len();
-                if c.add(q) == n {
+                if c.add_near(q, t) == n {
                     pts.push(m);
                     ids.push(pts.len() - 1);
                 }
             }
-            inside = within_rim(&c);
+            look = std::mem::take(&mut c.touched);
+            look.sort_unstable();
+            look.dedup();
+            if open {
+                // (Where a piece of the rim is missing a turned edge may join
+                // what is within to what is not.)
+                c.within = within_rim(&c);
+                look = (0..c.t.len()).collect();
+            }
         }
     }
     let inside = within_rim(&c);
@@ -712,19 +771,112 @@ fn finish(f: &Fac, s: &Surf, rings: &[Ring], mut pts: Vec<DVec3>, own: &[(usize,
         }
         out.t.push(k);
     }
+    if curved {
+        turn_over(&mut out);
+    }
+    let (mut all, mut steep) = (0.0, 0.0);
+    for k in &out.t {
+        let (a, w) = lies(&out, *k);
+        all += a;
+        if w < 0.6 {
+            steep += a;
+        }
+    }
+    // Triangles that stand up from the surface: the rim's straight pieces
+    // stray from it by as much as the face is wide there (a small round along
+    // a large circle).
+    if curved && steep > 0.02 * all {
+        for c in f.cos().filter(|c| !matches!(c.e.c, crate::curve::Curve::Line { .. })) {
+            if !out.crossed.iter().any(|x| Arc::ptr_eq(x, &c.e)) {
+                out.crossed.push(c.e.clone());
+            }
+        }
+    }
     out
 }
 
-/// The lines that could not be had, and those they go across.
+/// Twice the area of a triangle, and how well it lies along its surface (the
+/// cosine).
+fn lies(t: &Tris, k: [u32; 3]) -> (f64, f64) {
+    let ([a, b, c], x) = (k.map(|i| t.p[i as usize]), k.iter().map(|i| t.n[*i as usize]).sum::<DVec3>());
+    let n = (b - a).cross(c - a);
+    let l = n.length();
+    (l, if l > 0.0 { n.dot(x) / (l * x.length().max(1e-300)) } else { -1.0 })
+}
+
+/// Long thin triangles of a bent face may come to lie across it or even with
+/// their back up: three points nearly in line. Each such one goes together
+/// with the one beside it, and the two are cut apart the other way, where that
+/// is better.
+fn turn_over(out: &mut Tris) {
+    let bad = |out: &Tris, k| lies(out, k).1 < 0.3;
+    let mut look: Vec<usize> = (0..out.t.len()).filter(|i| bad(out, out.t[*i])).collect();
+    if look.is_empty() {
+        return;
+    }
+    let mut of: crate::hash::HashMap<(u32, u32), usize> = Default::default();
+    for (i, k) in out.t.iter().enumerate() {
+        (0..3).for_each(|j| { of.insert((k[j], k[(j + 1) % 3]), i); });
+    }
+    for _ in 0..6 {
+        let mut again = vec![];
+        for t in look {
+            let k = out.t[t];
+            let w = lies(out, k).1;
+            if w >= 0.3 {
+                continue;
+            }
+            // Which of its sides to turn: how good, beside which, the two new, where.
+            type Turn = (f64, usize, [[u32; 3]; 2], (u32, u32));
+            let mut best: Option<Turn> = None;
+            for j in 0..3 {
+                let (c, a, b) = (k[j], k[(j + 1) % 3], k[(j + 2) % 3]);
+                let Some(&u) = of.get(&(b, a)) else { continue };
+                let Some(d) = out.t[u].iter().copied().find(|x| *x != a && *x != b) else { continue };
+                if c == d || of.contains_key(&(c, d)) || of.contains_key(&(d, c)) {
+                    continue;
+                }
+                let new = [[c, a, d], [c, d, b]];
+                let (x, was) = (lies(out, new[0]).1.min(lies(out, new[1]).1), w.min(lies(out, out.t[u]).1));
+                if x > was + 1e-3 && best.as_ref().is_none_or(|(y, ..)| x > *y) {
+                    best = Some((x, u, new, (a, b)));
+                }
+            }
+            let Some((x, u, new, (a, b))) = best else { continue };
+            of.remove(&(a, b));
+            of.remove(&(b, a));
+            for (i, k) in [(t, new[0]), (u, new[1])] {
+                out.t[i] = k;
+                (0..3).for_each(|j| { of.insert((k[j], k[(j + 1) % 3]), i); });
+            }
+            if x < 0.3 {
+                again.extend([t, u]);
+            }
+        }
+        if again.is_empty() {
+            break;
+        }
+        look = again;
+    }
+}
+
+/// The lines that could not be had and go across others, and those.
 fn across(p: &[DVec2], lines: &[(usize, usize)], bad: &[usize]) -> Vec<usize> {
     let o = crate::cdt::orient;
-    let mut out = bad.to_vec();
+    let mut out = vec![];
     for i in bad {
         let (a, b) = lines[*i];
+        let at = out.len();
         out.extend((0..lines.len()).filter(|j| {
             let (x, y) = lines[*j];
-            o(p[a], p[b], p[x]) * o(p[a], p[b], p[y]) < 0.0 && o(p[x], p[y], p[a]) * o(p[x], p[y], p[b]) < 0.0
+            // (Two that run along each other cross where their edges touch:
+            // shorter pieces do not part them.)
+            let (u, w) = ((p[b] - p[a]).normalize_or_zero(), (p[y] - p[x]).normalize_or_zero());
+            o(p[a], p[b], p[x]) * o(p[a], p[b], p[y]) < 0.0 && o(p[x], p[y], p[a]) * o(p[x], p[y], p[b]) < 0.0 && u.perp_dot(w).abs() > 0.03
         }));
+        if out.len() > at {
+            out.push(*i);
+        }
     }
     out
 }
@@ -735,7 +887,7 @@ fn across(p: &[DVec2], lines: &[(usize, usize)], bad: &[usize]) -> Vec<usize> {
 /// triangulation only, not in space. `lines` have the face to their left.
 fn untangle(p: &mut [DVec2], lines: &[(usize, usize)], bad: Vec<usize>) {
     let o = crate::cdt::orient;
-    let mut of: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    let mut of: crate::hash::HashMap<usize, Vec<usize>> = Default::default();
     for (i, (a, b)) in lines.iter().enumerate() {
         of.entry(*a).or_default().push(i);
         of.entry(*b).or_default().push(i);

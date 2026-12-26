@@ -250,6 +250,7 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
 fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let evaluate = cad.asm.as_ref().is_some_and(|a| a.evaluate);
     let render = cad.asm.as_ref().is_some_and(|a| a.render_tools);
+    let studies = cad.asm.as_ref().is_some_and(|a| a.simulation);
     let (mate, exploded) = cad.asm.as_ref().map_or((false, false), |a| (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), a.explode_open));
     let open_pattern = cad.asm.as_ref().and_then(|a| match &a.pm {
         Some(Pm { draft: Draft::Pattern(d), .. }) => Some(Repeat::of(&d.p)),
@@ -266,7 +267,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         egui::ScrollArea::horizontal().id_salt("asm_cm_scroll").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(68.0);
-                if render {
+                if studies {
+                    crate::sim::ribbon(ui, cad, 30.0);
+                    return;
+                } else if render {
                     crate::photo::ribbon(ui, cad, 30.0);
                     return;
                 }
@@ -346,13 +350,14 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (name, on) in [("Assembly", !evaluate && !render), ("Evaluate", evaluate && !render), ("Render Tools", render)] {
+            for (name, on) in [("Assembly", !evaluate && !render && !studies), ("Evaluate", evaluate && !render && !studies), ("Simulation", studies), ("Render Tools", render)] {
                 let text = egui::RichText::new(name).size(12.5).color(if on { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let r = ui.add(egui::Button::new(text).fill(if on { Color32::WHITE } else { PANEL }).stroke(if on { Stroke::new(1.0, LINE) } else { Stroke::NONE }).corner_radius(0).min_size(vec2(78.0, 22.0)));
                 if r.clicked() {
                     if let Some(a) = &mut cad.asm {
                         a.evaluate = name == "Evaluate";
                         a.render_tools = name == "Render Tools";
+                        a.simulation = name == "Simulation";
                     }
                 }
             }
@@ -362,7 +367,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 
 /// FeatureManager tree, or the PropertyManager of the open command.
 pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
-    let wanted = cad.look_edit.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy());
+    let wanted = cad.look_edit.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy()) || cad.sim.edit.is_some();
     if !crate::side::shown(cad, wanted) {
         return;
     }
@@ -391,9 +396,19 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
             }
         }
         ui.painter().line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0, LINE));
+        if !display && !open && cad.sim.edit.is_none() && (cad.sim.open.is_some() || cad.asm.as_ref().is_some_and(|a| a.simulation)) {
+            let h = ui.available_height();
+            egui::Panel::bottom("asm_sim_tree").resizable(true).default_size(h * 0.55).size_range(60.0..=(h - 60.0).max(61.0)).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 251)).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("asm_sim_scroll").auto_shrink([false, false]).show(ui, |ui| crate::sim::tree(ui, cad));
+            });
+        }
         egui::ScrollArea::vertical().id_salt(if display { "asm_display_scroll" } else { "asm_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
             if display {
                 crate::looks_ui::panel(ui, cad);
+                return;
+            }
+            if cad.sim.edit.is_some() && !open {
+                crate::sim::editor(ui, cad);
                 return;
             }
             if open {
@@ -754,6 +769,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         Draft::Move(d) => if d.rotate { ("Rotate Component", Icon::Rotate) } else { ("Move Component", Icon::Move) },
         Draft::Motor(_) => ("Motor", Icon::Motor),
         Draft::Spring(_) => ("Spring", Icon::Spring),
+        Draft::Force(_) => ("Force/Torque", Icon::Force),
     };
     let (mut ok, mut no) = pm_header(ui, title, icon);
     if let Some(e) = &error {
@@ -765,6 +781,7 @@ fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         Draft::Move(d) => super::moving::fields(ui, &mut asm, d, cad),
         Draft::Motor(d) => super::motion_ui::motor_fields(ui, &asm, d, cad),
         Draft::Spring(d) => super::spring::fields(ui, &asm, d, cad),
+        Draft::Force(d) => super::forces::fields(ui, &asm, d, cad),
     };
     // What Move Component moved stays, whatever is shown next.
     if changed && matches!(pm.draft, Draft::Move(_)) {

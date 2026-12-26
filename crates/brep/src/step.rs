@@ -12,7 +12,7 @@ use crate::sheets;
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::{DMat3, DVec2, DVec3};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -142,7 +142,8 @@ impl Out {
         if let Some(i) = self.es.get(&Arc::as_ptr(e)) {
             return *i;
         }
-        let (a, b, c) = (self.vertex(&e.v[0]), self.vertex(&e.v[1]), self.curve(e));
+        let straight = all_but_straight(&e.c, e.v[0].p, e.v[1].p).then(|| line_edge(&e.v[0], &e.v[1]));
+        let (a, b, c) = (self.vertex(&e.v[0]), self.vertex(&e.v[1]), self.curve(straight.as_ref().unwrap_or(e)));
         let i = self.put(format!("EDGE_CURVE('',#{a},#{b},#{c},.T.)"));
         self.es.insert(Arc::as_ptr(e), i);
         i
@@ -170,6 +171,12 @@ impl Out {
             Surf::Sphere { f, r } => {
                 let f = self.frame(f);
                 self.put(format!("SPHERICAL_SURFACE('',#{f},{})", num(*r)))
+            }
+            // (What a ring past its own axis has within is not one thing to all
+            // who read these files: as a spline it is.)
+            Surf::Torus { r, .. } if *r < 0.0 => {
+                let w = s.waist().unwrap_or(PI);
+                self.surface(&Surf::Sheet(s.sheet((0.0, TAU), (-w, w)).into()))
             }
             Surf::Torus { f, r, t } => {
                 let f = self.frame(f);
@@ -260,32 +267,35 @@ pub fn write(solids: &[&Solid]) -> String {
             continue;
         }
         let face: HashMap<u64, usize> = b.faces.iter().map(|f| (f.id, o.face(f))).collect();
-        let shells: Vec<Vec<usize>> = b.shells();
-        let of = |s: &[usize]| refs(&s.iter().map(|i| face[&b.faces[*i].id]).collect::<Vec<_>>());
+        let of = |o: &mut Out, kind: &str, b: &Body, s: &[usize]| { let l = refs(&s.iter().map(|i| face[&b.faces[*i].id]).collect::<Vec<_>>()); o.put(format!("{kind}('',({l}))")) };
         let item = if b.closed() {
-            let vol: Vec<f64> = shells.iter().map(|s| Body::new(s.iter().map(|i| b.faces[*i].clone()).collect()).volume()).collect();
-            let solid: Vec<usize> = (0..shells.len()).filter(|i| vol[*i] > 0.0).collect();
-            if shells.len() == 1 || solid.len() != 1 {
-                // (Solids that are only held together have a shell each.)
-                let mut last = 0;
-                for (i, l) in shells.iter().enumerate() {
-                    let c = o.put(format!("CLOSED_SHELL('',({}))", of(l)));
-                    last = o.put(format!("MANIFOLD_SOLID_BREP('',#{c})"));
-                    whole.push(last);
-                    if let (true, Some(c)) = (i + 1 < shells.len(), s.colormap().get(&s.id())) {
-                        styled.push(o.painted(last, c));
-                    }
-                }
-                last
-            } else {
-                let outer = o.put(format!("CLOSED_SHELL('',({}))", of(&shells[solid[0]])));
-                let voids: Vec<usize> = (0..shells.len()).filter(|i| *i != solid[0]).map(|i| { let c = o.put(format!("CLOSED_SHELL('',({}))", of(&shells[i]))); o.put(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.T.)")) }).collect();
-                let b = o.put(format!("BREP_WITH_VOIDS('',#{outer},({}))", refs(&voids)));
-                whole.push(b);
-                b
+            // Solids that are only held together, each with the voids in it. (If
+            // one is lost on the way, all as they are.)
+            let mut all = b.solids();
+            if all.iter().map(|s| s.faces.len()).sum::<usize>() != b.faces.len() {
+                all = vec![b.clone()];
             }
+            let mut last = 0;
+            for (i, b) in all.iter().enumerate() {
+                let mut shells = b.shells();
+                let vol: Vec<f64> = shells.iter().map(|s| Body::new(s.iter().map(|i| b.faces[*i].clone()).collect()).volume()).collect();
+                let first = (0..shells.len()).max_by(|i, j| vol[*i].total_cmp(&vol[*j])).unwrap_or(0);
+                shells.swap(0, first);
+                let outer = of(&mut o, "CLOSED_SHELL", b, &shells[0]);
+                last = if shells.len() == 1 {
+                    o.put(format!("MANIFOLD_SOLID_BREP('',#{outer})"))
+                } else {
+                    let voids: Vec<usize> = shells[1..].iter().map(|s| { let c = of(&mut o, "CLOSED_SHELL", b, s); o.put(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.T.)")) }).collect();
+                    o.put(format!("BREP_WITH_VOIDS('',#{outer},({}))", refs(&voids)))
+                };
+                whole.push(last);
+                if let (true, Some(c)) = (i + 1 < all.len(), s.colormap().get(&s.id())) {
+                    styled.push(o.painted(last, c));
+                }
+            }
+            last
         } else {
-            let v: Vec<usize> = shells.iter().map(|s| o.put(format!("OPEN_SHELL('',({}))", of(s)))).collect();
+            let v: Vec<usize> = b.shells().iter().map(|s| of(&mut o, "OPEN_SHELL", b, s)).collect();
             let m = o.put(format!("SHELL_BASED_SURFACE_MODEL('',({}))", refs(&v)));
             open.push(m);
             m
@@ -476,10 +486,49 @@ impl Scan<'_> {
 /// An entity: its name and what it holds, or several at once.
 type Entity = Vec<(String, Vec<Val>)>;
 
+/// The short names a file may use for them, as the standard gives them.
+const SHORT: &[(&str, &str)] = &[
+    ("A2PL3D", "AXIS2_PLACEMENT_3D"), ("ABSR", "ADVANCED_BREP_SHAPE_REPRESENTATION"), ("ADVFC", "ADVANCED_FACE"), ("AX1PLC", "AXIS1_PLACEMENT"),
+    ("BNDCR", "BOUNDARY_CURVE"), ("BRWTVD", "BREP_WITH_VOIDS"), ("BSCWK", "B_SPLINE_CURVE_WITH_KNOTS"), ("BSPCR", "B_SPLINE_CURVE"),
+    ("BSPSR", "B_SPLINE_SURFACE"), ("BSSWK", "B_SPLINE_SURFACE_WITH_KNOTS"), ("BZRCRV", "BEZIER_CURVE"), ("BZRSRF", "BEZIER_SURFACE"),
+    ("CDSR", "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"), ("CLRRGB", "COLOUR_RGB"), ("CLSSHL", "CLOSED_SHELL"), ("CMCRSG", "COMPOSITE_CURVE_SEGMENT"),
+    ("CMPCRV", "COMPOSITE_CURVE"), ("CMS0", "COMPOUND_SHAPE_REPRESENTATION"), ("CNBSUN", "CONVERSION_BASED_UNIT"), ("CNCSRF", "CONICAL_SURFACE"),
+    ("CNFCST", "CONNECTED_FACE_SET"), ("CRBNSR", "CURVE_BOUNDED_SURFACE"), ("CRTPNT", "CARTESIAN_POINT"),
+    ("CRTROP", "CARTESIAN_TRANSFORMATION_OPERATOR"), ("CRVSTY", "CURVE_STYLE"), ("CSSHRP", "CSG_SHAPE_REPRESENTATION"),
+    ("CTO3", "CARTESIAN_TRANSFORMATION_OPERATOR_3D"), ("CYLSRF", "CYLINDRICAL_SURFACE"), ("DFNRPR", "DEFINITIONAL_REPRESENTATION"),
+    ("DGTRSR", "DEGENERATE_TOROIDAL_SURFACE"), ("DMCHRP", "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION"), ("DPDC", "DRAUGHTING_PRE_DEFINED_COLOUR"),
+    ("DRCTN", "DIRECTION"), ("DRSBRP", "DRAUGHTING_SUBFIGURE_REPRESENTATION"), ("DRSYRP", "DRAUGHTING_SYMBOL_REPRESENTATION"),
+    ("EBWSR", "EDGE_BASED_WIREFRAME_SHAPE_REPRESENTATION"), ("EDGCRV", "EDGE_CURVE"), ("EDGLP", "EDGE_LOOP"), ("ELLPS", "ELLIPSE"),
+    ("FASC", "FILL_AREA_STYLE_COLOUR"), ("FBSR", "FACETED_BREP_SHAPE_REPRESENTATION"), ("FCBND", "FACE_BOUND"), ("FCOTBN", "FACE_OUTER_BOUND"),
+    ("FCSRF", "FACE_SURFACE"), ("FCTBR", "FACETED_BREP"), ("FLARST", "FILL_AREA_STYLE"),
+    ("GBSSR", "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION"), ("GBWSR", "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION"),
+    ("GMCRST", "GEOMETRIC_CURVE_SET"), ("GMRPCN", "GEOMETRIC_REPRESENTATION_CONTEXT"), ("GMTST", "GEOMETRIC_SET"),
+    ("GUAC", "GLOBAL_UNIT_ASSIGNED_CONTEXT"), ("HYPRBL", "HYPERBOLA"), ("INTCRV", "INTERSECTION_CURVE"), ("INVSBL", "INVISIBILITY"),
+    ("ITDFTR", "ITEM_DEFINED_TRANSFORMATION"), ("LMWU", "LENGTH_MEASURE_WITH_UNIT"), ("LNGUNT", "LENGTH_UNIT"),
+    ("MDGPR", "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"), ("MNSLBR", "MANIFOLD_SOLID_BREP"), ("MPPITM", "MAPPED_ITEM"),
+    ("MSSR", "MANIFOLD_SURFACE_SHAPE_REPRESENTATION"), ("MTPRRP", "MATERIAL_PROPERTY_REPRESENTATION"), ("NAUO", "NEXT_ASSEMBLY_USAGE_OCCURRENCE"),
+    ("NMSSR", "NON_MANIFOLD_SURFACE_SHAPE_REPRESENTATION"), ("OFCR3D", "OFFSET_CURVE_3D"), ("OFFSRF", "OFFSET_SURFACE"), ("OPNSHL", "OPEN_SHELL"),
+    ("ORCLSH", "ORIENTED_CLOSED_SHELL"), ("ORNEDG", "ORIENTED_EDGE"), ("ORNFC", "ORIENTED_FACE"), ("OROPSH", "ORIENTED_OPEN_SHELL"),
+    ("ORSI", "OVER_RIDING_STYLED_ITEM"), ("OTBNCR", "OUTER_BOUNDARY_CURVE"), ("PAMWU", "PLANE_ANGLE_MEASURE_WITH_UNIT"),
+    ("PLANUN", "PLANE_ANGLE_UNIT"), ("PLYLN", "POLYLINE"), ("PLYLP", "POLY_LOOP"), ("PRBL", "PARABOLA"), ("PRDDFN", "PRODUCT_DEFINITION"),
+    ("PRDFRP", "PROPERTY_DEFINITION_REPRESENTATION"), ("PRDFSH", "PRODUCT_DEFINITION_SHAPE"), ("PRITRP", "PRESENTED_ITEM_REPRESENTATION"),
+    ("PRSRPR", "PRESENTATION_REPRESENTATION"), ("PRSTAS", "PRESENTATION_STYLE_ASSIGNMENT"), ("QSUNCR", "QUASI_UNIFORM_CURVE"),
+    ("QSUNSR", "QUASI_UNIFORM_SURFACE"), ("RBSC", "RATIONAL_B_SPLINE_CURVE"), ("RBSS", "RATIONAL_B_SPLINE_SURFACE"),
+    ("RCTRSR", "RECTANGULAR_TRIMMED_SURFACE"), ("RPRCNT", "REPRESENTATION_CONTEXT"), ("RPRMP", "REPRESENTATION_MAP"),
+    ("RPRRLT", "REPRESENTATION_RELATIONSHIP"), ("RPRSNT", "REPRESENTATION"), ("RRWT", "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"),
+    ("SBSM", "SHELL_BASED_SURFACE_MODEL"), ("SHDFRP", "SHAPE_DEFINITION_REPRESENTATION"), ("SHDMRP", "SHAPE_DIMENSION_REPRESENTATION"),
+    ("SHPRPR", "SHAPE_REPRESENTATION"), ("SHRPRL", "SHAPE_REPRESENTATION_RELATIONSHIP"), ("SL", "SURFACE_OF_LINEAR_EXTRUSION"),
+    ("SMCRV", "SEAM_CURVE"), ("SPHSRF", "SPHERICAL_SURFACE"), ("SRFCRV", "SURFACE_CURVE"), ("SROFRV", "SURFACE_OF_REVOLUTION"),
+    ("SRSDST", "SURFACE_SIDE_STYLE"), ("SRSTUS", "SURFACE_STYLE_USAGE"), ("SSFA", "SURFACE_STYLE_FILL_AREA"), ("STYITM", "STYLED_ITEM"),
+    ("SUNT", "SI_UNIT"), ("SYMRPR", "SYMBOL_REPRESENTATION"), ("TRDSRF", "TOROIDAL_SURFACE"), ("TRMCRV", "TRIMMED_CURVE"),
+    ("UNFCRV", "UNIFORM_CURVE"), ("UNFSRF", "UNIFORM_SURFACE"), ("VRTLP", "VERTEX_LOOP"), ("VRTPNT", "VERTEX_POINT"),
+];
+
 fn parse(b: &[u8]) -> Res<HashMap<u64, Entity>> {
+    let short: HashMap<&str, &str> = SHORT.iter().copied().collect();
     let at = b.windows(5).position(|w| w.eq_ignore_ascii_case(b"DATA;")).ok_or("the file holds no data")?;
     let mut s = Scan { b, i: at + 5 };
-    let mut all = HashMap::new();
+    let mut all = HashMap::default();
     loop {
         if s.peek() != b'#' {
             // Another section, or the end.
@@ -523,6 +572,11 @@ fn parse(b: &[u8]) -> Res<HashMap<u64, Entity>> {
             return Err(format!("the file is broken near byte {}", s.i));
         }
         s.eat(b';');
+        for w in &mut e {
+            if let Some(long) = short.get(&w.0[..]) {
+                w.0 = long.to_string();
+            }
+        }
         if let Ok(id) = id {
             all.insert(id, e);
         }
@@ -538,6 +592,10 @@ struct In {
     vs: HashMap<u64, V>,
     es: HashMap<(u64, u64, u64), (E, bool)>,
     curves: HashMap<u64, Curve>,
+    /// Splines that are flat or round in truth.
+    plain: HashMap<u64, Option<(Surf, bool)>>,
+    /// The round ones among them, each once.
+    rounds: Vec<Surf>,
     /// Surfaces that are no entities of the file.
     known: HashMap<u64, Base>,
 }
@@ -805,6 +863,11 @@ impl In {
         // (From the first of them to the second: the way it goes is known.)
         let conic = self.conic(c, v0.p, v1.p);
         let (c, along) = if let Some(c) = conic { (c, true) } else { (self.curve(c, 0)?, along) };
+        if all_but_straight(&c, v0.p, v1.p) {
+            let e = (line_edge(&v0, &v1), true);
+            self.es.insert(key, e.clone());
+            return Ok(Some(e));
+        }
         let (c, a, b, fwd) = match Self::stretch(&c, &v0, &v1, along) {
             Ok(x) => x,
             Err(_) if v0.p.distance(v1.p) < 1e-5 => return Ok(None),
@@ -851,7 +914,7 @@ impl In {
             let w: Vec<f64> = self.get(id, "RATIONAL_B_SPLINE_SURFACE").and_then(|w| w.first()).map(|w| w.list().iter().flat_map(Val::nums).collect()).unwrap_or_default();
             let w = if w.len() != nu * nv || w.iter().any(|x| !(*x > 0.0)) || w.iter().all(|x| (x - w[0]).abs() < 1e-12 * w[0].abs()) { vec![] } else { w };
             let cps: Vec<DVec3> = rows.into_iter().flatten().collect();
-            return Ok((Surf::Sheet(held(du, dv, ku, kv, cps, w)), false));
+            return Ok(laid(held(du, dv, ku, kv, cps, w)));
         }
         let (kind, a) = self.need(id, 2)?;
         let kind = kind.to_string();
@@ -870,7 +933,7 @@ impl In {
                 let s = Surf::Torus { f: self.frame(&a[1])?, r: self.f(&a[2])? * self.len, t: self.f(&a[3])? * self.len };
                 // (The last says whether the outside is meant.)
                 let within = kind.starts_with("DEG") && a.get(4).is_some_and(|x| !x.yes());
-                (if within { inner_part(&s) } else { s }, false)
+                if within && s.waist().is_some() { (other_part(&s), true) } else { (s, false) }
             }
             "SURFACE_OF_LINEAR_EXTRUSION" => {
                 let c = self.r(&a[1])?;
@@ -936,6 +999,11 @@ impl In {
     }
     fn face(&mut self, id: u64) -> Res<Option<F>> {
         let (kind, a) = self.need(id, 4)?;
+        if kind == "ORIENTED_FACE" {
+            let (of, same) = (self.r(&a[2])?, a[3].yes());
+            let f = if self.kind(of) == "ORIENTED_FACE" { None } else { self.face(of)? };
+            return Ok(f.map(|f| if same { f } else { f.turned() }));
+        }
         if !matches!(kind, "ADVANCED_FACE" | "FACE_SURFACE") {
             return Err(format!("a face of the kind {kind} is not read"));
         }
@@ -1005,7 +1073,7 @@ impl In {
         }
         // Nor is one that two rings of the face have, as a whole tube has.
         let twice = |v: &[Loop]| {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             v.len() > 1 && v.iter().flatten().any(|c| !seen.insert(Arc::as_ptr(&c.e)))
         };
         while let Some((i, j, k, l)) = twice(&loops).then_some(0..loops.len()).unwrap_or(0..0).find_map(|i| (i + 1..loops.len()).find_map(|j| loops[i].iter().enumerate().find_map(|(k, c)| loops[j].iter().position(|o| Arc::ptr_eq(&o.e, &c.e) && o.fwd != c.fwd).map(|l| (i, j, k, l))))) {
@@ -1013,18 +1081,31 @@ impl In {
             let a = &loops[i];
             loops[i] = a[..k].iter().chain(&b[l + 1..]).chain(&b[..l]).chain(&a[k + 1..]).cloned().collect();
         }
+        // (A sliver, all of whose edges are gone along both ways: nothing.)
+        let some = !loops.is_empty();
         loops.retain(|l| !l.is_empty());
+        if some && loops.is_empty() {
+            return Ok(None);
+        }
         let mut reach = loops.iter().flatten().fold(Bbox::EMPTY, |b, c| b.join(c.e.bbox()));
         if reach.is_empty() {
             reach = Bbox::of([DVec3::ZERO]);
         }
+        let at = s;
         let (s, against) = self.surface(s, &reach, 0)?;
         if loops.is_empty() && !matches!(s, Surf::Sphere { .. } | Surf::Torus { .. } | Surf::Sheet(_)) {
             return Ok(None);
         }
+        let (s, against) = match &s {
+            Surf::Sheet(x) if !loops.is_empty() => match self.plain_of(at, x) {
+                Some((p, turned)) => (p, against != turned),
+                None => (s, against),
+            },
+            _ => (s, against),
+        };
         // On the part of a wide ring that is inside it?
         let off = |s: &Surf| loops.iter().flatten().map(|c| s.sd(c.e.mid()).abs()).fold(0.0, f64::max);
-        let s = if s.waist().is_some() && off(&s) > 1e-3 { Some(inner_part(&s)).filter(|x| off(x) < 1e-3).unwrap_or(s) } else { s };
+        let (s, against) = if s.waist().is_some() && off(&s) > 1e-3 && off(&other_part(&s)) < 1e-3 { (other_part(&s), !against) } else { (s, against) };
         // Rings round a tube that meets itself hang together there, by a point.
         if matches!(s, Surf::Torus { r, t, .. } if r < t + 1e-6) {
             loops = loops.into_iter().flat_map(|l| if l.len() > 1 && l.iter().all(|c| c.e.closed()) { l.into_iter().map(|c| vec![c]).collect() } else { vec![l] }).collect();
@@ -1037,6 +1118,22 @@ impl In {
             }
         }
         Ok(Some(face(s, same == against, loops)))
+    }
+    /// What a spline surface is taken for: told once, and by those before it.
+    fn plain_of(&mut self, at: u64, x: &Sheet) -> Option<(Surf, bool)> {
+        if let Some(k) = self.plain.get(&at) {
+            return k.clone();
+        }
+        let k = crate::plain::plain_like(x, &self.rounds);
+        if let Some((s, _)) = &k
+            && !matches!(s, Surf::Plane { .. })
+            && self.rounds.len() < 400
+            && !self.rounds.iter().any(|o| format!("{o:?}") == format!("{s:?}"))
+        {
+            self.rounds.push(s.clone());
+        }
+        self.plain.insert(at, k.clone());
+        k
     }
     fn faces(&mut self, ids: &[u64], turned: bool, from: &mut HashMap<u64, u64>) -> Res<Vec<F>> {
         let mut out = vec![];
@@ -1065,7 +1162,7 @@ impl In {
     }
     /// The bodies an item stands for.
     fn bodies(&mut self, id: u64) -> Res<Vec<(Body, HashMap<u64, u64>)>> {
-        let mut from = HashMap::new();
+        let mut from = HashMap::default();
         let Ok((kind, a)) = self.need(id, 2) else { return Ok(vec![]) };
         let (kind, a) = (kind.to_string(), a.to_vec());
         Ok(match &kind[..] {
@@ -1086,17 +1183,134 @@ impl In {
                 let shells = if kind.ends_with("MODEL") { a[1].refs() } else { vec![id] };
                 let mut out = vec![];
                 for s in shells {
-                    let mut from = HashMap::new();
+                    let mut from = HashMap::default();
                     let b = Body::new(self.shell(s, &mut from)?);
                     let b = agreed(b, &mut from);
                     let b = if b.closed() { b } else { mended(b, &mut from) };
                     let b = if b.closed() && b.volume() < 0.0 { renamed(b.turned(), &b, &mut from) } else { b };
+                    // Which side of an open one is its outside is nobody's
+                    // business, but it must be the one its loops go round.
+                    let b = if b.closed() || b.faces.iter().all(|f| f.props().area() > 0.0) {
+                        b
+                    } else {
+                        let other = |f: &F| if f.props().area() < 0.0 { face_id(f.id, f.s.clone(), !f.flip, f.loops.clone()) } else { f.clone() };
+                        Body::new(b.faces.iter().map(other).collect())
+                    };
                     out.push((b, from));
                 }
                 out
             }
+            "GEOMETRIC_SET" => {
+                let mut f = vec![];
+                for i in a[1].refs() {
+                    if self.kind(i) == "CURVE_BOUNDED_SURFACE" {
+                        f.push(self.bounded(i)?);
+                        from.insert(f[f.len() - 1].id, i);
+                    }
+                }
+                if f.is_empty() {
+                    return Ok(vec![]);
+                }
+                let b = Body::new(f);
+                let (k, was) = sheets::knit(&b.faces, 1e-2);
+                let now: Vec<(u64, u64)> = was.iter().filter_map(|p| from.get(&p[1]).map(|i| (p[0], *i))).collect();
+                from.extend(now);
+                let k = if k.closed() && k.volume() < 0.0 { renamed(k.turned(), &k, &mut from) } else { k };
+                vec![(k, from)]
+            }
             _ => vec![],
         })
+    }
+    /// A surface within curves that lie on it, not hung together with others
+    /// by any edges.
+    fn bounded(&mut self, id: u64) -> Res<F> {
+        let a = self.need(id, 3)?.1.to_vec();
+        let mut loops: Vec<Loop> = vec![];
+        for c in a[2].refs() {
+            let mut run = vec![];
+            self.pieces(c, true, 0, &mut run)?;
+            // Each goes on where the one before it ends.
+            let at = |(c, a, b, fwd): &(Curve, f64, f64, bool), end: bool| c.p(if end == *fwd { *b } else { *a });
+            let n = run.len();
+            let vs: Vec<V> = (0..n).map(|i| vert((at(&run[i], false) + at(&run[(i + n - 1) % n], true)) * 0.5)).collect();
+            let gap = (0..n).map(|i| at(&run[i], false).distance(at(&run[(i + n - 1) % n], true))).fold(0.0, f64::max);
+            if n == 0 || gap > 0.1 {
+                return Err("the curves round a surface do not meet".into());
+            }
+            loops.push(
+                run.into_iter()
+                    .enumerate()
+                    .map(|(i, (c, a, b, fwd))| {
+                        let (v, w) = (&vs[i], &vs[(i + 1) % n]);
+                        let (v, w) = if fwd { (v, w) } else { (w, v) };
+                        Co::new(&edge(c, a, b, v.clone(), w.clone()), fwd)
+                    })
+                    .collect(),
+            );
+        }
+        let reach = loops.iter().flatten().fold(Bbox::EMPTY, |b, c| b.join(c.e.bbox()));
+        if reach.is_empty() {
+            return Err("a surface has no bounds".into());
+        }
+        let (s, against) = self.surface(self.r(&a[1])?, &reach, 0)?;
+        // (Which way they go round it is not to be relied on.)
+        let f = face(s, !against, loops);
+        Ok(if f.props().area() >= 0.0 { f } else { face(f.s.clone(), !against, f.loops.iter().map(|l| crate::make::back(l)).collect()) })
+    }
+    /// The stretches of curves a curve is made of, each with whether it is
+    /// gone along its own way.
+    fn pieces(&mut self, id: u64, fwd: bool, deep: usize, out: &mut Vec<(Curve, f64, f64, bool)>) -> Res<()> {
+        if deep > 12 {
+            return Err("a curve refers to itself".into());
+        }
+        let (kind, a) = self.need(id, 2)?;
+        let (kind, a) = (kind.to_string(), a.to_vec());
+        match &kind[..] {
+            "COMPOSITE_CURVE" | "COMPOSITE_CURVE_ON_SURFACE" | "BOUNDARY_CURVE" | "OUTER_BOUNDARY_CURVE" => {
+                let mut v = a[1].refs();
+                if !fwd {
+                    v.reverse();
+                }
+                for i in v {
+                    let s = self.need(i, 3)?.1.to_vec();
+                    self.pieces(self.r(&s[2])?, s[1].yes() == fwd, deep + 1, out)?;
+                }
+            }
+            "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" => self.pieces(self.r(&a[1])?, fwd, deep + 1, out)?,
+            "TRIMMED_CURVE" if a.len() > 4 => {
+                let of = self.r(&a[1])?;
+                let c = self.curve(of, 0)?;
+                // (A line's own length is that of its vector.)
+                let long = self.get(of, "LINE").and_then(|l| l.get(2)).and_then(Val::id).and_then(|v| self.get(v, "VECTOR")).and_then(|v| v.get(2)).and_then(Val::num).unwrap_or(1.0) * self.len;
+                let end = |v: &Val| -> Res<Result<DVec3, f64>> {
+                    if let Some(p) = v.refs().into_iter().find(|i| self.get(*i, "CARTESIAN_POINT").is_some()) {
+                        return Ok(Ok(self.coords(p)? * self.len));
+                    }
+                    let t = v.nums().first().copied().or(v.num()).ok_or("a curve has no ends")?;
+                    Ok(Err(match &c {
+                        Curve::Line { .. } => t * long,
+                        Curve::Circle { .. } | Curve::Ellipse { .. } => t * self.ang,
+                        _ => t,
+                    }))
+                };
+                let at = |e: Result<DVec3, f64>| e.unwrap_or_else(|t| c.p(t));
+                let same = a[4].yes();
+                let (p, q) = (vert(at(end(&a[2])?)), vert(at(end(&a[3])?)));
+                let q = if p.p.distance(q.p) < 1e-7 { p.clone() } else { q };
+                let (c, a, b, own) = Self::stretch(&c, &p, &q, same)?;
+                out.push((c, a, b, own == fwd));
+            }
+            _ => {
+                let c = self.curve(id, 0)?;
+                let (a, b) = match &c {
+                    Curve::Spline(s) => s.range(),
+                    Curve::Circle { .. } | Curve::Ellipse { .. } => (0.0, TAU),
+                    _ => return Err("a curve has no ends".into()),
+                };
+                out.push((c, a, b, fwd));
+            }
+        }
+        Ok(())
     }
     /// What a length or an angle of a unit is in ours.
     fn unit(&self, id: u64, deep: usize) -> Option<f64> {
@@ -1242,6 +1456,48 @@ fn mended(b: Body, from: &mut HashMap<u64, u64>) -> Body {
     best
 }
 
+/// A short piece of a vast circle or ellipse (a plane that all but touches a
+/// cone cuts out such): its two ends are at the same angle as far as numbers
+/// go, and which way round it is meant cannot be told. It is a line.
+fn all_but_straight(c: &Curve, p: DVec3, q: DVec3) -> bool {
+    let large = match c {
+        Curve::Circle { r, .. } => *r,
+        Curve::Ellipse { a, b, .. } => a.max(*b),
+        _ => 0.0,
+    };
+    let m = (p + q) * 0.5;
+    large > 1e3 && p.distance(q) > 1e-9 && p.distance(q) < large * 1e-3 && {
+        // (How far along such a curve a place is, is not known to the last digit.)
+        let to = |p: DVec3| c.p(c.nearest(p, 0.0, TAU)) - p;
+        let (d, along) = (to(m), (q - p).normalize());
+        let beside = |d: DVec3| (d - along * d.dot(along)).length();
+        // (Its ends may lie beside it by a little themselves.)
+        let off = beside(to(p)).max(beside(to(q))).min(1e-4);
+        beside(d) < ON + off && d.length() < 1e-3
+    }
+}
+
+/// Shells that go on in each other made one, as far as none of their faces is
+/// spoilt by it.
+fn joined(open: Vec<Solid>) -> Vec<Solid> {
+    if open.len() < 2 {
+        return open;
+    }
+    let rims = |v: &[Solid]| v.iter().map(|s| s.body().uses().values().filter(|u| u.len() == 1).count()).sum::<usize>();
+    let (mut best, mut left) = (None, rims(&open));
+    for tol in [1e-5, 1e-4, 1e-3, 1e-2] {
+        let Ok(v) = Solid::surf_knit(&open, tol) else { continue };
+        let n = rims(&v);
+        if n >= left || v.iter().flat_map(|s| &s.body().faces).any(|f| !(f.props().area() > 0.0)) {
+            continue;
+        }
+        left = n;
+        best = Some(v);
+    }
+    let Some(v) = best else { return open };
+    v.into_iter().map(|s| if s.is_closed() && s.volume() < 0.0 { s.body().turned().into() } else { s }).collect()
+}
+
 /// The same faces under other names.
 fn renamed(new: Body, old: &Body, from: &mut HashMap<u64, u64>) -> Body {
     for (n, o) in new.faces.iter().zip(&old.faces) {
@@ -1252,10 +1508,14 @@ fn renamed(new: Body, old: &Body, from: &mut HashMap<u64, u64>) -> Body {
     new
 }
 
-/// What a ring as wide as that has inside, where it goes through itself: not
-/// one of our surfaces, so as a spline from point to point on the axis.
-fn inner_part(s: &Surf) -> Surf {
-    s.waist().map_or_else(|| s.clone(), |w| Surf::Sheet(s.sheet((0.0, TAU), (w, TAU - w))))
+/// A ring whose tube goes over its axis: what is past the axis, seen from the
+/// tube's middle, and the other way round. (Its normal, as files have it, is
+/// to the other side there.)
+fn other_part(s: &Surf) -> Surf {
+    match s {
+        Surf::Torus { f, r, t } => Surf::Torus { f: *f, r: -r, t: *t },
+        _ => s.clone(),
+    }
 }
 
 /// A spline surface whose ends are held by full knots.
@@ -1293,6 +1553,24 @@ fn held(du: usize, dv: usize, ku: Vec<f64>, kv: Vec<f64>, cps: Vec<DVec3>, w: Ve
     Sheet::new(du, dv, ku, kv, cps, w)
 }
 
+/// A spline surface with its parameters as ours are: round along the first of
+/// them, a side shrunk to a point at an end of the second. And whether its
+/// normal is turned by that.
+fn laid(s: Sheet) -> (Surf, bool) {
+    let far = s.extent() * 1e-7;
+    let point = |i: &dyn Fn(usize) -> usize, n: usize| (1..n).all(|k| s.cps[i(k)].distance(s.cps[i(0)]) < far);
+    let (nu, nv) = (s.nu, s.nv);
+    let across = [0, nu - 1].iter().any(|i| point(&|j| i * nv + j, nv));
+    let along = [0, nv - 1].iter().any(|j| point(&|i| i * nv + j, nu));
+    if !(across && !along || s.closed_v && !s.closed_u && !along) {
+        return (Surf::Sheet(s.into()), false);
+    }
+    let turned = |j: usize| (0..nu).map(move |i| i * nv + j);
+    let cps = (0..nv).flat_map(turned).map(|i| s.cps[i]).collect();
+    let w = if s.w.is_empty() { vec![] } else { (0..nv).flat_map(turned).map(|i| s.w[i]).collect() };
+    (Surf::Sheet(Sheet::new(s.dv, s.du, s.kv.clone(), s.ku.clone(), cps, w).into()), true)
+}
+
 fn frame_tr(from: &Frame, to: &Frame) -> Tr {
     let m = DMat3::from_cols(to.x, to.y, to.z) * DMat3::from_cols(from.x, from.y, from.z).transpose();
     Tr { m, s: 1.0, t: to.o - m * from.o }
@@ -1310,17 +1588,17 @@ struct Use {
 }
 
 pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
-    let mut x = In { all: parse(bytes)?, len: 1.0, ang: 1.0, vs: HashMap::new(), es: HashMap::new(), curves: HashMap::new(), known: HashMap::new() };
+    let mut x = In { all: parse(bytes)?, len: 1.0, ang: 1.0, vs: HashMap::default(), es: HashMap::default(), curves: HashMap::default(), plain: HashMap::default(), rounds: vec![], known: HashMap::default() };
     let mut ids: Vec<u64> = x.all.keys().copied().collect();
     ids.sort();
     // The shapes, and which are used in which.
     let is_rep = |x: &In, i: u64| x.all[&i].iter().any(|e| e.0.ends_with("REPRESENTATION") && !e.0.contains("DEFINITION") && !e.0.contains("PRESENTATION_REPRESENTATION") && !e.0.starts_with("CONTEXT_"));
     let reps: Vec<u64> = ids.iter().copied().filter(|i| is_rep(&x, *i) && x.all[i][0].1.len() >= 3).collect();
-    let mut alike: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut within: HashMap<u64, Vec<Use>> = HashMap::new();
-    let mut child: HashSet<u64> = HashSet::new();
+    let mut alike: HashMap<u64, Vec<u64>> = HashMap::default();
+    let mut within: HashMap<u64, Vec<Use>> = HashMap::default();
+    let mut child: HashSet<u64> = HashSet::default();
     // The shape of each product.
-    let mut of_def: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut of_def: HashMap<u64, Vec<u64>> = HashMap::default();
     for i in &ids {
         if let Some([d, r, ..]) = x.get(*i, "SHAPE_DEFINITION_REPRESENTATION") {
             if let (Some(d), Some(r)) = (d.id().and_then(|d| x.get(d, "PRODUCT_DEFINITION_SHAPE")).and_then(|d| d.get(2)).and_then(Val::id), r.id()) {
@@ -1328,7 +1606,7 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
             }
         }
     }
-    let mut lower: HashMap<u64, u64> = HashMap::new();
+    let mut lower: HashMap<u64, u64> = HashMap::default();
     for i in &ids {
         if let Some([r, s, ..]) = x.get(*i, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") {
             let n = s.id().and_then(|s| x.get(s, "PRODUCT_DEFINITION_SHAPE")).and_then(|s| s.get(2)).and_then(Val::id);
@@ -1353,7 +1631,7 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
         }
     }
     let same = |a: u64, b: u64| -> bool {
-        let (mut todo, mut seen) = (vec![a], HashSet::new());
+        let (mut todo, mut seen) = (vec![a], HashSet::default());
         while let Some(i) = todo.pop() {
             if i == b {
                 return true;
@@ -1371,7 +1649,11 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
         let swap = part.is_some_and(|r| !r.iter().any(|r| same(*r, *p)) && r.iter().any(|r| same(*r, *q)));
         let (c, host) = if swap { (*q, *p) } else { (*p, *q) };
         let at = if let Some([_, _, a, b, ..]) = x.get(*t, "ITEM_DEFINED_TRANSFORMATION") {
-            let (a, b) = if swap { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
+            // The first placement is one of the first shape, but there are
+            // files in which it is of the other: then that counts.
+            let lists = |r: u64, v: &Val| v.id().is_some_and(|i| x.all.get(&r).is_some_and(|e| e[0].1.get(1).is_some_and(|l| l.refs().contains(&i))));
+            let other = (lists(*q, a) || lists(*p, b)) && !(lists(*p, a) || lists(*q, b));
+            let (a, b) = if swap != other { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
             x.len = x.units(c).0;
             let a = x.frame(&a)?;
             x.len = x.units(host).0;
@@ -1398,9 +1680,16 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
         }
     }
     // Colors.
-    let mut color: HashMap<u64, Color> = HashMap::new();
+    let mut color: HashMap<u64, Color> = HashMap::default();
+    // (And what the program that wrote the file did not show: planes and
+    // surfaces it was drawn with.)
+    let mut hidden: HashSet<u64> = HashSet::default();
+    let unseen: HashSet<u64> = ids.iter().filter_map(|i| x.get(*i, "INVISIBILITY")).filter_map(|a| a.first()).flat_map(Val::refs).collect();
     for i in &ids {
         if let Some([_, s, t, ..]) = x.get(*i, "STYLED_ITEM").or_else(|| x.get(*i, "OVER_RIDING_STYLED_ITEM")) {
+            if unseen.contains(i) && let Some(t) = t.id() {
+                hidden.insert(t);
+            }
             if let (Some(c), Some(t)) = (s.refs().into_iter().find_map(|s| x.color(s, 0)), t.id()) {
                 color.insert(t, c);
             }
@@ -1409,8 +1698,44 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
     // From the shapes that are in no other, down.
     let held_by = |r: u64| -> bool { child.iter().any(|c| same(*c, r)) };
     let mut todo: Vec<(u64, Tr, usize)> = reps.iter().rev().filter(|r| !held_by(**r)).map(|r| (*r, Tr::translation(DVec3::ZERO), 0)).collect();
-    let mut began: HashSet<u64> = HashSet::new();
-    let mut made: HashMap<u64, Vec<Solid>> = HashMap::new();
+    // (The shapes of the products first. Others list the same bodies once
+    // more, to say how much they weigh, or what a note points at.)
+    let products: HashSet<u64> = of_def.iter().filter(|(d, _)| x.kind(**d).starts_with("PRODUCT_DEFINITION")).flat_map(|(_, r)| r).copied().collect();
+    let whole = |r: u64| products.iter().any(|p| same(*p, r)) || within.contains_key(&r);
+    todo.sort_by_key(|t| whole(t.0));
+    let mut there: HashMap<u64, Vec<Tr>> = HashMap::default();
+    // Those that only tell of a part of a product, a hole say, and what was
+    // drawn to help, are nothing by themselves.
+    let mut told: HashSet<u64> = HashSet::default();
+    for i in &ids {
+        if let Some([d, r, ..]) = x.get(*i, "SHAPE_DEFINITION_REPRESENTATION").or_else(|| x.get(*i, "PROPERTY_DEFINITION_REPRESENTATION"))
+            && let (Some(d), Some(r)) = (d.id(), r.id())
+        {
+            let of = x.get(d, "PRODUCT_DEFINITION_SHAPE").and_then(|d| d.get(2)).and_then(Val::id);
+            if !of.is_some_and(|p| x.kind(p).starts_with("PRODUCT_DEFINITION") || x.kind(p).is_empty()) {
+                told.insert(r);
+            }
+        }
+        if let Some(a) = x.get(*i, "CONSTRUCTIVE_GEOMETRY_REPRESENTATION") {
+            let items = a.get(1).map(Val::refs).unwrap_or_default();
+            hidden.extend(items.iter().filter_map(|i| x.get(*i, "GEOMETRIC_SET")).filter_map(|a| a.get(1)).flat_map(Val::refs));
+            hidden.extend(items);
+            told.insert(*i);
+        }
+    }
+    let mut began: HashSet<u64> = HashSet::default();
+    let mut made: HashMap<u64, Vec<(u64, Solid)>> = HashMap::default();
+    let mut aside: Vec<Solid> = vec![];
+    let mut items: HashMap<u64, Vec<Solid>> = HashMap::default();
+    // A placement beside a body, which puts it in no other shape, is where
+    // the body is.
+    let mut tied: HashSet<u64> = HashSet::default();
+    for i in &ids {
+        if let Some(a) = x.get(*i, "ITEM_DEFINED_TRANSFORMATION").or_else(|| x.get(*i, "REPRESENTATION_MAP")) {
+            tied.extend(a.iter().filter_map(Val::id));
+        }
+    }
+    let mut lies: HashMap<u64, Tr> = HashMap::default();
     let mut out: Vec<Solid> = vec![];
     while let Some((r, at, deep)) = todo.pop() {
         if deep == 0 && began.contains(&r) {
@@ -1440,22 +1765,51 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
                 let u = x.units(r);
                 if u != (x.len, x.ang) {
                     // (Entities are seldom shared between units.)
-                    (x.vs, x.es, x.curves) = Default::default();
+                    (x.vs, x.es, x.curves, x.plain, x.rounds) = Default::default();
+                    items.clear();
                 }
                 (x.len, x.ang) = u;
                 let mut v = vec![];
                 for i in x.all[&r][0].1[1].refs() {
-                    for (b, from) in x.bodies(i)? {
-                        let mut s: Solid = b.into();
-                        s.paint(color.get(&i).copied(), |f| from.get(&f).and_then(|f| color.get(f)).copied());
-                        v.push(s);
+                    if x.kind(i) == "AXIS2_PLACEMENT_3D" && !tied.contains(&i) {
+                        let t = frame_tr(&Frame::WORLD, &x.frame(&Val::Ref(i))?);
+                        if t.t.length() > 1e-7 || (t.m.x_axis - DVec3::X).length() + (t.m.y_axis - DVec3::Y).length() > 1e-9 {
+                            lies.insert(r, t);
+                        }
+                        continue;
                     }
+                    // (The same body may be in several of them.)
+                    if !items.contains_key(&i) {
+                        let mut own = vec![];
+                        for (b, from) in x.bodies(i)? {
+                            let mut s: Solid = if !b.closed() { b.into() } else { crate::tight::tightened(&b).into() };
+                            s.paint(color.get(&i).copied(), |f| from.get(&f).and_then(|f| color.get(f)).copied());
+                            own.push(s);
+                        }
+                        items.insert(i, own);
+                    }
+                    v.extend(items[&i].iter().map(|s| (i, s.share())));
                 }
                 made.insert(r, v);
             }
+            let own = whole(r);
+            let at = lies.get(&r).filter(|_| deep == 0 && own).copied().unwrap_or(at);
             let still = at == Tr::translation(DVec3::ZERO);
-            out.extend(made[&r].iter().map(|s| if still { s.share() } else { s.mapped(&at, false) }));
+            let was = there.clone();
+            for (i, s) in &made[&r] {
+                if was.get(i).is_some_and(|v| !own && deep == 0 || v.contains(&at)) {
+                    continue;
+                }
+                let v = there.entry(*i).or_default();
+                if v.last() != Some(&at) {
+                    v.push(at);
+                }
+                if hidden.contains(i) || (!own && deep == 0 && told.contains(&r)) { &mut aside } else { &mut out }.push(if still { s.share() } else { s.mapped(&at, false) });
+            }
         }
+    }
+    if out.is_empty() {
+        out = aside;
     }
     if out.is_empty() {
         // Bodies that no shape lists.
@@ -1469,6 +1823,12 @@ pub fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
     if out.is_empty() {
         return Err("there are no bodies in the file".into());
     }
+    // Faces that come one by one, or in shells that go on in each other.
+    let (open, mut done): (Vec<Solid>, Vec<Solid>) = out.into_iter().partition(|s| !s.is_closed());
+    // (Only then: each by itself, their rims would come apart.)
+    let tight = |s: Solid| s.made(crate::tight::tightened(s.body()), s.body().faces.iter().map(|f| [f.id, f.id]).collect());
+    done.extend(joined(open).into_iter().map(tight));
+    let out = done;
     Ok(out)
 }
 
@@ -1496,5 +1856,23 @@ impl Solid {
     pub fn write_step<'a, W: std::io::Write>(solids: impl IntoIterator<Item = &'a Solid>, w: &mut W) -> Result<(), Error> {
         let v: Vec<&Solid> = solids.into_iter().collect();
         w.write_all(write(&v).as_bytes()).map_err(Error::Io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tenth of a thousandth of a millimetre on an ellipse 200 m long, its
+    /// ends a little beside it: a line, not once all the way round.
+    #[test]
+    fn a_bit_of_a_vast_ellipse() {
+        let (c, off) = (Curve::Ellipse { f: Frame::WORLD, a: 211_025.9, b: 1.25 }, DVec3::Z * 5.93e-6);
+        let at = |x: f64| c.p(PI / 2.0 + x / 211_025.9);
+        assert!(all_but_straight(&c, at(0.0011) + off, at(0.0012) + off));
+        // Not so where it can be seen to be round.
+        let ring = Curve::Circle { f: Frame::WORLD, r: 2000.0 };
+        assert!(!all_but_straight(&ring, ring.p(1.0), ring.p(1.0 + 1.0 / 2000.0)));
+        assert!(!all_but_straight(&c, c.p(0.0), c.p(1e-3)));
     }
 }

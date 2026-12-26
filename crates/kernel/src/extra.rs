@@ -68,7 +68,16 @@ fn curve_ends(doc: &Document, state: &State, curve: FeatureId) -> Result<[(DVec3
 pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -> Result<(), String> {
     match e {
         Extra::Imported { data, .. } => {
-            state.body.extend(crate::import::bodies(data)?);
+            let all = crate::import::bodies(data)?;
+            // Surfaces among them are surface bodies: no feature that adds to
+            // or cuts the solids is about them.
+            #[cfg(feature = "own")]
+            let all = {
+                let (solid, open): (Vec<Solid>, Vec<Solid>) = all.into_iter().partition(|s| s.is_closed());
+                state.surf.extend(open);
+                solid
+            };
+            state.body.extend(all);
             Ok(())
         }
         Extra::InsertPart { part, at, angles_deg, mirror, surfaces, .. } => {
@@ -777,10 +786,32 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
         None => p + delta,
     };
     for (i, ids) in per {
+        // Why they could not be moved there directly, said if the rest fails as well.
+        #[allow(unused_mut, unused_assignments)]
+        let mut first: Option<String> = None;
+        // Our own kernel can give them another place right away.
+        #[cfg(feature = "own")]
+        {
+            let turn = turn.map(|(o, d)| (k(o), k(d), if reverse { -angle_deg } else { angle_deg }.to_radians()));
+            match state.body[i].place_faces(&ids, turn, k(if turn.is_some() { DVec3::ZERO } else { delta })) {
+                Ok(made) => {
+                    let mut made = made.into_iter();
+                    state.body[i] = made.next().ok_or("Moving the faces left no solid.")?;
+                    state.body.extend(made);
+                    continue;
+                }
+                // (Where they only slide along themselves the faces stay, but
+                // what they bound is still carried along below, as with OCCT:
+                // a boss slid along its own side moves.)
+                Err(e) => first = Some(e.to_string()),
+            }
+        }
         // Face ids belong to this very shape: not to a copy of it.
-        let gap = |_| {
-            "The faces cannot be moved this way: the faces around them cannot close the gap they leave. Select all the faces of the hole or boss, or use Offset.".to_string()
+        let why = || {
+            let there = first.as_ref().map_or(String::new(), |e| format!(" (and where they would go, {})", e.trim_end_matches('.')));
+            format!("The faces cannot be moved this way: the faces around them cannot close the gap they leave{there}. Select all the faces of the hole or boss, or use Offset.")
         };
+        let gap = |_| why();
         let orig = state.body[i].clone();
         // What the faces made, taken away and put back moved. With `whole`
         // the piece carried must go all into the material (or all out of it):
@@ -841,6 +872,41 @@ fn move_face(doc: &Document, state: &mut State, faces: &[FaceRef], how: FaceMove
             }
             Ok(out)
         };
+        // Our own kernel takes a whole pocket or boss away where one wall is
+        // given, as Delete Face does. Where that would not go along whole (a
+        // boss turned about its own edge, a groove round a rod slid sideways),
+        // it is that or what the faces' neighbours close: whichever changes
+        // the solid less, as the other took more than was asked for. And
+        // nothing may come apart.
+        #[cfg(feature = "own")]
+        let out = {
+            let was = orig.volume();
+            let less = |h: &[Solid]| (h.iter().map(|s| s.volume()).sum::<f64>() - was).abs();
+            let (taken, healed) = state.body[i].delete_and_heal_faces(&ids);
+            match taken.clone().ok_or(String::new()).and_then(|h| carry(h.clone(), true, false).or_else(|_| carry(h, false, true).and_then(|v| if v.len() == 1 { Ok(v) } else { Err(String::new()) }))) {
+                Ok(out) => out,
+                Err(_) => {
+                    let healed = healed.map_err(gap);
+                    let first = matches!((&taken, &healed), (Some(t), Ok(h)) if less(t) < less(h) * (1.0 - 1e-6));
+                    let healed = || healed.and_then(|h| carry(h.clone(), false, false).or_else(|e| carry(h, false, true).map_err(|_| e)));
+                    let taken = || taken.and_then(|h| carry(h, false, false).ok()).filter(|v| v.len() == 1);
+                    if first { taken().map_or_else(healed, Ok)? } else { healed().or_else(|e| taken().ok_or(e))? }
+                }
+            }
+        };
+        // What came of it must be about what the faces sweep on their way;
+        // where they only slide along themselves, no more than a part of it.
+        #[cfg(feature = "own")]
+        {
+            let turn = turn.map(|(o, d)| (k(o), k(d), if reverse { -angle_deg } else { angle_deg }.to_radians()));
+            let swept = state.body[i].swept(&ids, turn, k(if turn.is_some() { DVec3::ZERO } else { delta }));
+            let came = out.iter().map(|s| s.volume()).sum::<f64>() - orig.volume();
+            let by = k(if turn.is_some() { DVec3::ZERO } else { delta });
+            if !cadrum::moved::likely(swept, came, &|| state.body[i].arrived(&out, &ids, turn, by)) {
+                return Err(why());
+            }
+        }
+        #[cfg(not(feature = "own"))]
         let out = {
             let healed = state.body[i].heal_faces(&ids).map_err(gap)?;
             carry(healed.clone(), false, false).or_else(|e| carry(healed, false, true).map_err(|_| e))?

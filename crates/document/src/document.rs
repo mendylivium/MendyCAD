@@ -1073,6 +1073,9 @@ pub struct Document {
     /// folder of the tree). Nothing to the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<FeatureId>,
+    /// Simulation studies. Nothing to the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studies: Vec<crate::simulation::Study>,
 }
 
 /// A folder of the tree, as SolidWorks' Add to New Folder makes.
@@ -1105,16 +1108,17 @@ impl Default for Document {
 }
 
 impl Document {
-    /// The same model: only its appearances, decals or scene differ, so
+    /// The same model: only its appearances, decals, scene or studies differ, so
     /// nothing needs to be built again.
     pub fn only_looks_differ(&self, o: &Document) -> bool {
         let mut a = self.clone();
         (a.look, a.paints, a.decals, a.scene, a.color) = (o.look.clone(), o.paints.clone(), o.decals.clone(), o.scene.clone(), o.color);
+        a.studies = o.studies.clone();
         a == *o
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![] }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![], studies: vec![] }
     }
 
     /// The folder a feature is in.

@@ -3,7 +3,7 @@
 
 use crate::bent;
 use crate::blend::{self, Cut};
-use crate::boolean::{At, broken, sound};
+use crate::boolean::{At, broken, broken_in, sound};
 use crate::curve::Curve;
 use crate::make::{Piece, Res, back, chains, flat_faces, plane_of};
 use crate::math::*;
@@ -13,7 +13,7 @@ use crate::skin::{self, strip};
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::{DVec2, DVec3};
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 type From = Vec<[u64; 2]>;
@@ -28,7 +28,7 @@ pub fn knit(all: &[F], tol: f64) -> (Body, From) {
     let es = b.edges();
     let free = |e: &E| uses[&Arc::as_ptr(e)].len() == 1;
     // Vertices of open edges that are as good as one.
-    let mut rep: HashMap<*const Vert, V> = HashMap::new();
+    let mut rep: HashMap<*const Vert, V> = HashMap::default();
     let mut loose: Vec<V> = vec![];
     for e in es.iter().filter(|e| free(e)) {
         for v in &e.v {
@@ -49,8 +49,8 @@ pub fn knit(all: &[F], tol: f64) -> (Body, From) {
     // Edges that know best what they are come first.
     let mut order: Vec<&E> = es.iter().collect();
     order.sort_by_key(|e| matches!(e.c, Curve::Spline(_)));
-    let mut pool: HashMap<(u64, u64), Vec<(E, usize)>> = HashMap::new();
-    let mut now: HashMap<*const Edg, Vec<(E, bool)>> = HashMap::new();
+    let mut pool: HashMap<(u64, u64), Vec<(E, usize)>> = HashMap::default();
+    let mut now: HashMap<*const Edg, Vec<(E, bool)>> = HashMap::default();
     for e in order {
         let ends = [at(&e.v[0]), at(&e.v[1])];
         let same = Arc::ptr_eq(&ends[0], &e.v[0]) && Arc::ptr_eq(&ends[1], &e.v[1]);
@@ -196,8 +196,8 @@ pub fn filled(s: &Body, t: &Body) -> Res<Body> {
     if s.faces.len() != t.faces.len() {
         return Err(lost());
     }
-    let mut other: HashMap<*const Edg, &E> = HashMap::new();
-    let mut vs: HashMap<*const Vert, &V> = HashMap::new();
+    let mut other: HashMap<*const Edg, &E> = HashMap::default();
+    let mut vs: HashMap<*const Vert, &V> = HashMap::default();
     for (f, g) in s.faces.iter().zip(&t.faces) {
         if f.loops.len() != g.loops.len() || f.loops.iter().zip(&g.loops).any(|(a, b)| a.len() != b.len()) {
             return Err(lost());
@@ -215,7 +215,7 @@ pub fn filled(s: &Body, t: &Body) -> Res<Body> {
     let mut faces: Vec<F> = s.turned().faces;
     faces.extend(t.faces.iter().cloned());
     let uses = s.uses();
-    let mut rails: HashMap<*const Vert, E> = HashMap::new();
+    let mut rails: HashMap<*const Vert, E> = HashMap::default();
     for c in s.faces.iter().flat_map(|f| f.cos()) {
         if uses[&Arc::as_ptr(&c.e)].len() != 1 {
             continue;
@@ -358,11 +358,27 @@ pub fn trim(b: &Body, tool: &Body, other: bool) -> Res<(Body, From)> {
 /// front.
 pub fn divided(b: &Body, tool: &Body) -> Res<(Vec<(Body, Option<bool>)>, From)> {
     let mut why = String::from("the surface does not pass all the way through the body");
-    for tol in [ON, 2e-5, 1e-6, 1e-4] {
+    // (A spline through many splines takes long each time, and what is not
+    // parted by the first two is not by the others.)
+    let spline = |f: &F| matches!(f.s, Surf::Sheet(_));
+    let mut ends = 0;
+    let slow = tool.faces.iter().any(spline) && b.faces.iter().filter(|f| spline(f)).count() >= 10;
+    for tol in if slow { &[ON, 2e-5][..] } else { &[ON, 2e-5, 1e-6, 1e-4] } {
+        let tol = *tol;
         let x = broken(b, tool, tol);
+        // (It does not come near: no more does it with another tolerance.)
+        if x.loose == 0 && x.inner.iter().flatten().all(|e| e.is_empty()) && x.seams.is_empty() {
+            break;
+        }
         let from: From = x.parts[0].iter().map(|p| [p.0.id, p.1.id]).collect();
         let mut within: Vec<(F, F)> = x.parts[1].iter().zip(&x.at[1]).filter(|(_, a)| **a == At::In).map(|(p, _)| (p.0.clone(), p.0.turned())).collect();
+        // Nothing of it is inside, and that without a doubt: nor will it be
+        // with another tolerance.
+        if within.is_empty() && x.loose == 0 {
+            break;
+        }
         // What ends inside of the solid divides nothing.
+        let some = !within.is_empty();
         loop {
             let all = Body::new(x.parts[0].iter().map(|p| p.0.clone()).chain(within.iter().flat_map(|w| [w.0.clone(), w.1.clone()])).collect());
             if within.is_empty() || !all.closed() {
@@ -398,6 +414,11 @@ pub fn divided(b: &Body, tool: &Body) -> Res<(Vec<(Body, Option<bool>)>, From)> 
                 .collect();
             return Ok((v, from));
         }
+        // (It ends inside, with the one tolerance as with the other.)
+        ends += (some && within.is_empty() && x.loose == 0) as usize;
+        if ends == 2 {
+            break;
+        }
     }
     Err(why)
 }
@@ -418,25 +439,77 @@ pub fn cut(b: &Body, tool: &Body, other: bool) -> Res<(Vec<Body>, From)> {
     Ok((out, from))
 }
 
+/// The rooms several surfaces part a body into together. One that ends within
+/// it, as a flat face does where a bend begins, still bounds a room with the
+/// others.
+pub fn arranged(b: &Body, tools: &[Body]) -> Res<(Vec<Body>, From)> {
+    let own: HashSet<u64> = b.faces.iter().map(|f| f.id).collect();
+    let soup = Body::new(b.faces.iter().chain(tools.iter().flat_map(|t| &t.faces)).cloned().collect());
+    // (Three of them may meet in a point that no edge goes through.)
+    let seams = crate::hollow::crossed(&tools.iter().flat_map(|t| t.faces.clone()).collect::<Vec<_>>());
+    let mut why = String::from("the surfaces do not part the body");
+    for tol in [ON, 2e-5, 1e-6] {
+        let x = broken_in(&soup, &soup, tol, None, &seams);
+        let (skin, rest): (Vec<_>, Vec<_>) = x.parts[0].iter().partition(|p| own.contains(&p.1.id));
+        let from: From = skin.iter().map(|p| [p.0.id, p.1.id]).collect();
+        let mut within: Vec<[F; 2]> = rest.iter().filter(|p| b.at(p.0.inner()) == Side::In).map(|p| [p.0.clone(), p.0.turned()]).collect();
+        loop {
+            let all = Body::new(skin.iter().map(|p| p.0.clone()).chain(within.iter().flatten().cloned()).collect());
+            if within.is_empty() || !all.closed() {
+                break;
+            }
+            let v = all.solids();
+            let home: HashMap<*const Fac, usize> = v.iter().enumerate().flat_map(|(i, b)| b.faces.iter().map(move |f| (Arc::as_ptr(f), i))).collect();
+            let n = within.len();
+            within.retain(|w| home.get(&Arc::as_ptr(&w[0])) != home.get(&Arc::as_ptr(&w[1])));
+            if within.len() < n {
+                continue;
+            }
+            if let Some(e) = v.iter().find_map(|b| sound(b).err()) {
+                why = e;
+                break;
+            }
+            let sum: f64 = v.iter().map(|b| b.volume()).sum();
+            if (sum - b.volume()).abs() > 1e-5 * b.volume() {
+                why = "the surfaces do not cut the body cleanly".into();
+                break;
+            }
+            return Ok((v, from));
+        }
+    }
+    Err(why)
+}
+
 /// All that several surfaces divide a solid into.
 pub fn pieces(b: &Body, tools: &[Body]) -> (Vec<Body>, From) {
+    pieces_with(b, tools, None)
+}
+
+/// The same; of the pieces only those that have some of one of these faces.
+pub fn pieces_with(b: &Body, tools: &[Body], only: Option<&HashSet<u64>>) -> (Vec<Body>, From) {
     let mut all = vec![b.clone()];
-    let mut from: From = b.faces.iter().map(|f| [f.id, f.id]).collect();
+    let mut from: HashMap<u64, u64> = b.faces.iter().map(|f| (f.id, f.id)).collect();
     for t in tools {
+        // (Each by itself, on all cores.)
+        let made = crate::many::spread(&all, |p| divided(p, t));
         let mut next = vec![];
-        for p in all {
-            match divided(&p, t) {
+        for (p, made) in all.into_iter().zip(made) {
+            match made {
                 Ok((v, f)) => {
-                    let m: HashMap<u64, u64> = from.iter().map(|x| (x[0], x[1])).collect();
-                    from.extend(f.into_iter().filter(|x| x[0] != x[1]).filter_map(|[n, o]| m.get(&o).map(|x| [n, *x])));
+                    let new: Vec<(u64, u64)> = f.into_iter().filter(|x| x[0] != x[1]).filter_map(|[n, o]| from.get(&o).map(|x| (n, *x))).collect();
+                    from.extend(new);
                     next.extend(v.into_iter().map(|x| x.0));
                 }
                 Err(_) => next.push(p),
             }
         }
+        // (What is dropped here would only be cut up further for nothing.)
+        if let Some(o) = only {
+            next.retain(|p: &Body| p.faces.iter().any(|f| from.get(&f.id).is_some_and(|x| o.contains(x))));
+        }
         all = next;
     }
-    (all, from)
+    (all, from.into_iter().map(|(n, o)| [n, o]).collect())
 }
 
 /// Where curves, carried along a direction (both ways), meet some faces.
@@ -459,7 +532,7 @@ pub fn projected(curves: &[Piece], faces: &[F], dir: DVec3) -> Res<Vec<E>> {
         }
         let Ok(tool) = crate::sweep::surface(&[start], p.distance(q) < 1e-7, &[line], false, crate::sweep::Turning::None) else { continue };
         let x = broken(&onto, &tool, ON);
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let rims = x.parts[0].iter().flat_map(|p| p.0.cos().map(|c| c.e.clone()).collect::<Vec<_>>()).filter(|e| x.seams.contains(&Arc::as_ptr(e)));
         for e in x.inner[0].iter().flatten().cloned().chain(rims) {
             // (Edges of the sheet's own sides are no part of the curve.)
@@ -574,7 +647,7 @@ pub fn untrimmed(b: &Body, ids: &[u64], holes_only: bool) -> (Body, From) {
             face(f.s.clone(), f.flip, outer)
         } else {
             let mut s = f.s.clone();
-            let (mut lo, mut hi) = t.span();
+            let (mut lo, mut hi) = t.reach(f, true);
             match &f.s {
                 Surf::Sheet(x) => {
                     let [(a, b), (c, d)] = x.range();
@@ -684,7 +757,7 @@ fn mitre(u: DVec3, v: DVec3) -> Option<DVec3> {
 /// A surface that goes on past some of its edges.
 pub fn extended(b: &Body, edges: &[E], length: f64) -> Res<(Body, From)> {
     let uses = b.uses();
-    let mut at: HashSet<(usize, usize, usize)> = HashSet::new();
+    let mut at: HashSet<(usize, usize, usize)> = HashSet::default();
     for e in edges {
         match uses.get(&Arc::as_ptr(e)).map(|u| &u[..]) {
             Some([u]) => at.insert(*u),
@@ -926,7 +999,7 @@ pub fn fill(rim: &[Piece], around: &[Body], tangent: bool, height: f64) -> Res<B
     let g = skin::Grid {
         corner: vec![l.iter().map(|c| c.from().p).collect(), vec![end; n]],
         cross: vec![cross, vec![None; n]],
-        side: vec![side.into_iter().map(|s| Some((Surf::Sheet(s), false))).collect()],
+        side: vec![side.into_iter().map(|s| Some((Surf::Sheet(s.into()), false))).collect()],
         rail: vec![rail],
         round: true,
         whole: false,
@@ -1059,7 +1132,7 @@ pub fn network(one: Vec<Vec<Piece>>, two: Vec<Vec<Piece>>) -> Res<Body> {
     };
     let s = bent::fit(&go, &us, &vs, [8usize.div_ceil(m - 1), 8usize.div_ceil(n - 1)], [false, false], 5e-6).ok_or("no surface runs through the curves")?;
     let [(p, q), (r, t)] = s.range();
-    Ok(Body::new(vec![patch(&Surf::Sheet(s), false, DVec2::new(p, r), DVec2::new(q, t))]))
+    Ok(Body::new(vec![patch(&Surf::Sheet(s.into()), false, DVec2::new(p, r), DVec2::new(q, t))]))
 }
 
 // ---------- laid round ----------

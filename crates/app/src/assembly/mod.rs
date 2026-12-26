@@ -1,6 +1,7 @@
 //! Assemblies: the document that is open, its components, mates and files.
 
 pub mod fasten;
+mod forces;
 pub mod pack;
 mod input;
 mod motion;
@@ -35,6 +36,7 @@ pub use motion::{arrows, set_study, sync, tick};
 pub use motion::{add_key, add_motor, calculate_now, motor_ref, show_time};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::places_at;
+pub use forces::{add_force, new_force, set_physics, took};
 pub use motion_ui::{motion_panel, tabs};
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 pub use spring::{STEEL as SPRING_STEEL, add as add_spring, fresh as new_spring, state as springs_now};
@@ -175,6 +177,7 @@ enum Draft {
     Pattern(PatternDraft),
     Motor(motion_ui::MotorDraft),
     Spring(spring::SpringDraft),
+    Force(forces::ForceDraft),
     /// Move Component, Rotate Component.
     Move(moving::MoveDraft),
 }
@@ -423,6 +426,8 @@ pub struct Asm {
     evaluate: bool,
     /// The Render Tools tab is in front.
     pub render_tools: bool,
+    /// The Simulation tab is in front.
+    pub simulation: bool,
     open_rows: HashSet<u32>,
     mates_closed: bool,
     menu: Option<(Vec2, Option<u32>)>,
@@ -471,7 +476,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
     }
 
     /// The mates that hold a component to another, or to the assembly.
@@ -1309,6 +1314,7 @@ impl Asm {
             Draft::Pattern(_) => {}
             Draft::Motor(d) => pm.made = motion_ui::make_motor(self, d),
             Draft::Spring(d) => pm.made = spring::make(self, d),
+            Draft::Force(d) => pm.made = forces::make(self, d),
             // It moves them at once; nothing waits for OK.
             Draft::Move(_) => {}
         }
@@ -1858,11 +1864,14 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
             cad.selection = d.p.seeds.iter().map(|c| Sel::Comp(*c)).collect();
         }
         Draft::Move(d) => moving::pick(asm, cad, d, s),
-        Draft::Motor(_) | Draft::Spring(_) => {}
+        Draft::Motor(_) | Draft::Spring(_) | Draft::Force(_) => {}
     }
     asm.a = preview;
     if let Draft::Motor(d) = &mut pm.draft {
         motion_ui::pick_motor(asm, cad, d, s);
+    }
+    if let Draft::Force(d) = &mut pm.draft {
+        forces::pick(asm, cad, d, s);
     }
     if let Draft::Spring(d) = &mut pm.draft {
         spring::pick(asm, cad, d, s);

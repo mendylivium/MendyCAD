@@ -353,6 +353,14 @@ impl Kernel {
         if self.own { self.ours.write_stl(w) } else { self.occt.write_stl(w) }
     }
 
+    pub fn write_step_of<W: Write>(&self, bodies: &[usize], w: &mut W) -> Result<(), String> {
+        if self.own { self.ours.write_step_of(bodies, w) } else { self.occt.write_step_of(bodies, w) }
+    }
+
+    pub fn write_stl_of<W: Write>(&self, bodies: &[usize], w: &mut W) -> Result<(), String> {
+        if self.own { self.ours.write_stl_of(bodies, w) } else { self.occt.write_stl_of(bodies, w) }
+    }
+
     pub fn write_stl_body<W: Write>(&self, body: usize, w: &mut W) -> Result<(), String> {
         if self.own { self.ours.write_stl_body(body, w) } else { self.occt.write_stl_body(body, w) }
     }
@@ -367,6 +375,10 @@ impl Kernel {
 
     pub fn mesh_bodies(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<export::MeshBody>, String> {
         if self.own { self.ours.mesh_bodies(name) } else { self.occt.mesh_bodies(name) }
+    }
+
+    pub fn mesh_bodies_of(&self, bodies: &[usize], name: &dyn Fn(usize) -> String) -> Result<Vec<export::MeshBody>, String> {
+        if self.own { self.ours.mesh_bodies_of(bodies, name) } else { self.occt.mesh_bodies_of(bodies, name) }
     }
 
     pub fn mesh_bodies_faces(&self, name: &dyn Fn(usize) -> String) -> Result<Vec<(export::MeshBody, Vec<u32>)>, String> {

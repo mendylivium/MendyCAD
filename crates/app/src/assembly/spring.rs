@@ -24,17 +24,17 @@ pub struct SpringDraft {
 /// A new spring, before its ends are picked.
 pub fn fresh() -> Spring {
     let none = MateRef { comp: None, geo: Geo::Origin };
-    Spring { id: 0, name: String::new(), a: none, b: none, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 50.0, stiffness: 1.0, suppressed: false, color: None }
+    Spring { id: 0, name: String::new(), a: none, b: none, diameter: 20.0, wire: 2.0, coils: 8.0, free_length: 50.0, stiffness: 1.0, damping: 0.0, suppressed: false, color: None }
 }
 
 /// Where an end is in the picture now.
-fn end_now(asm: &Asm, r: &MateRef) -> Option<DVec3> {
+fn end_now(asm: &Asm, r: &MateRef, comps: &[Component]) -> Option<DVec3> {
     let g = asm.geom(r)?;
     let pose = match r.comp {
         None => Pose::default(),
         Some(comp) => {
             let kid = asm.kid_of(r);
-            let c = asm.visible().iter().find(|c| c.id == comp)?;
+            let c = comps.iter().find(|c| c.id == comp)?;
             match asm.flexed(comp) {
                 Some((_, _, inner)) if kid != 0 => c.pose.then(&asm.kid_pose(c, inner, kid)),
                 _ => c.pose,
@@ -46,7 +46,12 @@ fn end_now(asm: &Asm, r: &MateRef) -> Option<DVec3> {
 
 /// Both of its ends now, if they are there and apart.
 pub(super) fn ends(asm: &Asm, s: &Spring) -> Option<(DVec3, DVec3)> {
-    let (a, b) = (end_now(asm, &s.a)?, end_now(asm, &s.b)?);
+    ends_in(asm, s, asm.visible())
+}
+
+/// The same with the components where these are.
+pub(super) fn ends_in(asm: &Asm, s: &Spring, comps: &[Component]) -> Option<(DVec3, DVec3)> {
+    let (a, b) = (end_now(asm, &s.a, comps)?, end_now(asm, &s.b, comps)?);
     (a.distance(b) > 1e-6).then_some((a, b))
 }
 
@@ -213,6 +218,9 @@ pub(super) fn fields(ui: &mut egui::Ui, asm: &Asm, d: &mut SpringDraft, cad: &mu
         num_field(ui, "Active coils", &mut d.s.coils, 1.0, 1.0..=200.0, "");
         num_field(ui, "Free length", &mut d.s.free_length, 1.0, 0.01..=100000.0, "mm");
         num_field(ui, "Spring rate", &mut d.s.stiffness, 0.1, 0.0..=1e7, "N/mm");
+        if asm.study().is_some_and(|s| s.physics.is_some()) {
+            num_field(ui, "Damping", &mut d.s.damping, 0.01, 0.0..=1e6, "N s/mm");
+        }
         ui.horizontal(|ui| {
             let mut c = d.s.color.unwrap_or(STEEL);
             ui.label("Color");

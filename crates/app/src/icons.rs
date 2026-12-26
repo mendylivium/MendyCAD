@@ -5,6 +5,12 @@ use bevy_egui::egui::{self, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
+    /// Nothing: the picture is drawn by the caller.
+    Blank,
+    /// A body divided into triangles.
+    Elements,
+    /// A body in the colors of a result.
+    Plot,
     Extrude,
     Cut,
     Revolve,
@@ -52,6 +58,8 @@ pub enum Icon {
     Scale,
     Helix,
     Spring,
+    Force,
+    Gravity,
     Sweep,
     SweepCut,
     Loft,
@@ -841,6 +849,15 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             let pts: Vec<Pos2> = (0..=48).map(|i| { let t = i as f32 / 48.0; let a = t * 5.0 * std::f32::consts::TAU; p(r, 0.5 + 0.3 * a.cos(), 0.16 + 0.68 * t) }).collect();
             painter.add(Shape::line(pts, Stroke::new((r.width() / 12.0).max(1.4), Color32::from_rgb(70, 110, 170))));
         }
+        Icon::Force => {
+            block(painter, r, 0.06, 0.5, 0.5, 0.4, 0.16, BODY, BODY_DARK);
+            arrow(painter, r, (0.94, 0.08), (0.5, 0.46), RED, r.width() / 9.0);
+        }
+        Icon::Gravity => {
+            painter.add(Shape::circle_filled(p(r, 0.5, 0.26), r.width() * 0.19, Color32::from_rgb(70, 110, 170)));
+            arrow(painter, r, (0.5, 0.45), (0.5, 0.84), GREEN, r.width() / 9.0);
+            line(painter, r, (0.12, 0.93), (0.88, 0.93), Stroke::new((r.width() / 11.0).max(1.4), ink.color));
+        }
         Icon::Sweep | Icon::SweepCut => {
             let c = if icon == Icon::Sweep { YELLOW } else { BODY };
             let pts: Vec<Pos2> = (0..=16).map(|i| { let t = i as f32 / 16.0; p(r, 0.15 + 0.7 * t, 0.8 - 0.55 * (t * t * (3.0 - 2.0 * t))) }).collect();
@@ -1227,6 +1244,26 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
         }
         Icon::Folder => {
             poly(painter, r, &[(0.05, 0.25), (0.35, 0.25), (0.42, 0.35), (0.92, 0.35), (0.92, 0.82), (0.05, 0.82)], Color32::from_rgb(240, 210, 120), Stroke::new(1.0, Color32::from_rgb(150, 120, 40)));
+        }
+        Icon::Blank => {}
+        Icon::Elements | Icon::Plot => {
+            // A beam held at the left and bent down.
+            let top: Vec<(f32, f32)> = (0..=4).map(|i| { let x = i as f32 / 4.0; (0.06 + 0.88 * x, 0.24 + 0.24 * x * x) }).collect();
+            let deep = 0.32;
+            for i in 0..4 {
+                let (a, b) = (top[i], top[i + 1]);
+                let c = if icon == Icon::Plot && enabled { [Color32::from_rgb(225, 40, 30), Color32::from_rgb(250, 200, 40), Color32::from_rgb(70, 200, 80), Color32::from_rgb(50, 110, 235)][i] } else if enabled { Color32::from_rgb(196, 212, 230) } else { Color32::from_rgb(222, 225, 229) };
+                let line = if icon == Icon::Plot { Stroke::new(0.6, c) } else { Stroke::new(1.0, if enabled { Color32::from_rgb(50, 80, 120) } else { Color32::GRAY }) };
+                poly(painter, r, &[a, b, (b.0, b.1 + deep), (a.0, a.1 + deep)], c, line);
+                if icon == Icon::Elements {
+                    let (p1, p2) = if i % 2 == 0 { ((a.0, a.1 + deep), b) } else { (a, (b.0, b.1 + deep)) };
+                    painter.line_segment([p(r, p1.0, p1.1), p(r, p2.0, p2.1)], line);
+                }
+            }
+            if icon == Icon::Plot {
+                let round: Vec<Pos2> = top.iter().copied().chain(top.iter().rev().map(|q| (q.0, q.1 + deep))).map(|q| p(r, q.0, q.1)).collect();
+                painter.add(Shape::closed_line(round, Stroke::new(1.0, if enabled { INK } else { Color32::GRAY })));
+            }
         }
         Icon::Zebra => {
             painter.circle_filled(p(r, 0.5, 0.5), r.width() * 0.42, Color32::WHITE);

@@ -8,7 +8,7 @@ use crate::nurbs::Spline;
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::DVec3;
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 
 /// Triangles in one plane within this are one face.
 const FLAT: f64 = 1e-5;
@@ -28,7 +28,7 @@ pub fn triangles(points: &[DVec3], tri: &[[u32; 3]]) -> Res<Body> {
     if t.is_empty() {
         return Err("there are no triangles".into());
     }
-    let mut across: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    let mut across: HashMap<(u32, u32), Vec<usize>> = HashMap::default();
     for (i, t) in t.iter().enumerate() {
         for k in 0..3 {
             across.entry((t[k], t[(k + 1) % 3])).or_default().push(i);
@@ -132,8 +132,8 @@ pub fn triangles(points: &[DVec3], tri: &[[u32; 3]]) -> Res<Body> {
         }
     }
     // Corners where only one straight edge passes are none.
-    let mut meet: HashMap<u32, HashSet<u32>> = HashMap::new();
-    let mut about: HashMap<u32, HashSet<(usize, usize)>> = HashMap::new();
+    let mut meet: HashMap<u32, HashSet<u32>> = HashMap::default();
+    let mut about: HashMap<u32, HashSet<(usize, usize)>> = HashMap::default();
     for (a, b, x, y) in &rim {
         meet.entry(*a).or_default().insert(*b);
         meet.entry(*b).or_default().insert(*a);
@@ -158,12 +158,12 @@ pub fn triangles(points: &[DVec3], tri: &[[u32; 3]]) -> Res<Body> {
     for (a, b, x, _) in &rim {
         by[*x].push((*a, *b));
     }
-    let mut vs: HashMap<u32, V> = HashMap::new();
-    let mut es: HashMap<(u32, u32), E> = HashMap::new();
+    let mut vs: HashMap<u32, V> = HashMap::default();
+    let mut es: HashMap<(u32, u32), E> = HashMap::default();
     let mut faces = vec![];
     for (id, half) in by.iter().enumerate() {
         let (o, n) = planes[id];
-        let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut out: HashMap<u32, Vec<u32>> = HashMap::default();
         for (a, b) in half {
             out.entry(*a).or_default().push(*b);
         }

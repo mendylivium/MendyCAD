@@ -62,6 +62,35 @@ fn flange() -> Result<(BuildOutput, String), String> {
     Ok((out, line))
 }
 
+/// A steel bar held at one end and pushed down at the other, against the
+/// books: F L3 / (3 E I), and a little for the shear.
+fn simulation() -> Result<String, String> {
+    use mendy_fea::*;
+    let d = block(2.);
+    let out = rebuild(&Document { features: d.features[..2].to_vec(), ..d })?;
+    let p = |i: u32| { let p = out.mesh.positions[i as usize]; DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64) };
+    let mut s = Shape::default();
+    for (t, f) in out.mesh.indices.chunks_exact(3).zip(&out.mesh.tri_face) {
+        s.triangles.push([p(t[0]), p(t[1]), p(t[2])]);
+        s.face.push(*f as u32);
+    }
+    for (i, e) in out.edges.iter().enumerate() {
+        s.edges.push((e.points.clone(), out.faces.iter().enumerate().filter(|f| f.1.edges.contains(&i)).map(|f| f.0 as u32).collect()));
+    }
+    let end = |x: f64| out.faces.iter().position(|f| (f.center.x - x).abs() < 1e-3).map(|f| (0, f as u32)).ok_or("no such face");
+    let steel = Material { e: 210_000., nu: 0.28, density: 7.8e-9, expansion: 1.3e-5, conductivity: 43., heat: 4.4e8 };
+    let m = Model {
+        bodies: vec![(divide(s, Fineness::usual(8000., 2800., 1.), 60_000, &|| false)?, Some(steel))],
+        holds: vec![Hold { faces: vec![end(-20.)?], frame: Frame::Space(Default::default()), to: [Some(0.); 3] }],
+        loads: vec![Load::Force(vec![end(20.)?], DVec3::new(0., 0., -1000.))],
+        ..Default::default()
+    };
+    let a = mendy_fea::steady(&m, &|_, _| false)?;
+    let far = a.moves[0].iter().map(|u| -u.z).fold(0., f64::max);
+    let want = 1000. * 40f64.powi(3) / (3. * 210_000. * 20. * 1000. / 12.) + 1.2 * 1000. * 40. / (82_031. * 200.);
+    if (far / want - 1.).abs() < 0.06 { Ok(format!("Simulation: bends {far:.5} mm, by hand {want:.5}")) } else { Err(format!("Simulation: bends {far:.5} mm, not {want:.5}")) }
+}
+
 /// Did everything pass, what happened, and the flange. With every kernel in
 /// the program, the one used unless the options say otherwise last.
 pub fn check() -> (bool, String, BuildOutput) {
@@ -78,7 +107,7 @@ pub fn check() -> (bool, String, BuildOutput) {
         report.extend([fillet(), refused(), flange().map(|(out, line)| {
             model = out;
             line
-        })].map(|r| (name, r)));
+        }), simulation()].map(|r| (name, r)));
     }
     let ok = report.iter().all(|r| r.1.is_ok());
     let mut text = String::from(if ok { "Mendy CAD kernel test: PASSED" } else { "Mendy CAD kernel test: FAILED" });

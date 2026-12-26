@@ -13,6 +13,7 @@ The skills are built into Mendy CAD. Its MCP server's `skill` tool returns them,
 | [`mendy-drawings`](mendy-drawings/SKILL.md) | makes a 2D drawing with views, sections, dimensions and a title block |
 | [`mendy-sheetmetal`](mendy-sheetmetal/SKILL.md) | builds a part bent from one sheet, and its flat pattern |
 | [`mendy-printing`](mendy-printing/SKILL.md) | designs for 3D printing and exports for a slicer |
+| [`mendy-simulation`](mendy-simulation/SKILL.md) | studies whether a part holds, how it bends, rings, buckles or warms |
 | [`mendy-reporting`](mendy-reporting/SKILL.md) | meets a problem: reproduces it, cuts it down, writes the bug report |
 
 ## Install for Claude Code and other agents

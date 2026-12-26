@@ -1,6 +1,8 @@
 // Thousands of made-up solids, the same ones for both kernels:
 // stress <kind or *> <first seed> <count>. One line for each step:
 // seed.step|kind|volume|area|faces|ms|the triangles' volume|what went wrong
+// When a case is over, seed.end|kind|steps|ok (or PANIC); a note on a case
+// is seed.0|kind|...|what went wrong.
 use cadrum::{DVec3, Edge, Face, ProfileOrient, Solid};
 use std::time::Instant;
 
@@ -71,19 +73,22 @@ fn far(d: &mut Dice) -> Solid {
         s.rotate(DVec3::ZERO, a, t).translate(d.v(2.))
     }
 }
+/// Steps said in the case going on, for the line that ends it.
+static STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 struct Log { seed: u64, kind: &'static str, step: usize, t: Instant }
 impl Log {
     fn say(&mut self, r: Result<Vec<Solid>, String>) -> Vec<Solid> {
         let ms = self.t.elapsed().as_secs_f64() * 1e3;
         self.step += 1;
+        STEPS.store(self.step, std::sync::atomic::Ordering::Relaxed);
         let head = format!("{}.{}|{}", self.seed, self.step, self.kind);
         let out = match r {
             Ok(v) => {
+                let mut bad = if v.iter().all(|s| s.is_valid()) { String::new() } else { "not valid".into() };
                 let m = match Solid::mesh(&v, if std::env::var("FINE").is_ok() { cadrum::Tessellation { deflection_linear: 2e-5, deflection_angular: 0.02, relative_linear: true } } else { Default::default() }) {
                     Ok(m) => { let p = &m.vertices; m.indices.chunks_exact(3).map(|t| p[t[0] as usize].dot(p[t[1] as usize].cross(p[t[2] as usize])) / 6.0).sum::<f64>() }
-                    Err(_) => f64::NAN,
+                    Err(e) => { bad += &format!(" no triangles: {e:?}").replace(['\n', '|'], " "); f64::NAN }
                 };
-                let bad = if v.iter().all(|s| s.is_valid()) { "" } else { "not valid" };
                 println!("{head}|{:.6}|{:.5}|{}|{ms:.0}|{m:.3}|{bad}", v.iter().map(Solid::volume).sum::<f64>(), v.iter().map(Solid::area).sum::<f64>(), v.iter().map(|s| s.iter_face().count()).sum::<usize>());
                 v
             }
@@ -144,7 +149,7 @@ fn case(kind: &'static str, seed: u64) {
         }
         "chain" => { for n in 2..7 { let mut d = Dice(seed * 977); let s = part(&mut d, n); l.say(s.map(|s| vec![s])); } }
         "fillet" | "chamfer" => {
-            let n = d.n(4); let Ok(s) = part(&mut d, n) else { println!("{seed}.0|{kind}|-|-|-|0|-|no part"); return };
+            let n = d.n(4); let s = match part(&mut d, n) { Ok(s) => s, Err(e) => { l.say(Err(format!("no part: {e}"))); return } };
             l.say(Ok(vec![s.share()]));
             for n in [1, 2, 4] { let e = edges(&mut d, &s, n); let r = [0.2, 0.5, 1.0][d.n(3)]; l.t = Instant::now(); l.say(one(if kind == "fillet" { s.fillet_edges(r, e) } else { s.chamfer_edges(r, e) })); }
             let r = 0.15; l.t = Instant::now();
@@ -152,12 +157,12 @@ fn case(kind: &'static str, seed: u64) {
             l.say(one(if kind == "fillet" { s.fillet_edges(r, e) } else { s.chamfer_edges(r, e) }));
         }
         "shell" | "offset" => {
-            let n = d.n(3); let Ok(s) = part(&mut d, n) else { println!("{seed}.0|{kind}|-|-|-|0|-|no part"); return };
+            let n = d.n(3); let s = match part(&mut d, n) { Ok(s) => s, Err(e) => { l.say(Err(format!("no part: {e}"))); return } };
             l.say(Ok(vec![s.share()]));
             for t in [-0.2, -0.6, 0.4] { let n = 1 + d.n(2); let f = faces(&mut d, &s, n); l.t = Instant::now(); l.say(one(if kind == "shell" { s.shell(t, f) } else { s.offset(t, f) })); }
         }
         "draft" => {
-            let Ok(s) = part(&mut d, 2) else { println!("{seed}.0|{kind}|-|-|-|0|-|no part"); return };
+            let s = match part(&mut d, 2) { Ok(s) => s, Err(e) => { l.say(Err(format!("no part: {e}"))); return } };
             l.say(Ok(vec![s.share()]));
             let f: Vec<u64> = s.iter_face().filter(|f| f.surface().is_some_and(|u| match u.kind { cadrum::SurfaceKind::Plane => u.axis_z.z.abs() < 1e-6, cadrum::SurfaceKind::Cylinder { .. } => u.axis_z.z.abs() > 0.999999, _ => false })).map(|f| f.id()).collect();
             if f.is_empty() { return; }
@@ -210,7 +215,9 @@ fn main() {
     for kind in ["bool", "grid", "long", "chain", "fillet", "chamfer", "shell", "offset", "draft", "revolve", "loft", "sweep"] {
         if a[1] != "*" && !a[1].split(',').any(|k| k == kind) { continue; }
         for seed in first..first + count {
-            if std::panic::catch_unwind(|| case(kind, seed)).is_err() { println!("{seed}.9|{kind}|-|-|-|0|-|PANIC"); }
+            STEPS.store(0, std::sync::atomic::Ordering::Relaxed);
+            let end = if std::panic::catch_unwind(|| case(kind, seed)).is_err() { "PANIC" } else { "ok" };
+            println!("{seed}.end|{kind}|{}|{end}", STEPS.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
 }

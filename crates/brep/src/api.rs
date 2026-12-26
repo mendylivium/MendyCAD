@@ -33,6 +33,8 @@ pub enum Error {
     Sew(String),
     Offset(String),
     Bspline(String),
+    /// The faces would only slide along themselves: nothing would change.
+    Unchanged,
 }
 
 /// What the user reads: a sentence.
@@ -51,6 +53,7 @@ impl std::fmt::Display for Error {
             Error::Io(e) => write!(f, "{e}"),
             Error::Tesselation => write!(f, "the triangles could not be made"),
             Error::NotOne(n) => write!(f, "one solid was expected, not {n}"),
+            Error::Unchanged => write!(f, "the faces cannot move this way: they would only slide along themselves, so nothing changes"),
             Error::Validation(m) | Error::Boolean(m) | Error::Edge(m) | Error::Clean(m) | Error::Extrude(m) | Error::Revolve(m) | Error::Sweep(m) | Error::Shell(m) | Error::Fillet(m) | Error::Chamfer(m) | Error::Loft(m) | Error::Sew(m) | Error::Offset(m) | Error::Bspline(m) => write!(f, "{m}"),
         }
     }
@@ -352,6 +355,15 @@ impl Face {
         }
         out
     }
+    /// The circle all of whose points are as near to `p` as `rim_nearest`,
+    /// if that is what lies about it: centre and radius.
+    pub fn ring_about(&self, p: DVec3) -> Option<(DVec3, f64)> {
+        let c = self.f.cos().map(|c| (c.e.near(p).1, c)).min_by(|a, b| a.0.total_cmp(&b.0))?.1;
+        match &c.e.c {
+            crate::curve::Curve::Circle { f, r } if f.o.distance(p) < 1e-6 => Some((f.o, *r)),
+            _ => None,
+        }
+    }
     pub fn iter_edge(&self) -> impl Iterator<Item = &Edge> + '_ {
         self.edges.get_or_init(|| Body::new(vec![self.f.clone()]).edges().into_iter().map(|e| Edge { e }).collect()).iter()
     }
@@ -370,6 +382,9 @@ pub struct Solid {
     pub(crate) history: Vec<[u64; 2]>,
     faces: OnceLock<Vec<Face>>,
     edges: OnceLock<Vec<Edge>>,
+    /// Of a half-space: a point of its plane and the way out of it (see
+    /// [`Solid::half_space`]).
+    half: Option<(DVec3, DVec3)>,
 }
 
 impl std::fmt::Debug for Solid {
@@ -393,7 +408,7 @@ impl From<Body> for Solid {
 
 impl Solid {
     pub fn new(body: Body) -> Solid {
-        Solid { body, id: new_id(), colors: HashMap::new(), history: vec![], faces: OnceLock::new(), edges: OnceLock::new() }
+        Solid { body, id: new_id(), colors: HashMap::new(), history: vec![], faces: OnceLock::new(), edges: OnceLock::new(), half: None }
     }
     pub fn body(&self) -> &Body {
         &self.body
@@ -434,7 +449,7 @@ impl Solid {
     }
     /// The same solid once more, its parts with it.
     pub fn share(&self) -> Solid {
-        Solid { body: self.body.clone(), id: self.id, colors: self.colors.clone(), history: self.history.clone(), faces: OnceLock::new(), edges: OnceLock::new() }
+        Solid { body: self.body.clone(), id: self.id, colors: self.colors.clone(), history: self.history.clone(), faces: OnceLock::new(), edges: OnceLock::new(), half: self.half }
     }
     pub fn is_same(&self, o: &Solid) -> bool {
         self.body.faces.len() == o.body.faces.len() && self.body.faces.iter().zip(&o.body.faces).all(|(a, b)| Arc::ptr_eq(a, b))
@@ -459,11 +474,27 @@ impl Solid {
     }
     /// Everything on the side of a plane that its normal points to, as far as
     /// any part will reach.
+    /// All on one side of a plane through `o`, the side `n` points to. In a
+    /// Boolean it reaches past all the other solids, wherever they are;
+    /// by itself (its volume, its faces) it is a block 2e4 wide and high.
     pub fn half_space(o: DVec3, n: DVec3) -> Solid {
-        let s = 2e4;
-        let b = make::block(DVec3::new(-s, -s, 0.0), DVec3::new(s, s, s));
+        let mut s: Solid = Self::block_over(o, n, None).into();
+        s.half = Some((o, n.normalize()));
+        s
+    }
+    /// The half-space as a block over all of a box, or 2e4 wide and high.
+    fn block_over(o: DVec3, n: DVec3, all: Option<Bbox>) -> Body {
         let f = Frame::new(o, n);
-        b.map(&Tr { m: DMat3::from_cols(f.x, f.y, f.z), s: 1.0, t: o }, false).into()
+        let (lo, hi) = match all {
+            Some(x) => {
+                let c = x.corners().map(|p| DVec3::new((p - o).dot(f.x), (p - o).dot(f.y), (p - o).dot(f.z)));
+                let (lo, hi) = c.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+                let m = (hi - lo).length() * 0.1 + 1.0;
+                (DVec3::new(lo.x - m, lo.y - m, 0.0), DVec3::new(hi.x + m, hi.y + m, hi.z.max(0.0) + m))
+            }
+            None => (DVec3::new(-2e4, -2e4, 0.0), DVec3::splat(2e4)),
+        };
+        make::block(lo, hi).map(&Tr { m: DMat3::from_cols(f.x, f.y, f.z), s: 1.0, t: o }, false)
     }
     pub fn iter_edge(&self) -> impl Iterator<Item = &Edge> + '_ {
         self.edges.get_or_init(|| self.body.edges().into_iter().map(|e| Edge { e }).collect()).iter()
@@ -505,7 +536,10 @@ impl Solid {
     pub fn volume_change(&self, o: &Solid) -> f64 {
         let p = |b: &Body| b.faces.iter().map(Arc::as_ptr).collect::<std::collections::HashSet<_>>();
         let (a, b) = (p(&self.body), p(&o.body));
-        let v = |b: &Body, not: &std::collections::HashSet<*const Fac>| b.faces.iter().filter(|f| !not.contains(&Arc::as_ptr(f))).map(|f| f.props().0[4]).sum::<f64>();
+        // (About one point near both, as in `Body::volume`.)
+        let c = self.body.bbox();
+        let c = if c.is_empty() { DVec3::ZERO } else { (c.lo + c.hi) * 0.5 };
+        let v = |b: &Body, not: &std::collections::HashSet<*const Fac>| b.faces.iter().filter(|f| !not.contains(&Arc::as_ptr(f))).map(|f| { let p = f.props().0; p[4] - c.dot(DVec3::new(p[14], p[15], p[16])) / 3.0 }).sum::<f64>();
         v(&self.body, &b) - v(&o.body, &a)
     }
     pub fn contains(&self, p: DVec3) -> bool {
@@ -538,6 +572,7 @@ impl Solid {
             s.id = self.id;
             s.history = self.history.clone();
         }
+        s.half = self.half.map(|(o, n)| (t.p(o), t.d(n).normalize()));
         if let Some(c) = self.colors.get(&self.id) {
             s.colors.insert(s.id, *c);
         }
@@ -601,11 +636,48 @@ impl Solid {
         mesh_of(&faces.into_iter().map(|f| &f.f).collect::<Vec<_>>(), t)
     }
     /// Is it whole?
+    /// A closed solid with room inside it, no face twice and no shells that
+    /// run into each other (see `boolean::valid`). `is_closed` asks only if
+    /// its edges are used as often one way as the other.
     pub fn is_valid(&self) -> bool {
-        boolean::sound(&self.body).is_ok() && self.volume() > 0.0
+        boolean::valid(&self.body).is_ok() && self.volume() > 0.0
     }
+    /// The solid itself if it is valid; else, where its faces close but
+    /// shells run into each other, the shells joined by a Boolean and the
+    /// result checked again. Every shell is kept, however small, where it
+    /// was: one that cannot be placed (a hollow in nothing) leaves the body
+    /// not mended. Never the same body given back as mended.
     pub fn fixed(&self) -> Result<Vec<Solid>, Error> {
-        if self.is_valid() { Ok(vec![self.share()]) } else { Err(Error::Validation("the body cannot be mended".into())) }
+        if self.is_valid() {
+            return Ok(vec![self.share()]);
+        }
+        let cannot = |why: &str| Error::Validation(format!("the body cannot be mended: {why}"));
+        boolean::sound(&self.body).map_err(|e| cannot(&e))?;
+        // (Each with the hollows within it.)
+        let parts = self.body.solids();
+        if parts.len() < 2 {
+            return Err(cannot("it is one shell"));
+        }
+        if parts.iter().map(|p| p.faces.len()).sum::<usize>() != self.body.faces.len() {
+            return Err(cannot("a hollow lies in none of its solids"));
+        }
+        let mut from: HashMap<u64, u64> = self.body.faces.iter().map(|f| (f.id, f.id)).collect();
+        let mut all = parts[0].clone();
+        for p in &parts[1..] {
+            let m = boolean::combine(&all, p, boolean::Op::Join).map_err(|e| cannot(&e))?;
+            let back: HashMap<u64, u64> = m.from.iter().map(|[n, o]| (*n, *o)).collect();
+            from = m.body.faces.iter().filter_map(|f| { let o = back.get(&f.id).copied().unwrap_or(f.id); from.get(&o).or(p.faces.iter().find(|g| g.id == o).map(|g| &g.id)).map(|x| (f.id, *x)) }).collect();
+            all = m.body;
+        }
+        let joined = all.solids();
+        if joined.iter().map(|p| p.faces.len()).sum::<usize>() != all.faces.len() {
+            return Err(cannot("a hollow of the joined shells lies in none of them"));
+        }
+        let out: Vec<Solid> = joined.into_iter().map(|b| self.made(b, from.iter().map(|(n, o)| [*n, *o]).collect())).collect();
+        if out.is_empty() || !out.iter().all(Solid::is_valid) {
+            return Err(cannot("the shells joined are not whole either"));
+        }
+        Ok(out)
     }
     /// Points all over it.
     pub fn points_on(&self) -> Vec<DVec3> {
@@ -706,9 +778,17 @@ impl Body {
 fn mesh_of(faces: &[&F], t: Tessellation) -> Result<Mesh, Error> {
     let fine = t.fine();
     let mut all = crate::many::spread(faces, |f| f.tris(fine));
-    // Shorter pieces where those of some edges go across others.
+    // Shorter pieces where those of some edges go across others; no more
+    // once that no longer helps (where two edges touch along a stretch).
+    let crossed = |all: &[Arc<Tris>]| all.iter().map(|t| t.crossed.len()).sum::<usize>();
+    let mut was = crossed(&all);
     while all.iter().flat_map(|t| &t.crossed).fold(false, |any, e| e.denser() | any) {
         all = crate::many::spread(faces, |f| f.tris(fine));
+        let now = crossed(&all);
+        if now >= was {
+            break;
+        }
+        was = now;
     }
     let mut m = Mesh::default();
     for (f, t) in faces.iter().zip(all) {
@@ -727,14 +807,10 @@ pub(crate) fn pieces_of<'a>(edges: impl IntoIterator<Item = &'a Edge>) -> Vec<Pi
 
 /// Closed chains of edges in one plane, as faces.
 pub(crate) fn profile_faces<'a>(profile: impl IntoIterator<Item = &'a Edge>) -> Result<Vec<F>, String> {
-    let c = make::chains(&pieces_of(profile), 1e-5);
-    if c.is_empty() {
+    let l = make::rings(&pieces_of(profile), 1e-5).ok_or("the profile is open")?;
+    if l.is_empty() {
         return Err("there is no profile".into());
     }
-    if c.iter().any(|c| !c.1) {
-        return Err("the profile is open".into());
-    }
-    let l: Vec<Loop> = c.into_iter().map(|c| c.0).collect();
     let f = make::plane_of(&l.iter().flatten().collect::<Vec<_>>()).ok_or("the profile is not flat")?;
     make::flat_faces(l, &f)
 }
@@ -789,11 +865,25 @@ impl Boolean<Solid> {
         if self.solids.is_empty() || self.clauses.is_empty() {
             return Err(Error::NotOne(0));
         }
-        let body = |i: i64| &self.solids[i.unsigned_abs() as usize - 1].body;
+        // Half-spaces reach past all the rest.
+        let all = self.solids.iter().filter(|s| s.half.is_none()).fold(None, |a: Option<Bbox>, s| Some(a.map_or(s.body.bbox(), |a| a.join(s.body.bbox()))));
+        let bodies: Vec<std::borrow::Cow<Body>> = self.solids.iter().map(|s| match (s.half, all) {
+            (Some((o, n)), Some(_)) => std::borrow::Cow::Owned(Solid::block_over(o, n, all)),
+            _ => std::borrow::Cow::Borrowed(&s.body),
+        }).collect();
+        let body = |i: i64| &*bodies[i.unsigned_abs() as usize - 1];
         let mut from: HashMap<u64, Vec<u64>> = HashMap::new();
         for s in &self.solids {
             for f in &s.body.faces {
                 from.entry(f.id).or_insert_with(|| vec![f.id]);
+            }
+        }
+        // (The faces of a half-space made anew are those it had, in order.)
+        for (s, b) in self.solids.iter().zip(&bodies) {
+            if let std::borrow::Cow::Owned(b) = b {
+                for (n, o) in b.faces.iter().zip(&s.body.faces) {
+                    from.insert(n.id, vec![o.id]);
+                }
             }
         }
         let mut step = |a: &Body, b: &Body, op: Op| -> Result<Body, Error> {

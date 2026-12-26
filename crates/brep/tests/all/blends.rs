@@ -206,3 +206,307 @@ fn round_a_corner_and_back() {
     }
     assert!(bad.is_empty(), "\n{}", bad.join("\n"));
 }
+
+/// All edges of one side of a many-sided prism: those to the sides next to it
+/// are all but flat, and must not keep the others from being rounded.
+#[test]
+fn a_side_of_many() {
+    let n = 160;
+    let at = |i: usize, z: f64| { let a = i as f64 / n as f64 * std::f64::consts::TAU; DVec3::new(100.0 * a.cos(), 70.0 * a.sin(), z) };
+    let rim: Vec<Edge> = (0..n).map(|i| Edge::line(at(i, 0.0), at((i + 1) % n, 0.0)).unwrap()).collect();
+    let s = Solid::extrude(&rim, DVec3::Z * 2.0).unwrap();
+    for i in [3, 20, 41, 77] {
+        let m = (at(i, 1.0) + at(i + 1, 1.0)) * 0.5;
+        let f = s.iter_face().min_by(|a, b| a.center().distance(m).total_cmp(&b.center().distance(m))).unwrap();
+        let e: Vec<Edge> = f.iter_edge().map(|e| e.share()).collect();
+        for r in [0.02, 0.1, 0.5] {
+            for (what, t) in [("round", s.fillet_edges(r, &e)), ("chamfer", s.chamfer_edges(r, &e))] {
+                let t = t.unwrap_or_else(|x| panic!("{what} {r} of side {i}: {x}"));
+                assert!(t.is_valid() && t.volume() < s.volume(), "{what} {r} of side {i}");
+                mesh_volume(t.body(), &format!("{what} {r} of side {i}"));
+            }
+        }
+    }
+}
+
+/// A bar that ends in the side of a ring, rounded where the two meet: the
+/// round lies in a narrow strip of the ring, which goes round both ways.
+#[test]
+fn a_bar_into_a_ring() {
+    let ring = Solid::torus(225.0, 15.0, DVec3::Y);
+    let bar = Solid::cube(DVec3::new(-10.0, -12.0, -215.0), DVec3::new(10.0, 10.0, 0.0));
+    let s: Solid = (&ring + &bar).build().unwrap();
+    let e = s.iter_edge().min_by(|a, b| { let p = DVec3::new(0.0, -11.384, -215.0); a.project(p).0.distance(p).total_cmp(&b.project(p).0.distance(p)) }).unwrap().share();
+    for r in [0.05, 0.1, 0.2] {
+        let t = s.fillet_edges(r, [&e]).unwrap_or_else(|x| panic!("{r}: {x}"));
+        // Between two faces that stand 48 degrees apart.
+        let a = 48.19f64.to_radians();
+        let want = 20.0 * r * r * (1.0 / (a / 2.0).tan() - (std::f64::consts::PI - a) / 2.0);
+        let v = t.volume() - s.volume();
+        assert!((v / want - 1.0).abs() < 0.08, "{r}: {v} for {want}");
+        mesh_volume(t.body(), &format!("{r}"));
+    }
+}
+
+/// The end of a spring's wire, round by more than half of what the wire is:
+/// the ball's centre goes round a smaller circle than the ball itself.
+#[test]
+fn the_end_of_a_wire() {
+    let (big, w) = (15.0, 1.8);
+    let path = [Edge::helix(big, 6.0, 6.0, DVec3::Z, DVec3::X).unwrap()];
+    let ring = [Edge::circle(w, DVec3::Y).unwrap().translate(DVec3::X * big)];
+    let s = Solid::sweep(&ring, &path, ProfileOrient::Up(DVec3::Z)).unwrap();
+    let e = s.iter_edge().min_by(|a, b| { let p = DVec3::new(big + w, 0.0, 0.0); a.project(p).0.distance(p).total_cmp(&b.project(p).0.distance(p)) }).unwrap().share();
+    for r in [0.5, 0.8, 1.0, 1.4, 1.7] {
+        let t = s.fillet_edges(r, [&e]).unwrap_or_else(|x| panic!("{r}: {x}"));
+        // What a ball leaves out of a square corner, gone round a rod: the
+        // helix leans by less than four degrees.
+        let (a, m) = ((1.0 - PI / 4.0) * r * r, r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI));
+        let want = a * 2.0 * PI * (w - m);
+        let v = s.volume() - t.volume();
+        assert!((v / want - 1.0).abs() < 0.015, "{r}: {v} for {want}");
+        mesh_volume(t.body(), &format!("{r}"));
+    }
+}
+
+/// The outer edge of a slab whose corners with a wall are round already: it
+/// flattens out between those, and bends there more than the ball does.
+#[test]
+fn an_edge_that_dies_out() {
+    let wall = Solid::cube(DVec3::new(-30.0, 0.0, -30.0), DVec3::new(30.0, 10.0, 30.0));
+    let slab = Solid::cube(DVec3::new(-10.0, -20.0, -10.0), DVec3::new(10.0, 0.0, 10.0));
+    let s: Solid = (&wall + &slab).build().unwrap();
+    let near = |s: &Solid, p: [f64; 3]| { let p = DVec3::from_array(p); s.iter_edge().min_by(|a, b| a.project(p).0.distance(p).total_cmp(&b.project(p).0.distance(p))).unwrap().share() };
+    for big in [2.0, 5.0] {
+        let s = s.fillet_edges(big, &[near(&s, [0.0, 0.0, 10.0]), near(&s, [10.0, 0.0, 0.0])]).unwrap();
+        for r in [0.1, 0.5, 1.0, 1.9, 2.0, 3.0] {
+            let t = s.fillet_edges(r, [&near(&s, [10.0, -12.0, 10.0])]).unwrap_or_else(|x| panic!("{r} between {big}: {x}"));
+            let (gone, a) = (s.volume() - t.volume(), (1.0 - PI / 4.0) * r * r);
+            // As on the straight part at least, and no more than if the edge
+            // went on to the wall as it is there, which is a little longer.
+            assert!(t.is_valid() && gone > a * (20.0 - big) && gone < a * (20.0 + big * 0.2), "{r} between {big}: {gone} of {}", a * (20.0 - big));
+            mesh_volume(t.body(), &format!("{r} between {big}"));
+        }
+    }
+}
+
+/// A hole through a face lofted between two outlines: its rim rounded and cut
+/// off, by next to nothing and by much.
+#[test]
+fn the_rim_of_a_hole_in_a_loft() {
+    let ring = |r: f64, z: f64| -> Vec<Edge> { vec![Edge::circle(r, DVec3::X).unwrap().translate(DVec3::X * z)] };
+    let (a, b) = (ring(60.0, 0.0), ring(58.0, 40.0));
+    let arm = Solid::loft([&a, &b], false).unwrap();
+    let hole = Solid::cylinder(1.5, DVec3::Z * 90.0).translate(DVec3::X * 20.0);
+    let s: Solid = boolean::combine(arm.body(), hole.body(), boolean::Op::Cut).unwrap().body.into();
+    let rim = s.iter_edge().filter(|e| e.start_point().z > 0.0 && (e.start_point().x - 20.0).abs() < 1.6 && e.start_point().distance(e.end_point()) < 1e-6).map(|e| e.share()).next().unwrap();
+    for r in [0.02, 0.3, 1.0, 2.0] {
+        for (what, m, most) in [("round", s.fillet_edges(r, [&rim]), 0.1), ("chamfer", s.chamfer_edges(r, [&rim]), 0.1)] {
+            let m = m.unwrap_or_else(|e| panic!("{what} {r}: {e}"));
+            let gone = s.volume() - m.volume();
+            // As in a flat plate: the face bends only a little over the hole.
+            let flat = r * r * 2.0 * PI * if what == "round" { (1.5 + r * 0.2234) * (1.0 - PI / 4.0) } else { (1.5 + r / 3.0) * 0.5 };
+            assert!(m.is_valid() && (gone / flat - 1.0).abs() < most, "{what} {r}: {gone} and about {flat}");
+        }
+    }
+}
+
+/// Rings cut open by a narrow slit, as for a piston: their rims go all the way
+/// to it.
+#[test]
+fn rims_up_to_a_slit() {
+    let (a, b, h) = (32.5, 34.0, 2.4);
+    let op = |a: &Solid, b: &Solid, o: boolean::Op| -> Solid { boolean::combine(a.body(), b.body(), o).unwrap().body.into() };
+    let ring = op(&Solid::cylinder(b, DVec3::Z * h), &Solid::cylinder(a, DVec3::Z * h * 3.0).translate(-DVec3::Z * h), boolean::Op::Cut);
+    for w in [0.1, 0.4, 2.0] {
+        let s = op(&ring, &Solid::cube(DVec3::new(0.0, -w / 2.0, -1.0), DVec3::new(50.0, w / 2.0, 9.0)), boolean::Op::Cut);
+        for (r, inner) in [(0.5, true), (0.5, false), (1.0, true)] {
+            let at = if inner { a } else { b };
+            let rim = s.iter_edge().find(|e| e.start_point().z > 1.0 && e.end_point().z > 1.0 && (e.start_point().length_squared() - h * h - at * at).abs() < 1e-3 && e.length() > 100.0).unwrap().share();
+            // Turned about the axis, less what the slit takes: a chord of `w`.
+            let turned = |area: f64, out: f64| { let x = if inner { at + out } else { at - out }; area * (2.0 * PI * x - w) };
+            let m = s.fillet_edges(r, [&rim]).unwrap();
+            let want = turned(r * r * (1.0 - PI / 4.0), r * 0.2234);
+            assert!(m.is_valid() && (s.volume() - m.volume() - want).abs() < 1e-3 * want, "round {r} {inner} slit {w}: {} and not {want}", s.volume() - m.volume());
+            let m = s.chamfer_edges(r, [&rim]).unwrap();
+            let want = turned(r * r * 0.5, r / 3.0);
+            assert!(m.is_valid() && (s.volume() - m.volume() - want).abs() < 1e-4 * want, "chamfer {r} {inner} slit {w}: {} and not {want}", s.volume() - m.volume());
+        }
+    }
+}
+
+/// Edges round a face where a wall stands at its end: what is filled in at the
+/// wall goes first, and the outer round runs on over its end. No small flat
+/// piece stays at the corner.
+#[test]
+fn a_round_goes_on_over_a_filled_corner() {
+    // A plate 40 x 20 x 10, at its end a wall just as wide.
+    let s = Solid::from(boolean::combine(&make::block(DVec3::ZERO, DVec3::new(40.0, 20.0, 10.0)), &make::block(DVec3::new(-5.0, 0.0, 0.0), DVec3::new(0.0, 20.0, 30.0)), boolean::Op::Join).unwrap().body).clean().unwrap();
+    let top = s.iter_face().find(|f| f.center().distance(DVec3::new(20.0, 10.0, 10.0)) < 1e-6).unwrap();
+    let e: Vec<Edge> = top.iter_edge().map(|e| e.share()).filter(|e| e.start_point().x.min(e.end_point().x) < 1.0).collect();
+    assert_eq!(e.len(), 3);
+    for round in [true, false] {
+        let m = if round { s.fillet_edges(2.0, &e) } else { s.chamfer_edges(2.0, &e) }.unwrap().clean().unwrap();
+        assert!(m.is_valid());
+        let at: Vec<String> = m.iter_face().map(|f| format!("{:.3} {:.2}", f.center(), f.area())).collect();
+        assert!(!m.iter_face().any(|f| f.area() < 5.0 && f.center().distance(DVec3::new(1.0, 1.0, 10.0)) < 0.5), "{at:?}");
+        // The three, and one over each end of the fill (and where that stops).
+        assert_eq!(m.iter_face().count(), s.iter_face().count() + if round { 7 } else { 5 }, "{at:?}");
+        let k = if round { 4.0 - PI } else { 2.0 };
+        let more = m.volume() - s.volume() + k * (2.0 * 38.0 - 20.0);
+        assert!(more < 0.0 && more > -2.0 * k * 8.0, "{more}");
+    }
+}
+
+/// The edge where two equal bores meet at a right angle comes to nothing at
+/// both ends. A chamfer there goes no farther than its flat meets the bores.
+#[test]
+fn a_chamfer_that_comes_to_nothing() {
+    let bore = |d: DVec3| Solid::cylinder(14.0, d * 60.0);
+    let cut = |a: &Solid, b: &Solid| Solid::from(boolean::combine(a.body(), b.body(), boolean::Op::Cut).unwrap().body);
+    // A quarter of a block with a bore along x and one along y.
+    let s = Solid::cube(DVec3::new(0.0, 0.0, -20.0), DVec3::new(40.0, 40.0, 20.0));
+    let s = cut(&cut(&s, &bore(DVec3::X)), &bore(DVec3::Y));
+    let e: Vec<Edge> = picked(&s, &|e| e.project(DVec3::new(14.0, 14.0, 0.0)).0.distance(DVec3::new(14.0, 14.0, 0.0)) < 1e-6);
+    assert_eq!(e.len(), 1);
+    // Half of d x d x the sine of the turn, along the edge.
+    let want: f64 = (0..2000).map(|i| {
+        let at = |k: f64| { let a = k / 2000.0 * PI; DVec3::new(14.0 * a.sin(), 14.0 * a.sin(), 14.0 * a.cos()) };
+        let (p, q) = (at(i as f64), at(i as f64 + 1.0));
+        let m = (p + q) * 0.5;
+        (p - q).length() * 0.5 * DVec3::new(0.0, m.y, m.z).normalize().angle_between(DVec3::new(m.x, 0.0, m.z).normalize()).sin()
+    }).sum();
+    for d in [0.1, 0.3, 0.5, 1.0, 2.0, 3.0] {
+        let m = s.chamfer_edges(d, &e).unwrap_or_else(|e| panic!("{d}: {e}"));
+        let got = (s.volume() - m.volume()) / (d * d);
+        assert!(m.is_valid() && (got - want).abs() < want * (0.01 + 0.02 * d), "{d}: {got}, not {want}");
+    }
+}
+
+/// The rim of a cap: straight, then round the bearing, then straight again.
+/// Where they meet the two rounds go up to the line they truly share.
+#[test]
+fn a_straight_round_beside_a_bent_one() {
+    let op = |a: &Solid, b: &Solid, o: boolean::Op| Solid::from(boolean::combine(a.body(), b.body(), o).unwrap().body);
+    let s = op(&Solid::cube(DVec3::new(-28.0, 5.0, 0.0), DVec3::new(28.0, 22.5, 9.0)), &Solid::cylinder(23.0, DVec3::Z * 9.0).translate(DVec3::new(0.0, 22.5, 0.0)), boolean::Op::Join);
+    let s = op(&s, &Solid::cube(DVec3::new(-40.0, 22.5, -5.0), DVec3::new(40.0, 60.0, 20.0)), boolean::Op::Cut).clean().unwrap();
+    let e = picked(&s, &|e| e.start_point().z > 8.9 && e.end_point().z > 8.9 && e.start_point().y.min(e.end_point().y) < 22.4);
+    assert_eq!(e.len(), 5);
+    let long: f64 = e.iter().map(Edge::length).sum();
+    for (d, round) in [(0.5, true), (1.0, true), (2.0, true), (0.5, false), (1.5, false)] {
+        let m = if round { s.fillet_edges(d, &e) } else { s.chamfer_edges(d, &e) }.unwrap_or_else(|e| panic!("{d} {round}: {e}"));
+        let (got, want) = (s.volume() - m.volume(), long * d * d * if round { 1.0 - PI / 4.0 } else { 0.5 });
+        assert!(m.is_valid() && (got - want).abs() < want * 0.04 * d, "{d} {round}: {got}, not {want}");
+    }
+}
+
+/// Past its edge a round runs out over the next facet, but not into a wall
+/// that stands there (the next tooth of a wheel).
+#[test]
+fn a_round_ends_at_the_next_wall() {
+    let p = [[0.0, 0.0], [2.0, 0.0], [4.0, -0.14], [4.0, 3.0], [9.0, 3.0], [9.0, -5.0], [0.0, -5.0]].map(|p| DVec3::new(p[0], p[1], 0.0));
+    let s = Solid::extrude(&Edge::polygon(&p).unwrap(), DVec3::Z * 6.0).unwrap();
+    let e = picked(&s, &|e| mid(e).distance(DVec3::new(1.0, 0.0, 6.0)) < 1e-6);
+    let m = s.fillet_edges(0.5, &e).unwrap();
+    let less = s.volume() - m.volume();
+    let whole = (1.0 - PI / 4.0) * 0.25;
+    assert!(m.is_valid() && less > whole * 2.0 && less < whole * 4.0, "{less}");
+}
+
+/// What is put on along an edge ends with it: at a round wall that it all but
+/// runs along, in the open, and at a hole narrower than it is.
+#[test]
+fn what_is_filled_in_ends_with_its_edge() {
+    let op = |a: &Solid, b: &Solid, o: boolean::Op| Solid::from(boolean::combine(a.body(), b.body(), o).unwrap().body);
+    let v = DVec3::new;
+    let slab = Solid::cube(v(-10.0, -10.0, -20.0), v(0.0, 50.0, 40.0));
+    // A boss whose side ends in a wide arc, a little under 7 degrees off it.
+    let low = 5.0 - (3.0f64.powi(2) - 2.98f64.powi(2)).sqrt();
+    let pin = Solid::cylinder(3.0, DVec3::X * 2.0).translate(v(0.0, 12.98, 5.0));
+    let foot = op(&pin, &Solid::cube(v(-1.0, 0.0, -10.0), v(3.0, 40.0, low)), boolean::Op::Common);
+    let boss = op(&Solid::cube(v(0.0, 10.0, low), v(2.0, 30.0, 20.0)), &foot, boolean::Op::Join);
+    let s = op(&slab, &boss, boolean::Op::Join);
+    let side = picked(&s, &|e| mid(e).distance(v(0.0, 10.0, (low + 20.0) * 0.5)) < 1e-6);
+    assert_eq!(side.len(), 1);
+    let mut bad = vec![];
+    for r in [0.3, 1.0, 1.8] {
+        is(&s.fillet_edges(r, &side), &format!("round {r}"), s.volume() + (1.0 - PI / 4.0) * r * r * (20.0 - low), 1e-7, &mut bad);
+        is(&s.chamfer_edges(r, &side), &format!("slope {r}"), s.volume() + 0.5 * r * r * (20.0 - low), 1e-7, &mut bad);
+    }
+    // Into a round post, whose side it has to reach all along.
+    let floor = Solid::cube(v(-10.0, -10.0, -20.0), v(20.0, 50.0, -10.0));
+    let post = op(&op(&slab, &floor, boolean::Op::Join), &Solid::cylinder(5.0, DVec3::Z * 50.0).translate(v(0.0, 25.0, -15.0)), boolean::Op::Join);
+    let into = picked(&post, &|e| mid(e).distance(v(0.0, 5.0, -10.0)) < 1e-6);
+    assert_eq!(into.len(), 1);
+    for r in [0.5, 2.0] {
+        // Across the round, what lies between the end of the edge and the post.
+        let n = 20000;
+        let more = |h: &dyn Fn(f64) -> f64| (0..n).map(|i| { let x = r * (i as f64 + 0.5) / n as f64; h(x) * (5.0 - (25.0 - x * x).sqrt()) * r / n as f64 }).sum::<f64>();
+        is(&post.fillet_edges(r, &into), &format!("round {r} to a post"), post.volume() + (1.0 - PI / 4.0) * r * r * 30.0 + more(&|x| r - (r * r - (r - x) * (r - x)).sqrt()), 1e-7, &mut bad);
+        is(&post.chamfer_edges(r, &into), &format!("slope {r} to a post"), post.volume() + 0.5 * r * r * 30.0 + more(&|x| r - x), 1e-7, &mut bad);
+    }
+    // An angle with a hole through its corner.
+    let angle = op(&slab, &Solid::cube(v(-10.0, -10.0, -20.0), v(20.0, 50.0, -10.0)), boolean::Op::Join);
+    let holed = op(&angle, &Solid::cylinder(0.3, DVec3::Z * 60.0).translate(v(0.0, 20.0, -30.0)), boolean::Op::Cut);
+    let part = picked(&holed, &|e| mid(e).distance(v(0.0, 35.15, -10.0)) < 1e-6);
+    assert_eq!(part.len(), 1);
+    for r in [0.2, 1.0, 3.0] {
+        is(&holed.fillet_edges(r, &part), &format!("round {r} from a hole"), holed.volume() + (1.0 - PI / 4.0) * r * r * 29.7, 1e-7, &mut bad);
+        is(&holed.chamfer_edges(r, &part), &format!("slope {r} from a hole"), holed.volume() + 0.5 * r * r * 29.7, 1e-7, &mut bad);
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A hole nearer to an edge than its round is wide: the round goes over it, and
+/// takes that much less.
+#[test]
+fn a_round_over_a_hole() {
+    let mut bad = vec![];
+    let v = DVec3::new;
+    let plate = Solid::cube(DVec3::ZERO, v(60.0, 40.0, 20.0));
+    for (r, hole) in [(8.0f64, 5.0f64), (10.0, 5.0), (6.0, 3.0)] {
+        let at = v(30.0, 8.0, 0.0);
+        let s = Solid::from(boolean::combine(plate.body(), Solid::cylinder(hole, DVec3::Z * 30.0).translate(at - DVec3::Z * 5.0).body(), boolean::Op::Cut).unwrap().body);
+        let e = picked(&s, &|e| mid(e).distance(v(30.0, 0.0, 20.0)) < 1e-6);
+        assert_eq!(e.len(), 1);
+        // Across the round, over how long the hole already took it.
+        let n = 200000;
+        let gone: [f64; 2] = (0..n).map(|i| {
+            let y = r * (i as f64 + 0.5) / n as f64;
+            let w = 2.0 * (hole * hole - (y - 8.0).powi(2)).max(0.0).sqrt() * r / n as f64;
+            [(r - (r * r - (r - y).powi(2)).sqrt()) * w, (r - y) * w]
+        }).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        is(&s.fillet_edges(r, &e), &format!("round {r} over {hole}"), s.volume() - (1.0 - PI / 4.0) * r * r * 60.0 + gone[0], 1e-6, &mut bad);
+        is(&s.chamfer_edges(r, &e), &format!("slope {r} over {hole}"), s.volume() - 0.5 * r * r * 60.0 + gone[1], 1e-6, &mut bad);
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The side of a tooth whose top is round by facets, each a degree from the
+/// next: its round goes over as many of them as it needs.
+#[test]
+fn a_round_over_facets() {
+    // The top from the corner on, by facets one wide; the flank goes down.
+    let deg = std::f64::consts::PI / 180.0;
+    let mut top = vec![DVec3::ZERO];
+    for k in 0..12 {
+        let a = -(k as f64) * deg;
+        let last = top[top.len() - 1];
+        top.push(last + DVec3::new(-a.cos(), a.sin(), 0.0));
+    }
+    let end = top[top.len() - 1];
+    top.extend([DVec3::new(end.x, -20.0, 0.0), DVec3::new(0.0, -20.0, 0.0)]);
+    let s = Solid::extrude(&Edge::polygon(&top).unwrap(), DVec3::Z * 10.0).unwrap();
+    let e = picked(&s, &|e| mid(e).distance(DVec3::Z * 5.0) < 1e-6);
+    assert_eq!(e.len(), 1);
+    for r in [0.8, 1.5, 2.5] {
+        let m = s.fillet_edges(r, &e).unwrap_or_else(|e| panic!("{r}: {e}"));
+        let (got, want) = (s.volume() - m.volume(), (1.0 - PI / 4.0) * r * r * 10.0);
+        // (The top falls away a little: so much less is there to take.)
+        assert!(m.is_valid() && got < want * 1.0001 && got > want * 0.96, "{r}: {got}, not {want}");
+    }
+    // Not over a corner that shows.
+    let p = [[0.0, 0.0], [-1.0, 0.0], [-3.0, -0.4], [-3.0, -9.0], [0.0, -9.0]].map(|p| DVec3::new(p[0], p[1], 0.0));
+    let s = Solid::extrude(&Edge::polygon(&p).unwrap(), DVec3::Z * 6.0).unwrap();
+    assert!(s.fillet_edges(2.0, &picked(&s, &|e| mid(e).distance(DVec3::Z * 3.0) < 1e-6)).is_err());
+}

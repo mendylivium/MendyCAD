@@ -70,12 +70,22 @@ Make the holes with `hole {"size": "M6"}` in the parts (clearance, or `tapped: t
 
 ## Motion
 
-A motion study moves the components the mates leave free. It is kinematic: positions and speeds follow the motors and keys; springs do not push.
+A motion study moves the components the mates leave free. As an animation, the usual, it is kinematic: positions and speeds follow the motors and keys; springs do not push. With `motion_analysis` it reckons with forces (below).
 
 - `add_motor {"kind": "rotary" | "linear", "on": {"face": [x, y, z]}, "profile": "constant", "value": 60}`: RPM or mm/s. Profiles: `constant`, `distance` (`value` degrees or mm over `duration`), `oscillating` (`value` to either side, `hz`), `table` (`points` [[seconds, degrees or mm], ...]).
 - `add_spring {"a": ..., "b": ...}` draws a coil spring between two components; `run_motion` gives its length and force. `color: [r, g, b]` (0 to 1) paints it; steel if left out. A circular edge holds an end at its centre: pick the edge of a spring seat.
 - `add_motion_key {"time": 2, "mate": "Distance1", "value": 40}` sets a distance or angle mate, or a component's `position`, at a time.
 - `run_motion {"duration": 4, "times": [0, 1, 2]}` calculates the study and gives where the components are at those times. Check them against the motion you planned: a gear ratio, a stroke, a stop.
+
+### With gravity and forces
+
+`motion_analysis {"down": "-y"}` makes the study in front a motion analysis: components weigh what their materials say (give every part one first), gravity pulls, springs push, and components that no mate joins stop each other. Components without mates fall freely. Use it for "what motor do I need", "does it tip over", "how fast does it close", "how hard does it hit".
+
+- Which way is down: look at the model first. `friction`, `bounce` (0 to 1), `"gravity": 0` for none.
+- `add_force {"kind": "force" | "torque", "on": {"face": [x, y, z]}, "value": 50}` in N or N m, from `start` to `end` seconds; `keep_direction` when it does not turn with the component.
+- `add_spring` takes `stiffness` and `damping`; without damping it swings for ever.
+- `run_motion` then also returns `analysis`: motor torque and power, mate forces, contact force and speeds, with the most, when that was, and the value at each of the `times`.
+- Check it by hand: a level arm needs `mass x 9.81 x distance` of torque, a thing at rest presses with its weight. The forces can be the loads of a study (`mendy-simulation`).
 
 ## Worked example: a pin in a plate
 

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/document", "crates/kernel", "crates/kernel-types", "crates/brep", "crates/kernel-brep", "crates/engine", "crates/photo", "crates/app", "crates/meshfit", "crates/thumbnails", "plugins/gear-generator"]
+members = ["crates/document", "crates/kernel", "crates/kernel-types", "crates/brep", "crates/kernel-brep", "crates/engine", "crates/photo", "crates/app", "crates/meshfit", "crates/fea", "crates/thumbnails", "plugins/gear-generator"]
 exclude = ["vendor/cadrum", "web"]
 # `cargo run` and `cargo build` at the top: Mendy CAD (with the Gear Generator).
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.17.9"
+version = "0.18.0"
 edition = "2024"
 
 [workspace.dependencies]
@@ -24,6 +24,9 @@ opt-level = 3
 opt-level = 3
 # Our own kernel: the same.
 [profile.dev.package.mendy-brep]
+opt-level = 3
+# Simulation: solving is slow without it.
+[profile.dev.package.mendy-fea]
 opt-level = 3
 # Convert Mesh: fitting surfaces is slow without it.
 [profile.dev.package.mendy-meshfit]

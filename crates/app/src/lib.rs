@@ -62,6 +62,7 @@ mod select;
 mod side;
 mod tabs;
 mod tablet;
+mod sim;
 mod sketch_mode;
 mod sketch3d;
 mod spline_ui;
@@ -241,7 +242,7 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
     }
     let Ok(h) = q.single() else { return };
     // Analysis colors must not be tinted.
-    let plain = match &cad.eval.section {
+    let plain = !cad.sim.showing() && match &cad.eval.section {
         Some(s) => s.colors.is_empty(),
         None => cad.eval.tri_colors.is_empty() && cad.tint.is_empty(),
     };

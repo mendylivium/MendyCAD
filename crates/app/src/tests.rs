@@ -4038,3 +4038,92 @@ fn one_body_exported() {
     assert!((0..n * 3).all(|k| { let x = number(84 + (k / 3) * 50 + 12 + (k % 3) * 12); (49.99..=60.01).contains(&x) }));
     assert!(write(Format::ThreeMf, Some(&bodies)).len() < write(Format::ThreeMf, None).len());
 }
+
+/// A study as the user makes it: faces clicked into a fixture and a load,
+/// solved, shown, and old once the part is not the same.
+#[test] fn simulation_study() {
+    use crate::sim::{self, Field, Found};
+    use mendy_document::simulation::*;
+    let ctx = bevy_egui::egui::Context::default();
+    let wait = |r: &mut Rig| {
+        let mut n = 0;
+        while r.cad().sim.busy() && n < 60_000 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            sim::frame(&ctx, r.cad());
+            n += 1;
+        }
+        assert_eq!(r.cad().sim.error, None);
+    };
+    let mut r = Rig::new();
+    r.block();
+    let end = |r: &mut Rig, x: f64| {
+        let f = r.cad().out.faces.iter().position(|f| f.planar && (f.center.x - x).abs() < 1e-6).unwrap();
+        r.cad().selection = vec![Sel::Face(f)];
+        sim::frame(&ctx, r.cad());
+    };
+    sim::new_study(r.cad(), StudyKind::Static);
+    sim::run(r.cad(), false);
+    assert!(r.cad().sim.error.as_ref().unwrap().contains("material"));
+    r.cad().doc.material = Some("Plain Carbon Steel".into());
+    sim::start(r.cad(), What::Fixed);
+    // Nothing picked: it stays open and says so.
+    sim::accept(r.cad());
+    assert!(r.cad().sim.edit.as_ref().unwrap().error.is_some());
+    end(&mut r, -20.0);
+    assert_eq!(sim::lit(r.cad()).len(), 1);
+    // Clicked again: out again.
+    end(&mut r, -20.0);
+    assert!(sim::lit(r.cad()).is_empty());
+    end(&mut r, -20.0);
+    sim::accept(r.cad());
+    sim::start(r.cad(), What::Force { newtons: 800.0, toward: Toward::X, reverse: false, each: false });
+    end(&mut r, 20.0);
+    sim::accept(r.cad());
+    assert_eq!(r.cad().doc.studies[0].items.len(), 2);
+    sim::run(r.cad(), false);
+    wait(&mut r);
+    assert!(sim::fresh(r.cad()) && r.cad().sim.field == Some(Field::Mises));
+    let o = r.cad().sim.outcome.clone().unwrap();
+    let Found::Static(a) = &o.found else { panic!() };
+    assert!((a.reactions[0].x + 800.0).abs() < 0.5, "{:?}", a.reactions);
+    // 800 N over 200 mm2, 40 mm long.
+    let far = a.moves[0].iter().map(|u| u.x).fold(0.0, f64::max);
+    let want = 800.0 / 200.0 * 40.0 / (mechanics("Plain Carbon Steel").unwrap().elastic * 1e3);
+    assert!((far / want - 1.0).abs() < 0.03, "{far} {want}");
+    assert!(o.says[0].starts_with("It holds"), "{:?}", o.says);
+    assert!(sim::model(r.cad()).is_some() && sim::lines(r.cad()).is_some_and(|l| l.len() > 12));
+    // Loads that come and go: endless at 4 MPa, not at a hundred times that.
+    r.cad().doc.studies[0].fatigue = Some(Fatigue { reversed: true, finish: 2 });
+    for (n, lasts) in [(800.0, true), (30_000.0, false)] {
+        r.cad().doc.studies[0].items[1].what = What::Force { newtons: n, toward: Toward::X, reverse: false, each: false };
+        sim::run(r.cad(), false);
+        wait(&mut r);
+        let o = r.cad().sim.outcome.clone().unwrap();
+        println!("{:?}", o.says);
+        assert_eq!(o.says.last().unwrap().contains("for ever"), lasts, "{:?}", o.says);
+        r.cad().sim.show(Field::Life);
+        assert!(sim::model(r.cad()).is_some());
+    }
+    // Written with the part, and read again.
+    let back = Document::from_json(&r.cad().doc.to_json()).unwrap();
+    assert_eq!(back.studies, r.cad().doc.studies);
+    // Another load: what was found is old.
+    r.cad().doc.studies[0].items[1].what = What::Force { newtons: 9.0, toward: Toward::X, reverse: false, each: false };
+    assert!(!sim::fresh(r.cad()));
+    for (k, w) in [(StudyKind::Frequency, None), (StudyKind::Buckling, Some(What::Force { newtons: 800.0, toward: Toward::X, reverse: true, each: false })), (StudyKind::Thermal, Some(What::Convection { w_m2k: 10.0, air: 25.0 }))] {
+        sim::new_study(r.cad(), k);
+        sim::start(r.cad(), if k == StudyKind::Thermal { What::Temperature { celsius: 100.0 } } else { What::Fixed });
+        end(&mut r, -20.0);
+        sim::accept(r.cad());
+        if let Some(w) = w {
+            sim::start(r.cad(), w);
+            end(&mut r, 20.0);
+            sim::accept(r.cad());
+        }
+        sim::run(r.cad(), false);
+        wait(&mut r);
+        let o = r.cad().sim.outcome.clone().unwrap();
+        println!("{k:?}: {:?} {:?}", o.says, o.notes);
+        assert!(sim::model(r.cad()).is_some());
+    }
+}

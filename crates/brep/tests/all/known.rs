@@ -30,7 +30,7 @@ fn v(x: f64, y: f64, z: f64) -> DVec3 {
 fn op(a: &Solid, b: &Solid, o: Op) -> Result<Solid, Error> {
     combine(a.body(), b.body(), o).map(|m| m.body.into()).map_err(Error::Boolean)
 }
-fn cut(a: &Solid, b: &Solid) -> Result<Solid, Error> {
+pub fn cut(a: &Solid, b: &Solid) -> Result<Solid, Error> {
     op(a, b, Op::Cut)
 }
 fn rod(r: f64, h: f64) -> Solid {
@@ -260,6 +260,25 @@ fn all_along_a_coil() {
     assert!(flat.volume() > 8.9 * turn && flat.volume() < 9.1 * turn, "{} of {turn}", flat.volume());
 }
 
+/// A thread down a boss and on into the larger part under it: a crescent
+/// hardly wider than a hair is cut from the face the boss stands on.
+#[test]
+fn a_thread_past_the_foot_of_a_boss() {
+    for (r, big, high, pitch, long, gone) in [(2.75, 7.25, 1.0, 0.5, 2.5, 6.1643), (5.0, 7.0, 3.0, 1.0, 5.0, 41.9816)] {
+        for lift in [0.0, 24.25] {
+            let at = DVec3::Z * lift;
+            let s = op(&rod(r, high + 1.0).translate(at - DVec3::Z), &rod(big, 40.0).translate(at - DVec3::Z * 40.0), Op::Join).unwrap();
+            let helix = [Edge::helix(r, pitch, long + pitch, -DVec3::Z, DVec3::X).unwrap().translate(at + DVec3::Z * (high + pitch))];
+            let c = at + v(r, 0.0, high + pitch);
+            let k = [c + v(pitch * 0.1, 0.0, -pitch * 0.46), c - v(pitch * 0.6134, 0.0, 0.0), c + v(pitch * 0.1, 0.0, pitch * 0.46)];
+            let tooth: Vec<Edge> = (0..3).map(|i| Edge::line(k[i], k[(i + 1) % 3]).unwrap()).collect();
+            let cut = Solid::sweep(&tooth, &helix, ProfileOrient::Up(-DVec3::Z)).unwrap();
+            let m = op(&s, &cut, Op::Cut).unwrap();
+            assert!(m.is_valid() && (s.volume() - m.volume() - gone).abs() < 2e-3 * gone, "{r} at {lift}: {}", s.volume() - m.volume());
+        }
+    }
+}
+
 #[test]
 fn surfaces_made_solid() {
     let plane = Solid::surf_planar(&poly(&[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 10.0, 0.0], [0.0, 10.0, 0.0]])).unwrap().remove(0);
@@ -316,4 +335,22 @@ fn axes_point_as_in_opencascade() {
     let mut cones: Vec<(f64, f64)> = s.iter_face().filter_map(|f| f.surface()).filter(|s| matches!(s.kind, SurfaceKind::Cone { .. })).map(|s| (s.origin.z.round(), s.axis_z.z.round())).collect();
     cones.sort_by(|a, b| a.0.total_cmp(&b.0));
     assert_eq!(cones, [(1.0, -1.0), (19.0, 1.0)]);
+}
+
+/// Two equal holes that cross right at the face of a plate: both leave it
+/// through one and the same ellipse. What both take is counted once: half of
+/// 16/3 r³ / sin, with the angle between them.
+#[test]
+fn two_holes_out_of_one_mouth() {
+    let (r, high) = (1.6, 6.0);
+    let plate = Solid::cube(v(-12.0, -22.0, 0.0), v(12.0, 22.0, high));
+    for lean in [20.0_f64, 45.0, 54.0, 65.0] {
+        for turn in [0.0_f64, 37.0, 90.0] {
+            let a = lean.to_radians();
+            let hole = |s: f64| rod(r, 80.0).translate(DVec3::Z * -40.0).rotate(DVec3::ZERO, DVec3::Z, turn.to_radians()).rotate(DVec3::ZERO, DVec3::X, a * s);
+            let m = cut(&cut(&plate, &hole(1.0)).unwrap(), &hole(-1.0)).unwrap();
+            let gone = 2.0 * PI * r * r * high / a.cos() - 8.0 / 3.0 * r.powi(3) / (2.0 * a).sin();
+            assert!(m.is_valid() && (plate.volume() - m.volume() - gone).abs() < 1e-5 * gone, "{lean} {turn}: {}", plate.volume() - m.volume());
+        }
+    }
 }

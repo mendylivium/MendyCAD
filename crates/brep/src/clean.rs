@@ -7,7 +7,7 @@ use crate::math::*;
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::DVec3;
-use std::collections::{HashMap, HashSet};
+use crate::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn find(r: &mut [usize], mut i: usize) -> usize {
@@ -29,7 +29,7 @@ fn look(f: &F) -> Vec<DVec3> {
 }
 
 /// Can two faces that share an edge be one?
-fn one(f: &F, g: &F) -> bool {
+pub fn one(f: &F, g: &F) -> bool {
     if Arc::ptr_eq(f, g) {
         return true;
     }
@@ -57,7 +57,7 @@ pub fn clean_if(b: &Body, may: &dyn Fn(&F, &F) -> bool) -> (Body, Vec<[u64; 2]>)
     let mut root: Vec<usize> = (0..n).collect();
     let mut keys: Vec<(&*const Edg, &Vec<(usize, usize, usize)>)> = uses.iter().collect();
     keys.sort_by_key(|k| k.1[0]);
-    let mut slit: HashSet<*const Edg> = HashSet::new();
+    let mut slit: HashSet<*const Edg> = HashSet::default();
     for (e, u) in &keys {
         if u.len() != 2 || b.co(u[0]).fwd == b.co(u[1]).fwd {
             continue;
@@ -72,7 +72,7 @@ pub fn clean_if(b: &Body, may: &dyn Fn(&F, &F) -> bool) -> (Body, Vec<[u64; 2]>)
             root[x.max(y)] = x.min(y);
         }
     }
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
     for i in 0..n {
         groups.entry(find(&mut root, i)).or_default().push(i);
     }
@@ -98,10 +98,14 @@ pub fn clean_if(b: &Body, may: &dyn Fn(&F, &F) -> bool) -> (Body, Vec<[u64; 2]>)
         }
     }
     let b = Body::new(faces);
-    let (b, renamed) = edges(&b);
-    for f in &mut from {
-        if let Some(k) = renamed.get(&f[0]) {
-            f[0] = *k;
+    let mut b = b;
+    for bits in [false, true] {
+        let (c, renamed) = edges(&b, bits);
+        b = c;
+        for f in &mut from {
+            if let Some(k) = renamed.get(&f[0]) {
+                f[0] = *k;
+            }
         }
     }
     (b, from)
@@ -126,10 +130,42 @@ fn goes_on(a: &Edg, b: &Edg, at: DVec3) -> bool {
     }
 }
 
-fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
+/// Is it one line or arc that lies in bits, each a curve of its own? (Where two
+/// faces lie in each other but for the last digits, they part and meet all
+/// along, and leave their common edge so.)
+fn bits_of_one(run: &[(usize, bool)], es: &[E], v0: &V, v1: &V) -> Option<E> {
+    if Arc::ptr_eq(v0, v1) {
+        return None;
+    }
+    let on = |i: usize, d: bool, t: f64| es[i].c.p(es[i].a + (es[i].b - es[i].a) * if d { t } else { 1.0 - t });
+    let p: Vec<DVec3> = run.iter().flat_map(|&(i, d)| [0.0, 0.25, 0.5, 0.75].map(|t| on(i, d, t))).collect();
+    let l = line_edge(v0, v1);
+    if p.iter().all(|p| l.near(*p).1 < TOL) {
+        return Some(l);
+    }
+    let whole = run.iter().map(|x| es[x.0].length()).sum::<f64>();
+    let (mut at, mut mid) = (0.0, None);
+    for &(i, d) in run {
+        let n = es[i].length();
+        if at + n >= whole * 0.5 {
+            mid = Some(on(i, d, ((whole * 0.5 - at) / n).clamp(0.0, 1.0)));
+            break;
+        }
+        at += n;
+    }
+    let (f, r) = crate::moved::circle(v0.p, mid?, v1.p)?;
+    let e = edge(Curve::Circle { f, r }, 0.0, f.angle(v1.p).rem_euclid(TAU), v0.clone(), v1.clone());
+    ((e.length() - whole).abs() < 1e-3 * whole + TOL && p.iter().all(|p| e.near(*p).1 < ON)).then_some(e)
+}
+
+/// `bits`: only what is to go through `bits_of_one`.
+pub(crate) fn edges(b: &Body, bits: bool) -> (Body, HashMap<u64, u64>) {
     // The edges at each point; only those between the same faces join.
     let es = b.edges();
-    let mut at: HashMap<*const Vert, Vec<usize>> = HashMap::new();
+    if bits && es.iter().filter(|e| e.length() < 0.02).count() < 2 {
+        return (b.clone(), HashMap::default());
+    }
+    let mut at: HashMap<*const Vert, Vec<usize>> = HashMap::default();
     for (i, e) in es.iter().enumerate() {
         at.entry(Arc::as_ptr(&e.v[0])).or_default().push(i);
         if !e.closed() {
@@ -142,21 +178,21 @@ fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
         v.sort();
         v
     };
-    let mut joins: HashMap<*const Vert, (usize, usize)> = HashMap::new();
+    let mut joins: HashMap<*const Vert, (usize, usize)> = HashMap::default();
     for (v, l) in &at {
         if let [i, j] = l[..] {
             let (e, f) = (&es[i], &es[j]);
-            if faces_of(e) == faces_of(f) && goes_on(e, f, end_point(e, *v)) {
+            if (if bits { smooth(e, f, *v) } else { goes_on(e, f, end_point(e, *v)) }) && faces_of(e) == faces_of(f) {
                 joins.insert(*v, (i, j));
             }
         }
     }
     if joins.is_empty() {
-        return (b.clone(), HashMap::new());
+        return (b.clone(), HashMap::default());
     }
     // Chains of edges, each one way along the first.
-    let mut done: HashSet<usize> = HashSet::new();
-    let mut new: HashMap<*const Edg, Option<(E, bool)>> = HashMap::new();
+    let mut done: HashSet<usize> = HashSet::default();
+    let mut new: HashMap<*const Edg, Option<(E, bool)>> = HashMap::default();
     for s in 0..es.len() {
         if done.contains(&s) || es[s].closed() || !es[s].v.iter().any(|v| joins.contains_key(&Arc::as_ptr(v))) {
             continue;
@@ -176,7 +212,7 @@ fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
                 if forward { run.push((k, d)) } else { run.insert(0, (k, d)) }
             }
         }
-        if run.len() < 2 {
+        if run.len() < if bits { 4 } else { 2 } {
             continue;
         }
         let first = &es[run[0].0];
@@ -184,6 +220,10 @@ fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
         let last = run[run.len() - 1];
         let v1 = es[last.0].v[last.1 as usize].clone();
         let e = match &first.c {
+            _ if bits => match bits_of_one(&run, &es, &v0, &v1) {
+                Some(e) => e,
+                None => continue,
+            },
             Curve::Line { .. } => line_edge(&v0, &v1),
             Curve::Circle { .. } | Curve::Ellipse { .. } => {
                 let whole: f64 = run.iter().map(|(i, _)| es[*i].b - es[*i].a).sum();
@@ -201,12 +241,12 @@ fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
             }
             _ => continue,
         };
-        let along = run[0].1 || matches!(first.c, Curve::Line { .. });
+        let along = bits || run[0].1 || matches!(first.c, Curve::Line { .. });
         for (n, (i, d)) in run.iter().enumerate() {
             new.insert(Arc::as_ptr(&es[*i]), (n == 0).then(|| (e.clone(), *d == along)));
         }
     }
-    let mut renamed = HashMap::new();
+    let mut renamed = HashMap::default();
     let faces = b
         .faces
         .iter()
@@ -233,6 +273,12 @@ fn edges(b: &Body) -> (Body, HashMap<u64, u64>) {
         })
         .collect();
     (Body::new(faces), renamed)
+}
+
+/// Do two edges, one of them tiny, go on in each other there?
+fn smooth(e: &E, f: &E, v: *const Vert) -> bool {
+    let away = |g: &E| if Arc::as_ptr(&g.v[0]) == v { g.c.tangent(g.a) } else { -g.c.tangent(g.b) };
+    e.length().min(f.length()) < 0.02 && away(e).normalize_or_zero().dot(away(f).normalize_or_zero()) < -0.9
 }
 
 /// The point of an edge's end that is this vertex.

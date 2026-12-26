@@ -8,7 +8,7 @@ use crate::nurbs::{Sheet, Spline};
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::DVec3;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::io::{Read, Write};
 use std::sync::Arc;
 
@@ -173,7 +173,7 @@ impl In<'_> {
                 }
                 let mut s = Sheet::new(n[0], n[1], ku, kv, cps, w);
                 (s.closed_u, s.closed_v) = (n[4] != 0, n[5] != 0);
-                Surf::Sheet(s)
+                Surf::Sheet(s.into())
             }
             _ => return None,
         })

@@ -141,3 +141,50 @@ fn step_from_elsewhere() {
         assert!(Solid::read_step(&mut bad.as_bytes()).is_err(), "{bad}");
     }
 }
+
+/// One solid in two pieces, each with an empty room in it.
+#[test]
+fn pieces_with_rooms_in_them() {
+    let room = |x: f64| { let c = |a: f64, b: f64| Solid::cube(DVec3::new(x + a, a, a), DVec3::new(x + b, b, b)); (&(&c(0.0, 10.0) - &c(2.0, 4.0)).build().unwrap() - &c(5.0, 8.0)).build().unwrap() };
+    let both = mendy_brep::boolean::combine(room(0.0).body(), room(20.0).body(), mendy_brep::boolean::Op::Join).unwrap().body;
+    let s = Solid::new(both);
+    let mut w = vec![];
+    Solid::write_step([&s], &mut w).unwrap();
+    let v = Solid::read_step(&mut &w[..]).unwrap();
+    assert_eq!(v.len(), 2);
+    for x in &v {
+        assert!(x.is_valid() && (x.volume() - (1000.0 - 8.0 - 27.0)).abs() < 1e-6, "{}", x.volume());
+    }
+}
+
+/// A round hole in two halves, each written as a spline that is round only
+/// nearly, as some programs do: both are the one round face they are meant as.
+#[test]
+fn nearly_round_splines_are_round() {
+    use mendy_brep::{nurbs::*, plain, surf::Surf};
+    let half = |from: f64, z: f64| -> Sheet {
+        let n = 25;
+        let ts: Vec<f64> = (0..=n).map(|i| i as f64 / n as f64).collect();
+        let row = |z: f64| {
+            let p: Vec<DVec3> = ts.iter().map(|t| { let a = from + std::f64::consts::PI * t; DVec3::new(200.0 + 25.0 * a.cos(), 100.0 + 25.0 * a.sin(), z) }).collect();
+            let d: Vec<DVec3> = ts.iter().map(|t| { let a = from + std::f64::consts::PI * t; DVec3::new(-a.sin(), a.cos(), 0.0) * (25.0 * std::f64::consts::PI) }).collect();
+            Spline::hermite(&ts, &p, &d)
+        };
+        Sheet::skinned(&[row(z), row(z + 60.0)], &[0.0, 1.0], false, false).unwrap()
+    };
+    let (one, two) = (half(0.3, 0.0), half(0.3 + std::f64::consts::PI, 17.0));
+    let (s, _) = plain::plain(&one).expect("it is round");
+    assert!(matches!(&s, Surf::Cylinder { f, r } if *r == 25.0 && f.o.truncate().distance(glam::DVec2::new(200.0, 100.0)) < 1e-12 && f.z.z.abs() == 1.0), "{s:?}");
+    let (t, _) = plain::plain_like(&two, &[s.clone()]).expect("so is the other half");
+    assert_eq!(format!("{s:?}"), format!("{t:?}"));
+    // Not one that is oval by a hundredth.
+    let mut oval = one.clone();
+    oval.cps.iter_mut().for_each(|p| p.x = 200.0 + (p.x - 200.0) * 1.0004);
+    assert!(plain::plain(&oval).is_none());
+    // Nor one all but flat that bends less one way than the other: it is no
+    // ball of twelve metres, though it strays from one by little.
+    let ts: Vec<f64> = (0..=4).map(|i| i as f64 * 2.0).collect();
+    let row = |y: f64| Spline::hermite(&ts, &ts.iter().map(|x| DVec3::new(*x, y, x * x / 24000.0 + y * y / 27000.0)).collect::<Vec<_>>(), &ts.iter().map(|x| DVec3::new(1.0, 0.0, x / 12000.0)).collect::<Vec<_>>());
+    let dish = Sheet::skinned(&ts.iter().map(|y| row(*y)).collect::<Vec<_>>(), &ts, false, false).unwrap();
+    assert!(plain::plain(&dish).is_none(), "{:?}", plain::plain(&dish));
+}

@@ -60,6 +60,19 @@ Motors, springs and keys over time, played in the window and saved as video.
 
 ![A rotary engine turning](docs/images/motion.webp)
 
+As a Motion Analysis the parts have weight too: gravity, forces, springs with
+damping, and parts that hit and rub against each other, with plots of what the
+motors and mates bear.
+
+### Simulation
+
+The Simulation tab answers what a part or an assembly bears before it is made: stress
+and factor of safety, vibration, buckling, temperatures, fatigue, a fall on the
+floor, the push of the wind, and how it can be made lighter. The answer comes in
+plain words beside the colored model. It is a guide for design, not a certificate.
+
+![Air flowing around a bar](docs/images/simulation.webp)
+
 ### Drawings
 
 Standard, section and detail views come from the model and follow it. Drag
@@ -90,8 +103,8 @@ your Claude subscription through Claude Code, or with your own API key.
 ### AI skills and access
 
 A built-in MCP server lets Claude Code, Claude Desktop, Cursor and other AI
-programs work in the open window, if you allow it. Eight skills teach them how
-to model, change, check, assemble, draw, bend sheet metal and print with
+programs work in the open window, if you allow it. Nine skills teach them how
+to model, change, check, assemble, simulate, draw, bend sheet metal and print with
 Mendy CAD (Help → AI Skills). The skills are in [`skills`](skills).
 
 ![The skills in the AI Access window](docs/images/skills.webp)
@@ -122,7 +135,8 @@ were built through the MCP commands by the programs in
 | **Evaluate** | Measure, mass properties, section view (hatched, with the part cut away faintly in sight), interference and clearance, geometry check, draft and thickness analysis, zebra stripes and curvature, compare documents |
 | **Assemblies** | Insert parts, drag and rotate them, Move and Rotate Component; rigid or flexible subassemblies; coincident, parallel, perpendicular, tangent, concentric, lock, distance, angle, width, gear, cam, screw, rack and pinion, hinge and slot mates, with limits; linear, circular and feature, sketch, curve or chain driven component patterns; mirrored components (also opposite hand); edit a part among its neighbours; replace components, Pack and Go; Save Bodies; exploded view, interference, drawings with a bill of materials |
 | **Hardware** | ISO and inch screws, nuts, washers, pins and bearings; drag them into holes, or let Smart Fasteners fill every hole |
-| **Motion studies** | Rotary and linear motors (constant speed, distance, oscillating, data points), also relative to another component; springs; keys over time for positions, distance and angle mates, appearance, exploded view and camera; Autokey; animation wizard; video (MP4, needs ffmpeg), animated GIF or pictures. No gravity or contact yet: the mates decide what moves |
+| **Motion studies** | Rotary and linear motors (constant speed, distance, oscillating, data points), also relative to another component; springs; keys over time for positions, distance and angle mates, appearance, exploded view and camera; Autokey; animation wizard; video (MP4, needs ffmpeg), animated GIF or pictures. Motion Analysis: gravity, forces and torques, springs with damping, contact with friction and bounce; plots of motor torque and power, mate and contact forces, speeds and energy |
+| **Simulation** | Static stress (displacement, factor of safety, animated bending), fatigue life, frequency, buckling, thermal, drop test, airflow (drag, pressure, flow lines) and topology (less material, saved as STL); fixtures, forces, pressure, torque, bearing loads, gravity, spin and heat; assemblies that are bonded, in contact with friction, or bolted |
 | **Drawings** | Standard, projected, auxiliary, section, detail, broken-out, broken, cropped and exploded views, of the open model or any other; View Palette; dimensions that can drive the part; notes, balloons, hole callouts, geometric tolerances, surface finish and weld symbols; hole, revision, body and cut list tables; title block, several sheets |
 | **Appearance** | A library of appearances (metal, plastic, wood, glass, textures) for parts, bodies, features and faces, dragged onto the model or picked; decals, scenes with lights and reflections; shaded, hidden lines removed or visible, wireframe |
 | **Render** | Final Render: a path tracer with a floor, shadows, reflections and denoising; saved as PNG |
@@ -145,8 +159,8 @@ Freeform pushes a face at points and leaves its edges where they are. A sheet me
 body that is mirrored joins its mirror image in the flat pattern only where their
 first panels meet. A part for the forming tool must have one body that can be made
 thicker by the sheet, so round its edges. Scale is the same in all directions.
-Motion studies have no gravity, forces or contact. IGES files are not read or
-written.
+A simulation takes materials as springy: it tells when they yield, not what happens
+after. IGES files are not read or written.
 
 ## Install
 
@@ -227,15 +241,18 @@ The application is written in Rust: the interface, the sketch constraint solver,
 the parametric document and the feature logic. The exact solid geometry
 underneath comes from OpenCASCADE, an open-source C++ kernel.
 
-mendy-brep, a modelling kernel of our own in plain Rust, is still being worked
-on and not in the released program.
+mendy-brep, a modelling kernel of our own in plain Rust, is in the desktop
+version as an experiment: choose it under Tools ▸ Options ▸ General ▸ Modeling
+kernel. Some shapes can still come out wrong with it, and what it cannot build is
+built by OpenCASCADE. The browser version has OpenCASCADE alone.
 
 | Part | Role |
 |---|---|
 | [`crates/document`](crates/document) | Pure Rust model: sketches, constraint solver, equations, features |
-| [`crates/brep`](crates/brep) | mendy-brep, our own modelling kernel, still being worked on; also by itself in [mendylivium/mendy-brep](https://github.com/mendylivium/mendy-brep) |
+| [`crates/brep`](crates/brep) | mendy-brep, our own modelling kernel (experimental); also by itself in [mendylivium/mendy-brep](https://github.com/mendylivium/mendy-brep) |
 | [`crates/kernel`](crates/kernel) | Rebuilds the features into solids, on OpenCASCADE |
 | [`crates/kernel-brep`](crates/kernel-brep), [`crates/engine`](crates/engine) | The same on mendy-brep, and which of the two the application uses |
+| [`crates/fea`](crates/fea) | Simulation: the mesher and the solvers |
 | [`crates/app`](crates/app) | User interface and 3D view |
 | [`vendor/cadrum`](vendor/cadrum) | Rust bindings to OpenCASCADE, with small additions in Rust and C++ |
 
@@ -243,11 +260,10 @@ Built on [Bevy](https://bevyengine.org), [egui](https://github.com/emilk/egui),
 [cadrum](https://github.com/lzpel/cadrum) and
 [OpenCASCADE](https://dev.opencascade.org).
 
-To try mendy-brep, build it in as well (`--features own`; then choose it under
-Tools ▸ Options ▸ General ▸ Modeling kernel), or alone, without OpenCASCADE:
+To build with mendy-brep alone, without OpenCASCADE and its C++:
 
 ```bash
-cargo run --release --no-default-features --features printing,own
+cargo run --release --no-default-features --features own
 ```
 
 ## Website

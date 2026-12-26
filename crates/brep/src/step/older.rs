@@ -229,7 +229,8 @@ impl<'a> Bytes<'a> {
                 }
                 let at: Vec<usize> = iu.iter().flat_map(|i| iv.iter().map(move |j| i * nv + j)).collect();
                 let w = even(at.iter().filter_map(|i| w.get(*i).copied()).collect());
-                Sf::Own(Surf::Sheet(held(du, dv, ku, kv, at.iter().map(|i| cps[*i]).collect(), w)), false)
+                let (s, turned) = super::laid(held(du, dv, ku, kv, at.iter().map(|i| cps[*i]).collect(), w));
+                Sf::Own(s, turned)
             }
             10 if deep < 8 => {
                 self.fs(4)?;
@@ -649,12 +650,12 @@ pub(crate) fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
             _ => {}
         }
     }
-    let none = In { all: HashMap::new(), len: 1.0, ang: 1.0, vs: HashMap::new(), es: HashMap::new(), curves: HashMap::new(), known: HashMap::new() };
-    let mut p = Put { x: none, n: 0, known: HashMap::new(), places: vec![] };
+    let none = In { all: HashMap::default(), len: 1.0, ang: 1.0, vs: HashMap::default(), es: HashMap::default(), curves: HashMap::default(), plain: HashMap::default(), rounds: vec![], known: HashMap::default() };
+    let mut p = Put { x: none, n: 0, known: HashMap::default(), places: vec![] };
     let mut made: Vec<(Body, HashMap<u64, u64>, Vec<u64>)> = vec![];
     for (s, at, turned) in solids {
         let t = after(&all.places[s.2], &at);
-        let (mut faces, mut from, mut ids) = (vec![], HashMap::new(), vec![]);
+        let (mut faces, mut from, mut ids) = (vec![], HashMap::default(), vec![]);
         let mut big = 0.0f64;
         for h in all.shapes[s.1].of.iter().filter(|h| all.shapes[h.1].kind == 3) {
             let u = after(&all.places[h.2], &t);
@@ -678,7 +679,7 @@ pub(crate) fn read(bytes: &[u8]) -> Res<Vec<Solid>> {
         made.push((b, from, ids));
     }
     // After them, which colors: first of the solids, then of their faces.
-    let mut color: HashMap<usize, Color> = HashMap::new();
+    let mut color: HashMap<usize, Color> = HashMap::default();
     if let Some(n) = b.take(4).filter(|m| *m == b"CDCL").and_then(|_| b.count(16)) {
         for _ in 0..n {
             let (Some(i), Some(c)) = (b.i(), b.take(12)) else { break };

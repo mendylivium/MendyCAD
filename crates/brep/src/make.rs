@@ -6,7 +6,7 @@ use crate::nurbs::Sheet;
 use crate::surf::Surf;
 use crate::topo::*;
 use glam::DVec3;
-use std::collections::HashMap;
+use crate::hash::HashMap;
 use std::sync::Arc;
 
 pub type Res<T> = Result<T, String>;
@@ -47,7 +47,7 @@ pub fn cone(f: Frame, r1: f64, r2: f64, h: f64) -> Body {
 pub fn block(lo: DVec3, hi: DVec3) -> Body {
     let b = Bbox { lo, hi };
     let v = b.corners().map(vert);
-    let mut es: HashMap<(usize, usize), E> = HashMap::new();
+    let mut es: HashMap<(usize, usize), E> = HashMap::default();
     let quads = [([0, 2, 3, 1], -DVec3::Z), ([4, 5, 7, 6], DVec3::Z), ([0, 1, 5, 4], -DVec3::Y), ([2, 6, 7, 3], DVec3::Y), ([0, 4, 6, 2], -DVec3::X), ([1, 3, 7, 5], DVec3::X)];
     let faces = quads
         .iter()
@@ -153,6 +153,39 @@ pub fn chains(pieces: &[Piece], tol: f64) -> Vec<(Loop, bool)> {
     out
 }
 
+/// The same where they bound a face: every loop goes through a point once at
+/// the most, and those that touch in one share it (a hole whose edge touches
+/// the outline is a loop of its own, whichever way its curve runs). None if
+/// one is open.
+pub fn rings(pieces: &[Piece], tol: f64) -> Option<Vec<Loop>> {
+    let mut vs: Vec<V> = vec![];
+    let mut at = |p: DVec3| vs.iter().position(|v| v.p.distance(p) <= tol).unwrap_or_else(|| { vs.push(vert(p)); vs.len() - 1 });
+    let mut left: Vec<(&Piece, [usize; 2])> = pieces.iter().map(|x| (x, x.ends().map(&mut at))).collect();
+    let mut out = vec![];
+    while !left.is_empty() {
+        let first = left.remove(0);
+        let mut nodes = vec![first.1[0], first.1[1]];
+        let mut run = vec![(first, true)];
+        while let Some(end) = nodes.last().copied() {
+            if let Some(j) = nodes[..nodes.len() - 1].iter().position(|n| *n == end) {
+                nodes.truncate(j + 1);
+                let l = run.split_off(j).into_iter().map(|((x, [p, q]), fwd)| Co { e: edge(x.c.clone(), x.a, x.b, vs[p].clone(), vs[q].clone()), fwd });
+                out.push(l.collect());
+                if run.is_empty() {
+                    break;
+                }
+                continue;
+            }
+            // The next one in the list if it fits, else any.
+            let next = left.remove(left.iter().position(|x| x.1.contains(&end))?);
+            let fwd = next.1[0] == end;
+            nodes.push(next.1[fwd as usize]);
+            run.push((next, fwd));
+        }
+    }
+    Some(out)
+}
+
 /// The plane some curves lie in, its normal either way.
 pub fn plane_of(cos: &[&Co]) -> Option<Frame> {
     let mut p = vec![];
@@ -200,6 +233,29 @@ pub fn loop_area(l: &Loop, n: DVec3) -> f64 {
     s * 0.5
 }
 
+/// Where edges of the loops cross or touch other than at the corners they
+/// share, if they do anywhere: a profile so drawn is no face.
+fn crossing_itself(loops: &[&Loop]) -> Option<DVec3> {
+    let es: Vec<&E> = loops.iter().flat_map(|l| l.iter().map(|c| &c.e)).collect();
+    let boxes: Vec<Bbox> = es.iter().map(|e| e.bbox().grow(ON)).collect();
+    for i in 0..es.len() {
+        for j in i + 1..es.len() {
+            if !boxes[i].touches(&boxes[j]) {
+                continue;
+            }
+            for (s, _) in crate::boolean::crossings(es[i], es[j], ON) {
+                let p = es[i].c.p(s);
+                // (At a corner of both: where they join.)
+                let corner = |e: &E| e.v.iter().any(|v| v.p.distance(p) < 1e-5);
+                if !(corner(es[i]) && corner(es[j])) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn back(l: &Loop) -> Loop {
     l.iter().rev().map(Co::back).collect()
 }
@@ -216,6 +272,9 @@ pub fn flat_faces(loops: Vec<Loop>, f: &Frame) -> Res<Vec<F>> {
         .collect();
     if l.iter().any(|x| x.0 < 1e-12) {
         return Err("a loop encloses nothing".into());
+    }
+    if let Some(p) = crossing_itself(&l.iter().map(|x| &x.1).collect::<Vec<_>>()) {
+        return Err(format!("the profile crosses itself at {:.4} {:.4} {:.4}", p.x, p.y, p.z));
     }
     l.sort_by(|a, b| b.0.total_cmp(&a.0));
     let s = Surf::Plane { f: *f };
@@ -259,7 +318,7 @@ pub fn moved_surface(c: &Curve, a: f64, b: f64, d: DVec3, l: f64) -> (Surf, bool
             // Going round with z = d, outward is tangent x d.
             (Surf::Cylinder { f: Frame::with_x(f.o, z, f.x), r: *r }, f.z.dot(d) < 0.0)
         }
-        _ => (Surf::Sheet(Sheet::extruded(&c.spline(a, b), d * l)), false),
+        _ => (Surf::Sheet(Sheet::extruded(&c.spline(a, b), d * l).into()), false),
     }
 }
 
@@ -271,8 +330,8 @@ pub fn prism(base: &F, by: DVec3) -> Body {
     // The bottom looks away from where it goes.
     let bottom = if n.dot(by) > 0.0 { base.turned() } else { base.clone() };
     let t = Tr::translation(by);
-    let mut vs: HashMap<*const Vert, (V, E)> = HashMap::new();
-    let mut es: HashMap<*const Edg, E> = HashMap::new();
+    let mut vs: HashMap<*const Vert, (V, E)> = HashMap::default();
+    let mut es: HashMap<*const Edg, E> = HashMap::default();
     let mut sides = vec![];
     let mut tops = vec![];
     for lp in &bottom.loops {
@@ -355,13 +414,11 @@ pub fn turned_surface(c: &Curve, a: f64, b: f64, o: DVec3, z: DVec3, angle: f64)
             if e.length() < 1e-9 {
                 return Some(side(Surf::Sphere { f: Frame::with_x(f.o, z, x), r: *r }));
             }
-            let u = if off(m).dot(e) >= 0.0 || e.length() > *r { e } else { -e };
-            if e.length() > *r + TOL && u == e {
-                return Some(side(Surf::Torus { f: Frame::with_x(o + z * (f.o - o).dot(z), z, x), r: e.length(), t: *r }));
-            }
-            Some(side(Surf::Sheet(Sheet::revolved(&c.spline(a, b), o, z, angle))))
+            // (Where the middle is past the axis, the radius is below zero.)
+            let w = if off(m).dot(e) >= 0.0 || e.length() > *r { e.length() } else { -e.length() };
+            Some(side(Surf::Torus { f: Frame::with_x(o + z * (f.o - o).dot(z), z, x), r: w, t: *r }))
         }
-        _ => Some(side(Surf::Sheet(Sheet::revolved(&c.spline(a, b), o, z, angle)))),
+        _ => Some(side(Surf::Sheet(Sheet::revolved(&c.spline(a, b), o, z, angle).into()))),
     }
 }
 
@@ -390,8 +447,8 @@ pub fn turn(base: &F, o: DVec3, z: DVec3, angle: f64) -> Res<Body> {
     let bottom = if n.dot(z.cross(x)) > 0.0 { base.turned() } else { base.clone() };
     let t = Tr::rotation(o, z, angle);
     let on = |v: &V| off(v.p).length() < TOL;
-    let mut vs: HashMap<*const Vert, (V, Option<E>)> = HashMap::new();
-    let mut es: HashMap<*const Edg, E> = HashMap::new();
+    let mut vs: HashMap<*const Vert, (V, Option<E>)> = HashMap::default();
+    let mut es: HashMap<*const Edg, E> = HashMap::default();
     let mut sides = vec![];
     let mut tops = vec![];
     for lp in &bottom.loops {

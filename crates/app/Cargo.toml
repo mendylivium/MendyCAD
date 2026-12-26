@@ -16,12 +16,12 @@ name = "gear-generator"
 path = "../../plugins/gear-generator/src/main.rs"
 
 [features]
-default = ["occt"]
+default = ["occt", "own"]
 # OpenCASCADE, which builds the models.
 occt = ["mendy-kernel/occt"]
-# Our own modelling kernel, mendy-brep, still being worked on and not in what
-# is released: with both there is a choice in the options, with this one alone
-# no C++ is needed.
+# Our own modelling kernel, mendy-brep, an experiment still: with both there is
+# a choice in the options (OpenCASCADE unless it is made), with this one alone
+# no C++ is needed. The browser version has OpenCASCADE alone.
 own = ["mendy-kernel/own"]
 
 [dependencies]
@@ -29,6 +29,8 @@ mendy-document = { path = "../document" }
 mendy-kernel = { path = "../engine", package = "mendy-engine", default-features = false }
 glam.workspace = true
 mendy-photo = { path = "../photo" }
+# The solver of the Simulation tab.
+mendy-fea = { path = "../fea" }
 serde.workspace = true
 serde_json.workspace = true
 # Must be listed here: Bevy's macros do not look at the target sections below.

@@ -414,6 +414,10 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     if keys.just_pressed(KeyCode::KeyS) && !assembly {
         cad.shortcut_bar = if cad.shortcut_bar.is_some() { None } else { vi.cursor };
     }
+    if cad.sim.edit.is_some() && !assembly {
+        // A fixture or load is open: Enter and Esc are for it (`sim::frame`).
+        return;
+    }
     if keys.just_pressed(KeyCode::Enter) && !assembly && cad.pm.is_none() && cad.sketch.is_none() {
         if let Some(c) = cad.last_command {
             commands::start_command(&mut cad, c);

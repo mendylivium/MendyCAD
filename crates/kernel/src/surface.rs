@@ -99,6 +99,10 @@ fn delete_face(state: &mut State, faces: &[FaceRef], patch: bool) -> Result<(), 
         let pieces = match per.get(&i) {
             None => vec![s.clone()],
             Some(_) if patch && i >= n => return Err("Delete and Patch works on solid bodies.".into()),
+            // (Our own kernel fills a whole pocket where one wall is given.)
+            #[cfg(feature = "own")]
+            Some(ids) if patch => s.delete_faces(ids).map_err(|_| "The faces around it cannot be extended to close the gap. Select the whole feature (all of its faces), or use Delete.")?,
+            #[cfg(not(feature = "own"))]
             Some(ids) if patch => s.heal_faces(ids).map_err(|_| "The faces around it cannot be extended to close the gap. Select the whole feature (all of its faces), or use Delete.")?,
             Some(ids) => s.without_faces(ids).map_err(|e| format!("{e:?}"))?,
         };

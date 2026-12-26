@@ -212,6 +212,17 @@ fn swept(l: &Leg, c: &Piece, o: DVec3, at: &[f64]) -> Option<Sheet> {
     Some(Sheet::new(s.deg, 3, s.knots.clone(), kv, cps, if s.w.is_empty() { vec![] } else { w }))
 }
 
+/// Does some of a curve go back where the path goes on? Then what it makes
+/// folds over: the path bends about a place within the profile.
+fn back(l: &Leg, c: &Piece, o: DVec3, at: &[f64]) -> bool {
+    let k = c.c.pieces(c.a, c.b);
+    let pts: Vec<DVec3> = k.windows(2).flat_map(|w| [0.0, 0.25, 0.5, 0.75].map(|x| w[0] + (w[1] - w[0]) * x)).chain([c.b]).map(|t| c.c.p(t)).collect();
+    at.windows(2).flat_map(|w| [w[0], 0.5 * (w[0] + w[1])]).chain(at.last().copied()).any(|t| {
+        let (m, w, e) = (l.place(o, t), l.spin(t), l.p.c.eval(t));
+        pts.iter().any(|p| (w.cross(m.p(*p) - e[0]) + e[1]).dot(e[1]) < -1e-6 * e[1].length_squared())
+    })
+}
+
 struct Way {
     legs: Vec<Leg>,
     o: DVec3,
@@ -364,6 +375,9 @@ fn grid(w: &Way, prof: &[Piece], round: bool) -> Res<Grid> {
                 }
                 Kind::Free => {
                     let c = c.map(&back_to(&m));
+                    if back(l, &c, w.o, &at) {
+                        return Err("the path bends more tightly than the profile is wide".into());
+                    }
                     let s = swept(l, &c, w.o, &at).ok_or("no surface runs along the path")?;
                     let x = match (&screw, &cross[i][sheets.len()]) {
                         (Some((g, _)), Some(Piece { c: Curve::Line { o, d }, .. })) if d.cross(g.z).length() < 1e-9 => {
@@ -373,7 +387,7 @@ fn grid(w: &Way, prof: &[Piece], round: bool) -> Res<Grid> {
                             let against = y.normal_at(e[0]).dot(e[1].cross(e[2])) < 0.0;
                             (y, against)
                         }
-                        _ => flat(&s).unwrap_or((Surf::Sheet(s.clone()), false)),
+                        _ => flat(&s).unwrap_or((Surf::Sheet(s.clone().into()), false)),
                     };
                     sheets.push(s);
                     Some(x)

@@ -1042,10 +1042,10 @@ fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(us
             let center = if planar && d(n) != DVec3::ZERO { d(p) } else { c };
             let cone = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Cone { .. }));
             #[cfg(not(feature = "own"))]
-            let also = vec![];
+            let (also, ring) = (vec![], None);
             #[cfg(feature = "own")]
-            let also = if planar && center.distance(c) > 1e-7 { f.rim_nearest(k(c)).into_iter().map(d).collect() } else { vec![] };
-            faces.push(FaceInfo { id: f.id(), center, also, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, cone, ball, solid: si });
+            let (also, ring) = if planar && center.distance(c) > 1e-7 { (f.rim_nearest(k(c)).into_iter().map(d).collect(), f.ring_about(k(c)).map(|(o, r)| (d(o), r))) } else { (vec![], None) };
+            faces.push(FaceInfo { id: f.id(), center, also, ring, area, radius, edges: vec![], normal: d(n).normalize_or_zero(), planar, axis, cone, ball, solid: si });
         }
     }
     faces
@@ -1241,7 +1241,9 @@ fn same_carrier(r: &EdgeRef, x: &EdgeRef) -> bool {
 /// How far a face is from what a reference remembers.
 pub fn face_gap(f: &FaceInfo, r: &FaceRef) -> f64 {
     let radius = if r.radius > 0.0 { (f.radius.unwrap_or(0.0) - r.radius).abs() } else { 0.0 };
-    f.also.iter().map(|p| p.distance(r.point)).fold(f.center.distance(r.point), f64::min) + radius
+    // (The point of the circle about the middle that is nearest to it.)
+    let ring = f.ring.map(|(c, size)| { let v = r.point - c; let v = v - f.normal * v.dot(f.normal); (c + v.normalize_or(f.normal.any_orthonormal_vector()) * size).distance(r.point) });
+    f.also.iter().map(|p| p.distance(r.point)).chain(ring).fold(f.center.distance(r.point), f64::min) + radius
 }
 
 fn resolve_face<'a>(faces: &'a [FaceInfo], r: &FaceRef) -> Option<&'a FaceInfo> {
@@ -1328,7 +1330,19 @@ fn carrying<'a>(state: &State, all: &'a [Placed], r: &EdgeRef, best: Option<&'a 
         let round = !closed || (x.2[0].distance(x.2[x.2.len() - 1]) < 1e-6 && (length(&x.2) - std::f64::consts::PI * r.a.distance(r.mid)).abs() < 0.1 * length(&x.2));
         round && off(r.a) < near && off(r.b) < near && off(r.mid) < drawn
     };
-    all.iter().filter(on).min_by(|a, b| length(&a.2).total_cmp(&length(&b.2))).or(best)
+    // (Lofts and other free forms differ by some hundredths between kernels:
+    // the one that is by far the nearest to all of it, before any that only
+    // goes the same way.)
+    let loose = || {
+        let size = r.a.distance(r.mid).max(r.b.distance(r.mid));
+        let mut by: Vec<(f64, &Placed)> = all.iter().map(|x| {
+            let e = edges[x.0][x.1];
+            ([r.a, r.mid, r.b].into_iter().map(|p| d(e.project(k(p)).0).distance(p)).fold(0.0, f64::max), x)
+        }).collect();
+        by.sort_by(|a, b| a.0.total_cmp(&b.0));
+        by.first().filter(|x| x.0 < 0.08 * size && by.get(1).is_none_or(|y| y.0 > 4.0 * x.0) && best.is_none_or(|b| gap(b) > x.0)).map(|x| x.1)
+    };
+    all.iter().filter(on).min_by(|a, b| length(&a.2).total_cmp(&length(&b.2))).or_else(loose).or(best)
 }
 
 fn resolve_edges_now(state: &State, edges: &[EdgeRef], faces: &[FaceRef]) -> Result<HashMap<usize, Vec<usize>>, String> {
@@ -1721,7 +1735,9 @@ fn shelled(solid: &Solid, open: &[&cadrum::Face], t: f64, outward: bool) -> Resu
         Err(e) => format!("The shell cannot be made by this thickness: {e:?}"),
         Ok(_) => "The shell cannot be made soundly on this shape by this thickness. Try a smaller thickness, or other faces to remove.".to_string(),
     };
-    if outward || open.is_empty() {
+    // (Our own kernel looks its shells over itself: what it refuses comes out
+    // of this way with walls of the wrong thickness here and there.)
+    if outward || open.is_empty() || cfg!(feature = "own") {
         return Err(fail());
     }
     carried_shell(solid, open, t).filter(fits).ok_or_else(fail)

@@ -45,6 +45,7 @@ export const areas = [
   ['Assemblies', 'Standard mates, distance and angle with limits, width, gear, cam, screw, rack and pinion, hinge, slot; component patterns, rigid and flexible subassemblies, exploded view; replace components, Pack and Go; make a component see-through to look inside'],
   ['Hardware', 'Screws, nuts, washers, pins and bearings in ISO and inch sizes. Drag one onto a hole and it takes the size and length, or let Smart Fasteners fill every hole'],
   ['Motion', 'Motion studies with key points and motors along the mates; play them, or save them as MP4, GIF or pictures'],
+  ['Simulation', 'Stress, factor of safety, fatigue, vibration, buckling, temperatures, drop tests, airflow and lighter shapes, of parts and bolted assemblies; motion with gravity, forces and contact'],
   ['Drawings', 'Projected, section, detail, broken-out and cropped views; notes, balloons, tolerances, weld symbols; bill of materials, cut lists and hole tables'],
   ['Evaluate', 'Measure, mass properties, section view, interference and clearance checks, compare two parts, geometry check, draft and thickness analysis, zebra stripes and curvature'],
   ['Appearance', 'Appearances, decals and scenes; shaded, hidden lines removed or visible, wireframe'],

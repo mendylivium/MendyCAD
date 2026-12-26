@@ -8,7 +8,7 @@ use mendy_brep::make::*;
 use mendy_brep::math::*;
 use mendy_brep::nurbs::{End, Spline};
 use mendy_brep::topo::*;
-use mendy_brep::Solid;
+use mendy_brep::{BSplineEnd, Edge, ProfileOrient, Solid};
 
 fn v3(x: f64, y: f64, z: f64) -> DVec3 {
     DVec3::new(x, y, z)
@@ -263,5 +263,247 @@ fn a_hole_through_a_long_bar() {
             let want = 20000. - std::f64::consts::PI * 4. * 20.;
             assert!((r.volume() - want).abs() < 1e-6, "{}", r.volume());
         }
+    }
+}
+
+/// A wall that begins on the rim of a round hole and goes through the hole
+/// for a little: it meets it twice, close together.
+#[test]
+fn a_wall_from_the_rim_of_a_hole() {
+    let plate = op(&block(v3(-10.0, -10.0, 0.0), v3(30.0, 10.0, 6.0)), &cyl(v3(0.0, 0.0, -1.0), v3(0.0, 0.0, 8.0), 4.0), Op::Cut, "hole");
+    for far in [3.0, 2.5, 3.6] {
+        let p = [v3(0.0, -4.0, 5.0), v3(20.0, -far, 5.0), v3(20.0, far, 5.0), v3(0.0, 4.0, 5.0)];
+        let e: Vec<_> = (0..4).map(|i| mendy_brep::Edge::line(p[i], p[(i + 1) % 4]).unwrap()).collect();
+        let tool = Solid::extrude(&e, v3(0.0, 0.0, 3.0)).unwrap();
+        trio("wall from a rim", &plate, tool.body());
+    }
+}
+
+/// Long slots close together, more of them than a ray passes in doubt.
+#[test]
+fn between_many_slots() {
+    let mut plate = block(v3(-350.0, 0.0, 0.0), v3(350.0, 400.0, 4.0));
+    for i in 0..48 {
+        plate = op(&plate, &block(v3(-310.0, 5.0 + 8.0 * i as f64, 2.0), v3(310.0, 8.0 + 8.0 * i as f64, 5.0)), Op::Cut, "slot");
+    }
+    let tool = block(v3(-5.0, 190.0, 1.0), v3(5.0, 201.0, 7.0));
+    trio("between slots", &plate, &tool);
+    trio("between slots, round", &plate, &cyl(v3(3.0, 197.0, -2.0), v3(0.0, 0.0, 9.0), 6.5));
+}
+
+/// Prisms into the end of a spring's wire, turned any way: what sticks out of
+/// it is beside the first turn, not in it.
+#[test]
+fn into_the_end_of_a_coil() {
+    use mendy_brep::{Edge, ProfileOrient};
+    let path = [Edge::helix(15.0, 6.0, 12.0, DVec3::Z, DVec3::X).unwrap()];
+    let lean = v3(0.0, 2.0 * PI * 15.0, 6.0).normalize();
+    let coil = Solid::sweep(&[Edge::circle(1.8, lean).unwrap().translate(v3(15.0, 0.0, 0.0))], &path, ProfileOrient::Up(DVec3::Z)).unwrap();
+    let f = Frame::new(v3(15.0, 0.0, 0.0), lean);
+    for n in [3, 4, 6] {
+        for turn in 0..7 {
+            let p: Vec<DVec3> = (0..n).map(|i| (i as f64 * 2.0 * PI / n as f64 + turn as f64 * 0.26).sin_cos()).map(|(s, c)| f.o + f.x * c + f.y * s - f.z * 2.0).collect();
+            let e: Vec<_> = (0..n).map(|i| Edge::line(p[i], p[(i + 1) % n]).unwrap()).collect();
+            let tool = Solid::extrude(&e, f.z * 2.5).unwrap();
+            let left = op(coil.body(), tool.body(), Op::Cut, "end of a coil").volume();
+            let want = n as f64 * 0.5 * (2.0 * PI / n as f64).sin() * 0.5;
+            assert!((coil.volume() - left - want).abs() < 1e-3, "{n} {turn}: {} not {want}", coil.volume() - left);
+        }
+    }
+}
+
+/// A hole that touches the rim of its plate: one loop that goes along the rim,
+/// all the way round the hole and on.
+#[test]
+fn a_plate_with_a_hole_at_its_rim() {
+    let p = |x: f64, y: f64| vert(v3(x, y, 0.0));
+    let v = [p(-50.0, 10.0), p(-50.0, -15.0), p(50.0, -15.0), p(50.0, 10.0), p(0.0, 10.0), p(0.0, 10.0)];
+    let line = |a: usize, b: usize| Co::new(&edge(mendy_brep::curve::Curve::Line { o: v[a].p, d: (v[b].p - v[a].p).normalize() }, 0.0, v[a].p.distance(v[b].p), v[a].clone(), v[b].clone()), true);
+    let hole = edge(mendy_brep::curve::Curve::Circle { f: Frame { o: DVec3::ZERO, x: DVec3::Y, y: DVec3::X, z: DVec3::NEG_Z }, r: 10.0 }, 0.0, 2.0 * PI, v[4].clone(), v[5].clone());
+    let base = face(mendy_brep::surf::Surf::Plane { f: Frame::new(DVec3::ZERO, DVec3::Z) }, false, vec![vec![line(0, 1), line(1, 2), line(2, 3), line(3, 4), Co::new(&hole, true), line(5, 0)]]);
+    let plate = prism(&base, v3(0.0, 0.0, 16.0));
+    near("the plate", plate.volume(), (2500.0 - PI * 100.0) * 16.0);
+    // A great ball lies on one of its corners.
+    let r = 625.0;
+    let ball = sphere(v3(0.0, 0.0, 8.0 - r), r);
+    let (a, b) = (op(&plate, &ball, Op::Common, "with a ball").volume(), op(&plate, &ball, Op::Cut, "less a ball").volume());
+    near("both", a + b, plate.volume());
+}
+
+/// A drill whose tip ends on the wall of a bore, or a hair beside it: the
+/// edge there turns sharply, and goes half round the cone in no time.
+#[test]
+fn drill_tip_on_a_wall() {
+    let tube = op(&cyl(v3(0.0, 0.0, 0.0), DVec3::Z * 40.0, 8.0), &cyl(v3(0.0, 0.0, -1.0), DVec3::Z * 42.0, 6.0), Op::Cut, "tube");
+    let whole = tube.volume();
+    let mut last = 0.0;
+    for off in [-1e-2, -1e-3, -3e-5, -8e-6, 0.0, 1e-7, 1e-6, 5e-6, 9e-6, 1.1e-5, 2e-5, 5e-5, 1e-4, 3e-4, 6e-4, 2.4e-3, 1e-2] {
+        let (c, s) = (0.087f64.cos(), 0.087f64.sin());
+        let at = v3((6.0 + off) * c, (6.0 + off) * s, 0.0);
+        let tip = cone(Frame::new(at + DVec3::Z * 10.01, -DVec3::Z), 5.0, 0.0, 3.0043);
+        let drill = op(&cyl(at + DVec3::Z * 10.0, DVec3::Z * 40.0, 5.0), &tip, Op::Join, "drill");
+        let [a, b] = [Op::Cut, Op::Common].map(|o| op(&tube, &drill, o, &format!("tip {off}")).volume());
+        assert!((a + b - whole).abs() < 2e-6 * whole, "{off}: {a} and {b} are not {whole}");
+        assert!(last == 0.0 || (b - last).abs() < 1.0, "{off}: {b} after {last}");
+        last = b;
+    }
+}
+
+/// Are points all over `a` and `b` in what they have in common?
+fn by_points(a: &Body, b: &Body, k: &Body, n: usize, name: &str) {
+    let x = a.bbox().meet(b.bbox());
+    let g = 1.2207440846057596f64;
+    for i in 0..n {
+        let i = i as f64 + 0.5;
+        let p = x.lo + (x.hi - x.lo) * v3((i / g).fract(), (i / (g * g)).fract(), (i / (g * g * g)).fract());
+        let (s, t) = (a.at(p), b.at(p));
+        if s != Side::On && t != Side::On {
+            assert_eq!(k.at(p) == Side::In, s == Side::In && t == Side::In, "{name}: {p}");
+        }
+    }
+}
+
+/// Coils through each other: each place where they cross has a closed curve
+/// of its own, and none may be missed.
+#[test]
+fn coils_through_each_other() {
+    let path = [Edge::helix(7.5, 6.0, 15.0, DVec3::Z, DVec3::X).unwrap()];
+    let coil = Solid::sweep(&[Edge::circle(1.1, DVec3::Y).unwrap().translate(v3(7.5, 0.0, 0.0))], &path, ProfileOrient::Up(DVec3::Z)).unwrap();
+    for (n, by) in [v3(0.0, 4.5, -1.5), v3(5.0, 1.0, 2.2), v3(-3.0, 7.0, 0.7)].into_iter().enumerate() {
+        let other = coil.clone().translate(by);
+        let k = op(coil.body(), other.body(), Op::Common, "coils");
+        by_points(coil.body(), other.body(), &k, 4000, &format!("coils {n}"));
+    }
+}
+
+/// Two bent tubes that share a straight stretch: where the one turns off, the
+/// curve between them leaves its face across a rim that lies on the other.
+#[test]
+fn tubes_that_part() {
+    let tube = |long: f64, r: f64| {
+        let bend = torus(Frame { o: v3(0.0, long, 14.0), x: -DVec3::Z, y: DVec3::Y, z: DVec3::X }, 14.0, r);
+        let quarter = op(&bend, Solid::cube(v3(-20.0, long, -10.0), v3(20.0, long + 40.0, 14.0)).body(), Op::Common, "elbow");
+        let a = op(&cyl(DVec3::ZERO, DVec3::Y * long, r), &quarter, Op::Join, "tube");
+        op(&a, &cyl(v3(0.0, long + 14.0, 14.0), DVec3::Z * 20.0, r), Op::Join, "tube")
+    };
+    for r in [1.0, 3.0] {
+        let (a, b) = (tube(32.0, r), tube(44.0, r));
+        trio("tubes", &a, &b);
+        let k = op(&a, &b, Op::Common, "tubes");
+        assert!(k.volume() > PI * r * r * 32.0);
+        by_points(&a, &b, &k, 3000, "tubes");
+    }
+}
+
+/// A thread of a wide ring through blocks on it: an edge that goes far past
+/// one flank comes near the next turn of it.
+#[test]
+fn thread_through_blocks() {
+    let wire = [v3(300.0, 0.0, 0.0), v3(316.0, 0.0, 9.0), v3(316.0, 0.0, -9.0)];
+    let profile: Vec<Edge> = (0..3).map(|i| Edge::line(wire[i], wire[(i + 1) % 3]).unwrap()).collect();
+    let thread = Solid::sweep(&profile, &[Edge::helix(300.0, 20.0, 60.0, DVec3::Z, DVec3::X).unwrap()], ProfileOrient::Up(DVec3::Z)).unwrap();
+    for (i, turn) in [0.05f64, 1.1, 2.9, 4.4].into_iter().enumerate() {
+        let block = Solid::cube(v3(290.0, -6.0, 5.0), v3(330.0, 6.0, 50.0)).rotate(DVec3::ZERO, DVec3::Z, turn);
+        let k = op(block.body(), thread.body(), Op::Common, "thread");
+        by_points(block.body(), thread.body(), &k, 500, &format!("thread {i}"));
+    }
+}
+
+/// A pipe up, round a bend and on along x.
+pub fn elbow(r: f64, up: f64, bend: f64, on: f64) -> Solid {
+    let (a, m, b) = (DVec3::Z * up, DVec3::new(bend * (1.0 - 0.5f64.sqrt()), 0.0, up + bend * 0.5f64.sqrt()), DVec3::new(bend, 0.0, up + bend));
+    let path = [Edge::line(DVec3::ZERO, a).unwrap(), Edge::arc_3pts(a, m, b).unwrap(), Edge::line(b, b + DVec3::X * on).unwrap()];
+    Solid::sweep(&[Edge::circle(r, DVec3::Z).unwrap()], &path, ProfileOrient::Torsion).unwrap()
+}
+
+/// What two share and what both take up together are as much as the two.
+fn adds_up(name: &str, a: &Solid, b: &Solid, off: f64) {
+    let [j, c, m] = [Op::Join, Op::Cut, Op::Common].map(|op| combine(a.body(), b.body(), op).unwrap_or_else(|e| panic!("{name}: {e}")).body);
+    assert!([&j, &c, &m].iter().all(|b| valid(b).is_ok()), "{name}");
+    let (v, w) = (j.volume() + m.volume(), a.volume() + b.volume());
+    assert!((v - w).abs() < off && (c.volume() + m.volume() - a.volume()).abs() < off, "{name}: {v}, not {w}");
+}
+
+/// A bar whose edge runs in the wall of a pipe and leaves it where the pipe
+/// bends away: two curves set out from there all but on top of each other.
+#[test]
+fn an_edge_in_the_wall_of_a_pipe() {
+    let bar = |x: f64, y: f64, w: f64, l: f64| {
+        let p = [[x, y - w], [x + w, y], [x, y + w], [x - w, y]].map(|p| DVec3::new(p[0], p[1], -1.0));
+        Solid::extrude(&Edge::polygon(&p).unwrap(), DVec3::Z * l).unwrap()
+    };
+    let pipe = elbow(1.0, 20.0, 14.0, 17.0);
+    for l in [15.0, 21.0, 25.0, 60.0] {
+        adds_up(&format!("beside, {l} long"), &pipe, &bar(0.0, -1.0, 2.0, l), 1e-4);
+    }
+    adds_up("on the outside", &pipe, &bar(-1.0, 0.0, 1.0, 60.0), 1e-4);
+}
+
+/// A bend as tight as the pipe is thick: it touches itself in a point there.
+#[test]
+fn a_bend_no_wider_than_its_pipe() {
+    let pipe = elbow(20.0, 20.0, 20.0, 50.0);
+    adds_up("beside the point", &pipe, &Solid::cylinder(10.0, DVec3::Z * 60.0).translate(DVec3::new(15.0, 0.0, -10.0)), 0.02);
+    adds_up("through it", &pipe, &Solid::cylinder(4.0, DVec3::Y * 60.0).translate(DVec3::new(20.0, -30.0, 20.0)), 0.02);
+    adds_up("above it", &pipe, &Solid::cylinder(4.0, DVec3::Y * 60.0).translate(DVec3::new(20.0, -30.0, 27.0)), 0.02);
+    // Another like it, that begins in the very place where this one touches
+    // itself.
+    for by in [DVec3::Z * 20.0, DVec3::Z * 40.0, DVec3::new(-20.0, 0.0, 20.0)] {
+        adds_up(&format!("one more, {by} on"), &pipe, &elbow(20.0, 20.0, 20.0, 50.0).translate(by), 0.05);
+    }
+}
+
+/// A rod within a pipe that touches its wall from inside all along, and leaves
+/// it where the pipe bends away: the curve it leaves by begins and ends in the
+/// place where they last touch.
+#[test]
+fn a_rod_along_the_inside_of_a_pipe() {
+    let pipe = elbow(3.0, 20.0, 14.0, 17.0);
+    for (x, y) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)] {
+        for (from, long) in [(0.0, 60.0), (-5.0, 60.0), (3.0, 25.0)] {
+            adds_up(&format!("at {x}, {y} from {from}"), &pipe, &Solid::cylinder(2.0, DVec3::Z * long).translate(DVec3::new(x, y, from)), 1e-3);
+        }
+    }
+}
+
+/// Three pipes with a bend as tight as they are thick, one beside the other:
+/// the curves they part along end in places where one of them touches itself.
+#[test]
+fn three_tight_bends_side_by_side() {
+    for by in [DVec3::Z * 20.0, DVec3::X * 20.0] {
+        let one = elbow(20.0, 20.0, 20.0, 50.0);
+        let two = (&one + &one.clone().translate(by)).build().unwrap();
+        let last = one.clone().translate(by * 2.0);
+        adds_up(&format!("the third, {by} on"), &two, &last, 0.1);
+        adds_up(&format!("to the third, {by} on"), &last, &two, 0.1);
+    }
+}
+
+/// Two bent pipes that lie in each other, one a little way beside the other:
+/// their bends touch in places where the curves they part along cross.
+#[test]
+fn a_bent_pipe_in_another() {
+    let pipe = |r: f64, up: f64| elbow(r, up, 14.0, 17.0);
+    for (r, up) in [(3.0, 20.0), (3.0, 32.0), (2.0, 20.0), (2.0, 24.0)] {
+        for by in [DVec3::Y * 4.0, DVec3::Y * 1.0, DVec3::X * 4.0, DVec3::Z * 4.0, DVec3::new(2.0, 0.0, 2.0), DVec3::new(2.0, 1.0, 0.0), DVec3::new(-2.0, 0.0, 12.0)] {
+            adds_up(&format!("{r} thick, {up} up, {by} on"), &pipe(3.0, 20.0), &pipe(r, up).translate(by), 2e-3);
+        }
+    }
+}
+
+/// A blade beside its like, with struts that run into both: the holes of the
+/// struts are in the side they go in by, not in the one round the bend.
+#[test]
+fn blades_with_struts() {
+    let n = 40;
+    let at = |i: usize| { let a = 2.0 * PI * i as f64 / n as f64; DVec3::new(9.0 * a.sin() * (1.2 + a.cos()), 0.0, 60.0 * a.cos() + 20.0 * a.cos() * a.cos()) };
+    let rim: Vec<DVec3> = (0..n).map(at).collect();
+    let blade = Solid::extrude(&[Edge::bspline(&rim, BSplineEnd::Periodic).unwrap()], DVec3::Y * 500.0).unwrap();
+    let mut s = blade.clone();
+    for y in [100.0, 400.0] {
+        s = (&s + &Solid::cube(DVec3::new(-200.0, y, -20.0), DVec3::new(0.0, y + 12.0, 24.0))).build().unwrap();
+    }
+    for x in [-8.0, -20.0, 5.0] {
+        adds_up(&format!("a blade {x} on"), &s, &blade.clone().translate(DVec3::X * x), 1.0);
     }
 }

@@ -605,3 +605,67 @@ fn options_of_many_features() {
     // Each stands out from the nose by no less than 119 of the 200.
     assert!(more > 2. * PI * 9. * 119. && more < 2. * PI * 9. * 200., "{more}");
 }
+
+/// Steps round one axis: the middle of each ring lies in its hole, and any
+/// point of its rim may stand for it (another kernel takes another one).
+#[cfg(feature = "own")]
+#[test] fn a_ring_is_found_by_any_point_of_its_rim() {
+    let mut d = Document::new("t");
+    for (r, h) in [(30., 10.), (22., 16.), (18., 20.)] { boss(&mut d, circle(0., 0., r), h, true); }
+    let sketch = sk(&mut d, circle(0., 0., 14.));
+    d.add_feature(FeatureKind::Extrude { sketch, cut: true, params: ExtrudeParams { depth: 40., reverse: true, ..Default::default() } });
+    let o = out(&d);
+    let up: Vec<_> = o.faces.iter().filter(|f| f.planar && f.normal.z > 0.9).collect();
+    assert_eq!(up.len(), 3);
+    for f in &up {
+        let r = f.center.truncate().length();
+        for i in 0..24 {
+            let a = i as f64 * 15f64.to_radians() + 0.1;
+            let at = FaceRef { point: DVec3::new(r * a.cos(), r * a.sin(), f.center.z), ..f.face_ref() };
+            let hit = up.iter().min_by(|a, b| face_gap(a, &at).total_cmp(&face_gap(b, &at))).unwrap();
+            assert_eq!(hit.id, f.id, "{i} of the ring at {}", f.center.z);
+        }
+    }
+}
+
+/// Free forms differ by some hundredths between kernels: the edge a document
+/// made with another one names is the one all along it, though not exactly.
+#[cfg(feature = "own")]
+#[test] fn an_edge_a_little_off_is_found() {
+    let mut d = Document::new("t");
+    boss(&mut d, rect(-10., -10., 10., 10.), 5., true);
+    boss(&mut d, circle(0., 0., 3.), 12., true);
+    let whole = mass(&d);
+    let named = |k: f64, z: f64| EdgeRef { a: DVec3::new(3. * k, 0., z), mid: DVec3::new(0., 3. * k, z), b: DVec3::new(-3. * k, 0., z) };
+    for k in [1., 1.01, 0.985] {
+        let mut e = d.clone();
+        e.add_feature(FeatureKind::Chamfer { distance: 0.5, edges: vec![named(k, 12.)], faces: vec![], more: Default::default() });
+        let o = out(&e);
+        // (A straight edge of the block would lose 2.5.)
+        let ring = PI * 0.25 * (3. - 0.5 / 3.);
+        assert!((whole - o.volume - ring).abs() < 0.02, "{k}: {} and not {ring}", whole - o.volume);
+    }
+}
+
+/// A pin that ends level with the collar round it: both ends have one middle,
+/// and the one that was picked is meant.
+#[cfg(feature = "own")]
+#[test] fn a_disc_in_a_ring_is_not_the_ring() {
+    let mut d = Document::new("t");
+    let mut s = circle(0., 0., 10.);
+    let center = s.add_point(v(0., 0.));
+    s.add_entity(EntityKind::Circle { center, radius: 4. }, false);
+    boss(&mut d, s, 5., false);
+    boss(&mut d, circle(0., 0., 4.), 5., false);
+    let o = out(&d);
+    let ends: Vec<_> = o.faces.iter().filter(|f| f.planar && f.normal.z > 0.9).collect();
+    assert_eq!(ends.len(), 2);
+    let disc = ends.iter().find(|f| (f.area - PI * 16.).abs() < 1e-6).unwrap();
+    for f in &ends {
+        let at = f.face_ref();
+        let hit = ends.iter().min_by(|a, b| face_gap(a, &at).total_cmp(&face_gap(b, &at))).unwrap();
+        assert_eq!(hit.id, f.id, "area {}", f.area);
+    }
+    // (Whichever comes first.)
+    assert!(ends.iter().filter(|f| f.id != disc.id).all(|f| face_gap(f, &disc.face_ref()) > 3.9));
+}

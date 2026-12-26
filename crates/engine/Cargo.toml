@@ -1,6 +1,6 @@
-# What the app builds models with: OpenCASCADE (mendy-kernel). mendy-brep, our
-# own modelling kernel (mendy-kernel-brep), can be built in beside it or
-# instead of it, to work on it.
+# What the app builds models with: OpenCASCADE (mendy-kernel) and beside it,
+# to be chosen in the options, mendy-brep, our own modelling kernel
+# (mendy-kernel-brep).
 [package]
 name = "mendy-engine"
 version.workspace = true

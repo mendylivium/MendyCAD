@@ -59,6 +59,8 @@ pub struct MotionUi {
     save: Option<Wish>,
     props: Option<(f64, f64)>,
     rename: Option<(u32, String)>,
+    physics: Option<Physics>,
+    pub plots: Option<super::forces::Plots>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,13 +73,13 @@ enum Grab {
 impl MotionUi {
     /// No windows over the picture.
     pub fn close(&mut self) {
-        (self.ask, self.wizard, self.save, self.props, self.rename) = (None, None, None, None, None);
+        (self.ask, self.wizard, self.save, self.props, self.rename, self.physics) = (None, None, None, None, None, None);
     }
 }
 
 impl Default for MotionUi {
     fn default() -> Self {
-        MotionUi { autokey: false, key: None, motor: None, zoom: 1.0, scroll: egui::Vec2::ZERO, open: HashSet::new(), drag: None, ask: None, wizard: None, save: None, props: None, rename: None }
+        MotionUi { autokey: false, key: None, motor: None, zoom: 1.0, scroll: egui::Vec2::ZERO, open: HashSet::new(), drag: None, ask: None, wizard: None, save: None, props: None, rename: None, physics: None, plots: None }
     }
 }
 
@@ -145,9 +147,8 @@ pub fn tabs(root: &mut egui::Ui, cad: &mut Cad) {
                 asm.checkpoint();
                 s.id = asm.a.new_id();
                 s.name = asm.a.new_name("Motion Study ");
-                for m in &mut s.motors {
-                    m.id = asm.a.new_id();
-                }
+                let ids = s.motors.iter_mut().map(|m| &mut m.id).chain(s.springs.iter_mut().map(|m| &mut m.id)).chain(s.forces.iter_mut().map(|m| &mut m.id));
+                ids.for_each(|i| *i = asm.a.new_id());
                 for k in &mut s.keys {
                     k.id = asm.a.new_id();
                 }
@@ -396,6 +397,7 @@ enum RowOf {
     Explode,
     Motor(u32),
     Spring(u32),
+    Force(u32),
     Comp(u32),
     Place(u32),
     Look(u32),
@@ -433,6 +435,9 @@ enum Todo {
     EditSpring(u32),
     SuppressSpring(u32),
     DeleteSpring(u32),
+    EditForce(u32),
+    SuppressForce(u32),
+    DeleteForce(u32),
     PlaceKey(RowOf, f64),
     Ask(Ask),
     Hide(u32, f64, bool),
@@ -457,6 +462,8 @@ pub fn motion_panel(root: &mut egui::Ui, cad: &mut Cad) {
     wizard_window(&ctx, cad);
     save_window(&ctx, cad);
     props_window(&ctx, cad);
+    physics_window(&ctx, cad);
+    super::forces::plot_window(&ctx, cad);
     rename_window(&ctx, cad);
 }
 
@@ -469,10 +476,23 @@ fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
     let recording = asm.motion.record.as_ref().filter(|_| asm.locked()).map(|r| r.progress());
     let fault = asm.motion.fault().filter(|_| fresh).cloned();
     let can = !pm && recording.is_none();
+    let physics = s.physics;
+    let plots = asm.motion.ui.plots.is_some();
     egui::Frame::new().fill(Color32::from_rgb(240, 241, 243)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
             let b = |ui: &mut egui::Ui, i: Icon, on: bool, enabled: bool, tip: &str| icon_button(ui, i, 18.0, None, on, enabled, tip).clicked() && enabled;
+            // What kind of study it is.
+            let mut kind = physics.is_some();
+            ui.add_enabled_ui(can && !moving, |ui| {
+                egui::ComboBox::from_id_salt("motion_kind").width(118.0).selected_text(if kind { "Motion Analysis" } else { "Animation" }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut kind, false, "Animation").on_hover_text("Motors and keys move the components.");
+                    ui.selectable_value(&mut kind, true, "Motion Analysis").on_hover_text("The components have weight: gravity, springs and forces move them too, and they stop each other.");
+                });
+            });
+            if kind != physics.is_some() {
+                super::forces::set_physics(cad, kind.then(Physics::default));
+            }
             if b(ui, Icon::Calculate, calc.is_some(), can, "Calculate: work out the motion.") {
                 start(cad, After::Stay);
             }
@@ -547,6 +567,21 @@ fn toolbar(ui: &mut egui::Ui, cad: &mut Cad) {
             if b(ui, Icon::Spring, false, idle, "Spring: a coil between two components, shorter and longer as they move.") {
                 super::spring::start(cad, None);
             }
+            if let Some(p) = physics {
+                if b(ui, Icon::Force, false, idle, "Force: pushes a component, or turns it by a torque.") {
+                    super::forces::start(cad, None);
+                }
+                if b(ui, Icon::Gravity, false, idle, "Gravity and Contact: which way is down, and how components stop each other.") {
+                    if let Some(a) = &mut cad.asm {
+                        a.motion.ui.physics = Some(p);
+                    }
+                }
+            }
+            if b(ui, Icon::Perf, plots, can, "Results and Plots: forces, torques, power and speeds over time.") {
+                if let Some(a) = &mut cad.asm {
+                    a.motion.ui.plots = if plots { None } else { Some(Default::default()) };
+                }
+            }
             if b(ui, Icon::Options, false, idle, "Motion Study Properties") {
                 if let Some(a) = &mut cad.asm {
                     let p = a.study().map(|s| (s.duration, s.fps));
@@ -617,6 +652,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut rows: Vec<RowOf> = vec![RowOf::Top, RowOf::View, RowOf::Explode];
     rows.extend(s.motors.iter().map(|m| RowOf::Motor(m.id)));
     rows.extend(s.springs.iter().map(|m| RowOf::Spring(m.id)));
+    rows.extend(s.forces.iter().filter(|_| s.physics.is_some()).map(|m| RowOf::Force(m.id)));
     for c in asm.a.comps.iter().filter(|c| !c.suppressed) {
         rows.push(RowOf::Comp(c.id));
         if asm.motion.ui.open.contains(&c.id) {
@@ -685,6 +721,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
             RowOf::Explode => (Icon::Explode, "Exploded View".into(), 18.0),
             RowOf::Motor(id) => (Icon::Motor, s.motors.iter().find(|m| m.id == *id).map_or(String::new(), |m| m.name.clone()), 18.0),
             RowOf::Spring(id) => (Icon::Spring, s.springs.iter().find(|m| m.id == *id).map_or(String::new(), |m| m.name.clone()), 18.0),
+            RowOf::Force(id) => (Icon::Force, s.forces.iter().find(|m| m.id == *id).map_or(String::new(), |m| m.name.clone()), 18.0),
             RowOf::Comp(c) => (Icon::Part, asm.a.comp_name(*c), 30.0),
             RowOf::Place(_) => (Icon::Move, "Move".into(), 48.0),
             RowOf::Look(_) => (Icon::Appearance, "Appearance".into(), 48.0),
@@ -694,14 +731,14 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
         let seen = rl.intersect(left);
         let r = ui.interact(seen, ui.id().with(("tl_row", i)), Sense::click());
         let on = match row {
-            RowOf::Motor(id) => asm.motion.ui.motor == Some(*id),
+            RowOf::Motor(id) | RowOf::Force(id) => asm.motion.ui.motor == Some(*id),
             RowOf::Comp(c) | RowOf::Place(c) | RowOf::Look(c) => selected.contains(c),
             _ => false,
         };
         if on || r.hovered() {
             pl.rect_filled(rl, 0.0, if on { Color32::from_rgb(204, 228, 247) } else { Color32::from_rgb(232, 241, 251) });
         }
-        let off = matches!(row, RowOf::Motor(id) if s.motors.iter().any(|m| m.id == *id && m.suppressed)) || matches!(row, RowOf::Spring(id) if s.springs.iter().any(|m| m.id == *id && m.suppressed));
+        let off = matches!(row, RowOf::Motor(id) if s.motors.iter().any(|m| m.id == *id && m.suppressed)) || matches!(row, RowOf::Spring(id) if s.springs.iter().any(|m| m.id == *id && m.suppressed)) || matches!(row, RowOf::Force(id) if s.forces.iter().any(|m| m.id == *id && m.suppressed));
         paint(&pl, Rect::from_center_size(pos2(rl.left() + indent + 10.0, mid), vec2(16.0, 16.0)), icon, !off);
         pl.text(pos2(rl.left() + indent + 22.0, mid), Align2::LEFT_CENTER, &name, FontId::proportional(12.5), if off { Color32::GRAY } else { ink });
         if let RowOf::Comp(c) = row {
@@ -719,6 +756,9 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             if let RowOf::Spring(id) = row {
                 todo = Some(Todo::EditSpring(*id));
+            }
+            if let RowOf::Force(id) = row {
+                todo = Some(Todo::EditForce(*id));
             }
         }
         if !locked {
@@ -738,6 +778,9 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
                     bar(m.start, m.end.unwrap_or(s.duration).min(s.duration), if m.suppressed { Color32::LIGHT_GRAY } else { Color32::from_rgb(225, 150, 60) });
                 }
             }
+        }
+        if let Some(m) = s.forces.iter().find(|m| *row == RowOf::Force(m.id)).filter(|m| m.start < s.duration) {
+            bar(m.start, m.end.unwrap_or(s.duration).min(s.duration), if m.suppressed { Color32::LIGHT_GRAY } else { Color32::from_rgb(120, 90, 200) });
         }
         let mut keys: Vec<Key> = s.keys.iter().copied().filter(|k| row.shows(k)).collect();
         keys.sort_by(|a, b| a.t.total_cmp(&b.t));
@@ -924,6 +967,12 @@ fn row_menu(ui: &mut egui::Ui, asm: &Asm, s: &Study, row: RowOf, t: f64, todo: &
             item(ui, if off { "Unsuppress" } else { "Suppress" }, Todo::SuppressSpring(id));
             item(ui, "Delete", Todo::DeleteSpring(id));
         }
+        RowOf::Force(id) => {
+            let off = s.forces.iter().any(|m| m.id == id && m.suppressed);
+            item(ui, "Edit Feature", Todo::EditForce(id));
+            item(ui, if off { "Unsuppress" } else { "Suppress" }, Todo::SuppressForce(id));
+            item(ui, "Delete", Todo::DeleteForce(id));
+        }
         RowOf::View | RowOf::Place(_) => item(ui, "Place Key", Todo::PlaceKey(row, t)),
         RowOf::Explode => {
             if let Some(a) = ask(Target::Explode) {
@@ -968,7 +1017,7 @@ fn act_on(cad: &mut Cad, t: Todo, additive: bool) {
             }
         }
         Todo::Select(r) => {
-            let motor = if let RowOf::Motor(m) = r { Some(m) } else { None };
+            let motor = if let RowOf::Motor(m) | RowOf::Force(m) = r { Some(m) } else { None };
             if let Some(a) = &mut cad.asm {
                 a.motion.ui.motor = motor;
                 a.motion.ui.key = None;
@@ -1004,6 +1053,17 @@ fn act_on(cad: &mut Cad, t: Todo, additive: bool) {
         Todo::DeleteSpring(m) => edit(cad, |asm, _| {
             if let Some(s) = study_mut(asm) {
                 s.springs.retain(|x| x.id != m);
+            }
+        }),
+        Todo::EditForce(m) => super::forces::start(cad, Some(m)),
+        Todo::SuppressForce(m) => edit(cad, |asm, _| {
+            if let Some(m) = study_mut(asm).and_then(|s| s.forces.iter_mut().find(|x| x.id == m)) {
+                m.suppressed = !m.suppressed;
+            }
+        }),
+        Todo::DeleteForce(m) => edit(cad, |asm, _| {
+            if let Some(s) = study_mut(asm) {
+                s.forces.retain(|x| x.id != m);
             }
         }),
         Todo::PlaceKey(r, t) => {
@@ -1263,6 +1323,25 @@ fn props_window(ctx: &egui::Context, cad: &mut Cad) {
             let last = cad.asm.as_ref().and_then(|a| a.study().map(|s| s.keys.iter().fold(0.1, |a: f64, k| a.max(k.t)))).unwrap_or(0.1);
             super::set_study(cad, p.0.max(last), p.1.round());
         }
+        Some(false) => {}
+    }
+}
+
+fn physics_window(ctx: &egui::Context, cad: &mut Cad) {
+    let Some(mut p) = cad.asm.as_mut().and_then(|a| a.motion.ui.physics.take()) else { return };
+    let mut done = None;
+    window("Gravity and Contact").show(ctx, |ui| {
+        ui.set_width(300.0);
+        super::forces::physics_fields(ui, &mut p);
+        done = ok_cancel(ui, "OK");
+    });
+    match done {
+        None => {
+            if let Some(a) = &mut cad.asm {
+                a.motion.ui.physics = Some(p);
+            }
+        }
+        Some(true) => super::forces::set_physics(cad, Some(p)),
         Some(false) => {}
     }
 }

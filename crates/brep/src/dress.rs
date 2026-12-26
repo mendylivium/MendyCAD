@@ -5,14 +5,14 @@ use crate::blend::{self, Cut};
 use crate::make::Piece;
 use crate::moved::{self, To};
 use crate::curve::Curve;
-use crate::math::Frame;
+use crate::math::{Frame, Tr, ON};
 use crate::sheets;
 use crate::skin;
 use crate::surf::Surf;
 use crate::sweep::{self, Turning};
-use crate::topo::{Body, E, F};
+use crate::topo::{Body, E, F, Side};
 use glam::DVec3;
-use std::collections::HashSet;
+use crate::hash::HashSet;
 use std::sync::Arc;
 
 impl Solid {
@@ -27,6 +27,18 @@ impl Solid {
             return Err("the size must be above zero".into());
         }
         let m = blend::blend(&self.body, &cuts).map_err(|e| self.up_to(&cuts, e))?;
+        // A band that goes over itself (where the two faces come to lie in one
+        // plane): laid with triangles it covers more than it is.
+        let all = self.body.area();
+        for f in m.body.faces.iter().filter(|f| matches!(f.s, Surf::Sheet(_)) && !self.body.faces.iter().any(|g| Arc::ptr_eq(f, g))) {
+            let t = f.tris(crate::curve::Fine { chord: 0.002, angle: 0.2, relative: true });
+            let w = f.props().area();
+            // (Where its edges seem to cross as well, a little more is enough.)
+            let most = if t.crossed.is_empty() { 1.02 } else { 1.005 };
+            if t.area() > most * w + 1e-4 * all {
+                return Err("the band goes over itself where the faces turn flat".into());
+            }
+        }
         Ok(self.made(m.body, m.from))
     }
     /// Why a blend cannot be, with the largest size that can.
@@ -39,7 +51,18 @@ impl Solid {
             cuts.iter().map(|(e, c)| (e.clone(), match *c { Cut::Round(a, b) => Cut::Round(a * k, b * k), Cut::Slope(a, b) => Cut::Slope(a * k, b * k) })).collect()
         };
         let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..9 {
+        #[cfg(not(target_arch = "wasm32"))]
+        let began = std::time::Instant::now();
+        for i in 0..9 {
+            // (Nobody waits longer than that for it. None of the first few:
+            // it is not the size then.)
+            #[cfg(not(target_arch = "wasm32"))]
+            if began.elapsed().as_secs_f64() > 2.0 {
+                break;
+            }
+            if i == 5 && lo == 0.0 {
+                break;
+            }
             let k = (lo + hi) / 2.0;
             if blend::blend(&self.body, &of(k)).is_ok() { lo = k } else { hi = k }
         }
@@ -111,8 +134,20 @@ impl Solid {
     /// Each piece of a body made from this one, as a solid of its own.
     pub(crate) fn pieces(&self, body: Body, from: Vec<[u64; 2]>) -> Vec<Solid> {
         let (closed, open): (Vec<Body>, Vec<Body>) = body.shells().into_iter().map(|s| Body::new(s.into_iter().map(|i| body.faces[i].clone()).collect())).partition(|b| b.closed());
-        let closed = Body::new(closed.into_iter().flat_map(|b| b.faces).collect());
-        let solids = if closed.faces.is_empty() { vec![] } else { closed.solids() };
+        // A shell of faces with nothing in them, closed on itself (a round
+        // face pressed flat where two met), bounds nothing: it goes. That is
+        // where every face of it is thinner than the tolerance; a shell with
+        // room in it stays, however small it is beside the rest.
+        let flat = |b: &Body| b.faces.iter().all(|f| f.props().area().abs() <= ON * f.cos().map(|c| c.e.length()).sum::<f64>());
+        let closed = Body::new(closed.into_iter().filter(|b| !flat(b)).flat_map(|b| b.faces).collect());
+        let mut solids = if closed.faces.is_empty() { vec![] } else { closed.solids() };
+        // (A hollow in none of them is kept as it is: the result is then
+        // not valid, rather than quietly larger.)
+        let placed: HashSet<u64> = solids.iter().flat_map(|b| b.faces.iter().map(|f| f.id)).collect();
+        let left: Vec<F> = closed.faces.iter().filter(|f| !placed.contains(&f.id)).cloned().collect();
+        if !left.is_empty() {
+            solids.push(Body::new(left));
+        }
         solids.into_iter().chain(open).map(|b| self.made(b, from.clone())).collect()
     }
     /// Hollowed to walls of this thickness, inward if it is negative; the
@@ -129,13 +164,110 @@ impl Solid {
         Ok(self.made(m.body, m.from))
     }
     pub fn offset_faces(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
-        let m = moved::grown(&self.body, by, &|f| !faces.contains(&f.id)).map_err(Error::Offset)?;
+        crate::hollow::together(|| self.offset_by_all_ways(faces, by))
+    }
+    fn offset_by_all_ways(&self, faces: &[u64], by: f64) -> Result<Vec<Solid>, Error> {
+        // Moved in as far as the wall is thick, or farther, a face would come out
+        // on the other side: the wall would be gone, and the body in pieces.
+        if by < 0.0 && self.body.closed() {
+            let through = |f: &&F| {
+                let at = f.inners(5);
+                !at.is_empty() && at.iter().all(|p| self.body.at(*p + f.normal(*p) * by) != Side::In)
+            };
+            if self.body.faces.iter().filter(|f| faces.contains(&f.id)).take(40).any(|f| through(&f)) {
+                return Err(Error::Offset("the wall behind the face is no thicker than that".into()));
+            }
+        }
+        let faces = &moved::halves(&self.body, faces)[..];
+        if let [id] = faces
+            && let Some(i) = self.body.faces.iter().position(|f| f.id == *id)
+            && let Some(m) = moved::level(&self.body, i, by)
+        {
+            return Ok(self.pieces(m.body, m.from));
+        }
+        // Faces that go on smoothly into others that stay part from them with
+        // a step, which cannot always be made: those others go with them then.
+        // Right away where all of them are round (a pipe made thinner where
+        // one of its faces was given), else only when the step cannot be made
+        // (a flat face moved keeps its own edge).
+        let run = moved::smooth_run(&self.body, faces);
+        let pipe = run.len() > faces.len() && self.body.faces.iter().filter(|f| run.contains(&f.id)).all(|f| !matches!(f.s, crate::surf::Surf::Plane { .. }));
+        if pipe && let Ok(m) = moved::grown(&self.body, by, &|f| !run.contains(&f.id)) {
+            return Ok(self.pieces(m.body, m.from));
+        }
+        // (Plainly first, both: what a wall takes is found far slower.)
+        let (one, all) = (|f: &F| faces.contains(&f.id), |f: &F| run.contains(&f.id));
+        let more = run.len() > faces.len() && !pipe;
+        let m = moved::pushed_plainly(&self.body, by, &one).or_else(|e| {
+            let plainly = if more { moved::pushed_plainly(&self.body, by, &all) } else { Err(e.clone()) };
+            // (What all of a bent run could not be made of, its walls and all,
+            // one face of it is not either.)
+            if pipe && self.body.faces.iter().any(|f| run.contains(&f.id) && matches!(f.s, Surf::Sheet(_))) {
+                return Err(e);
+            }
+            plainly.or_else(|_| moved::pushed_by_walls(&self.body, by, &one, e.clone())).or_else(|_| if more { moved::pushed_by_walls(&self.body, by, &all, e.clone()) } else { Err(e.clone()) })
+        });
+        let m = m.map_err(Error::Offset)?;
         Ok(self.pieces(m.body, m.from))
+    }
+    /// Faces turned about an axis (a point of it, its direction, and an angle in
+    /// radians) and carried by a vector, the faces around them reaching them
+    /// there.
+    pub fn place_faces(&self, faces: &[u64], turn: Option<(DVec3, DVec3, f64)>, by: DVec3) -> Result<Vec<Solid>, Error> {
+        crate::hollow::together(|| self.place_by_all_ways(faces, turn, by))
+    }
+    fn place_by_all_ways(&self, faces: &[u64], turn: Option<(DVec3, DVec3, f64)>, by: DVec3) -> Result<Vec<Solid>, Error> {
+        let part = |x: f64| turn.map_or(Tr::translation(by * x), |(o, d, a)| {
+            let t = Tr::rotation(o, d, a * x);
+            Tr { t: t.t + by * x, ..t }
+        });
+        if moved::unchanged(&self.body, &|f| faces.contains(&f.id), &part(1.0)) {
+            return Err(Error::Unchanged);
+        }
+        // (Or what lies between them and where they go is taken off, or put
+        // on, where edges or faces vanish on the way.)
+        let m = moved::placed(&self.body, &|f| faces.contains(&f.id), &part).or_else(|e| {
+            let goal = self.body.map(&part(1.0), true);
+            let to: Vec<To> = self.body.faces.iter().zip(&goal.faces).map(|(f, g)| if faces.contains(&f.id) { To::Surf(g.s.clone()) } else { To::Same }).collect();
+            moved::leant(&self.body, &to).ok().filter(|m| moved::likely(self.swept(faces, turn, by), m.body.volume() - self.body.volume(), &|| moved::arrived(&self.body, &|f| faces.contains(&f.id), &part(1.0), &[&m.body]))).ok_or(e)
+        });
+        let m = m.map_err(Error::Offset)?;
+        Ok(self.pieces(m.body, m.from))
+    }
+    /// About how much comes or goes when faces are placed so: in all, and both
+    /// ways taken together (see `moved::likely`).
+    pub fn swept(&self, faces: &[u64], turn: Option<(DVec3, DVec3, f64)>, by: DVec3) -> [f64; 4] {
+        let end = turn.map_or(Tr::translation(by), |(o, d, a)| { let t = Tr::rotation(o, d, a); Tr { t: t.t + by, ..t } });
+        moved::swept(&self.body, &|f| faces.contains(&f.id), &end)
+    }
+    /// How much of the faces placed so is there on what was made of the body:
+    /// of the one of which there is the least, from 0 to 1.
+    pub fn arrived(&self, made: &[Solid], faces: &[u64], turn: Option<(DVec3, DVec3, f64)>, by: DVec3) -> f64 {
+        let end = turn.map_or(Tr::translation(by), |(o, d, a)| { let t = Tr::rotation(o, d, a); Tr { t: t.t + by, ..t } });
+        moved::arrived(&self.body, &|f| faces.contains(&f.id), &end, &made.iter().map(|s| &s.body).collect::<Vec<_>>())
     }
     /// Draft: the faces turned by an angle (radians) about where they meet
     /// the neutral plane, away from the pull.
     pub fn draft_faces(&self, faces: &[u64], pull: DVec3, point: DVec3, normal: DVec3, angle: f64) -> Result<Vec<Solid>, Error> {
-        let m = moved::draft(&self.body, &|f| faces.contains(&f.id), pull, point, normal, angle).map_err(Error::Validation)?;
+        let faces = moved::halves(&self.body, faces);
+        let m = crate::hollow::together(|| moved::draft(&self.body, &|f| faces.contains(&f.id), pull, point, normal, angle)).map_err(Error::Validation)?;
+        // Leaned in farther than the wall behind it is thick, it would come out on
+        // the other side.
+        if self.body.closed() {
+            let now = |f: &F| m.from.iter().filter(|p| p[1] == f.id).find_map(|p| m.body.faces.iter().find(|g| g.id == p[0]));
+            // (Of thin parts all of whose sides lean a face may be gone altogether:
+            // only where the body goes through itself.)
+            let out = self.body.faces.iter().filter(|f| faces.contains(&f.id)).take(40).filter_map(|f| now(f).map(|g| (f, g))).any(|(f, g)| {
+                // (By its edges as well: only one end of it may, or it may reach far
+                // past all of the body before it meets the next face.)
+                let rim = g.cos().flat_map(|c| [c.from().p, c.e.mid()]).map(|q| (f.s.foot(q), q));
+                f.inners(9).into_iter().map(|p| (p, g.s.foot(p))).chain(rim).any(|(p, q)| (q - p).dot(f.normal(p)) < -1e-3 && self.body.at(q) == Side::Out)
+            });
+            let out = out || moved::through(&m, &faces.iter().copied().collect());
+            if out && crate::boolean::crosses_itself(&m.body, crate::math::TOL) {
+                return Err(Error::Validation("the wall behind a face is no thicker than it would lean".into()));
+            }
+        }
         Ok(self.pieces(m.body, m.from))
     }
     /// The faces taken away; what is left may be open.
@@ -152,6 +284,143 @@ impl Solid {
         let to: Vec<To> = self.body.faces.iter().map(|f| if ids.contains(&f.id) { To::Gone } else { To::Same }).collect();
         let m = moved::change(&self.body, &to).or_else(|e| crate::mend::closed_up(&self.body, ids).map_err(|_| e)).map_err(Error::Validation)?;
         Ok(self.pieces(m.body, m.from))
+    }
+    /// The same where a wall of a pocket or of a boss is given, whose sides
+    /// run on beside each other and never meet: all of it goes then, rather
+    /// than that the gap is closed by faces from elsewhere.
+    pub fn delete_faces(&self, ids: &[u64]) -> Result<Vec<Solid>, Error> {
+        self.deleted(ids, &mut None)
+    }
+    /// What `delete_faces` and `heal_faces` give, in one go: what takes long is
+    /// the same for both.
+    pub fn delete_and_heal_faces(&self, ids: &[u64]) -> (Option<Vec<Solid>>, Result<Vec<Solid>, Error>) {
+        let mut healed = None;
+        let deleted = self.deleted(ids, &mut healed).ok();
+        let healed = match healed {
+            Some(m) => m.map(|m| self.pieces(m.body, m.from)).map_err(Error::Validation),
+            None => deleted.clone().ok_or_else(|| Error::Validation("the faces around it cannot close the gap".into())),
+        };
+        (deleted, healed)
+    }
+    /// `healed`: gets what is there with the gap alone closed, if that is not
+    /// what is given back.
+    fn deleted(&self, ids: &[u64], healed: &mut Option<crate::make::Res<crate::boolean::Made>>) -> Result<Vec<Solid>, Error> {
+        let b = &self.body;
+        let met = |ids: &[u64]| {
+            let to: Vec<To> = b.faces.iter().map(|f| if ids.contains(&f.id) { To::Gone } else { To::Same }).collect();
+            moved::change(b, &to)
+        };
+        let why = match met(ids) {
+            Ok(m) => return Ok(self.pieces(m.body, m.from)),
+            Err(e) => e,
+        };
+        let closed = crate::mend::closed_up(b, ids);
+        *healed = Some(closed.clone().map_err(|_| why.clone()));
+        // They, and those that share an edge with them.
+        let uses = b.uses();
+        let meet: Vec<Vec<u64>> = uses.values().map(|u| u.iter().map(|x| b.faces[x.0].id).collect()).collect();
+        let beside = |ids: &[u64]| -> HashSet<u64> { meet.iter().filter(|u| u.iter().any(|x| ids.contains(x))).flatten().copied().collect() };
+        // All others are there still, and those not beside them as they were.
+        // (`met`: those beside them may be gone, as the other walls of a slot
+        // are that is filled, and further ones may be cut by what grew, but
+        // not away.)
+        let calmly = |m: &crate::boolean::Made, ids: &[u64], met: bool| {
+            let beside = beside(ids);
+            b.faces.iter().filter(|f| !ids.contains(&f.id)).all(|f| {
+                let now: f64 = m.body.faces.iter().filter(|g| g.id == f.id || m.from.iter().any(|p| p[0] == g.id && p[1] == f.id)).map(|g| g.props().area()).sum();
+                let was = f.props().area();
+                if beside.contains(&f.id) { met || now > 0.0 } else if met { now > 0.0 } else { (now - was).abs() < 1e-6 * was.max(1e-3) }
+            })
+        };
+        let calm = |m: &crate::boolean::Made, ids: &[u64]| calmly(m, ids, false);
+        // (Only a closed body will do: the volume of one that is not says
+        // nothing.)
+        let shut = |m: &crate::boolean::Made| m.body.closed();
+        if let Ok(m) = &closed
+            && shut(m)
+            && calm(m, ids)
+        {
+            return Ok(self.pieces(m.body.clone(), m.from.clone()));
+        }
+        // (Where the gap alone can be closed, what hangs together with it by
+        // the dozen is not what was meant.)
+        let most = if closed.as_ref().is_ok_and(|m| shut(m) && calmly(m, ids, true)) { 16 } else { usize::MAX };
+        let mut sets: Vec<(Vec<u64>, bool)> = vec![];
+        for smooth in [false, true] {
+            for inward in [true, false] {
+                let s = self.feature(ids, inward, smooth);
+                if s.len() > ids.len() && s.len() <= most && s.len() * 2 <= b.faces.len() + 2 && !sets.iter().any(|x| x.0 == s) {
+                    sets.push((s, inward));
+                }
+            }
+        }
+        // A pocket is filled and a boss taken off, not the other way about; nor
+        // is another body made of it.
+        let size = b.volume();
+        let fits = |m: &crate::boolean::Made, s: &(Vec<u64>, bool)| {
+            let more = m.body.volume() - size;
+            shut(m) && calm(m, &s.0) && if s.1 { more > 0.0 && more < size * 4.0 } else { more < 0.0 && more > size * -0.5 }
+        };
+        // A hole is filled and a pin taken off if it is their round wall that
+        // was given. Of the others that will do, the one that changes the least.
+        // (The bottom of a groove round a rod is no pin.)
+        let groove = |f: &crate::topo::F| !f.flip && f.cos().all(|c| blend::seam(b, &uses, &c.e).is_none_or(|s| !s.convex));
+        let mut round = b.faces.iter().filter(|f| ids.contains(&f.id)).map(|f| (matches!(f.s, Surf::Cylinder { .. }) && !groove(f)).then_some(f.flip));
+        let first = round.next().flatten().filter(|x| round.all(|y| y == Some(*x)));
+        let more = |m: &crate::boolean::Made| m.body.volume() - size;
+        let right = |m: &crate::boolean::Made| first.is_none_or(|hole| (more(m) > 0.0) == hole);
+        let made = |s: &(Vec<u64>, bool)| met(&s.0).ok().filter(|m| fits(m, s)).or_else(|| crate::mend::closed_up_by(b, &s.0, &[if s.1 { crate::boolean::Op::Join } else { crate::boolean::Op::Cut }]).ok().filter(|m| fits(m, s)));
+        // (Those that fill where a pin was given, or take off where a hole
+        // was, count only when nothing else will do: they are worked out then.)
+        let wrong = |s: &(Vec<u64>, bool)| first.is_some_and(|hole| s.1 != hole);
+        let likely: Vec<(Vec<u64>, bool)> = sets.iter().filter(|s| !wrong(s)).cloned().collect();
+        let all: Vec<crate::boolean::Made> = crate::many::spread(&likely, made).into_iter().flatten().collect();
+        let (mut all, mut other): (Vec<_>, Vec<_>) = all.into_iter().partition(|m| right(m));
+        // (That the gap alone is closed counts with them.)
+        if let Ok(m) = &closed
+            && shut(m)
+            && right(m)
+            && calmly(m, ids, true)
+        {
+            all.push(m.clone());
+        }
+        if all.is_empty() {
+            other.extend(sets.iter().filter(|s| wrong(s)).filter_map(made));
+            all = match closed {
+                Ok(m) if shut(&m) && (right(&m) || other.is_empty()) => vec![m],
+                _ => other,
+            };
+        }
+        let m = all.into_iter().min_by(|x, y| more(x).abs().total_cmp(&more(y).abs())).ok_or(Error::Validation(why))?;
+        Ok(self.pieces(m.body, m.from))
+    }
+    /// The faces that hang together with these over edges where the body is cut
+    /// in (the walls of a pocket), or over those where it stands out (the sides
+    /// of a boss); and over smooth ones too, or not.
+    fn feature(&self, ids: &[u64], inward: bool, smooth: bool) -> Vec<u64> {
+        let (b, uses) = (&self.body, self.body.uses());
+        let mut all: Vec<usize> = (0..b.faces.len()).filter(|i| ids.contains(&b.faces[*i].id)).collect();
+        let mut k = 0;
+        while k < all.len() {
+            let f = &b.faces[all[k]];
+            for c in f.cos() {
+                let p = c.e.mid();
+                let n = f.normal(p);
+                for u in &uses[&Arc::as_ptr(&c.e)] {
+                    if all.contains(&u.0) {
+                        continue;
+                    }
+                    let m = b.faces[u.0].normal(p);
+                    let turn = m.dot(n.cross(c.dir(c.e.nearest(p))));
+                    if if turn.abs() < 2e-3 { smooth && m.dot(n) > 0.0 } else { (turn > 0.0) == inward } {
+                        all.push(u.0);
+                    }
+                }
+            }
+            k += 1;
+        }
+        all.sort();
+        all.into_iter().map(|i| b.faces[i].id).collect()
     }
 }
 
@@ -216,8 +485,12 @@ impl Solid {
     /// The wall between two lofts, the second within the first.
     pub fn thin_loft(outer: &[Vec<Edge>], inner: &[Vec<Edge>], ruled: bool, cap_ends: bool) -> Result<Solid, Error> {
         let go = || -> Result<Body, String> {
-            let side = |s: &[Vec<Edge>]| Ok::<_, String>(skin::matched(sections(s.iter().map(|s| s.iter().collect()))?)?.0);
-            skin::wall(&side(outer)?, &side(inner)?, ruled, cap_ends)
+            let side = |s: &[Vec<Edge>], all| Ok::<_, String>(skin::matched_by(sections(s.iter().map(|s| s.iter().collect()))?, all)?.0);
+            let (mut a, mut b) = (side(outer, true)?, side(inner, true)?);
+            if a[0].len() != b[0].len() {
+                (a, b) = (side(outer, false)?, side(inner, false)?);
+            }
+            skin::wall(&a, &b, ruled, cap_ends)
         };
         Ok(go().map_err(Error::Loft)?.into())
     }
@@ -322,6 +595,11 @@ impl Solid {
             return Ok(self.pieces(b, from));
         }
         let (b, from) = crate::bent::flex(&self.body, kind, v(0), v(3), v(6), [n[9], n[10]], n[11], n[12], [n[13] != 0.0, n[14] != 0.0]).map_err(Error::Validation)?;
+        // (Bent far enough, what lies beyond the bend comes round into itself.
+        // To look for that takes long where all faces are splines.)
+        if !crate::bent::flex_parts(&self.body, kind, v(0), v(3), v(6), [n[9], n[10]], n[11], n[12]) && crate::boolean::crosses_itself(&b, ON) {
+            return Err(Error::Validation("the body would run into itself. Bend less, or over a longer span".into()));
+        }
         Ok(self.pieces(b, from))
     }
     /// 0 point: the point, the push (a vector), the radius and the stiffness
@@ -330,6 +608,9 @@ impl Solid {
     /// where it goes.
     pub fn deform(&self, kind: u32, n: &[f64]) -> Result<Vec<Solid>, Error> {
         let (b, from) = crate::bent::deform(&self.body, kind, n).map_err(Error::Validation)?;
+        if !crate::bent::push_parts(kind, n) && crate::boolean::crosses_itself(&b, ON) {
+            return Err(Error::Validation("the body would run into itself. Push less, or over a larger radius".into()));
+        }
         Ok(self.pieces(b, from))
     }
 }

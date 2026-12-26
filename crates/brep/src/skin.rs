@@ -190,6 +190,13 @@ fn begun(p: &Piece, t: f64) -> Piece {
 /// Sections with as many edges each, running the same way round and
 /// beginning where they face each other.
 pub fn matched(sections: Vec<(Vec<Piece>, bool)>) -> Res<(Vec<Vec<Piece>>, bool)> {
+    matched_by(sections, true)
+}
+
+/// The same. Where they have not as many corners each: all sections divided
+/// at the corners of all others (`all_corners`), or only those with fewer, at
+/// what is nearest.
+pub fn matched_by(sections: Vec<(Vec<Piece>, bool)>, all_corners: bool) -> Res<(Vec<Vec<Piece>>, bool)> {
     let round = sections[0].1;
     if sections.iter().any(|s| s.1 != round) {
         return Err("some of the sections are closed and some are open".into());
@@ -221,6 +228,10 @@ pub fn matched(sections: Vec<(Vec<Piece>, bool)>) -> Res<(Vec<Vec<Piece>>, bool)
     // From the one with the most corners to both sides.
     let best = (0..m).find(|i| s[*i].len() == n).unwrap_or(0);
     let order: Vec<(usize, usize)> = (best + 1..m).map(|i| (i, i - 1)).chain((0..best).rev().map(|i| (i, i + 1))).collect();
+    if all_corners && s.iter().filter(|s| s.len() > 1 && s.len() != n).count() > 0 {
+        shared_out(&mut s, &mid, &way, round, best, &order);
+        return Ok((s, round));
+    }
     for (i, j) in order {
         let like: Vec<DVec3> = if round {
             // As it would lie here.
@@ -270,6 +281,97 @@ pub fn matched(sections: Vec<(Vec<Piece>, bool)>) -> Res<(Vec<Vec<Piece>>, bool)
         s[i] = got.1;
     }
     Ok((s, round))
+}
+
+/// Sections with corners of their own, each divided where any of them has one,
+/// as far along (as parts of its length).
+fn shared_out(s: &mut [Vec<Piece>], mid: &[DVec3], way: &[DVec3], round: bool, best: usize, order: &[(usize, usize)]) {
+    /// So near to each other (as parts of the length) two corners are one.
+    const ONE: f64 = 0.01;
+    let corners = |s: &[Piece]| {
+        let l: Vec<f64> = s.iter().map(Piece::length).collect();
+        let all: f64 = l.iter().sum();
+        l.iter().scan(0.0, |at, l| { let x = *at; *at += l / all; Some(x) }).collect::<Vec<f64>>()
+    };
+    // A place so far along a section.
+    let at = |s: &[Piece], c: &[f64], x: f64| -> DVec3 {
+        let x = if round { x.rem_euclid(1.0) } else { x.clamp(0.0, 1.0) };
+        let i = c.partition_point(|c| *c <= x).saturating_sub(1);
+        let end = c.get(i + 1).copied().unwrap_or(1.0);
+        part(&s[i], 0.0, ((x - c[i]) / (end - c[i])).clamp(0.0, 1.0)).ends()[1]
+    };
+    // How far along the first of each one's corners lies, in those of `best`.
+    let own: Vec<Vec<f64>> = s.iter().map(|s| corners(s)).collect();
+    let mut off = vec![0.0; s.len()];
+    if round {
+        for &(i, j) in order {
+            let q = glam::DQuat::from_rotation_arc(way[j].normalize_or(DVec3::Z), way[i].normalize_or(DVec3::Z));
+            let there: Vec<f64> = own[j].iter().map(|c| (c + off[j]).rem_euclid(1.0)).collect();
+            let like = |x: f64| mid[i] + q * (at(&s[j], &own[j], x - off[j]) - mid[j]);
+            let even: Vec<(f64, DVec3)> = (0..24).map(|k| k as f64 / 24.0).map(|x| (x, like(x))).collect();
+            let cost = |o: f64| even.iter().map(|(x, p)| at(&s[i], &own[i], x - o).distance_squared(*p)).sum::<f64>();
+            let mut got = (f64::INFINITY, 0.0);
+            if s[i].len() > 1 && s[j].len() > 1 {
+                for a in &there {
+                    for b in &own[i] {
+                        let c = cost(a - b);
+                        if c < got.0 - 1e-9 * (1.0 + got.0.min(1e9)) {
+                            got = (c, a - b);
+                        }
+                    }
+                }
+            } else {
+                const N: usize = 48;
+                got = (0..N).map(|k| k as f64 / N as f64).map(|o| (cost(o), o)).fold(got, |a, b| if b.0 < a.0 - 1e-9 * (1.0 + a.0.min(1e9)) { b } else { a });
+                let o = least(got.1 - 1.0 / N as f64, got.1 + 1.0 / N as f64, cost);
+                if cost(o) < got.0 - 1e-9 * (1.0 + got.0) {
+                    got.1 = o;
+                }
+            }
+            off[i] = got.1.rem_euclid(1.0);
+        }
+    }
+    // All corners in a row; those of different ones side by side are one.
+    let mut all: Vec<(f64, usize)> = vec![];
+    for (i, c) in own.iter().enumerate().filter(|(i, _)| s[*i].len() > 1 || *i == best || !round) {
+        all.extend(c.iter().map(|c| {
+            let x = if round { (c + off[i]).rem_euclid(1.0) } else { *c };
+            (if round && x > 1.0 - ONE { x - 1.0 } else { x }, i)
+        }));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut groups: Vec<Vec<(f64, usize)>> = vec![];
+    for x in all {
+        match groups.last_mut() {
+            Some(g) if x.0 - g[0].0 < ONE && !g.iter().any(|y| y.1 == x.1) => g.push(x),
+            _ => groups.push(vec![x]),
+        }
+    }
+    for (i, pieces) in s.iter_mut().enumerate() {
+        let c = &own[i];
+        let cut: Vec<f64> = groups.iter().map(|g| g.iter().find(|x| x.1 == i).map_or_else(|| g.iter().map(|x| x.0).sum::<f64>() / g.len() as f64, |x| x.0)).collect();
+        let mut out = vec![];
+        for (k, from) in cut.iter().enumerate() {
+            let to = cut.get(k + 1).copied().unwrap_or(if round { cut[0] + 1.0 } else { 1.0 });
+            if pieces.len() == 1 && round {
+                let p = &pieces[0];
+                let (x, w) = ((from - off[i]).rem_euclid(1.0), to - from);
+                let t = { let q = part(p, 0.0, x); if x < 1e-12 { p.a } else if matches!(p.c, Curve::Spline(_)) { bisect(p.a, p.b, -x * p.length(), |t| p.c.length(p.a, t) - x * p.length()) } else { q.b } };
+                out.push(part(&begun(p, t), 0.0, w));
+                continue;
+            }
+            // (In one edge, as its own corners are all among these.)
+            let m = (from + to) * 0.5 - off[i];
+            let m = if round { m.rem_euclid(1.0) } else { m };
+            let j = c.partition_point(|c| *c <= m).saturating_sub(1);
+            let (lo, hi) = (c[j], c.get(j + 1).copied().unwrap_or(1.0));
+            let (a, b) = ((m - (to - from) * 0.5 - lo) / (hi - lo), (m + (to - from) * 0.5 - lo) / (hi - lo));
+            let near = |x: f64| if x < 1e-9 { 0.0 } else if x > 1.0 - 1e-9 { 1.0 } else { x };
+            let (a, b) = (near(a), near(b));
+            out.push(if (a, b) == (0.0, 1.0) { pieces[j].clone() } else { part(&pieces[j], a, b) });
+        }
+        *pieces = out;
+    }
 }
 
 /// Edges divided to be as many as there are spans in `g` (parts of the whole
@@ -353,7 +455,7 @@ fn between(a: &Option<Piece>, b: &Option<Piece>, at: [DVec3; 2]) -> Option<(Surf
 fn straight(a: &Spline, b: &Spline) -> Res<(Surf, bool)> {
     let c = Spline::alike(&[a.clone(), b.clone()]);
     let s = Sheet::skinned(&c, &[0.0, 1.0], true, false).ok_or("no surface runs through the sections")?;
-    Ok(flat(&s).unwrap_or((Surf::Sheet(s), false)))
+    Ok(flat(&s).unwrap_or((Surf::Sheet(s.into()), false)))
 }
 
 /// The surface straight from one edge to another, and whether its outside is
@@ -427,7 +529,7 @@ pub fn loft(s: &[Vec<Piece>], round: bool, ruled: bool, tips: [Option<DVec3>; 2]
     let mut sheets = vec![];
     for c in &rows {
         let s = Sheet::skinned(c, &at, false, false).ok_or("no surface runs through the sections")?;
-        side.push(Some(flat(&s).unwrap_or((Surf::Sheet(s.clone()), false))));
+        side.push(Some(flat(&s).unwrap_or((Surf::Sheet(s.clone().into()), false))));
         sheets.push(s);
     }
     let smooth = closed(&side[0].as_ref().unwrap().0);
