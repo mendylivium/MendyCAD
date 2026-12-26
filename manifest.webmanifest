@@ -1,0 +1,16 @@
+{
+  "name": "Mendy CAD",
+  "short_name": "Mendy CAD",
+  "description": "Parametric parts, assemblies and drawings in the browser.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#ededee",
+  "theme_color": "#ededee",
+  "icons": [
+    { "src": "icon.png?v=2", "sizes": "256x256", "type": "image/png" },
+    { "src": "icon-512.png?v=2", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
