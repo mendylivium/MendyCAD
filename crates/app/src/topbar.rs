@@ -1,7 +1,7 @@
 //! Beside the window buttons: Search Commands, Report a Bug, and whether a
 //! newer version is out.
 
-use std::sync::{Mutex, Once};
+use std::sync::Mutex;
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Stroke, pos2, vec2};
 
@@ -11,27 +11,52 @@ use crate::state::Cad;
 const INK: Color32 = Color32::from_rgb(60, 60, 60);
 const BLUE: Color32 = Color32::from_rgb(0, 102, 204);
 const ISSUES: &str = "https://github.com/mendylivium/MendyCAD/issues/new";
-const RELEASES: &str = "https://github.com/mendylivium/MendyCAD/releases";
 pub const DOWNLOAD: &str = "https://cad.mendyfi.site/#download";
 pub const SEARCH_W: f32 = 210.0;
 
 /// The newest release: not asked yet, being asked, its version, or unknown.
 #[derive(Clone, Debug, PartialEq)]
-enum Latest {
+pub enum Latest {
     Asking,
     Is(String),
     Unknown,
 }
 
 static LATEST: Mutex<Option<Latest>> = Mutex::new(None);
-static ASK: Once = Once::new();
 
-/// Ask GitHub once, in the background, which version is the newest.
-fn check() {
-    ASK.call_once(|| {
+/// This version, or what it pretends to be for a test.
+pub fn ours() -> &'static str {
+    #[cfg(not(target_arch = "wasm32"))]
+    return crate::updater::ours();
+    #[cfg(target_arch = "wasm32")]
+    env!("CARGO_PKG_VERSION")
+}
+
+pub fn latest() -> Latest {
+    LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Latest::Asking)
+}
+
+/// The version that is out, if it is newer than this one.
+pub fn update() -> Option<String> {
+    match latest() {
+        Latest::Is(v) if newer(&v, ours()) => Some(v),
+        _ => None,
+    }
+}
+
+/// Ask GitHub in the background which version is the newest; once, or
+/// `again` where that is not known yet.
+pub fn check(again: bool) {
+    {
+        let mut l = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_some() && !(again && *l != Some(Latest::Asking)) {
+            return;
+        }
+        *l = Some(Latest::Asking);
+    }
+    {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Latest::Asking);
             std::thread::spawn(|| {
                 let agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).user_agent("mendy-cad").build().new_agent();
                 let got = agent
@@ -49,7 +74,7 @@ fn check() {
                 *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(got.map_or(Latest::Unknown, Latest::Is));
             });
         }
-    });
+    }
 }
 
 /// "0.6.10" is newer than "0.6.9".
@@ -91,23 +116,20 @@ pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
         let resp = ui.interact(v, egui::Id::new("version_check"), egui::Sense::click());
         ui.painter().rect(v, 3.0, if resp.hovered() { Color32::from_rgb(208, 212, 219) } else { Color32::TRANSPARENT }, Stroke::new(1.0, Color32::from_rgb(200, 204, 210)), egui::StrokeKind::Inside);
         ui.painter().text(v.center(), Align2::CENTER_CENTER, env!("CARGO_PKG_VERSION"), FontId::proportional(11.5), INK);
-        if resp.on_hover_text(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"), " in the browser. Click to see what is new.")).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES));
+        if resp.on_hover_text(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"), " in the browser. Click for more about it.")).clicked() {
+            cad.about = true;
         }
         return;
     }
-    check();
-    #[cfg(not(target_arch = "wasm32"))]
-    let ours = crate::updater::ours();
-    #[cfg(target_arch = "wasm32")]
-    let ours = env!("CARGO_PKG_VERSION");
-    let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let update = matches!(&latest, Some(Latest::Is(v)) if newer(v, ours));
-    let (text, tip) = match &latest {
-        Some(Latest::Is(v)) if update => (v.clone(), format!("Mendy CAD {v} is out; this is {ours}. Click to update.")),
-        Some(Latest::Is(_)) => (ours.to_string(), format!("Mendy CAD {ours} is the newest version.")),
-        Some(Latest::Asking) | None => (ours.to_string(), "Looking for a newer version…".to_string()),
-        Some(Latest::Unknown) => (ours.to_string(), "Whether a newer version is out is not known (offline?). Click for the download page.".to_string()),
+    check(false);
+    let ours = ours();
+    let newest = update();
+    let update = newest.is_some();
+    let (text, tip) = match (newest, latest()) {
+        (Some(v), _) => (v.clone(), format!("Mendy CAD {v} is out; this is {ours}. Click to update.")),
+        (_, Latest::Is(_)) => (ours.to_string(), format!("Mendy CAD {ours} is the newest version. Click for more about it.")),
+        (_, Latest::Asking) => (ours.to_string(), "Looking for a newer version…".to_string()),
+        (_, Latest::Unknown) => (ours.to_string(), "Whether a newer version is out is not known (offline?). Click to look again.".to_string()),
     };
     let v = row(x, 70.0);
     let resp = ui.interact(v, egui::Id::new("version_check"), egui::Sense::click());
@@ -135,12 +157,10 @@ pub fn tools(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
         ui.painter().text(v.center(), Align2::CENTER_CENTER, text, FontId::proportional(11.5), INK);
     }
     if resp.on_hover_text(tip).clicked() {
-        #[cfg(not(target_arch = "wasm32"))]
-        if update {
-            crate::updater::ask(ui.ctx(), DOWNLOAD);
-            return;
+        cad.about = true;
+        if latest() == Latest::Unknown {
+            check(true);
         }
-        ui.ctx().open_url(egui::OpenUrl::new_tab(DOWNLOAD));
     }
 }
 

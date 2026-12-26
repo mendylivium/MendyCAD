@@ -101,7 +101,7 @@ fn catch_up(cad: &mut Cad) {
     if cad.dirty_file || cad.sketch.is_some() || cad.pm.is_some() {
         return;
     }
-    let Some(p) = cad.path.clone().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mendy"))) else { return };
+    let Some(p) = cad.path.clone().filter(|p| mendy_document::files::kind(p) == Some(mendy_document::files::Kind::Part)) else { return };
     let Some(mut doc) = std::fs::read_to_string(&p).ok().and_then(|t| mendy_document::Document::from_json(&t).ok()) else { return };
     crate::bodies::refresh(&mut doc, p.parent(), 0);
     doc.name = cad.doc.name.clone();

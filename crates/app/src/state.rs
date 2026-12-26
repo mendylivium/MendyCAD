@@ -637,6 +637,8 @@ pub struct Cad {
     pub trace_seen: Option<(Sel, u64)>,
     pub mass_props: bool,
     pub about: bool,
+    /// Help > Keyboard Shortcuts.
+    pub shortcuts: bool,
     /// Flat Pattern DXF was clicked.
     pub export_flat: bool,
     pub donate: bool,
@@ -943,6 +945,7 @@ impl Default for Cad {
             trace_seen: None,
             mass_props: false,
             about: false,
+            shortcuts: false,
             export_flat: false,
             donate: false,
             donate_qr: false,

@@ -1,6 +1,6 @@
 //! Updating from inside the program. When the version beside the window
-//! buttons turns blue, a click on it asks whether to update; the newest
-//! release's file for this kind of install is downloaded, checked against
+//! buttons turns blue, About (a click on it) has a button to update; the
+//! newest release's file for this kind of install is downloaded, checked against
 //! the SHA-256 GitHub keeps of it, and installed once Mendy CAD has closed.
 //! Then it opens again.
 //!
@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -127,8 +127,6 @@ fn this_install() -> Option<How> {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    /// Asking whether to update.
-    Ask,
     Downloading { got: u64, total: u64 },
     /// Downloaded and checked: waiting for the unsaved work to be asked about.
     Ready { file: PathBuf, how: How },
@@ -137,7 +135,8 @@ enum Step {
 
 static RELEASE: Mutex<Option<Release>> = Mutex::new(None);
 static STEP: Mutex<Option<Step>> = Mutex::new(None);
-static CANCEL: AtomicBool = AtomicBool::new(false);
+/// The number of the download under way; one with another was cancelled.
+static JOB: AtomicU64 = AtomicU64::new(0);
 /// Set once the update is to be installed as the program closes.
 static INSTALL: Mutex<Option<(PathBuf, How)>> = Mutex::new(None);
 
@@ -147,6 +146,21 @@ fn step() -> Option<Step> {
 
 fn set(s: Option<Step>) {
     *STEP.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+/// What a download got to, unless it was cancelled.
+fn tell(job: u64, s: Step) {
+    let mut step = STEP.lock().unwrap_or_else(|e| e.into_inner());
+    if JOB.load(Ordering::Relaxed) == job {
+        *step = Some(s);
+    }
+}
+
+/// Another download, or none.
+fn next_job(s: Option<Step>) -> u64 {
+    let mut step = STEP.lock().unwrap_or_else(|e| e.into_inner());
+    *step = s;
+    JOB.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// This version; for trying the update, MENDY_AS_VERSION pretends another.
@@ -160,103 +174,113 @@ pub fn remember(r: Release) {
     *RELEASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
 }
 
-/// The version was clicked while a newer one is out: ask about it, or show
-/// how far it got. Copies that cannot update themselves get the page.
-pub fn ask(ctx: &egui::Context, page: &str) {
-    if step().is_some() {
-        return;
-    }
-    let release = RELEASE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    match (this_install(), release) {
-        (Some(how), Some(r)) if pick(&how, &r.assets).is_some() => set(Some(Step::Ask)),
-        _ => ctx.open_url(egui::OpenUrl::new_tab(page)),
+/// It downloads, or is about to close and install.
+pub fn busy() -> bool {
+    matches!(step(), Some(Step::Downloading { .. } | Step::Ready { .. }))
+}
+
+/// Once downloaded: unsaved work is asked about, as when quitting; the
+/// install starts when the program has closed.
+pub fn tick(cad: &mut Cad) {
+    let Some(Step::Ready { file, how }) = step() else { return };
+    let mut install = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
+    if install.is_none() {
+        *install = Some((file, how));
+        if crate::commands::confirm_discard(cad, crate::prompt::Next::Quit) {
+            cad.quit = true;
+        }
+    } else if cad.prompt.is_none() && !cad.quit {
+        // The question about unsaved work was cancelled.
+        *install = None;
+        set(Some(Step::Failed("The update was not installed, because closing was cancelled.".into())));
+        cad.about = true;
     }
 }
 
-/// The small window that asks, shows the download, and says what failed.
-pub fn window(ctx: &egui::Context, cad: &mut Cad, page: &str) {
-    let Some(s) = step() else { return };
-    let Some(r) = RELEASE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    let ours = ours();
-    let mut open = true;
-    let mut next = Some(s.clone());
-    egui::Window::new("Update Mendy CAD").collapsible(false).resizable(false).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 40.0)).open(&mut open).show(ctx, |ui| {
-        ui.set_width(300.0);
-        match &s {
-            Step::Ask => {
-                let how = this_install();
-                let asset = how.as_ref().and_then(|h| pick(h, &r.assets));
-                ui.label(egui::RichText::new(format!("Update to Mendy CAD {}?", r.version)).strong());
-                ui.label(format!("This is {ours}."));
-                if let Some(a) = asset {
-                    ui.label(format!("It downloads {:.0} MB, then Mendy CAD closes, installs it and opens again. You are asked about unsaved work first.", a.size as f64 / 1e6));
+/// How far a download is, on a slim bar.
+fn bar(ui: &mut egui::Ui, got: u64, total: u64) {
+    let f = if total > 0 { (got as f64 / total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 4.0, egui::Color32::from_rgb(222, 226, 232));
+    // (No narrower than its round ends.)
+    let done = egui::Rect::from_min_size(r.min, egui::vec2((r.width() * f).max(8.0), r.height()));
+    ui.painter().rect_filled(done, 4.0, egui::Color32::from_rgb(0, 102, 204));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{:.1} of {:.1} MB", got as f64 / 1e6, total as f64 / 1e6)).size(11.5).weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(format!("{:.0} %", f * 100.0)).size(11.5).weak()));
+    });
+}
+
+/// In About: whether a newer version is out, Update, and how far it got.
+pub fn section(ui: &mut egui::Ui) {
+    use crate::prompt::button;
+    use crate::topbar::{self, DOWNLOAD, Latest};
+    let page = |ui: &egui::Ui| ui.ctx().open_url(egui::OpenUrl::new_tab(DOWNLOAD));
+    let release = RELEASE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let strong = |t: String| egui::RichText::new(t).size(13.5).strong();
+    match step() {
+        Some(Step::Downloading { got, total }) => {
+            ui.label(strong(format!("Downloading Mendy CAD {}…", release.map_or(String::new(), |r| r.version))));
+            bar(ui, got, total);
+            if button(ui, "Cancel", false) {
+                next_job(None);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        Some(Step::Ready { .. }) => {
+            ui.label(strong("Downloaded and checked. Closing to install it…".into()));
+            return;
+        }
+        Some(Step::Failed(why)) => {
+            ui.add(egui::Label::new(why).wrap());
+            ui.horizontal(|ui| {
+                if button(ui, "Try Again", true) {
+                    set(None);
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Update").clicked()
-                        && let (Some(how), Some(a)) = (how.clone(), asset.cloned())
-                    {
-                        next = Some(Step::Downloading { got: 0, total: a.size });
+                if button(ui, "Download Page", false) {
+                    page(ui);
+                }
+            });
+            return;
+        }
+        None => {}
+    }
+    match (topbar::update(), topbar::latest()) {
+        (Some(v), _) => {
+            ui.label(strong(format!("Mendy CAD {v} is out")));
+            let how = this_install();
+            let asset = how.as_ref().zip(release.as_ref()).and_then(|(h, r)| pick(h, &r.assets)).cloned();
+            match how.zip(asset) {
+                Some((how, a)) => {
+                    ui.add(egui::Label::new(format!("It downloads {:.0} MB, then Mendy CAD closes, installs it and opens again. You are asked about unsaved work first.", a.size as f64 / 1e6)).wrap());
+                    ui.add_space(4.0);
+                    if button(ui, &format!("Update to {v}"), true) {
                         start(a, how);
                     }
-                    if ui.button("Not Now").clicked() {
-                        next = None;
-                    }
-                    if ui.link("What is new").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://github.com/mendylivium/MendyCAD/releases/tag/v{}", r.version)));
-                    }
-                });
-            }
-            Step::Downloading { got, total } => {
-                ui.label(format!("Downloading Mendy CAD {}…", r.version));
-                let f = if *total > 0 { *got as f32 / *total as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(f).text(format!("{:.1} of {:.1} MB", *got as f64 / 1e6, *total as f64 / 1e6)));
-                if ui.button("Cancel").clicked() {
-                    CANCEL.store(true, Ordering::Relaxed);
-                    next = None;
                 }
-                ui.ctx().request_repaint_after(Duration::from_millis(100));
-            }
-            Step::Ready { file, how } => {
-                ui.label(format!("Mendy CAD {} is downloaded and checked.", r.version));
-                ui.label("Closing to install it…");
-                // Once: unsaved work is asked about, as when quitting; the
-                // install starts when the program has closed.
-                if INSTALL.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
-                    *INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = Some((file.clone(), how.clone()));
-                    if crate::commands::confirm_discard(cad, crate::prompt::Next::Quit) {
-                        cad.quit = true;
+                None => {
+                    ui.add(egui::Label::new("This copy cannot update itself: get the new one from the download page.").wrap());
+                    ui.add_space(4.0);
+                    if button(ui, "Download Page", true) {
+                        page(ui);
                     }
-                } else if cad.prompt.is_none() && !cad.quit {
-                    // The question about unsaved work was cancelled.
-                    *INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    next = Some(Step::Failed("The update was not installed, because closing was cancelled. Click the version to try again.".into()));
                 }
             }
-            Step::Failed(why) => {
-                ui.label(why);
-                ui.horizontal(|ui| {
-                    if ui.button("Download Page").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
-                        next = None;
-                    }
-                    if ui.button("Close").clicked() {
-                        next = None;
-                    }
-                });
+        }
+        (_, Latest::Is(_)) => {
+            ui.label("This is the newest version.");
+        }
+        (_, Latest::Asking) => {
+            ui.label("Looking for a newer version…");
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+        (_, Latest::Unknown) => {
+            ui.label("Whether a newer version is out is not known. Are you online?");
+            if button(ui, "Look Again", false) {
+                topbar::check(true);
             }
         }
-    });
-    if !open {
-        if matches!(s, Step::Downloading { .. }) {
-            CANCEL.store(true, Ordering::Relaxed);
-        }
-        next = None;
-    }
-    // The download moves the step on by itself; only what was clicked here
-    // is written back, unless the download got there first.
-    if next != Some(s.clone()) && step() == Some(s) {
-        set(next);
     }
 }
 
@@ -267,30 +291,23 @@ fn folder() -> PathBuf {
 
 /// Download in the background, checking the SHA-256 as it comes.
 fn start(a: Asset, how: How) {
-    CANCEL.store(false, Ordering::Relaxed);
+    let job = next_job(Some(Step::Downloading { got: 0, total: a.size }));
     std::thread::spawn(move || {
-        let r = download(&a);
-        if CANCEL.load(Ordering::Relaxed) {
-            if let Ok(f) = &r {
-                let _ = std::fs::remove_file(f);
-            }
-            return;
-        }
-        set(Some(match r {
+        tell(job, match download(&a, job) {
             Ok(file) => Step::Ready { file, how },
             Err(e) => Step::Failed(e),
-        }));
+        });
     });
 }
 
-fn download(a: &Asset) -> Result<PathBuf, String> {
+fn download(a: &Asset, job: u64) -> Result<PathBuf, String> {
     let Some(want) = a.sha256.clone() else {
         return Err("GitHub gave no checksum for the update, so it is not installed. Get it from the download page.".into());
     };
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot make {}: {e}", dir.display()))?;
     let file = dir.join(&a.name);
-    let part = dir.join(format!("{}.part", a.name));
+    let part = dir.join(format!("{}.{job}.part", a.name));
     let agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_per_read(Some(Duration::from_secs(60))).user_agent("mendy-cad").build().new_agent();
     let mut res = agent.get(&a.url).call().map_err(|e| format!("The download did not start ({e}). Are you online?"))?;
     let total = res.body().content_length().unwrap_or(a.size).max(1);
@@ -300,7 +317,7 @@ fn download(a: &Asset) -> Result<PathBuf, String> {
     let mut buf = vec![0u8; 1 << 16];
     let mut got = 0u64;
     loop {
-        if CANCEL.load(Ordering::Relaxed) {
+        if JOB.load(Ordering::Relaxed) != job {
             drop(out);
             let _ = std::fs::remove_file(&part);
             return Err("Cancelled.".into());
@@ -316,7 +333,7 @@ fn download(a: &Asset) -> Result<PathBuf, String> {
         }
         sha2::Digest::update(&mut hash, &buf[..n]);
         out.write_all(&buf[..n]).map_err(|e| format!("Cannot write {}: {e}", part.display()))?;
-        set(Some(Step::Downloading { got, total }));
+        tell(job, Step::Downloading { got, total });
     }
     out.flush().map_err(|e| e.to_string())?;
     drop(out);
@@ -456,8 +473,8 @@ mod tests {
         // A wrong checksum is refused.
         let mut bad = a.clone();
         bad.sha256 = Some("00".repeat(32));
-        assert!(download(&bad).unwrap_err().contains("checksum"));
-        let file = download(&a).unwrap();
+        assert!(download(&bad, JOB.load(Ordering::Relaxed)).unwrap_err().contains("checksum"));
+        let file = download(&a, JOB.load(Ordering::Relaxed)).unwrap();
         assert_eq!(std::fs::metadata(&file).unwrap().len(), a.size);
         // Over a folder, once the (already ended) program is gone.
         let dir = std::env::temp_dir().join("mendy-cad-update-test");
@@ -478,6 +495,22 @@ mod tests {
         assert!(std::fs::metadata(dir.join("mendy-cad")).unwrap().len() > 1_000_000);
         assert!(dir.join("plugins/gear-generator/plugin.json").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a cancelled download says no longer counts, also once another
+    /// has begun.
+    #[test]
+    fn a_cancelled_download_is_silent() {
+        let old = next_job(Some(Step::Downloading { got: 0, total: 9 }));
+        tell(old, Step::Downloading { got: 4, total: 9 });
+        assert_eq!(step(), Some(Step::Downloading { got: 4, total: 9 }));
+        next_job(None);
+        tell(old, Step::Downloading { got: 5, total: 9 });
+        assert!(step().is_none() && !busy());
+        let new = next_job(Some(Step::Downloading { got: 0, total: 9 }));
+        tell(old, Step::Failed("Cancelled.".into()));
+        assert!(new != old && busy());
+        next_job(None);
     }
 
     #[test]

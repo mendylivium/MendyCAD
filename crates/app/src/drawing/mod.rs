@@ -511,7 +511,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
         Ok((mut d, snapshot, assembly, copies)) => {
             commands::fresh_doc(cad);
             if file.path.is_none() {
-                d.name = file.name.strip_suffix(&format!(".{EXT}")).unwrap_or(&file.name).to_string();
+                d.name = mendy_document::files::stem(&file.name).to_string();
             }
             if let Some(a) = assembly {
                 let dir = file.path.as_deref().and_then(|p| p.parent()).map(PathBuf::from);
@@ -528,7 +528,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             // The part itself, if it is still there: it may have changed since.
             let mut places: Vec<PathBuf> = d.part_path.iter().map(PathBuf::from).collect();
             if let Some(dir) = file.path.as_ref().and_then(|p| p.parent()) {
-                places.push(dir.join(format!("{}.mendy", snapshot.name)));
+                places.push(mendy_document::files::in_folder(dir, &snapshot.name, mendy_document::files::Kind::Part));
             }
             let found = places.into_iter().find_map(|p| Some((Document::from_json(&std::fs::read_to_string(&p).ok()?).ok()?, p)));
             match found {

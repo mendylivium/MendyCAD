@@ -13,10 +13,10 @@ export const clips = [
   { id: 'sketch', row: 'Sketch1', title: 'Draw it, then dimension it', text: 'Lines, arcs, splines, slots and text, held together by relations. Geometry turns from blue to black as it becomes fully defined.' },
   { id: 'extrude', row: 'Boss-Extrude1', title: 'See the feature before you accept it', text: 'Type a depth and the yellow preview follows. Nothing is built until you press the check mark, and any value can be changed later.' },
   { id: 'indent', row: 'Indent1', title: 'Form one body around another', text: 'Indent makes a pocket in the shape of a tool body, with its own thickness and clearance. A section view shows the result.' },
-  { id: 'assembly', row: 'Coupling.mendyasm', title: 'Put parts together and move them', text: 'Mates decide what may move: here the shaft slides along its bore. Explode the assembly to see how it is put together.' },
+  { id: 'assembly', row: 'Coupling.mcasm', title: 'Put parts together and move them', text: 'Mates decide what may move: here the shaft slides along its bore. Explode the assembly to see how it is put together.' },
   { id: 'motion', row: 'Motion Study 1', title: 'Make it move, and save it as a video', text: 'Key points on a time line move the components along their mates: here four drawers slide out on their rails and close again. Play it in the program, or save it as MP4 or GIF.' },
   { id: 'looks', row: 'Appearances', title: 'Make it look like the real thing', text: 'Plastics, metals, woods and glass for a part, a body or one face, under fourteen scenes with light and reflections.' },
-  { id: 'drawing', row: 'Flange.mendydrw', title: 'Turn it into a drawing', text: 'Standard views come from the model. Draw a cutting line and place the section, then export to PDF or DXF.' },
+  { id: 'drawing', row: 'Flange.mcdrw', title: 'Turn it into a drawing', text: 'Standard views come from the model. Draw a cutting line and place the section, then export to PDF or DXF.' },
 ]
 
 export const shots = [

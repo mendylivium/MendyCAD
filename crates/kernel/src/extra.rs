@@ -1323,15 +1323,17 @@ fn thread(f: &Feature, state: &mut State, edge: &EdgeRef, pitch: f64, length: f6
     let length = how.revolutions.map_or(length, |n| n * lead);
     let step = (pitch * 0.05).min(length * 0.05);
     // Which way the cylinder runs, and whether it is a shaft or a hole.
-    let inside = |dir: DVec3, at: f64| state.body[si].contains(k(o + x * at + dir * step));
-    let mut found = None;
-    for dir in [n, -n] {
-        if inside(dir, r * 0.995) && !inside(dir, r * 1.005) {
-            found = found.or(Some((dir, true)));
-        } else if inside(dir, r * 1.005) && !inside(dir, r * 0.995) {
-            found = found.or(Some((dir, false)));
-        }
-    }
+    let inside = |dir: DVec3, at: f64, on: f64| state.body[si].contains(k(o + x * at + dir * on));
+    let kind = |dir: DVec3, step: f64| match (inside(dir, r * 0.995, step), inside(dir, r * 1.005, step)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    };
+    // (Where a pipe begins to bend it runs on both ways at first: the way that
+    // it still does some way on.)
+    let far = (length * 0.5).min(r * 0.5);
+    let ways = [n, -n].map(|dir| kind(dir, step).map(|shaft| (dir, shaft, kind(dir, far) == Some(shaft))));
+    let found = ways.into_iter().flatten().max_by_key(|w| (w.2, w.0 == n)).map(|w| (w.0, w.1));
     let (mut axis, shaft) = found.ok_or("The edge does not belong to a shaft or a hole.")?;
     if reverse {
         axis = -axis;

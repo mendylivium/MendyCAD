@@ -1,6 +1,6 @@
 ---
 name: mendy-assembly
-description: Use when putting parts together in a Mendy CAD assembly (.mendyasm), with components, mates, screws, nuts, washers, pins and bearings, and when making it move with motors, springs and motion keys.
+description: Use when putting parts together in a Mendy CAD assembly (.mcasm), with components, mates, screws, nuts, washers, pins and bearings, and when making it move with motors, springs and motion keys.
 ---
 
 # Assemblies in Mendy CAD
@@ -9,7 +9,7 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 
 ## Plan
 
-1. **The parts.** Each part is a saved `.mendy` file. Build and save them first (`mendy-modeling`), in one folder: the folder of the open document, or one the user names. Ask before writing anywhere else.
+1. **The parts.** Each part is a saved `.mcpart` file. Build and save them first (`mendy-modeling`), in one folder: the folder of the open document, or one the user names. Ask before writing anywhere else.
 2. **The fixed part.** The first component inserted is fixed. Make it the frame, base or housing, placed with its origin where the assembly's origin should be.
 3. **The mates of each other part.** A part is held when nothing is left free but the motion it should have:
    - a pin in a hole: `concentric`, plus a `coincident` of a shoulder or end face
@@ -24,7 +24,7 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 - Insert a part near where it goes: mates move it the shortest way, so a good start avoids flipped results.
 - `move_component` places, turns, fixes or frees a component (`fixed`), hides it (`hidden`) or shows it see-through (`transparent`). Its mates are kept and may move it on.
 - `get_state` lists the components with their `position`, `fixed` and `fully_defined`, and the mates with their errors.
-- A subassembly is inserted like a part (`.mendyasm`); `flexible: true` lets its own components move in this assembly.
+- A subassembly is inserted like a part (`.mcasm`); `flexible: true` lets its own components move in this assembly.
 - `delete_component` takes its mates with it.
 
 ## Mates
@@ -88,7 +88,7 @@ The plate, 60 x 40 x 6 mm with a 6.4 mm hole in the middle:
  {"command":"new_document","params":{"kind":"part"}},
  {"command":"box","params":{"center":[0,0,3],"size":[60,40,6],"name":"Plate"}},
  {"command":"hole","params":{"position":[0,0,6],"diameter":6.4,"name":"PinHole"}},
- {"command":"save_document","params":{"path":"<folder>/Plate.mendy"}}
+ {"command":"save_document","params":{"path":"<folder>/Plate.mcpart"}}
 ],"expect":{"volume_mm3":14206.98}}
 ```
 
@@ -98,7 +98,7 @@ The pin, 6 mm across and 20 mm long, standing on the origin:
 {"commands":[
  {"command":"new_document","params":{"kind":"part"}},
  {"command":"cylinder","params":{"base":[0,0,0],"axis":"z","diameter":6,"height":20,"name":"Pin"}},
- {"command":"save_document","params":{"path":"<folder>/Pin.mendy"}}
+ {"command":"save_document","params":{"path":"<folder>/Pin.mcpart"}}
 ],"expect":{"volume_mm3":565.49}}
 ```
 
@@ -107,8 +107,8 @@ The assembly: the plate fixed at the origin, the pin inserted beside it, put in 
 ```json
 {"commands":[
  {"command":"new_document","params":{"kind":"assembly"}},
- {"command":"insert_component","params":{"path":"<folder>/Plate.mendy"}},
- {"command":"insert_component","params":{"path":"<folder>/Pin.mendy","position":[50,0,0]}},
+ {"command":"insert_component","params":{"path":"<folder>/Plate.mcpart"}},
+ {"command":"insert_component","params":{"path":"<folder>/Pin.mcpart","position":[50,0,0]}},
  {"command":"add_mate","params":{"kind":"concentric","a":{"face":[3.2,0,3]},"b":{"face":[53,0,10]},"lock_rotation":true}},
  {"command":"add_mate","params":{"kind":"coincident","a":{"face":[20,15,6]},"b":{"face":[1,1,20]}}},
  {"command":"get_state","params":{}},

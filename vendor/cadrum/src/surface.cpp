@@ -15,6 +15,7 @@
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepFill.hxx>
 #include <BRepGProp.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <BRepGProp_Domain.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepGProp_Vinert.hxx>
@@ -76,7 +77,9 @@
 #include <algorithm>
 #include <map>
 #include <utility>
+#include <array>
 #include <cmath>
+#include <tuple>
 #include <stdexcept>
 
 namespace cadrum {
@@ -632,51 +635,117 @@ public:
         }
         surface_ = BRep_Tool::Surface(own);
         if (mesh.IsNull() || surface_.IsNull() || !mesh->HasUVNodes()) return;
-        // Extruded faces have few triangles, none of them inside; on a
-        // round face (a cone with letters cut in, say) the big triangles of
-        // a coarse mesh span angles over which seven points are not enough.
+        near_.Load(surface_);
         const GeomAbs_SurfaceType kind = BRepAdaptor_Surface(face, false).GetType();
-        const int fine = kind == GeomAbs_Plane ? 0 : kind == GeomAbs_SurfaceOfExtrusion ? 2 : (mesh->NbTriangles() < 4000 ? 2 : 1);
+        const int fine = kind == GeomAbs_SurfaceOfExtrusion ? 1 : 0;
+        // The triangles of a face that goes all the way round run over the
+        // seam: a corner there belongs to one side of it or to the other,
+        // whichever is nearer to the rest.
+        double u1 = 0.0, u2 = 0.0, v1 = 0.0, v2 = 0.0;
+        surface_->Bounds(u1, u2, v1, v2);
+        round_ = gp_XY(surface_->IsUPeriodic() ? surface_->UPeriod() : surface_->IsUClosed() ? u2 - u1 : 0.0, surface_->IsVPeriodic() ? surface_->VPeriod() : surface_->IsVClosed() ? v2 - v1 : 0.0);
+        low_ = gp_XY(u1, v1);
+        wrap_ = gp_XY(surface_->IsUPeriodic() ? 0.0 : round_.X(), surface_->IsVPeriodic() ? 0.0 : round_.Y());
         for (int i = 1; i <= mesh->NbTriangles(); ++i) {
             int a = 0, b = 0, c = 0;
             mesh->Triangle(i).Get(a, b, c);
-            divided(mesh->UVNode(a).XY(), mesh->UVNode(b).XY(), mesh->UVNode(c).XY(), fine);
+            const gp_XYZ from = mesh->Node(a).XYZ();
+            drawn_ += (mesh->Node(b).XYZ() - from).Crossed(mesh->Node(c).XYZ() - from).Modulus() / 2.0;
+        }
+        // How far off a triangle may be: together a millionth or so.
+        const double size = std::sqrt(drawn_) + apex.Distance(mesh->Node(1).Transformed(loc.Transformation()));
+        off_ = 1e-6 * drawn_ * size / std::sqrt(double(std::max(mesh->NbTriangles(), 1)));
+        for (int i = 1; i <= mesh->NbTriangles(); ++i) {
+            int a = 0, b = 0, c = 0;
+            mesh->Triangle(i).Get(a, b, c);
+            std::array<gp_XY, 3> t{mesh->UVNode(a).XY(), mesh->UVNode(b).XY(), mesh->UVNode(c).XY()};
+            // A corner in a pole (of a ball, the tip of a cone) is there for
+            // all of the way round: what lies under it is no triangle but
+            // goes straight up from the two others.
+            const auto pole = std::find_if(t.begin(), t.end(), [&](const gp_XY& x) { return is_pole(x); });
+            if (pole != t.end()) std::rotate(t.begin(), pole, t.end());
+            const bool tip = pole != t.end() && !is_pole(t[1]) && !is_pole(t[2]);
+            const gp_XY p = t[1], q = beside(t[2], p);
+            if (tip) {
+                const gp_XY over_p(p.X(), t[0].Y()), over_q(q.X(), t[0].Y());
+                divided(p, q, over_q, fine);
+                divided(p, over_q, over_p, fine);
+            } else {
+                divided(p, q, beside(t[0], p), fine);
+            }
         }
         for (TopExp_Explorer x(own, TopAbs_EDGE); x.More(); x.Next()) boundary(TopoDS::Edge(x.Current()), own, mesh, loc);
-        if (face.Orientation() == TopAbs_REVERSED) {
-            volume_ = -volume_;
-            first_.Reverse();
-            for (double& m : second_) m = -m;
-        }
-        dim = volume_;
-        if (std::abs(volume_) > 1e-20) g.SetXYZ(first_ / volume_);
-        const double xx = second_[0], yy = second_[1], zz = second_[2], xy = second_[3], xz = second_[4], yz = second_[5];
+        const double way = face.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
+        dim = sum_.volume * way;
+        if (std::abs(sum_.volume) > 1e-20) g.SetXYZ(sum_.first / sum_.volume);
+        const double xx = sum_.second[0] * way, yy = sum_.second[1] * way, zz = sum_.second[2] * way, xy = sum_.second[3] * way, xz = sum_.second[4] * way, yz = sum_.second[5] * way;
         inertia = gp_Mat(yy + zz, -xy, -xz, -xy, xx + zz, -yz, -xz, -yz, xx + yy);
         ok_ = true;
     }
 
     bool ok() const { return ok_; }
-    double area() const { return area_; }
+    double area() const { return sum_.area; }
+    // What the triangles themselves cover, in space.
+    double drawn() const { return drawn_; }
 
 private:
-    // One point of the surface: a thin pyramid from there to the apex.
-    void sample(const gp_XY& uv, double weight) {
+    // Does going round there lead nowhere?
+    bool is_pole(const gp_XY& uv) const {
         gp_Pnt p;
         gp_Vec du, dv;
-        surface_->D1(uv.X(), uv.Y(), p, du, dv);
+        at(uv, p, du, dv);
+        return du.SquareMagnitude() < 1e-16 * (1.0 + dv.SquareMagnitude());
+    }
+
+    // The same place, on the side of a seam that is nearer to another.
+    gp_XY beside(gp_XY uv, const gp_XY& to) const {
+        for (int k = 1; k <= 2; ++k) {
+            const double all = round_.Coord(k), d = uv.Coord(k) - to.Coord(k);
+            if (all > 0.0 && std::abs(d) > all * 0.5) uv.SetCoord(k, uv.Coord(k) - std::copysign(all, d));
+        }
+        return uv;
+    }
+
+    void at(gp_XY uv, gp_Pnt& p, gp_Vec& du, gp_Vec& dv) const {
+        // (One that only closes ends there: past that it begins again.)
+        for (int k = 1; k <= 2; ++k) {
+            const double all = wrap_.Coord(k), d = uv.Coord(k) - low_.Coord(k);
+            if (all > 0.0 && (d < 0.0 || d > all)) uv.SetCoord(k, uv.Coord(k) - std::floor(d / all) * all);
+        }
+        near_.D1(uv.X(), uv.Y(), p, du, dv);
+    }
+
+    // What is measured over a piece of the surface: thin pyramids from there
+    // to the apex, their volume and its moments.
+    struct Sum {
+        double volume = 0.0, area = 0.0;
+        gp_XYZ first{0.0, 0.0, 0.0};
+        double second[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        void add(const Sum& o) {
+            volume += o.volume;
+            area += o.area;
+            first += o.first;
+            for (int k = 0; k < 6; ++k) second[k] += o.second[k];
+        }
+    };
+
+    void sample(Sum& sum, const gp_XY& uv, double weight) const {
+        gp_Pnt p;
+        gp_Vec du, dv;
+        at(uv, p, du, dv);
         const gp_XYZ r = p.XYZ() - apex_.XYZ();
         const gp_XYZ n = du.XYZ().Crossed(dv.XYZ());
         const double flux = r.Dot(n) * weight;
-        area_ += n.Modulus() * weight;
-        volume_ += flux / 3.0;
-        first_ += r * (flux / 4.0);
+        sum.area += n.Modulus() * weight;
+        sum.volume += flux / 3.0;
+        sum.first += r * (flux / 4.0);
         const double f = flux / 5.0;
-        second_[0] += r.X() * r.X() * f;
-        second_[1] += r.Y() * r.Y() * f;
-        second_[2] += r.Z() * r.Z() * f;
-        second_[3] += r.X() * r.Y() * f;
-        second_[4] += r.X() * r.Z() * f;
-        second_[5] += r.Y() * r.Z() * f;
+        sum.second[0] += r.X() * r.X() * f;
+        sum.second[1] += r.Y() * r.Y() * f;
+        sum.second[2] += r.Z() * r.Z() * f;
+        sum.second[3] += r.X() * r.Y() * f;
+        sum.second[4] += r.X() * r.Z() * f;
+        sum.second[5] += r.Y() * r.Z() * f;
     }
 
     void divided(const gp_XY& a, const gp_XY& b, const gp_XY& c, int times) {
@@ -689,17 +758,35 @@ private:
     }
 
     // Seven points, exact up to degree five.
-    void triangle(const gp_XY& a, const gp_XY& b, const gp_XY& c) {
+    Sum rule(const gp_XY& a, const gp_XY& b, const gp_XY& c) const {
+        Sum sum;
         const double area = std::abs((b - a).Crossed(c - a)) / 2.0;
         const double p[2] = {0.101286507323456, 0.470142064105115};
         const double w[2] = {0.125939180544827, 0.132394152788506};
-        sample((a + b + c) / 3.0, area * 0.225);
+        sample(sum, (a + b + c) / 3.0, area * 0.225);
         for (int k = 0; k < 2; ++k) {
             const double q = 1.0 - 2.0 * p[k];
-            sample(a * q + b * p[k] + c * p[k], area * w[k]);
-            sample(a * p[k] + b * q + c * p[k], area * w[k]);
-            sample(a * p[k] + b * p[k] + c * q, area * w[k]);
+            sample(sum, a * q + b * p[k] + c * p[k], area * w[k]);
+            sample(sum, a * p[k] + b * q + c * p[k], area * w[k]);
+            sample(sum, a * p[k] + b * p[k] + c * q, area * w[k]);
         }
+        return sum;
+    }
+
+    // Halved on until halves tell the same as the whole: a spline of many
+    // spans may have several of them within one triangle.
+    void triangle(const gp_XY& a, const gp_XY& b, const gp_XY& c) { triangle(a, b, c, rule(a, b, c).volume, 0); }
+    void triangle(const gp_XY& a, const gp_XY& b, const gp_XY& c, double whole, int deep) {
+        const gp_XY ab = (a + b) / 2.0, bc = (b + c) / 2.0, ca = (c + a) / 2.0;
+        const Sum part[4] = {rule(a, ab, ca), rule(ab, b, bc), rule(ca, bc, c), rule(ab, bc, ca)};
+        if (deep >= 6 || std::abs(part[0].volume + part[1].volume + part[2].volume + part[3].volume - whole) < off_ / double(1 << deep)) {
+            for (const Sum& p : part) sum_.add(p);
+            return;
+        }
+        triangle(a, ab, ca, part[0].volume, deep + 1);
+        triangle(ab, b, bc, part[1].volume, deep + 1);
+        triangle(ca, bc, c, part[2].volume, deep + 1);
+        triangle(ab, bc, ca, part[3].volume, deep + 1);
     }
 
     // The slivers between an edge and the sides of the triangles along it.
@@ -711,38 +798,69 @@ private:
         if (curve.IsNull() || line.IsNull() || !line->HasParameters()) return;
         // The face lies to the left of its edges.
         const double sign = edge.Orientation() == TopAbs_REVERSED ? 1.0 : -1.0;
-        const double at[3] = {0.112701665379258, 0.5, 0.887298334620742};
-        const double weight[3] = {5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0};
         for (int i = 1; i < line->NbNodes(); ++i) {
             const double t0 = line->Parameter(i), t1 = line->Parameter(i + 1);
-            const gp_XY a = mesh->UVNode(line->Node(i)).XY(), b = mesh->UVNode(line->Node(i + 1)).XY();
+            const gp_XY a = beside(mesh->UVNode(line->Node(i)).XY(), curve->Value(t0).XY()), b = beside(mesh->UVNode(line->Node(i + 1)).XY(), curve->Value(t1).XY());
             // Another copy of a closed surface's seam: not the same place.
             const double side = (curve->Value(t1).XY() - curve->Value(t0).XY()).Modulus();
             if ((curve->Value(t0).XY() - a).Modulus() > side * 0.5 || (curve->Value(t1).XY() - b).Modulus() > side * 0.5) continue;
-            for (int j = 0; j < 3; ++j) {
-                gp_Pnt2d point;
-                gp_Vec2d slope;
-                curve->D1(t0 + (t1 - t0) * at[j], point, slope);
-                const gp_XY chord = a + (b - a) * at[j];
-                const gp_XY across = point.XY() - chord;
-                for (int k = 0; k < 3; ++k) {
-                    const double s = at[k];
-                    const gp_XY along = (b - a) * (1.0 - s) + slope.XY() * ((t1 - t0) * s);
-                    sample(chord + across * s, sign * weight[j] * weight[k] * along.Crossed(across));
-                }
+            sliver(curve, t0, t1, a, b, sign);
+        }
+    }
+
+    // Between a chord and the curve over it, nine points; halved on as above.
+    Sum strip(const opencascade::handle<Geom2d_Curve>& curve, double t0, double t1, const gp_XY& a, const gp_XY& b, double sign) const {
+        Sum sum;
+        const double at[3] = {0.112701665379258, 0.5, 0.887298334620742};
+        const double weight[3] = {5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0};
+        for (int j = 0; j < 3; ++j) {
+            gp_Pnt2d point;
+            gp_Vec2d slope;
+            curve->D1(t0 + (t1 - t0) * at[j], point, slope);
+            const gp_XY chord = a + (b - a) * at[j];
+            const gp_XY across = point.XY() - chord;
+            for (int k = 0; k < 3; ++k) {
+                const double s = at[k];
+                const gp_XY along = (b - a) * (1.0 - s) + slope.XY() * ((t1 - t0) * s);
+                sample(sum, chord + across * s, sign * weight[j] * weight[k] * along.Crossed(across));
             }
         }
+        return sum;
+    }
+
+    void sliver(const opencascade::handle<Geom2d_Curve>& curve, double t0, double t1, const gp_XY& a, const gp_XY& b, double sign) { sliver(curve, t0, t1, a, b, sign, strip(curve, t0, t1, a, b, sign).volume, 0); }
+    void sliver(const opencascade::handle<Geom2d_Curve>& curve, double t0, double t1, const gp_XY& a, const gp_XY& b, double sign, double whole, int deep) {
+        const double t = (t0 + t1) / 2.0;
+        const gp_XY m = (a + b) / 2.0;
+        const Sum p = strip(curve, t0, t, a, m, sign), q = strip(curve, t, t1, m, b, sign);
+        if (deep >= 7 || std::abs(p.volume + q.volume - whole) < off_ * 0.1 / double(1 << deep)) {
+            sum_.add(p);
+            sum_.add(q);
+            return;
+        }
+        sliver(curve, t0, t, a, m, sign, p.volume, deep + 1);
+        sliver(curve, t, t1, m, b, sign, q.volume, deep + 1);
     }
 
     gp_Pnt apex_;
     opencascade::handle<Geom_Surface> surface_;
-    double volume_ = 0.0;
-    double area_ = 0.0;
-    gp_XYZ first_{0.0, 0.0, 0.0};
-    // xx, yy, zz, xy, xz, yz
-    double second_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    // The same, remembering the span it was asked for last.
+    GeomAdaptor_Surface near_;
+    Sum sum_;
+    double drawn_ = 0.0;
+    // How far off one triangle may be; once around it, where the surface
+    // begins, and where past its end it has to begin again.
+    double off_ = 0.0;
+    gp_XY round_{0.0, 0.0}, low_{0.0, 0.0}, wrap_{0.0, 0.0};
     bool ok_ = false;
 };
+
+// The browser has no threads.
+#ifdef __wasm__
+constexpr bool SINGLE = true;
+#else
+constexpr bool SINGLE = false;
+#endif
 
 // Does OCCT integrate this face well?
 bool is_elementary(const TopoDS_Face& face) {
@@ -785,41 +903,60 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
         box.Get(x0, y0, z0, x1, y1, z1);
         apex = gp_Pnt((x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0);
     }
-    // All faces must be measured from the same apex.
-    GProp_GProps total(apex);
-    double area = 0.0;
+    // All faces must be measured from the same apex. (Each by itself, on all
+    // cores: a loft of many spans takes a while.)
+    std::vector<TopoDS_Face> faces;
     for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
         const TopoDS_Face& face = TopoDS::Face(x.Current());
-        if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
-        if (!is_elementary(face)) {
-            const FaceVolume part(face, apex);
-            // A triangulation that crosses the seam of a closed surface would
-            // count parts of it more than once.
-            GProp_GProps rough;
-            BRepGProp::SurfaceProperties(face, rough);
-            if (part.ok() && std::abs(part.area() - rough.Mass()) < 0.05 * rough.Mass()) {
-                total.Add(part);
-                area += part.area();
-                continue;
+        if (face.Orientation() == TopAbs_FORWARD || face.Orientation() == TopAbs_REVERSED) faces.push_back(face);
+    }
+    std::vector<GProp_GProps> parts(faces.size(), GProp_GProps(apex));
+    std::vector<double> areas(faces.size(), 0.0);
+    std::vector<char> failed(faces.size(), 0);
+    const auto one = [&](int i) {
+        const TopoDS_Face& face = faces[size_t(i)];
+        // Nothing may be thrown across threads.
+        try {
+            if (!is_elementary(face)) {
+                const FaceVolume part(face, apex);
+                // A triangulation that crosses the seam of a closed surface could
+                // count parts of it more than once: it covers less in space. (Not
+                // by what OCCT says of the face: around an extruded wing of 47
+                // points that is itself off by a tenth.)
+                if (part.ok() && std::abs(part.area() - part.drawn()) < 0.05 * part.drawn()) {
+                    parts[size_t(i)] = part;
+                    areas[size_t(i)] = part.area();
+                    return;
+                }
             }
+            BRepGProp_Face surface(face);
+            BRepGProp_Vinert part;
+            part.SetLocation(apex);
+            if (surface.NaturalRestriction()) {
+                part.Perform(surface);
+            } else {
+                // Trimmed by curves (a round face with letters cut in): the
+                // fixed rule misses by a little of all of it, the adaptive one
+                // gets it.
+                BRepGProp_Domain domain(face);
+                if (is_elementary(face)) part.Perform(surface, domain);
+                else part.Perform(surface, domain, 1e-6);
+            }
+            parts[size_t(i)] = part;
+            GProp_GProps flat;
+            BRepGProp::SurfaceProperties(face, flat);
+            areas[size_t(i)] = flat.Mass();
+        } catch (...) {
+            failed[size_t(i)] = 1;
         }
-        BRepGProp_Face surface(face);
-        BRepGProp_Vinert part;
-        part.SetLocation(apex);
-        if (surface.NaturalRestriction()) {
-            part.Perform(surface);
-        } else {
-            // Trimmed by curves (a round face with letters cut in): the
-            // fixed rule misses by a little of all of it, the adaptive one
-            // gets it.
-            BRepGProp_Domain domain(face);
-            if (is_elementary(face)) part.Perform(surface, domain);
-            else part.Perform(surface, domain, 1e-6);
-        }
-        total.Add(part);
-        GProp_GProps flat;
-        BRepGProp::SurfaceProperties(face, flat);
-        area += flat.Mass();
+    };
+    OSD_Parallel::For(0, int(faces.size()), one, SINGLE || faces.size() < 4);
+    if (std::find(failed.begin(), failed.end(), 1) != failed.end()) throw std::runtime_error("a face cannot be measured");
+    GProp_GProps total(apex);
+    double area = 0.0;
+    for (size_t i = 0; i < faces.size(); ++i) {
+        total.Add(parts[i]);
+        area += areas[i];
     }
     const gp_Pnt c = total.CentreOfMass();
     const gp_Mat m = total.MatrixOfInertia();
@@ -828,13 +965,6 @@ void solid_mass(const TopoDS_Solid& shape, rust::Slice<double> out) {
 }
 
 namespace {
-
-// The browser has no threads.
-#ifdef __wasm__
-constexpr bool SINGLE = true;
-#else
-constexpr bool SINGLE = false;
-#endif
 
 std::vector<GProp_GProps> properties(const std::vector<TopoDS_Face>& faces, bool volume) {
     std::vector<GProp_GProps> parts(faces.size());

@@ -1038,7 +1038,8 @@ fn faces_where<'a>(solids: impl IntoIterator<Item = &'a Solid>, keep: impl Fn(us
                 _ => None,
             });
             let ball = surf.and_then(|s| if let SurfaceKind::Sphere { .. } = s.kind { Some(d(s.origin)) } else { None });
-            let center = if planar { d(p) } else { c };
+            // (No way there: a face the program could not make sense of.)
+            let center = if planar && d(n) != DVec3::ZERO { d(p) } else { c };
             let cone = matches!(surf.map(|s| s.kind), Some(SurfaceKind::Cone { .. }));
             #[cfg(not(feature = "own"))]
             let also = vec![];
@@ -1317,11 +1318,15 @@ fn carrying<'a>(state: &State, all: &'a [Placed], r: &EdgeRef, best: Option<&'a 
     // The middle is one of the edge as drawn, so it may lie a little inside
     // a large circle.
     let drawn = (3e-3 * r.a.distance(r.mid).max(r.b.distance(r.mid))).max(0.01);
+    // (Where two round faces cross, a curve is only nearly known.)
+    let near = (1e-4 * r.a.distance(r.mid).max(r.b.distance(r.mid))).max(1e-4);
     let on = |x: &&Placed| {
         let e = edges[x.0][x.1];
         let off = |p: DVec3| d(e.project(k(p)).0).distance(p);
-        let round = !closed || (x.2[0].distance(x.2[x.2.len() - 1]) < 1e-6 && (length(&x.2) - std::f64::consts::PI * r.a.distance(r.mid)).abs() < 0.02 * length(&x.2));
-        round && off(r.a) < 1e-4 && off(r.b) < 1e-4 && off(r.mid) < drawn
+        // (All the way round, about as long as a circle: it is none where two
+        // round faces cross.)
+        let round = !closed || (x.2[0].distance(x.2[x.2.len() - 1]) < 1e-6 && (length(&x.2) - std::f64::consts::PI * r.a.distance(r.mid)).abs() < 0.1 * length(&x.2));
+        round && off(r.a) < near && off(r.b) < near && off(r.mid) < drawn
     };
     all.iter().filter(on).min_by(|a, b| length(&a.2).total_cmp(&length(&b.2))).or(best)
 }
@@ -1392,7 +1397,11 @@ fn circle_from_polyline(p: &[DVec3]) -> Option<(DVec3, DVec3)> {
         return None;
     }
     let center = a + (n.cross(ab) * ac.length_squared() + ac.cross(n) * ab.length_squared()) / (2.0 * n.length_squared());
-    Some((center, n.normalize()))
+    // (Three points always have a circle through them: the others tell. The
+    // edge between two round faces that cross is none.)
+    let (n, r) = (n.normalize(), a.distance(center));
+    let off = |q: &DVec3| (q.distance(center) - r).abs().max((*q - center).dot(n).abs());
+    p.iter().all(|q| off(q) < 3e-3 * r).then_some((center, n))
 }
 
 /// Ends of a sketch line, in space.

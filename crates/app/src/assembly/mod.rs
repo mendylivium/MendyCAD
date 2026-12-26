@@ -2223,7 +2223,7 @@ fn save_external(cad: &mut Cad, comp: u32) {
     let Some(asm) = cad.asm.as_ref() else { return };
     let Some(part) = asm.a.comp(comp).map(|c| c.part) else { return };
     let Some(slot) = asm.a.slot(part) else { return };
-    let Some(path) = platform::save_path("Mendy CAD Part", "mendy", &slot.doc.name) else { return };
+    let Some(path) = platform::save_path("Mendy CAD Part", mendy_document::files::PART, &slot.doc.name) else { return };
     let mut doc = (*slot.doc).clone();
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
         doc.name = stem.to_string();
@@ -2255,7 +2255,8 @@ fn hand_doc(orig: &Slot, name: &str) -> Document {
 
 /// A file named `stem` in `dir` that is not there yet, or is `own`.
 fn free_file(dir: &Path, stem: &str, own: Option<&str>) -> PathBuf {
-    let at = |n: u32| dir.join(if n < 2 { format!("{stem}.mendy") } else { format!("{stem} ({n}).mendy") });
+    use mendy_document::files::{Kind, in_folder};
+    let at = |n: u32| in_folder(dir, &if n < 2 { stem.to_string() } else { format!("{stem} ({n})") }, Kind::Part);
     (1..).map(at).find(|p| !p.exists() || own == Some(path_text(p).as_str())).unwrap_or_else(|| at(1))
 }
 
@@ -2330,7 +2331,7 @@ fn make_independent(cad: &mut Cad, comp: u32) {
     let path = if platform::WEB {
         None
     } else {
-        let Some(path) = platform::save_path("Mendy CAD Part", "mendy", &doc.name) else { return };
+        let Some(path) = platform::save_path("Mendy CAD Part", mendy_document::files::PART, &doc.name) else { return };
         if slot.path.as_deref() == Some(path_text(&path).as_str()) {
             cad.set_status("That is the file it uses now: give the copy another name.");
             return;
@@ -2440,7 +2441,8 @@ pub fn follow_rename(cad: &mut Cad, from: &Path, to: &Path) {
 pub fn inserted(cad: &mut Cad, file: platform::Opened) {
     // The same file again is the same part, as it is saved now.
     reload_parts(cad);
-    if let Some(name) = file.name.strip_suffix(&format!(".{EXT}")) {
+    if mendy_document::files::kind(&file.name) == Some(mendy_document::files::Kind::Assembly) {
+        let name = mendy_document::files::stem(&file.name);
         let path = file.path.as_deref().map(path_text);
         // An assembly cannot contain itself.
         let mut open: Vec<String> = cad.path.as_deref().map(path_text).into_iter().collect();
@@ -2466,7 +2468,7 @@ pub fn inserted(cad: &mut Cad, file: platform::Opened) {
     let doc = match file.text.and_then(|s| Document::from_json(&s)) {
         Ok(mut d) => {
             crate::bodies::refresh(&mut d, file.path.as_deref().and_then(Path::parent), 0);
-            d.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
+            d.name = mendy_document::files::stem(&file.name).to_string();
             d
         }
         Err(e) => {
@@ -2779,8 +2781,8 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
     match file.text.and_then(|s| Assembly::from_json(&s)) {
         Ok(mut a) => {
             commands::fresh_doc(cad);
-            if let Some(n) = file.name.strip_suffix(&format!(".{EXT}")) {
-                a.name = n.to_string();
+            if mendy_document::files::kind(&file.name).is_some() {
+                a.name = mendy_document::files::stem(&file.name).to_string();
             }
             let missing = refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
             install(cad, a, file.path);
@@ -2799,7 +2801,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
 pub fn install_for_drawing(cad: &mut Cad, snapshot: Assembly, path: Option<String>, dir: Option<&Path>) {
     let mut places: Vec<PathBuf> = path.into_iter().map(PathBuf::from).collect();
     if let Some(d) = dir {
-        places.push(d.join(format!("{}.{EXT}", snapshot.name)));
+        places.push(mendy_document::files::in_folder(d, &snapshot.name, mendy_document::files::Kind::Assembly));
     }
     let found = places.into_iter().find_map(|p| Some((Assembly::from_json(&std::fs::read_to_string(&p).ok()?).ok()?, p)));
     let (mut a, path) = match found {

@@ -345,7 +345,7 @@ pub fn dropped(mut files: bevy::prelude::MessageReader<bevy::window::FileDragAnd
 
 pub fn drop_file(cad: &mut Cad, path: PathBuf) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let own = ["mendy", "mendyasm", "mendydrw"].contains(&ext(&name).as_str());
+    let own = mendy_document::files::kind(&name).is_some();
     if !own && !mendy_document::import::foreign(&name) {
         cad.set_status(format!("{name} is not a file that Mendy CAD can open."));
     } else if commands::confirm_discard(cad, crate::prompt::Next::Drop(path.clone())) {

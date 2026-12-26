@@ -343,7 +343,11 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                     }
                 }));
                 ui.menu_button("Help", |ui| {
-                    if crate::icons::menu_item(ui, "Keyboard Shortcuts / About").clicked() {
+                    if crate::icons::menu_item(ui, "Keyboard Shortcuts...").clicked() {
+                        cad.shortcuts = true;
+                        ui.close();
+                    }
+                    if crate::icons::menu_item(ui, "About Mendy CAD...").clicked() {
                         cad.about = true;
                         ui.close();
                     }

@@ -81,8 +81,12 @@ impl FaceStruct for Face {
 		let (mut cpx, mut cpy, mut cpz) = (0.0_f64, 0.0_f64, 0.0_f64);
 		let (mut nx, mut ny, mut nz) = (0.0_f64, 0.0_f64, 0.0_f64);
 		// FFI returns false only when OCCT throws or the face is unbounded: a
-		// bounded face always has a boundary to fall back on.
-		assert!(ffi::face_project_point(&self.inner, p.x, p.y, p.z, &mut cpx, &mut cpy, &mut cpz, &mut nx, &mut ny, &mut nz), "Face::project: OCCT threw or the face has no boundary (this is a bug)");
+		// bounded face always has a boundary to fall back on. (Mendy CAD: that
+		// face is then as good as not there, far from everything; a pattern
+		// of a hollow with a cone in it ended the program here.)
+		if !ffi::face_project_point(&self.inner, p.x, p.y, p.z, &mut cpx, &mut cpy, &mut cpz, &mut nx, &mut ny, &mut nz) {
+			return (DVec3::splat(1e100), DVec3::ZERO);
+		}
 		(DVec3::new(cpx, cpy, cpz), DVec3::new(nx, ny, nz))
 	}
 

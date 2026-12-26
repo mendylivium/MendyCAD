@@ -96,7 +96,9 @@ pub fn button(ui: &mut egui::Ui, text: &str, main: bool) -> bool {
     } else {
         egui::Button::new(text)
     };
-    ui.add(b.min_size(vec2(92.0, 28.0))).clicked()
+    // (Its text in the middle, whichever way the rest is laid out.)
+    let wide = ui.painter().layout_no_wrap(text.into(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x;
+    ui.add_sized(vec2((wide + 24.0).max(92.0), 28.0), b).clicked()
 }
 
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {

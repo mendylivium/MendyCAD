@@ -261,14 +261,14 @@ mod tests {
         ok(c, k, "new_document", json!({ "kind": "part", "discard_changes": true }));
         ok(c, k, "box", json!({ "center": [0, 0, 4], "size": [60, 40, 8] }));
         ok(c, k, "hole", json!({ "positions": [[-20, 0, 8], [20, 0, 8]], "diameter": 5.5 }));
-        ok(c, k, "save_document", json!({ "path": file("Top.mendy") }));
+        ok(c, k, "save_document", json!({ "path": file("Top.mcpart") }));
         ok(c, k, "new_document", json!({ "kind": "part", "discard_changes": true }));
         ok(c, k, "box", json!({ "center": [0, 0, 5], "size": [60, 40, 10] }));
-        ok(c, k, "save_document", json!({ "path": file("Base.mendy") }));
+        ok(c, k, "save_document", json!({ "path": file("Base.mcpart") }));
         ok(c, k, "new_document", json!({ "kind": "assembly", "discard_changes": true }));
-        ok(c, k, "insert_component", json!({ "path": file("Base.mendy") }));
-        ok(c, k, "insert_component", json!({ "path": file("Top.mendy"), "position": [0, 0, 10], "fixed": true }));
-        ok(c, k, "save_document", json!({ "path": file("Plates.mendyasm") }));
+        ok(c, k, "insert_component", json!({ "path": file("Base.mcpart") }));
+        ok(c, k, "insert_component", json!({ "path": file("Top.mcpart"), "position": [0, 0, 10], "fixed": true }));
+        ok(c, k, "save_document", json!({ "path": file("Plates.mcasm") }));
         ok(c, k, "make_drawing", json!({ "dimensions": false }));
         let mut dwg = c.drawing.take().unwrap();
         // The View Palette offers the assembly and each of its parts.
@@ -316,12 +316,12 @@ mod tests {
         ui::add_model_items(&mut dwg, c);
         assert!(dwg.d.sheet().items.iter().any(|i| i.view == Some(face) && matches!(i.kind, Kind::Callout { .. })), "{:?}", dwg.d.sheet().items);
         // A part from a file that is in the assembly too: the same model.
-        let base_doc = Document::from_json(&std::fs::read_to_string(file("Base.mendy")).unwrap()).unwrap();
-        let from_file = dwg.add_file(Some(Path::new(&file("Base.mendy"))), base_doc);
+        let base_doc = Document::from_json(&std::fs::read_to_string(file("Base.mcpart")).unwrap()).unwrap();
+        let from_file = dwg.add_file(Some(Path::new(&file("Base.mcpart"))), base_doc);
         let base = choices.iter().find(|x| x.1 == "Base").unwrap().0.clone();
         assert_eq!(dwg.choose(c, &base), Some(from_file));
         // Saved with a copy: read back from it when its file is gone.
-        dwg.d.models[0].path = Some(file("Gone.mendy"));
+        dwg.d.models[0].path = Some(file("Gone.mcpart"));
         dwg.d.models[0].part = None;
         let text = dwg.d.pack_all(&c.doc, None, dwg.model_copies());
         let (d, _, _, copies) = mendy_document::drawing::Drawing::unpack_all(&text).unwrap();

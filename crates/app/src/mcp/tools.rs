@@ -56,9 +56,9 @@ const TOOLS: &[Tool] = &[
     Tool { name: "mass_properties", about: "Volume, area, center of mass, bounding box and, if materials are set, mass.", args: NONE, need: &[], reads: true },
     Tool { name: "check_interference", about: "Bodies or components that overlap. Overlaps of Toolbox fasteners (screws in tapped holes) are listed apart, under fasteners.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
-    Tool { name: "open_document", about: "Open a .mendy part, .mendyasm assembly or .mendydrw drawing; or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "open_document", about: "Open a .mcpart part, .mcasm assembly or .mcdrw drawing (or one of an older version: .mendy, .mendyasm, .mendydrw); or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "convert_mesh", about: "Convert Mesh: the imported STL, OBJ or 3MF bodies of the part made of planes, cylinders, cones, spheres and tori found in their triangles, so holes are round and faces can be picked by radius. A body that is open or not one solid stays triangles.", args: r#"{"tolerance":{"type":"number","description":"mm the triangles may be from the surfaces found; 0.05 if left out, more for a coarse mesh"}}"#, need: &[], reads: false },
-    Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mendy, .mendyasm or .mendydrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
+    Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mcpart, .mcasm or .mcdrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step, .stl, .obj, .3mf (3D printing) or .ifc (Revit, BIM) file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
     Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Points and entities are the numbers create_sketch returned in drawn (points, entities), or get_feature's; they may be written p3 (point 3), e2 (entity 2) and origin. Lengths in mm, angles in degrees.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":degrees}}"}}"#, need: &["sketch", "relations"], reads: false },
@@ -465,7 +465,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "open_document" => {
             keep_work(cad, a)?;
-            let path = path(a, &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"])?;
+            let path = path(a, &["mcpart", "mcasm", "mcdrw", "mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"])?;
             if import::foreign(&path.to_string_lossy()) {
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1541,12 +1541,12 @@ fn render(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
 // ---------------------------------------------------------------------
 
 fn save(cad: &mut Cad, a: Args) -> Result<Value> {
-    let ext = if cad.in_drawing { "mendydrw" } else if cad.in_assembly() { "mendyasm" } else { "mendy" };
+    let ext = if cad.in_drawing { mendy_document::files::DRAWINGS } else if cad.in_assembly() { mendy_document::files::ASSEMBLIES } else { mendy_document::files::PARTS };
     let own = if cad.in_drawing { cad.drawing.as_ref().and_then(|d| d.path.clone()) } else { cad.path.clone() };
     let to = if a["path"].is_null() {
-        own.clone().ok_or_else(|| format!("This document has no file yet: give the path of a .{ext} file."))?
+        own.clone().ok_or_else(|| format!("This document has no file yet: give the path of a .{} file.", ext[0]))?
     } else {
-        path(a, &[ext])?
+        path(a, ext)?
     };
     may_write(&to, own.as_deref(), a)?;
     if cad.in_drawing {
@@ -2415,7 +2415,7 @@ fn hardware(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
 }
 
 fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
-    let p = path(a, &["mendy", "mendyasm"])?;
+    let p = path(a, mendy_document::files::COMPONENTS)?;
     let content = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let position = spot(a, "position")?;
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -1406,7 +1406,7 @@ fn bodies_saved_as_assembly() {
     }
     let id = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
     let boss = doc.add_feature(FeatureKind::Extrude { sketch: id, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
-    let source = dir.join("Block.mendy");
+    let source = dir.join("Block.mcpart");
     std::fs::write(&source, doc.to_json()).unwrap();
     let load = |r: &mut Rig, name: &str| {
         let path = dir.join(name);
@@ -1417,7 +1417,7 @@ fn bodies_saved_as_assembly() {
         r.build_frames();
     };
     let mut r = Rig::new();
-    load(&mut r, "Block.mendy");
+    load(&mut r, "Block.mcpart");
     assert_eq!(r.cad().out.bodies.len(), 2);
     crate::bodies::start(r.cad(), None);
     let d = r.cad().save_bodies.take().unwrap();
@@ -1430,14 +1430,14 @@ fn bodies_saved_as_assembly() {
     let (vol, fixed) = (r.cad().out.volume, r.cad().asm.as_ref().unwrap().a.comps.iter().all(|c| c.fixed));
     assert!((vol - 1500.0).abs() < 1e-6 && fixed, "{vol}");
     // Again, it would overwrite the assembly.
-    load(&mut r, "Block.mendy");
+    load(&mut r, "Block.mcpart");
     assert!(crate::bodies::save(r.cad(), &d).is_err());
     // The source changes: so does the assembly.
     if let Some(FeatureKind::Extrude { params, .. }) = doc.get_mut(boss).map(|f| &mut f.kind) {
         params.depth = 15.0;
     }
     std::fs::write(&source, doc.to_json()).unwrap();
-    load(&mut r, "Block-Assembly.mendyasm");
+    load(&mut r, "Block-Assembly.mcasm");
     let vol = r.cad().out.volume;
     let _ = std::fs::remove_dir_all(&dir);
     assert!((vol - 2500.0).abs() < 1e-6, "{vol}");

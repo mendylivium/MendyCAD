@@ -1,6 +1,6 @@
 ---
 name: mendy-drawings
-description: Use when making a 2D drawing (.mendydrw) of a Mendy CAD part or assembly: sheets, standard, section and detail views, dimensions, notes, the title block, a bill of materials, and PDF or DXF export.
+description: Use when making a 2D drawing (.mcdrw) of a Mendy CAD part or assembly: sheets, standard, section and detail views, dimensions, notes, the title block, a bill of materials, and PDF or DXF export.
 ---
 
 # Drawings in Mendy CAD

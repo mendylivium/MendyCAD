@@ -126,6 +126,9 @@ Function ForAll
   WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}" "" "Mendy CAD Thumbnails"
   WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}\InprocServer32" "" "${SHARED}\mendy-thumbnails-${VERSION}.dll"
   WriteRegStr HKLM "Software\Classes\CLSID\${THUMBS}\InprocServer32" "ThreadingModel" "Apartment"
+  !insertmacro AllType mcpart
+  !insertmacro AllType mcasm
+  !insertmacro AllType mcdrw
   !insertmacro AllType mendy
   !insertmacro AllType mendyasm
   !insertmacro AllType mendydrw
@@ -188,6 +191,10 @@ Section "Open Mendy CAD files by double-click, with pictures" Types
   WriteRegStr HKCU "Software\Classes\CLSID\${THUMBS}\InprocServer32" "" "$INSTDIR\mendy-thumbnails-${VERSION}.dll"
   WriteRegStr HKCU "Software\Classes\CLSID\${THUMBS}\InprocServer32" "ThreadingModel" "Apartment"
   SetRegView lastused
+  !insertmacro Type mcpart "Mendy CAD Part"
+  !insertmacro Type mcasm "Mendy CAD Assembly"
+  !insertmacro Type mcdrw "Mendy CAD Drawing"
+  ; As versions before 0.17.9 named them.
   !insertmacro Type mendy "Mendy CAD Part"
   !insertmacro Type mendyasm "Mendy CAD Assembly"
   !insertmacro Type mendydrw "Mendy CAD Drawing"
@@ -218,6 +225,9 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
+  !insertmacro UnType mcpart
+  !insertmacro UnType mcasm
+  !insertmacro UnType mcdrw
   !insertmacro UnType mendy
   !insertmacro UnType mendyasm
   !insertmacro UnType mendydrw
@@ -225,6 +235,9 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Classes\CLSID\${THUMBS}"
   ; What was set up for all users, as far as this one may.
   DeleteRegKey HKLM "Software\Classes\CLSID\${THUMBS}"
+  !insertmacro UnAllType mcpart
+  !insertmacro UnAllType mcasm
+  !insertmacro UnAllType mcdrw
   !insertmacro UnAllType mendy
   !insertmacro UnAllType mendyasm
   !insertmacro UnAllType mendydrw

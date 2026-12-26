@@ -206,7 +206,10 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     }
                 });
                 ui.menu_button("Help", |ui| {
-                    if item(ui, "Keyboard Shortcuts / About") {
+                    if item(ui, "Keyboard Shortcuts...") {
+                        cad.shortcuts = true;
+                    }
+                    if item(ui, "About Mendy CAD...") {
                         cad.about = true;
                     }
                     if !platform::WEB && item(ui, "AI Skills...") {
@@ -1248,7 +1251,7 @@ fn pattern_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut PatternDraft, cad: &mut 
                 if let Some(f) = &mut m.files.folder {
                     ui.text_edit_singleline(f);
                 }
-                ui.label(egui::RichText::new(format!("For example: {}.mendy", m.files.name("Part1"))).weak());
+                ui.label(egui::RichText::new(format!("For example: {}.{}", m.files.name("Part1"), mendy_document::files::PART)).weak());
             });
         }
     }

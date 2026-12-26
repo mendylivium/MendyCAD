@@ -1,6 +1,6 @@
 #!/bin/sh
 # Add Mendy CAD to the applications menu of the current user, and its files
-# (.mendy, .mendyasm, .mendydrw) to the file manager: opened by a
+# (.mcpart, .mcasm, .mcdrw) to the file manager: opened by a
 # double-click, shown with a picture of the model.
 #   ./install.sh            install the mendy-cad next to this script
 #   ./install.sh <program>  only make a menu entry for that program
@@ -74,18 +74,21 @@ cat > "$types" <<'EOF'
     <comment>Mendy CAD Part</comment>
     <sub-class-of type="application/json"/>
     <icon name="mendy-cad"/>
+    <glob pattern="*.mcpart"/>
     <glob pattern="*.mendy"/>
   </mime-type>
   <mime-type type="application/x-mendy-cad-assembly">
     <comment>Mendy CAD Assembly</comment>
     <sub-class-of type="application/json"/>
     <icon name="mendy-cad"/>
+    <glob pattern="*.mcasm"/>
     <glob pattern="*.mendyasm"/>
   </mime-type>
   <mime-type type="application/x-mendy-cad-drawing">
     <comment>Mendy CAD Drawing</comment>
     <sub-class-of type="application/json"/>
     <icon name="mendy-cad"/>
+    <glob pattern="*.mcdrw"/>
     <glob pattern="*.mendydrw"/>
   </mime-type>
 </mime-info>

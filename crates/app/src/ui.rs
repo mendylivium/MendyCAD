@@ -642,7 +642,11 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                     }
                 });
                 ui.menu_button("Help", |ui| {
-                    if crate::icons::menu_item(ui, "Keyboard Shortcuts / About").clicked() {
+                    if crate::icons::menu_item(ui, "Keyboard Shortcuts...").clicked() {
+                        cad.shortcuts = true;
+                        ui.close();
+                    }
+                    if crate::icons::menu_item(ui, "About Mendy CAD...").clicked() {
                         cad.about = true;
                         ui.close();
                     }
@@ -5776,7 +5780,6 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
         crate::mcp::window(ctx, cad);
         crate::ai::window(ctx, cad);
         crate::ai::attach::window(ctx, cad, vi);
-        crate::updater::window(ctx, cad, crate::topbar::DOWNLOAD);
     }
     if cad.orientation_popup {
         let mut open = true;
@@ -5854,44 +5857,8 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::stored::name_window(ctx, cad);
     crate::donate::window(ctx, cad);
     crate::print::window(ctx, cad);
-    if cad.about {
-        let mut open = true;
-        egui::Window::new("Mendy CAD").default_pos(egui::pos2(300.0, 210.0)).open(&mut open).resizable(false).show(ctx, |ui| {
-            ui.label(egui::RichText::new(concat!("Mendy CAD ", env!("CARGO_PKG_VERSION"))).strong());
-            if crate::platform::WEB {
-                ui.label("Browser version. The desktop program is faster and saves to your folders.");
-            }
-            ui.label("Parametric part modeling with a SolidWorks-style workflow.");
-            ui.separator();
-            egui::Grid::new("keys").striped(true).show(ui, |ui| {
-                for (k, d) in [
-                    ("Middle drag", "Rotate"),
-                    ("Ctrl + middle drag", "Pan"),
-                    ("Shift + middle drag / wheel", "Zoom"),
-                    ("Alt + middle drag", "Roll"),
-                    ("Arrows / Shift+Arrows", "Rotate 15° / 90°"),
-                    ("F", "Zoom to Fit"),
-                    ("Space", "Orientation"),
-                    ("Ctrl+1..7", "Front, Back, Left, Right, Top, Bottom, Iso"),
-                    ("Ctrl+8", "Normal To (again: from the other side)"),
-                    ("S", "Shortcut bar"),
-                    ("A (while drawing a line)", "Switch between line and tangent arc"),
-                    ("Enter", "Repeat last command"),
-                    ("Esc", "Cancel / end chain"),
-                    ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                    ("Ctrl+B / Ctrl+Q", "Rebuild / Force rebuild"),
-                    ("Z / Shift+Z", "Zoom out / in"),
-                ] {
-                    ui.label(egui::RichText::new(k).monospace());
-                    ui.label(d);
-                    ui.end_row();
-                }
-            });
-        });
-        if !open {
-            cad.about = false;
-        }
-    }
+    crate::about::window(ctx, cad);
+    crate::about::shortcuts(ctx, cad);
 }
 
 /// On-screen numeric input (Options ▸ Sketch): beside the cursor while an

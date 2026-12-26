@@ -74,7 +74,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
                 let row = ui.horizontal(|ui| {
                     ui.checkbox(&mut r.on, "");
                     ui.add_enabled(r.on, egui::TextEdit::singleline(&mut r.name).desired_width(290.0));
-                    ui.label(".mendy");
+                    ui.label(format!(".{}", mendy_document::files::PART));
                 });
                 if ui.rect_contains_pointer(row.response.rect) {
                     hover = Some(Sel::Body(r.body));
@@ -86,7 +86,7 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         if d.assembly {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut d.assembly_name).desired_width(290.0));
-                ui.label(".mendyasm");
+                ui.label(format!(".{}", asm_doc::EXT));
             });
             ui.checkbox(&mut d.open, "Open it afterwards");
         }
@@ -182,7 +182,7 @@ pub fn save(cad: &mut Cad, d: &SaveBodies) -> Result<(), String> {
     };
     let mut taken = vec![];
     for (r, pick) in rows.iter().zip(picked) {
-        let path = folder.join(format!("{}.mendy", r.name));
+        let path = mendy_document::files::in_folder(&folder, &r.name, mendy_document::files::Kind::Part);
         let mut doc = make(&r.name, pick);
         if !platform::WEB && path.exists() {
             let old = std::fs::read_to_string(&path).ok().and_then(|s| Document::from_json(&s).ok());
@@ -200,7 +200,7 @@ pub fn save(cad: &mut Cad, d: &SaveBodies) -> Result<(), String> {
             c.fixed = true;
         }
     }
-    let asm_path = folder.join(format!("{}.{}", d.assembly_name, asm_doc::EXT));
+    let asm_path = mendy_document::files::in_folder(&folder, &d.assembly_name, mendy_document::files::Kind::Assembly);
     if d.assembly {
         if !platform::WEB && asm_path.exists() && !d.replace {
             taken.push(d.assembly_name.clone());
@@ -308,7 +308,7 @@ pub fn mirror_part(cad: &mut Cad) -> Result<(), String> {
     doc.material = whole.material.clone();
     doc.add_feature(FeatureKind::Extra(Extra::InsertPart { part: whole, path: source, at: DVec3::ZERO, angles_deg: DVec3::ZERO, mirror: Some([o, n]), surfaces: true }));
     let text = doc.to_json();
-    commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name: format!("{name}.mendy"), path: None, text: Ok(text), bytes: None });
+    commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name: format!("{name}.{}", mendy_document::files::PART), path: None, text: Ok(text), bytes: None });
     cad.dirty_file = true;
     Ok(())
 }

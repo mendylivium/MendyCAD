@@ -14,6 +14,7 @@ mod cursor;
 mod cut;
 mod dim_tags;
 mod history;
+mod about;
 mod donate;
 mod drawing;
 mod equations_ui;
@@ -253,7 +254,7 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
     }
 }
 
-/// Test hooks: `MENDY_OPEN=<file.mendy>` loads a part at startup,
+/// Test hooks: `MENDY_OPEN=<file.mcpart>` loads a part at startup,
 /// `MENDY_VIEW=iso|iso_front|front|top|right`, `MENDY_SKETCH=<feature name>` opens a
 /// sketch for editing, and `MENDY_SCREENSHOT=<png>` saves a screenshot after a
 /// few frames and exits.

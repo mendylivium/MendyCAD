@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Document, EdgeRef};
 use crate::equation::DimKey;
 
-pub const EXT: &str = "mendydrw";
-pub const FORMAT_EXT: &str = "mendyfmt";
+pub const EXT: &str = crate::files::DRAWING;
+pub const FORMAT_EXT: &str = crate::files::FORMATS[0];
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Paper {

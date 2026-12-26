@@ -56,13 +56,19 @@ pub fn refresh() {
     });
 }
 
-/// Keep a file under this name, in place of one that had it.
+/// Keep a file under this name, in place of one that had it, also with the
+/// ending of an older version.
 pub fn put(name: &str, text: &str) {
     let n = name.to_string();
     platform::with_host(|h| {
         (h.files_put)(name, text, Box::new(move |r| {
             event(match r {
-                Ok(()) => Event::Saved(n),
+                Ok(()) => {
+                    if let Some(old) = mendy_document::files::twin(&n).filter(|o| list().iter().any(|f| &f.name == o)) {
+                        remove(&old);
+                    }
+                    Event::Saved(n)
+                }
                 Err(e) => Event::Failed(n, e),
             });
             refresh();
@@ -125,9 +131,9 @@ pub fn receive(cad: &mut Cad) {
 /// The extensions a pick takes from the browser; None: only from the computer.
 fn kinds(pick: Pick) -> Option<&'static [&'static str]> {
     match pick {
-        Pick::Part => Some(&["mendy", "mendyasm", "mendydrw"]),
-        Pick::Component => Some(&["mendy", "mendyasm"]),
-        Pick::Press | Pick::Compare | Pick::InsertPart => Some(&["mendy"]),
+        Pick::Part => Some(mendy_document::files::ALL),
+        Pick::Component => Some(mendy_document::files::COMPONENTS),
+        Pick::Press | Pick::Compare | Pick::InsertPart => Some(mendy_document::files::PARTS),
         _ => None,
     }
 }
@@ -284,7 +290,7 @@ pub fn name_window(ctx: &egui::Context, cad: &mut Cad) {
     let (ext, what) = match (&cad.drawing, &cad.asm) {
         (Some(_), _) => (mendy_document::drawing::EXT, "drawing"),
         (None, Some(_)) => (mendy_document::assembly::EXT, "assembly"),
-        _ => ("mendy", "part"),
+        _ => (mendy_document::files::PART, "part"),
     };
     let (mut ok, mut cancel) = (false, false);
     crate::prompt::modal(ctx, "stored_name", "Save As", 400.0, |ui| {
@@ -369,7 +375,7 @@ pub fn name_window(ctx: &egui::Context, cad: &mut Cad) {
 /// A name that can be a file name.
 fn clean(name: &str) -> String {
     let n = name.trim();
-    let n = [".mendy", ".mendyasm", ".mendydrw"].iter().find_map(|e| n.strip_suffix(e)).unwrap_or(n);
+    let n = mendy_document::files::stem(n);
     n.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect::<String>().trim().to_string()
 }
 

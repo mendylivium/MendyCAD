@@ -155,7 +155,7 @@ pub fn add_from_command_line(places: Vec<PathBuf>) {
             // (A link may lead back to where it is.)
             let inner = std::fs::read_dir(&p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()));
             open.extend(inner.map(|e| e.path()));
-        } else if ["mendy", "mendyasm", "mendydrw"].iter().any(|x| p.extension().is_some_and(|e| e == *x)) && missing(&p) {
+        } else if mendy_document::files::kind(&p).is_some() && missing(&p) {
             files.push(p);
         }
     }

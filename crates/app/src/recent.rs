@@ -28,12 +28,12 @@ pub enum Kind {
 
 impl Kind {
     pub fn of(name: &str) -> Option<Kind> {
-        match Path::new(name).extension()?.to_str()? {
-            "mendy" => Some(Kind::Part),
-            mendy_document::assembly::EXT => Some(Kind::Assembly),
-            mendy_document::drawing::EXT => Some(Kind::Drawing),
-            _ => None,
-        }
+        use mendy_document::files;
+        Some(match files::kind(name)? {
+            files::Kind::Part => Kind::Part,
+            files::Kind::Assembly => Kind::Assembly,
+            files::Kind::Drawing => Kind::Drawing,
+        })
     }
 
     pub fn icon(self) -> Icon {

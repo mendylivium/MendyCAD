@@ -76,7 +76,7 @@ try {
     $m = New-Object System.IO.MemoryStream
     $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Png)
     $png = [Convert]::ToBase64String($m.ToArray())
-    foreach ($ext in 'mendy', 'mendyasm', 'mendydrw') {
+    foreach ($ext in 'mcpart', 'mcasm', 'mcdrw', 'mendy', 'mendyasm', 'mendydrw') {
         $file = Join-Path $env:TEMP "thumbnail-test.$ext"
         [IO.File]::WriteAllText($file, "{`n  `"preview`": `"$png`",`n  `"name`": `"Test`"`n}")
         foreach ($size in 256, 96) {
@@ -92,6 +92,7 @@ try {
     if (-not (Test-Path (Get-ItemProperty "$class\InprocServer32").'(default)')) { throw 'The library is gone after installing again.' }
     Start-Process -Wait -FilePath "$dir\uninstall.exe" -ArgumentList '/S', "_?=$dir"
     if ((Test-Path $class) -or (Test-Path $all)) { throw 'Its class is still registered.' }
+    if ((Test-Path 'HKLM:\Software\Classes\.mcpart') -or (Test-Path 'HKCU:\Software\Classes\.mcpart')) { throw 'The file type is still registered.' }
     if (Test-Path 'HKLM:\Software\Classes\.mendy') { throw 'The file type is still registered for all users.' }
     if (Test-Path 'HKCU:\Software\Classes\.mendy') { throw 'The file type is still registered.' }
     Add-Content $Log 'DONE: thumbnails work.'

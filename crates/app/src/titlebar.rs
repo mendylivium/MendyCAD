@@ -240,7 +240,10 @@ fn menu_commands(cad: &mut crate::state::Cad) {
     if note(Some("Options"), "Units, graphics, colors and the like (Tools > Options).", None, true) {
         crate::prefs_ui::open(cad, crate::prefs_ui::Page::General);
     }
-    if note(Some("Keyboard Shortcuts"), "The keys and mouse buttons, and the version (Help).", None, true) {
+    if note(Some("Keyboard Shortcuts"), "The keys and mouse buttons (Help).", None, true) {
+        cad.shortcuts = true;
+    }
+    if note(Some("About Mendy CAD"), "The version, and whether a newer one is out (Help).", None, true) {
         cad.about = true;
     }
 }

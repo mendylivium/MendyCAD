@@ -1942,11 +1942,11 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
             return;
         }
     }
-    if file.name.ends_with(mendy_document::drawing::EXT) {
+    if mendy_document::files::kind(&file.name) == Some(mendy_document::files::Kind::Drawing) {
         crate::drawing::opened(cad, file);
         return;
     }
-    if file.name.ends_with(mendy_document::assembly::EXT) {
+    if mendy_document::files::kind(&file.name) == Some(mendy_document::files::Kind::Assembly) {
         crate::assembly::opened(cad, file);
         return;
     }
@@ -1956,7 +1956,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
             fresh_doc(cad);
             // Named as its file is (renamed outside, or kept in the browser
             // under this name), not as it was when last saved.
-            doc.name = file.name.strip_suffix(".mendy").unwrap_or(&file.name).to_string();
+            doc.name = mendy_document::files::stem(&file.name).to_string();
             cad.doc = doc;
             cad.path = file.path;
             cad.recent_note = true;
@@ -1986,7 +1986,7 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
             crate::stored::ask_name(&cad.doc.name);
             return;
         }
-        let name = format!("{}.mendy", cad.doc.name);
+        let name = format!("{}.{}", cad.doc.name, mendy_document::files::PART);
         crate::stored::put(&name, &cad.doc.to_json());
         cad.set_status(format!("Saving {name}…"));
         cad.mark_saved();
@@ -1995,7 +1995,7 @@ pub fn save_doc(cad: &mut Cad, save_as: bool) {
     let path = match (&cad.path, save_as) {
         (Some(p), false) => p.clone(),
         _ => {
-            let Some(p) = platform::save_path("Mendy CAD Part", "mendy", &cad.doc.name) else { return };
+            let Some(p) = platform::save_path("Mendy CAD Part", mendy_document::files::PART, &cad.doc.name) else { return };
             p
         }
     };

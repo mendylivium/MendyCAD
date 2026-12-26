@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::document::{Document, EdgeRef, FaceRef, FeatureId, StdAxis, StdPlane};
 use crate::sketch::EdgeSpot;
 
-pub const EXT: &str = "mendyasm";
+pub const EXT: &str = crate::files::ASSEMBLY;
 
 /// Where a component is: turned, then moved.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -676,7 +676,7 @@ impl Assembly {
                 Some(n) => n.clone(),
                 None => {
                     let stem = std::path::Path::new(&old).file_stem().map_or("Part".to_string(), |x| x.to_string_lossy().into_owned());
-                    let ext = if sub.is_some() { EXT } else { "mendy" };
+                    let ext = if sub.is_some() { EXT } else { crate::files::PART };
                     let taken = |n: &str, out: &Vec<(String, String)>| out.iter().any(|(f, _)| f.eq_ignore_ascii_case(n));
                     let mut n = format!("{prefix}{stem}{suffix}.{ext}");
                     let mut k = 2;
@@ -2464,18 +2464,18 @@ mod tests {
         }
         let files = a.pack("Cart", "", "-v2", "/out");
         let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
-        assert_eq!(names, ["Cart-v2.mendyasm", "Frame-v2.mendy", "Frame-v2 (2).mendy", "Rim-v2.mendy", "Wheel-v2.mendyasm"]);
+        assert_eq!(names, ["Cart-v2.mcasm", "Frame-v2.mcpart", "Frame-v2 (2).mcpart", "Rim-v2.mcpart", "Wheel-v2.mcasm"]);
         let top = Assembly::from_json(&files[0].1).unwrap();
         let path = |id: u32| top.slot(id).and_then(|s| s.path.clone());
-        assert_eq!(path(frame).as_deref(), Some(std::path::Path::new("/out").join("Frame-v2.mendy").to_string_lossy().as_ref()));
-        assert!(path(other).unwrap().ends_with("Frame-v2 (2).mendy"));
+        assert_eq!(path(frame).as_deref(), Some(std::path::Path::new("/out").join("Frame-v2.mcpart").to_string_lossy().as_ref()));
+        assert!(path(other).unwrap().ends_with("Frame-v2 (2).mcpart"));
         assert_eq!(path(virt), None, "a virtual part stays in the assembly");
         let w = top.slot(wheel).and_then(|s| s.sub.clone()).unwrap();
-        assert!(w.parts[0].path.as_deref().unwrap().ends_with("Rim-v2.mendy"));
+        assert!(w.parts[0].path.as_deref().unwrap().ends_with("Rim-v2.mcpart"));
         // In a zip: bare names.
         let zipped = a.pack("Cart", "x_", "", "");
         let top = Assembly::from_json(&zipped[0].1).unwrap();
-        assert_eq!(top.slot(frame).and_then(|s| s.path.clone()).as_deref(), Some("x_Frame.mendy"));
+        assert_eq!(top.slot(frame).and_then(|s| s.path.clone()).as_deref(), Some("x_Frame.mcpart"));
     }
 
     /// A lead screw: turning it in a fixed nut moves it a pitch per turn.

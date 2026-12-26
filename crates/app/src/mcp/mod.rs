@@ -659,15 +659,15 @@ mod tests {
         ai.ok("hole", json!({ "position": [-20, 0, 8], "diameter": 5.5 }));
         ai.ok("hole", json!({ "position": [0, 0, 8], "diameter": 5.5, "kind": "counterbore", "head_diameter": 10, "head_depth": 5 }));
         ai.ok("hole", json!({ "position": [20, 0, 8], "diameter": 5.5, "kind": "countersink", "head_diameter": 10.4, "head_angle_deg": 90 }));
-        ai.ok("save_document", json!({ "path": file("Top.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Top.mcpart") }));
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("box", json!({ "center": [0, 0, 5], "size": [60, 40, 10] }));
         ai.ok("hole", json!({ "positions": [[-20, 0, 10], [20, 0, 10]], "diameter": 5.5 }));
         ai.ok("hole", json!({ "position": [0, 0, 10], "diameter": 4.2, "depth": 8 }));
-        ai.ok("save_document", json!({ "path": file("Base.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Base.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
-        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Top.mendy"), "position": [0, 0, 10], "fixed": true }));
+        ai.ok("insert_component", json!({ "path": file("Base.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Top.mcpart"), "position": [0, 0, 10], "fixed": true }));
     }
 
     /// The plates of `hardware_in_holes`, as an assembly in MENDY_PLATES, to try by hand.
@@ -678,7 +678,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut ai = Ai::new();
         plates(&mut ai, &dir);
-        ai.ok("save_document", json!({ "path": dir.join("Plates.mendyasm").to_string_lossy() }));
+        ai.ok("save_document", json!({ "path": dir.join("Plates.mcasm").to_string_lossy() }));
     }
 
     #[test]
@@ -732,8 +732,8 @@ mod tests {
         let again = ai.ok("get_state", json!({}));
         assert_eq!(again["components"], s["components"]);
         // Saved and opened again, the hardware is still hardware.
-        ai.ok("save_document", json!({ "path": dir.join("Bolted.mendyasm").to_string_lossy() }));
-        ai.ok("open_document", json!({ "path": dir.join("Bolted.mendyasm").to_string_lossy(), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": dir.join("Bolted.mcasm").to_string_lossy() }));
+        ai.ok("open_document", json!({ "path": dir.join("Bolted.mcasm").to_string_lossy(), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["components"].as_array().unwrap().len(), 10);
         assert!(ai.0.asm.as_ref().unwrap().a.parts.iter().filter(|p| p.hardware.is_some()).count() >= 5);
         let _ = std::fs::remove_dir_all(dir);
@@ -752,15 +752,15 @@ mod tests {
         ai.ok("hole", json!({ "position": [-25, 0, t], "diameter": clear }));
         ai.ok("hole", json!({ "position": [0, 0, t], "diameter": clear, "kind": "counterbore", "head_diameter": 0.4375 * 25.4, "head_depth": 0.27 * 25.4 }));
         ai.ok("hole", json!({ "position": [25, 0, t], "diameter": clear, "kind": "countersink", "head_diameter": 0.53 * 25.4, "head_angle_deg": 82 }));
-        ai.ok("save_document", json!({ "path": file("Top.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Top.mcpart") }));
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("box", json!({ "center": [0, 0, t / 2.0], "size": [80, 40, t] }));
         ai.ok("hole", json!({ "positions": [[-25, 0, t], [25, 0, t]], "diameter": clear }));
         ai.ok("hole", json!({ "position": [0, 0, t], "diameter": tap, "depth": 10 }));
-        ai.ok("save_document", json!({ "path": file("Base.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Base.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
-        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Top.mendy"), "position": [0, 0, t], "fixed": true }));
+        ai.ok("insert_component", json!({ "path": file("Base.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Top.mcpart"), "position": [0, 0, t], "fixed": true }));
         let r = ai.ok("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 2.0 * t], "standard": "ansi" }));
         let name = r["added"][0].as_str().unwrap().to_string();
         assert!(name.starts_with("Socket Head Cap Screw ASME B18.3 1/4-20 x "), "{r}");
@@ -794,9 +794,9 @@ mod tests {
         // A pocket for a 608 bearing over a smaller bore, and a blind hole for a pin.
         ai.ok("hole", json!({ "position": [0, 0, 12], "diameter": 12, "kind": "counterbore", "head_diameter": 22, "head_depth": 7 }));
         ai.ok("hole", json!({ "position": [20, 0, 12], "diameter": 6, "depth": 10 }));
-        ai.ok("save_document", json!({ "path": file("Housing.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Housing.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Housing.mendy") }));
+        ai.ok("insert_component", json!({ "path": file("Housing.mcpart") }));
         let r = ai.ok("insert_hardware", json!({ "kind": "bearing", "hole": [11, 0, 8] }));
         assert_eq!(r["added"][0], "Deep Groove Ball Bearing ISO 15 608", "{r}");
         let r = ai.ok("insert_hardware", json!({ "kind": "dowel pin", "hole": [24, 6, 12] }));
@@ -900,17 +900,17 @@ mod tests {
         plate(&mut ai);
         ai.fails("save_document", json!({}));
         ai.fails("save_document", json!({ "path": file("plate.exe") }));
-        ai.fails("save_document", json!({ "path": "relative.mendy" }));
-        ai.ok("save_document", json!({ "path": file("Plate.mendy") }));
+        ai.fails("save_document", json!({ "path": "relative.mcpart" }));
+        ai.ok("save_document", json!({ "path": file("Plate.mcpart") }));
         ai.ok("export", json!({ "path": file("Plate.step") }));
         assert!(ai.fails("export", json!({ "path": file("Plate.step") })).contains("overwrite"));
         ai.ok("new_document", json!({ "kind": "part" }));
         ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "circle", "center": [0, 0], "diameter": 16 }] }));
         ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 40 }));
-        ai.ok("save_document", json!({ "path": file("Pin.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Pin.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Plate.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [100, 20, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mcpart"), "position": [100, 20, 0] }));
         let f = ai.ok("list_faces", json!({}));
         let round = |c: &str| f["faces"].as_array().unwrap().iter().find(|f| f["component"] == c && f["kind"] == "cylinder").unwrap()["index"].clone();
         ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": round("Plate<1>") }, "b": { "face": round("Pin<1>") }, "lock_rotation": true }));
@@ -919,12 +919,46 @@ mod tests {
         let s = ai.ok("get_state", json!({}));
         let at = s["components"][1]["position"].clone();
         assert!((at[0].as_f64().unwrap() - 30.0).abs() < 1e-6 && (at[1].as_f64().unwrap() - 20.0).abs() < 1e-6, "{at}");
-        ai.ok("save_document", json!({ "path": file("Asm.mendyasm") }));
+        ai.ok("save_document", json!({ "path": file("Asm.mcasm") }));
         ai.ok("make_drawing", json!({}));
         ai.ok("export", json!({ "path": file("Asm.pdf") }));
         assert!(std::fs::read(dir.join("Asm.pdf")).unwrap().starts_with(b"%PDF"));
-        ai.ok("open_document", json!({ "path": file("Asm.mendyasm"), "discard_changes": true }));
+        ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Files of versions before 0.17.9 (.mendy, .mendyasm, .mendydrw) open,
+    /// are saved to as they are, and go together with new ones.
+    #[test]
+    fn files_of_older_versions() {
+        let dir = std::env::temp_dir().join(format!("mendy-mcp-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        ai.ok("save_document", json!({ "path": file("Old.mendy") }));
+        ai.fails("save_document", json!({ "path": file("Old.mcasm") }));
+        ai.ok("save_document", json!({ "path": file("New.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        for (n, x) in [("Old.mendy", 0), ("New.mcpart", 200)] {
+            ai.ok("insert_component", json!({ "path": file(n), "position": [x, 0, 0] }));
+        }
+        ai.ok("save_document", json!({ "path": file("Both.mendyasm") }));
+        ai.ok("make_drawing", json!({}));
+        ai.ok("save_document", json!({ "path": file("Both.mendydrw") }));
+        for n in ["Both.mendydrw", "Both.mendyasm", "Old.mendy", "New.mcpart"] {
+            ai.ok("open_document", json!({ "path": file(n), "discard_changes": true }));
+        }
+        ai.ok("open_document", json!({ "path": file("Both.mendyasm"), "discard_changes": true }));
+        let asm = &ai.0.asm.as_ref().unwrap().a;
+        assert_eq!((asm.name.as_str(), asm.comps.len()), ("Both", 2));
+        assert_eq!(asm.parts.iter().map(|p| p.doc.name.as_str()).collect::<Vec<_>>(), ["Old", "New"]);
+        // Saved again: to the file it came from.
+        ai.ok("save_document", json!({}));
+        let mut there: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        there.sort();
+        assert_eq!(there, ["Both.mendyasm", "Both.mendydrw", "New.mcpart", "Old.mendy"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1024,7 +1058,7 @@ mod tests {
         let ifc = std::fs::read_to_string(&to).unwrap();
         assert!(ifc.contains("FILE_SCHEMA(('IFC4'))") && ifc.contains("IFCBUILDINGELEMENTPROXY(") && ifc.contains("IFCTRIANGULATEDFACESET("), "{}", &ifc[..ifc.len().min(2000)]);
         if let Ok(dir) = std::env::var("MENDY_KEEP") {
-            ai.ok("save_document", json!({ "path": format!("{dir}/Housing.mendy"), "overwrite": true }));
+            ai.ok("save_document", json!({ "path": format!("{dir}/Housing.mcpart"), "overwrite": true }));
             ai.ok("export", json!({ "path": format!("{dir}/Housing.3mf"), "overwrite": true }));
         }
     }
@@ -1066,7 +1100,7 @@ mod tests {
         assert_eq!(s["cut_list"].as_array().unwrap().iter().filter(|c| c["description"] == "SHS 40 x 40 x 3").map(|c| c["qty"].as_u64().unwrap()).sum::<u64>(), 8, "{}", s["cut_list"]);
         assert!(ai.0.out.errors.is_empty(), "{:?}", ai.0.out.errors);
         if let Ok(dir) = std::env::var("MENDY_KEEP") {
-            ai.ok("save_document", json!({ "path": format!("{dir}/Table.mendy"), "overwrite": true }));
+            ai.ok("save_document", json!({ "path": format!("{dir}/Table.mcpart"), "overwrite": true }));
         }
     }
 
@@ -1101,7 +1135,7 @@ mod tests {
         assert_eq!((ai.0.out.points.len(), ai.0.out.triads.len()), (1, 1));
         // To look at it in the app.
         if let Ok(dir) = std::env::var("MENDY_KEEP") {
-            ai.ok("save_document", json!({ "path": format!("{dir}/Mold.mendy"), "overwrite": true }));
+            ai.ok("save_document", json!({ "path": format!("{dir}/Mold.mcpart"), "overwrite": true }));
         }
     }
 
@@ -1130,20 +1164,20 @@ mod tests {
         assert!(ai.fails("set_configurations", json!({ "configure": ["D9@Nothing"] })).contains("no dimension"));
         // A change of what is not configured is in every configuration.
         ai.ok("set_configurations", json!({ "show": "Long" }));
-        ai.ok("save_document", json!({ "path": file("Block.mendy") }));
-        let saved = mendy_document::Document::from_json(&std::fs::read_to_string(dir.join("Block.mendy")).unwrap()).unwrap();
+        ai.ok("save_document", json!({ "path": file("Block.mcpart") }));
+        let saved = mendy_document::Document::from_json(&std::fs::read_to_string(dir.join("Block.mcpart")).unwrap()).unwrap();
         assert_eq!((saved.config_name(), saved.configs.list.len(), saved.props.len()), ("Long", 2, 2));
         // An assembly with one of each.
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Block.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Block.mendy"), "position": [0, 60, 0] }));
-        ai.ok("insert_component", json!({ "path": file("Block.mendy"), "position": [0, -60, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Block.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Block.mcpart"), "position": [0, 60, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Block.mcpart"), "position": [0, -60, 0] }));
         assert!((ai.volume() - 3.0 * 24000.0).abs() < 3.0, "{}", ai.volume());
         ai.ok("move_component", json!({ "component": "Block<1>", "configuration": "Default" }));
         assert!((ai.volume() - 2.0 * 24000.0 - short).abs() < 3.0, "{}", ai.volume());
         assert!(ai.fails("move_component", json!({ "component": "Block<2>", "configuration": "Huge" })).contains("Long"));
-        ai.ok("save_document", json!({ "path": file("Pair.mendyasm") }));
-        ai.ok("open_document", json!({ "path": file("Pair.mendyasm"), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": file("Pair.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Pair.mcasm"), "discard_changes": true }));
         assert!((ai.volume() - 2.0 * 24000.0 - short).abs() < 3.0, "{}", ai.volume());
         // The Bill of Materials: a row for each configuration.
         let d = ai.ok("make_drawing", json!({ "bill_of_materials": true }));
@@ -1175,11 +1209,11 @@ mod tests {
             for x in [0.0, apart] {
                 ai.ok("cylinder", json!({ "base": [x, 0, 0], "axis": "z", "diameter": 6, "height": 5, "cut": true }));
             }
-            ai.ok("save_document", json!({ "path": file(&format!("{name}.mendy")) }));
+            ai.ok("save_document", json!({ "path": file(&format!("{name}.mcpart")) }));
         }
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [0, 0, 20] }));
+        ai.ok("insert_component", json!({ "path": file("A.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("B.mcpart"), "position": [0, 0, 20] }));
         let wall = |x: f64, z: f64| json!({ "face": [x + 3.0, 0, z + 2.5] });
         ai.ok("add_mate", json!({ "kind": "concentric", "a": wall(0.0, 0.0), "b": wall(0.0, 20.0) }));
         let second = json!({ "kind": "concentric", "a": wall(30.0, 0.0), "b": wall(30.4, 20.0) });
@@ -1193,8 +1227,8 @@ mod tests {
         ai.ok("add_mate", misaligned);
         assert!((b_x(&mut ai) + 0.2).abs() < 1e-4, "{}", b_x(&mut ai));
         // Saved and read again, it holds the same.
-        ai.ok("save_document", json!({ "path": file("Asm.mendyasm") }));
-        ai.ok("open_document", json!({ "path": file("Asm.mendyasm"), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": file("Asm.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
         assert!(ai.0.asm.as_ref().unwrap().a.mates.iter().any(|m| m.misaligned.is_some()));
         assert!((b_x(&mut ai) + 0.2).abs() < 1e-4);
         // This mate exact: the first one takes all of it.
@@ -1223,13 +1257,13 @@ mod tests {
         }).collect();
         ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "spline", "points": pts, "closed": true }], "name": "Lobe" }));
         ai.ok("extrude", json!({ "sketch": "Lobe", "depth": 10, "name": "Cam" }));
-        ai.ok("save_document", json!({ "path": file("Cam.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Cam.mcpart") }));
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("box", json!({ "corner": [-5, 0, 0], "size": [10, 10, 10] }));
-        ai.ok("save_document", json!({ "path": file("Tappet.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Tappet.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Cam.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Tappet.mendy"), "position": [0, 40, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Cam.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Tappet.mcpart"), "position": [0, 40, 0] }));
         // The tappet slides up and down only.
         for p in ["front", "right"] {
             ai.ok("add_mate", json!({ "kind": "coincident", "a": { "component": "Tappet<1>", "plane": p }, "b": { "plane": p } }));
@@ -1270,15 +1304,15 @@ mod tests {
         let mut ai = Ai::new();
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("cylinder", json!({ "base": [0, 0, 0], "axis": "z", "diameter": 20, "height": 5 }));
-        ai.ok("save_document", json!({ "path": file("Disc.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Disc.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Disc.mendy"), "fixed": false }));
+        ai.ok("insert_component", json!({ "path": file("Disc.mcpart"), "fixed": false }));
         let faces = ai.ok("list_faces", json!({ "kind": "cylinder" }));
         let rim = faces["faces"][0]["index"].clone();
         ai.ok("add_motor", json!({ "kind": "rotary", "on": { "face": rim }, "value": 60 }));
         ai.ok("run_motion", json!({ "duration": 1 }));
-        ai.ok("save_document", json!({ "path": file("Spin.mendyasm") }));
-        ai.ok("open_document", json!({ "path": file("Spin.mendyasm"), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": file("Spin.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Spin.mcasm"), "discard_changes": true }));
         // Its study is there to run, and a motor goes into it rather than a new one.
         let r = ai.ok("run_motion", json!({ "times": [0.5] }));
         assert!(r["stopped"].is_null(), "{r}");
@@ -1440,13 +1474,13 @@ mod tests {
         let mut ai = Ai::new();
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("box", json!({ "corner": [-20, -20, -20], "size": [40, 40, 40] }));
-        ai.ok("save_document", json!({ "path": file("Case.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Case.mcpart") }));
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("box", json!({ "corner": [-5, -5, -5], "size": [10, 10, 10] }));
-        ai.ok("save_document", json!({ "path": file("Core.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Core.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Case.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Core.mendy"), "position": [0, 0, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Case.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Core.mcpart"), "position": [0, 0, 0] }));
         assert!(!ai.0.see_through.contains(&true));
         // Change Transparency on the case: its body is seen through, the core is not.
         let case = ai.0.asm.as_ref().unwrap().a.comps[0].id;
@@ -1476,16 +1510,16 @@ mod tests {
         ai.ok("box", json!({ "corner": [0, 0, 0], "size": [60, 20, 5] }));
         ai.ok("cylinder", json!({ "base": [10, 10, 0], "axis": "z", "diameter": 6, "height": 5, "cut": true }));
         ai.ok("box", json!({ "corner": [30, 7, 0], "size": [20, 6, 5], "cut": true }));
-        ai.ok("save_document", json!({ "path": file("Plate.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Plate.mcpart") }));
         // A pin 6 × 30.
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
         ai.ok("cylinder", json!({ "base": [0, 0, 0], "axis": "z", "diameter": 6, "height": 30 }));
-        ai.ok("save_document", json!({ "path": file("Pin.mendy") }));
+        ai.ok("save_document", json!({ "path": file("Pin.mcpart") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Plate.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [12, 30, 4] }));
-        ai.ok("insert_component", json!({ "path": file("Pin.mendy"), "position": [45, -30, 4] }));
-        ai.ok("insert_component", json!({ "path": file("Plate.mendy"), "position": [0, 0, 40] }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mcpart"), "position": [12, 30, 4] }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mcpart"), "position": [45, -30, 4] }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart"), "position": [0, 0, 40] }));
         let faces = ai.ok("list_faces", json!({}));
         let find = |comp: &str, want: &dyn Fn(&Value) -> bool| faces["faces"].as_array().unwrap().iter().find(|f| f["component"] == comp && want(f)).unwrap_or_else(|| panic!("{comp}")).clone();
         let round = |f: &Value| f["kind"] == "cylinder";
@@ -1529,11 +1563,11 @@ mod tests {
             ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
             ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-5, -5], "width": 60, "height": 10 }, { "type": "circle", "center": [0, 0], "diameter": 4 }] }));
             ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5 }));
-            ai.ok("save_document", json!({ "path": file(&format!("{n}.mendy")) }));
+            ai.ok("save_document", json!({ "path": file(&format!("{n}.mcpart")) }));
         }
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [3, 2, 20] }));
+        ai.ok("insert_component", json!({ "path": file("A.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("B.mcpart"), "position": [3, 2, 20] }));
         let face = |ai: &mut Ai, want: &dyn Fn(&Value) -> bool| ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().iter().find(|f| want(f)).unwrap()["index"].clone();
         let hole = |c: &'static str| move |f: &Value| f["component"] == c && f["kind"] == "cylinder";
         let side = |c: &'static str, z: f64| move |f: &Value| f["component"] == c && f["normal"][2].as_f64().is_some_and(|n| (n - z).abs() < 1e-6);
@@ -1541,9 +1575,9 @@ mod tests {
         ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": a }, "b": { "face": b } }));
         let (a, b) = (face(&mut ai, &side("A<1>", 1.0)), face(&mut ai, &side("B<1>", -1.0)));
         ai.ok("add_mate", json!({ "kind": "coincident", "a": { "face": a }, "b": { "face": b } }));
-        ai.ok("save_document", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("save_document", json!({ "path": file("Hinge.mcasm") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mcasm") }));
         // The long side of the upper arm, in the order it has in the picture.
         let long = |ai: &mut Ai| {
             let f = ai.ok("list_faces", json!({}));
@@ -1568,19 +1602,19 @@ mod tests {
         assert!((holes[0]["center"][0].as_f64().unwrap() - holes[1]["center"][0].as_f64().unwrap()).abs() < 1e-3);
         assert!(ai.ok("check_interference", json!({}))["overlaps"].as_array().unwrap().is_empty());
         // It is kept in the file, and the subassembly itself is as it was.
-        ai.ok("save_document", json!({ "path": file("Outer.mendyasm") }));
-        ai.ok("open_document", json!({ "path": file("Outer.mendyasm"), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": file("Outer.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Outer.mcasm"), "discard_changes": true }));
         assert!((angle(&long(&mut ai).2).abs() % 180.0 - turned).abs() < 0.1);
-        let inner = mendy_document::assembly::Assembly::from_json(&std::fs::read_to_string(dir.join("Hinge.mendyasm")).unwrap()).unwrap();
+        let inner = mendy_document::assembly::Assembly::from_json(&std::fs::read_to_string(dir.join("Hinge.mcasm")).unwrap()).unwrap();
         assert!(inner.comps.iter().all(|c| !c.flexible && c.flex.is_empty()));
         // And one level deeper: a flexible one in a flexible one.
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mcasm") }));
         let s = ai.ok("get_state", json!({}));
         ai.ok("move_component", json!({ "component": s["components"][0]["name"], "flexible": true }));
-        ai.ok("save_document", json!({ "path": file("Middle.mendyasm") }));
+        ai.ok("save_document", json!({ "path": file("Middle.mcasm") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Middle.mendyasm") }));
+        ai.ok("insert_component", json!({ "path": file("Middle.mcasm") }));
         let s = ai.ok("get_state", json!({}));
         let f = long(&mut ai);
         let m = mate(&mut ai, &f.0, 25.0);
@@ -1593,10 +1627,10 @@ mod tests {
         let holes: Vec<&Value> = h["faces"].as_array().unwrap().iter().filter(|f| f["kind"] == "cylinder").collect();
         assert!((holes[0]["center"][0].as_f64().unwrap() - holes[1]["center"][0].as_f64().unwrap()).abs() < 1e-3);
         assert!(ai.ok("check_interference", json!({}))["overlaps"].as_array().unwrap().is_empty());
-        ai.ok("save_document", json!({ "path": file("Deep.mendyasm") }));
-        ai.ok("open_document", json!({ "path": file("Deep.mendyasm"), "discard_changes": true }));
+        ai.ok("save_document", json!({ "path": file("Deep.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Deep.mcasm"), "discard_changes": true }));
         assert!((angle(&long(&mut ai).2).abs() % 180.0 - turned).abs() < 0.1);
-        ai.ok("open_document", json!({ "path": file("Outer.mendyasm"), "discard_changes": true }));
+        ai.ok("open_document", json!({ "path": file("Outer.mcasm"), "discard_changes": true }));
         // Rigid again: the mate cannot hold.
         ai.ok("move_component", json!({ "component": name, "flexible": false }));
         let z = ai.ok("get_state", json!({}));
@@ -1615,11 +1649,11 @@ mod tests {
             ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
             ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "rectangle", "corner": [-5, -5], "width": 60, "height": 10 }, { "type": "circle", "center": [0, 0], "diameter": 4 }] }));
             ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5 }));
-            ai.ok("save_document", json!({ "path": file(&format!("{n}.mendy")) }));
+            ai.ok("save_document", json!({ "path": file(&format!("{n}.mcpart")) }));
         }
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("A.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("B.mendy"), "position": [0, 0, 5] }));
+        ai.ok("insert_component", json!({ "path": file("A.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("B.mcpart"), "position": [0, 0, 5] }));
         let face = |ai: &mut Ai, want: &dyn Fn(&Value) -> bool| ai.ok("list_faces", json!({}))["faces"].as_array().unwrap().iter().find(|f| want(f)).unwrap()["index"].clone();
         let hole = |c: &'static str| move |f: &Value| f["component"] == c && f["kind"] == "cylinder";
         let side = |c: &'static str, z: f64| move |f: &Value| f["component"] == c && f["normal"][2].as_f64().is_some_and(|n| (n - z).abs() < 1e-6);
@@ -1627,9 +1661,9 @@ mod tests {
         ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": a }, "b": { "face": b } }));
         let (a, b) = (face(&mut ai, &side("A<1>", 1.0)), face(&mut ai, &side("B<1>", -1.0)));
         ai.ok("add_mate", json!({ "kind": "coincident", "a": { "face": a }, "b": { "face": b } }));
-        ai.ok("save_document", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("save_document", json!({ "path": file("Hinge.mcasm") }));
         ai.ok("new_document", json!({ "kind": "assembly" }));
-        ai.ok("insert_component", json!({ "path": file("Hinge.mendyasm") }));
+        ai.ok("insert_component", json!({ "path": file("Hinge.mcasm") }));
         let s = ai.ok("get_state", json!({}));
         ai.ok("move_component", json!({ "component": s["components"][0]["name"], "flexible": true }));
         // The upper arm's long side, before and after a quarter turn.
@@ -1657,14 +1691,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
         let mut ai = Ai::new();
-        for (name, size) in [("Base.mendy", [60, 20, 10]), ("Slider.mendy", [10, 20, 10])] {
+        for (name, size) in [("Base.mcpart", [60, 20, 10]), ("Slider.mcpart", [10, 20, 10])] {
             ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
             ai.ok("box", json!({ "corner": [0, -10, 0], "size": size }));
             ai.ok("save_document", json!({ "path": file(name), "overwrite": true }));
         }
         ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
-        ai.ok("insert_component", json!({ "path": file("Base.mendy") }));
-        ai.ok("insert_component", json!({ "path": file("Slider.mendy"), "position": [80, 0, 0] }));
+        ai.ok("insert_component", json!({ "path": file("Base.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Slider.mcpart"), "position": [80, 0, 0] }));
         // Ends: the base's right side (x 60) and the slider's left side (x 80).
         ai.fails("add_spring", json!({ "a": { "face": [60, 0, 5] }, "b": { "face": [60, 0, 5] } }));
         let made = ai.ok("add_spring", json!({ "a": { "face": [60, 0, 5] }, "b": { "face": [80, 0, 5] }, "diameter": 12, "wire": 1.5, "stiffness": 2 }));

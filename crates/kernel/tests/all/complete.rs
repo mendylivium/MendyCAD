@@ -554,3 +554,54 @@ fn options_of_many_features() {
     let ends = [GussetAt::Start, GussetAt::End].map(|at| gusset(GussetHow { at, offset: 1., ..Default::default() }).1);
     assert!(ends.iter().any(|z| (z - 3.).abs() < 1e-6 || (z - 1.).abs() < 1e-6) && ends.iter().any(|z| (z - 39.).abs() < 1e-6 || (z - 37.).abs() < 1e-6), "{ends:?}");
 }
+
+/// The edge where a rod meets a round bar across it is no circle: no thread
+/// begins there (one was cut somewhere in the bar).
+#[test] fn no_thread_on_an_edge_that_is_no_circle() {
+    let mut d = Document::new("t");
+    boss(&mut d, circle(0., 0., 17.), 32., true);
+    let plane = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 0.0, flip: false });
+    let rod = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(plane), sketch: circle(0., -16., 10.) });
+    d.add_feature(FeatureKind::Extrude { sketch: rod, cut: false, params: ExtrudeParams { depth: 40., ..Default::default() } });
+    let o = out(&d);
+    assert_eq!(o.solid_count, 1);
+    let flat = |e: &EdgeInfo| { let p = &e.points; p.iter().all(|q| (q.y - p[0].y).abs() < 1e-3) || p.iter().all(|q| (q.z - p[0].z).abs() < 1e-3) };
+    let bent = o.edges.iter().filter(|e| e.points.len() > 4 && !flat(e)).map(|e| e.edge_ref()).collect::<Vec<_>>();
+    assert!(!bent.is_empty());
+    for e in bent {
+        let mut d = d.clone();
+        d.add_feature(FeatureKind::Extra(Extra::Thread { edge: Some(e), pitch: 2., length: 10., reverse: false, left_hand: false, how: Default::default() }));
+        let p = Kernel::new().rebuild(&d, None);
+        assert!(!p.errors.is_empty(), "{}", p.volume);
+    }
+}
+
+/// The volume of a bar with a spline all round it, plain and with struts
+/// through its wall: found by triangles that run over the seam as well. (Such
+/// a wing came out a tenth too heavy.)
+#[test] fn a_wing_with_struts_weighs_what_it_should() {
+    let n = 47;
+    let at = |i: usize| { let a = std::f64::consts::TAU * i as f64 / n as f64; v(60. * a.cos() + 20. * (a.cos() * a.cos()), 9. * a.sin() * (1.2 + a.cos())) };
+    let mut s = Sketch::new();
+    let points: Vec<_> = (0..n).map(|i| s.add_point(at(i))).collect();
+    s.add_spline(points, true, false);
+    let mut d = Document::new("t");
+    boss(&mut d, s, 300., true);
+    let o = out(&d);
+    // Its area by the shown edge of its end, drawn finely enough.
+    let rim = &o.edges.iter().filter(|e| e.points.len() > 40).max_by(|a, b| a.points[0].z.total_cmp(&b.points[0].z)).unwrap().points;
+    let area = (0..rim.len()).map(|i| { let (p, q) = (rim[i], rim[(i + 1) % rim.len()]); (p.x * q.y - q.x * p.y) / 2. }).sum::<f64>().abs();
+    let plain = mass(&d);
+    // (Its chords lie a little inside.)
+    near(plain / (area * 300.), 1.004, 4e-3);
+    // Struts that go into it from the side, where the seam is, and out of it.
+    for z in [60., 200.] {
+        let sketch = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), sketch: circle(-z, 0., 3.) });
+        d.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 200., ..Default::default() } });
+    }
+    let o = out(&d);
+    assert_eq!(o.solid_count, 1);
+    let more = mass(&d) - plain;
+    // Each stands out from the nose by no less than 119 of the 200.
+    assert!(more > 2. * PI * 9. * 119. && more < 2. * PI * 9. * 200., "{more}");
+}

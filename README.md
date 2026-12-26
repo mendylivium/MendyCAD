@@ -132,7 +132,7 @@ were built through the MCP commands by the programs in
 | **AI access** | A built-in MCP server lets Claude and other AI programs build models in the open window, if you allow it (Tools → AI Access), with skills that teach them Mendy CAD |
 | **Preferences** | System Options and Document Properties: units (MMGS, CGS, MKS, IPS or custom) for each document, colors, light or dark theme, floor grid and view cube, background, graphics, mouse, sketch and drawing defaults; a user profile for each person at the computer; type any unit anywhere (1in, 3/8", 2.5cm) |
 | **Import** | STEP, BREP, STL, OBJ and 3MF as solids; meshes converted into real faces (Convert Mesh); DXF as a sketch; DWG where LibreDWG or the ODA File Converter is installed |
-| **Files** | Native `.mendy` parts, `.mendyasm` assemblies and `.mendydrw` drawings, in tabs; PDF and DXF of drawings; STEP, STL, OBJ, 3MF and IFC export, including one STL per body |
+| **Files** | Native `.mcpart` parts, `.mcasm` assemblies and `.mcdrw` drawings, in tabs; PDF and DXF of drawings; STEP, STL, OBJ, 3MF and IFC export, including one STL per body |
 | **Updates** | Click the version in the title bar to download and install a new one |
 
 A new document starts in millimeters. Equations are always in millimeters.
@@ -153,13 +153,13 @@ written.
 1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
    - **Windows:** `mendy-cad-windows-x64-setup.exe` (or the `.zip`, to run it without installing)
    - **Linux:** `mendy-cad-linux-x64.tar.gz`
-2. On Windows, run the installer. It needs no administrator, opens `.mendy`,
-   `.mendyasm` and `.mendydrw` files by double-click, and shows them with a picture
+2. On Windows, run the installer. It needs no administrator, opens `.mcpart`,
+   `.mcasm` and `.mcdrw` files by double-click, and shows them with a picture
    of the model in Explorer. Windows may warn about a program it does not know. On
    Linux, extract the archive.
 
 On Linux, the included script adds Mendy CAD and its icon to the applications
-menu, opens `.mendy`, `.mendyasm` and `.mendydrw` files by double-click, and shows
+menu, opens `.mcpart`, `.mcasm` and `.mcdrw` files by double-click, and shows
 them with a picture of the model in file managers such as GNOME Files:
 
 ```bash

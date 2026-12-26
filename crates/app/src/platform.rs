@@ -38,21 +38,21 @@ pub enum Pick {
 }
 
 /// What File > Open reads itself (plugins may open more).
-pub const OPENS: &[&str] = &["mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"];
+pub const OPENS: &[&str] = &["mcpart", "mcasm", "mcdrw", "mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "brp", "stl", "obj", "3mf", "dxf", "dwg", "sldprt", "sldasm", "slddrw", "ipt", "iam", "f3d", "f3z", "catpart", "catproduct", "par", "prt", "x_t", "x_b", "sat", "igs", "iges", "skp", "3dm", "fcstd"];
 
 impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Pick::Part => ("All that can be opened", OPENS),
-            Pick::Component => ("Mendy CAD Part or Assembly", &["mendy", "mendyasm"]),
-            Pick::Press | Pick::InsertPart => ("Mendy CAD Part", &["mendy"]),
+            Pick::Component => ("Mendy CAD Part or Assembly", mendy_document::files::COMPONENTS),
+            Pick::Press | Pick::InsertPart => ("Mendy CAD Part", mendy_document::files::PARTS),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),
-            Pick::Format => ("Sheet Format", &["mendyfmt"]),
+            Pick::Format => ("Sheet Format", mendy_document::files::FORMATS),
             Pick::Picture => ("Pictures", crate::looks_ui::PICTURE_EXTS),
             Pick::SketchDxf => ("DXF", &["dxf", "DXF"]),
-            Pick::Compare => ("Mendy CAD Part", &["mendy"]),
-            Pick::DrawingModel => ("Mendy CAD Part", &["mendy"]),
+            Pick::Compare => ("Mendy CAD Part", mendy_document::files::PARTS),
+            Pick::DrawingModel => ("Mendy CAD Part", mendy_document::files::PARTS),
             Pick::Font => ("Fonts", &["ttf", "otf", "TTF", "OTF"]),
         }
     }
@@ -200,7 +200,7 @@ pub fn open(pick: Pick) {
                 let both: Vec<&str> = e.iter().map(String::as_str).chain(upper.iter().map(String::as_str)).collect();
                 dialog = dialog.add_filter(n.as_str(), &both);
             }
-            for (n, e) in [("Mendy CAD", &["mendy", "mendyasm", "mendydrw"][..]), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
+            for (n, e) in [("Mendy CAD", mendy_document::files::ALL), ("STEP", &["step", "stp", "STEP", "STP"]), ("Mesh (STL, OBJ, 3MF)", &["stl", "obj", "3mf", "STL", "OBJ", "3MF"]), ("AutoCAD (DXF, DWG)", &["dxf", "dwg", "DXF", "DWG"]), ("SolidWorks", &["sldprt", "sldasm", "slddrw", "SLDPRT", "SLDASM", "SLDDRW"]), ("Autodesk Inventor and Fusion", &["ipt", "iam", "f3d", "f3z"])] {
                 dialog = dialog.add_filter(n, e);
             }
         } else {
@@ -236,7 +236,7 @@ pub fn pick_from_computer(pick: Pick) {
     #[cfg(target_arch = "wasm32")]
     if let Some(host) = HOST.get() {
         let (_filter, exts) = pick.filter();
-        // Phones do not know ".mendy" and would refuse to pick such files.
+        // Phones do not know ".mcpart" and would refuse to pick such files.
         let accept = if matches!(pick, Pick::Part | Pick::Component | Pick::Format) { String::new() } else { exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",") };
         (host.pick)(accept, Box::new(move |name, bytes| {
             let o = if mendy_document::import::foreign(&name) || matches!(pick, Pick::Picture | Pick::Font) { Opened { pick, name, path: None, text: Ok(String::new()), bytes: Some(bytes) } } else { Opened { pick, name, path: None, text: String::from_utf8(bytes).map_err(|_| "this is not a text file".to_string()), bytes: None } };
@@ -443,7 +443,7 @@ fn snapshot(cad: &Cad) -> (String, String) {
     if let Some(asm) = &cad.asm {
         return (format!("{}.{}", asm.a.name, mendy_document::assembly::EXT), asm.a.to_json());
     }
-    (format!("{}.mendy", cad.doc.name), cad.doc.to_json())
+    (format!("{}.{}", cad.doc.name, mendy_document::files::PART), cad.doc.to_json())
 }
 
 /// In the browser: keep unsaved work in the page's storage now and then, so
