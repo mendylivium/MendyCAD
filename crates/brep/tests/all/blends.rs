@@ -510,3 +510,83 @@ fn a_round_over_facets() {
     let s = Solid::extrude(&Edge::polygon(&p).unwrap(), DVec3::Z * 6.0).unwrap();
     assert!(s.fillet_edges(2.0, &picked(&s, &|e| mid(e).distance(DVec3::Z * 3.0) < 1e-6)).is_err());
 }
+
+/// A bent sheet whose ends run out in a flat strip of a thousandth: a round
+/// or chamfer there takes the strip for part of the round wall.
+#[test]
+fn an_edge_beside_a_strip_too_narrow_to_see() {
+    let p = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    let line = |a, b| Edge::line(a, b).unwrap();
+    let rim = [
+        line(p(100.0, -0.001), p(101.0, -0.001)),
+        line(p(101.0, -0.001), p(101.0, 0.0)),
+        Edge::arc_3pts(p(101.0, 0.0), p(101.0 * k, 101.0 * k), p(0.0, 101.0)).unwrap(),
+        line(p(0.0, 101.0), p(0.0, 100.0)),
+        Edge::arc_3pts(p(0.0, 100.0), p(100.0 * k, 100.0 * k), p(100.0, 0.0)).unwrap(),
+        line(p(100.0, 0.0), p(100.0, -0.001)),
+    ];
+    let s = Solid::extrude(&rim, DVec3::Z * 20.0).unwrap();
+    let e = picked(&s, &|e| mid(e).distance(DVec3::new(101.0, -0.001, 10.0)) < 1e-6);
+    assert_eq!(e.len(), 1);
+    let mut bad = vec![];
+    // (The wall falls away by a thousandth at most over half a millimetre.)
+    is(&s.chamfer_edges(0.5, &e), "slope", s.volume() - 0.125 * 20.0, 1e-4, &mut bad);
+    is(&s.fillet_edges(0.5, &e), "round", s.volume() - (1.0 - PI / 4.0) * 0.25 * 20.0, 1e-4, &mut bad);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A hollow of short facets, two degrees from each to the next: the edge that
+/// was picked gets its whole blend and the others none.
+#[test]
+fn a_facet_of_a_shallow_hollow() {
+    let deg = std::f64::consts::PI / 180.0;
+    let made = |side: f64| {
+        let mut p = vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(0.0, 20.0, 0.0)];
+        let mut at = DVec3::new(5.0, 15.0, 0.0);
+        p.push(DVec3::new(5.0, 20.0, 0.0));
+        p.push(at);
+        for k in 0..6 {
+            let a = (k as f64 * 2.0 - 5.0) * deg;
+            at += DVec3::new(a.cos(), a.sin(), 0.0) * side;
+            p.push(at);
+        }
+        p.extend([DVec3::new(at.x, 20.0, 0.0), DVec3::new(at.x + 5.0, 20.0, 0.0), DVec3::new(at.x + 5.0, 0.0, 0.0)]);
+        let m = (p[5] + p[6]) / 2.0;
+        (Solid::extrude(&Edge::polygon(&p).unwrap(), DVec3::Z * 10.0).unwrap(), m + DVec3::Z * 10.0)
+    };
+    let (s, m) = made(0.5);
+    let e = picked(&s, &|e| mid(e).distance(m) < 1e-6);
+    assert_eq!(e.len(), 1);
+    for (what, got, want) in [("slope", s.chamfer_edges(0.4, &e), 0.08 * 0.5), ("round", s.fillet_edges(0.4, &e), (1.0 - PI / 4.0) * 0.16 * 0.5)] {
+        let got = got.unwrap_or_else(|x| panic!("{what}: {x}"));
+        let gone = s.volume() - got.volume();
+        assert!(got.is_valid() && (gone / want - 1.0).abs() < 1e-3, "{what}: {gone}, not {want}");
+    }
+    let (s, m) = made(60.0);
+    let gone = s.volume() - s.chamfer_edges(0.4, &picked(&s, &|e| mid(e).distance(m) < 1e-6)).unwrap().volume();
+    assert!(gone > 0.08 * 60.0 * 0.75 && gone < 0.08 * 60.0 * 1.01, "{gone}");
+}
+
+/// Six faces round a hole, or round a boss: one edge of them gets its whole
+/// blend, which ends square, though the next faces would cut across it.
+#[test]
+fn one_side_of_a_faceted_hole() {
+    let ring = |r: f64, n: usize| -> Vec<DVec3> { (0..n).map(|k| k as f64 / n as f64 * 2.0 * PI).map(|a| DVec3::new(a.cos(), a.sin(), 0.0) * r).collect() };
+    let n = 40;
+    let bar = |z: f64, h: f64| Solid::extrude(&Edge::polygon(&ring(10.0, n)).unwrap(), DVec3::Z * h).unwrap().translate(DVec3::Z * z);
+    let block = Solid::cylinder(20.0, DVec3::Z * 10.0);
+    let join = |a: &Solid, b: &Solid, op| Solid::from(boolean::combine(a.body(), b.body(), op).unwrap().body);
+    let (hole, boss) = (join(&block, &bar(-1.0, 12.0), boolean::Op::Cut), join(&block, &bar(10.0, 5.0), boolean::Op::Join));
+    let p = ring(10.0, n);
+    let (at, side) = ((p[0] + p[1]) / 2.0 + DVec3::Z * 10.0, p[0].distance(p[1]));
+    for (s, sign) in [(hole, -1.0), (boss, 1.0)] {
+        let e = picked(&s, &|e| mid(e).distance(at) < 1e-6);
+        assert_eq!(e.len(), 1);
+        for (what, got, want) in [("slope", s.chamfer_edges(1.0, &e), 0.5 * side), ("round", s.fillet_edges(1.0, &e), (1.0 - PI / 4.0) * side)] {
+            let m = got.unwrap_or_else(|x| panic!("{what} {sign}: {x}"));
+            let d = (m.volume() - s.volume()) * sign;
+            assert!(m.is_valid() && (d / want - 1.0).abs() < 1e-3, "{what} {sign}: {d}, not {want}");
+        }
+    }
+}

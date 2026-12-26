@@ -686,6 +686,56 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
         _ => m,
     }
     .and_then(|m| in_one(b, attached(b, m), &all))
+    .or_else(|why| match if crate::many::stopped() { None } else { without_strips(b, &all) } {
+        Some((c, all, was)) => {
+            let mut m = blend(&c, &all).map_err(|_| why)?;
+            m.from = m.from.iter().flat_map(|x| was.iter().filter(|w| w[0] == x[1]).map(|w| [x[0], w[1]])).collect();
+            Ok(m)
+        }
+        None => Err(why),
+    })
+}
+
+/// The body with every strip so narrow that it lies on the face it goes on
+/// into (a flat piece of a thousandth beside a round wall, say) made part of
+/// that face, as a round or chamfer beside it has no room on the strip alone;
+/// with the same edges to work on, and which faces came from which. `None` if
+/// there is no such strip.
+#[allow(clippy::type_complexity)]
+fn without_strips(b: &Body, all: &[(E, Cut)]) -> Option<(Body, Vec<(E, Cut)>, Vec<[u64; 2]>)> {
+    const ON: f64 = 1e-6;
+    let uses = b.uses();
+    let mut into: HashMap<u64, u64> = HashMap::default();
+    let mut faces = b.faces.clone();
+    for (i, f) in b.faces.iter().enumerate().filter(|x| !matches!(x.1.s, Surf::Sheet(_))) {
+        let rim: Vec<DVec3> = f.cos().flat_map(|c| [0.0, 0.25, 0.5, 0.75].map(|k| c.e.c.p(c.e.a + (c.e.b - c.e.a) * k))).collect();
+        let next = f.cos().filter_map(|c| uses.get(&Arc::as_ptr(&c.e))).flatten().map(|u| &b.faces[u.0]);
+        let on = next.filter(|g| !Arc::ptr_eq(f, g) && !into.contains_key(&g.id) && !matches!(g.s, Surf::Sheet(_)) && !crate::clean::one(f, g)).find(|g| {
+            rim.iter().all(|p| g.s.foot(*p).distance(*p) < ON && g.normal(*p).dot(f.normal(*p)) > 1.0 - 1e-6) && g.props().area() > 100.0 * f.props().area()
+        });
+        if let Some(g) = on {
+            into.insert(f.id, g.id);
+            faces[i] = face_id(f.id, g.s.clone(), g.flip, f.loops.clone());
+        }
+    }
+    if into.is_empty() {
+        return None;
+    }
+    let (c, was) = crate::clean::clean_if(&Body::new(faces), &|f, g| into.get(&f.id) == Some(&g.id) || into.get(&g.id) == Some(&f.id) || into.get(&f.id).is_some_and(|x| into.get(&g.id) == Some(x)));
+    let edges = c.edges();
+    let same = |e: &E| edges.iter().find(|g| e.near(g.mid()).1 < 1e-5 && g.near(e.mid()).1 < 1e-5 && (g.length() - e.length()).abs() < 1e-5).cloned();
+    // An edge that went the other way has its sides the other way round.
+    let turned = |e: &E, g: &E| e.c.tangent((e.a + e.b) / 2.0).dot(g.c.tangent(g.near(e.mid()).0)) < 0.0;
+    let all = all.iter().map(|(e, k)| {
+        let g = same(e)?;
+        let k = match *k {
+            Cut::Round(a, b) if turned(e, &g) => Cut::Round(b, a),
+            Cut::Slope(a, b) if turned(e, &g) => Cut::Slope(b, a),
+            k => k,
+        };
+        Some((g, k))
+    }).collect::<Option<Vec<_>>>()?;
+    Some((c, all, was))
 }
 
 /// Only what has not come apart: one deeper than the wall behind it is thick
@@ -961,6 +1011,23 @@ fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64
             if let Some((n, x, to)) = mitre {
                 more = l * (x * 1.5 + if to.is_some() { 0.2 } else { 0.05 });
                 halves.push((v.p, n, (more + l) * 1.2, to));
+            }
+            // In a hollow of flat faces the next one, going on at a shallow
+            // angle, would cut most of a short one's band away: it ends square
+            // instead, with its edge. (So does what is filled in round a boss of
+            // such faces.)
+            if alone && matches!(s.e.c, Curve::Line { .. }) {
+                let here = faces_at.get(&Arc::as_ptr(v)).into_iter().flatten();
+                let into: Vec<(&F, f64)> = here.map(|f| (f, f.normal(v.p).dot(out) * if s.convex { 1.0 } else { -1.0 })).filter(|x| x.1 < -1e-3).collect();
+                if let [(f, c)] = into[..]
+                    && matches!(f.s, Surf::Plane { .. })
+                    && c > -0.5
+                    && l * (1.0 - c * c).sqrt() / -c > 0.5 * s.e.length()
+                {
+                    halves.push((v.p, out, l * 1.5, None));
+                    t[k] += more / s.e.c.eval(t[k])[1].length() * if k == 0 { -1.0 } else { 1.0 };
+                    continue;
+                }
             }
             for f in faces_at.get(&Arc::as_ptr(v)).into_iter().flatten().filter(|_| alone) {
                 // (Nor by the other half of one of its own faces: a cone or a

@@ -52,6 +52,13 @@ const MODELS: [&[u8]; 4] = [
 #[cfg(target_arch = "wasm32")]
 const MODELS: [&[u8]; 1] = [include_bytes!("../assets/splash_model.png")];
 
+/// Any number, another each time. (Not the clock's: that of Windows goes by
+/// 100 nanoseconds, so a remainder of it was the same at every start.)
+fn any() -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish() as usize
+}
+
 /// The model of this start.
 fn model() -> &'static [u8] {
     static PICK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -62,8 +69,7 @@ fn model() -> &'static [u8] {
         }
         // MENDY_SPLASH_MODEL=<0..3> for a given one.
         let given = std::env::var("MENDY_SPLASH_MODEL").ok().and_then(|v| v.parse::<usize>().ok());
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
-        given.unwrap_or(now) % MODELS.len()
+        given.unwrap_or_else(any) % MODELS.len()
     });
     MODELS[i]
 }
@@ -344,6 +350,12 @@ pub fn draw(ctx: &egui::Context, splash: &Splash, loading: Option<&crate::state:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_model_has_its_turn() {
+        let seen: std::collections::HashSet<usize> = (0..200).map(|_| any() % 4).collect();
+        assert_eq!(seen.len(), 4);
+    }
 
     fn run(s: &mut Splash, n: u32, compiled: bool, busy: bool) {
         for _ in 0..n {

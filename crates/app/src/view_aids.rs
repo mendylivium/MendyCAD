@@ -63,8 +63,11 @@ fn grid_fade(d: f32, start: f32, end: f32) -> f32 {
 
 /// The plane the grid lies on: the sketch's while one is open, else a floor
 /// right under the model, level with the Top Plane (on it while there is no
-/// model). Its origin, the two ways its lines run, and its normal.
-fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
+/// model). While a feature is made it stays where it was (`held`), on the
+/// sketch the command was started from as well: it goes back to the floor
+/// once the command is done, and never moves with a preview. Its origin, the
+/// two ways its lines run, and its normal.
+pub(crate) fn grid_plane(cad: &Cad, held: &mut Option<mendy_document::Frame>) -> (Vec3, Vec3, Vec3, Vec3) {
     let floor = || {
         let f = mendy_document::StdPlane::Top.frame();
         // (Where the shadow lies, see `looks::shadow`: a hair lower than what
@@ -72,7 +75,14 @@ fn grid_plane(cad: &Cad) -> (Vec3, Vec3, Vec3, Vec3) {
         let low = cad.out.bbox.map_or(0.0, |(lo, hi)| lo.y - (hi.y - lo.y).max(lo.distance(hi) * 0.02) * 0.0021);
         mendy_document::Frame { origin: bevy::math::DVec3::new(0.0, low, 0.0), ..f }
     };
-    let f = cad.sketch.as_ref().map_or_else(floor, |s| s.frame);
+    let from = || cad.pm_from_sketch.and_then(|id| cad.out.frames.get(&id).copied());
+    let f = match (&cad.sketch, &cad.pm, *held) {
+        (Some(s), ..) => s.frame,
+        (None, Some(_), Some(f)) => f,
+        (None, Some(_), None) => from().unwrap_or_else(floor),
+        _ => floor(),
+    };
+    *held = Some(f);
     let (x, y) = (f.x.as_vec3().normalize_or_zero(), f.y.as_vec3().normalize_or_zero());
     let n = x.cross(y).normalize_or_zero();
     if n != Vec3::ZERO {
@@ -107,14 +117,17 @@ fn axis_color(d: Vec3, across: bool, light: bool) -> Vec3 {
 /// shade off the background, and it fades out away from the middle. The two
 /// lines through its origin are axes: in color, with a mark at each line that
 /// crosses them.
-pub fn floor_grid(mut g: Gizmos<FloorGrid>, mut axes: Gizmos<FloorAxes>, vi: Res<ViewInfo>, cad: Res<Cad>) {
+pub fn floor_grid(mut g: Gizmos<FloorGrid>, mut axes: Gizmos<FloorAxes>, vi: Res<ViewInfo>, cad: Res<Cad>, mut held: Local<Option<mendy_document::Frame>>) {
     let p = crate::prefs::get();
+    if !p.floor_grid {
+        *held = None;
+    }
     if !p.floor_grid || cad.home || vi.viewport.width() < 2.0 {
         return;
     }
     let px = vi.px().max(1e-6) as f32;
     let fwd = vi.forward();
-    let (origin, ax, ay, n) = grid_plane(&cad);
+    let (origin, ax, ay, n) = grid_plane(&cad, &mut held);
     // The plane stretches as it is seen at a slant: the grid reaches as far
     // on it as the view is wide.
     let facing = fwd.dot(n);

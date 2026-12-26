@@ -4127,3 +4127,60 @@ fn one_body_exported() {
         assert!(sim::model(r.cad()).is_some());
     }
 }
+
+/// So it does when the command came first and its sketch after.
+#[test] fn the_grid_stays_when_the_command_asked_for_the_sketch() {
+    use crate::view_aids::grid_plane;
+    let mut r = Rig::new();
+    let mut held = None;
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    r.click(10., 10., 0.);
+    r.tool(SketchTool::CornerRect);
+    r.click(0., 0., 0.);
+    r.click(20., 10., 0.);
+    let on = grid_plane(r.cad(), &mut held);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    assert!(r.cad().sketch.is_none() && r.cad().pm.is_some());
+    assert_eq!(grid_plane(r.cad(), &mut held), on);
+}
+
+/// The floor grid stays on the sketch while a feature is made of it, and goes
+/// back under the model once that is done.
+#[test] fn the_grid_stays_while_a_feature_is_made() {
+    use crate::view_aids::grid_plane;
+    let mut r = Rig::new();
+    let mut held = None;
+    r.front_sketch();
+    r.tool(SketchTool::CornerRect);
+    r.click(-20., 5., 0.);
+    r.click(20., 25., 0.);
+    let front = grid_plane(r.cad(), &mut held);
+    assert!(front.3.z.abs() > 0.99, "{front:?}");
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    for _ in 0..3 {
+        r.step();
+        assert!(r.cad().sketch.is_none() && r.cad().pm.is_some());
+        assert_eq!(grid_plane(r.cad(), &mut held), front);
+    }
+    // Turned on only now, it finds the sketch as well.
+    assert_eq!(grid_plane(r.cad(), &mut None), front);
+    // Cancel goes back into the sketch, OK to the floor.
+    commands::cancel_pm(r.cad());
+    r.step();
+    assert!(r.cad().sketch.is_some());
+    assert_eq!(grid_plane(r.cad(), &mut held), front);
+    commands::start_command(r.cad(), CadCmd::ExtrudeBoss);
+    r.step();
+    commands::ok_pm(r.cad());
+    r.step();
+    assert!(r.cad().pm.is_none());
+    let floor = grid_plane(r.cad(), &mut held);
+    assert!(floor.3.y.abs() > 0.99 && (floor.0.y - 5.0).abs() < 0.5, "{floor:?}");
+    // A command on the finished part leaves it on the floor, and still.
+    let id = r.cad().doc.features.last().unwrap().id;
+    commands::edit_feature(r.cad(), id);
+    r.step();
+    assert_eq!(grid_plane(r.cad(), &mut held), floor);
+}
