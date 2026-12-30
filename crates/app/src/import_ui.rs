@@ -29,7 +29,7 @@ pub fn open(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<Vec<u8
     match prepare(cad, name, path, bytes)? {
         Ready::Told(s) => Ok(s),
         Ready::Read(e, bytes) => {
-            let i = mendy_kernel::import::read_with(&e, &bytes, mesh_fit())?;
+            let i = crate::reader::read(&e, &bytes, mesh_fit(), &Default::default())?;
             Ok(adopt(cad, name, i))
         }
     }
@@ -85,6 +85,14 @@ fn adopt(cad: &mut Cad, name: &str, i: mendy_kernel::import::Imported) -> String
 struct Reading {
     name: String,
     rx: std::sync::mpsc::Receiver<Result<mendy_kernel::import::Imported, String>>,
+    watch: mendy_kernel::import::Watch,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        // Given up: the reading ends as well.
+        self.watch.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 thread_local! {
@@ -106,17 +114,18 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
     let fitting = mendy_document::import::MESHES.contains(&e.as_str()) && mesh_fit().is_some();
     let watch = mendy_kernel::import::Watch::default();
     let w = watch.clone();
+    let shown = (fitting || crate::reader::apart(&e)).then(|| watch.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("import".into()).spawn(move || {
-        let _ = tx.send(mendy_kernel::import::read_watched(&e, &bytes, mesh_fit(), &w));
+        let _ = tx.send(crate::reader::read(&e, &bytes, mesh_fit(), &w));
         crate::platform::wake();
     });
     if let Err(e) = spawned {
         return tell(cad, Err(e.to_string()));
     }
-    READING.with(|r| *r.borrow_mut() = Some(Reading { name: name.to_string(), rx }));
+    READING.with(|r| *r.borrow_mut() = Some(Reading { name: name.to_string(), rx, watch }));
     cad.home = false;
-    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: fitting.then_some(watch), ..Default::default() });
+    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: shown, ..Default::default() });
 }
 
 /// A file read on another thread: made into a part when it is done.
@@ -131,9 +140,9 @@ pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
             return None;
         }
         match reading.rx.try_recv() {
-            Ok(res) => r.take().map(|x| (x.name, res)),
+            Ok(res) => r.take().map(|x| (x.name.clone(), res)),
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => r.take().map(|x| (x.name, Err("The file could not be read.".to_string()))),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => r.take().map(|x| (x.name.clone(), Err("The file could not be read.".to_string()))),
         }
     }) else {
         return;
@@ -207,14 +216,18 @@ fn run(mut c: std::process::Command, secs: u64) -> Result<(), String> {
 }
 
 /// A folder of our own, gone when it is not needed any more.
-struct Temp(PathBuf);
+pub struct Temp(pub PathBuf);
 
 impl Temp {
-    fn new() -> Result<Temp, String> {
+    pub fn new() -> Result<Temp, String> {
         use std::hash::{BuildHasher, Hasher};
         let n = std::hash::RandomState::new().build_hasher().finish();
         let p = std::env::temp_dir().join(format!("mendy-import-{n:016x}"));
-        std::fs::create_dir(&p).map_err(|e| e.to_string())?;
+        let mut make = std::fs::DirBuilder::new();
+        // (For this user only.)
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(&p).map_err(|e| e.to_string())?;
         Ok(Temp(p))
     }
 }
@@ -362,7 +375,7 @@ pub fn tell(cad: &mut Cad, r: Result<String, String>) {
             if cad.notice.is_none() {
                 cad.notice = Some(Notice { title: "The file could not be opened".into(), text: e.clone(), convert: None });
             }
-            cad.set_status(e);
+            cad.set_status(e.split("\n\n").next().unwrap_or_default());
         }
     }
 }

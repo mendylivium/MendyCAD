@@ -2962,9 +2962,17 @@ mod tests {
                 (x, parts) = (x + 3000.0, parts + 1);
             }
         }
+        for i in r.manifest.library.as_ref().unwrap().items.iter().filter(|i| i.group.starts_with("PVC") && ["d20", "d63", "d110"].iter().any(|d| i.inputs["glued_size"] == *d)) {
+            let mut args = serde_json::to_value(&i.inputs).unwrap();
+            args["at"] = serde_json::json!([[x, 0, 0]]);
+            run(&mut cad, &mut k, &i.command, args);
+            (x, parts) = (x + 3000.0, parts + 1);
+        }
+        // Only the shapes of some of them (for working on one).
+        let only = std::env::var("MENDY_ROUTING_ONLY").ok();
         println!("{parts} parts, {} components", cad.asm.as_ref().unwrap().a.comps.len());
         let a = cad.asm.as_ref().unwrap();
-        for p in &a.a.parts {
+        for p in a.a.parts.iter().filter(|p| only.as_ref().is_none_or(|o| p.doc.name.contains(o))) {
             let mut own = mendy_kernel::Kernel::new();
             let t = std::time::Instant::now();
             let out = own.rebuild(&p.doc, None);
@@ -2972,10 +2980,15 @@ mod tests {
             // What is fastened on, as nuts and a handwheel, is a body of its own.
             let several = ["Bolt set", "Pump", "Tank", "Gate valve", "Ball valve", "Check valve"].iter().any(|n| p.doc.name.starts_with(n));
             let one = if several { out.solid_count > 3 } else { out.solid_count == 1 };
+            // A collar and the loose flange behind it; a valve and its handle.
+            let one = if ["Flange adapter", "Union ball valve"].iter().any(|n| p.doc.name.starts_with(n)) { out.solid_count == 2 } else { one };
             assert!(out.errors.is_empty() && one && out.volume > 100.0, "{}: {:?} {} bodies {}", p.doc.name, out.errors, out.solid_count, out.volume);
         }
         if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
             std::fs::write(f.replace(".mcasm", " parts.mcasm"), a.a.to_json()).unwrap();
+        }
+        if only.is_some() {
+            return;
         }
         // Pump, tank, and routes with a valve and a tee.
         let (mut cad, mut k) = new();
@@ -3039,6 +3052,29 @@ mod tests {
         // Changed after it: they stay there.
         run(&mut cad, &mut k, "route", serde_json::json!({"feature": "Route1", "bolts": false}));
         assert!(was.iter().zip(&beside(&cad)).all(|(a, b)| a.distance(*b) < 0.01), "{was:?} {:?}", beside(&cad));
+        // The same in glued plastic, with a branch.
+        let (mut cad, mut k) = new();
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Tank", "size": "DN50 (2 in)", "at": [[1900, 0, 700]], "turn": 180}));
+        let (from, to) = (port(&cad, "Pump", "discharge"), port(&cad, "Tank", "inlet"));
+        let pvc = "PVC-U, PN16";
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": [from, to], "standard": pvc, "stub": 900, "valves": [[from[0], from[1] + 300.0, from[2]]], "tees": [[from[0], from[1] + 650.0, from[2]]], "branch_turn": 180}));
+        println!("{said}");
+        assert!(!said.contains("Warning"), "{said}");
+        let branch = port(&cad, "Tee", "branch");
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": [branch, [branch[0] - 500.0, branch[1] + 400.0, branch[2] - 300.0]], "standard": pvc}));
+        println!("{said}");
+        let free = port(&cad, "Pipe", "end");
+        run(&mut cad, &mut k, "fitting", serde_json::json!({"at": [free], "standard": pvc, "glued_type": "Ball valve"}));
+        let low = [port(&cad, "Pump", "suction"), port(&cad, "Tank", "outlet")];
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": low, "standard": pvc, "stock": 500}));
+        println!("{said}");
+        let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
+        println!("{said}");
+        assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+        if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
+            std::fs::write(f.replace(".mcasm", " pvc.mcasm"), cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+        }
         // A tank in the way of the first solution.
         let (mut cad, mut k) = new();
         run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));

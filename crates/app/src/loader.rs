@@ -249,7 +249,8 @@ fn spawn(kernel: &mut Kernel, work: impl FnOnce(&mut Kernel, &mpsc::Sender<Msg>,
     let stop = Arc::new(AtomicBool::new(false));
     let lent = mendy_kernel::Lent(std::mem::take(kernel));
     let flag = stop.clone();
-    let spawned = std::thread::Builder::new().name("build".into()).spawn(move || {
+    // (Large files have much in one another.)
+    let spawned = std::thread::Builder::new().name("build".into()).stack_size(64 << 20).spawn(move || {
         let mut k = lent.into_inner();
         // None: given up, or nobody listens any more. The kernel then goes
         // with this thread.

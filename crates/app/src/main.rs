@@ -22,6 +22,12 @@ fn main() {
         mendy_app::preview::add_from_command_line(std::env::args_os().skip(2).map(Into::into).collect());
         return;
     }
+    // Reads one file for the window, so that a fault ends only this.
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::args().nth(1).as_deref() == Some("--read-file") {
+        mendy_app::reader::other_side();
+        return;
+    }
     // Started by the agent of the chat panel.
     #[cfg(not(target_arch = "wasm32"))]
     if std::env::args().nth(1).as_deref() == Some("--mcp-chat") {

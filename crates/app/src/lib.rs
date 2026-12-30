@@ -51,6 +51,7 @@ pub mod print;
 pub mod prefs_ui;
 pub mod profiles;
 pub mod units;
+pub mod reader;
 mod recent;
 mod remember;
 mod repair_ui;
