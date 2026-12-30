@@ -263,28 +263,41 @@ impl Canvas {
         Canvas { w, h, px, depth: vec![f32::INFINITY; w * h] }
     }
 
-    /// Corners in pixels and depth, with a brightness each.
-    fn triangle(&mut self, p: [Vec3; 3], light: [f32; 3], color: [f32; 3]) {
+    /// Corners in pixels and depth, with a brightness each. What is seen
+    /// through (`solid` below 1) tints what is behind it, and hides nothing.
+    fn triangle(&mut self, p: [Vec3; 3], light: [f32; 3], color: [f32; 3], solid: f32) {
         let area = (p[1] - p[0]).truncate().perp_dot((p[2] - p[0]).truncate());
         if area.abs() < 1e-6 {
             return;
         }
         let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        if hi.x < 0.0 || hi.y < 0.0 || lo.x > self.w as f32 || lo.y > self.h as f32 {
+            return;
+        }
+        // A pixel on the edge between two triangles may be painted by both,
+        // but tinted by one only: it is looked at a little beside its middle,
+        // where no edge is likely to go through.
+        let (beside, slack) = if solid < 1.0 { (Vec2::new(0.0137, 0.0071), 0.0) } else { (Vec2::ZERO, 1e-4) };
         for y in lo.y.floor().max(0.0) as usize..=(hi.y.ceil().max(0.0) as usize).min(self.h - 1) {
             for x in lo.x.floor().max(0.0) as usize..=(hi.x.ceil().max(0.0) as usize).min(self.w - 1) {
-                let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + beside;
                 let b = (p[2] - p[1]).truncate().perp_dot(q - p[1].truncate()) / area;
                 let c = (p[0] - p[2]).truncate().perp_dot(q - p[2].truncate()) / area;
                 let a = 1.0 - b - c;
-                if b < -1e-4 || c < -1e-4 || a < -1e-4 {
+                if b < -slack || c < -slack || a < -slack {
                     continue;
                 }
                 let z = b * p[0].z + c * p[1].z + a * p[2].z;
                 let i = y * self.w + x;
                 if z < self.depth[i] {
-                    self.depth[i] = z;
                     let l = b * light[0] + c * light[1] + a * light[2];
-                    self.px[i] = color.map(|v| (v * l).min(1.0));
+                    let new = color.map(|v| (v * l).min(1.0));
+                    if solid < 1.0 {
+                        self.px[i] = mix(self.px[i], new, solid);
+                    } else {
+                        self.depth[i] = z;
+                        self.px[i] = new;
+                    }
                 }
             }
         }
@@ -292,8 +305,11 @@ impl Canvas {
 
     /// A line `thick` pixels wide, where nothing is in front of it.
     fn line(&mut self, a: Vec3, b: Vec3, thick: f32, slack: f32, color: [f32; 3]) {
-        let n = (b - a).truncate().length().ceil().min(4000.0) as usize + 1;
         let r = (thick / 2.0).max(0.5);
+        // Only what is on the picture: from nearby, lines go far beyond it.
+        let Some((from, to)) = within(a.truncate(), b.truncate(), Vec2::splat(-r - 1.0), Vec2::new(self.w as f32, self.h as f32) + r + 1.0) else { return };
+        let (a, b) = (a.lerp(b, from), a.lerp(b, to));
+        let n = (b - a).truncate().length().ceil() as usize + 1;
         for k in 0..=n {
             let p = a.lerp(b, k as f32 / n as f32);
             let (x0, y0) = ((p.x - r).round() as i64, (p.y - r).round() as i64);
@@ -351,6 +367,23 @@ impl Canvas {
     }
 }
 
+/// The stretch of a line inside a box, from 0 at `a` to 1 at `b`.
+fn within(a: Vec2, b: Vec2, lo: Vec2, hi: Vec2) -> Option<(f32, f32)> {
+    let (d, mut from, mut to) = (b - a, 0.0f32, 1.0f32);
+    for i in 0..2 {
+        if d[i].abs() < 1e-9 {
+            if a[i] < lo[i] || a[i] > hi[i] {
+                return None;
+            }
+            continue;
+        }
+        let (x, y) = ((lo[i] - a[i]) / d[i], (hi[i] - a[i]) / d[i]);
+        from = from.max(x.min(y));
+        to = to.min(x.max(y));
+    }
+    (from <= to).then_some((from, to))
+}
+
 fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k)
 }
@@ -360,9 +393,21 @@ fn shade(c: &plot::Rgb, light: f32) -> [f32; 3] {
     mix(c.map(|v| f32::from(v) / 255.0), [1.0; 3], light)
 }
 
+/// From where a picture is taken, and what fills it.
+#[derive(Clone, Debug, Default)]
+pub struct Shot {
+    pub view: Quat,
+    /// This box, rather than all there is.
+    pub area: Option<(DVec3, DVec3)>,
+    /// These bodies, rather than all there are.
+    pub bodies: Option<Vec<usize>>,
+    /// The others are left out.
+    pub alone: bool,
+}
+
 /// A part or an assembly, seen from somewhere.
 pub fn model(cad: &Cad, view: Quat, w: usize, h: usize) -> Vec<u8> {
-    marked(cad, view, w, h, &[], None)
+    draw(cad, &Shot { view, ..Default::default() }, w, h, &[], None)
 }
 
 /// The number of a comment, in a red ring around its place.
@@ -381,6 +426,10 @@ fn mark(c: &mut Canvas, at: Vec2, number: usize) {
 
 /// The same, with a comment marked, and what it is on in another color.
 pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel], place: Option<(DVec3, usize)>) -> Vec<u8> {
+    draw(cad, &Shot { view, ..Default::default() }, w, h, on, place)
+}
+
+pub fn draw(cad: &Cad, shot: &Shot, w: usize, h: usize, on: &[crate::state::Sel], place: Option<(DVec3, usize)>) -> Vec<u8> {
     use crate::state::Sel;
     // A face says more than the whole it belongs to.
     let exact = on.iter().any(|s| matches!(s, Sel::Face(_) | Sel::Edge(_)));
@@ -394,18 +443,26 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
     };
     let mut c = Canvas::new(w, h, [0.85, 0.89, 0.95], [0.97, 0.98, 0.99]);
     let out = &cad.out;
-    let rot = view.inverse();
-    let shown = |solid: usize| !cad.body_hidden(solid);
+    let rot = shot.view.inverse();
+    let wanted: Option<std::collections::HashSet<usize>> = shot.bodies.as_ref().map(|b| b.iter().copied().collect());
+    let shown = |solid: usize| !cad.body_hidden(solid) && (!shot.alone || wanted.as_ref().is_none_or(|w| w.contains(&solid)));
     let mesh = &out.mesh;
     let seen = |f: usize| out.faces.get(f).is_none_or(|f| shown(f.solid));
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     let pos: Vec<Vec3> = mesh.positions.iter().map(|p| rot * Vec3::from(*p)).collect();
+    let fits = |f: usize| seen(f) && wanted.as_ref().is_none_or(|w| out.faces.get(f).is_some_and(|f| w.contains(&f.solid)));
     for (t, f) in mesh.indices.chunks_exact(3).zip(&mesh.tri_face) {
-        if seen(*f) {
+        if shot.area.is_none() && fits(*f) {
             for i in t {
                 lo = lo.min(pos[*i as usize]);
                 hi = hi.max(pos[*i as usize]);
             }
+        }
+    }
+    if let Some((a, b)) = shot.area {
+        for i in 0..8 {
+            let p = rot * DVec3::new(if i & 1 == 0 { a.x } else { b.x }, if i & 2 == 0 { a.y } else { b.y }, if i & 4 == 0 { a.z } else { b.z }).as_vec3();
+            (lo, hi) = (lo.min(p), hi.max(p));
         }
     }
     if !lo.is_finite() || !hi.is_finite() {
@@ -421,6 +478,12 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
         let s = Color::linear_rgb(l[0], l[1], l[2]).to_srgba();
         [s.red, s.green, s.blue]
     };
+    // How much of what is behind it a face hides, as the window shows it.
+    let solid = |f: usize| {
+        let look = cad.looks.of(f).map_or(1.0, |a| 1.0 - a.transparency * 0.95);
+        if lit(f) { 1.0 } else if out.faces.get(f).is_some_and(|f| cad.body_see_through(f.solid)) { look.min(0.15) } else if look > 0.99 { 1.0 } else { look }
+    };
+    let mut clear: Vec<(f32, [Vec3; 3], [f32; 3], [f32; 3], f32)> = vec![];
     for (ti, t) in mesh.indices.chunks_exact(3).enumerate() {
         if !seen(mesh.tri_face[ti]) {
             continue;
@@ -428,7 +491,12 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
         let color = if lit(mesh.tri_face[ti]) { [1.0, 0.62, 0.25] } else { cad.looks.of(mesh.tri_face[ti]).map(|a| a.color).unwrap_or_else(|| cad.tint.get(ti).map_or(cad.doc.color, |t| srgb(*t))) };
         // Lit from both sides: surfaces have no inside.
         let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(mesh.normals[t[i] as usize])).dot(sun).abs());
-        c.triangle([0, 1, 2].map(|i| put(pos[t[i] as usize])), light, color);
+        let (p, much) = ([0, 1, 2].map(|i| put(pos[t[i] as usize])), solid(mesh.tri_face[ti]));
+        if much < 1.0 {
+            clear.push((p[0].z + p[1].z + p[2].z, p, light, color, much));
+        } else {
+            c.triangle(p, light, color, 1.0);
+        }
     }
     // The springs of the motion study, as the window shows them.
     if let Some(s) = cad.springs.as_ref().filter(|_| cad.asm.is_some() && cad.sketch.is_none()) {
@@ -436,17 +504,29 @@ pub fn marked(cad: &Cad, view: Quat, w: usize, h: usize, on: &[crate::state::Sel
         for t in s.indices.chunks_exact(3) {
             let color = cad.spring_colors.get(t[0] as usize).map_or(steel, |c| [c[0], c[1], c[2]]);
             let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(s.normals[t[i] as usize])).dot(sun).abs());
-            c.triangle([0, 1, 2].map(|i| put(rot * Vec3::from(s.positions[t[i] as usize]))), light, color);
+            c.triangle([0, 1, 2].map(|i| put(rot * Vec3::from(s.positions[t[i] as usize]))), light, color, 1.0);
         }
     }
-    for (i, e) in out.edges.iter().enumerate().filter(|e| e.1.solid != usize::MAX && shown(e.1.solid)) {
-        let lit = on.contains(&Sel::Edge(i));
-        let pts: Vec<Vec3> = e.points.iter().map(|p| put(rot * p.as_vec3())).collect();
-        for w in pts.windows(2) {
-            if lit {
-                c.line(w[0], w[1], 7.0, 1e6, [0.95, 0.4, 0.0]);
-            } else {
-                c.line(w[0], w[1], 2.0, 1.5, [0.13, 0.15, 0.19]);
+    // Bodies seen through: over the rest, the farthest first.
+    let glass: std::collections::HashSet<usize> = if clear.is_empty() { Default::default() } else { out.faces.iter().enumerate().filter(|f| solid(f.0) < 1.0).map(|f| f.1.solid).collect() };
+    clear.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let edges = out.edges.iter().enumerate().filter(|e| e.1.solid != usize::MAX && shown(e.1.solid));
+    let (behind, front): (Vec<_>, Vec<_>) = edges.partition(|e| !glass.contains(&e.1.solid));
+    for (over, set) in [(false, behind), (true, front)] {
+        if over {
+            for (_, p, light, color, much) in &clear {
+                c.triangle(*p, *light, *color, *much);
+            }
+        }
+        for (i, e) in set {
+            let lit = on.contains(&Sel::Edge(i));
+            let pts: Vec<Vec3> = e.points.iter().map(|p| put(rot * p.as_vec3())).collect();
+            for w in pts.windows(2) {
+                if lit {
+                    c.line(w[0], w[1], 7.0, 1e6, [0.95, 0.4, 0.0]);
+                } else {
+                    c.line(w[0], w[1], 2.0, 1.5, if over { [0.42, 0.46, 0.52] } else { [0.13, 0.15, 0.19] });
+                }
             }
         }
     }
@@ -514,8 +594,8 @@ mod tests {
     fn nearest_wins() {
         let mut c = Canvas::new(W, H, [1.0; 3], [1.0; 3]);
         let tri = |z: f32| [Vec3::new(10.0, 10.0, z), Vec3::new(400.0, 10.0, z), Vec3::new(10.0, 300.0, z)];
-        c.triangle(tri(1.0), [1.0; 3], [1.0, 0.0, 0.0]);
-        c.triangle(tri(5.0), [1.0; 3], [0.0, 1.0, 0.0]);
+        c.triangle(tri(1.0), [1.0; 3], [1.0, 0.0, 0.0], 1.0);
+        c.triangle(tri(5.0), [1.0; 3], [0.0, 1.0, 0.0], 1.0);
         c.line(Vec3::new(20.0, 50.0, 9.0), Vec3::new(100.0, 50.0, 9.0), 2.0, 1.0, [0.0; 3]);
         assert_eq!(c.px[50 * c.w + 50], [1.0, 0.0, 0.0]);
         c.fill(&[vec![Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 40.0), Vec2::new(0.0, 40.0)]], [0.0, 0.0, 1.0]);

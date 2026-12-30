@@ -74,6 +74,8 @@ struct MateDraft {
     value: f64,
     limits: bool,
     limit: (f64, f64),
+    /// Angle: measured one way round this axis; see [`Mate::turn`].
+    turn: Option<DVec3>,
     held: Option<Pose>,
     teeth: (f64, f64),
     /// Concentric: it may not turn about the axis.
@@ -258,6 +260,15 @@ impl Asm {
         }).collect()
     }
 
+    /// The appearances components have of their own: on how many faces,
+    /// from which on.
+    pub fn shown_looks(&self) -> Vec<(usize, usize, mendy_document::looks::Appearance)> {
+        self.spans.iter().filter_map(|s| {
+            let look = self.a.look_of(self.visible().iter().find(|c| c.id == s.comp)?)?;
+            Some((s.face, self.shapes.get(&s.part)?.out.faces.len(), look.clone()))
+        }).collect()
+    }
+
     /// Those with decals, and where they are.
     pub fn shown_decals(&self) -> Vec<(Arc<Document>, Arc<BuildOutput>, Pose)> {
         self.spans.iter().filter_map(|s| {
@@ -395,7 +406,8 @@ fn build_shape(kernel: &mut Kernel, s: &Slot, flip: bool, depth: u32) -> Shape {
         }
         face += x.out.faces.len();
         edge += x.out.edges.len();
-        shape.looks.extend(x.looks.iter().cloned());
+        let own = asm.a.look_of(c).map(|l| l.color);
+        shape.looks.extend(x.looks.iter().map(|l| (own.unwrap_or(l.0), l.1.clone())));
     }
     shape.out = Arc::new(compose(items));
     if !flip {
@@ -1067,6 +1079,11 @@ impl Asm {
             }
             None => (more, None),
         };
+        // An angle one way round: about this axis.
+        let more = match m.turn.filter(|_| m.kind == MateKind::Angle) {
+            Some(w) => Some((Geom::Line(DVec3::ZERO, w), Geom::Point(DVec3::ZERO))),
+            None => more,
+        };
         let from = |r: &MateRef| r.comp.and_then(|c| self.turn_from.get(&(c, self.kid_of(r))).copied()).unwrap_or(self.pose_of(r));
         let t = Tie { a, b, ga, gb: self.geom(&m.b).ok_or(gone)?, kind: m.kind, align: m.align, flip: m.flip, value: m.value, limit: m.limit, held: m.held, more, misalign, teeth: m.teeth, from: (from(&m.a), from(&m.b)), outline: if cam { self.outline(&m.a).map(Arc::new) } else { None } };
         if t.suits() { Ok(t) } else { Err(format!("{} does not suit these selections.", m.kind.label())) }
@@ -1337,7 +1354,7 @@ impl Asm {
                         Some(i) => (self.a.mates[i].id, self.a.mates[i].name.clone()),
                         None => (self.a.new_id(), self.a.new_name(d.kind.label())),
                     };
-                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false, misaligned: d.misaligned.filter(|_| d.kind == MateKind::Concentric) };
+                    let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), turn: d.turn.filter(|_| d.kind == MateKind::Angle), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false, misaligned: d.misaligned.filter(|_| d.kind == MateKind::Concentric) };
                     match old {
                         Some(i) => self.a.mates[i] = m,
                         None => self.a.mates.push(m),
@@ -1422,6 +1439,37 @@ impl Asm {
             }
         }
         (d.align, d.flip) = t.closest(&ga.placed(&pa), &gb.placed(&pb));
+    }
+
+    /// The axis an angle between two references is measured round, in the
+    /// space of the first component and pointing towards `eye`: that of a
+    /// mate one of them turns on, or else square to both directions. None if
+    /// they point the same way and nothing turns them.
+    fn turn_axis(&self, a: &MateRef, b: &MateRef, eye: DVec3) -> Option<DVec3> {
+        let way = |r: &MateRef| Some(self.geom(r)?.placed(&self.pose_of(r)));
+        let dir = |g: Geom| match g {
+            Geom::Line(_, d) | Geom::Plane(_, d) | Geom::Cylinder(_, d, _) | Geom::Circle(_, d, _) => d.try_normalize(),
+            _ => None,
+        };
+        let (u, v) = (dir(way(a)?)?, dir(way(b)?)?);
+        // (Angles between a plane and a line are taken along the plane.)
+        let mixed = matches!(way(a)?, Geom::Plane(..)) != matches!(way(b)?, Geom::Plane(..));
+        let across = |w: &DVec3| mixed || (w.dot(u).abs() < 0.02 && w.dot(v).abs() < 0.02);
+        let mut hinges: Vec<(bool, DVec3)> = vec![];
+        for m in self.a.mates.iter().filter(|m| !m.suppressed && matches!(m.kind, MateKind::Concentric | MateKind::Hinge | MateKind::Screw)) {
+            let of = |r: &MateRef| m.a.comp == r.comp || m.b.comp == r.comp;
+            if (b.comp.is_some() && of(b)) || (a.comp.is_some() && of(a)) {
+                if let Some(w) = way(&m.a).and_then(dir).filter(across) {
+                    hinges.push((of(a) && of(b), w));
+                }
+            }
+        }
+        // First the one between the two.
+        hinges.sort_by_key(|h| !h.0);
+        let w = hinges.first().map(|h| h.1).or_else(|| Some(u.cross(v)).filter(|w| w.length() > 1e-4)?.try_normalize())?;
+        let w = if w.dot(eye) < 0.0 { -w } else { w };
+        let p = self.pose_of(a);
+        Some(p.q.conjugate() * w)
     }
 
     fn suits(&self, d: &MateDraft, kind: MateKind) -> bool {
@@ -1779,10 +1827,10 @@ fn start_mate(cad: &mut Cad, editing: Option<u32>) {
     with(cad, |asm, cad| {
         asm.cancel();
         asm.explode = 0.0;
-        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), held: None, teeth: (1.0, 1.0), lock_rot: false, misaligned: None, pop: None, pop_ask: false };
+        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), turn: None, held: None, teeth: (1.0, 1.0), lock_rot: false, misaligned: None, pop: None, pop_ask: false };
         if let Some(m) = editing.and_then(|id| asm.a.mates.iter().find(|m| m.id == id)) {
             let shown = |r: &MateRef| r.comp.map_or(Sel::Origin, Sel::Comp);
-            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), misaligned: m.misaligned, pop: None, pop_ask: false };
+            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), turn: m.turn, held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), misaligned: m.misaligned, pop: None, pop_ask: false };
         }
         let picked = std::mem::take(&mut cad.selection);
         asm.pm = Some(Pm { draft: Draft::Mate(d), saved: asm.a.clone(), made: None });
@@ -1874,6 +1922,7 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
                         }
                     };
                     d.held = None;
+                    d.turn = None;
                     d.pop = None;
                     d.pop_ask = fresh && chosen(d).is_some();
                     if fresh {
@@ -2551,7 +2600,14 @@ pub fn inserted(cad: &mut Cad, file: platform::Opened) {
 
 /// Its size is needed to find a place for it, so the kernel must see it first.
 pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
-    let Some((doc, sub, path)) = cad.insert_next.take() else { return };
+    place_inserted_at(cad, kernel, &[(None, None)], None);
+}
+
+/// The same, a component at each of `places`: where, and how it is turned.
+/// What is not given is as usual, beside the others.
+pub fn place_inserted_at(cad: &mut Cad, kernel: &mut Kernel, places: &[(Option<DVec3>, Option<DQuat>)], fixed: Option<bool>) -> Vec<u32> {
+    let mut made = vec![];
+    let Some((doc, sub, path)) = cad.insert_next.take() else { return made };
     // Replace Components asked for this file.
     let replace = cad.asm.as_mut().and_then(|a| a.replace.take()).filter(|r| r.waiting);
     let mut changed = 0;
@@ -2571,16 +2627,56 @@ pub fn place_inserted(cad: &mut Cad, kernel: &mut Kernel) {
         match &replace {
             Some(r) => changed = asm.a.replace_comps(&r.comps, part, r.all).len(),
             None => {
-                let pose = beside(asm, part, Pose::default());
-                asm.a.add_comp(part, pose);
+                for (at, turn) in places {
+                    let mut pose = if at.is_some() { Pose::default() } else { beside(asm, part, Pose::default()) };
+                    pose = Pose { t: at.unwrap_or(pose.t), q: turn.unwrap_or(pose.q) };
+                    let id = asm.a.add_comp(part, pose);
+                    if let (Some(on), Some(c)) = (fixed, asm.a.comp_mut(id)) {
+                        c.fixed = on;
+                    }
+                    made.push(id);
+                }
             }
         }
     });
     if replace.is_some() {
         cad.set_status(if changed == 1 { "1 component replaced".to_string() } else { format!("{changed} components replaced") });
-        return;
+        return made;
     }
     cad.view_requests.push(ViewRequest::Fit);
+    made
+}
+
+/// A component pattern, made in one step.
+pub fn add_pattern(cad: &mut Cad, mut p: Pattern) -> u32 {
+    let mut made = 0;
+    change(cad, |asm| {
+        // (What it follows says how many; the placing makes them.)
+        if p.driven.is_some() && let Ok(m) = asm.driven_moves(&p) {
+            p.count = m.len() as u32 + 1;
+        }
+        p.id = asm.a.new_id();
+        p.name = asm.a.new_name(Repeat::of(&p).base());
+        made = p.id;
+        asm.a.patterns.push(p);
+        asm.a.sync_pattern(made);
+    });
+    made
+}
+
+pub fn remove_pattern(cad: &mut Cad, id: u32) {
+    change(cad, |asm| asm.a.delete_pattern(id));
+}
+
+/// An appearance for these components alone, or none.
+pub fn set_look(cad: &mut Cad, comps: &[u32], look: Option<mendy_document::looks::Appearance>) {
+    change(cad, |asm| {
+        for c in comps {
+            if let Some(c) = asm.a.comp_mut(*c) {
+                c.look = look.clone().map(Box::new);
+            }
+        }
+    });
 }
 
 /// A part that exists in this assembly only.

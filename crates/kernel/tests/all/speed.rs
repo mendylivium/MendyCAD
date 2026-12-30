@@ -1,5 +1,6 @@
 //! Rebuilding a long history: what did not change must not be built again.
 
+use mendy_document::extra::Extra;
 use mendy_document::sketch::*;
 use mendy_document::*;
 use mendy_kernel::*;
@@ -138,4 +139,46 @@ fn plate(n: usize) -> Document {
     for p in &mesh.positions {
         assert!(p[0] < 1.0 + 1e-3 && p[2] < 1.0 + 1e-3, "{p:?} is not on the round");
     }
+}
+
+/// Two blocks in line, both beveled: what one of them gains or loses lies on
+/// the same planes as faces of the other, and still only it is shown.
+#[test] fn a_preview_beside_its_like_shows_only_what_changes() {
+    let mut d = Document::new("two");
+    let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: { let mut s = rect(0., 0., 20., 10.); let r = rect(50., 0., 70., 10.); s.points.extend(r.points.iter().skip(1).cloned()); s.entities.extend(r.entities.iter().cloned().map(|mut e| { if let EntityKind::Line { a, b } = &mut e.kind { *a += 4; *b += 4; } e })); s } });
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let mut k = Kernel::new();
+    let o = k.rebuild(&d, None);
+    assert_eq!(o.solid_count, 2, "{:?}", o.errors);
+    let bevel = |o: &BuildOutput, x: f64| {
+        let e = o.edges.iter().find(|e| e.points.iter().all(|p| (p.y - 10.).abs() < 1e-6 && (p.z - 10.).abs() < 1e-6 && (p.x - x).abs() < 12.)).expect("an edge along the top").edge_ref();
+        FeatureKind::Chamfer { distance: 2., edges: vec![e], faces: vec![], more: Default::default() }
+    };
+    d.add_feature(bevel(&o, 60.));
+    let mut only_first = |d: &Document, of: usize| {
+        let n = d.features.len();
+        let full = k.preview(d, n);
+        assert!(full.errors.is_empty(), "{:?}", full.errors);
+        // What it was before may have been forgotten.
+        if of == 1 {
+            for i in 0..200 {
+                let mut other = Document::new("other");
+                other.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: rect(i as f64, 0., 5., 5.) });
+                k.preview(&other, 1);
+            }
+            k.preview(d, n);
+        }
+        let (mesh, _) = k.changed(d, n - 1).expect("something changed");
+        assert!(!mesh.indices.is_empty());
+        for p in &mesh.positions {
+            assert!(p[0] < 21. && p[1] > 7.9 && p[2] > 7.9, "{p:?} is not on the bevel");
+        }
+    };
+    d.add_feature(bevel(&o, 10.));
+    only_first(&d, 1);
+    // And taken away again, by Delete and Patch.
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let f = FaceRef { point: DVec3::new(10., 9., 9.), normal: DVec3::new(0., q, q), radius: 0. };
+    d.add_feature(FeatureKind::Extra(Extra::DeleteFace { faces: vec![f], patch: true }));
+    only_first(&d, 2);
 }

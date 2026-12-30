@@ -446,6 +446,13 @@ pub enum PointRef {
     Sketch(FeatureId, crate::sketch::PointId),
 }
 
+impl PointRef {
+    /// The reference point it is, or the sketch it is a point of.
+    pub fn feature(&self) -> Option<FeatureId> {
+        if let PointRef::Feature(id) | PointRef::Sketch(id, _) = self { Some(*id) } else { None }
+    }
+}
+
 /// What a plane can be made from.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum GeoRef {
@@ -1429,66 +1436,61 @@ impl Extra {
         }
     }
 
-    /// Everything that must exist for this feature to make sense.
+    /// Everything that must exist for this feature to make sense. (Not what
+    /// was picked for an option that is no longer the one chosen.)
     pub fn depends(&self) -> Vec<FeatureId> {
         let mut out = self.inputs();
-        let mut plane = |p: &Option<PlaneRef>| {
-            if let Some(PlaneRef::Feature(id)) = p {
-                out.push(*id);
-            }
-        };
+        let plane = |p: &Option<PlaneRef>| p.and_then(|p| p.feature());
+        let axis = |a: &Option<AxisRef>| a.and_then(|a| a.feature());
+        let point = |p: &Option<PointRef>| p.and_then(|p| p.feature());
         match self {
-            Extra::Axis { planes, .. } => planes.iter().for_each(&mut plane),
-            Extra::Surf(s) => plane(&s.plane),
-            Extra::PlaneAngle { base, .. } => plane(base),
-            Extra::PlaneMid { a, b } => {
-                plane(a);
-                plane(b);
+            Extra::Axis { along, planes } => {
+                out.extend(axis(along));
+                out.extend(planes.iter().filter_map(plane));
             }
+            Extra::Surf(s) => {
+                let (at_plane, at_point) = match s.op {
+                    SurfOp::Ruled => (s.mode == 2, false),
+                    SurfOp::Extend => (s.mode == 3, s.mode == 2),
+                    _ => (true, false),
+                };
+                out.extend(plane(&s.plane).filter(|_| at_plane));
+                out.extend(point(&s.point).filter(|_| at_point));
+            }
+            Extra::PlaneAngle { base, axis: a, .. } => out.extend(plane(base).into_iter().chain(axis(a))),
+            Extra::PlaneMid { a, b } => out.extend(plane(a).into_iter().chain(plane(b))),
             Extra::PlaneNormal { curve, .. } => out.push(*curve),
-            Extra::TablePattern { coords: Some(id), .. } => out.push(*id),
-            Extra::Intersect { planes, .. } => planes.iter().for_each(|p| plane(&Some(*p))),
+            Extra::TablePattern { coords, .. } => out.extend(*coords),
+            Extra::Intersect { planes, .. } => out.extend(planes.iter().filter_map(|p| p.feature())),
             Extra::Composite { curves, .. } => out.extend(curves.iter().copied()),
-            Extra::CurveRefs { points, .. } => {
-                for p in points {
-                    if let PointRef::Feature(id) | PointRef::Sketch(id, _) = p {
-                        out.push(*id);
-                    }
-                }
-            }
-            Extra::Draft { neutral, .. } | Extra::TrimExtend { boundary: neutral, .. } => plane(neutral),
-            Extra::PlaneThrough { refs, .. } => {
-                for r in refs {
-                    match r {
-                        GeoRef::Plane(p) => plane(&Some(*p)),
-                        GeoRef::Point(PointRef::Feature(id) | PointRef::Sketch(id, _)) | GeoRef::Curve(id) | GeoRef::Line(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) => plane(&Some(PlaneRef::Feature(*id))),
-                        _ => {}
-                    }
-                }
-            }
-            Extra::RefPoint { at: Some(PointRef::Feature(id) | PointRef::Sketch(id, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Feature(id) | PointRef::Sketch(id, _)), .. } => plane(&Some(PlaneRef::Feature(*id))),
+            Extra::CurveRefs { points, .. } => out.extend(points.iter().filter_map(|p| p.feature())),
+            Extra::Draft { neutral, .. } | Extra::TrimExtend { boundary: neutral, .. } => out.extend(plane(neutral)),
+            Extra::PlaneThrough { refs, .. } => out.extend(refs.iter().filter_map(|r| match r {
+                GeoRef::Plane(p) => p.feature(),
+                GeoRef::Point(p) => p.feature(),
+                GeoRef::Line(a) => a.feature(),
+                GeoRef::Curve(id) => Some(*id),
+                _ => None,
+            })),
+            Extra::RefPoint { at, .. } => out.extend(point(at)),
+            Extra::CoordSys { origin, x, z, .. } => out.extend(point(origin).into_iter().chain(axis(x)).chain(axis(z))),
+            Extra::Deform { kind: DeformKind::Point, point: p, dir, .. } => out.extend(point(p).into_iter().chain(axis(dir))),
+            Extra::Deform { kind: DeformKind::CurveToCurve, from, to, .. } => out.extend(from.iter().chain(to).copied()),
+            Extra::ProjectedCurve { how, .. } if !how.on_sketch => out.extend(axis(&how.along)),
+            Extra::Flex { axis: a, .. } | Extra::MoveFace { how: FaceMove::Rotate, axis: a, .. } => out.extend(axis(a)),
             _ => {}
         }
-        if let Extra::Deform { from, to, dir, point, .. } = self {
-            out.extend(from.iter().chain(to).copied());
-            if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = dir {
-                out.push(*id);
-            }
-            if let Some(PointRef::Feature(id) | PointRef::Sketch(id, _)) = point {
-                out.push(*id);
-            }
-        }
-        if let Extra::CoordSys { x, z, .. } = self {
-            for a in [x, z] {
-                if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = a {
-                    out.push(*id);
-                }
-            }
-        }
-        if let Extra::ProjectedCurve { how: Projection { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. }, .. } | Extra::Axis { along: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::PlaneAngle { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::Flex { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } | Extra::MoveFace { axis: Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)), .. } = self {
-            out.push(*id);
-        }
         out
+    }
+
+    /// The features and the bodies a pattern repeats. (A Fill Pattern that
+    /// cuts holes of its own repeats none.)
+    pub fn seeds(&self) -> Option<(&[FeatureId], &[BodyMark])> {
+        match self {
+            Extra::SketchPattern { features, bodies, .. } | Extra::CurvePattern { features, bodies, .. } | Extra::TablePattern { features, bodies, .. } => Some((features, bodies)),
+            Extra::FillPattern { features, create: false, .. } | Extra::VariablePattern { features, .. } => Some((features, &[])),
+            _ => None,
+        }
     }
 
     pub fn features_mut(&mut self) -> Option<&mut Vec<FeatureId>> {

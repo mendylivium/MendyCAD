@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-cad"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -4222,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-cam"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "i_overlay",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-document"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "miniz_oxide 0.8.9",
@@ -4243,7 +4243,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-engine"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "mendy-document",
@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-fea"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "rayon",
@@ -4263,14 +4263,14 @@ dependencies = [
 
 [[package]]
 name = "mendy-gear-generator"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "mendy-kernel"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "cadrum",
  "glam 0.33.12",
@@ -4283,7 +4283,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-kernel-brep"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "mendy-brep",
@@ -4295,21 +4295,21 @@ dependencies = [
 
 [[package]]
 name = "mendy-kernel-types"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "mendy-document",
 ]
 
 [[package]]
 name = "mendy-meshfit"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "mendy-photo"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "glam 0.33.12",
  "mendy-document",
@@ -4317,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "mendy-thumbnails"
-version = "0.21.4"
+version = "0.21.5"
 dependencies = [
  "png",
  "windows",

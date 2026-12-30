@@ -33,6 +33,7 @@ Force Rebuild|Forçar reconstrução|Forzar reconstrucción|Neuaufbau erzwingen|
 Delete|Excluir|Eliminar|Löschen|Supprimer|删除|削除|Удалить|Elimina|삭제
 Copy|Copiar|Copiar|Kopieren|Copier|复制|コピー|Копировать|Copia|복사
 Paste|Colar|Pegar|Einfügen|Coller|粘贴|貼り付け|Вставить|Incolla|붙여넣기
+Select All|Selecionar tudo|Seleccionar todo|Alles auswählen|Tout sélectionner|全选|全選択|Выбрать все|Seleziona tutto|모두 선택
 Rename|Renomear|Cambiar nombre|Umbenennen|Renommer|重命名|名前の変更|Переименовать|Rinomina|이름 바꾸기
 Duplicate|Duplicar|Duplicar|Duplizieren|Dupliquer|复制副本|複製|Дублировать|Duplica|복제
 Appearance|Aparência|Apariencia|Erscheinungsbild|Apparence|外观|外観|Внешний вид|Aspetto|표현
@@ -517,6 +518,7 @@ Helix|Hélice|Hélice|Helix|Hélice|螺旋线|らせん|Геликоид|Elica|�
 Pitch|Passo|Paso|Steigung|Pas|螺距|ピッチ|Шаг витка|Passo|피치
 Revolutions|Revoluções|Revoluciones|Umdrehungen|Révolutions|圈数|回転数|Обороты|Rivoluzioni|회전수
 Start angle|Ângulo inicial|Ángulo inicial|Startwinkel|Angle de départ|起始角度|開始角度|Начальный угол|Angolo iniziale|시작 각도
+Either way|Qualquer sentido|Cualquier sentido|Beide Richtungen|Dans les deux sens|双向|両方向|В любую сторону|In entrambi i sensi|양방향
 Clockwise|Sentido horário|En el sentido de las agujas del reloj|Im Uhrzeigersinn|Sens horaire|顺时针|時計回り|По часовой стрелке|In senso orario|시계 방향
 Counterclockwise|Sentido anti-horário|En sentido contrario a las agujas del reloj|Gegen den Uhrzeigersinn|Sens antihoraire|逆时针|反時計回り|Против часовой стрелки|In senso antiorario|시계 반대 방향
 Both Sides|Ambos os lados|Ambos lados|Beide Seiten|Deux côtés|两侧|両側|Обе стороны|Entrambi i lati|양면

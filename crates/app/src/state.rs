@@ -728,6 +728,8 @@ pub struct Cad {
     /// The document they were copied from (its tab id); None once that one
     /// was replaced.
     pub clip_from: Option<u64>,
+    /// The sketch the entities were copied in, if it was not all of one.
+    pub clip_within: Option<mendy_document::FeatureId>,
     pub view_requests: Vec<crate::commands::ViewRequest>,
     /// Sketch command pressed with nothing selected: waiting for a plane.
     pub awaiting_sketch_plane: bool,
@@ -1009,6 +1011,7 @@ impl Default for Cad {
             folder_rename: None,
             clip_features: vec![],
             clip_from: None,
+            clip_within: None,
             view_requests: vec![],
             awaiting_sketch_plane: false,
             zoom_step: 1.0,

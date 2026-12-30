@@ -529,6 +529,15 @@ pub fn sketch_input(
         (Some(q), Some(c)) if over && sess.drag.is_none() => pick_sketch(sk, q, px, &labels.0, c).or_else(|| if sess.tool == SketchTool::Select { sk.text_at(q).map(Sel::SkPoint) } else { None }),
         _ => None,
     };
+    // Trimming and extending take a line near its ends as well, where the
+    // point would be nearer.
+    let hover = match (hover, q) {
+        (h, Some(q)) if over && matches!(sess.tool, SketchTool::Trim | SketchTool::Extend) && !matches!(h, Some(Sel::SkEntity(_))) => {
+            let all = sk.live_entities().filter(|(_, e)| !matches!(e.kind, EntityKind::Point { .. }) && e.reference.is_none());
+            all.map(|(i, _)| (i, sk.distance_to_entity(i, q))).filter(|x| x.1 < px * 7.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| Sel::SkEntity(x.0)).or(h)
+        }
+        (h, _) => h,
+    };
     let hover = if sess.tool == SketchTool::Convert && over {
         // Convert picks model geometry instead of sketch entities.
         cursor.and_then(|c| crate::view::pick_part(&cad, &vi, c, false)).filter(|h| matches!(h, Sel::Edge(_) | Sel::Face(_)))

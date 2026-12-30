@@ -21,6 +21,9 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 ## Components
 
 - `new_document {"kind": "assembly"}`, then `insert_component {"path": ..., "position": [x, y, z], "rotation_deg": [rx, ry, rz]}`. The second copy of a part is `Name<2>`.
+- Many copies of one part: all of them in one call, `insert_component {"path": ..., "positions": [[x, y, z], {"position": [x, y, z], "rotation_deg": [0, 90, 0]}, ...]}`. Evenly spaced ones are a pattern: `component_pattern {"components": ["Post<1>"], "kind": "linear", "direction": "x", "spacing": 1800, "count": 118}`, or `"kind": "circular"` with an `axis`, or `"kind": "follow"` with a pattern or a sketch of a part. The copies follow the original.
+- A color for each component: `set_appearance {"components": ["Pipe<3>", "Pipe<4>"], "color": [0.2, 0.5, 0.9]}`. It covers the colors of the part there and leaves the part itself as it is.
+- Look closely with `render_view {"components": ["Valve<1>"]}`, a `box`, or `from` any side; `alone` leaves out what is in the way.
 - Insert a part near where it goes: mates move it the shortest way, so a good start avoids flipped results.
 - `move_component` places, turns, fixes or frees a component (`fixed`), hides it (`hidden`) or shows it see-through (`transparent`). Its mates are kept and may move it on.
 - `get_state` lists the components with their `position`, `fixed` and `fully_defined`, and the mates with their errors.

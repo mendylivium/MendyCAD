@@ -786,6 +786,8 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     // Balloons keep off the table and the title block.
     let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
     keep_off.extend(block_box(&sheet));
+    // And off the other views.
+    keep_off.extend(sheet.views.iter().filter(|w| Some(w.id) != chosen).filter_map(|w| Some(layout::bounds(&sheet, w, dwg.views.get(&w.id)?))));
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
         // And off the view's own name and scale, under it.
         if let Some(shown) = dwg.views.get(&w.id) {
@@ -809,8 +811,8 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             hi = hi.max(q);
         }
         let centre = (lo + hi) / 2.0;
-        // Just outside the view's box (an ellipse around it would cross less).
-        let ring = (hi - lo).max_element() / 2.0 + 14.0 / k;
+        // On an oval just outside the view's box, long enough for all.
+        let ring = super::oval((hi - lo) * k, list.len()) / k;
         let mut wanted: Vec<(usize, DVec2, f64)> = vec![];
         for (n, (b, _)) in list.into_iter().enumerate() {
             if had.contains(&(n + 1).to_string()) {
@@ -819,12 +821,12 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             let c = cad.out.bodies[b].center;
             let q = w.flat(c + (c - middle) * w.explode);
             let d = q - centre;
-            let angle = if d.length() > 1e-9 { d.y.atan2(d.x) } else { 0.8 + n as f64 };
+            let angle = if d.length() > 1e-9 { (d.y / ring.y).atan2(d.x / ring.x) } else { 0.8 + n as f64 };
             wanted.push((n, q, angle));
         }
         // In order round the ring, each at least a balloon's width from the last.
         wanted.sort_by(|a, b| a.2.total_cmp(&b.2));
-        let step = (11.0 / k / ring).min(std::f64::consts::TAU / wanted.len().max(1) as f64);
+        let step = (11.0 / k / ring.min_element()).min(std::f64::consts::TAU / wanted.len().max(1) as f64);
         let mut angles: Vec<f64> = wanted.iter().map(|x| x.2).collect();
         for _ in 0..2000 {
             let mut moved = false;
@@ -854,20 +856,25 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         };
         // Where it lands at an angle: on the ring, or nearer where the sheet ends.
         let land = |angle: f64| {
-            let dir = DVec2::from_angle(angle);
-            let mut r = ring;
-            while r > ring * 0.4 && !inside(centre + dir * r) {
-                r -= 2.0 / k;
+            let out = DVec2::from_angle(angle) * ring;
+            let mut r = 1.0;
+            while r > 0.4 && !inside(centre + out * r) {
+                r -= 2.0 / k / out.length().max(1e-9);
             }
-            centre + dir * r
+            centre + out * r
         };
         let mut placed: Vec<DVec2> = vec![];
-        let apart = 10.0 / k;
+        // (Two circles of 8 mm, and a little.)
+        let apart = 9.5 / k;
         for ((n, q, _), angle) in wanted.into_iter().zip(angles) {
             // Turned a little either way, further each time, until clear of the others.
-            let spot = (0..72)
-                .map(|i| land(angle + 0.06 * ((i + 1) / 2) as f64 * if i % 2 == 0 { 1.0 } else { -1.0 }))
-                .find(|p| inside(*p) && placed.iter().all(|o| o.distance(*p) >= apart))
+            let turn = |i: i32| angle + 0.045 * ((i + 1) / 2) as f64 * if i % 2 == 0 { 1.0 } else { -1.0 };
+            let clear = |p: &DVec2| inside(*p) && placed.iter().all(|o| o.distance(*p) >= apart);
+            // And further out where the ring is full.
+            let spot = (0..140)
+                .map(|i| land(turn(i)))
+                .find(clear)
+                .or_else(|| [1.25, 1.5, 1.8, 2.2].into_iter().find_map(|f| (0..140).map(|i| centre + DVec2::from_angle(turn(i)) * ring * f).find(clear)))
                 .unwrap_or_else(|| land(angle));
             placed.push(spot);
             add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
@@ -876,8 +883,19 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     dwg.sel.clear();
 }
 
+/// How large the table of the parts or bodies is, and how many it lists.
+pub(super) fn table_size(dwg: &Dwg, cad: &Cad) -> (DVec2, usize) {
+    let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+    (layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85), layout::bodies(&src).len())
+}
+
+/// That table on the sheet in front, its upper left corner here.
+pub(super) fn put_table(dwg: &mut Dwg, at: DVec2) {
+    add(dwg, None, at, Kind::BodyTable);
+}
+
 /// The box of the title block's lines, if it is shown.
-fn block_box(sheet: &Sheet) -> Option<(DVec2, DVec2)> {
+pub(super) fn block_box(sheet: &Sheet) -> Option<(DVec2, DVec2)> {
     let lines: Vec<(DVec2, Kind)> = match (&sheet.format, sheet.title.shown) {
         (_, false) => vec![],
         (Some(f), _) => f.iter().map(|i| (i.pos, i.kind.clone())).collect(),

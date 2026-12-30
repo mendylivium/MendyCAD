@@ -181,6 +181,12 @@ pub struct Mate {
     /// Any value from the first to the second.
     #[serde(default)]
     pub limit: Option<(f64, f64)>,
+    /// Angle: measured one way round this axis (in the space of the first
+    /// component), all the way to 360 degrees: counterclockwise seen with the
+    /// axis pointing at the eye, or with `flip` clockwise. None: whichever
+    /// way is shorter, up to 180 degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<DVec3>,
     /// Lock: the second component as seen from the first. Concentric with
     /// Lock rotation: the same, of which only the turn about the axis holds.
     #[serde(default)]
@@ -289,6 +295,9 @@ pub struct Component {
     /// Change Transparency: seen through, to see what is inside it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transparent: bool,
+    /// An appearance of this component alone, over those of its part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<crate::looks::Appearance>>,
     /// A name given in the tree, shown instead of its file's ("Name<1>").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -643,7 +652,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, name: None, tag: None });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, tag: None });
         id
     }
 
@@ -845,6 +854,19 @@ impl Assembly {
         self.drop_unused();
     }
 
+    /// The appearance a component has here, over those of its part: its
+    /// own, or for a copy of a pattern that of the original.
+    pub fn look_of<'a>(&'a self, c: &'a Component) -> Option<&'a crate::looks::Appearance> {
+        let mut at = c;
+        for _ in 0..8 {
+            if let Some(l) = &at.look {
+                return Some(l);
+            }
+            at = self.comp(at.made_by?.seed)?;
+        }
+        None
+    }
+
     /// Is the component held by any mate?
     pub fn is_mated(&self, id: u32) -> bool {
         self.mates.iter().any(|m| !m.suppressed && m.refs().iter().any(|r| r.comp == Some(id)))
@@ -939,7 +961,9 @@ pub struct Tie {
     pub limit: Option<(f64, f64)>,
     pub held: Option<Pose>,
     /// Width: the other face of either body. Concentric, misaligned: the
-    /// axes of the linked mate, of the first body and of the second.
+    /// axes of the linked mate, of the first body and of the second. Angle,
+    /// measured one way round: the axis, of the first body (the second is
+    /// not used).
     pub more: Option<(Geom, Geom)>,
     /// Concentric: where the difference between the two pairs goes.
     pub misalign: Option<Misalign>,
@@ -1071,6 +1095,34 @@ impl Tie {
         }
     }
 
+    /// The same for an angle one way round: the shorter way back to the
+    /// range, over 360 degrees if need be.
+    fn gap_round(&self, x: f64) -> f64 {
+        use std::f64::consts::TAU;
+        let (lo, hi) = self.limit.unwrap_or((self.value, self.value));
+        let (lo, hi) = (lo.min(hi).to_radians(), lo.max(hi).to_radians());
+        if (x - lo).rem_euclid(TAU) <= hi - lo {
+            return 0.0;
+        }
+        let (over, under) = ((x - hi).rem_euclid(TAU), (lo - x).rem_euclid(TAU));
+        if over <= under { over } else { -under }
+    }
+
+    /// From the first direction to the second round the axis, if it is
+    /// measured one way.
+    fn angle_round(&self, a: &Geom, b: &Geom, v: DVec3) -> Option<f64> {
+        let w = self.more?.0.way()?.normalize_or_zero();
+        // Of a plane, beside a line: the way it runs across the axis.
+        let mixed = a.plane().is_some() != b.plane().is_some();
+        let flat = |g: &Geom, d: DVec3| {
+            let d = if mixed && g.plane().is_some() { w.cross(d) } else { d };
+            Some(d - w * d.dot(w)).filter(|d| d.length() > 1e-6)
+        };
+        let (u, v) = (flat(a, a.way()?)?, flat(b, v)?);
+        let x = u.cross(v).dot(w).atan2(u.dot(v));
+        Some(if self.flip { -x } else { x })
+    }
+
     fn mirrored(&self) -> Tie {
         Tie { a: self.b, b: self.a, ga: self.gb, gb: self.ga, ..self.clone() }
     }
@@ -1194,6 +1246,10 @@ impl Tie {
             MateKind::Angle => {
                 let (Some(u), Some(v)) = (a.way(), b.way()) else { return false };
                 let v = if self.align { v } else { -v };
+                if let Some(x) = self.angle_round(a, b, v) {
+                    s.add(self.gap_round(x) * s.l);
+                    return true;
+                }
                 let mut x = u.cross(v).length().atan2(u.dot(v));
                 if a.plane().is_some() != b.plane().is_some() {
                     x = (std::f64::consts::FRAC_PI_2 - x).abs();
@@ -1754,7 +1810,7 @@ fn run_groups(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull], drives: &[Driv
 pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
     if pulls.is_empty() {
         // What points the opposite way gets a push: it has no way to choose.
-        for t in ties.iter().filter(|t| !matches!(t.kind, MateKind::Gear | MateKind::Cam | MateKind::RackPinion | MateKind::Slot)).flat_map(|t| [t.clone(), t.mirrored()]) {
+        for t in ties.iter().filter(|t| !matches!(t.kind, MateKind::Gear | MateKind::Cam | MateKind::RackPinion | MateKind::Slot) && !(t.kind == MateKind::Angle && t.more.is_some())).flat_map(|t| [t.clone(), t.mirrored()]) {
             let Some(i) = t.b.filter(|i| !bodies[*i].fixed) else { continue };
             let ga = t.ga.placed(&t.a.map_or(Pose::default(), |a| bodies[a].pose));
             let gb = t.gb.placed(&bodies[i].pose);
@@ -1769,7 +1825,13 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
                 _ => ways > 3.9 || r.first().is_some_and(|x| (x.abs() - 1.0).abs() < 1e-2),
             };
             if along && stuck {
-                let turn = DQuat::from_axis_angle(u.any_orthonormal_vector(), 0.2);
+                // About the axis it turns on, if a mate gives it one: any
+                // other way would pull it off that.
+                let hinge = ties.iter().filter(|h| matches!(h.kind, MateKind::Concentric | MateKind::Hinge | MateKind::Screw)).find_map(|h| {
+                    let g = if h.b == Some(i) { h.gb } else if h.a == Some(i) { h.ga } else { return None };
+                    g.placed(&bodies[i].pose).line()?.1.try_normalize().filter(|w| w.dot(u).abs() < 0.02)
+                });
+                let turn = DQuat::from_axis_angle(hinge.unwrap_or_else(|| u.any_orthonormal_vector()), 0.2);
                 let p = bodies[i].pose.point(bodies[i].pivot);
                 bodies[i].pose = bodies[i].pose.moved(p, turn, DVec3::ZERO);
             }
@@ -2283,6 +2345,55 @@ mod tests {
         assert_eq!(before, b[1].pose);
         held(&mut b, &[tie(MateKind::Tangent, p, Geom::Cylinder(DVec3::ZERO, DVec3::X, 4.0))]);
         assert!((b[1].pose.t.z - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn angles_one_way_round() {
+        let axis = Geom::Cylinder(DVec3::ZERO, DVec3::Z, 5.0);
+        let x = Geom::Plane(DVec3::ZERO, DVec3::X);
+        let pin = [tie(MateKind::Concentric, axis, axis), tie(MateKind::Coincident, Geom::Plane(DVec3::ZERO, DVec3::Z), Geom::Plane(DVec3::ZERO, DVec3::Z))];
+        // Where a part turned to `at` ends up, in degrees.
+        let end = |at: f64, angle: Tie| {
+            let mut b = pair();
+            held(&mut b, &pin);
+            b[1].pose.q = DQuat::from_rotation_z(at.to_radians());
+            held(&mut b, &[pin[0].clone(), pin[1].clone(), angle]);
+            assert!(b[1].pose.t.length() < 1e-6 && b[1].pose.dir(DVec3::Z).z > 1.0 - 1e-9, "{:?}", b[1].pose);
+            let d = b[1].pose.dir(DVec3::X);
+            d.y.atan2(d.x).to_degrees()
+        };
+        let round = |limit: Option<(f64, f64)>, value: f64, flip: bool, g: Geom| Tie { limit, value, flip, more: Some((Geom::Line(DVec3::ZERO, DVec3::Z), axis)), ..tie(MateKind::Angle, x, g) };
+        let near = |a: f64, b: f64| assert!((a - b + 180.0).rem_euclid(360.0) - 180.0 < 1e-3 && (b - a + 180.0).rem_euclid(360.0) - 180.0 < 1e-3, "{a} is not {b}");
+        // Counterclockwise from 0 to 90, and clockwise.
+        for (flip, side) in [(false, 1.0), (true, -1.0)] {
+            let t = || round(Some((0.0, 90.0)), 0.0, flip, x);
+            near(end(side * 40.0, t()), side * 40.0);
+            near(end(side * 120.0, t()), side * 90.0);
+            near(end(side * -30.0, t()), 0.0);
+            // More than half way round, and to both sides of zero.
+            near(end(side * 200.0, round(Some((30.0, 270.0)), 0.0, flip, x)), side * 200.0);
+            near(end(side * 300.0, round(Some((30.0, 270.0)), 0.0, flip, x)), side * 270.0);
+            near(end(side * -30.0, round(Some((-45.0, 10.0)), 0.0, flip, x)), side * -30.0);
+            near(end(side * -80.0, round(Some((-45.0, 10.0)), 0.0, flip, x)), side * -45.0);
+            // One angle.
+            near(end(0.0, round(None, 250.0, flip, x)), side * 250.0);
+            // Starting from where the directions point the same or opposite way.
+            near(end(180.0, round(None, 45.0, flip, x)), side * 45.0);
+        }
+        // A line against a plane.
+        near(end(20.0, round(Some((60.0, 100.0)), 0.0, false, Geom::Line(DVec3::ZERO, DVec3::X))), 150.0);
+        // In line to begin with, or opposite, without a way round.
+        for (at, value) in [(0.0, 30.0), (180.0, 90.0)] {
+            let a = end(at, Tie { limit: Some((30.0, 90.0)), ..tie(MateKind::Angle, x, x) });
+            near(a.abs(), value);
+        }
+        // Without a way round, as ever: either side will do.
+        near(end(-40.0, Tie { limit: Some((0.0, 90.0)), ..tie(MateKind::Angle, x, x) }), -40.0);
+        // Free within the limits.
+        let mut b = pair();
+        held(&mut b, &pin);
+        b[1].pose.q = DQuat::from_rotation_z(0.5);
+        assert_eq!(defined(&b, &[pin[0].clone(), pin[1].clone(), round(Some((0.0, 90.0)), 0.0, false, x)]), [true, false]);
     }
 
     #[test]

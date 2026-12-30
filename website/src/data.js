@@ -15,10 +15,10 @@ export const PLUGINS = 'https://github.com/mendylivium/mendycad-plugins'
 export const piping = [
   ['Click two ports', 'Pick a port of the pump and one of the tank. Auto Route finds a square way between them, round what stands in between, and Solution shows the other ways there are.'],
   ['It follows the equipment', 'A route is a feature in the tree. Move the pump, and the pipes, elbows, flanges and valves come along. Any size can be changed later.'],
-  ['Valves and tees on the pipe', 'Click where they go: the pipe is cut for them, and they keep their place when the route changes. A tee is a port to start the next route from.'],
+  ['Valves, tees and saddle clamps', 'Click where they go: the pipe is cut for them, and they keep their place when the route changes. A saddle clamp only drills the pipe. A tee or a clamp is a port to start the next route from, turned to the side you choose.'],
   ['Bolted together', 'Each joint of two flanges gets its bolts, washers and nuts, in the right size and number, counted in the bill of materials.'],
   ['A library to drag from', 'Flanges, valves, tees, reducers, elbows, caps, pumps and tanks. Drop one on a port and it takes the size of the port.'],
-  ['Ready for the shop', 'The cut list gives the length and mass of each pipe, with stock lengths and weld gaps taken into account. Check Routes finds pipes that run into something.'],
+  ['Ready for the shop', 'The cut list gives the length and mass of each pipe, with stock lengths and weld gaps taken into account. Check Routes finds pipes that run into something, and each route can have its own color.'],
 ]
 export const pipingFacts = [
   ['Steel', 'DN15 to DN200 (1/2 to 8 in): EN 10220 with PN16 flanges, or ASME B36.10 Schedule 40 and 80 with Class 150'],

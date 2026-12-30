@@ -28,6 +28,7 @@ pub enum Do {
     Redo,
     Copy,
     Paste,
+    SelectAll,
     Rename,
     Rebuild,
     ForceRebuild,
@@ -55,7 +56,7 @@ pub enum Do {
 }
 
 /// Category, name (also in the file) and the keys unless they are changed.
-pub const ALL: [(Do, &str, &str, &str); 34] = [
+pub const ALL: [(Do, &str, &str, &str); 35] = [
     (Do::New, "File", "New", "Ctrl+N"),
     (Do::Open, "File", "Open", "Ctrl+O"),
     (Do::Close, "File", "Close", "Ctrl+W"),
@@ -66,6 +67,7 @@ pub const ALL: [(Do, &str, &str, &str); 34] = [
     (Do::Redo, "Edit", "Redo", "Ctrl+Y"),
     (Do::Copy, "Edit", "Copy", "Ctrl+C"),
     (Do::Paste, "Edit", "Paste", "Ctrl+V"),
+    (Do::SelectAll, "Edit", "Select All", "Ctrl+A"),
     (Do::Rename, "Edit", "Rename", "F2"),
     (Do::Rebuild, "Edit", "Rebuild", "Ctrl+B"),
     (Do::ForceRebuild, "Edit", "Force Rebuild", "Ctrl+Q"),

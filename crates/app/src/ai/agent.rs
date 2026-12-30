@@ -6,7 +6,7 @@
 //!
 //! The agent is a child process, under the user's own login: Mendy CAD holds
 //! no key for it and pays for nothing. It gets one MCP server,
-//! `mendy-cad --mcp-chat`, which reaches this window with the compact tools;
+//! `mendy-cad --mcp-chat <process>`, which reaches this window with the compact tools;
 //! its own shell, file and web tools are turned off, so it can only work on
 //! the model. ACP is JSON-RPC 2.0, one message per line, on the agent's
 //! standard input and output.
@@ -373,7 +373,7 @@ impl Agent {
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "mendy-cad".into());
         let params = json!({
             "cwd": work_dir().to_string_lossy(),
-            "mcpServers": [{ "name": SERVER, "command": exe, "args": ["--mcp-chat"], "env": [] }],
+            "mcpServers": [{ "name": SERVER, "command": exe, "args": ["--mcp-chat", std::process::id().to_string()], "env": [] }],
             // Claude Code's adapter: the note, its own tools off, and only
             // the MCP server given here (not the user's own).
             "_meta": {

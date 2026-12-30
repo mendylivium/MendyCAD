@@ -208,9 +208,32 @@ pub fn faces_under(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Vec<usize> {
 /// [`PickIndex`] of the model shown, made when it is first wanted after the
 /// model changed.
 #[derive(Default)]
-pub struct PickCache(std::sync::Mutex<Option<std::sync::Arc<PickIndex>>>);
+pub struct PickCache(std::sync::Mutex<Option<std::sync::Arc<PickIndex>>>, std::sync::Mutex<Option<(PickKey, bevy::platform::time::Instant, Vec2)>>);
+
+type PickKey = (u64, usize, usize, usize, usize);
 
 impl PickCache {
+    /// Should what is under a cursor that stays where it is wait? Right
+    /// after a change of the model, yes: when an AI puts one component after
+    /// another into a big assembly, making the index anew for each took
+    /// longer than all the rest.
+    pub fn wait(&self, out: &mendy_kernel::BuildOutput, version: u64, cur: Vec2) -> bool {
+        let key = PickIndex::key_of(out, version);
+        if self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|i| i.key == key) {
+            return false;
+        }
+        let mut seen = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        match *seen {
+            Some((k, since, at)) if k == key => at == cur && since.elapsed().as_millis() < 150,
+            // The user is pointing at something.
+            Some((_, _, at)) if at != cur => false,
+            _ => {
+                *seen = Some((key, bevy::platform::time::Instant::now(), cur));
+                true
+            }
+        }
+    }
+
     pub fn get(&self, out: &mendy_kernel::BuildOutput, version: u64) -> std::sync::Arc<PickIndex> {
         let key = PickIndex::key_of(out, version);
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -229,7 +252,7 @@ impl PickCache {
 /// so that a pick looks only at what is near the ray or the cursor instead
 /// of at every triangle and every edge segment.
 pub struct PickIndex {
-    key: (u64, usize, usize, usize, usize),
+    key: PickKey,
     nodes: Vec<BoxNode>,
     /// Triangles in the order of the leaves.
     tris: Vec<u32>,

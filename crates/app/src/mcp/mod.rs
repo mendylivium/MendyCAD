@@ -63,9 +63,44 @@ fn server() -> MutexGuard<'static, Server> {
     SERVER.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Where a running program says how it can be reached.
-fn endpoint() -> Option<PathBuf> {
-    Some(crate::recent::dir()?.join("mcp.json"))
+/// Where every window that is open says how it can be reached, one file each.
+fn windows_folder() -> Option<PathBuf> {
+    Some(crate::recent::dir()?.join("mcp-windows"))
+}
+
+fn window_file(pid: u32) -> Option<PathBuf> {
+    Some(windows_folder()?.join(format!("{pid}.json")))
+}
+
+/// How this window is reached (its port), and what its file says of it: the
+/// document and when it was last used.
+static OWN: Mutex<Option<(u16, String, u64)>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The file of this window, written again when its document is another one or
+/// when it is `used`: a client that is new takes the window used last.
+fn tell(document: Option<&str>, used: bool) {
+    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((port, name, last)) = own.as_mut() else { return };
+    let other = document.is_some_and(|d| d != name);
+    // (Every call of an AI is a use: once in some seconds is enough.)
+    let again = used && now_ms().saturating_sub(*last) > 3000;
+    if !other && !again && *last != 0 {
+        return;
+    }
+    if let Some(d) = document {
+        *name = d.to_string();
+    }
+    if used || *last == 0 {
+        *last = now_ms();
+    }
+    let token = server().token.clone();
+    if let Some(path) = window_file(std::process::id()) {
+        let _ = write_private(&path, &json!({ "port": port, "token": token, "pid": std::process::id(), "document": name, "used": last }).to_string());
+    }
 }
 
 fn setting() -> Option<PathBuf> {
@@ -97,22 +132,20 @@ fn start(wake: Option<Wake>) {
         return;
     }
     let made = (|| {
-        let path = endpoint().ok_or("there is no folder for settings")?;
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-        }
+        let folder = windows_folder().ok_or("there is no folder for settings")?;
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let listener = TcpListener::bind((ADDRESS, 0)).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let token = new_token();
-        write_private(&path, &json!({ "port": port, "token": token, "pid": std::process::id() }).to_string()).map_err(|e| e.to_string())?;
-        Ok::<_, String>((listener, token))
+        Ok::<_, String>((listener, port, new_token()))
     })();
     let mut s = server();
     match made {
-        Ok((listener, token)) => {
+        Ok((listener, port, token)) => {
             s.error = None;
             s.token = token;
             drop(s);
+            *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((port, String::new(), 0));
+            tell(None, true);
             RUNNING.store(true, Ordering::SeqCst);
             let round = ROUND.fetch_add(1, Ordering::SeqCst) + 1;
             std::thread::spawn(move || listen(listener, round, wake));
@@ -126,14 +159,12 @@ fn stop() {
         return;
     }
     ROUND.fetch_add(1, Ordering::SeqCst);
-    let Some(path) = endpoint() else { return };
     // Wake the listener, which then sees that its time is over.
-    if let Some((port, _)) = bridge::read_endpoint() {
+    if let Some((port, ..)) = OWN.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = TcpStream::connect((ADDRESS, port));
     }
-    // Not that of another window.
-    let own = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).is_some_and(|v| v["pid"] == std::process::id());
-    if own {
+    // (Only that of this window: others go on.)
+    if let Some(path) = window_file(std::process::id()) {
         let _ = std::fs::remove_file(path);
     }
     let mut s = server();
@@ -305,7 +336,20 @@ fn begin(proxy: Option<Res<EventLoopProxyWrapper>>) {
 }
 
 /// One call per frame, so that the user sees what is done.
-fn serve(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, proxy: Option<Res<EventLoopProxyWrapper>>, mut redraw: MessageWriter<bevy::window::RequestRedraw>) {
+fn serve(
+    mut cad: ResMut<Cad>,
+    mut kernel: NonSendMut<KernelRes>,
+    proxy: Option<Res<EventLoopProxyWrapper>>,
+    mut redraw: MessageWriter<bevy::window::RequestRedraw>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut front: Local<bool>,
+) {
+    let focused = window.single().is_ok_and(|w| w.focused);
+    if RUNNING.load(Ordering::Relaxed) {
+        let name = if cad.home { "" } else { cad.doc.name.as_str() };
+        tell(Some(name), focused && !*front);
+    }
+    *front = focused;
     if let Some(on) = cad.mcp_switch.take() {
         allow(on, proxy.map(|p| (**p).clone()));
     }
@@ -331,6 +375,7 @@ fn serve(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, proxy: Option<
     }
     // Nobody waits while something is running.
     let Some(r) = server().queue.pop_front() else { return };
+    tell(None, true);
     server().last = Some((r.tool.replace('_', " "), Instant::now()));
     serve_one(&mut cad, &mut kernel.0, &r.tool, &r.args, r.reply);
     redraw.write(bevy::window::RequestRedraw);

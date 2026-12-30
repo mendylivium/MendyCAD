@@ -338,7 +338,7 @@ impl World {
             mirror = false;
             let (i, t, u, v) = model.unwrap();
             let tri = &self.tris[i];
-            let p = o + d * t;
+            let (p, off) = tri.at(u, v);
             let geo = (tri.p[1] - tri.p[0]).cross(tri.p[2] - tri.p[0]).normalize_or(Vec3::Y);
             let mut n = (tri.n[0] * (1.0 - u - v) + tri.n[1] * u + tri.n[2] * v).normalize_or(geo);
             let outside = geo.dot(d) < 0.0;
@@ -358,7 +358,7 @@ impl World {
             if m.glow > 0.0 {
                 sum += through * color * m.glow * 6.0;
             }
-            let eps = gn * 1e-3 * (1.0 + p.abs().max_element() * 1e-4);
+            let eps = gn * off;
             // Metal, glass, gloss or paint.
             let cos = (-d).dot(n).max(0.0);
             if rng.f() < m.metallic {
@@ -443,6 +443,17 @@ impl Aux {
         self.normal += normal;
         self.depth += depth.min(1e9);
         self.n += 1.0;
+    }
+}
+
+impl Tri {
+    /// The point of a hit, and how far off the surface the next ray has to
+    /// start. From the corners, not along the ray: from a camera far away
+    /// that is rounded to a place below the surface, and long thin triangles
+    /// of a large model came to lie in their own shadow.
+    fn at(&self, u: f32, v: f32) -> (Vec3, f32) {
+        let p = self.p[0] + (self.p[1] - self.p[0]) * u + (self.p[2] - self.p[0]) * v;
+        (p, 1e-3 + p.abs().max_element() * 1e-6)
     }
 }
 
@@ -708,6 +719,31 @@ mod tests {
             sum += w.radiance(at.0, at.1, &mut rng, &mut Aux::default()).x;
         }
         sum / 200.0
+    }
+
+    /// A lid far from the origin, in thin triangles from one point of its rim
+    /// as the kernel makes them, seen from far away: the light reaches all.
+    #[test]
+    fn a_large_flat_lid_is_not_in_its_own_shadow() {
+        use std::f32::consts::TAU;
+        let mut w = cube();
+        let c = Vec3::new(1900.0, 1523.7, -700.0);
+        let rim: Vec<Vec3> = (0..96).map(|k| c + Vec3::new((k as f32 * TAU / 96.0).cos(), 0.0, (k as f32 * TAU / 96.0).sin()) * 210.0).collect();
+        let tris: Vec<Tri> = (1..95).map(|k| Tri { p: [rim[0], rim[k + 1], rim[k]], n: [Vec3::Y; 3], mat: 0, face: 0 }).collect();
+        let key = Vec3::new(0.3, 1.0, 0.2).normalize();
+        w = World::new(tris, std::mem::take(&mut w.mats), std::mem::take(&mut w.faces), w.scene, w.backdrop, w.camera, key, 1.0, None);
+        let d = Vec3::new(-1.0, -0.8, -1.0).normalize();
+        let (mut met, mut dark, mut before) = (0, 0, 0);
+        for k in 0..40000 {
+            let a = c + Vec3::new((k % 200) as f32 - 100.0, 0.0, (k / 200) as f32 - 100.0) * 1.37;
+            let o = a - d * 7000.0;
+            let Some((i, t, u, v)) = w.hit(o, d, f32::MAX) else { continue };
+            let (p, off) = w.tris[i].at(u, v);
+            met += 1;
+            dark += w.blocked(p + Vec3::Y * off, key, f32::MAX) as u32;
+            before += w.blocked(o + d * t + Vec3::Y * 1e-3, key, f32::MAX) as u32;
+        }
+        assert!(met > 20000 && before > 0 && dark == 0, "{met} met, {dark} dark, {before} before");
     }
 
     #[test]

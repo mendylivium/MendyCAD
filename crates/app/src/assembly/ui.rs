@@ -715,10 +715,14 @@ pub fn plugin_menu(ui: &mut egui::Ui, f: &mendy_document::plugin::PluginFeature)
 fn mate_row(ui: &mut egui::Ui, cad: &Cad, asm: &Asm, m: &mendy_document::assembly::Mate, indent: f32, hover: &mut Option<Sel>, todo: &mut Option<Row>) {
     let s = Sel::Mate(m.id);
     let val = |v: f64| if m.kind == MateKind::Angle { format!("{}°", crate::units::now().angle(v)) } else { crate::scene::fmt_mm(v) };
+    let way = match m.turn {
+        Some(_) if m.kind == MateKind::Angle => if m.flip { " CW" } else { " CCW" },
+        _ => "",
+    };
     let value = match (m.kind.has_value(), m.limit) {
         (false, _) => String::new(),
-        (_, Some((a, b))) => format!(" [{}..{}]", val(a), val(b)),
-        _ => format!(" = {}", val(m.value)),
+        (_, Some((a, b))) => format!(" [{}..{}]{way}", val(a), val(b)),
+        _ => format!(" = {}{way}", val(m.value)),
     };
     let text = format!("{}{value} ({}, {})", m.name, short(asm, &m.a), short(asm, &m.b));
     let e = asm.errors.get(&m.id);
@@ -956,6 +960,7 @@ fn set_kind(asm: &Asm, d: &mut MateDraft, k: MateKind) {
         d.value = if k == MateKind::Angle { 45.0 } else { 10.0 };
         d.limit = (0.0, d.value);
         d.limits = false;
+        d.turn = None;
     }
 }
 
@@ -1012,7 +1017,7 @@ fn mate_popup(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             });
             if d.kind.has_value() {
                 let angle = d.kind == MateKind::Angle;
-                let (unit, range) = if angle { ("°", 0.0..=180.0) } else { ("mm", -1e6..=1e6) };
+                let (unit, range) = if angle { ("°", angle_range(d)) } else { ("mm", -1e6..=1e6) };
                 ui.scope(|ui| {
                     ui.set_max_width(230.0);
                     changed |= num_field(ui, if angle { "Angle" } else { "Distance" }, &mut d.value, 0.5, range, unit);
@@ -1260,6 +1265,56 @@ fn misaligned_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, made: Opti
     changed
 }
 
+/// Up to half a turn, or, measured one way, all the way round and to both
+/// sides of zero.
+fn angle_range(d: &MateDraft) -> std::ops::RangeInclusive<f64> {
+    if d.turn.is_some() { -360.0..=360.0 } else { 0.0..=180.0 }
+}
+
+/// Which way round an Angle mate is measured.
+fn turn_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft) -> bool {
+    let now = d.turn.map(|_| d.flip);
+    let mut to = now;
+    ui.add_space(4.0);
+    ui.label("Direction");
+    ui.radio_value(&mut to, None, "Either way").on_hover_text("The angle between the two, up to 180°, to whichever side");
+    ui.radio_value(&mut to, Some(false), "Counterclockwise").on_hover_text("From the first selection to the second, as you look at it now");
+    ui.radio_value(&mut to, Some(true), "Clockwise").on_hover_text("From the first selection to the second, as you look at it now");
+    let stuck = egui::Id::new("no_turn");
+    if ui.ctx().data(|m| m.get_temp::<bool>(stuck)).is_some() {
+        if d.turn.is_some() || d.refs.len() < 2 {
+            ui.ctx().data_mut(|m| m.remove::<bool>(stuck));
+        } else {
+            ui.label(egui::RichText::new("They point the same way: add the Concentric mate it turns on first.").weak());
+        }
+    }
+    if to == now {
+        return false;
+    }
+    match to {
+        None => {
+            d.turn = None;
+            d.flip = false;
+            for v in [&mut d.value, &mut d.limit.0, &mut d.limit.1] {
+                *v = v.clamp(0.0, 180.0);
+            }
+        }
+        Some(clockwise) => {
+            let eye = ui.ctx().data(|m| m.get_temp::<bevy::math::Vec3>(egui::Id::new("eye"))).unwrap_or(bevy::math::Vec3::ONE).as_dvec3();
+            let [(a, _), (b, _)] = d.refs[..] else { return false };
+            let Some(w) = asm.turn_axis(&a, &b, eye) else {
+                ui.ctx().data_mut(|m| m.insert_temp(stuck, true));
+                return false;
+            };
+            // (Seen from the other side of the axis than when it was chosen.)
+            d.turn = Some(w);
+            d.flip = clockwise;
+        }
+    }
+    ui.ctx().data_mut(|m| m.remove::<bool>(stuck));
+    true
+}
+
 fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad, made: Option<u32>) -> bool {
     let mut changed = false;
     group_opt(ui, "Mate Selections", |ui| {
@@ -1330,7 +1385,7 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad, m
     group_opt(ui, "Value", |ui| {
         if d.kind.has_value() {
             let angle = d.kind == MateKind::Angle;
-            let (unit, range) = if angle { ("°", 0.0..=180.0) } else { ("mm", -1e6..=1e6) };
+            let (unit, range) = if angle { ("°", angle_range(d)) } else { ("mm", -1e6..=1e6) };
             if d.limits {
                 changed |= num_field(ui, "Minimum", &mut d.limit.0, 0.5, range.clone(), unit);
                 changed |= num_field(ui, "Maximum", &mut d.limit.1, 0.5, range, unit);
@@ -1338,6 +1393,9 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad, m
                 changed |= num_field(ui, if angle { "Angle" } else { "Distance" }, &mut d.value, 0.5, range, unit);
             }
             changed |= ui.checkbox(&mut d.limits, "Limits").changed();
+            if angle {
+                changed |= turn_fields(ui, asm, d);
+            }
         }
     });
     group_opt(ui, "Mate Alignment", |ui| {

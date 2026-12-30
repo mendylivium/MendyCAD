@@ -91,6 +91,11 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         cad.hover = None;
         return;
     }
+    let pressed = [MouseButton::Left, MouseButton::Right].iter().any(|b| buttons.just_pressed(*b));
+    if !pressed && cad.pick_index.wait(&cad.out, cad.out_version, cur) {
+        cad.hover = None;
+        return;
+    }
     let hit = pick_part(cad, vi, cur, false);
     cad.hover = hit;
     for (b, right) in [(MouseButton::Left, false), (MouseButton::Right, true)] {

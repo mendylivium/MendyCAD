@@ -7,7 +7,6 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, Color32, FontId, Pos2, Stroke, pos2, vec2};
 
 use crate::camera::StdView;
-use crate::commands::ViewRequest;
 use crate::state::Cad;
 use crate::view::ViewInfo;
 
@@ -213,9 +212,14 @@ pub const FACES: [(Vec3, Vec3, &str, StdView); 6] = [
     (Vec3::NEG_Y, Vec3::X, "BOTTOM", StdView::Bottom),
 ];
 
+/// How much of a face its edges leave it, from its middle, and how much of
+/// that the corners take.
+const FLAT: f32 = 0.74;
+const CUT: f32 = 0.16;
+
 /// The view cube in the lower left of the viewport, with the axes of the
 /// reference triad along its edges from its back left bottom corner, turned
-/// as the model is. A click on a face looks at it.
+/// as the model is. A click on a face, a cut edge or a cut corner looks at it.
 pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut Cad) {
     if !crate::prefs::get().view_cube || vp.width() < 260.0 || vp.height() < 220.0 {
         return;
@@ -236,14 +240,15 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
         // Where an edge is hidden, or the part past the cube goes away, it is
         // drawn first, and the cube covers it where it is in front.
         let axes = [(Vec3::X, Color32::from_rgb(220, 40, 40), "X"), (Vec3::Y, Color32::from_rgb(40, 170, 40), "Y"), (Vec3::Z, Color32::from_rgb(40, 80, 230), "Z")];
-        let corner = Vec3::splat(-1.0);
+        // (The middle of the cut edges.)
+        let corner = Vec3::splat(-(1.0 + FLAT) / 2.0);
         let seen = |n: Vec3| (inv * n).z > 0.02;
         let axis = |a: Vec3, col: Color32, l: &str, edge: bool, out: bool| {
             // Seen end on it is only a dot, and would cover a label.
             if (inv * a).truncate().length() < 0.25 {
                 return;
             }
-            let (o, end, tip) = (to_screen(corner), to_screen(corner + a * 2.0), to_screen(corner + a * 3.0));
+            let (o, end, tip) = (to_screen(corner), to_screen(corner - corner * a * 2.0), to_screen(corner + a * 3.0));
             if edge {
                 p.line_segment([o, end], Stroke::new(2.0, col));
             }
@@ -257,27 +262,32 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
         for (a, col, l) in axes {
             axis(a, col, l, !edge_seen(a), (inv * a).z < 0.0);
         }
+        // Its faces, and its cut edges and corners, each a view of its own.
         let hover = resp.hover_pos();
         let mut hit = None;
-        for (n, u, label, view) in FACES {
-            let facing = (inv * n).z;
+        for (d, outline) in crate::view_selector::parts(FLAT, CUT) {
+            let facing = (inv * d.normalize()).z;
             if facing <= 0.02 {
                 continue;
             }
-            let up = n.cross(u);
-            let corners = [n - u - up, n + u - up, n + u + up, n - u + up].map(to_screen);
-            let over = hover.is_some_and(|h| inside(&corners, h));
+            let outline: Vec<Pos2> = outline.into_iter().map(to_screen).collect();
+            let over = hover.is_some_and(|h| inside(&outline, h));
             if over {
-                hit = Some(view);
+                hit = Some(d);
             }
-            let fill = if over { Color32::from_rgb(153, 201, 239) } else { Color32::from_rgb(236, 238, 242) };
-            p.add(egui::Shape::convex_polygon(corners.to_vec(), fill, Stroke::new(1.0, Color32::from_rgb(120, 126, 138))));
+            // The edges and corners a little darker, to be told from the faces.
+            let plain = if d.length_squared() == 1.0 { Color32::from_rgb(236, 238, 242) } else { Color32::from_rgb(212, 217, 225) };
+            let fill = if over { Color32::from_rgb(153, 201, 239) } else { plain };
+            p.add(egui::Shape::convex_polygon(outline, fill, Stroke::new(0.8, Color32::from_rgb(120, 126, 138))));
+        }
+        for (n, u, label, _) in FACES {
+            let facing = (inv * n).z;
             // The label lies on its face, turned with it; seen from the
             // side it is too thin to read, and left out.
             if facing > 0.3 {
                 let along = to_screen(n + u) - to_screen(n);
                 let angle = along.y.atan2(along.x);
-                let font = FontId::proportional((9.5 * facing.sqrt()).max(7.0));
+                let font = FontId::proportional((8.0 * facing.sqrt()).max(6.5));
                 let galley = p.layout_no_wrap(label.to_string(), font, Color32::from_rgb(20, 24, 30));
                 let half = galley.size() / 2.0;
                 let at = to_screen(n) - egui::emath::Rot2::from_angle(angle) * half;
@@ -289,9 +299,9 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
             axis(a, col, l, edge_seen(a), (inv * a).z >= 0.0);
         }
         if let Some(v) = hit {
-            resp.clone().on_hover_text(format!("{} view", v.label()));
+            resp.clone().on_hover_text(format!("{} view", crate::view_selector::name(v)));
             if resp.clicked() {
-                cad.view_requests.push(ViewRequest::Std(v));
+                cad.view_requests.push(crate::view_selector::request(v));
             }
         }
     });

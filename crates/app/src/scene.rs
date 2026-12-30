@@ -45,6 +45,13 @@ pub struct BehindDashed;
 pub struct BodyMesh;
 #[derive(Component)]
 pub struct PreviewMesh;
+/// The same shape seen through the model: what of it is inside a body.
+#[derive(Component)]
+pub struct PreviewInside;
+/// Fainter than [`PREVIEW`], over which it lies where nothing hides it.
+const PREVIEW_INSIDE: Color = Color::srgba(1.0, 0.82, 0.1, 0.28);
+/// So many steps of depth that it is before everything there is.
+const BEFORE_ALL: f32 = 2.0e9;
 /// How far the light on picked faces is before them, in the smallest steps of
 /// depth (6 µm each, half way through [`crate::camera::BACKOFF`]). The edges are
 /// before it (see `edge_bias`), or it would hide half of each.
@@ -94,6 +101,13 @@ pub fn setup_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         Transform::IDENTITY,
         Visibility::Hidden,
         PreviewMesh,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(empty())),
+        MeshMaterial3d(mats.add(StandardMaterial { base_color: PREVIEW_INSIDE, alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, depth_bias: BEFORE_ALL, ..default() })),
+        Transform::IDENTITY,
+        Visibility::Hidden,
+        PreviewInside,
     ));
     commands.spawn((
         Mesh3d(meshes.add(empty())),
@@ -449,6 +463,7 @@ pub fn sync_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut body: Query<(&Mesh3d, &mut Visibility), (With<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
     mut preview: Query<(&Mesh3d, &mut Visibility), (With<PreviewMesh>, Without<BodyMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
+    mut inside: Query<(&Mesh3d, &mut Visibility), (With<PreviewInside>, Without<PreviewMesh>, Without<BodyMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
     highlight: Query<&Mesh3d, (With<HighlightMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<PlanesMesh>)>,
     planes: Query<&Mesh3d, (With<PlanesMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>)>,
     ghost: Query<&Mesh3d, (With<SeeThroughMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
@@ -517,13 +532,23 @@ pub fn sync_meshes(
     if let Ok((h, mut vis)) = preview.single_mut() {
         if cache.preview_version != cad.preview_version {
             cache.preview_version = cad.preview_version;
-            if let (Some(mut m), Some(t)) = (meshes.get_mut(&h.0), &cad.preview_tool) {
-                *m = non_empty(to_bevy_mesh(t, None, None));
+            for h in [Some(&h.0), inside.single().ok().map(|i| &i.0.0)].into_iter().flatten() {
+                if let (Some(mut m), Some(t)) = (meshes.get_mut(h), &cad.preview_tool) {
+                    *m = non_empty(to_bevy_mesh(t, None, None));
+                }
             }
         }
-        let want = if cad.preview_tool.is_some() && cad.pm.is_some() { Visibility::Inherited } else { Visibility::Hidden };
+        let shown = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
+        let want = shown(cad.preview_tool.is_some() && cad.pm.is_some());
         if *vis != want {
             *vis = want;
+        }
+        // It is seen where it is inside a body as well: a cut, or the face a
+        // chamfer makes.
+        if let Ok((_, mut vis)) = inside.single_mut() {
+            if *vis != want {
+                *vis = want;
+            }
         }
     }
     // Face highlights.
@@ -1092,13 +1117,46 @@ fn trimming(cad: &Cad) -> bool {
     cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Trim && matches!(cad.trim_mode, TrimMode::Closest | TrimMode::Power) && s.ts.trim_path.is_empty())
 }
 
+/// What a click does here with Extend, or with Trim to a corner, inside or
+/// outside: shown piece by piece, as `trimming` shows its own.
+fn effect(cad: &Cad, sk: &Sketch) -> Option<(Vec<usize>, mendy_document::sketch_ops::Effect)> {
+    use mendy_document::sketch_ops as ops;
+    let s = cad.sketch.as_ref()?;
+    let (Some(Sel::SkEntity(e)), Some(q)) = (cad.hover, cad.cursor_sk) else { return None };
+    if sk.entities.get(e)?.deleted {
+        return None;
+    }
+    let (list, out) = match (s.tool, cad.trim_mode) {
+        (SketchTool::Extend, _) => (vec![e], ops::effect(sk, &[e], |k| ops::extend(k, e, q).is_ok())),
+        (SketchTool::Trim, TrimMode::Corner) => {
+            let first = s.ts.trim_first?;
+            (vec![first.0, e], ops::effect(sk, &[first.0, e], |k| ops::trim_corner(k, first, (e, q)).is_ok()))
+        }
+        (SketchTool::Trim, m @ (TrimMode::Inside | TrimMode::Outside)) if s.ts.trim_bounds.len() == 2 => {
+            let pair = [s.ts.trim_bounds[0], s.ts.trim_bounds[1]];
+            (vec![e], ops::effect(sk, &[e], |k| ops::trim_between(k, e, pair, m == TrimMode::Inside).is_ok()))
+        }
+        _ => return None,
+    };
+    Some((list, out.unwrap_or_default()))
+}
+
+/// The tools for which only pieces light up (`effect`).
+fn by_pieces(cad: &Cad) -> bool {
+    cad.sketch.as_ref().is_some_and(|s| match (s.tool, cad.trim_mode) {
+        (SketchTool::Extend, _) => true,
+        (SketchTool::Trim, TrimMode::Inside | TrimMode::Outside) => s.ts.trim_bounds.len() == 2,
+        _ => false,
+    })
+}
+
 pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
     if active {
         if cad.is_selected(Sel::SkEntity(e)) {
             return crate::prefs::select();
         }
         // Trimming: only the piece that goes is lit (draw_rubber_band).
-        if (cad.hover == Some(Sel::SkEntity(e)) && !trimming(cad)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
+        if (cad.hover == Some(Sel::SkEntity(e)) && !trimming(cad) && !by_pieces(cad)) || cad.repair.as_ref().and_then(|r| r.list.get(r.at)).is_some_and(|p| p.entities.contains(&e)) {
             return crate::prefs::hover();
         }
     } else {
@@ -1135,12 +1193,17 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             ov.linestrip(pts, c);
         }
     }
+    let shown = if active && lit.is_none() { effect(cad, sk) } else { None };
     for (i, e) in sk.live_entities() {
         let mut c = entity_color(cad, sk, i, active);
         if let Some(l) = lit {
             c = l;
         } else if !active && cad.sketch.is_some() {
             c = OTHER;
+        }
+        // (These are drawn below, piece by piece.)
+        if shown.as_ref().is_some_and(|s| s.0.contains(&i) && !s.1.gone.is_empty()) {
+            continue;
         }
         // Trimming: what stays is drawn, and the piece that goes is drawn
         // apart in red (draw_rubber_band), else it would be covered.
@@ -1178,6 +1241,20 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             dash.linestrip(pts, c);
         } else {
             ov.linestrip(pts, c);
+        }
+    }
+    if let Some((list, eff)) = &shown {
+        let c = list.first().map_or(IDLE, |e| entity_color(cad, sk, *e, true));
+        for part in &eff.gone {
+            ov.linestrip(part.iter().map(|q| w(*q)), Color::srgb(0.9, 0.0, 0.1));
+        }
+        if !eff.gone.is_empty() {
+            for part in &eff.kept {
+                ov.linestrip(part.iter().map(|q| w(*q)), c);
+            }
+        }
+        for part in &eff.added {
+            ov.linestrip(part.iter().map(|q| w(*q)), crate::prefs::hover());
         }
     }
     // (Those of another one that is selected are drawn with their numbers, to

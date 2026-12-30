@@ -135,6 +135,20 @@ pub enum AxisRef {
     Face(FaceRef),
 }
 
+impl PlaneRef {
+    /// The feature it is, if it is one.
+    pub fn feature(&self) -> Option<FeatureId> {
+        if let PlaneRef::Feature(id) = self { Some(*id) } else { None }
+    }
+}
+
+impl AxisRef {
+    /// The reference axis it is, or the sketch it is a line of.
+    pub fn feature(&self) -> Option<FeatureId> {
+        if let AxisRef::Feature(id) | AxisRef::Sketch(id, _) = self { Some(*id) } else { None }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EndCondition {
     Blind,
@@ -991,11 +1005,63 @@ impl FeatureKind {
             FeatureKind::Helix { sketch, .. } => vec![*sketch],
             FeatureKind::Sweep { profile, path, more, .. } => [Some(*profile).filter(|_| more.circle.is_none()), Some(*path)].into_iter().flatten().chain(more.guides.iter().copied()).collect(),
             FeatureKind::Loft { sketches, more, .. } => {
-                let along = [more.start.along, more.end.along].into_iter().filter_map(|a| if let Some(AxisRef::Feature(id) | AxisRef::Sketch(id, _)) = a { Some(id) } else { None });
+                // (A direction picked before, for a constraint that is no longer it, is not used.)
+                let along = [more.start, more.end].into_iter().filter(|e| e.kind == LoftEndKind::DirectionVector).filter_map(|e| e.along?.feature());
                 sketches.iter().chain(&more.guides).chain(&more.centerline).copied().chain(along).collect()
             }
             FeatureKind::Extra(e) => e.inputs(),
             _ => self.sketch_input().into_iter().collect(),
+        }
+    }
+
+    /// Every feature this one cannot be built without: what it absorbs, and
+    /// the planes, axes and sketch lines it refers to. Not the features a
+    /// pattern repeats, see `seeds`; nor what was picked for an option that
+    /// is no longer the one chosen.
+    pub fn depends(&self) -> Vec<FeatureId> {
+        let surface = |t: &Option<UpTo>| if let Some(UpTo::Surface(p)) = t { p.feature() } else { None };
+        let mut out = self.inputs();
+        match self {
+            FeatureKind::Extra(e) => return e.depends(),
+            FeatureKind::Sketch { plane, .. } | FeatureKind::RefPlane { base: plane, .. } | FeatureKind::Split { tool: SplitTool::Plane(plane), .. } => out.extend(plane.feature()),
+            FeatureKind::Extrude { params, .. } => {
+                out.extend(surface(&params.from));
+                if params.end.at_surface() {
+                    out.extend(surface(&params.up_to));
+                }
+                if params.dir2.is_some_and(|d| d.0.at_surface()) && params.end != EndCondition::ThroughAllBoth {
+                    out.extend(surface(&params.up_to2));
+                }
+            }
+            FeatureKind::Revolve { edge_axis, more, .. } => {
+                out.extend(edge_axis.and_then(|a| a.feature()));
+                for (end, to) in more.ends.iter().zip(&more.up_to) {
+                    if *end == RevolveEnd::UpToSurface {
+                        out.extend(surface(to));
+                    }
+                }
+            }
+            FeatureKind::Mirror { plane, more, .. } => out.extend([Some(*plane), more.second].into_iter().flatten().filter_map(|p| p.feature())),
+            FeatureKind::LinearPattern { dir, dir2, more, .. } => {
+                out.extend(dir.feature());
+                out.extend(dir2.and_then(|d| d.0.feature()));
+                for (reach, used) in more.reach.iter().zip([true, dir2.is_some()]) {
+                    out.extend(reach.as_ref().filter(|_| used).and_then(|r| r.to?.feature()));
+                }
+            }
+            FeatureKind::CircularPattern { axis, .. } => out.extend(axis.feature()),
+            _ => {}
+        }
+        out
+    }
+
+    /// The features and the bodies a pattern or mirror repeats.
+    pub fn seeds(&self) -> Option<(&[FeatureId], &[BodyMark])> {
+        match self {
+            FeatureKind::Mirror { features, bodies, .. } => Some((features, bodies)),
+            FeatureKind::LinearPattern { features, more, .. } | FeatureKind::CircularPattern { features, more, .. } => Some((features, &more.bodies)),
+            FeatureKind::Extra(e) => e.seeds(),
+            _ => None,
         }
     }
 
@@ -1439,8 +1505,13 @@ impl Document {
         // take that feature, and the model, along.
         let mut i = 0;
         while absorbed && i < doomed.len() {
+            // (What goes as a child needs nothing any more.)
+            let mut gone = doomed.clone();
+            if children {
+                self.add_children(&mut gone);
+            }
             for s in self.get(doomed[i]).map(|f| f.kind.inputs()).unwrap_or_default() {
-                let shared = self.features.iter().any(|f| !doomed.contains(&f.id) && f.id != s && f.kind.inputs().contains(&s));
+                let shared = self.features.iter().any(|f| !gone.contains(&f.id) && f.id != s && f.kind.depends().contains(&s));
                 if !doomed.contains(&s) && !shared {
                     doomed.push(s);
                     taken.push(s);
@@ -1471,17 +1542,10 @@ impl Document {
                 if doomed.contains(&f.id) {
                     continue;
                 }
-                let depends = match &f.kind {
-                    FeatureKind::Extrude { sketch, .. } | FeatureKind::Revolve { sketch, .. } | FeatureKind::Hole { sketch, .. } => doomed.contains(sketch),
-                    FeatureKind::Split { tool: SplitTool::Sketch(s), .. } => doomed.contains(s),
-                    FeatureKind::Extra(e) => e.depends().iter().any(|s| doomed.contains(s)),
-                    FeatureKind::Helix { .. } | FeatureKind::Sweep { .. } | FeatureKind::Loft { .. } => f.kind.inputs().iter().any(|s| doomed.contains(s)),
-                    FeatureKind::Split { tool: SplitTool::Plane(PlaneRef::Feature(p)), .. } => doomed.contains(p),
-                    FeatureKind::Sketch { plane: PlaneRef::Feature(p), .. } | FeatureKind::RefPlane { base: PlaneRef::Feature(p), .. } => doomed.contains(p),
-                    FeatureKind::Mirror { features, plane, .. } => features.iter().all(|x| doomed.contains(x)) || matches!(plane, PlaneRef::Feature(p) if doomed.contains(p)),
-                    FeatureKind::LinearPattern { features, .. } | FeatureKind::CircularPattern { features, .. } => features.iter().all(|x| doomed.contains(x)),
-                    _ => false,
-                };
+                // A pattern or mirror goes with the last of its features. One
+                // of bodies has no features to lose.
+                let seeds_gone = f.kind.seeds().is_some_and(|(features, bodies)| !features.is_empty() && bodies.is_empty() && features.iter().all(|x| doomed.contains(x)));
+                let depends = seeds_gone || f.kind.depends().iter().any(|x| doomed.contains(x));
                 if depends {
                     doomed.push(f.id);
                 }
@@ -1614,6 +1678,92 @@ mod delete_tests {
         doc.delete(e2);
         assert_eq!(doc.rollback, None);
         assert!(doc.get(s2).is_none());
+    }
+
+    #[test]
+    fn patterns_of_bodies_are_no_children_of_what_is_deleted() {
+        let mut doc = Document::new("Part1");
+        let plane = PlaneRef::Std(StdPlane::Front);
+        let blank = || FeatureKind::Sketch { plane, sketch: crate::sketch::Sketch::new() };
+        let s1 = doc.add_feature(blank());
+        let e1 = doc.add_feature(extrude(s1));
+        let body = vec![BodyMark { center: DVec3::ZERO, volume: 1.0, surface: false }];
+        let linear = |features: Vec<FeatureId>, bodies: Vec<BodyMark>| FeatureKind::LinearPattern { features, dir: AxisRef::Std(StdAxis::X), reverse: false, spacing: 10.0, count: 3, dir2: None, more: PatternMore { bodies, ..Default::default() } };
+        let round = |features: Vec<FeatureId>, bodies: Vec<BodyMark>| FeatureKind::CircularPattern { features, axis: AxisRef::Std(StdAxis::Z), reverse: false, angle_deg: 360.0, count: 3, equal_spacing: true, more: PatternMore { bodies, ..Default::default() } };
+        let mirror = |features: Vec<FeatureId>, bodies: Vec<BodyMark>| FeatureKind::Mirror { features, plane, alone: false, bodies, more: Default::default() };
+        // Of bodies, of the whole part, and of a feature and a body.
+        for k in [linear(vec![], body.clone()), round(vec![], body.clone()), mirror(vec![], body.clone()), mirror(vec![], vec![]), linear(vec![e1], body.clone())] {
+            doc.add_feature(k);
+        }
+        // Those of the feature alone go with it.
+        let own: Vec<FeatureId> = [linear(vec![e1], vec![]), round(vec![e1], vec![]), mirror(vec![e1], vec![])].into_iter().map(|k| doc.add_feature(k)).collect();
+        let last = doc.add_feature(blank());
+        assert_eq!(doc.going_with(&[last], true, true), (vec![], vec![]));
+        assert_eq!(doc.going_with(&[e1], false, true).1, own);
+        assert_eq!(doc.delete(last).len(), 1);
+    }
+
+    #[test]
+    fn what_a_feature_refers_to_makes_it_a_child() {
+        use crate::extra::{Extra, FillLayout, SeedShape};
+        let mut doc = Document::new("Part1");
+        let front = PlaneRef::Std(StdPlane::Front);
+        let blank = || FeatureKind::Sketch { plane: front, sketch: crate::sketch::Sketch::new() };
+        let s = doc.add_feature(blank());
+        let e = doc.add_feature(extrude(s));
+        let lines = doc.add_feature(blank());
+        let axis = doc.add_feature(FeatureKind::Extra(Extra::Axis { along: Some(AxisRef::Std(StdAxis::X)), planes: [None; 2] }));
+        let plane = doc.add_feature(FeatureKind::RefPlane { base: front, offset: 10.0, flip: false });
+        let to = Some(UpTo::Surface(PlaneRef::Feature(plane)));
+        let up = |p: ExtrudeParams| FeatureKind::Extrude { sketch: s, cut: false, params: p };
+        let x = AxisRef::Std(StdAxis::X);
+        let linear = |dir: AxisRef, dir2: Option<AxisRef>, reach: [Option<Reach>; 2]| FeatureKind::LinearPattern { features: vec![], dir, reverse: false, spacing: 10.0, count: 3, dir2: dir2.map(|d| (d, false, 5.0, 2)), more: PatternMore { reach, ..Default::default() } };
+        let reach = || Some(Reach { to: Some(PlaneRef::Feature(plane)), offset: 0.0, flip: false });
+        let round = |axis: AxisRef| FeatureKind::CircularPattern { features: vec![], axis, reverse: false, angle_deg: 360.0, count: 3, equal_spacing: true, more: Default::default() };
+        let turn = |edge_axis: Option<AxisRef>, more: RevolveMore| FeatureKind::Revolve { sketch: s, cut: false, angle_deg: 90.0, axis: None, reverse: false, mid_plane: false, edge_axis, more };
+        let mirror = |plane: PlaneRef, second: Option<PlaneRef>| FeatureKind::Mirror { features: vec![], plane, alone: false, bodies: vec![], more: MirrorMore { second, ..Default::default() } };
+        let fill = |create: bool| FeatureKind::Extra(Extra::FillPattern { face: None, sketch: FeatureId(0), features: vec![e], create, shape: SeedShape::Circle, size: 5.0, sides: 6.0, through: true, depth: 5.0, reverse: false, layout: FillLayout::Perforation, spacing: 10.0, loop_spacing: 10.0, stagger_deg: 60.0, angle_deg: 0.0, margin: 0.0 });
+        // What is deleted, a feature, and whether it is a child of that.
+        let cases = [
+            (plane, up(ExtrudeParams { end: EndCondition::UpToSurface, up_to: to, ..Default::default() }), true),
+            (plane, up(ExtrudeParams { end: EndCondition::OffsetFromSurface, up_to: to, ..Default::default() }), true),
+            // Picked once, but the end is Blind now.
+            (plane, up(ExtrudeParams { up_to: to, up_to2: to, ..Default::default() }), false),
+            (plane, up(ExtrudeParams { dir2: Some((EndCondition::UpToSurface, 0.0)), up_to2: to, ..Default::default() }), true),
+            (plane, up(ExtrudeParams { from: to, ..Default::default() }), true),
+            (axis, turn(Some(AxisRef::Feature(axis)), Default::default()), true),
+            (lines, turn(Some(AxisRef::Sketch(lines, 0)), Default::default()), true),
+            (plane, turn(None, RevolveMore { ends: [RevolveEnd::Blind, RevolveEnd::UpToSurface], up_to: [None, to], ..Default::default() }), true),
+            (plane, turn(None, RevolveMore { up_to: [to, None], ..Default::default() }), false),
+            (axis, linear(AxisRef::Feature(axis), None, [None, None]), true),
+            (lines, linear(x, Some(AxisRef::Sketch(lines, 0)), [None, None]), true),
+            (plane, linear(x, None, [reach(), None]), true),
+            (plane, linear(x, None, [None, reach()]), false),
+            (axis, round(AxisRef::Feature(axis)), true),
+            (axis, round(x), false),
+            (plane, mirror(PlaneRef::Feature(plane), None), true),
+            (plane, mirror(front, Some(PlaneRef::Feature(plane))), true),
+            // The features the other patterns repeat.
+            (e, FeatureKind::Extra(Extra::SketchPattern { features: vec![e], sketch: lines, bodies: vec![] }), true),
+            (e, FeatureKind::Extra(Extra::CurvePattern { features: vec![], sketch: lines, count: 3.0, bodies: vec![] }), false),
+            (e, FeatureKind::Extra(Extra::TablePattern { features: vec![e], bodies: vec![], coords: None, points: vec![] }), true),
+            (e, FeatureKind::Extra(Extra::VariablePattern { features: vec![e], dims: vec![], rows: vec![] }), true),
+            (e, fill(false), true),
+            (e, fill(true), false),
+        ];
+        for (n, (gone, kind, child)) in cases.into_iter().enumerate() {
+            let mut d = doc.clone();
+            let id = d.add_feature(kind);
+            assert_eq!(d.going_with(&[gone], false, true).1.contains(&id), child, "case {n}");
+        }
+        // An absorbed sketch stays while a pattern goes along a line of it,
+        // unless that pattern goes too.
+        let other = doc.add_feature(linear(AxisRef::Sketch(s, 0), None, [None, None]));
+        assert_eq!(doc.going_with(&[e], true, true), (vec![], vec![]));
+        if let FeatureKind::LinearPattern { features, .. } = &mut doc.get_mut(other).unwrap().kind {
+            features.push(e);
+        }
+        assert_eq!(doc.going_with(&[e], true, true), (vec![s], vec![other]));
     }
 }
 

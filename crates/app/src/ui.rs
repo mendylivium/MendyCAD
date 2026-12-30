@@ -260,6 +260,8 @@ pub fn ui_system(
     if !compact && !assembly {
         flyout_tree(&ctx, vp, &mut cad);
     }
+    // Which way the eye is: what turns clockwise depends on it.
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("eye"), vi.rot * bevy::math::Vec3::Z));
     // The view cube has the triad's axes, in the same corner.
     if crate::prefs::get().triad && !crate::prefs::get().view_cube && !recording {
         triad(&painter, vp, &vi, false);
@@ -410,6 +412,21 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         ui.close();
                     }
                     ui.separator();
+                    if !crate::sketch3d::active(cad) && cad.pm.is_none() {
+                        if crate::icons::menu_item_on(ui, !cad.selection.is_empty(), "Copy   Ctrl+C").clicked() {
+                            if cad.sketch.is_some() { commands::copy_entities(cad) } else { commands::copy_features(cad) }
+                            ui.close();
+                        }
+                        if crate::icons::menu_item_on(ui, !cad.clip_features.is_empty(), "Paste   Ctrl+V").clicked() {
+                            commands::paste_features(cad);
+                            ui.close();
+                        }
+                        if cad.sketch.is_some() && crate::icons::menu_item(ui, "Select All   Ctrl+A").clicked() {
+                            commands::select_entities(cad);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
                     if crate::icons::menu_item(ui, "Rebuild   Ctrl+B").clicked() {
                         cad.needs_rebuild = true;
                         ui.close();
@@ -2328,9 +2345,10 @@ pub fn post_process_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) -> 
 }
 
 /// Whether a layer under the mouse is the user interface rather than the
-/// viewport: any but the background, and the panels kept in it.
+/// viewport: any but the background, and the panels and buttons kept in it
+/// (a click on the green check is not one on the model behind it).
 pub fn is_ui_layer(l: egui::LayerId) -> bool {
-    l.order != egui::Order::Background || l.id == egui::Id::new(crate::side::ID)
+    l.order != egui::Order::Background || [crate::side::ID, "confirm", "asm_confirm", "headsup", "exit_isolate"].iter().any(|id| l.id == egui::Id::new(*id))
 }
 
 /// File ▸ Export: every format the model can be written as.

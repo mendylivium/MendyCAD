@@ -190,7 +190,7 @@ impl Kernel {
         if self.own { self.ours.warm_traces(doc) } else { self.occt.warm_traces(doc) }
     }
 
-    pub fn changed(&self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
+    pub fn changed(&mut self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
         if self.own { self.ours.changed(doc, before) } else { self.occt.changed(doc, before) }
     }
 

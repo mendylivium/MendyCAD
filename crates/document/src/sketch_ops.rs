@@ -58,6 +58,24 @@ fn on_curve(c: &Curve, p: DVec2, tol: f64) -> bool {
     }
 }
 
+/// How far a point is from a curve between its ends.
+fn distance_to(c: &Curve, p: DVec2) -> f64 {
+    match *c {
+        Curve::Seg(a, b) => {
+            let d = b - a;
+            let t = ((p - a).dot(d) / d.length_squared().max(1e-300)).clamp(0.0, 1.0);
+            p.distance(a + d * t)
+        }
+        Curve::Arc(m, r, a0, sweep) => {
+            if on_curve(c, p, 0.0) {
+                return (p.distance(m) - r).abs();
+            }
+            let end = |a: f64| p.distance(m + DVec2::from_angle(a) * r);
+            end(a0).min(end(a0 + sweep))
+        }
+    }
+}
+
 pub(crate) fn intersect(a: &Curve, b: &Curve) -> Vec<DVec2> {
     let mut pts = vec![];
     match (*a, *b) {
@@ -176,6 +194,80 @@ pub fn trim(s: &mut Sketch, e: EntityId, click: DVec2) -> bool {
 /// The piece of `e` around `click` that `trim` would remove.
 pub fn trim_piece(s: &Sketch, e: EntityId, click: DVec2) -> Vec<DVec2> {
     trim_split(s, e, click).0
+}
+
+/// What an operation does to an entity, to be shown before it is done.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Effect {
+    /// Pieces that go.
+    pub gone: Vec<Vec<DVec2>>,
+    /// Pieces that stay.
+    pub kept: Vec<Vec<DVec2>>,
+    /// Pieces that are new.
+    pub added: Vec<Vec<DVec2>>,
+}
+
+/// The runs of a curve that are on one of `others` (true) and that are not.
+fn runs(c: &Curve, others: &[Curve]) -> Vec<(bool, Vec<DVec2>)> {
+    const N: usize = 96;
+    let at = |t: f64| match *c {
+        Curve::Seg(a, b) => a + (b - a) * t,
+        Curve::Arc(m, r, a0, sweep) => m + DVec2::from_angle(a0 + sweep * t) * r,
+    };
+    let size = match *c {
+        Curve::Seg(a, b) => a.distance(b),
+        Curve::Arc(_, r, ..) => r,
+    };
+    // (Solving afterwards moves things by a hair.)
+    let near = 1e-6 * size.max(1.0);
+    let on = |t: f64| others.iter().any(|o| distance_to(o, at(t)) < near);
+    let mut out: Vec<(bool, Vec<DVec2>)> = vec![(on(0.0), vec![at(0.0)])];
+    for i in 1..=N {
+        let t = i as f64 / N as f64;
+        let now = on(t);
+        let last = out.len() - 1;
+        if now != out[last].0 {
+            // Where it changes, closely.
+            let (mut a, mut b) = ((i - 1) as f64 / N as f64, t);
+            for _ in 0..40 {
+                let m = (a + b) / 2.0;
+                if on(m) == now { b = m } else { a = m }
+            }
+            out[last].1.push(at(a));
+            out.push((now, vec![at(b)]));
+        }
+        let last = out.len() - 1;
+        out[last].1.push(at(t));
+    }
+    out
+}
+
+/// What `op` does to the entities of `list` (lines, arcs and circles);
+/// None if it cannot be done.
+pub fn effect(s: &Sketch, list: &[EntityId], op: impl FnOnce(&mut Sketch) -> bool) -> Option<Effect> {
+    let mut after = s.clone();
+    if !op(&mut after) {
+        return None;
+    }
+    let mut e = Effect::default();
+    // What is left of one is itself, and pieces that are new entities.
+    let new: Vec<Curve> = after.live_entities().filter(|(i, _)| *i >= s.entities.len()).filter_map(|(i, _)| curve_of(&after, i)).collect();
+    for &i in list {
+        let Some(before) = curve_of(s, i) else { continue };
+        let own = if after.entities[i].deleted { None } else { curve_of(&after, i) };
+        let now: Vec<Curve> = own.into_iter().chain(new.iter().copied()).collect();
+        for (stays, run) in runs(&before, &now) {
+            if stays { e.kept.push(run) } else { e.gone.push(run) }
+        }
+        if let Some(own) = own {
+            e.added.extend(runs(&own, &[before]).into_iter().filter(|r| !r.0).map(|r| r.1));
+        }
+    }
+    let long = |r: &Vec<DVec2>| r.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() > 1e-6;
+    e.gone.retain(long);
+    e.kept.retain(long);
+    e.added.retain(long);
+    Some(e)
 }
 
 /// The piece of `e` around `click` that `trim` would remove, and what of `e`
@@ -1838,6 +1930,37 @@ mod tests {
         assert!(trim(&mut s, l1, DVec2::new(-5.0, 0.0)));
         let (pa, pb) = s.line_points(l1).unwrap();
         assert!(s.p(pa).distance(DVec2::ZERO) < 1e-9 || s.p(pb).distance(DVec2::ZERO) < 1e-9);
+    }
+
+    #[test]
+    fn what_a_click_changes_is_known_before() {
+        let mut s = Sketch::default();
+        let v = DVec2::new;
+        let line = |s: &mut Sketch, a: DVec2, b: DVec2| {
+            let (a, b) = (s.add_point(a), s.add_point(b));
+            s.add_entity(EntityKind::Line { a, b }, false)
+        };
+        let l = line(&mut s, v(0.0, 0.0), v(10.0, 0.0));
+        let near = line(&mut s, v(20.0, -5.0), v(20.0, 5.0));
+        let far = line(&mut s, v(-20.0, -5.0), v(-20.0, 5.0));
+        let ends = |r: &Vec<DVec2>| (r[0], *r.last().unwrap());
+        // Extend: only what is added, at the end that was clicked.
+        let e = effect(&s, &[l], |k| extend(k, l, v(9.0, 0.0)).is_ok()).unwrap();
+        assert!(e.gone.is_empty() && e.added.len() == 1);
+        let (a, b) = ends(&e.added[0]);
+        assert!(a.distance(v(10.0, 0.0)) < 1e-4 && b.distance(v(20.0, 0.0)) < 1e-4, "{a} {b}");
+        extend(&mut s, l, v(9.0, 0.0)).unwrap();
+        extend(&mut s, l, v(1.0, 0.0)).unwrap();
+        // Trim away inside of two lines that cross it, and outside.
+        let other = line(&mut s, v(-30.0, 3.0), v(30.0, 3.0));
+        let e = effect(&s, &[other], |k| trim_between(k, other, [near, far], true).is_ok()).unwrap();
+        assert_eq!((e.gone.len(), e.kept.len(), e.added.len()), (1, 2, 0), "{e:?}");
+        let (a, b) = ends(&e.gone[0]);
+        assert!(a.distance(v(-20.0, 3.0)) < 1e-3 && b.distance(v(20.0, 3.0)) < 1e-3, "{a} {b}");
+        let e = effect(&s, &[other], |k| trim_between(k, other, [near, far], false).is_ok()).unwrap();
+        assert_eq!((e.gone.len(), e.kept.len()), (2, 1));
+        // What cannot be done is told.
+        assert!(effect(&s, &[near], |k| extend(k, near, v(20.0, 100.0)).is_ok()).is_none());
     }
 
     #[test]

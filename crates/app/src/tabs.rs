@@ -30,11 +30,25 @@ fn carry(from: &mut Cad, to: &mut Cad) {
     // Copy in one document, paste in another (as SolidWorks does).
     to.clip_features = std::mem::take(&mut from.clip_features);
     to.clip_from = from.clip_from;
+    to.clip_within = from.clip_within;
 }
 
 /// Can what is in front be kept aside for another document?
 pub fn keepable(cad: &Cad) -> bool {
-    !cad.home && !cad.lent && cad.loading.is_none() && cad.sketch.is_none() && cad.pm.is_none() && cad.plugin_hold.is_none() && !cad.asm.as_ref().is_some_and(|a| a.busy())
+    !cad.home && !cad.lent && cad.loading.is_none() && (cad.sketch.is_none() || settles(cad)) && cad.pm.is_none() && cad.plugin_hold.is_none() && !cad.asm.as_ref().is_some_and(|a| a.busy())
+}
+
+/// Is there an open sketch that is simply left when another document comes?
+/// (Not one that a command waits for.)
+fn settles(cad: &Cad) -> bool {
+    cad.asm.is_none() && cad.sketch.as_ref().is_some_and(|s| matches!(s.after, crate::state::AfterSketch::None))
+}
+
+/// The open sketch is left, with what was drawn.
+fn settle(cad: &mut Cad) {
+    if settles(cad) {
+        crate::commands::exit_sketch(cad, true);
+    }
 }
 
 /// A new document comes to the front; the one there is kept as a tab.
@@ -43,6 +57,7 @@ pub fn keep_front(cad: &mut Cad) -> bool {
     if !keepable(cad) {
         return false;
     }
+    settle(cad);
     let mut tabs = std::mem::take(&mut cad.tabs);
     let at = cad.tab_at.min(tabs.len());
     let mut old = Box::new(std::mem::take(cad));
@@ -69,6 +84,7 @@ pub fn switch(cad: &mut Cad, j: usize) {
     if (j == cad.tab_at && !cad.home) || j >= cad.tabs.len() + usize::from(!cad.home) {
         return;
     }
+    settle(cad);
     let mut all = std::mem::take(&mut cad.tabs);
     // On the start page there is no document in front to keep.
     let home = cad.home;

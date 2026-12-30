@@ -31,21 +31,21 @@ fn away(z: f32) -> f32 {
 }
 
 /// A part of the cube: the way it looks (one, two or three of the axes) and
-/// its outline.
-fn parts() -> Vec<(Vec3, Vec<Vec3>)> {
+/// its outline. (`flat` and `cut`: see [`FLAT`] and [`CUT`].)
+pub fn parts(flat: f32, cut: f32) -> Vec<(Vec3, Vec<Vec3>)> {
     let mut out = vec![];
     for i in 0..27 {
         let d = Vec3::new((i % 3) as f32 - 1.0, (i / 3 % 3) as f32 - 1.0, (i / 9) as f32 - 1.0);
         let (on, free): (Vec<Vec3>, Vec<Vec3>) = Vec3::AXES.into_iter().partition(|a| d.dot(*a) != 0.0);
         let on: Vec<Vec3> = on.into_iter().map(|a| a * d.dot(a)).collect();
         // On the face of `a`, towards `b`: the end of a side of it.
-        const SIDE: f32 = FLAT - CUT;
+        let side = flat - cut;
         out.push((d, match (&on[..], &free[..]) {
             ([a], [u, v]) => {
-                [(-SIDE, -FLAT), (SIDE, -FLAT), (FLAT, -SIDE), (FLAT, SIDE), (SIDE, FLAT), (-SIDE, FLAT), (-FLAT, SIDE), (-FLAT, -SIDE)].map(|(i, j)| *a + *u * i + *v * j).to_vec()
+                [(-side, -flat), (side, -flat), (flat, -side), (flat, side), (side, flat), (-side, flat), (-flat, side), (-flat, -side)].map(|(i, j)| *a + *u * i + *v * j).to_vec()
             }
-            ([a, b], [u]) => [(*a, *b, -SIDE), (*a, *b, SIDE), (*b, *a, SIDE), (*b, *a, -SIDE)].map(|(a, b, i)| a + b * FLAT + *u * i).to_vec(),
-            ([a, b, c], []) => [(*a, *c, *b), (*a, *b, *c), (*b, *a, *c), (*b, *c, *a), (*c, *b, *a), (*c, *a, *b)].map(|(a, b, c)| a + b * FLAT + c * SIDE).to_vec(),
+            ([a, b], [u]) => [(*a, *b, -side), (*a, *b, side), (*b, *a, side), (*b, *a, -side)].map(|(a, b, i)| a + b * flat + *u * i).to_vec(),
+            ([a, b, c], []) => [(*a, *c, *b), (*a, *b, *c), (*b, *a, *c), (*b, *c, *a), (*c, *b, *a), (*c, *a, *b)].map(|(a, b, c)| a + b * flat + c * side).to_vec(),
             _ => continue,
         }));
     }
@@ -53,7 +53,7 @@ fn parts() -> Vec<(Vec3, Vec<Vec3>)> {
 }
 
 /// What is seen from there: "Front", "Front Top", "Front Top Left".
-fn name(d: Vec3) -> String {
+pub fn name(d: Vec3) -> String {
     if d == Vec3::ONE {
         return StdView::Isometric.label().to_string();
     }
@@ -63,7 +63,7 @@ fn name(d: Vec3) -> String {
     names.into_iter().map(|n| n.1).collect::<Vec<_>>().join(" ")
 }
 
-fn request(d: Vec3) -> ViewRequest {
+pub fn request(d: Vec3) -> ViewRequest {
     match FACES.iter().find(|f| f.0 == d) {
         Some(f) => ViewRequest::Std(f.3),
         None => ViewRequest::From(d),
@@ -95,14 +95,14 @@ fn pieces(rot: Quat, c: Pos2, h: f32, back: bool) -> Vec<Piece> {
         c + vec2(q.x, -q.y) * k
     };
     let (mut far, mut near) = (vec![], vec![]);
-    for (dir, outline) in parts() {
+    for (dir, outline) in parts(FLAT, CUT) {
         let seen = (Vec3::Z * EYE - inv * outline[0]).dot(inv * dir.normalize()) > 0.02;
         let seen = seen != back;
         let p = Piece { dir, outline: outline.into_iter().map(screen).collect(), kind: if seen { Kind::Near } else { Kind::Far } };
         if seen { near.push(p) } else { far.push(p) }
     }
     let mut all = vec![];
-    for (dir, outline) in parts().into_iter().filter(|_| !back) {
+    for (dir, outline) in parts(FLAT, CUT).into_iter().filter(|_| !back) {
         let n = inv * dir.normalize();
         let away = match dir.length_squared() as i32 {
             // Not seen well enough on the cube, and not right behind it.
@@ -393,7 +393,7 @@ mod tests {
     fn the_cube_and_its_views() {
         // Six faces, twelve edges and eight corners, each flat and looked at
         // from where it faces.
-        let all = parts();
+        let all = parts(FLAT, CUT);
         let count = |n: f32| all.iter().filter(|p| p.0.length_squared() == n).count();
         assert_eq!((count(1.0), count(2.0), count(3.0)), (6, 12, 8));
         for (d, o) in &all {
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn hidden_sides_stand_behind_it() {
         let c = pos2(400.0, 300.0);
-        for d in parts().into_iter().map(|p| p.0) {
+        for d in parts(FLAT, CUT).into_iter().map(|p| p.0) {
             let all = pieces(crate::camera::from_side(if d.x == 0.0 && d.z == 0.0 { d + Vec3::Z * 1e-3 } else { d }), c, 100.0, false);
             let hull = silhouette(&all);
             let behind: Vec<&Piece> = all.iter().filter(|p| p.kind == Kind::Behind && p.dir.length_squared() == 1.0).collect();

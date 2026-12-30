@@ -2487,7 +2487,10 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     r.step();
     assert!(r.cad().doc.features.is_empty() && !r.cad().clip_features.is_empty(), "the clipboard is lost with the new part: {} features, {} copied, tabs {}, status {}", r.cad().doc.features.len(), r.cad().clip_features.len(), r.cad().tabs.len(), r.cad().status);
     commands::paste_features(r.cad());
-    assert!(r.cad().doc.features.is_empty() && r.cad().status.contains("select a face or plane"), "{}", r.cad().status);
+    // With none selected: on the Front Plane, and that is said.
+    assert!(r.cad().doc.features.len() == 1 && r.cad().status.contains("on the Front Plane"), "{}", r.cad().status);
+    r.cad().undo();
+    r.step();
     r.cad().selection = vec![Sel::Plane(StdPlane::Front)];
     commands::paste_features(r.cad());
     r.step();
@@ -2506,6 +2509,53 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     let sk = r.cad().doc.sketch(traced).unwrap();
     assert_eq!(sk.live_entities().filter(|(_, e)| e.converted.is_some()).count(), 0);
     assert!(r.cad().out.errors.is_empty(), "{:?}", r.cad().out.errors);
+}
+
+/// Lines traced by hand, copied within the open sketch and pasted into a new
+/// part, into the same sketch and into another one (issue 51).
+#[test] fn traced_entities_pasted_into_a_new_part() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    r.tool(SketchTool::Line);
+    let corners = [(-6., -4.), (6., -4.), (6., 4.), (-6., 4.), (-6., -4.)];
+    for (x, y) in corners {
+        r.click(x, y, 10.);
+    }
+    r.key(KeyCode::Escape);
+    r.key(KeyCode::Escape);
+    let lines = |s: &Sketch| s.live_entities().filter(|(_, e)| e.reference.is_none() && matches!(e.kind, EntityKind::Line { .. })).map(|(i, _)| i).collect::<Vec<_>>();
+    let four = lines(r.sk());
+    assert_eq!(four.len(), 4);
+    commands::copy_entities(r.cad());
+    assert!(r.cad().clip_features.is_empty() && r.cad().status.contains("select"), "{}", r.cad().status);
+    commands::select_entities(r.cad());
+    assert_eq!(r.cad().selection, four.iter().map(|e| Sel::SkEntity(*e)).collect::<Vec<_>>());
+    commands::copy_entities(r.cad());
+    // Again into the same sketch: beside them, not on them.
+    r.cad().cursor_sk = Some(DVec2::new(0., 20.));
+    commands::paste_features(r.cad());
+    assert_eq!(lines(r.sk()).len(), 8);
+    let new = r.cad().selection.clone();
+    assert_eq!(new.len(), 4);
+    assert!(new.iter().all(|s| matches!(s, Sel::SkEntity(e) if r.sk().distance_to_entity(*e, DVec2::ZERO) > 10.)));
+    // A new part, nothing selected: there they are, as a sketch. The part
+    // they are from stays open, though its sketch was not left.
+    r.cad().home = false;
+    commands::new_doc(r.cad());
+    r.step();
+    assert_eq!((crate::tabs::count(r.cad()), r.cad().sketch.is_none()), (2, true));
+    commands::paste_features(r.cad());
+    r.step();
+    let id = r.cad().doc.features.last().expect("nothing was pasted").id;
+    assert_eq!(lines(r.cad().doc.sketch(id).unwrap()).len(), 4);
+    r.cad().selection = vec![Sel::Feature(id)];
+    r.extrude();
+    r.vol(12. * 8. * 10.);
+    crate::tabs::switch(r.cad(), 0);
+    r.step();
+    let last = r.cad().doc.features.last().unwrap().id;
+    assert_eq!(lines(r.cad().doc.sketch(last).unwrap()).len(), 8);
 }
 
 /// A wooden cabinet of four drawers on slides, with knobs (1000 wide, 400
@@ -4648,4 +4698,74 @@ fn arrows_of_fields_of_one_name() {
         frame(&mut v, vec![]);
         assert_eq!(v, want, "field {i}, {}", if up { "up" } else { "down" });
     }
+}
+
+/// What an AI needs in big assemblies: many copies at once, component
+/// patterns, a color for each component, and a close look.
+#[test]
+fn many_components_through_the_tools() {
+    use serde_json::json;
+    let mut r = Rig::new();
+    let dir = std::env::temp_dir().join(format!("mendy-many-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Block.mcpart");
+    std::fs::write(&file, block_part().to_json()).unwrap();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    let call = |r: &mut Rig, tool: &str, args: serde_json::Value| -> Result<serde_json::Value, String> {
+        let mut k = r.0.remove_non_send::<KernelRes>().unwrap();
+        let v = crate::mcp::perform(r.cad(), &mut k.0, tool, &args);
+        r.0.insert_non_send(k);
+        let text: String = v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join(" ");
+        if v["isError"] == true { Err(text) } else { Ok(serde_json::from_str(&text).unwrap_or(v)) }
+    };
+    let got = call(&mut r, "insert_component", json!({ "path": file, "positions": [[0, 0, 0], [0, 0, 100], { "position": [0, 0, 200], "rotation_deg": [0, 90, 0] }] })).unwrap();
+    assert_eq!((got["created"].as_array().unwrap().len(), &got["components_in_all"]), (3, &json!(3)));
+    assert_eq!(got["created"][2], "Block<3>");
+    assert!(call(&mut r, "insert_component", json!({ "path": file, "positions": [[0, 0]] })).is_err());
+    // A row of ten of the first, and one Undo takes them away.
+    let got = call(&mut r, "component_pattern", json!({ "components": ["Block<1>"], "kind": "linear", "direction": "x", "spacing": 80, "count": 10 })).unwrap();
+    assert_eq!((got["created"].as_array().unwrap().len(), &got["components_in_all"]), (9, &json!(12)), "{got}");
+    let name = got["pattern"].as_str().unwrap().to_string();
+    let comps = |r: &mut Rig| r.cad().asm.as_ref().unwrap().a.comps.clone();
+    let xs: Vec<f64> = comps(&mut r)[3..].iter().map(|c| c.pose.t.x).collect();
+    assert!(xs.iter().enumerate().all(|(i, x)| (x - 80.0 * (i + 1) as f64).abs() < 1e-6), "{xs:?}");
+    r.cad().undo();
+    r.frame();
+    assert_eq!(comps(&mut r).len(), 3);
+    r.cad().redo();
+    r.frame();
+    // A color of its own, which the copies take; another stays as its part.
+    call(&mut r, "set_appearance", json!({ "components": ["Block<1>"], "color": [1.0, 0.0, 0.0] })).unwrap();
+    r.frame();
+    crate::looks::resolve(r.cad());
+    let n = r.cad().out.faces.len() / 12;
+    let color = |r: &mut Rig, comp: usize| r.cad().looks.of(comp * n).map(|a| a.color);
+    assert_eq!((color(&mut r, 0), color(&mut r, 1), color(&mut r, 5)), (Some([1.0, 0.0, 0.0]), None, Some([1.0, 0.0, 0.0])));
+    let kept = mendy_document::assembly::Assembly::from_json(&r.cad().asm.as_ref().unwrap().a.to_json()).unwrap();
+    assert_eq!(kept.comps, comps(&mut r), "and it is in the file");
+    // Glass: what is behind it is seen.
+    call(&mut r, "set_appearance", json!({ "components": ["Block<2>"], "appearance": "clear glass" })).unwrap();
+    crate::looks::resolve(r.cad());
+    let shot = |r: &mut Rig, a: serde_json::Value| {
+        let v = call(r, "render_view", a).unwrap();
+        v["content"][0]["data"].as_str().unwrap().to_string()
+    };
+    let all = shot(&mut r, json!({ "view": "front", "width": 200, "height": 150 }));
+    let near = shot(&mut r, json!({ "view": "front", "width": 200, "height": 150, "components": ["Block<2>"] }));
+    let alone = shot(&mut r, json!({ "view": "front", "width": 200, "height": 150, "components": ["Block<2>"], "alone": true }));
+    let side = shot(&mut r, json!({ "from": [1, 1, 0], "width": 200, "height": 150, "box": [[0, 0, 0], [10, 10, 10]] }));
+    assert!(all != near && near != alone && near != side);
+    assert!(call(&mut r, "render_view", json!({ "components": ["Nothing<1>"] })).is_err());
+    call(&mut r, "set_appearance", json!({ "components": ["Block<1>"], "appearance": "none" })).unwrap();
+    assert!(comps(&mut r)[0].look.is_none());
+    // Round an axis, and away with the row by its name.
+    let got = call(&mut r, "component_pattern", json!({ "components": ["Block<2>"], "kind": "circular", "axis": "y", "count": 4 })).unwrap();
+    assert_eq!(got["created"].as_array().unwrap().len(), 3);
+    let last = comps(&mut r).last().unwrap().pose.t;
+    assert!(last.distance(bevy::math::DVec3::new(-100.0, 0.0, 0.0)) < 1e-6 || last.distance(bevy::math::DVec3::new(100.0, 0.0, 0.0)) < 1e-6, "{last}");
+    call(&mut r, "delete_component", json!({ "name": name })).unwrap();
+    assert_eq!(comps(&mut r).len(), 6);
+    let _ = std::fs::remove_dir_all(&dir);
 }

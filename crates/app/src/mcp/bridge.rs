@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{ADDRESS, allowed, endpoint, failure, tools};
+use super::{ADDRESS, allowed, failure, text, tools, window_file, windows_folder};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -19,21 +19,106 @@ fn for_chat() -> bool {
     FOR_CHAT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(super) fn read_endpoint() -> Option<(u16, String)> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(endpoint()?).ok()?).ok()?;
-    Some((u16::try_from(v["port"].as_u64()?).ok()?, v["token"].as_str()?.to_string()))
+/// The window asked for (list_windows, or that of the chat): its process.
+static WANTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn wanted() -> u32 {
+    WANTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A window of Mendy CAD that says it can be reached.
+#[derive(Clone, Debug, PartialEq)]
+struct Window {
+    pid: u32,
+    port: u16,
+    token: String,
+    document: String,
+    used: u64,
+}
+
+fn read_window(path: &std::path::Path) -> Option<Window> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some(Window {
+        pid: u32::try_from(v["pid"].as_u64()?).ok()?,
+        port: u16::try_from(v["port"].as_u64()?).ok()?,
+        token: v["token"].as_str()?.to_string(),
+        document: v["document"].as_str().unwrap_or_default().to_string(),
+        used: v["used"].as_u64().unwrap_or(0),
+    })
+}
+
+/// The windows in a folder, the one used last first.
+fn windows_in(folder: &std::path::Path) -> Vec<Window> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json"));
+    let mut all: Vec<Window> = files.filter_map(|p| read_window(&p)).collect();
+    all.sort_by_key(|w| std::cmp::Reverse(w.used));
+    all
+}
+
+fn windows() -> Vec<Window> {
+    windows_folder().map_or(vec![], |f| windows_in(&f))
 }
 
 struct Link {
     input: BufReader<TcpStream>,
     out: TcpStream,
     token: String,
+    pid: u32,
 }
 
+fn connect_to(w: &Window) -> Option<Link> {
+    match TcpStream::connect((ADDRESS, w.port)) {
+        Ok(out) => Some(Link { input: BufReader::new(out.try_clone().ok()?), out, token: w.token.clone(), pid: w.pid }),
+        Err(e) => {
+            // It ended without taking its file away.
+            if e.kind() == std::io::ErrorKind::ConnectionRefused
+                && let Some(p) = window_file(w.pid)
+            {
+                let _ = std::fs::remove_file(p);
+            }
+            None
+        }
+    }
+}
+
+/// The window that was asked for, or else the one used last.
 fn connect() -> Option<Link> {
-    let (port, token) = read_endpoint()?;
-    let out = TcpStream::connect((ADDRESS, port)).ok()?;
-    Some(Link { input: BufReader::new(out.try_clone().ok()?), out, token })
+    let all = windows();
+    if let Some(l) = all.iter().find(|w| w.pid == wanted()).and_then(connect_to) {
+        return Some(l);
+    }
+    if for_chat() {
+        return None;
+    }
+    all.iter().find_map(connect_to)
+}
+
+/// The tool that this side answers itself: which windows are open, and which
+/// of them the next calls go to.
+fn list_windows(link: &mut Option<Link>, args: &Value) -> Value {
+    if !allowed() {
+        return failure("AI access is turned off. The user can turn it on in Mendy CAD: Tools > AI Access (MCP). Ask them to.");
+    }
+    let open: Vec<Window> = windows().into_iter().filter(|w| link.as_ref().is_some_and(|l| l.pid == w.pid) || connect_to(w).is_some()).collect();
+    if let Some(id) = args["use"].as_u64() {
+        let Some(l) = open.iter().find(|w| u64::from(w.pid) == id).and_then(connect_to) else {
+            return failure(format!("There is no window {id}. Open: {:?}.", open.iter().map(|w| w.pid).collect::<Vec<_>>()));
+        };
+        WANTED.store(l.pid, std::sync::atomic::Ordering::Relaxed);
+        *link = Some(l);
+    }
+    let now = link.as_ref().map(|l| l.pid).or(open.first().map(|w| w.pid));
+    let list: Vec<Value> = open.iter().map(|w| json!({ "window": w.pid, "document": if w.document.is_empty() { Value::Null } else { json!(w.document) }, "in_use": Some(w.pid) == now })).collect();
+    text(json!({ "windows": list }).to_string())
+}
+
+fn list_windows_tool() -> Value {
+    json!({
+        "name": "list_windows",
+        "description": "The windows of Mendy CAD that are open, each with its document, and the one your calls go to (in_use). Give `use` with the number of a window to work in that one from now on. Only needed when more than one is open; without it, calls go to the window used last.",
+        "inputSchema": { "type": "object", "properties": { "use": { "type": "integer", "description": "The number (window) of the one to work in." } } },
+        "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
+    })
 }
 
 /// The window that is open, or a new one.
@@ -70,6 +155,9 @@ fn ask(link: &mut Link, tool: &str, args: &Value) -> Option<Value> {
 }
 
 fn call(link: &mut Option<Link>, tool: &str, args: &Value) -> Value {
+    if tool == "list_windows" && !for_chat() {
+        return list_windows(link, args);
+    }
     if !tools::exists(tool) {
         return failure(format!("There is no tool {tool}."));
     }
@@ -109,7 +197,7 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": if for_chat() { tools::compact_list() } else { tools::list() } }),
+        "tools/list" => json!({ "tools": if for_chat() { tools::compact_list() } else { tools::list().into_iter().chain([list_windows_tool()]).collect() } }),
         "tools/call" => match m["params"]["name"].as_str() {
             Some(t) => run(t, m["params"].get("arguments").unwrap_or(&Value::Null)),
             None => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "The name of the tool is missing." } })),
@@ -122,6 +210,8 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
 /// `mendy-cad --mcp-chat`, for the agent of the chat panel.
 pub fn run_for_chat() {
     FOR_CHAT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::env::args().nth(2).and_then(|a| a.parse().ok()).unwrap_or(0);
+    WANTED.store(pid, std::sync::atomic::Ordering::Relaxed);
     run();
 }
 
@@ -152,6 +242,25 @@ mod tests {
 
     fn say(m: Value) -> Option<Value> {
         answer(&m, |t, a| json!({ "ran": t, "with": a }))
+    }
+
+    #[test]
+    fn the_window_used_last_comes_first() {
+        let dir = std::env::temp_dir().join(format!("mendy-windows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |pid: u32, used: u64| std::fs::write(dir.join(format!("{pid}.json")), json!({ "port": 1, "token": "t", "pid": pid, "document": format!("Part{pid}"), "used": used }).to_string()).unwrap();
+        put(10, 5);
+        put(11, 9);
+        put(12, 7);
+        std::fs::write(dir.join("13.json"), "{").unwrap();
+        let pids = |d: &std::path::Path| windows_in(d).iter().map(|w| w.pid).collect::<Vec<_>>();
+        assert_eq!(pids(&dir), [11, 12, 10]);
+        // One closes: the others are still there.
+        std::fs::remove_file(dir.join("11.json")).unwrap();
+        assert_eq!(pids(&dir), [12, 10]);
+        assert_eq!(windows_in(&dir)[0].document, "Part12");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(windows_in(&dir).is_empty());
     }
 
     #[test]

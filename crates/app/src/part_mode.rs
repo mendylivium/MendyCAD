@@ -368,6 +368,10 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
     } else if cad.sketch.is_some() && cad.pm.is_none() && !own && hit(Do::Paste) {
         // A copied sketch's lines and curves into the open sketch.
         commands::paste_features(&mut cad);
+    } else if cad.sketch.is_some() && cad.pm.is_none() && !own && hit(Do::Copy) {
+        commands::copy_entities(&mut cad);
+    } else if cad.sketch.is_some() && cad.pm.is_none() && !own && hit(Do::SelectAll) {
+        commands::select_entities(&mut cad);
     }
     if hit(Do::Open) {
         commands::open_doc(&mut cad);

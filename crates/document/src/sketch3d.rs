@@ -718,6 +718,29 @@ impl Sketch3 {
         Ok(())
     }
 
+    /// What `op` does to `e`, to be shown before it is done: the pieces that
+    /// go, that stay and that are new. None if it cannot be done.
+    #[allow(clippy::type_complexity)]
+    pub fn effect(&self, e: E3Id, op: impl FnOnce(&mut Sketch3) -> Result<(), String>) -> Option<[Vec<Vec<DVec3>>; 3]> {
+        let mut after = self.clone();
+        op(&mut after).ok()?;
+        let whole = self.curve(e);
+        // (An arc is made of chords, which differ once it is cut.)
+        let long: f64 = whole.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let near = if matches!(self.entities[e].kind, E3Kind::Line { .. }) { 1e-6 } else { 1e-3 } * long.max(1e-3);
+        let own: Vec<Vec<DVec3>> = after.entities.get(e).filter(|x| !x.deleted).map(|_| after.curve(e)).into_iter().collect();
+        let new = after.live_entities().filter(|(i, _)| *i >= self.entities.len()).map(|(i, _)| after.curve(i));
+        let now: Vec<Vec<DVec3>> = own.iter().cloned().chain(new).collect();
+        let [mut gone, mut kept, mut added] = [vec![], vec![], vec![]];
+        for (stays, run) in runs(&whole, &now, near) {
+            if stays { kept.push(run) } else { gone.push(run) }
+        }
+        for own in &own {
+            added.extend(runs(own, &[whole.clone()], near).into_iter().filter(|r| !r.0).map(|r| r.1));
+        }
+        Some([gone, kept, added])
+    }
+
     /// Runs the end of `e` nearest `near` on to the next entity in its way
     /// (along a line, around an arc), as SolidWorks' Extend.
     pub fn extend(&mut self, e: E3Id, near: DVec3) -> Result<(), String> {
@@ -956,6 +979,29 @@ fn near_polyline(p: DVec3, poly: &[DVec3]) -> f64 {
         return p.distance(poly[0]);
     }
     poly.windows(2).map(|w| closest_on_seg(p, w[0], w[1]).1.distance(p)).fold(f64::INFINITY, f64::min)
+}
+
+/// The runs of a curve that are on one of `others` (true) and that are not.
+fn runs(c: &[DVec3], others: &[Vec<DVec3>], near: f64) -> Vec<(bool, Vec<DVec3>)> {
+    let long: f64 = c.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let on = |p: DVec3| others.iter().any(|o| o.windows(2).any(|w| closest_on_seg(p, w[0], w[1]).1.distance(p) < near));
+    let mut out: Vec<(bool, Vec<DVec3>)> = vec![];
+    for w in c.windows(2) {
+        let n = (w[0].distance(w[1]) / long.max(1e-12) * 400.0).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let p = w[0].lerp(w[1], i as f64 / n as f64);
+            let now = on(p);
+            match out.last_mut() {
+                Some((was, run)) if *was == now => run.push(p),
+                last => {
+                    let from = last.and_then(|l| l.1.last().copied());
+                    out.push((now, from.into_iter().chain([p]).collect()));
+                }
+            }
+        }
+    }
+    out.retain(|r| r.1.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() > long * 0.004);
+    out
 }
 
 fn along_polyline(p: DVec3, poly: &[DVec3]) -> f64 {
@@ -1516,6 +1562,10 @@ mod tests {
         s.add_line(e, f, false);
         let (g, k) = (s.add_point(DVec3::new(-40.0, 10.0, 0.0)), s.add_point(DVec3::new(40.0, 10.0, 0.0)));
         let w = s.add_line(g, k, false);
+        // Known before it is done: the piece that goes, and the two that stay.
+        let [gone, kept, added] = s.effect(w, |k| k.trim(w, DVec3::new(-10.0, 10.0, 0.0))).unwrap();
+        assert_eq!((gone.len(), kept.len(), added.len()), (1, 2, 0), "{gone:?} {kept:?}");
+        assert!(gone[0][0].distance(DVec3::new(-20.0, 10.0, 0.0)) < 0.5 && gone[0].last().unwrap().distance(DVec3::new(0.0, 10.0, 0.0)) < 0.5, "{gone:?}");
         s.trim(w, DVec3::new(-10.0, 10.0, 0.0)).unwrap();
         let lines: Vec<_> = s.live_entities().filter_map(|(i, _)| s.line(i)).collect();
         assert_eq!(lines.len(), 5, "{lines:?}");

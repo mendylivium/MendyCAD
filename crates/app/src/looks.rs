@@ -160,6 +160,16 @@ pub fn resolve(cad: &mut Cad) {
                 put(&doc, &out, first, &mut list, &mut face);
             }
         }
+        // Those of the components themselves, over their parts'.
+        for (first, n, look) in cad.asm.iter().flat_map(|a| a.shown_looks()) {
+            let i = list.iter().position(|x| *x == look).unwrap_or_else(|| {
+                list.push(look);
+                list.len() - 1
+            });
+            if let Some(f) = face.get_mut(first..first + n) {
+                f.fill((i + 1).min(u16::MAX as usize) as u16);
+            }
+        }
     } else {
         if needs_made(&cad.doc, &cad.out) && !cad.out.faces.is_empty() {
             cad.needs_rebuild = true;

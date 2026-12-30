@@ -997,8 +997,26 @@ pub fn overlay(painter: &egui::Painter, cad: &mut Cad, vi: &ViewInfo) {
             INK_FREE
         }
     };
+    // Trim and Extend: only the piece that goes or comes is lit.
+    let shown = match (u.tool, u.hover, vi.cursor) {
+        (t @ (Tool3::Trim | Tool3::Extend), Some(S3::Entity(e)), Some(cur)) => {
+            let at = on_entity(&s, vi, e, cur);
+            Some((e, s.effect(e, |k| if t == Tool3::Trim { k.trim(e, at) } else { k.extend(e, at) })))
+        }
+        _ => None,
+    };
     for (e, ent) in s.live_entities() {
         let held = s.entity_points(e).iter().all(|p| defined(*p));
+        if let Some((_, effect)) = shown.as_ref().filter(|x| x.0 == e) {
+            let ink = if bad_ents.contains(&e) { INK_BAD } else if held { INK_HELD } else { INK_FREE };
+            let [gone, kept, added] = effect.clone().unwrap_or_else(|| [vec![], vec![s.curve(e)], vec![]]);
+            for (list, stroke) in [(kept, Stroke::new(1.8, ink)), (gone, Stroke::new(2.6, INK_BAD)), (added, Stroke::new(2.6, INK_HOT))] {
+                for run in list {
+                    painter.add(egui::Shape::line(run.into_iter().map(|p| to(vi, p)).collect(), stroke));
+                }
+            }
+            continue;
+        }
         let col = color_of(S3::Entity(e), held, bad_ents.contains(&e));
         let w = if u.sel.contains(&S3::Entity(e)) || u.hover == Some(S3::Entity(e)) { 2.6 } else { 1.8 };
         if let E3Kind::Point { .. } = ent.kind {

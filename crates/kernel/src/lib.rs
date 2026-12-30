@@ -386,24 +386,21 @@ impl Kernel {
     /// of the model before it (`before` features) that it took away, with
     /// their edges. Faces that only grew or shrank, staying on the same
     /// surface, do not count. None when nothing differs.
-    pub fn changed(&self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
+    pub fn changed(&mut self, doc: &Document, before: usize) -> Option<(RenderMesh, Vec<Vec<DVec3>>)> {
+        // (Found built, but for a step that was forgotten meanwhile.)
+        let was = match before.min(doc.features.len()) {
+            0 => State::default(),
+            n => self.build(doc, &hashes(doc, n)),
+        };
         guarded_or(|| {
-            let old: Vec<&Solid> = match before.min(doc.features.len()) {
-                0 => vec![],
-                n => self.cache.get(hashes(doc, n).last()?)?.1.all(),
-            };
+            let old = was.all();
             let new = self.last.all();
             // Each face by its surface only: a plane, cylinder, cone or sphere
             // needs no measuring, so a model of thousands of faces is compared
             // in a few milliseconds. Faces whose surface is the very same in
             // every number (most of them) are matched at once.
             let (old_keys, new_keys) = prof::span("changed: keys", || (keys_of(&old), keys_of(&new)));
-            let unmatched = |mine: &[Vec<Key>], theirs: &[Vec<Key>]| -> Vec<Vec<bool>> {
-                let exact: std::collections::HashSet<[u64; 7]> = theirs.iter().flatten().map(Key::bits).collect();
-                let all: Vec<&Key> = theirs.iter().flatten().collect();
-                mine.iter().map(|v| v.iter().map(|k| !exact.contains(&k.bits()) && !all.iter().any(|o| o.same(k))).collect()).collect()
-            };
-            let (made, gone) = prof::span("changed: compare", || (unmatched(&new_keys, &old_keys), unmatched(&old_keys, &new_keys)));
+            let (made, gone) = prof::span("changed: compare", || (unmatched((&new, &new_keys), (&old, &old_keys)), unmatched((&old, &old_keys), (&new, &new_keys))));
             if !made.iter().flatten().any(|m| *m) && !gone.iter().flatten().any(|g| *g) {
                 return None;
             }
@@ -1000,6 +997,56 @@ fn keys_of(solids: &[&Solid]) -> Vec<Vec<Key>> {
                         let (a, c) = p.unwrap_or_default();
                         Key::Free(d(c), a)
                     }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Which faces of `mine` have no face of `theirs` they could be. One on the
+/// same surface is the same face, maybe grown or shrunk. But where the other
+/// model has more or fewer faces on a surface than this one, as when one of
+/// several brackets in line loses its chamfer, only one in the same place is.
+fn unmatched(mine: (&[&Solid], &[Vec<Key>]), theirs: (&[&Solid], &[Vec<Key>])) -> Vec<Vec<bool>> {
+    use std::collections::HashMap;
+    let count = |keys: &[Vec<Key>]| {
+        let mut n: HashMap<[u64; 7], usize> = HashMap::new();
+        keys.iter().flatten().for_each(|k| *n.entry(k.bits()).or_default() += 1);
+        n
+    };
+    let (here, there) = (count(mine.1), count(theirs.1));
+    let others: Vec<(&Key, usize, usize)> = theirs.1.iter().enumerate().flat_map(|(s, v)| v.iter().enumerate().map(move |(f, k)| (k, s, f))).collect();
+    // Where a face is, measured only when asked for.
+    type Reach = Option<(DVec3, DVec3)>;
+    let reach = |s: &Solid, f: usize| -> Reach {
+        let mut it = s.iter_face().nth(f)?.iter_edge().flat_map(polyline).peekable();
+        it.peek()?;
+        Some(it.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p))))
+    };
+    let mut known: HashMap<(usize, usize), Reach> = HashMap::new();
+    mine.1
+        .iter()
+        .enumerate()
+        .map(|(s, v)| {
+            v.iter()
+                .enumerate()
+                .map(|(f, k)| {
+                    let bits = k.bits();
+                    if there.get(&bits).is_some_and(|n| *n == here[&bits]) {
+                        return false;
+                    }
+                    let on: Vec<(usize, usize)> = others.iter().filter(|o| o.0.bits() == bits || o.0.same(k)).map(|o| (o.1, o.2)).collect();
+                    if on.is_empty() {
+                        return true;
+                    }
+                    if on.len() == mine.1.iter().flatten().filter(|o| o.same(k)).count() {
+                        return false;
+                    }
+                    let Some((lo, hi)) = reach(mine.0[s], f) else { return false };
+                    !on.into_iter().any(|(os, of)| {
+                        let r = *known.entry((os, of)).or_insert_with(|| reach(theirs.0[os], of));
+                        r.is_none_or(|(a, b)| (a - 1e-6).cmple(hi).all() && (b + 1e-6).cmpge(lo).all())
+                    })
                 })
                 .collect()
         })

@@ -451,8 +451,194 @@ fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
         let mut w = dwg.d.new_view(ViewKind::Model, None, r, u, pos);
         w.style = Display::HiddenRemoved;
         dwg.d.sheet_mut().views.push(w);
+        dwg.d.sheet_mut().settle();
+        // A long model: its isometric view would lie on the others.
+        let rects: Vec<Rect2> = dwg.d.sheet().views.iter().map(|w| {
+            let (s, c) = extent(cad, w.right, w.up);
+            (w.pos + (c - s / 2.0) * k, w.pos + (c + s / 2.0) * k)
+        }).collect();
+        if dwg.d.sheet().views.len() == 4 && (0..3).any(|i| !apart(rects[i], rects[3], 2.0)) {
+            tidy(dwg, cad, DVec2::ZERO, 0);
+        }
+        return;
     }
     dwg.d.sheet_mut().settle();
+}
+
+type Rect2 = (DVec2, DVec2);
+
+fn apart(a: Rect2, b: Rect2, gap: f64) -> bool {
+    a.1.x + gap <= b.0.x || b.1.x + gap <= a.0.x || a.1.y + gap <= b.0.y || b.1.y + gap <= a.0.y
+}
+
+/// Where the standard views and the table go on a sheet: middles of the
+/// front view, the one above or below it, the one beside it and the
+/// isometric one, and the upper left corner of the table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arranged {
+    front: DVec2,
+    top: DVec2,
+    side: DVec2,
+    iso: DVec2,
+    table: DVec2,
+}
+
+/// Sizes on paper of what is to be arranged.
+#[derive(Clone, Copy, Debug)]
+struct Sizes {
+    front: DVec2,
+    top: DVec2,
+    side: DVec2,
+    iso: DVec2,
+    /// (Zero: no table.)
+    table: DVec2,
+    /// How many balloons stand around the isometric view.
+    balloons: usize,
+}
+
+/// The half axes of the oval that so many balloons stand on around a view of
+/// this size on paper: clear of the view, and long enough for them all.
+fn oval(view: DVec2, balloons: usize) -> DVec2 {
+    let round = balloons as f64 * 11.5 / std::f64::consts::TAU;
+    (view / 2.0 + DVec2::splat(14.0)).max(DVec2::splat(round))
+}
+
+/// Everything apart from everything else, the title block too; None if this
+/// does not fit. The three views stay in line, as they must.
+fn arrange(paper: DVec2, block: Option<Rect2>, z: &Sizes, third: bool) -> Option<Arranged> {
+    // Within the frame, with a little air.
+    let (lo, hi) = (DVec2::splat(15.0), paper - DVec2::splat(15.0));
+    let rect = |c: DVec2, s: DVec2| (c - s / 2.0, c + s / 2.0);
+    let inside = |r: Rect2| r.0.x >= lo.x && r.0.y >= lo.y && r.1.x <= hi.x && r.1.y <= hi.y;
+    // The name and scale of a view stand under it.
+    let under = |r: Rect2| (r.0 - DVec2::Y * 9.0, r.1);
+    // The table in a corner, beside the title block or above it.
+    let tables: Vec<Option<Rect2>> = if z.table == DVec2::ZERO {
+        vec![None]
+    } else {
+        let above = block.map_or(lo.y, |b| b.1.y + 4.0);
+        let left = block.map_or(hi.x, |b| b.0.x - 4.0);
+        let t = z.table;
+        [DVec2::new(hi.x - t.x, hi.y - t.y), DVec2::new(lo.x, hi.y - t.y), DVec2::new(hi.x - t.x, above), lo, DVec2::new(left - t.x, lo.y)].into_iter().map(|a| Some((a, a + t))).collect()
+    };
+    let mut best: Option<(f64, Arranged)> = None;
+    // The views stay off the frame.
+    let (table_ok, (lo, hi)) = (|t: Rect2| inside(t), (lo + DVec2::splat(8.0), hi - DVec2::splat(5.0)));
+    let inside = |r: Rect2| r.0.x >= lo.x - 1e-9 && r.0.y >= lo.y - 1e-9 && r.1.x <= hi.x + 1e-9 && r.1.y <= hi.y + 1e-9;
+    for table in tables {
+        if table.is_some_and(|t| !table_ok(t) || block.is_some_and(|b| !apart(t, b, 2.0))) {
+            continue;
+        }
+        let taken: Vec<Rect2> = table.into_iter().chain(block).collect();
+        let free = |r: Rect2, more: &[Rect2]| inside(r) && taken.iter().chain(more).all(|t| apart(r, *t, 6.0));
+        // Wide gaps between the views first: their dimensions stand there.
+        for gap in [40.0, 30.0, 22.0, 16.0] {
+            let whole = DVec2::new(z.front.x + gap + z.side.x, z.front.y + gap + z.top.y);
+            let steps = |a: f64, b: f64| (0..=6).map(move |i| a + (b - a) * i as f64 / 6.0);
+            if whole.x > hi.x - lo.x || whole.y > hi.y - lo.y - 9.0 {
+                continue;
+            }
+            for y in steps(lo.y + 9.0, hi.y - whole.y) {
+                for x in steps(lo.x, hi.x - whole.x) {
+                    let at = DVec2::new(x, y);
+                    // Third angle: the top view above, the right one at the
+                    // right; first angle: the other way round.
+                    let (front, top, side) = if third {
+                        let f = at + z.front / 2.0;
+                        (f, f + DVec2::Y * (z.front.y / 2.0 + gap + z.top.y / 2.0), f + DVec2::X * (z.front.x / 2.0 + gap + z.side.x / 2.0))
+                    } else {
+                        let f = at + whole - z.front / 2.0;
+                        (f, f - DVec2::Y * (z.front.y / 2.0 + gap + z.top.y / 2.0), f - DVec2::X * (z.front.x / 2.0 + gap + z.side.x / 2.0))
+                    };
+                    let three = [under(rect(front, z.front)), under(rect(top, z.top)), under(rect(side, z.side))];
+                    if !three.iter().all(|r| free(*r, &[])) {
+                        continue;
+                    }
+                    let iso_size = if z.balloons == 0 { z.iso } else { oval(z.iso, z.balloons) * 2.0 + DVec2::splat(10.0) };
+                    let room = hi - lo - iso_size - DVec2::Y * 9.0;
+                    if z.iso != DVec2::ZERO && (room.x < 0.0 || room.y < 0.0) {
+                        continue;
+                    }
+                    // The isometric view as far up and right as it goes.
+                    let iso = if z.iso == DVec2::ZERO {
+                        Some(DVec2::ZERO)
+                    } else {
+                        let place = |i: usize, j: usize| hi - iso_size / 2.0 - DVec2::new(room.x * i as f64 / 14.0, room.y * j as f64 / 14.0);
+                        let mut order: Vec<(usize, usize)> = (0..15).flat_map(|i| (0..15).map(move |j| (i, j))).collect();
+                        order.sort_by_key(|(i, j)| i + j);
+                        order.into_iter().map(|(i, j)| place(i, j)).find(|c| free(under(rect(*c, iso_size)), &three))
+                    };
+                    let Some(iso) = iso else { continue };
+                    let a = Arranged { front, top, side, iso, table: table.map_or(DVec2::ZERO, |t| DVec2::new(t.0.x, t.1.y)) };
+                    // The front view low and left, wide gaps.
+                    let cost = (at - lo).length() - gap * 2.0;
+                    if best.is_none_or(|b| cost < b.0) {
+                        best = Some((cost, a));
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The standard views of a new drawing beside a table of this size (zero:
+/// none), nothing on anything else, at the largest usual scale at which that
+/// goes, with room for so many balloons. False: the table would make the
+/// views too small, and is left out.
+fn tidy(dwg: &mut Dwg, cad: &Cad, table: DVec2, balloons: usize) -> bool {
+    let alone = largest(dwg, cad, DVec2::ZERO, balloons);
+    let with = if table == DVec2::ZERO { None } else { largest(dwg, cad, table, balloons) };
+    let keeps = with.is_some_and(|w| alone.is_none_or(|a| w.0.0 / w.0.1 >= a.0.0 / a.0.1 * 0.39));
+    let Some((scale, a)) = (if keeps { with } else { alone }) else { return false };
+    let k = scale.0 / scale.1;
+    let sheet = dwg.d.sheet_mut();
+    sheet.scale = scale;
+    for (w, at) in sheet.views.iter_mut().zip([a.front, a.top, a.side, a.iso]) {
+        w.pos = at - extent(cad, w.right, w.up).1 * k;
+    }
+    sheet.settle();
+    if keeps {
+        ui::put_table(dwg, a.table);
+    }
+    keeps
+}
+
+/// The largest usual scale at which the four standard views go on the sheet
+/// beside such a table, and where everything is then.
+fn largest(dwg: &Dwg, cad: &Cad, table: DVec2, balloons: usize) -> Option<((f64, f64), Arranged)> {
+    let third = dwg.d.sheet().third_angle;
+    let paper = dwg.d.sheet().paper.size();
+    let block = ui::block_box(dwg.d.sheet());
+    let views = dwg.d.sheet().views.clone();
+    let [f, t, s, i] = &views[..] else { return None };
+    let size = |w: &View| extent(cad, w.right, w.up).0;
+    let (f, t, s, i) = (size(f), size(t), size(s), size(i));
+    SCALES.iter().find_map(|k| {
+        let n = k.0 / k.1;
+        arrange(paper, block, &Sizes { front: f * n, top: t * n, side: s * n, iso: i * n, table, balloons }, third).map(|a| (*k, a))
+    })
+}
+
+/// A larger sheet if the views would be tiny beside the table: the first on
+/// which the model is some 90 mm long, A2 at most.
+fn grow(dwg: &mut Dwg, cad: &Cad, table: DVec2, balloons: usize) {
+    let long = dwg.d.sheet().views.iter().map(|w| extent(cad, w.right, w.up).0.max_element()).fold(0.0, f64::max);
+    let papers: &[Paper] = match dwg.d.sheet().paper {
+        Paper::A4 | Paper::A4Portrait => &[Paper::A3, Paper::A2],
+        Paper::A3 => &[Paper::A2],
+        Paper::Letter | Paper::LetterPortrait => &[Paper::Tabloid],
+        _ => &[],
+    };
+    for next in papers {
+        if largest(dwg, cad, table, balloons).is_some_and(|(k, _)| long * k.0 / k.1 >= 90.0) {
+            break;
+        }
+        dwg.d.sheet_mut().paper = *next;
+    }
 }
 
 /// File > Make Drawing from Part, or back to the one there is.
@@ -563,6 +749,36 @@ pub fn bill_of_materials(cad: &mut Cad, kernel: &Kernel) -> bool {
     ui::add_bodies(&mut dwg, cad, true);
     cad.drawing = Some(dwg);
     true
+}
+
+/// The same for a drawing just made: the views are placed anew so that the
+/// table has its room, or it goes on a sheet of its own. The name of that
+/// sheet, if there is one. `any_paper`: nobody asked for this size of sheet.
+pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool) -> Option<String> {
+    let mut dwg = cad.drawing.take()?;
+    dwg.refresh(cad, kernel);
+    let (size, balloons) = ui::table_size(&dwg, cad);
+    if any_paper {
+        grow(&mut dwg, cad, size, balloons);
+    }
+    let fits = tidy(&mut dwg, cad, size, balloons);
+    dwg.refresh(cad, kernel);
+    let mut own = None;
+    if !fits {
+        let first = dwg.d.sheet().clone();
+        let mut s = Sheet::new(&format!("Sheet{}", dwg.d.sheets.len() + 1));
+        (s.paper, s.third_angle, s.title, s.scale) = (first.paper, first.third_angle, first.title.clone(), first.scale);
+        let paper = s.paper.size();
+        let front = dwg.d.active;
+        own = Some(s.name.clone());
+        dwg.d.sheets.push(s);
+        dwg.d.active = dwg.d.sheets.len() - 1;
+        ui::put_table(&mut dwg, DVec2::new(14.0, paper.y - 14.0));
+        dwg.d.active = front;
+    }
+    ui::add_bodies(&mut dwg, cad, false);
+    cad.drawing = Some(dwg);
+    own
 }
 
 /// The rows of the Bill of Materials of the sheet in front: item number,
@@ -715,5 +931,48 @@ pub fn format_opened(cad: &mut Cad, file: platform::Opened) {
             }
         }
         Err(e) => cad.set_status(format!("Open failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod arranging {
+    use super::*;
+
+    /// All of it on the paper, and nothing on anything else.
+    fn check(paper: DVec2, z: &Sizes, third: bool, block: Rect2) -> bool {
+        let Some(a) = arrange(paper, Some(block), z, third) else { return false };
+        let r = |c: DVec2, s: DVec2| (c - s / 2.0, c + s / 2.0);
+        let mut all = vec![block, r(a.front, z.front), r(a.top, z.top), r(a.side, z.side), r(a.iso, if z.balloons == 0 { z.iso } else { oval(z.iso, z.balloons) * 2.0 })];
+        if z.table != DVec2::ZERO {
+            all.push((a.table - DVec2::Y * z.table.y, a.table + DVec2::X * z.table.x));
+        }
+        for i in 0..all.len() {
+            assert!(all[i].0.min_element() >= 5.0 && all[i].1.x <= paper.x - 5.0 && all[i].1.y <= paper.y - 5.0, "{i} is off the sheet: {:?}", all[i]);
+            for j in 0..i {
+                assert!(apart(all[i], all[j], 0.0), "{i} on {j}: {:?} {:?}", all[i], all[j]);
+            }
+        }
+        // In line with the front view.
+        assert!((a.top.x - a.front.x).abs() < 1e-9 && (a.side.y - a.front.y).abs() < 1e-9);
+        true
+    }
+
+    #[test]
+    fn a_long_pipe_line_and_its_table() {
+        // 4 m long, 1.5 m high, 0.5 m deep, 18 rows, on A3.
+        let paper = DVec2::new(420.0, 297.0);
+        let block = (DVec2::new(230.0, 10.0), DVec2::new(410.0, 60.0));
+        let table = DVec2::new(170.0, 114.0);
+        for third in [true, false] {
+            for (size, with) in [(DVec3::new(4000.0, 1500.0, 500.0), true), (DVec3::new(300.0, 300.0, 300.0), true), (DVec3::new(200.0, 3000.0, 200.0), true), (DVec3::new(4000.0, 60.0, 60.0), false)] {
+                let sizes = |k: f64| {
+                    let iso = DVec2::new((size.x + size.z) * 0.7072, size.y * 0.8166 + (size.x + size.z) * 0.4083);
+                    Sizes { front: DVec2::new(size.x, size.y) * k, top: DVec2::new(size.x, size.z) * k, side: DVec2::new(size.z, size.y) * k, iso: iso * k, table: if with { table } else { DVec2::ZERO }, balloons: if with { 18 } else { 0 } }
+                };
+                let k = SCALES.iter().find(|k| check(paper, &sizes(k.0 / k.1), third, block)).unwrap_or_else(|| panic!("no scale for {size}"));
+                // (Not so small that nothing is seen.)
+                assert!(size.max_element() * k.0 / k.1 >= 38.0, "{size} at {k:?}");
+            }
+        }
     }
 }

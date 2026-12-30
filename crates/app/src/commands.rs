@@ -113,8 +113,41 @@ pub fn copy_features(cad: &mut Cad) {
     let n = clip.iter().filter(|f| !matches!(f.kind, FeatureKind::Sketch { .. }) || clip.iter().all(|g| !g.kind.inputs().contains(&f.id))).count();
     cad.clip_features = clip;
     cad.clip_from = Some(cad.tab_id);
+    cad.clip_within = None;
     let more = if left > 0 { format!(" ({left} left out: only sketches, extrudes and revolves are copied)") } else { String::new() };
     cad.set_status(format!("Copied {n} feature(s). Select a face or plane and press Ctrl+V to paste them there.{more}"));
+}
+
+/// Ctrl+A in a sketch: all that is drawn in it.
+pub fn select_entities(cad: &mut Cad) {
+    let Some(sketch) = cad.sketch.as_ref().and_then(|s| cad.doc.sketch(s.feature)) else { return };
+    cad.selection = sketch.live_entities().filter(|(_, e)| e.reference.is_none()).map(|(i, _)| Sel::SkEntity(i)).collect();
+}
+
+/// Ctrl+C in a sketch: the entities selected are kept to paste, in this
+/// sketch, another one, or on a plane of another part.
+pub fn copy_entities(cad: &mut Cad) {
+    let Some(feature) = cad.sketch.as_ref().map(|s| s.feature) else { return };
+    let Some(FeatureKind::Sketch { plane, sketch }) = cad.doc.get(feature).map(|f| &f.kind) else { return };
+    let mut keep: Vec<usize> = cad.selection.iter().filter_map(|s| if let Sel::SkEntity(e) = s { Some(*e) } else { None }).collect();
+    keep.retain(|e| sketch.entities.get(*e).is_some_and(|x| !x.deleted && x.reference.is_none()));
+    if keep.is_empty() {
+        cad.set_status("Copy: select the entities to copy first (drag a box around them).");
+        return;
+    }
+    let mut part = sketch.clone();
+    mendy_document::sketch_ops::unlink_all(&mut part);
+    for e in 0..part.entities.len() {
+        if !part.entities[e].deleted && !keep.contains(&e) {
+            part.delete_entity(e);
+        }
+    }
+    let name = cad.feature_name(feature);
+    let kind = FeatureKind::Sketch { plane: plane.clone(), sketch: part };
+    cad.clip_features = vec![mendy_document::Feature { id: feature, name, kind, suppressed: false, scope: Default::default() }];
+    cad.clip_from = Some(cad.tab_id);
+    cad.clip_within = Some(feature);
+    cad.set_status(format!("Copied {} entities. Paste them with Ctrl+V here, in another sketch, or on a face or plane, in another part too.", keep.len()));
 }
 
 /// Ctrl+V: the copied features again, their sketches on the face or plane
@@ -132,29 +165,47 @@ pub fn paste_features(cad: &mut Cad) {
             return;
         }
         cad.checkpoint();
-        let mut n = 0;
+        // Into the sketch they are from: at the mouse, not on themselves.
+        let same = cad.clip_within.is_some() && cad.clip_from == Some(cad.tab_id) && cad.clip_within == cad.sketch.as_ref().map(|s| s.feature);
+        let to = cad.cursor_sk;
+        let mut made = vec![];
         if let Some(s) = cad.active_sketch_mut() {
-            let still = mendy_document::sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
+            let mut still = mendy_document::sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
             for mut k in from {
                 mendy_document::sketch_ops::unlink_all(&mut k);
-                n += mendy_document::sketch_ops::insert_sketch(s, &k, &still).len();
+                if same {
+                    let pts: Vec<DVec2> = k.live_entities().flat_map(|(e, _)| mendy_document::sketch_ops::entity_samples(&k, e)).collect();
+                    let (lo, hi) = pts.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |b, p| (b.0.min(*p), b.1.max(*p)));
+                    if lo.x <= hi.x {
+                        still.shift = to.map_or(DVec2::splat((hi - lo).max_element() * 0.25), |t| t - (lo + hi) / 2.0);
+                    }
+                }
+                made.extend(mendy_document::sketch_ops::insert_sketch(s, &k, &still));
             }
             s.solve();
         }
-        cad.set_status(format!("Pasted {n} entities into the sketch, where they were in the sketch copied."));
+        cad.set_status(format!("Pasted {} entities into the sketch, {}.", made.len(), if same { "at the mouse" } else { "where they were in the sketch copied" }));
+        cad.selection = made.into_iter().map(Sel::SkEntity).collect();
         return;
     }
-    let plane = selected_plane(cad);
+    let mut plane = selected_plane(cad);
     let other = cad.clip_from != Some(cad.tab_id);
+    // From another part, with nothing selected to put it on: the Front Plane,
+    // where it can be seen, rather than nothing.
+    let front = other && plane.is_none() && mendy_document::Document::paste_problem(&clip, None, true).is_some();
+    if front {
+        plane = Some(PlaneRef::Std(mendy_document::StdPlane::Front));
+    }
     if let Some(e) = mendy_document::Document::paste_problem(&clip, plane.as_ref(), other) {
         cad.set_status(e);
         return;
     }
     cad.checkpoint();
+    let had_plane = plane.is_some();
     let made = cad.doc.paste_features(&clip, plane, other).unwrap_or_default();
     cad.needs_rebuild = true;
     cad.selection = made.last().map(|id| vec![Sel::Feature(*id)]).unwrap_or_default();
-    let place = if plane.is_some() { " on the face or plane selected" } else { " on the plane they were on" };
+    let place = if front { " on the Front Plane; select a face or plane first to paste it there" } else if had_plane { " on the face or plane selected" } else { " on the plane they were on" };
     cad.set_status(format!("Pasted {} feature(s){place}.", made.len()));
 }
 
@@ -1653,10 +1704,10 @@ pub fn compute_preview(kernel: &mut Kernel, job: PreviewJob) -> Option<PreviewOu
         } else if let Some((m, l)) = kernel.changed(&doc, idx) {
             // Fillets, chamfers and the like: just the faces they make or
             // take away, not the whole body.
+            // (None: nothing to point out. Not all of the model, as if all of
+            // it were changed.)
             tool = Some(m);
             lines = l;
-        } else {
-            tool = kernel.body_mesh();
         }
     }
     let split_pieces_empty = full.split.get(&id).is_none_or(|v| v.is_empty());

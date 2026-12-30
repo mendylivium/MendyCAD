@@ -47,7 +47,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "skill", about: "Mendy CAD's skills: how to do a kind of work with these tools, with command shapes, worked examples, checks and traps. Without a name, the list of skills and when to read each; with a name (mendy-modeling, mendy-editing, mendy-checking, mendy-assembly, mendy-drawings, mendy-sheetmetal, mendy-printing, mendy-simulation, mendy-cam, mendy-reporting), the skill and its reference. Read the one for the work before starting it.", args: r#"{"name":{"type":"string","description":"Like mendy-modeling; left out: the list"},"file":{"type":"string","description":"Only this file of the skill: SKILL.md or reference.md"}}"#, need: &[], reads: true },
     Tool { name: "guide", about: "The same as skill {\"name\": \"mendy-modeling\"}: how to model a part with these tools, with the workflow, plane axes, picking by a point, variables, sketches, features, a worked example, traps and errors.", args: NONE, need: &[], reads: true },
     Tool { name: "get_state", about: "The open document: features with their errors, bodies, components and mates, whether it is saved, and what the user has selected.", args: NONE, need: &[], reads: true },
-    Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
+    Tool { name: "render_view", about: "A picture of the model, or of the sheet if a drawing is in front. All of it, unless components, bodies or a box are given: those fill the picture, for a close look.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]},"from":{"type":"array","items":{"type":"number"},"description":"Any side to look from, instead of view: [1, 0.5, 1] is from the right, a little above, in front"},"components":{"type":"array","items":{"type":"string"},"description":"Assemblies: these fill the picture, like Valve<1>"},"bodies":{"type":"array","items":{"type":"integer"},"description":"Parts: the same with bodies, by index"},"box":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"What is between these two corners fills the picture, [[x, y, z], [x, y, z]]"},"alone":{"type":"boolean","description":"Leave out everything but those components or bodies"},"width":{"type":"integer","minimum":64,"maximum":1600},"height":{"type":"integer","minimum":64,"maximum":1200}}"#, need: &[], reads: true },
     Tool { name: "list_faces", about: "The faces of the model: index, kind (plane, cylinder...), center, normal, radius, area, body, and in an assembly the component.", args: r#"{"body":{"type":"integer","description":"Only the faces of this body"},"component":{"type":"string","description":"In an assembly: only those of this component, like Rotor<1>"},"kind":{"type":"string","enum":["plane","cylinder","sphere","surface"]},"radius":{"type":"number","description":"Only round faces of this radius"},"near":{"type":"array","items":{"type":"number"},"description":"[x, y, z]: nearest first"}}"#, need: &[], reads: true },
     Tool { name: "list_edges", about: "The edges of the model: index, kind (line, circle, curve), ends, middle, length, body.", args: r#"{"body":{"type":"integer"},"face":{"type":"integer","description":"Only the edges around this face"},"component":{"type":"string","description":"In an assembly: only those of this component"},"kind":{"type":"string","enum":["line","circle","curve"]}}"#, need: &[], reads: true },
     Tool { name: "get_feature", about: "All parameters of a feature, as they can be given to edit_feature. For a sketch: its points, entities and relations with their numbers.", args: FEATURE, need: &["name"], reads: true },
@@ -94,11 +94,12 @@ const TOOLS: &[Tool] = &[
     Tool { name: "delete_feature", about: "Delete a feature, its sketch, and what depends on them.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "undo", about: "Take back the last change.", args: NONE, need: &[], reads: false },
     Tool { name: "redo", about: "Do again what was taken back.", args: NONE, need: &[], reads: false },
-    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces, a feature or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly, only the scene.", args: r#"{"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"feature":{"type":"string","description":"Every face this feature made, as it is rebuilt"},"scene":{"type":"string"}}"#, need: &[], reads: false },
+    Tool { name: "set_appearance", about: "How the part looks: its material (for its mass) or color; an appearance from the library, for the whole part, or only for faces, a feature or a body; and the scene around it. Appearances: polished steel, brushed aluminum, chrome, polished brass, gold, matte rubber, clear glass, oak, carbon fiber, red high gloss plastic and others; an unknown name returns the list. In an assembly: the scene, or an appearance or a color for the components given, which cover those of their parts; the same part may so have another color in each place. appearance \"none\" takes them off again.", args: r#"{"components":{"type":"array","items":{"type":"string"},"description":"Assemblies: like Pipe<1>"},"material":{"type":"string"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1"},"appearance":{"type":"string"},"faces":{"type":"array","items":{"description":"A point on the face, [x, y, z] (it snaps to the nearest face), or an index from list_faces"}},"body":{"type":"integer"},"feature":{"type":"string","description":"Every face this feature made, as it is rebuilt"},"scene":{"type":"string"}}"#, need: &[], reads: false },
     Tool { name: "set_view", about: "Turn the user's view of the model, and fit it into the window.", args: r#"{"view":{"type":"string","enum":["isometric","trimetric","front","back","left","right","top","bottom"]}}"#, need: &["view"], reads: false },
     Tool { name: "insert_hardware", about: "Put standard hardware (ISO metric, ANSI inch, or the metric ANSI Metric, AS, BSI, DIN, GB, IS, JIS and KS: screws, bolts, nuts, washers, dowel pins, ball bearings) into the open assembly, in a hole: sized for the hole, as long as the parts it holds need, and mated. kind: socket head cap screw (ISO 4762), button head screw (ISO 7380), countersunk screw (ISO 10642), hex bolt (ISO 4014), hex screw (ISO 4017), set screw (ISO 4026), hex nut (ISO 4032), nylon lock nut (ISO 10511), plain washer (ISO 7089), large washer (ISO 7093), dowel pin (ISO 8734), deep groove ball bearing (ISO 15: 608, 6201...). Inch kinds are the same names in ASME sizes (1/4-20, #10-24; pins 1/4; bearings R8). The other standards have their own numbers (DIN 912, JIS B 1176...) and some do not have every kind.", args: r#"{"kind":{"type":"string"},"standard":{"type":"string","enum":["iso","ansi","ansi metric","as","bsi","din","gb","is","jis","ks"],"description":"ansi is inch, the rest metric; left out: ISO or ANSI, whichever fits the hole"},"hole":{"type":"array","items":{"type":"number"},"description":"[x, y, z] on the face around the hole (the side it goes in from), or on the hole's wall"},"from":{"type":"array","items":{"type":"number"},"description":"With a point on the wall: the direction it goes in from, [x, y, z] (+Z if left out)"},"size":{"type":"string","description":"Like M5 or 1/4-20, 608 or R8 for a bearing; left out: from the hole"},"length":{"type":"number","description":"mm (\"1.25 in\" for inches); left out: from the hole"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"],"description":"Through holes: a nut where it comes out"}}"#, need: &["kind", "hole"], reads: false },
     Tool { name: "smart_fasteners", about: "Fill every free round hole of the assembly (or of the given components) with screws, as SolidWorks' Smart Fasteners: countersunk screws in countersinks, socket head cap screws in counterbores and blind holes, hex screws through plain holes, with washers and nuts as asked. Sized and mated.", args: r#"{"kind":{"type":"string","description":"One kind for all; left out: by the hole"},"standard":{"type":"string","enum":["iso","ansi"],"description":"Metric or inch sizes; left out: whichever fits each hole"},"components":{"type":"array","items":{"type":"string"}},"from":{"type":"array","items":{"type":"number"},"description":"The side screws go in from, [x, y, z] (+Z if left out)"},"top_washer":{"type":"string","enum":["none","plain washer","large washer"]},"bottom_washer":{"type":"string","enum":["none","plain washer","large washer"]},"nut":{"type":"string","enum":["none","hex nut","nylon lock nut"]}}"#, need: &[], reads: false },
-    Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed.", args: r#"{"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed. Many copies: all their positions in one call, which is much quicker than one call each.", args: r#"{"positions":{"type":"array","items":{},"description":"One copy at each: [x, y, z], or {\"position\": [x, y, z], \"rotation_deg\": [about x, then y, then z]}"},"path":{"type":"string","description":"Absolute path of a .mendy or .mendyasm file"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "component_pattern", about: "Repeat components of the assembly: in a direction, around an axis, or as a pattern or a sketch of a part has them. The copies follow the original. Remove it with delete_component and the name of the pattern.", args: r#"{"components":{"type":"array","items":{"type":"string"},"description":"Like Bracket<1>"},"kind":{"type":"string","enum":["linear","circular","follow"]},"direction":{"description":"linear: \"x\", \"y\", \"z\", or {\"edge\": [x, y, z] on it} or {\"face\": [x, y, z] on it}, square to it"},"spacing":{"type":"number"},"axis":{"description":"circular: \"x\", \"y\", \"z\" (through the origin), {\"face\": a point on a cylinder} or {\"edge\": a point on a line or a circle}"},"angle_deg":{"type":"number","description":"circular: the angle they take in all, 360 if left out"},"count":{"type":"integer","description":"With the original"},"reverse":{"type":"boolean"},"follow":{"type":"object","description":"follow: {\"component\": \"Plate<1>\", \"feature\": \"CirPattern1\"}, a linear or circular pattern of that part, or a sketch with points"}}"#, need: &["components", "kind"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, fix or free it, hide it or show it see-through. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"transparent":{"type":"boolean","description":"Seen through, to show what is inside"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"},"configuration":{"type":"string","description":"The configuration of its part it uses"}}"#, need: &["component"], reads: false },
     Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear (ratio [teeth of a, teeth of b], else the sizes of the faces; the second turns ratio[0]/ratio[1] times as far; flip: the same way, as by a belt or an internal gear), hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"},"misaligned":{"type":"object","description":"concentric: holes slightly out of line with those of another concentric mate between the same two components; {\"linked\": its name (else the one most out of line), \"split\": \"symmetric\" (half each, default), \"this\" (this one exact) or \"linked\" (that one exact)}"},"ratio":{"type":"array","items":{"type":"number"},"description":"gear: teeth of the first and of the second"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
@@ -111,7 +112,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "library_items", about: "The parts that plugins bring. Without an item, the list. With item (and at), that part is put in the open assembly: at a port of a component (component and port, from get_state), or at a point [x, y, z]. inputs: other values than the item's own, for one made by a command.", args: r#"{"item":{"type":"string","description":"Its id or label"},"plugin":{"type":"string"},"at":{"description":"[x, y, z], or {component, port}"},"inputs":{"type":"object"}}"#, need: &[], reads: false },
     Tool { name: "set_ports", about: "Where other parts connect to the open part: all of its ports, each with a name, at [x, y, z], direction out of the part, and size, kind and depth if they matter. Plugins (piping, wiring) route to them, and library parts are put on them.", args: r#"{"ports":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"array","items":{"type":"number"}},"direction":{"type":"array","items":{"type":"number"}},"size":{"type":"string"},"kind":{"type":"string"},"depth":{"type":"number"}}}}}"#, need: &["ports"], reads: false },
     Tool { name: "plugin_feature", about: "Suppress, unsuppress, rename or delete a feature a plugin made (plugin_features in get_state), with all it made. To change its values, run the plugin's own command with feature: its name.", args: r#"{"name":{"type":"string","description":"As in plugin_features"},"action":{"type":"string","enum":["suppress","unsuppress","rename","delete"]},"new_name":{"type":"string"}}"#, need: &["name", "action"], reads: false },
-    Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
+    Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly; or a component pattern, and what it made.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in, in all views of the sheet in front. More sheets and views: drawing_sheet, drawing_view.", args: r#"{"dimensions":{"type":"boolean"},"paper":{"type":"string","description":"A new drawing on this paper: A4, A3, A2, A1, A0"},"dimension_views":{"type":"array","items":{"type":"string"},"description":"Only these views get dimensions (names from drawing_view)"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
     Tool { name: "drawing_sheet", about: "In the drawing in front: add a sheet (new: true), go to one (name), or change the one in front: paper, scale [paper, model], title block fields; clear: true takes its views away.", args: r#"{"new":{"type":"boolean"},"name":{"type":"string"},"paper":{"type":"string","enum":["A4","A3","A2","A1","A0","A (ANSI)","B (ANSI)"]},"scale":{"type":"array","items":{"type":"number"}},"clear":{"type":"boolean"},"title_block":{"type":"object","description":"title, number, company, revision, drawn, checked, material, finish, notes"}}"#, need: &[], reads: false },
     Tool { name: "drawing_view", about: "Add a view to the sheet in front, its middle at at [x, y] (mm from the lower left corner of the paper). kind: front, top, right, left, back, bottom, isometric, exploded (explode: how far apart, 1 = as much again), section (parent view, through [x, y, z] of the model, cut vertical or horizontal in the parent; it is seen from the side of at; in line with its parent unless aligned: false, Break Alignment), detail (parent view, center [x, y, z], radius in model mm; twice the parent's scale unless scale). scale [paper, model]; style: hidden_removed, hidden_visible, wireframe, shaded_edges, shaded.", args: r#"{"kind":{"type":"string","enum":["front","top","right","left","back","bottom","isometric","exploded","section","detail"]},"at":{"type":"array","items":{"type":"number"}},"parent":{"type":"string"},"through":{"type":"array","items":{"type":"number"}},"cut":{"type":"string","enum":["vertical","horizontal"]},"center":{"type":"array","items":{"type":"number"}},"radius":{"type":"number"},"scale":{"type":"array","items":{"type":"number"}},"explode":{"type":"number"},"style":{"type":"string"},"label":{"type":"string"},"aligned":{"type":"boolean","description":"section: false to place it anywhere"},"right":{"type":"array","items":{"type":"number"},"description":"Model views: the model direction to the right in the view, with up, instead of kind's"},"up":{"type":"array","items":{"type":"number"}}}"#, need: &["kind", "at"], reads: false },
@@ -399,11 +400,11 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     }
     let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "list_equations" | "set_equations" | "list_configurations" | "set_configurations" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
     // The scene belongs to the assembly too.
-    let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene"));
+    let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene") || m.contains_key("components"));
     if part_only && !scene_only && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
-    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_force" | "motion_analysis" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
+    if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "component_pattern" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_force" | "motion_analysis" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
         return Err("This works in assemblies only.".into());
     }
     let mut done = match tool {
@@ -614,6 +615,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             json!({ "ok": true })
         }
         "insert_component" => insert(cad, kernel, a)?,
+        "component_pattern" => pattern(cad, kernel, a)?,
         "insert_hardware" => hardware(cad, kernel, a)?,
         "smart_fasteners" => {
             let stack = stack_of(a)?;
@@ -746,9 +748,15 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             state(cad)
         }
         "delete_component" => {
-            let id = component(cad, word(a, "name")?)?;
-            cad.selection = vec![Sel::Comp(id)];
-            crate::assembly::delete_selected(cad);
+            let name = word(a, "name")?;
+            let pattern = cad.asm.as_ref().and_then(|x| x.a.patterns.iter().find(|p| p.name.eq_ignore_ascii_case(name))).map(|p| p.id);
+            match pattern {
+                Some(id) => crate::assembly::remove_pattern(cad, id),
+                None => {
+                    cad.selection = vec![Sel::Comp(component(cad, name)?)];
+                    crate::assembly::delete_selected(cad);
+                }
+            }
             commands::rebuild(cad, kernel);
             state(cad)
         }
@@ -888,9 +896,19 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 crate::drawing::ai::choose_views(cad, &names)?;
             }
             let n = if a["dimensions"] == false || cad.in_assembly() { 0 } else { crate::drawing::put_dimensions(cad, kernel) };
-            let bom = a["bill_of_materials"] == true && cad.in_drawing && crate::drawing::bill_of_materials(cad, kernel);
+            let bom = a["bill_of_materials"] == true && cad.in_drawing;
+            // On a new sheet the views make room for the table; on one that
+            // was there they stay as the user put them.
+            let own = if bom && fresh && a["dimension_views"].is_null() && n == 0 {
+                crate::drawing::bill_of_materials_fitted(cad, kernel, a["paper"].is_null())
+            } else {
+                if bom {
+                    crate::drawing::bill_of_materials(cad, kernel);
+                }
+                None
+            };
             let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
-            json!({ "ok": true, "dimensions_added": n, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
+            json!({ "ok": true, "dimensions_added": n, "bill_of_materials_on": own, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
         }
         "drawing_sheet" => crate::drawing::ai::sheet(cad, a)?,
         "drawing_view" => crate::drawing::ai::view(cad, a)?,
@@ -1362,6 +1380,9 @@ pub fn state(cad: &Cad) -> Value {
     });
     if let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) {
         v["components"] = a.a.comps.iter().map(|c| json!({ "ports": port_list(&crate::plugins::edit::ports(&a.a, c)), "name": a.a.comp_name(c.id), "position": xyz(c.pose.t), "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "fully_defined": a.is_defined(c.id), "file": a.a.slot(c.part).and_then(|s| s.path.clone()) })).collect();
+        if !a.a.patterns.is_empty() {
+            v["component_patterns"] = a.a.patterns.iter().map(|p| json!({ "name": p.name, "of": p.seeds.iter().map(|s| a.a.comp_name(*s)).collect::<Vec<_>>(), "count": p.count, "error": a.error(p.id) })).collect();
+        }
         v["mates"] = a.a.mates.iter().map(|m| json!({ "name": m.name, "kind": m.kind.label(), "value": m.kind.has_value().then_some(m.value), "error": a.error(m.id) })).collect();
     }
     if !cad.in_assembly() && !cad.doc.ports.is_empty() {
@@ -1655,6 +1676,52 @@ fn mass(cad: &Cad, kernel: &Kernel) -> Value {
     json!({ "volume_mm3": round(vol), "area_mm2": round(area), "mass_g": known.then(|| round(total)), "center_of_mass": xyz(center), "bounding_box": cad.out.bbox.map(|(a, b)| json!([xyz(a), xyz(b)])), "bodies": all.len(), "note": (!known).then_some("No material is set, so there is no mass. See set_appearance.") })
 }
 
+/// What a picture shows, and from where.
+fn shot(cad: &Cad, a: Args) -> Result<crate::recent::Shot> {
+    let view: Quat = match spot(a, "from")? {
+        None => view(a)?.rotation(),
+        Some(d) if d.length() < 1e-9 => return Err("from must point from the model to the eye, as [1, 0.5, 1].".into()),
+        // (Straight up or down, as the views Top and Bottom.)
+        Some(d) if d.x.hypot(d.z) < 1e-6 * d.length() => if d.y > 0.0 { StdView::Top } else { StdView::Bottom }.rotation(),
+        Some(d) => crate::camera::from_side(d.normalize().as_vec3()),
+    };
+    let mut bodies: Vec<usize> = vec![];
+    for b in a["bodies"].as_array().into_iter().flatten() {
+        bodies.push(b.as_u64().map(|b| b as usize).filter(|b| *b < cad.out.bodies.len()).ok_or("There is no such body. See get_state.")?);
+    }
+    for c in names(a, "components")? {
+        let id = component(cad, c)?;
+        bodies.extend(cad.asm.iter().flat_map(|x| x.bodies_of(id)));
+    }
+    let area = match a["box"].as_array() {
+        None => None,
+        Some(b) if b.len() == 2 => {
+            let at = |i: usize| -> Result<DVec3> { spot(&json!({ "box": b[i] }), "box")?.ok_or_else(|| "box must be [[x, y, z], [x, y, z]].".into()) };
+            let (p, q) = (at(0)?, at(1)?);
+            Some((p.min(q), p.max(q)))
+        }
+        Some(_) => return Err("box must be [[x, y, z], [x, y, z]].".into()),
+    };
+    let asked = !bodies.is_empty();
+    if flag(a, "alone") && !asked {
+        return Err("alone needs components or bodies.".into());
+    }
+    if asked && bodies.iter().all(|b| cad.body_hidden(*b)) {
+        return Err("Those are hidden: nothing of them can be seen.".into());
+    }
+    Ok(crate::recent::Shot { view, area, bodies: asked.then_some(bodies), alone: flag(a, "alone") })
+}
+
+/// A list of names; none when it is left out.
+fn names<'a>(a: Args<'a>, key: &str) -> Result<Vec<&'a str>> {
+    match &a[key] {
+        Value::Null => Ok(vec![]),
+        Value::String(s) => Ok(vec![s.as_str()]),
+        Value::Array(v) => v.iter().map(|x| x.as_str().ok_or_else(|| format!("{key} must be a list of names."))).collect(),
+        _ => Err(format!("{key} must be a list of names.")),
+    }
+}
+
 fn render(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
     let size = |k: &str, d: u64, most: u64| a[k].as_u64().unwrap_or(d).clamp(64, most) as usize;
     let (w, h) = (size("width", 800, 1600), size("height", 600, 1200));
@@ -1662,11 +1729,11 @@ fn render(cad: &mut Cad, kernel: &Kernel, a: Args) -> Result<Value> {
         let page = crate::drawing::front_page(cad, kernel).ok_or("There is no drawing.")?;
         crate::recent::sheet(&page, w, h)
     } else {
-        let rot: Quat = view(a)?.rotation();
+        let shot = shot(cad, a)?;
         // Appearances set since the last frame (or with no window at all)
         // are found again, so the picture shows them.
         crate::looks::resolve(cad);
-        crate::recent::model(cad, rot, w, h)
+        crate::recent::draw(cad, &shot, w, h, &[], None)
     };
     Ok(json!({ "content": [{ "type": "image", "data": png::base64(&png::encode(w, h, &px)), "mimeType": "image/png" }] }))
 }
@@ -2464,12 +2531,41 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
 }
 
 fn appearance(cad: &mut Cad, a: Args) -> Result<Value> {
+    if !a["components"].is_null() {
+        if !cad.in_assembly() {
+            return Err("components is for assemblies.".into());
+        }
+        if ["material", "faces", "body", "feature"].iter().any(|k| !a[*k].is_null()) {
+            return Err("Components take an appearance or a color. For a material, or for faces, bodies and features, open the part.".into());
+        }
+        let ids: Vec<u32> = names(a, "components")?.into_iter().map(|c| component(cad, c)).collect::<Result<_>>()?;
+        if ids.is_empty() {
+            return Err("Give the names of the components.".into());
+        }
+        let look = match a["appearance"].as_str() {
+            Some(n) if n.eq_ignore_ascii_case("none") => None,
+            Some(n) => Some(looks::find(n).ok_or_else(|| format!("There is no appearance like this. There are: {}.", looks::library().into_iter().flat_map(|g| g.1).map(|a| a.name).collect::<Vec<_>>().join(", ")))?),
+            None if a["color"].is_array() => Some(crate::looks::plain([0.7; 3])),
+            None => return Err("Give an appearance or a color for the components.".into()),
+        };
+        let look = match (look, a["color"].is_null()) {
+            (Some(mut l), false) => {
+                l.color = serde_json::from_value(a["color"].clone()).map_err(|_| "color must be [red, green, blue], each 0 to 1.")?;
+                Some(l.sound())
+            }
+            (l, _) => l,
+        };
+        crate::assembly::set_look(cad, &ids, look);
+    }
     if let Some(n) = a["scene"].as_str() {
         let all: Vec<looks::Scene> = looks::scenes().into_iter().flat_map(|g| g.1).collect();
         let s = all.iter().find(|s| s.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| format!("There is no scene like this. There are: {}.", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
         crate::looks::set_scene(cad, s);
     }
     // For faces or a body, a color alone is an appearance, too.
+    if cad.in_assembly() {
+        return Ok(json!({ "ok": true }));
+    }
     let only_there = a["body"].is_u64() || a["feature"].is_string() || a["faces"].as_array().is_some_and(|f| !f.is_empty());
     let named = a["appearance"].as_str().or((only_there && a["color"].is_array()).then_some("color"));
     if only_there && named.is_none() {
@@ -2579,21 +2675,100 @@ fn hardware(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
 fn insert(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
     let p = path(a, mendy_document::files::COMPONENTS)?;
     let content = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let position = spot(a, "position")?;
+    let turn = turn_of(a);
+    let many = match &a["positions"] {
+        Value::Null => None,
+        Value::Array(v) if !v.is_empty() && v.len() <= 5000 => Some(
+            v.iter()
+                .map(|x| {
+                    let one = if x.is_array() { json!({ "position": x }) } else { x.clone() };
+                    let at = spot(&one, "position")?.ok_or("Each of positions is [x, y, z] or {\"position\": [x, y, z], \"rotation_deg\": [x, y, z]}.")?;
+                    Ok((Some(at), turn_of(&one).or(turn)))
+                })
+                .collect::<Result<Vec<_>>>()?,
+        ),
+        _ => return Err("positions must be a list of 1 to 5000 places.".into()),
+    };
+    if many.is_some() && !a["position"].is_null() {
+        return Err("Give position or positions, not both.".into());
+    }
+    let places = match &many {
+        Some(m) => m.clone(),
+        None => vec![(spot(a, "position")?, turn)],
+    };
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     cad.set_status("");
     crate::assembly::inserted(cad, platform::Opened { pick: platform::Pick::Component, name, path: Some(p), text: Ok(content), bytes: None });
     if cad.insert_next.is_none() {
         return Err(cad.status.clone());
     }
+    let ids = crate::assembly::place_inserted_at(cad, kernel, &places, a["fixed"].as_bool());
     commands::rebuild(cad, kernel);
-    let id = cad.asm.as_ref().and_then(|x| x.a.comps.last()).map(|c| c.id).ok_or("Nothing was inserted.")?;
-    let turn = turn_of(a);
-    if position.is_some() || turn.is_some() || a["fixed"].is_boolean() {
-        crate::assembly::place(cad, id, position, turn, a["fixed"].as_bool(), None, None);
-        commands::rebuild(cad, kernel);
+    let asm = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+    let made: Vec<String> = ids.iter().map(|id| asm.comp_name(*id)).collect();
+    let all = asm.comps.len();
+    if many.is_some() {
+        // (Not all that is in it: hundreds are easily asked for.)
+        return Ok(json!({ "created": made, "components_in_all": all }));
     }
     let mut v = state(cad);
-    v["created"] = cad.asm.as_ref().map(|x| x.a.comp_name(id)).into();
+    v["created"] = made.first().cloned().ok_or("Nothing was inserted.")?.into();
     Ok(v)
+}
+
+/// Component patterns, as Insert > Component Pattern makes them.
+fn pattern(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
+    use mendy_document::assembly::{Along, Driven, Pattern};
+    let seeds: Vec<u32> = names(a, "components")?.into_iter().map(|c| component(cad, c)).collect::<Result<_>>()?;
+    if seeds.is_empty() {
+        return Err("Give the names of the components to repeat.".into());
+    }
+    let kind = a["kind"].as_str().unwrap_or("linear");
+    let base = Pattern { id: 0, name: String::new(), circular: false, along: Along::Std(StdAxis::X), reverse: flag(a, "reverse"), step: 1.0, count: 2, seeds: seeds.clone(), mirror: None, driven: None };
+    let count = || a["count"].as_u64().filter(|n| (2..=5000).contains(n)).map(|n| n as u32).ok_or("count is how many there are in the end, with the original: 2 to 5000.");
+    let along = |key: &str| -> Result<Along> {
+        Ok(match a[key].as_str().map(str::to_lowercase).as_deref() {
+            Some("x") => Along::Std(StdAxis::X),
+            Some("y") => Along::Std(StdAxis::Y),
+            Some("z") => Along::Std(StdAxis::Z),
+            _ if a[key].is_object() => Along::Ref(crate::assembly::motor_ref(cad, &mate_part(cad, &a[key])?).ok_or("That gives no direction.")?),
+            _ => return Err(format!("{key} is \"x\", \"y\", \"z\", {{\"edge\": [x, y, z] on it}} or {{\"face\": [x, y, z] on it}}.")),
+        })
+    };
+    let p = match kind {
+        "linear" => Pattern { along: along("direction")?, step: a["spacing"].as_f64().filter(|s| *s > 0.0 && s.is_finite()).ok_or("spacing must be above 0; reverse goes the other way.")?, count: count()?, ..base },
+        "circular" => {
+            let (n, all) = (count()?, a["angle_deg"].as_f64().unwrap_or(360.0));
+            if !(all.abs() > 1e-6 && all.abs() <= 360.0) {
+                return Err("angle_deg is the angle all of them take, up to 360.".into());
+            }
+            // All around: the last is a step before the first.
+            let step = all.abs() / if all.abs() > 359.999 { n as f64 } else { (n - 1) as f64 };
+            Pattern { circular: true, along: along("axis")?, step, count: n, reverse: base.reverse != (all < 0.0), ..base }
+        }
+        "follow" => {
+            let of = &a["follow"];
+            let comp = component(cad, of["component"].as_str().ok_or("follow needs the component, and a pattern or a sketch of its part.")?)?;
+            let name = of["feature"].as_str().or(of["sketch"].as_str()).ok_or("follow needs the feature: a linear or circular pattern of the part, or a sketch with points.")?;
+            let asm = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+            let doc = asm.comp(comp).and_then(|c| asm.slot(c.part)).map(|s| s.doc.clone()).ok_or("That component has no part.")?;
+            let f = doc.features.iter().find(|f| f.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("Its part has no feature named {name}."))?;
+            let driven = match f.kind {
+                FeatureKind::Sketch { .. } => Driven::Sketch { comp, sketch: f.id, origin: false },
+                FeatureKind::LinearPattern { .. } | FeatureKind::CircularPattern { .. } => Driven::Feature { comp, feature: f.id },
+                _ => return Err(format!("{} is no linear or circular pattern, and no sketch.", f.name)),
+            };
+            Pattern { driven: Some(driven), ..base }
+        }
+        k => return Err(format!("There is no kind {k}: linear, circular or follow.")),
+    };
+    let id = crate::assembly::add_pattern(cad, p);
+    commands::rebuild(cad, kernel);
+    let x = cad.asm.as_ref().ok_or("No assembly is open.")?;
+    if let Some(e) = x.error(id) {
+        return Err(e.clone());
+    }
+    let p = x.a.patterns.iter().find(|p| p.id == id).ok_or("Nothing was made.")?;
+    let made: Vec<String> = x.a.comps.iter().filter(|c| c.made_by.is_some_and(|m| m.pattern == id)).map(|c| x.a.comp_name(c.id)).collect();
+    Ok(json!({ "pattern": p.name, "count": p.count, "created": made, "components_in_all": x.a.comps.len() }))
 }
