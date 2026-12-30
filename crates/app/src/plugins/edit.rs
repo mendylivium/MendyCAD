@@ -257,6 +257,11 @@ fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps:
             asm.a.delete_comp(c);
         }
     }
+    let new = steps.iter().filter(|s| s["tool"] == "make_component").filter_map(|s| {
+        let a = &s["args"];
+        Some((a["name"].as_str()?.trim().to_string(), a["steps"].as_array()?.clone()))
+    });
+    super::build_ahead(new.collect());
     let (mut known, mates) = (ids(&asm.a), asm.a.mates.iter().map(|m| m.id).collect::<Vec<_>>());
     let mut wrong = None;
     for (at, step) in steps.iter().enumerate() {

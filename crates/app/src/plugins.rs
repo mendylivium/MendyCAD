@@ -678,9 +678,45 @@ pub fn own_tabs(cad: &Cad) -> Vec<String> {
     tabs
 }
 
-/// Whether the Plugins tab has buttons.
+/// Whether the Plugins tab has anything: it shows every plugin there is.
 pub fn has_ribbon() -> bool {
-    with_found(|f| f.plugins.iter().any(|p| p.manifest.panels.iter().any(|d| d.ribbon.is_empty()) || p.manifest.library.as_ref().is_some_and(|l| l.ribbon.is_empty()) || p.manifest.commands.iter().any(|c| ribbon_tab(c).is_some_and(|t| t.eq_ignore_ascii_case("Plugins")))))
+    with_found(|f| !f.plugins.is_empty())
+}
+
+/// The tabs a plugin has buttons in, other than Plugins.
+fn tabs_of(p: &Plugin) -> Vec<&str> {
+    let m = &p.manifest;
+    let mut all: Vec<&str> = m.commands.iter().filter_map(ribbon_tab).chain(m.panels.iter().map(|d| d.ribbon.trim())).chain(m.library.iter().map(|l| l.ribbon.trim())).collect();
+    all.retain(|t| !t.is_empty() && !t.eq_ignore_ascii_case("none") && !t.eq_ignore_ascii_case("Plugins"));
+    all
+}
+
+/// A plugin whose buttons are elsewhere, in the Plugins tab: a click goes
+/// to its tab, or to the list of plugins when it has none.
+fn way_to(ui: &mut egui::Ui, cad: &mut Cad, plugin: &Plugin, size: f32) {
+    let m = &plugin.manifest;
+    let tabs = tabs_of(plugin);
+    let own = own_tabs(cad);
+    let mine = tabs.iter().find_map(|t| own.iter().find(|o| o.eq_ignore_ascii_case(t))).cloned();
+    let ours = tabs.iter().find_map(|t| crate::state::CmTab::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(t))).filter(|_| !cad.in_assembly());
+    let elsewhere = tabs.iter().any(|t| !TABS.iter().any(|x| x.eq_ignore_ascii_case(t)));
+    let what = match (&mine, ours) {
+        (Some(t), _) => format!("Its commands are in the {t} tab: click to go there."),
+        (None, Some(t)) => format!("Its commands are in the {} tab: click to go there.", t.name()),
+        (None, None) if elsewhere && !cad.in_assembly() => "Its commands work in an assembly.".to_string(),
+        (None, None) if elsewhere => "Its commands work in a part.".to_string(),
+        (None, None) => "It is installed. Click for the list of plugins.".to_string(),
+    };
+    let tip = if m.about.is_empty() { what.clone() } else { format!("{}\n{what}", m.about) };
+    if !ribbon_button(ui, plugin, &m.icon, &m.name, size, false, true, &tip).clicked() {
+        return;
+    }
+    match (mine, ours) {
+        (Some(t), _) => cad.plugin_tab = Some(t),
+        (None, Some(t)) => (cad.cm_tab, cad.plugin_tab) = (t, None),
+        (None, None) if elsewhere => cad.set_status(what),
+        (None, None) => crate::prefs_ui::open(cad, crate::prefs_ui::Page::Plugins),
+    }
 }
 
 /// The plugins' buttons in a tab of the CommandManager: in "Plugins" a
@@ -699,6 +735,14 @@ pub fn ribbon(ui: &mut egui::Ui, cad: &mut Cad, tab: &str, size: f32) {
         let here = |r: &str| if r.trim().is_empty() { shared } else { r.trim().eq_ignore_ascii_case(tab) };
         let library = plugin.manifest.library.as_ref().filter(|l| here(&l.ribbon) && library::fits(cad, plugin, l));
         if cmds.is_empty() && panels.is_empty() && library.is_none() {
+            // All that is installed can be seen in the Plugins tab.
+            if shared {
+                if !first {
+                    ui.separator();
+                }
+                first = false;
+                way_to(ui, cad, plugin, size);
+            }
             continue;
         }
         if !first || !own {
@@ -1054,14 +1098,80 @@ impl Drop for Making {
     }
 }
 
+/// Parts made of steps, by them: a plugin asks for the same ones again with
+/// each change of its inputs.
+#[cfg(not(target_arch = "wasm32"))]
+static MADE: Mutex<std::collections::BTreeMap<(String, String), mendy_document::Document>> = Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(not(target_arch = "wasm32"))]
+fn part_key(name: &str, steps: &[serde_json::Value]) -> (String, String) {
+    (name.to_string(), serde_json::to_string(steps).unwrap_or_default())
+}
+
+/// Several parts made at once, so that [`build_now`] has them. What goes
+/// wrong with one is told when it is asked for.
+pub(crate) fn build_ahead(parts: Vec<(String, Vec<serde_json::Value>)>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut want: Vec<(String, Vec<serde_json::Value>)> = vec![];
+        for (n, s) in parts {
+            let known = MADE.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&part_key(&n, &s));
+            if !known && !want.iter().any(|w| w.0 == n && w.1 == s) {
+                want.push((n, s));
+            }
+        }
+        if want.len() < 2 {
+            return;
+        }
+        // Those of many steps first: they take the longest.
+        want.sort_by_key(|w| std::cmp::Reverse(w.1.len()));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..mendy_kernel::workers().min(want.len()) {
+                s.spawn(|| {
+                    while let Some((n, steps)) = want.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let _ = std::panic::catch_unwind(|| build_now(n.clone(), steps.clone()));
+                    }
+                });
+            }
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = parts;
+}
+
+/// Whether a step can do without the faces and edges of the part so far.
+fn picks_nothing(step: &serde_json::Value) -> bool {
+    let a = &step["args"];
+    match step["tool"].as_str().unwrap_or_default() {
+        "create_sketch" => a["plane"].is_string(),
+        "extrude" | "revolve" => a["to"].is_null(),
+        "box" | "cylinder" | "rename_feature" => true,
+        "set_appearance" => a.as_object().is_some_and(|a| a.keys().all(|k| matches!(k.as_str(), "color" | "feature" | "appearance"))),
+        _ => false,
+    }
+}
+
 /// The steps of a plugin's part made into a document, now, on this thread.
 pub(crate) fn build_now(name: String, steps: Vec<serde_json::Value>) -> Result<mendy_document::Document, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let key = part_key(&name, &steps);
+        if let Some(d) = MADE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return Ok(d.clone());
+        }
         let built = Arc::new(Mutex::new(Built::default()));
         build_part(name, steps, built.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let done = built.lock().unwrap_or_else(|e| e.into_inner()).done.take();
-        done.unwrap_or_else(|| Err("The part was not made.".into()))
+        let done = done.unwrap_or_else(|| Err("The part was not made.".into()));
+        if let Ok(d) = &done {
+            let mut all = MADE.lock().unwrap_or_else(|e| e.into_inner());
+            if all.len() >= 200 {
+                all.clear();
+            }
+            all.insert(key, d.clone());
+        }
+        done
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -1104,6 +1214,8 @@ fn build_part(name: String, steps: Vec<serde_json::Value>, built: Arc<Mutex<Buil
                 return Err(fail("a plugin may not use this command.".into()));
             }
             let args = if step["args"].is_null() { serde_json::json!({}) } else { step["args"].clone() };
+            // Its faces and edges are worked out when the next step picks some.
+            k.unseen = steps.get(at + 1).is_none_or(picks_nothing);
             let v = crate::mcp::perform(&mut cad, &mut k, tool, &args);
             if v.get("isError").is_some() {
                 return Err(fail(v["content"][0]["text"].as_str().unwrap_or("it failed").to_string()));
@@ -2854,8 +2966,16 @@ mod tests {
         let a = cad.asm.as_ref().unwrap();
         for p in &a.a.parts {
             let mut own = mendy_kernel::Kernel::new();
+            let t = std::time::Instant::now();
             let out = own.rebuild(&p.doc, None);
-            assert!(out.errors.is_empty() && out.solid_count == 1 && out.volume > 100.0, "{}: {:?} {} bodies {}", p.doc.name, out.errors, out.solid_count, out.volume);
+            println!("{:>6} ms  {}", t.elapsed().as_millis(), p.doc.name);
+            // What is fastened on, as nuts and a handwheel, is a body of its own.
+            let several = ["Bolt set", "Pump", "Tank", "Gate valve", "Ball valve", "Check valve"].iter().any(|n| p.doc.name.starts_with(n));
+            let one = if several { out.solid_count > 3 } else { out.solid_count == 1 };
+            assert!(out.errors.is_empty() && one && out.volume > 100.0, "{}: {:?} {} bodies {}", p.doc.name, out.errors, out.solid_count, out.volume);
+        }
+        if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
+            std::fs::write(f.replace(".mcasm", " parts.mcasm"), a.a.to_json()).unwrap();
         }
         // Pump, tank, and routes with a valve and a tee.
         let (mut cad, mut k) = new();

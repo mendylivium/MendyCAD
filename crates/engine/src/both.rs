@@ -37,6 +37,8 @@ pub struct Kernel {
     /// when `own_groups`.
     groups: HashMap<u32, Leaves>,
     own_groups: bool,
+    /// The model is built, but not its faces, edges and mesh.
+    pub unseen: bool,
 }
 
 fn key_of(prev: u64, f: &Feature) -> u64 {
@@ -77,7 +79,7 @@ impl Kernel {
     /// Begin anew when another kernel was chosen since.
     fn follow(&mut self) {
         if self.with != engine() {
-            *self = Kernel { with: engine(), ..Default::default() };
+            *self = Kernel { with: engine(), unseen: self.unseen, ..Default::default() };
         }
     }
 
@@ -155,6 +157,7 @@ impl Kernel {
 
     pub fn rebuild(&mut self, doc: &Document, upto: Option<usize>) -> BuildOutput {
         let n = upto.unwrap_or_else(|| doc.active_len()).min(doc.features.len());
+        (self.occt.unseen, self.ours.unseen) = (self.unseen, self.unseen);
         self.built(doc, n, |k| k.rebuild(doc, upto), |k| k.rebuild(doc, upto))
     }
 

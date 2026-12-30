@@ -100,7 +100,8 @@ files. Only allow plugins you trust. What you allowed is kept in
 - `feature`: a name like `"Route"`: what it makes is a feature (see
   [Features](#features)).
 - `ribbon`: the CommandManager tab of its button. Left out, it is in the
-  **Plugins** tab (shown when a plugin has buttons), in a group of its plugin;
+  **Plugins** tab, in a group of its plugin (one whose buttons are elsewhere has one
+  button there, which goes to its tab);
   `"Features"`, `"Sketch"`, `"Surfaces"`, `"Sheet Metal"`, `"Weldments"`,
   `"Assembly"`, `"Evaluate"` or `"Render Tools"` put it after that tab's own
   buttons; `"none"` gives it no button. Any other name is a tab of the plugin's

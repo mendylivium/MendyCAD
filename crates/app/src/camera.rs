@@ -211,6 +211,16 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
 pub struct Background;
 
 
+/// This much of the window, and never anything outside it: the graphics card
+/// refuses that, and the engine then ends the program. A window without a
+/// frame is minimized to a small bar on Windows, where the view, below the
+/// ribbon, would begin outside it.
+pub fn within(window: &Window, pos: UVec2, size: UVec2) -> Viewport {
+    let whole = UVec2::new(window.physical_width(), window.physical_height()).max(UVec2::ONE);
+    let pos = pos.min(whole - 1);
+    Viewport { physical_position: pos, physical_size: size.min(whole.saturating_sub(pos)).max(UVec2::ONE), ..default() }
+}
+
 pub fn update_viewport(layout: Res<UiLayout>, window: Single<&Window, With<PrimaryWindow>>, mut cams: Query<&mut Camera, With<CadCamera>>) {
     let Ok(mut cam) = cams.single_mut() else { return };
     let sf = window.scale_factor();
@@ -219,10 +229,7 @@ pub fn update_viewport(layout: Res<UiLayout>, window: Single<&Window, With<Prima
         return;
     }
     let pos = UVec2::new((r.min.x * sf) as u32, (r.min.y * sf) as u32);
-    let mut size = UVec2::new((r.width() * sf) as u32, (r.height() * sf) as u32);
-    size.x = size.x.min(window.physical_width().saturating_sub(pos.x)).max(1);
-    size.y = size.y.min(window.physical_height().saturating_sub(pos.y)).max(1);
-    let vp = Viewport { physical_position: pos, physical_size: size, ..default() };
+    let vp = within(&window, pos, UVec2::new((r.width() * sf) as u32, (r.height() * sf) as u32));
     if cam.viewport.as_ref().map(|v| (v.physical_position, v.physical_size)) != Some((vp.physical_position, vp.physical_size)) {
         cam.viewport = Some(vp);
     }
@@ -533,6 +540,21 @@ pub fn fit_scale(lo: Vec3, hi: Vec3, rot: Quat, vp: Vec2) -> (Vec3, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_stays_in_a_small_window() {
+        let of = |w, h| {
+            let mut win = Window::default();
+            win.resolution.set_physical_resolution(w, h);
+            let v = within(&win, UVec2::new(300, 160), UVec2::new(1000, 700));
+            (v.physical_position.x, v.physical_position.y, v.physical_size.x, v.physical_size.y)
+        };
+        assert_eq!(of(1600, 1000), (300, 160, 1000, 700));
+        assert_eq!(of(1200, 800), (300, 160, 900, 640));
+        // Minimized on Windows.
+        assert_eq!(of(160, 28), (159, 27, 1, 1));
+        assert_eq!(of(0, 0), (0, 0, 1, 1));
+    }
 
     fn cam() -> CadCamera {
         let rot = StdView::Trimetric.rotation();

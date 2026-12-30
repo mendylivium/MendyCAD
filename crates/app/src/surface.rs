@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy};
 use bevy::render::view::{ExtractedWindow, SurfaceData, prepare_windows};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::PrimaryWindow;
@@ -19,8 +20,18 @@ static IN_FRONT: AtomicBool = AtomicBool::new(false);
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, |w: Query<&Window, With<PrimaryWindow>>| IN_FRONT.store(w.single().is_ok_and(|w| w.focused), Ordering::Relaxed));
+    app.insert_resource(RenderErrorHandler(fault));
     if let Some(r) = app.get_sub_app_mut(RenderApp) {
         r.add_systems(Render, renew.in_set(RenderSystems::PrepareViews).after(prepare_windows));
+    }
+}
+
+/// A frame the graphics card refused is left out. The engine would end the
+/// program, and unsaved work with it. (It is in the log already.)
+fn fault(error: &RenderError, main: &mut World, render: &mut World) -> RenderErrorPolicy {
+    match error.ty {
+        ErrorType::Validation | ErrorType::Internal => RenderErrorPolicy::Ignore,
+        _ => RenderErrorHandler::default().0(error, main, render),
     }
 }
 

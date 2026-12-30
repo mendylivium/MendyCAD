@@ -6,7 +6,6 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bevy::camera::Viewport;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::egui::{self, Color32, Stroke, vec2};
@@ -236,10 +235,7 @@ pub fn lens(nav: Res<crate::touch::TouchNav>, vi: Res<ViewInfo>, window: Single<
     let r = lens_rect(c, vi.viewport);
     let sf = window.scale_factor();
     let pos = UVec2::new((r.min.x * sf).max(0.0) as u32, (r.min.y * sf).max(0.0) as u32);
-    let mut size = UVec2::splat((LENS * sf) as u32);
-    size.x = size.x.min(window.physical_width().saturating_sub(pos.x)).max(1);
-    size.y = size.y.min(window.physical_height().saturating_sub(pos.y)).max(1);
-    cam.viewport = Some(Viewport { physical_position: pos, physical_size: size, ..default() });
+    cam.viewport = Some(crate::camera::within(&window, pos, UVec2::splat((LENS * sf) as u32)));
     cam.is_active = true;
     if let Ok(m) = main.single() {
         if *msaa != *m {

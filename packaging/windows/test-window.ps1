@@ -42,7 +42,7 @@ $env:WGPU_FORCE_FALLBACK_ADAPTER = '1'
 $log = Join-Path $env:TEMP 'window-test.txt'
 $p = Start-Process -PassThru -FilePath $Program -RedirectStandardError $log -RedirectStandardOutput "$log.out"
 $null = $p.Handle
-function Tell { Get-Content $log, "$log.out" -ErrorAction SilentlyContinue | Select-Object -Last 40; [Win]::Of($p.Id) | ForEach-Object { [Win]::About($_) } }
+function Tell { Get-Content $log, "$log.out" -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch 'CommandQueue' } | Select-Object -Last 40; [Win]::Of($p.Id) | ForEach-Object { [Win]::About($_) } }
 function Still([string]$when) {
     if ($p.HasExited) {
         Tell | Out-Host

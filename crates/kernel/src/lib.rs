@@ -201,6 +201,9 @@ pub struct Kernel {
     /// ([`Kernel::take`]).
     ready: HashMap<u64, BuildOutput>,
     times: HashMap<FeatureId, f64>,
+    /// The model is built, but not its faces, edges and mesh: nobody looks at
+    /// it, as while a part is made of many commands.
+    pub unseen: bool,
     /// Mass properties of `last`, once they were asked for.
     props: std::cell::RefCell<Option<Vec<extra::BodyProps>>>,
 }
@@ -310,6 +313,11 @@ impl Kernel {
     /// Rebuild the first `upto` features (`None` = honour rollback).
     pub fn rebuild(&mut self, doc: &Document, upto: Option<usize>) -> BuildOutput {
         let n = upto.unwrap_or_else(|| doc.active_len()).min(doc.features.len());
+        if self.unseen {
+            let mut out = self.preview(doc, n);
+            out.volume = out.bodies.iter().filter(|b| !b.surface).map(|b| b.volume).sum();
+            return out;
+        }
         let state = self.build(doc, &hashes(doc, n));
         let mut out = output_with(&state, &mut self.parts, true);
         out.times = self.times.clone();

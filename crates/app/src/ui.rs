@@ -106,8 +106,8 @@ pub fn ui_system(
     splash: Res<crate::splash::Splash>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
-    // Minimized (on Windows its size is zero then): nothing to lay out.
-    if ctx.viewport_rect().width() < 2.0 || ctx.viewport_rect().height() < 2.0 {
+    // Minimized (on Windows a small bar is left of it): nothing to lay out.
+    if ctx.viewport_rect().width() < 200.0 || ctx.viewport_rect().height() < 60.0 {
         return Ok(());
     }
     if crate::lang::follow() {
