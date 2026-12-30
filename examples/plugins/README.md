@@ -248,8 +248,8 @@ picks as above) and what the plugin kept in it (`"data"`).
 With `"edits": "assembly"` the steps change the assembly in front, again as one
 step to undo. `"model"` then has the `components`, each with its `id` (which it
 keeps), `name`, `position`, the directions its own axes point in (`x_axis`,
-`y_axis`, `z_axis`), `fixed`, `hidden`, `suppressed`, `file`, its `tag` if this
-plugin made it, and in `data` what this plugin keeps in its part.
+`y_axis`, `z_axis`), `fixed`, `hidden`, `suppressed`, `file`, `boxes` (the lowest and
+highest corner of each of its bodies, in the assembly), its `tag` if this plugin made it, and in `data` what this plugin keeps in its part.
 
 | Step | What it does |
 |------|--------------|
@@ -286,6 +286,9 @@ The plugin answers the whole feature from its `inputs` alone, each time:
 
 - the request has `"feature": {"id": 3, "name": "Route1", "new": false}`, and in `"data"` what
   the last answer kept with it (`"edit": {"steps": [...], "data": ...}`);
+- points in the open that go along with what it makes, as a valve on a pipe that was moved, are
+  given back in `"inputs"` of the `"edit"`: `{"valves": [[x, y, z]]}`, a place for each point of
+  that input. They are there when the feature is edited next;
 - give each component a `tag`. One made with the same tag and the same steps stays, one with
   other steps is made again and keeps its mates, and one that is not in the answer is removed.
   Mates the feature made are made again each time;

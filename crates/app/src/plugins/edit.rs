@@ -136,6 +136,8 @@ pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, 
         let data = data.unwrap_or(&Value::Null);
         let id = if cad.in_assembly() {
             let id = begin(cad, by, want)?;
+            let inputs = super::feature::kept(cad, id.0, want.inputs, edit);
+            let want = &Want { inputs: &inputs, ..*want };
             in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1)))?;
             id.0
         } else {
@@ -703,6 +705,14 @@ pub fn components(cad: &Cad, plugin: &str) -> Value {
             "x_axis": axis(c.pose.q * DVec3::X), "y_axis": axis(c.pose.q * DVec3::Y), "z_axis": axis(c.pose.q * DVec3::Z),
             "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "file": slot.and_then(|s| s.path.clone()),
         });
+        // Of many small bodies one box says enough.
+        let mut boxes = a.boxes_of(c.id);
+        if boxes.len() > 40 {
+            boxes = vec![boxes.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)))];
+        }
+        if !boxes.is_empty() {
+            v["boxes"] = boxes.iter().map(|b| json!([axis(b.0), axis(b.1)])).collect::<Vec<_>>().into();
+        }
         if let Some(t) = c.tag.as_ref().filter(|t| t.plugin == plugin) {
             v["tag"] = t.tag.clone().into();
             if let Some(f) = t.feature {

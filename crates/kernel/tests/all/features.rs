@@ -911,3 +911,34 @@ fn triangles_as_fine_as_asked() {
         vol(&d, was.volume + fill);
     }
 }
+
+/// The triangles of extruded splines keep to them: from one end to the other,
+/// not in fans round a point in the middle, which cut the curve off and let
+/// what is behind a thin wall show through.
+#[test]
+fn the_mesh_of_an_extruded_spline_keeps_to_it() {
+    // How far the plane of a triangle is turned from the surface at its corners, at most.
+    let turned = |o: &BuildOutput| {
+        let at = |v: &[[f32; 3]], i: u32| glam::Vec3::from(v[i as usize]).as_dvec3();
+        let tris = o.mesh.indices.chunks(3).filter_map(|t| {
+            let [p, q, r] = [0, 1, 2].map(|k| at(&o.mesh.positions, t[k]));
+            let n = (q - p).cross(r - p);
+            let long = (q - p).length_squared().max((r - p).length_squared()).max((r - q).length_squared());
+            (n.length() > 1e-3 * long).then(|| t.iter().map(|i| n.normalize().dot(at(&o.mesh.normals, *i)).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max))
+        });
+        tris.fold(0.0, f64::max)
+    };
+    let mut d = Document::new("t");
+    let mut s = Sketch::new();
+    let ids: Vec<_> = [(30., 0.), (12., 14.), (0., 34.), (-20., 18.), (-28., -6.), (-4., -14.), (16., -24.)].iter().map(|(x, y)| s.add_point(DVec2::new(*x, *y))).collect();
+    s.add_spline(ids, true, false);
+    let s = sketch(&mut d, s, PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { depth: 40., ..Default::default() } });
+    let o = build(&d);
+    assert!(turned(&o) < 0.25, "{}", turned(&o));
+    // With a hole through its side.
+    let hole = sketch(&mut d, circle(0., 20., 5.), PlaneRef::Std(StdPlane::Right));
+    d.add_feature(FeatureKind::Extrude { sketch: hole, cut: true, params: ExtrudeParams { depth: 100., end: EndCondition::MidPlane, ..Default::default() } });
+    let o = build(&d);
+    assert!(turned(&o) < 0.25, "{}", turned(&o));
+}

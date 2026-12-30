@@ -3009,6 +3009,21 @@ mod tests {
         }
         let id = cad.asm.as_ref().unwrap().a.comps[0].id;
         let up = port(&cad, "Pump", "suction")[1];
+        // How far the valve and the tee of Route1 are from the pump, and where
+        // the points of them are.
+        let beside = |cad: &Cad| -> Vec<DVec3> {
+            let a = &cad.asm.as_ref().unwrap().a;
+            let pump = DVec3::from(port(cad, "Pump", "discharge"));
+            let f = a.plugin_features.iter().find(|f| f.name == "Route1").unwrap();
+            let made = a.comps.iter().filter(|c| c.tag.as_ref().is_some_and(|t| t.feature == Some(f.id) && ["valve1", "tee1"].contains(&t.tag.as_str())));
+            let mut all: Vec<DVec3> = made.map(|c| c.pose.point(DVec3::ZERO) - pump).collect();
+            assert_eq!(all.len(), 2);
+            for k in ["valves", "tees"] {
+                all.push(serde_json::from_value::<DVec3>(f.inputs[k][0]["point"].clone()).unwrap() - pump);
+            }
+            all
+        };
+        let was = beside(&cad);
         crate::assembly::place(&mut cad, id, Some(DVec3::new(-200.0, up, 150.0)), None, None, None, None);
         crate::commands::rebuild(&mut cad, &mut k.0);
         let t = std::time::Instant::now();
@@ -3017,6 +3032,22 @@ mod tests {
             a.plugin_features.iter().filter(|f| f.command == "route").filter(|f| f.inputs["points"][0]["component"].as_str().is_some_and(|c| c.starts_with("Pump"))).all(|f| f.inputs["points"][0]["point"][2] == 150.0)
         });
         println!("followed in {} ms", t.elapsed().as_millis());
+        let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
+        assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+        let now = beside(&cad);
+        assert!(was.iter().zip(&now).all(|(a, b)| a.distance(*b) < 0.01), "{was:?} {now:?}");
+        // Changed after it: they stay there.
+        run(&mut cad, &mut k, "route", serde_json::json!({"feature": "Route1", "bolts": false}));
+        assert!(was.iter().zip(&beside(&cad)).all(|(a, b)| a.distance(*b) < 0.01), "{was:?} {:?}", beside(&cad));
+        // A tank in the way of the first solution.
+        let (mut cad, mut k) = new();
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Tank", "size": "DN50 (2 in)", "at": [[4000, 0, 0]], "turn": 180}));
+        let ends = [port(&cad, "Pump", "discharge"), port(&cad, "Tank", "outlet")];
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Tank", "size": "DN50 (2 in)", "at": [[1700, 0, 0]]}));
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": ends}));
+        println!("{said}");
+        assert!(!said.contains("Warning"), "{said}");
         let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
         assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
     }

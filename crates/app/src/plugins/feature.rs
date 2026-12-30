@@ -211,16 +211,44 @@ fn numbers(v: &Value) -> Option<DVec3> {
     (a.len() == 3).then(|| Some(DVec3::new(a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?))).flatten()
 }
 
+/// The component a pick is on, if the feature `id` does not make it itself.
+fn elsewhere<'a>(cad: &'a Cad, id: u32, v: &Value) -> Option<&'a mendy_document::assembly::Component> {
+    let c = cad.asm.as_ref().filter(|_| cad.in_assembly())?.a.comp(v["on"]["id"].as_u64()? as u32)?;
+    c.tag.as_ref().is_none_or(|t| t.feature != Some(id)).then_some(c)
+}
+
+/// The inputs to keep: where the plugin's answer has the points that went
+/// along with what it made (`"inputs"` of an `"edit"`: as many places as
+/// there are points), they are there now. Those on other components are not
+/// the plugin's to move.
+pub fn kept(cad: &Cad, id: u32, inputs: &Map<String, Value>, edit: &Value) -> Map<String, Value> {
+    let mut out = inputs.clone();
+    for (k, now) in edit["inputs"].as_object().into_iter().flatten() {
+        let (Some(Value::Array(list)), Some(now)) = (out.get_mut(k), now.as_array()) else { continue };
+        if list.len() != now.len() {
+            continue;
+        }
+        for (v, at) in list.iter_mut().zip(now) {
+            if v["point"].is_array() && numbers(at).is_some() && elsewhere(cad, id, v).is_none() {
+                v["point"] = at.clone();
+                v.as_object_mut().map(|o| o.remove("on"));
+            }
+        }
+    }
+    out
+}
+
 /// The inputs of a feature where the components they were picked on are
 /// now, and whether that is elsewhere. The corners of a path in the open go
-/// along, so that its lines keep their directions.
-pub fn anchored(cad: &Cad, cmd: &PluginCommand, inputs: &Map<String, Value>) -> (Map<String, Value>, bool) {
+/// along, so that its lines keep their directions. What is on a component the
+/// feature `id` makes itself stays: that one follows it, not it that one.
+pub fn anchored(cad: &Cad, cmd: &PluginCommand, id: u32, inputs: &Map<String, Value>) -> (Map<String, Value>, bool) {
     let mut out = inputs.clone();
     let mut moved = false;
     for i in cmd.inputs.iter().filter(|i| i.picked()) {
         let Some(Value::Array(list)) = out.get_mut(&i.id) else { continue };
         let old: Vec<Option<DVec3>> = list.iter().map(|v| numbers(&v["point"])).collect();
-        let on = |v: &Value| v["on"]["id"].as_u64().and_then(|id| cad.asm.as_ref().filter(|_| cad.in_assembly())?.a.comp(id as u32));
+        let on = |v: &Value| elsewhere(cad, id, v);
         let mut new = old.clone();
         let mut held = vec![false; list.len()];
         for (n, v) in list.iter().enumerate() {
@@ -328,7 +356,7 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
     let feature = id.and_then(|id| get(cad, id)).cloned();
     let mut values = given.unwrap_or_default();
     if let Some(f) = &feature {
-        values = f.inputs.as_object().map(|o| anchored(cad, cmd, o).0).unwrap_or_default();
+        values = f.inputs.as_object().map(|o| anchored(cad, cmd, f.id, o).0).unwrap_or_default();
     }
     for i in cmd.inputs.iter().filter(|i| !i.group()) {
         values.entry(i.id.clone()).or_insert_with(|| i.first());

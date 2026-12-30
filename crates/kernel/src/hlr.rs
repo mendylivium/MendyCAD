@@ -174,10 +174,33 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
             }
         }
     }
+    // Of a round face, its corners from left to right: the nearest one is
+    // looked for from where it would be, to both sides.
+    for (face, list) in &mut corners {
+        if !out.faces[*face].planar {
+            list.sort_unstable();
+            list.dedup();
+            list.sort_by(|a, b| at(*a).x.total_cmp(&at(*b).x));
+        }
+    }
     let normal_at = |face: usize, q: DVec3| {
         let list = corners.get(&face)?;
-        let best = list.iter().min_by(|a, b| at(**a).distance_squared(q).total_cmp(&at(**b).distance_squared(q)))?;
-        Some(norm(*best))
+        if out.faces[face].planar {
+            return list.first().map(|i| norm(*i));
+        }
+        let from = list.partition_point(|i| at(*i).x < q.x);
+        let mut best = (f64::INFINITY, None);
+        let mut nearer = |i: u32| {
+            let p = at(i);
+            let d = p.distance_squared(q);
+            if d < best.0 {
+                best = (d, Some(i));
+            }
+            (p.x - q.x).powi(2) < best.0
+        };
+        let _ = list[from..].iter().all(|i| nearer(*i));
+        let _ = list[..from].iter().rev().all(|i| nearer(*i));
+        best.1.map(norm)
     };
     let mut curves: Vec<Curve> = vec![];
     for (ei, e) in out.edges.iter().enumerate() {
@@ -202,6 +225,10 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
         let circle = if straight { None } else { circle_of(&e.fine) };
         curves.push(Curve { pts: e.fine.clone(), class: if smooth { Class::Tangent } else { Class::Edge }, straight, circle, round: None, solid: e.solid, faces });
     }
+    let mut edges_on: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, c) in curves.iter().enumerate() {
+        c.faces.iter().for_each(|f| edges_on.entry(*f).or_default().push(i));
+    }
     let mut on: Vec<usize> = silhouettes.keys().copied().collect();
     on.sort_unstable();
     for face in on {
@@ -212,8 +239,8 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
             }
             // It may run along an edge, which is drawn anyway.
             let mid = crate::polyline_mid(&pts);
-            let same = |c: &&Curve| c.class != Class::Silhouette && c.faces.contains(&face) && near_polyline(&c.pts, mid) < extent * 1e-4 && near_polyline(&c.pts, pts[0]) < extent * 1e-4;
-            if curves.iter().find(same).is_some_and(|c| c.class == Class::Edge) {
+            let same = |c: &&Curve| near_polyline(&c.pts, mid) < extent * 1e-4 && near_polyline(&c.pts, pts[0]) < extent * 1e-4;
+            if edges_on.get(&face).into_iter().flatten().map(|i| &curves[*i]).find(same).is_some_and(|c| c.class == Class::Edge) {
                 continue;
             }
             let straight = is_straight(&pts);
@@ -232,11 +259,10 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
             hi = hi.max(flat(*p));
         }
     }
-    let grid = Grid::new(&tris, lo, hi);
-    let mut seen = vec![0u32; tris.len()];
-    let mut stamp = 0u32;
-    let mut pieces: Vec<Piece> = vec![];
-    for (ci, c) in curves.iter().enumerate() {
+    let tree = Tree::new(&tris, extent * 1e-6);
+    // Long lines are taken in steps, so that each asks a small place only.
+    let step = 2.0 * (hi - lo).max_element().max(1e-9) / (tris.len() as f64).sqrt().clamp(1.0, 300.0);
+    let shown = |ci: usize, c: &Curve| -> Vec<Piece> {
         let (mut l3, mut h3) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
         for p in &c.pts {
             l3 = l3.min(*p);
@@ -255,20 +281,18 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
             .collect();
         // Along the curve: where it turns hidden or visible.
         let mut parts: Vec<(DVec2, DVec2, bool)> = vec![];
+        let mut dark: Vec<(f64, f64)> = vec![];
         for w in c.pts.windows(2) {
             let (a, b) = (flat(w[0]), flat(w[1]));
             let (za, zb) = (w[0].dot(n), w[1].dot(n));
-            let steps = (a.distance(b) / (2.0 * grid.cell)).ceil().clamp(1.0, 4096.0) as usize;
+            let steps = (a.distance(b) / step).ceil().clamp(1.0, 4096.0) as usize;
             for k in 0..steps {
                 let (s, t) = (k as f64 / steps as f64, (k + 1) as f64 / steps as f64);
                 let (p, q) = (a.lerp(b, s), a.lerp(b, t));
                 let (zp, zq) = (za + (zb - za) * s, za + (zb - za) * t);
-                stamp += 1;
-                let mut dark: Vec<(f64, f64)> = vec![];
-                grid.each(p, q, |ti| {
-                    if std::mem::replace(&mut seen[ti], stamp) == stamp {
-                        return;
-                    }
+                dark.clear();
+                let near = DVec2::splat(extent * 1e-6);
+                tree.each(p.min(q) - near, p.max(q) + near, zp.min(zq) + eps, |ti| {
                     let tri = &tris[ti];
                     let margin = if tri.solid == c.solid { own.iter().find(|o| o.0 == tri.face).map_or(eps, |o| o.1) } else { eps };
                     if let Some(r) = covered(tri, p, q, zp, zq, margin, extent * 1e-7) {
@@ -277,7 +301,7 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
                 });
                 dark.sort_by(|x, y| x.0.total_cmp(&y.0));
                 let mut pos = 0.0;
-                for (d0, d1) in dark {
+                for &(d0, d1) in &dark {
                     if d1 <= pos {
                         continue;
                     }
@@ -293,16 +317,19 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
                 }
             }
         }
+        let mut pieces: Vec<Piece> = vec![];
         for (a, b, h) in settle(parts, extent * 4e-4) {
             match pieces.last_mut() {
-                Some(Piece { hidden, pts, curve }) if *curve == ci && *hidden == h && pts.last().is_some_and(|l: &DVec2| l.distance(a) < extent * 1e-9) => pts.push(b),
+                Some(Piece { hidden, pts, .. }) if *hidden == h && pts.last().is_some_and(|l: &DVec2| l.distance(a) < extent * 1e-9) => pts.push(b),
                 _ => pieces.push(Piece { curve: ci, pts: vec![a, b], hidden: h }),
             }
         }
-    }
-    for p in &mut pieces {
-        simplify(&mut p.pts, extent * 1e-7);
-    }
+        for p in &mut pieces {
+            simplify(&mut p.pts, extent * 1e-7);
+        }
+        pieces
+    };
+    let mut pieces: Vec<Piece> = each_curve(&curves, shown).into_iter().flatten().collect();
     // A curve seen end-on is a point.
     pieces.retain(|p| p.pts.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() > extent * 1e-6);
     shaded.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -480,50 +507,118 @@ fn simplify(pts: &mut Vec<DVec2>, tol: f64) {
     *pts = out;
 }
 
-struct Grid {
-    lo: DVec2,
-    cell: f64,
-    nx: usize,
-    ny: usize,
-    cells: Vec<Vec<u32>>,
+/// What `f` gives for each curve, in their order, worked out by all cores.
+fn each_curve(curves: &[Curve], f: impl Fn(usize, &Curve) -> Vec<Piece> + Sync) -> Vec<Vec<Piece>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const PART: usize = 32;
+        let many = std::thread::available_parallelism().map_or(1, |n| n.get()).min(curves.len() / (2 * PART));
+        if many > 1 {
+            let next = AtomicUsize::new(0);
+            let work = || {
+                let mut done = vec![];
+                loop {
+                    let from = next.fetch_add(PART, Ordering::Relaxed);
+                    if from >= curves.len() {
+                        return done;
+                    }
+                    let to = (from + PART).min(curves.len());
+                    done.push((from, (from..to).map(|i| f(i, &curves[i])).collect::<Vec<_>>()));
+                }
+            };
+            let mut all = std::thread::scope(|s| {
+                let hands: Vec<_> = (0..many).map(|_| s.spawn(work)).collect();
+                hands.into_iter().flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect::<Vec<_>>()
+            });
+            all.sort_unstable_by_key(|p| p.0);
+            return all.into_iter().flat_map(|p| p.1).collect();
+        }
+    }
+    curves.iter().enumerate().map(|(i, c)| f(i, c)).collect()
 }
 
-impl Grid {
-    fn new(tris: &[Tri], lo: DVec2, hi: DVec2) -> Grid {
-        let size = (hi - lo).max(DVec2::splat(1e-9));
-        let n = ((tris.len() as f64).sqrt()).clamp(1.0, 300.0);
-        let cell = (size.max_element() / n).max(1e-9);
-        let nx = ((size.x / cell).ceil() as usize).clamp(1, 301);
-        let ny = ((size.y / cell).ceil() as usize).clamp(1, 301);
-        let mut g = Grid { lo, cell, nx, ny, cells: vec![vec![]; nx * ny] };
-        for (i, t) in tris.iter().enumerate() {
-            let a = t.p[0].min(t.p[1]).min(t.p[2]);
-            let b = t.p[0].max(t.p[1]).max(t.p[2]);
-            let (x0, y0) = g.index(a);
-            let (x1, y1) = g.index(b);
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    g.cells[y * nx + x].push(i as u32);
-                }
-            }
+/// The triangles in boxes within boxes, to find those before a line at once,
+/// also where a small part of the sheet has most of them.
+struct Tree {
+    nodes: Vec<Node>,
+    order: Vec<u32>,
+}
+
+struct Node {
+    lo: DVec2,
+    hi: DVec2,
+    /// The nearest to the viewer that any of it is.
+    top: f64,
+    /// Of a leaf: its first triangle and how many; otherwise the second of
+    /// its two nodes, the first comes right after it, and 0.
+    at: u32,
+    count: u32,
+}
+
+impl Tree {
+    fn new(tris: &[Tri], near: f64) -> Tree {
+        let boxes: Vec<(DVec2, DVec2, f64)> = tris
+            .iter()
+            .map(|t| {
+                let top = t.p.iter().map(|p| t.z + t.slope.dot(*p - t.p[0])).fold(f64::NEG_INFINITY, f64::max);
+                // (A little beyond its sides, as lines are taken to be on it.)
+                let top = top + t.slope.length() * near;
+                (t.p[0].min(t.p[1]).min(t.p[2]), t.p[0].max(t.p[1]).max(t.p[2]), top)
+            })
+            .collect();
+        let mut tree = Tree { nodes: vec![], order: (0..tris.len() as u32).collect() };
+        if !tris.is_empty() {
+            tree.split(&boxes, 0, tris.len());
         }
-        g
+        tree
     }
 
-    fn index(&self, p: DVec2) -> (usize, usize) {
-        let q = (p - self.lo) / self.cell;
-        ((q.x.max(0.0) as usize).min(self.nx - 1), (q.y.max(0.0) as usize).min(self.ny - 1))
+    fn split(&mut self, boxes: &[(DVec2, DVec2, f64)], from: usize, to: usize) {
+        let middle = |i: &u32| (boxes[*i as usize].0 + boxes[*i as usize].1) * 0.5;
+        let mut node = Node { lo: DVec2::INFINITY, hi: DVec2::NEG_INFINITY, top: f64::NEG_INFINITY, at: from as u32, count: (to - from) as u32 };
+        let (mut a, mut b) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+        for i in &self.order[from..to] {
+            let x = &boxes[*i as usize];
+            (node.lo, node.hi, node.top) = (node.lo.min(x.0), node.hi.max(x.1), node.top.max(x.2));
+            (a, b) = (a.min(middle(i)), b.max(middle(i)));
+        }
+        let me = self.nodes.len();
+        self.nodes.push(node);
+        if to - from <= 6 {
+            return;
+        }
+        let half = (from + to) / 2;
+        let across = b.x - a.x > b.y - a.y;
+        self.order[from..to].select_nth_unstable_by(half - from, |i, j| {
+            let (p, q) = (middle(i), middle(j));
+            if across { p.x.total_cmp(&q.x) } else { p.y.total_cmp(&q.y) }
+        });
+        self.split(boxes, from, half);
+        (self.nodes[me].at, self.nodes[me].count) = (self.nodes.len() as u32, 0);
+        self.split(boxes, half, to);
     }
 
-    /// The triangles near a segment, possibly several times.
-    fn each(&self, a: DVec2, b: DVec2, mut f: impl FnMut(usize)) {
-        let (x0, y0) = self.index(a.min(b));
-        let (x1, y1) = self.index(a.max(b));
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                for i in &self.cells[y * self.nx + x] {
-                    f(*i as usize);
-                }
+    /// The triangles that may be before something in this box as deep as `z`.
+    fn each(&self, lo: DVec2, hi: DVec2, z: f64, mut f: impl FnMut(usize)) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        // It is halved each time: never deeper than this.
+        let mut stack = [0u32; 64];
+        let mut left = 1;
+        while left > 0 {
+            left -= 1;
+            let k = stack[left] as usize;
+            let n = &self.nodes[k];
+            if n.top < z || n.lo.x > hi.x || n.lo.y > hi.y || n.hi.x < lo.x || n.hi.y < lo.y {
+                continue;
+            }
+            if n.count > 0 {
+                self.order[n.at as usize..(n.at + n.count) as usize].iter().for_each(|i| f(*i as usize));
+            } else {
+                (stack[left], stack[left + 1]) = (n.at, k as u32 + 1);
+                left += 2;
             }
         }
     }

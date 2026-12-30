@@ -2479,6 +2479,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// How long a drawing of the assembly MENDY_FILE takes, step by step.
+    #[test]
+    #[ignore]
+    fn time_a_drawing() {
+        let Ok(file) = std::env::var("MENDY_FILE") else { return };
+        let mut ai = Ai::new();
+        let start = std::time::Instant::now();
+        let mut step = |ai: &mut Ai, tool: &str, args: Value| {
+            let t = std::time::Instant::now();
+            let r = ai.raw(tool, args.clone());
+            let made = t.elapsed().as_millis();
+            if ai.0.in_drawing {
+                // All that is shown, laid out.
+                ai.ok("export", json!({ "path": std::env::temp_dir().join("timed.pdf"), "overwrite": true }));
+            }
+            print!("{made:>7} +");
+            println!("{:>7} ms  {tool} {args} {}", t.elapsed().as_millis(), if r["isError"] == true { r["content"][0]["text"].to_string() } else { String::new() });
+        };
+        step(&mut ai, "open_document", json!({ "path": file }));
+        step(&mut ai, "make_drawing", json!({ "bill_of_materials": true, "paper": "A2" }));
+        let views: Vec<String> = ai.0.drawing.as_ref().unwrap().d.sheet().views.iter().map(|v| v.name.clone()).collect();
+        println!("{views:?}");
+        step(&mut ai, "drawing_view", json!({ "kind": "isometric", "at": [450, 300], "style": "hidden_visible" }));
+        step(&mut ai, "drawing_view", json!({ "kind": "exploded", "at": [450, 200], "explode": 1.0 }));
+        step(&mut ai, "drawing_view", json!({ "kind": "section", "parent": views[0], "through": [0, 0, 0], "cut": "vertical", "at": [300, 100] }));
+        step(&mut ai, "drawing_view", json!({ "kind": "detail", "parent": views[0], "center": [0, 100, 0], "radius": 100, "at": [350, 100] }));
+        println!("{:>7} ms in all", start.elapsed().as_millis());
+    }
+
     #[test]
     fn skill_sheetmetal_example() {
         let dir = scratch("sheetmetal");

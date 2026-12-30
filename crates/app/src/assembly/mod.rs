@@ -795,6 +795,23 @@ impl Asm {
         }
     }
 
+    /// The box round each body of a component, along the assembly's axes and
+    /// where it is now. (By its mesh, which is tight also where it is turned.)
+    pub fn boxes_of(&self, comp: u32) -> Vec<(DVec3, DVec3)> {
+        let Some(c) = self.a.comp(comp).filter(|c| !c.suppressed) else { return vec![] };
+        let Some(out) = self.shape(c.part) else { return vec![] };
+        let mut all = vec![(DVec3::INFINITY, DVec3::NEG_INFINITY); out.bodies.len()];
+        for (t, f) in out.mesh.indices.chunks_exact(3).zip(&out.mesh.tri_face) {
+            let Some(b) = out.faces.get(*f).and_then(|f| all.get_mut(f.solid)) else { continue };
+            for i in t {
+                let p = c.pose.point(DVec3::from(out.mesh.positions[*i as usize].map(f64::from)));
+                *b = (b.0.min(p), b.1.max(p));
+            }
+        }
+        all.retain(|b| b.0.is_finite() && b.1.is_finite());
+        all
+    }
+
     fn middle(&self, comp: u32) -> DVec3 {
         let b = self.a.comp(comp).and_then(|c| self.shape(c.part)).and_then(|o| o.bbox);
         b.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0)

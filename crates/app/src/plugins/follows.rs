@@ -146,7 +146,7 @@ fn again(s: &mut State, cad: &mut Cad, kernel: &mut KernelRes) {
     let mut next = None;
     for f in a.a.plugin_features.iter().filter(|f| !f.suppressed) {
         let (Some((plugin, cmd)), Some(inputs)) = (super::feature::command_of(f), f.inputs.as_object()) else { continue };
-        let (now, moved) = super::feature::anchored(cad, &cmd, inputs);
+        let (now, moved) = super::feature::anchored(cad, &cmd, f.id, inputs);
         if moved && super::grants::granted(&plugin) && s.failed.get(&f.id) != Some(&now) {
             next = Some((f.id, plugin, cmd, now));
             break;
@@ -206,7 +206,7 @@ fn answer(s: &mut State, cad: &mut Cad, kernel: &mut KernelRes) {
     if let Some((id, inputs)) = run.feature {
         let _ = std::fs::remove_dir_all(&run.work);
         // Moved again meanwhile, or gone: seen at the next look.
-        let still = super::feature::get(cad, id).and_then(|f| f.inputs.as_object()).is_some_and(|o| super::feature::anchored(cad, &run.cmd, o).0 == inputs);
+        let still = super::feature::get(cad, id).and_then(|f| f.inputs.as_object()).is_some_and(|o| super::feature::anchored(cad, &run.cmd, id, o).0 == inputs);
         if !still {
             return;
         }

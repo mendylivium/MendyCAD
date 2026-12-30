@@ -95,6 +95,12 @@
 // --- Mesh, classification, mass / surface properties ---
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshTools_Parameters.hxx>
+#include <BRepMesh_Context.hxx>
+#include <BRepMesh_DefaultRangeSplitter.hxx>
+#include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
+#include <BRepMesh_DelaunayNodeInsertionMeshAlgo.hxx>
+#include <BRepMesh_FaceDiscret.hxx>
+#include <BRepMesh_MeshAlgoFactory.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <BRepTools.hxx>
@@ -830,9 +836,67 @@ static int wires_of(const TopoDS_Face& face) {
     return n;
 }
 
-// Extruded faces are straight one way, so that their edges give the triangles.
-// Looking for places inside that are off takes seconds where splines are
-// extruded: that is done for the other faces, which are meshed first.
+// The parameters of an extruded face for its triangulation: along the
+// extrusion they count for little, so that each triangle spans as little of
+// the curve as its points allow, as the rungs of a ladder. No points inside.
+class LadderRange : public BRepMesh_DefaultRangeSplitter {
+protected:
+    void computeDelta(const double lengthU, const double lengthV) override {
+        BRepMesh_DefaultRangeSplitter::computeDelta(lengthU, lengthV);
+        const double u = GetRangeU().second - GetRangeU().first, v = GetRangeV().second - GetRangeV().first;
+        if (u > 0.0 && v > 0.0) {
+            myDelta.first = u;
+            myDelta.second = 20.0 * v;
+        }
+    }
+};
+
+class LadderFactory : public BRepMesh_MeshAlgoFactory {
+public:
+    Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType type, const IMeshTools_Parameters& p) const override {
+        if (type == GeomAbs_SurfaceOfExtrusion) return new BRepMesh_DelaunayNodeInsertionMeshAlgo<LadderRange, BRepMesh_DelaunayBaseMeshAlgo>();
+        return BRepMesh_MeshAlgoFactory::GetAlgo(type, p);
+    }
+};
+
+// Whether a triangle leaves the face: its plane is turned from the surface at
+// a corner by more than a piece of the curve between two points may be.
+static bool strays(const TopoDS_Face& face, double angular) {
+    TopLoc_Location at;
+    const Handle(Poly_Triangulation)& t = BRep_Tool::Triangulation(face, at);
+    if (t.IsNull() || !t->HasUVNodes()) return true;
+    const BRepAdaptor_Surface surface(face, false);
+    std::vector<gp_Dir> normals;
+    normals.reserve(t->NbNodes());
+    for (int i = 1; i <= t->NbNodes(); ++i) {
+        const gp_Pnt2d uv = t->UVNode(i);
+        gp_Pnt p;
+        gp_Vec u, v;
+        surface.D1(uv.X(), uv.Y(), p, u, v);
+        const gp_Vec n = u.Crossed(v);
+        if (n.SquareMagnitude() < 1e-20) return true;
+        normals.push_back(gp_Dir(n));
+    }
+    const double least = std::cos(std::min(std::max(angular, 0.1) * 1.2, 1.5));
+    for (int k = 1; k <= t->NbTriangles(); ++k) {
+        int n[3];
+        t->Triangle(k).Get(n[0], n[1], n[2]);
+        const gp_Pnt a = t->Node(n[0]).Transformed(at), b = t->Node(n[1]).Transformed(at), c = t->Node(n[2]).Transformed(at);
+        const gp_Vec ab(a, b), ac(a, c), bc(b, c);
+        const gp_Vec m = ab.Crossed(ac);
+        // (A sliver has no plane to speak of.)
+        const double longest = std::max(ab.SquareMagnitude(), std::max(ac.SquareMagnitude(), bc.SquareMagnitude()));
+        if (m.Magnitude() < 1e-4 * longest) continue;
+        const gp_Dir plane(m);
+        for (int i : n) if (std::abs(plane.Dot(normals[i - 1])) < least) return true;
+    }
+    return false;
+}
+
+// Extruded faces are straight one way, so that their edges give the triangles
+// (LadderRange). Looking for places inside that are off takes seconds where
+// splines are extruded: that is done for the other faces, which are meshed
+// first, and for an extruded one whose triangles stray from it.
 // Flat faces with many holes come last, by a triangulation that sweeps over
 // the points: adding them one by one takes seconds with 400 holes.
 bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool relative, bool parallel) {
@@ -869,7 +933,23 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
         q.ControlSurfaceDeflection = false;
         q.DeflectionInterior = linear * 1000.0;
         q.AngleInterior = 1.5;
-        if (!BRepMesh_IncrementalMesh(straight, q).IsDone()) return false;
+        BRepMesh_IncrementalMesh ladder;
+        ladder.SetShape(straight);
+        ladder.ChangeParameters() = q;
+        Handle(IMeshTools_Context) with = new BRepMesh_Context(q.MeshAlgo);
+        with->SetFaceDiscret(new BRepMesh_FaceDiscret(new LadderFactory));
+        ladder.Perform(with);
+        TopoDS_Compound off;
+        builder.MakeCompound(off);
+        bool again = false;
+        for (TopExp_Explorer x(straight, TopAbs_FACE); x.More(); x.Next()) {
+            const TopoDS_Face& face = TopoDS::Face(x.Current());
+            if (!strays(face, angular)) continue;
+            BRepTools::Clean(face);
+            builder.Add(off, face);
+            again = true;
+        }
+        if (again && !BRepMesh_IncrementalMesh(off, p).IsDone()) return false;
     }
     if (!holes) return true;
     IMeshTools_Parameters q = p;
