@@ -179,7 +179,7 @@ fn serve_client(stream: TcpStream, round: u64, wake: &Mutex<Option<Wake>>) -> st
         if let Some(w) = &*wake.lock().unwrap_or_else(|e| e.into_inner()) {
             let _ = w.send_event(WinitUserEvent::WakeUp);
         }
-        let answer = rx.recv_timeout(Duration::from_secs(180)).unwrap_or_else(|_| failure("Mendy CAD did not answer in time. A dialog may be open in it."));
+        let answer = rx.recv_timeout(Duration::from_secs(320)).unwrap_or_else(|_| failure("Mendy CAD did not answer in time. A dialog may be open in it."));
         // At once: pictures are large.
         out.write_all(format!("{answer}\n").as_bytes())?;
     }
@@ -313,25 +313,64 @@ fn serve(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, proxy: Option<
     if cad.lent {
         return;
     }
+    // A plugin that takes long for one: the others wait for it, the window
+    // does not.
+    if let Some(answer) = AWAITED.with(|a| a.borrow().is_some().then(|| crate::plugins::tools::later(&mut cad, &mut kernel.0))) {
+        redraw.write(bevy::window::RequestRedraw);
+        if let Some(r) = answer
+            && let Some((reply, tool, before)) = AWAITED.with(|a| a.borrow_mut().take())
+        {
+            let _ = reply.send(settle(&mut cad, &mut kernel.0, &tool, before, r));
+        }
+        return;
+    }
     if let Some(call) = crate::ai::next_call() {
-        let answer = perform(&mut cad, &mut kernel.0, &call.name, &call.args);
-        let _ = call.reply.send(answer);
+        serve_one(&mut cad, &mut kernel.0, &call.name, &call.args, call.reply);
         redraw.write(bevy::window::RequestRedraw);
         return;
     }
     // Nobody waits while something is running.
     let Some(r) = server().queue.pop_front() else { return };
-    let answer = perform(&mut cad, &mut kernel.0, &r.tool, &r.args);
-    {
-        let mut s = server();
-        s.last = Some((r.tool.replace('_', " "), Instant::now()));
-    }
-    let _ = r.reply.send(answer);
+    server().last = Some((r.tool.replace('_', " "), Instant::now()));
+    serve_one(&mut cad, &mut kernel.0, &r.tool, &r.args, r.reply);
     redraw.write(bevy::window::RequestRedraw);
+}
+
+thread_local! {
+    /// Who waits for the plugin that is at work, for which tool, and how the
+    /// document was before.
+    static AWAITED: std::cell::RefCell<Option<(Sender<Value>, String, Before)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run a tool and answer, or note who is to be answered later.
+fn serve_one(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value, reply: Sender<Value>) {
+    crate::plugins::tools::may_wait(tool != "batch");
+    let r = attempt(cad, kernel, tool, args);
+    crate::plugins::tools::may_wait(false);
+    match r {
+        Ok(answer) => drop(reply.send(answer)),
+        Err(before) => AWAITED.with(|a| *a.borrow_mut() = Some((reply, tool.to_string(), before))),
+    }
+}
+
+/// The document before a tool, to go back to.
+struct Before {
+    doc: mendy_document::Document,
+    undo: usize,
+    dirty: bool,
+    asm: Option<mendy_document::assembly::Assembly>,
+    asm_undo: usize,
+    name: Option<PathBuf>,
 }
 
 /// Run a tool. If it fails, the document is as it was.
 pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value) -> Value {
+    attempt(cad, kernel, tool, args).unwrap_or_else(|_| failure("It is still being worked on."))
+}
+
+/// The same. Err: a plugin is still at work on it (`plugins::tools::later`),
+/// and `settle` ends it.
+fn attempt(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value) -> Result<Value, Before> {
     // Some put what should be an object or a list into quotes.
     let mut args = args.clone();
     for (k, v) in args.as_object_mut().into_iter().flatten() {
@@ -343,12 +382,21 @@ pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, arg
     let args = &args;
     // This must not touch what the user is in the middle of.
     if let Some(e) = tools::blocked(cad, tool) {
-        return failure(e);
+        return Ok(failure(e));
     }
     let (doc, undo, dirty) = (cad.doc.clone(), cad.undo.len(), cad.dirty_file);
     let (asm, asm_undo) = cad.asm.as_ref().map_or((None, 0), |a| (Some(a.a.clone()), a.undo_len()));
-    let name = cad.path.clone();
+    let before = Before { doc, undo, dirty, asm, asm_undo, name: cad.path.clone() };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(cad, kernel, tool, args))).unwrap_or_else(|_| Err("This is something Mendy CAD cannot do (internal error). Nothing was changed.".into()));
+    if result.as_ref().is_err_and(|e| e == crate::plugins::tools::LATER) {
+        return Err(before);
+    }
+    Ok(settle(cad, kernel, tool, before, result))
+}
+
+/// The answer; what failed is undone.
+fn settle(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, before: Before, result: Result<Value, String>) -> Value {
+    let Before { doc, undo, dirty, asm, asm_undo, name } = before;
     match result {
         Ok(mut v) => {
             note_selection(cad, tool, &mut v);

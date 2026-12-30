@@ -12,6 +12,84 @@ use crate::state::Cad;
 
 /// How long the AI waits for a plugin.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+/// This long the window waits with it; then it goes on drawing, and looks
+/// again in each frame (`later`).
+const SOON: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Instead of an answer, where `may_wait` allows it: ask `later` for it.
+pub const LATER: &str = "(later)";
+
+/// A plugin that is still working for the AI.
+struct Waiting {
+    running: super::Running,
+    title: String,
+    start: std::time::Instant,
+    /// Cancel in the window that shows it.
+    watch: mendy_kernel::import::Watch,
+    /// The document it works on.
+    doc: Front,
+    rest: Rest,
+}
+
+/// What is needed to go on with its answer.
+struct Rest {
+    plugin: Plugin,
+    cmd: PluginCommand,
+    feature: Option<u32>,
+    inputs: Map<String, Value>,
+}
+
+type Front = (Option<std::path::PathBuf>, String, bool);
+
+fn front(cad: &Cad) -> Front {
+    (cad.path.clone(), cad.asm.as_ref().filter(|_| cad.in_assembly()).map_or(&cad.doc.name, |a| &a.a.name).clone(), cad.in_assembly())
+}
+
+thread_local! {
+    static WAITING: std::cell::RefCell<Option<Waiting>> = const { std::cell::RefCell::new(None) };
+    static MAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a plugin that takes long may be answered `LATER`: not within a
+/// batch, whose next steps build on it.
+pub fn may_wait(yes: bool) {
+    MAY.set(yes);
+}
+
+/// The answer of the plugin that is waited for, when it is there.
+pub fn later(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel) -> Option<Result<Value, String>> {
+    let w = WAITING.with(|w| w.borrow_mut().take())?;
+    // (The window that shows it is no reason to leave its questions.)
+    let shown = cad.loading.take();
+    w.running.pump(cad, kernel);
+    let said = w.running.said();
+    if w.watch.stopped() {
+        w.running.cancel();
+        return Some(Err(format!("The user stopped {}. Nothing was changed.", w.title)));
+    }
+    if let Some(done) = said.done {
+        if front(cad) != w.doc {
+            return Some(Err(format!("Another document is in front than when {} started. Nothing was changed.", w.title)));
+        }
+        return Some(finish(cad, kernel, w.rest, done));
+    }
+    if w.start.elapsed() > WAIT {
+        w.running.cancel();
+        return Some(Err(too_long(&w.title)));
+    }
+    let step = match (said.message.is_empty(), said.progress) {
+        (false, _) => said.message,
+        (true, Some(p)) => format!("{:.0} %", p.clamp(0.0, 1.0) * 100.0),
+        _ => "Asked for by the AI.".into(),
+    };
+    cad.loading = Some(shown.map(|l| crate::state::Loading { step: if w.watch.stopped() { l.step.clone() } else { step.clone() }, ..l }).unwrap_or_else(|| crate::state::Loading { title: w.title.clone(), step, since: Some(bevy::platform::time::Instant::now()), watch: Some(w.watch.clone()), ..Default::default() }));
+    WAITING.with(|x| *x.borrow_mut() = Some(w));
+    None
+}
+
+fn too_long(title: &str) -> String {
+    format!("{title} did not answer in {} minutes and was stopped.", WAIT.as_secs() / 60)
+}
 
 fn slug(s: &str) -> String {
     let t: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
@@ -224,7 +302,7 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
     if crate::platform::WEB {
         return Err("Plugins run only in the desktop program.".into());
     }
-    if super::busy() || super::feature::open() {
+    if super::busy() || super::feature::open() || WAITING.with(|w| w.borrow().is_some()) {
         return Err("Another plugin is running in the window. Try again when it is done.".into());
     }
     let format = cmd.format()?;
@@ -266,23 +344,29 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
     request["ai"] = true.into();
     let running = super::start_asking(plugin, &request, &work, cmd.asks)?;
     let start = std::time::Instant::now();
-    let said = loop {
+    let rest = Rest { plugin: plugin.clone(), cmd: cmd.clone(), feature, inputs };
+    loop {
         running.pump(cad, kernel);
-        let s = running.said();
-        if s.done.is_some() {
-            break s;
+        if let Some(done) = running.said().done {
+            return finish(cad, kernel, rest, done);
+        }
+        if start.elapsed() > SOON && MAY.get() {
+            let w = Waiting { running, title: format!("{} ({})", cmd.title, plugin.manifest.name), start, watch: Default::default(), doc: front(cad), rest };
+            WAITING.with(|x| *x.borrow_mut() = Some(w));
+            return Err(LATER.into());
         }
         if start.elapsed() > WAIT {
             running.cancel();
-            return Err(format!("{} did not answer in {} minutes and was stopped.", cmd.title, WAIT.as_secs() / 60));
+            return Err(too_long(&cmd.title));
         }
-        std::thread::sleep(std::time::Duration::from_millis(15));
-    };
-    let done = match said.done {
-        Some(Ok(d)) => d,
-        Some(Err(e)) => return Err(format!("{}: {e}", cmd.title)),
-        None => unreachable!(),
-    };
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// What it answered, done to the model and told.
+fn finish(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, rest: Rest, done: Result<super::Done, String>) -> Result<Value, String> {
+    let Rest { plugin, cmd, feature, inputs } = rest;
+    let done = done.map_err(|e| format!("{}: {e}", cmd.title))?;
     let mut reply = json!({"plugin": plugin.manifest.name, "command": cmd.title});
     if !done.message.is_empty() {
         reply["message"] = done.message.clone().into();
@@ -394,5 +478,47 @@ mod tests {
         assert!(run(&mut cad, &mut k, &kit, &round, &json!({})).unwrap_err().starts_with("Give edges"));
         assert!(run(&mut cad, &mut k, &kit, &round, &json!({"size": 3, "edges": [[0, 0, 5]]})).unwrap_err().contains("not one of its inputs"));
         assert_eq!(cad.doc.features.len(), features + 1);
+    }
+
+    /// A slow plugin: the window goes on, and its answer comes later.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_plugin_does_not_hold_the_window() {
+        let dir = super::super::work_dir().unwrap();
+        let make = |secs: &str| {
+            let mut p = plugin();
+            p.dir = dir.clone();
+            p.manifest.run = vec!["sh".into(), "-c".into(), format!("read x; sleep {secs}; echo '{{\"ok\": true, \"message\": \"made it\"}}'")];
+            p
+        };
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = mendy_kernel::Kernel::new();
+        let slow = make("0.9");
+        let mut cmd = slow.manifest.commands[0].clone();
+        cmd.inputs.retain(|i| !i.picked());
+        may_wait(true);
+        let t = std::time::Instant::now();
+        assert_eq!(run(&mut cad, &mut k, &slow, &cmd, &json!({})).unwrap_err(), LATER);
+        assert!(t.elapsed().as_millis() < 800, "{:?}", t.elapsed());
+        // One at a time; and it is shown.
+        assert!(run(&mut cad, &mut k, &slow, &cmd, &json!({})).unwrap_err().contains("Another plugin"));
+        assert!(later(&mut cad, &mut k).is_none() && cad.loading.is_some());
+        let r = loop {
+            match later(&mut cad, &mut k) {
+                Some(r) => break r.unwrap(),
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        assert!(r.to_string().contains("made it") && cad.loading.is_none() && later(&mut cad, &mut k).is_none());
+        // Cancel.
+        let long = make("30");
+        assert_eq!(run(&mut cad, &mut k, &long, &cmd, &json!({})).unwrap_err(), LATER);
+        assert!(later(&mut cad, &mut k).is_none());
+        cad.loading.as_ref().unwrap().watch.as_ref().unwrap().stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(later(&mut cad, &mut k).unwrap().unwrap_err().contains("stopped") && cad.loading.is_none());
+        // Where it may not wait, the answer comes at once.
+        may_wait(false);
+        assert!(run(&mut cad, &mut k, &slow, &cmd, &json!({})).unwrap().to_string().contains("made it"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -762,7 +762,7 @@ fn run(way: &api::Way, round: u64, name: &str, mut args: Value) -> Result<Value,
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => break v,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("Stopped.".into()),
-            Err(_) if began.elapsed() > Duration::from_secs(180) => break error("Mendy CAD did not answer in time. A dialog may be open in it."),
+            Err(_) if began.elapsed() > Duration::from_secs(320) => break error("Mendy CAD did not answer in time. A dialog may be open in it."),
             Err(_) => drop(current(round)?),
         }
     };

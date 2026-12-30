@@ -3086,6 +3086,39 @@ mod tests {
         assert!(!said.contains("Warning"), "{said}");
         let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
         assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+        // A click anywhere on a part takes its best free port, and that one
+        // goes along when the part is moved.
+        let (mut cad, mut k) = new();
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Tank", "size": "DN50 (2 in)", "at": [[1900, 0, 700]], "turn": 180}));
+        let tank = cad.asm.as_ref().unwrap().a.comps.iter().find(|c| cad.asm.as_ref().unwrap().a.comp_name(c.id).starts_with("Tank")).unwrap().id;
+        let on = |cad: &Cad, comp: &str| {
+            let a = cad.asm.as_ref().unwrap();
+            let far = |f: usize| mcp::point_on_face(cad, f).filter(|p| edit::ports(&a.a, a.a.comps.iter().find(|c| a.a.comp_name(c.id).starts_with(comp)).unwrap()).iter().all(|q| p.distance(DVec3::from_array(q.at)) > 60.0));
+            (0..cad.out.faces.len()).filter(|f| a.comp_of(&crate::state::Sel::Face(*f)).is_some_and(|c| a.a.comp_name(c).starts_with(comp))).find_map(far).unwrap().to_array()
+        };
+        let (p, q) = (on(&cad, "Pump"), on(&cad, "Tank"));
+        for _ in 0..2 {
+            let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": [p, q]}));
+            println!("{said}");
+            assert!(said.contains("The start is on the port") && said.contains("The end is on the port") && !said.contains("Warning"), "{said}");
+        }
+        let ends = |cad: &Cad| cad.asm.as_ref().unwrap().a.plugin_features.iter().filter(|f| f.command == "route").map(|f| f.data["ends"].clone()).collect::<Vec<_>>();
+        let was = ends(&cad);
+        assert!(was.len() == 2 && was[0][0]["port"] != was[1][0]["port"] && was[0][1]["port"] != was[1][1]["port"], "{was:?}");
+        let at = port(&cad, "Tank", was[0][1]["port"].as_str().unwrap());
+        let up = cad.asm.as_ref().unwrap().a.comp(tank).unwrap().pose.t;
+        crate::assembly::place(&mut cad, tank, Some(up + DVec3::new(400.0, 0.0, 200.0)), None, None, None, None);
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let to = DVec3::from_array(at) + DVec3::new(400.0, 0.0, 200.0);
+        until(&mut cad, &mut k, |cad| {
+            let f = cad.asm.as_ref().unwrap().a.plugin_features.iter().find(|f| f.name == "Route1").unwrap();
+            f.data["path"].as_array().and_then(|p| serde_json::from_value::<DVec3>(p.last()?.clone()).ok()).is_some_and(|p| p.distance(to) < 0.01)
+        });
+        assert_eq!(ends(&cad)[0][1]["port"], was[0][1]["port"]);
+        let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
+        println!("{said}");
+        assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
     }
 
     /// The program goes on, frame by frame, until this is so.
