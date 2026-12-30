@@ -22,6 +22,11 @@ Create a project from this repository, with these settings:
 
 The version on the page comes from `Cargo.toml` at the top of the repository.
 
+## Pages
+
+`index.html` is the first page, `plugins/index.html` the one of the plugins (`/plugins/`).
+The texts of both are in `src/data.js`.
+
 ## Pictures and videos
 
 They are in `public/media`, recorded in the program itself. The texts beside

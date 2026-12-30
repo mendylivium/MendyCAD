@@ -9,6 +9,40 @@ export const WEB_APP = '/app/'
 export const KOFI = 'https://ko-fi.com/mendyliv'
 export const VERSION = __VERSION__
 
+export const PLUGINS = 'https://github.com/mendylivium/mendycad-plugins'
+
+// The page of the plugins (plugins/index.html); piping comes first there.
+export const piping = [
+  ['Click two ports', 'Pick a port of the pump and one of the tank. Auto Route finds a square way between them, round what stands in between, and Solution shows the other ways there are.'],
+  ['It follows the equipment', 'A route is a feature in the tree. Move the pump, and the pipes, elbows, flanges and valves come along. Any size can be changed later.'],
+  ['Valves and tees on the pipe', 'Click where they go: the pipe is cut for them, and they keep their place when the route changes. A tee is a port to start the next route from.'],
+  ['Bolted together', 'Each joint of two flanges gets its bolts, washers and nuts, in the right size and number, counted in the bill of materials.'],
+  ['A library to drag from', 'Flanges, valves, tees, reducers, elbows, caps, pumps and tanks. Drop one on a port and it takes the size of the port.'],
+  ['Ready for the shop', 'The cut list gives the length and mass of each pipe, with stock lengths and weld gaps taken into account. Check Routes finds pipes that run into something.'],
+]
+export const pipingFacts = [
+  ['Steel', 'DN15 to DN200 (1/2 to 8 in): EN 10220 with PN16 flanges, or ASME B36.10 Schedule 40 and 80 with Class 150'],
+  ['Plastic', 'Glued PVC-U in PN10 and PN16, with sockets, union ball valves and flange adapters'],
+  ['Elbows', '90° and 45°, long or short radius, or a radius of your own'],
+  ['AI', 'The AI assistant can lay the routes too'],
+]
+export const plugins = [
+  {
+    id: 'gears',
+    title: 'Gear Generator',
+    note: 'Comes with Mendy CAD',
+    text: 'Spur, helical, herringbone and internal gears, racks, straight bevel gears, worms and worm wheels, with true involute teeth. Choose the module, the teeth, the face width and the bore; the gear is made as a part with its features, so it can be changed like any other.',
+    alt: 'A helical gear made by the Gear Generator',
+  },
+  {
+    id: 'keychain',
+    title: 'Keychain Generator',
+    note: 'From the catalog',
+    text: 'Name keychains to 3D print. Type a name and pick a font: the letters stand on a base that follows them, in one piece, with a key ring and a border. The base and the letters are separate bodies, each in its own color.',
+    alt: 'A two-color name keychain made by the Keychain Generator',
+  },
+]
+
 // In the order of a real part: each is a row of the feature tree.
 export const clips = [
   { id: 'sketch', row: 'Sketch1', title: 'Draw it, then dimension it', text: 'Lines, arcs, splines, slots and text, held together by relations. Geometry turns from blue to black as it becomes fully defined.' },
@@ -54,6 +88,7 @@ export const areas = [
   ['Render', 'Photo-real pictures of parts and assemblies, traced on your own computer and denoised, with shadows and reflections on the floor; saved as PNG'],
   ['Working', 'Several documents open in tabs, named views, a selection filter, loops and tangent chains in one pick; unsaved work is kept and offered again after a crash'],
   ['Units', 'MMGS, CGS, MKS, IPS or custom for each document; type 1in, 3/8" or 2.5cm anywhere'],
+  ['Plugins', 'Piping, gears and name keychains; installed from a catalog in the program, with their own tabs, features and part libraries. A plugin can be written in any language'],
   ['AI', 'A chat that builds in the open model, through Claude Code, Codex, Gemini CLI or another agent you have, your own API key, or a local model. Each step shows as it is done, every answer can be undone, chats are kept, and another assistant takes over if one fails. A built-in MCP server for other AI programs, off until you allow it'],
   ['Open', 'STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch'],
   ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; PDF and DXF of drawings; videos of motion studies; renders as PNG'],

@@ -3,7 +3,10 @@ import { onMounted, ref } from 'vue'
 import { KOFI, REPO } from '../data'
 import CupIcon from './CupIcon.vue'
 
-const links = [['Showcase', '#showcase'], ['Projects', '#projects'], ['Gallery', '#gallery'], ['Features', '#features'], ['Controls', '#controls']]
+// Off the first page, its sections are a page away.
+const { home = true } = defineProps({ home: { type: Boolean, default: true } })
+const to = (h) => (home || !h.startsWith('#') ? h : `/${h}`)
+const links = [['Showcase', '#showcase'], ['Projects', '#projects'], ['Gallery', '#gallery'], ['Features', '#features'], ['Controls', '#controls'], ['Plugins', '/plugins/']]
 const dark = ref(false)
 onMounted(() => {
   const set = document.documentElement.dataset.theme
@@ -22,18 +25,18 @@ function flip() {
 <template>
   <header class="sticky top-0 z-40 border-b border-base-300 bg-base-100">
     <div class="wrap flex h-14 items-center gap-1">
-      <a href="#main" class="mr-auto flex items-center" aria-label="Mendy CAD, to the top">
+      <a :href="home ? '#main' : '/'" class="mr-auto flex items-center" :aria-label="home ? 'Mendy CAD, to the top' : 'Mendy CAD, the first page'">
         <span class="logo" />
       </a>
       <nav class="hidden md:flex" aria-label="Sections">
-        <a v-for="[t, h] in links" :key="h" :href="h" class="btn btn-ghost btn-sm font-medium">{{ t }}</a>
+        <a v-for="[t, h] in links" :key="h" :href="to(h)" :aria-current="!home && h === '/plugins/' ? 'page' : null" class="btn btn-ghost btn-sm font-medium aria-[current=page]:underline aria-[current=page]:decoration-primary aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-8">{{ t }}</a>
       </nav>
       <a :href="REPO" class="btn btn-ghost btn-sm hidden font-medium sm:inline-flex">GitHub</a>
       <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-ghost btn-sm font-medium"><CupIcon /><span class="hidden sm:inline">Support</span></a>
       <button type="button" class="btn btn-square btn-ghost btn-sm" :aria-label="dark ? 'Use light colors' : 'Use dark colors'" @click="flip">
         <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor" /></svg>
       </button>
-      <a href="#download" class="btn btn-primary btn-sm ml-1">Download</a>
+      <a :href="to('#download')" class="btn btn-primary btn-sm ml-1">Download</a>
     </div>
   </header>
 </template>
