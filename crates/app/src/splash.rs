@@ -215,7 +215,9 @@ fn size_window(splash: Res<Splash>, window: Query<Entity, With<bevy::window::Pri
         // A screen that it does not fit: all of it, as before.
         let fits = monitor.as_ref().is_none_or(|m| {
             let s = m.size().to_logical::<f64>(m.scale_factor());
-            s.width >= width as f64 + 100.0 && s.height >= height as f64 + 50.0
+            // (A Mac keeps its menu and the Dock before the window.)
+            let bars = if crate::mac::MAC { 220.0 } else { 50.0 };
+            s.width >= width as f64 + 100.0 && s.height >= height as f64 + bars
         });
         // Where a window cannot be moved (Wayland), the program would grow
         // from where the box was, off the screen: all of the screen then.

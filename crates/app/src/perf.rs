@@ -125,7 +125,11 @@ pub fn ram_gb() -> Option<f64> {
         let ok = unsafe { GlobalMemoryStatusEx(&mut s) };
         (ok != 0).then(|| s.total as f64 / 1024.0 / 1024.0 / 1024.0)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::memory().map(|b| b as f64 / 1024.0 / 1024.0 / 1024.0)
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     None
 }
 

@@ -28,6 +28,7 @@ mod font_pick;
 mod home;
 mod icons;
 mod loader;
+mod mac;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
@@ -112,7 +113,11 @@ pub fn run() {
                 canvas: platform::WEB.then(|| "#view".into()),
                 fit_canvas_to_parent: true,
                 // The menu bar is the title bar (see `titlebar`).
-                decorations: false,
+                decorations: mac::MAC,
+                // On a Mac with the system's three buttons, which lie on it.
+                fullsize_content_view: mac::MAC,
+                titlebar_transparent: mac::MAC,
+                titlebar_show_title: !mac::MAC,
                 // The browser replaces it by the size of the page, but draws a
                 // first frame with it: times the pixel ratio of a phone, it
                 // must not exceed the largest texture (4096 on some).
@@ -208,6 +213,8 @@ fn desktop_only(_app: &mut App) {
         _app.add_systems(Last, perf::pace);
         _app.add_plugins(mcp::plugin);
         _app.add_plugins(surface::plugin);
+        #[cfg(target_os = "macos")]
+        _app.add_plugins(mac::plugin);
         // An update downloaded and agreed to is installed as the program closes.
         _app.add_systems(Last, (updater::on_exit, platform::forget_kept));
         // Filming the window for the website (MENDY_CAPTURE).

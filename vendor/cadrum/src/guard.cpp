@@ -94,7 +94,14 @@ int run_guarded(void (*f)(void*), void* p) {
         ~Top() { t_top = before; }
     } top{t_top};
     sigjmp_buf here;
+#if defined(__APPLE__)
+    // With the signal state: a jump that does not put it back leaves macOS
+    // thinking that the stack for signals is in use, and the next stack that
+    // runs out would end the program.
+    int sig = sigsetjmp(here, 1);
+#else
     int sig = sigsetjmp(here, 0);
+#endif
     if (sig != 0) return sig;
     t_top = &here;
     f(p);

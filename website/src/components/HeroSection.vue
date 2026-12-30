@@ -1,8 +1,10 @@
 <script setup>
-import { LINUX, VERSION, WEB_APP, WINDOWS } from '../data'
+import { LINUX, MAC, VERSION, WEB_APP, WINDOWS } from '../data'
 import ClipVideo from './ClipVideo.vue'
 
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+// (An iPad says it is a Mac too, but one that is touched.)
+const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2
 </script>
 
 <template>
@@ -11,11 +13,12 @@ const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.use
       <div>
         <h1 class="text-[clamp(2.6rem,1.6rem+4vw,4.4rem)]"><span class="block">Design freely.</span> <span class="block">Build precisely.</span></h1>
         <p class="mt-5 max-w-[46ch] text-lg leading-relaxed">
-          Mendy CAD is a parametric 3D CAD program for Windows, Linux and the browser. Parts, assemblies, drawings, motion studies and renders stay tied to their dimensions, so any of them can change later.
+          Mendy CAD is a parametric 3D CAD program for Windows, Linux, macOS and the browser. Parts, assemblies, drawings, motion studies and renders stay tied to their dimensions, so any of them can change later.
         </p>
         <div class="mt-7 flex flex-wrap gap-3">
-          <a :href="WINDOWS" class="btn btn-lg" :class="linux ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
+          <a :href="WINDOWS" class="btn btn-lg" :class="linux || mac ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
           <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
+          <a v-if="mac" :href="MAC" class="btn btn-lg btn-primary order-first">Download for macOS</a>
           <a :href="WEB_APP" target="_blank" rel="noopener" class="btn btn-lg btn-outline">Open the Web Version</a>
         </div>
         <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>

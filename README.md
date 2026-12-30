@@ -180,6 +180,7 @@ the chuck of a rotary axis, nor the table of a 5 axis machine. IGES files are no
 1. Get the latest archive from [Releases](https://github.com/mendylivium/MendyCAD/releases/latest):
    - **Windows:** `mendy-cad-windows-x64-setup.exe` (or the `.zip`, to run it without installing)
    - **Linux:** `mendy-cad-linux-x64.tar.gz`
+   - **macOS (Experimental):** `mendy-cad-macos.dmg`, for Apple silicon and Intel
 2. On Windows, run the installer. It needs no administrator, opens `.mcpart`,
    `.mcasm` and `.mcdrw` files by double-click, and shows them with a picture
    of the model in Explorer. Windows may warn about a program it does not know. On
@@ -199,6 +200,25 @@ it is opened. For whole folders at once: `mendy-cad --pictures <files or folders
 
 To undo it, run `./mendy-cad/install.sh --remove`. You can also run
 `./mendy-cad/mendy-cad` without installing.
+
+### On a Mac (Experimental)
+
+Open the `.dmg` and drag Mendy CAD to Applications. It needs macOS 12 or later.
+
+Mendy CAD is not registered with Apple, so the first start is refused with "Apple
+could not verify…". This is needed once:
+
+1. Click **Done** in that message (not *Move to Trash*).
+2. Within the hour, open **System Settings ▸ Privacy & Security**, scroll down to
+   the message about Mendy CAD, and click **Open Anyway**.
+3. Confirm with your password or Touch ID. From then on it opens as any program.
+
+Cmd does what Ctrl does on the other systems; Quit is Cmd + Q, so Force Rebuild
+stays Ctrl + Q. Without a middle button, two fingers on the trackpad turn the
+view, with Cmd they pan it, and pinching zooms. New versions are not installed by
+the program itself: download the `.dmg` again. It is tested only on machines of
+GitHub, so please [report](https://github.com/mendylivium/MendyCAD/issues) what
+does not work on yours.
 
 ### In the browser (Beta)
 

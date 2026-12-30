@@ -139,7 +139,7 @@ fn rewrite(job: &LayoutJob) -> Option<String> {
     let l = NOW.load(Ordering::Relaxed);
     let changed = crate::shortcuts::changed();
     // Text boxes keep the spaces at the end of their lines; nothing else does.
-    if (l == 0 && !changed) || job.keep_trailing_whitespace || job.sections.len() != 1 {
+    if (l == 0 && !changed && !crate::mac::MAC) || job.keep_trailing_whitespace || job.sections.len() != 1 {
         return None;
     }
     if matches!(&job.sections[0].format.font_id.family, FontFamily::Name(n) if &**n == "sheet") {
@@ -152,6 +152,7 @@ fn rewrite(job: &LayoutJob) -> Option<String> {
     }
     let keyed = changed.then(|| crate::shortcuts::in_tip(&job.text)).flatten();
     let done = translate(keyed.as_deref().unwrap_or(&job.text), l).or(keyed);
+    let done = if crate::mac::MAC { crate::mac::keys_in(done.as_deref().unwrap_or(&job.text)).or(done) } else { done };
     if seen.len() > 4000 {
         seen.clear();
     }

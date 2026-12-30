@@ -40,6 +40,11 @@ pub fn picture(ctx: &egui::Context, name: &str, png: &[u8]) -> Option<TextureHan
 
 /// The banner at the left end of the menu bar.
 pub fn brand(ui: &mut egui::Ui, bar: &mut TitleBar) {
+    if crate::mac::MAC && !bar.fullscreen {
+        // The window's own buttons.
+        let (r, _) = ui.allocate_exact_size(vec2(crate::mac::BUTTONS, 22.0), egui::Sense::hover());
+        titlebar::drag_area(ui, bar, r, "buttons_drag");
+    }
     let (r, _) = ui.allocate_exact_size(vec2(156.0, 22.0), egui::Sense::hover());
     titlebar::drag_area(ui, bar, r, "brand_drag");
     if let Some(t) = picture(ui.ctx(), "menu_banner", MENU_BANNER) {

@@ -240,7 +240,7 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
         let b = Rect::from_min_size(r.left_bottom() + vec2(0.0, 4.0), g.size() + vec2(8.0, 4.0));
         painter.rect(b, 2.0, Color32::from_rgb(255, 255, 225), Stroke::new(1.0, Color32::from_rgb(170, 170, 150)), egui::StrokeKind::Inside);
         painter.galley(b.min + vec2(4.0, 2.0), g, Color32::BLACK);
-        let (once, more) = ctx.input(|i| (i.pointer.primary_clicked(), i.modifiers.ctrl || i.modifiers.shift));
+        let (once, more) = ctx.input(|i| (i.pointer.primary_clicked(), i.modifiers.command || i.modifiers.shift));
         if once {
             // (Where only those of what is selected are shown, it stays so.)
             if cad.tags.on {

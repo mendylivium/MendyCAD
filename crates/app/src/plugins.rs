@@ -481,6 +481,10 @@ fn folders() -> Vec<PathBuf> {
         v.push(bin.join("plugins"));
         // Linux, installed in ~/.local/bin by install.sh.
         v.push(bin.join("../lib/mendy-cad/plugins"));
+        // A Mac: within the program's own folder.
+        if crate::mac::MAC {
+            v.push(bin.join("../Resources/plugins"));
+        }
     }
     // `cargo run`: the plugins in the source (their programs are beside Mendy).
     if cfg!(debug_assertions) {

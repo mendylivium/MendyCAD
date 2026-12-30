@@ -50,7 +50,7 @@ fn to_pos(v: Vec2) -> Pos2 {
 /// The fonts; again when the language changes.
 fn set_fonts(ctx: &egui::Context) {
     // A regular-weight UI font; egui's own is a light one.
-    let candidates = ["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
+    let candidates = ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"];
     let bundled = || crate::platform::WEB.then(|| mendy_document::text::DEFAULT_DATA.to_vec());
     let mut fonts = egui::FontDefinitions::default();
     // Sheets are shown in the font they are printed in.
@@ -1740,7 +1740,7 @@ pub fn root_row(ui: &mut egui::Ui, cad: &mut Cad, icon: Icon, label: &str, name:
 }
 
 fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
-    let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+    let additive = ui.input(|i| i.modifiers.command || i.modifiers.shift);
     let mut hover: Option<Sel> = None;
     let name = cad.doc.name.clone();
     let config = cad.doc.config_name().to_string();

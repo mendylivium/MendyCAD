@@ -756,7 +756,7 @@ fn mate_row(ui: &mut egui::Ui, cad: &Cad, asm: &Asm, m: &mendy_document::assembl
 }
 
 fn do_row(ctx: &egui::Context, cad: &mut Cad, row: Row, busy: bool) {
-    let additive = ctx.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+    let additive = ctx.input(|i| i.modifiers.command || i.modifiers.shift);
     match row {
         Row::Pick(s) if busy => {
             with(cad, |asm, cad| pm_pick(asm, cad, s, None));

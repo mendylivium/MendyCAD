@@ -1,0 +1,136 @@
+name: macOS
+
+# Builds the program for the Mac, both kinds of processor in one, and tries it
+# on the machines of GitHub: installs it, opens files and takes pictures.
+# On its own beside the release, which does not wait for it: the disk image is
+# added when it is ready.
+on:
+  push:
+    tags: ["v*"]
+    branches: [macos]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    # (Both here: the machines with Apple silicon are often all taken.)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p mendy-cad -p mendy-gear-generator
+      - name: Programs
+        run: |
+          mkdir -p out/${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/{mendy-cad,gear-generator} out/${{ matrix.target }}/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.target }}
+          path: out
+          retention-days: 1
+
+  # Signals and C++ exceptions are the system's own: does a fault within
+  # OpenCASCADE come back as an error here, and are the shapes the same?
+  kernel:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --locked -p mendy-kernel --test all
+
+  package:
+    needs: build
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*-apple-darwin
+          path: out
+          merge-multiple: true
+      - run: packaging/macos/package.sh dist/mendy-cad-macos.dmg out/aarch64-apple-darwin out/x86_64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist
+          retention-days: 1
+
+  try:
+    needs: package
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+      - run: packaging/macos/test.sh dist/mendy-cad-macos.dmg examples/flange.mendy pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-macos-15-intel
+          path: pictures
+          retention-days: 1
+
+  # On its own and not at tags: there may be no free machine with Apple silicon
+  # for hours, and nothing is to wait for it.
+  try-apple-silicon:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    needs: package
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+      - run: packaging/macos/test.sh dist/mendy-cad-macos.dmg examples/flange.mendy pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-macos-15
+          path: pictures
+          retention-days: 1
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: dist
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 60); do
+            gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 20
+          done
+          gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber --repo "$GITHUB_REPOSITORY"

@@ -21,6 +21,8 @@ pub enum Action {
 #[derive(Default)]
 pub struct TitleBar {
     pub maximized: bool,
+    /// All of the screen, as the green button of a Mac makes it.
+    pub fullscreen: bool,
     pub action: Option<Action>,
 }
 
@@ -34,7 +36,8 @@ pub struct WindowControl<'w, 's> {
 impl WindowControl<'_, '_> {
     pub fn begin(&self) -> TitleBar {
         let maximized = self.window.single().is_ok_and(|(e, _)| bevy::winit::WINIT_WINDOWS.with(|w| w.try_borrow().is_ok_and(|w| w.get_window(e).is_some_and(|w| w.is_maximized()))));
-        TitleBar { maximized, action: None }
+        let fullscreen = crate::mac::MAC && self.window.single().is_ok_and(|(e, _)| bevy::winit::WINIT_WINDOWS.with(|w| w.try_borrow().is_ok_and(|w| w.get_window(e).is_some_and(|w| w.fullscreen().is_some()))));
+        TitleBar { maximized, fullscreen, action: None }
     }
 
     /// Carry out the action; true when the window should close.
@@ -99,7 +102,8 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
     crate::search::frame();
     crate::search::set_mode(if cad.home { 0 } else if cad.in_drawing { 3 } else if cad.in_assembly() { 2 } else { 1 });
     menu_commands(cad);
-    let buttons = if web { 46.0 } else { 3.0 * W };
+    let mac = crate::mac::MAC;
+    let buttons = if web { 46.0 } else if mac { 6.0 } else { 3.0 * W };
     let tools = crate::topbar::width(ui.available_width() - buttons - GAP);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(buttons + tools + GAP), 22.0), egui::Sense::hover());
     // Out to the edges of the panel, past its margins.
@@ -124,8 +128,8 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
         crate::donate::button(ui, cad, r);
     }
     crate::topbar::tools(ui, cad, tools_at);
-    if web {
-        // The browser has its own window buttons.
+    if web || mac {
+        // The browser has its own window buttons, and so has a Mac, at the left.
         return;
     }
     for i in 0..3 {
@@ -190,7 +194,7 @@ pub fn drag_area(ui: &egui::Ui, bar: &mut TitleBar, rect: egui::Rect, id: &str) 
 pub fn edges(ctx: &egui::Context, bar: &mut TitleBar) {
     use CompassOctant as O;
     use egui::CursorIcon as C;
-    if bar.maximized || crate::platform::WEB {
+    if bar.maximized || crate::platform::WEB || crate::mac::MAC {
         return;
     }
     let s = ctx.viewport_rect();

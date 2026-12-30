@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>Mendy CAD</string>
+	<key>CFBundleDisplayName</key><string>Mendy CAD</string>
+	<key>CFBundleIdentifier</key><string>com.mendyfi.cad</string>
+	<key>CFBundleExecutable</key><string>mendy-cad</string>
+	<key>CFBundleIconFile</key><string>mendy-cad</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key><string>12.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mendyfi.cad.part</string>
+			<key>UTTypeDescription</key><string>Mendy CAD Part</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>mcpart</string><string>mendy</string></array></dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mendyfi.cad.assembly</string>
+			<key>UTTypeDescription</key><string>Mendy CAD Assembly</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>mcasm</string><string>mendyasm</string></array></dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>com.mendyfi.cad.drawing</string>
+			<key>UTTypeDescription</key><string>Mendy CAD Drawing</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict><key>public.filename-extension</key><array><string>mcdrw</string><string>mendydrw</string></array></dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Mendy CAD Part</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>CFBundleTypeIconFile</key><string>mendy-cad</string>
+			<key>LSHandlerRank</key><string>Owner</string>
+			<key>LSItemContentTypes</key><array><string>com.mendyfi.cad.part</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Mendy CAD Assembly</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>CFBundleTypeIconFile</key><string>mendy-cad</string>
+			<key>LSHandlerRank</key><string>Owner</string>
+			<key>LSItemContentTypes</key><array><string>com.mendyfi.cad.assembly</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Mendy CAD Drawing</string>
+			<key>CFBundleTypeRole</key><string>Editor</string>
+			<key>CFBundleTypeIconFile</key><string>mendy-cad</string>
+			<key>LSHandlerRank</key><string>Owner</string>
+			<key>LSItemContentTypes</key><array><string>com.mendyfi.cad.drawing</string></array>
+		</dict>
+	</array>
+</dict>
+</plist>

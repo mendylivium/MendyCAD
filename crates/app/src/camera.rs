@@ -61,6 +61,15 @@ impl CadCamera {
         self.rot * -Vec3::Z
     }
 
+    /// This scale, with what is at `off` from the middle of the view staying there.
+    pub fn zoom_to(&mut self, scale: f32, off: Option<Vec2>) {
+        let scale = scale.clamp(NEAREST, FARTHEST);
+        if let Some(off) = off {
+            self.target += (self.rot * Vec3::X * off.x - self.rot * Vec3::Y * off.y) * (self.scale - scale);
+        }
+        self.scale = scale;
+    }
+
     pub fn animate_to(&mut self, target: Vec3, rot: Quat, scale: f32) {
         let to = (target, rot, scale.clamp(NEAREST, FARTHEST));
         if !drawable(to) {
@@ -283,6 +292,10 @@ pub fn navigate(
         None => middle,
     };
     let mid = buttons.pressed(MouseButton::Middle) && (layout.mid_drag_started_in_vp || over_vp);
+    // Two fingers on the trackpad of a Mac are the middle button. (A wheel
+    // counts lines there, and zooms as everywhere.)
+    let fingers = crate::mac::MAC && over_vp && scroll.unit == MouseScrollUnit::Pixel && scroll.delta != Vec2::ZERO;
+    let (mid, delta) = if fingers { (true, scroll.delta) } else { (mid, delta) };
     if mid && delta != Vec2::ZERO {
         cam.anim = None;
         if ctrl {
@@ -315,7 +328,7 @@ pub fn navigate(
     }
 
     // Wheel zoom about the cursor.
-    if over_vp && scroll.delta.y != 0.0 {
+    if over_vp && !fingers && scroll.delta.y != 0.0 {
         cam.anim = None;
         let lines = match scroll.unit {
             MouseScrollUnit::Line => scroll.delta.y,
@@ -324,17 +337,8 @@ pub fn navigate(
         // SolidWorks default: roll the wheel forward (away) to zoom out.
         let dir = if cad.reverse_wheel { -1.0 } else { 1.0 };
         let f = (1.0 + 0.12f32).powf(lines * dir * prefs.zoom_speed);
-        let new_scale = (cam.scale * f).clamp(NEAREST, FARTHEST);
-        if let Some(c) = cursor.filter(|_| prefs.zoom_to_cursor) {
-            let center = layout.viewport.center();
-            let off = c - center;
-            let right = cam.rot * Vec3::X;
-            let up = cam.rot * Vec3::Y;
-            let world_off = right * off.x - up * off.y;
-            let ds = cam.scale - new_scale;
-            cam.target += world_off * ds;
-        }
-        cam.scale = new_scale;
+        let scale = cam.scale * f;
+        cam.zoom_to(scale, cursor.filter(|_| prefs.zoom_to_cursor).map(|c| c - layout.viewport.center()));
     }
 
     // Arrow keys, like SolidWorks: rotate 15° (Shift: 90°); Ctrl+Left /

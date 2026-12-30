@@ -666,7 +666,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
     let m = &mut asm.motion.ui;
     let pps = ((right.width() - 40.0).max(50.0) as f64 / s.duration.max(0.01)) as f32 * m.zoom;
     if hover.is_some() {
-        let (d, ctrl) = ui.input(|i| (i.smooth_scroll_delta(), i.modifiers.ctrl));
+        let (d, ctrl) = ui.input(|i| (i.smooth_scroll_delta(), i.modifiers.command));
         if ctrl {
             m.zoom = (m.zoom * (1.0 + d.y * 0.003)).clamp(0.2, 50.0);
         } else {
@@ -924,7 +924,7 @@ fn timeline(ui: &mut egui::Ui, cad: &mut Cad) {
         }
     }
     cad.asm = Some(asm);
-    let additive = ui.input(|i| i.modifiers.ctrl || i.modifiers.shift);
+    let additive = ui.input(|i| i.modifiers.command || i.modifiers.shift);
     if let Some(t) = todo {
         act_on(cad, t, additive);
     }
