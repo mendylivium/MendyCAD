@@ -190,6 +190,12 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     if crate::icons::menu_row(ui, Some(Icon::RandomColors), true, "Random Colors").on_hover_text(RANDOM_TIP).clicked() {
                         super::random_colors(cad, ui.input(|i| i.time));
                     }
+                    if crate::plugins::has_items(false) || crate::plugins::has_items(true) {
+                        crate::icons::submenu(ui, Icon::Options, "Plugins", |ui| {
+                            crate::plugins::menu_items(ui, false);
+                            crate::plugins::menu_items(ui, true);
+                        });
+                    }
                     if !platform::WEB && item(ui, "Post Process: 3D Printing...") {
                         crate::print::request(cad, vec![]);
                     }
@@ -267,6 +273,11 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         Some(Pm { draft: Draft::Move(d), .. }) => Some(d.rotate),
         _ => None,
     });
+    let mut own = crate::plugins::own_tabs(cad);
+    if crate::plugins::has_ribbon() {
+        own.insert(0, "Plugins".into());
+    }
+    let plugin_tab = cad.plugin_tab.clone().filter(|t| own.contains(t));
     egui::Panel::top("asm_cmdmgr").frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 }).stroke(Stroke::new(1.0, LINE))).show(ui, |ui| {
         if cad.asm.as_ref().is_some_and(|a| a.locked()) {
             ui.disable();
@@ -274,11 +285,17 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         egui::ScrollArea::horizontal().id_salt("asm_cm_scroll").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(68.0);
-                if studies {
+                if plugin_tab.is_some() {
+                    // Drawn below.
+                } else if studies {
                     crate::sim::ribbon(ui, cad, 30.0);
                     return;
                 } else if render {
                     crate::photo::ribbon(ui, cad, 30.0);
+                    return;
+                }
+                if let Some(t) = &plugin_tab {
+                    crate::plugins::ribbon(ui, cad, t, 30.0);
                     return;
                 }
                 let b = |ui: &mut egui::Ui, i: Icon, label: &str, on: bool, tip: &str| icon_button(ui, i, 30.0, Some(label), on, true, tip).clicked();
@@ -356,14 +373,21 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         cad.eval.toggle_colors(Colors::Thickness);
                     }
                 }
+                crate::plugins::ribbon(ui, cad, if evaluate { "Evaluate" } else { "Assembly" }, 30.0);
             });
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (name, on) in [("Assembly", !evaluate && !render && !studies), ("Evaluate", evaluate && !render && !studies), ("Simulation", studies), ("Render Tools", render)] {
+            let ours = plugin_tab.is_none();
+            let tabs = [("Assembly", !evaluate && !render && !studies), ("Evaluate", evaluate && !render && !studies), ("Simulation", studies), ("Render Tools", render)];
+            let all = tabs.map(|(n, on)| (n, on && ours, true)).into_iter().chain(own.iter().map(|n| (n.as_str(), plugin_tab.as_ref() == Some(n), false)));
+            for (name, on, built_in) in all {
                 let text = egui::RichText::new(name).size(12.5).color(if on { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let r = ui.add(egui::Button::new(text).fill(if on { Color32::WHITE } else { PANEL }).stroke(if on { Stroke::new(1.0, LINE) } else { Stroke::NONE }).corner_radius(0).min_size(vec2(78.0, 22.0)));
-                if r.clicked() {
+                if r.clicked() && !built_in {
+                    cad.plugin_tab = Some(name.to_string());
+                } else if r.clicked() {
+                    cad.plugin_tab = None;
                     if let Some(a) = &mut cad.asm {
                         a.evaluate = name == "Evaluate";
                         a.render_tools = name == "Render Tools";
@@ -377,7 +401,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 
 /// FeatureManager tree, or the PropertyManager of the open command.
 pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
-    let wanted = cad.look_edit.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy()) || cad.sim.edit.is_some();
+    let wanted = cad.look_edit.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy()) || crate::plugins::feature::open() || cad.sim.edit.is_some();
     if !crate::side::shown(cad, wanted) {
         return;
     }
@@ -385,7 +409,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
         if cad.asm.as_ref().is_some_and(|a| a.locked()) {
             ui.disable();
         }
-        let open = cad.asm.as_ref().is_some_and(|a| a.busy());
+        let open = cad.asm.as_ref().is_some_and(|a| a.busy()) || crate::plugins::feature::open();
         // The tree, or the DisplayManager (appearances to drag onto parts).
         let display = cad.show_display && !open;
         let w = ui.available_width();
@@ -412,6 +436,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 egui::ScrollArea::vertical().id_salt("asm_sim_scroll").auto_shrink([false, false]).show(ui, |ui| crate::sim::tree(ui, cad));
             });
         }
+        crate::ui::scroll_beside(ui);
         egui::ScrollArea::vertical().id_salt(if display { "asm_display_scroll" } else { "asm_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
             if display {
                 crate::looks_ui::panel(ui, cad);
@@ -422,7 +447,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 return;
             }
             if open {
-                property_manager(ui, cad);
+                if crate::plugins::feature::open() { crate::plugins::feature::panel(ui, cad) } else { property_manager(ui, cad) }
                 ui.add_space(8.0);
                 ui.separator();
             }
@@ -447,6 +472,9 @@ enum Row {
     Delete(Sel),
     /// The new name of a component's part.
     Rename(u32, String),
+    /// A plugin's feature: what the click on its row, or its menu, asks for.
+    Plugin(u32, &'static str),
+    RenamePlugin(u32, String),
 }
 
 fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
@@ -477,7 +505,54 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         todo = Some(Row::Pick(Sel::Origin));
     }
     r.context_menu(crate::prefs::origin_menu);
-    for c in &asm.a.comps {
+    // The components, then the plugins' features with what each made.
+    let features: Vec<_> = asm.a.plugin_features.iter().map(|f| (f, asm.a.comps.iter().filter(|c| asm.a.feature_of(c) == Some(f.id)).collect::<Vec<_>>())).collect();
+    let loose = asm.a.comps.iter().filter(|c| asm.a.feature_of(c).is_none()).map(|c| (None, Some((c, 22.0))));
+    let theirs = features.iter().flat_map(|(f, made)| {
+        let shown = if asm.open_rows.contains(&f.id) { &made[..] } else { &[] };
+        std::iter::once((Some((*f, made)), None)).chain(shown.iter().map(|c| (None, Some((*c, 38.0)))))
+    });
+    for (head, comp) in loose.chain(theirs) {
+        if let Some((f, made)) = head {
+            if let Some((_, text)) = renaming.as_ref().filter(|r| r.0 == f.id) {
+                let mut text = text.clone();
+                let resp = ui.horizontal(|ui| {
+                    ui.add_space(30.0);
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 8.0))
+                });
+                renamed = Some(match crate::ui::rename_field(ui, &resp.inner, &text, u64::from(f.id) | 3 << 40) {
+                    Some(true) => {
+                        todo = Some(Row::RenamePlugin(f.id, text));
+                        None
+                    }
+                    Some(false) => None,
+                    None => Some((f.id, text)),
+                });
+                continue;
+            }
+            let all = |on: &dyn Fn(Sel) -> bool| !made.is_empty() && made.iter().all(|c| on(Sel::Comp(c.id)));
+            let label = if f.suppressed { format!("{} (suppressed)", f.name) } else { f.name.clone() };
+            let r = plugin_row(ui, f, &label, 22.0, all(&|s| cad.is_selected(s)));
+            let tip = egui::Rect::from_center_size(pos2(r.rect.left() + 18.0, r.rect.center().y), vec2(16.0, 20.0));
+            triangle(ui.painter(), tip.center(), asm.open_rows.contains(&f.id));
+            if r.clicked() {
+                todo = Some(Row::Plugin(f.id, if r.interact_pointer_pos().is_some_and(|p| tip.contains(p)) { "toggle" } else { "pick" }));
+            }
+            if r.double_clicked() {
+                todo = Some(Row::Plugin(f.id, "edit"));
+            }
+            r.context_menu(|ui| {
+                if let Some(w) = plugin_menu(ui, f) {
+                    if w == "rename" {
+                        renamed = Some(Some((f.id, f.name.clone())));
+                    } else {
+                        todo = Some(Row::Plugin(f.id, w));
+                    }
+                }
+            });
+            continue;
+        }
+        let Some((c, indent)) = comp else { continue };
         let mark = if c.suppressed {
             ""
         } else if c.fixed {
@@ -512,9 +587,9 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             continue;
         }
         let held = cad.selection.iter().chain(cad.hover.iter()).any(|s| !matches!(s, Sel::Comp(_)) && asm.comp_of(s) == Some(c.id));
-        let r = tree_row(ui, if sub { Icon::Assembly } else { Icon::Part }, &name, 22.0, cad.is_selected(sel), cad.hover == Some(sel) || held, c.hidden || c.suppressed, broken);
+        let r = tree_row(ui, if sub { Icon::Assembly } else { Icon::Part }, &name, indent, cad.is_selected(sel), cad.hover == Some(sel) || held, c.hidden || c.suppressed, broken);
         let open = asm.open_rows.contains(&c.id);
-        let tip = egui::Rect::from_center_size(pos2(r.rect.left() + 18.0, r.rect.center().y), vec2(16.0, 20.0));
+        let tip = egui::Rect::from_center_size(pos2(r.rect.left() + indent - 4.0, r.rect.center().y), vec2(16.0, 20.0));
         triangle(ui.painter(), tip.center(), open);
         if r.hovered() {
             hover = Some(sel);
@@ -598,7 +673,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     if let Some(r) = renamed {
         asm.renaming = r;
     }
-    let busy = asm.busy();
+    let busy = asm.pm.is_some();
     cad.asm = Some(asm);
     if let Some(n) = root {
         commands::rename_document(cad, &n);
@@ -610,6 +685,29 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     if let Some(r) = todo {
         do_row(ui.ctx(), cad, r, busy);
     }
+}
+
+/// A plugin's feature in the tree, with the plugin's picture.
+pub fn plugin_row(ui: &mut egui::Ui, f: &mendy_document::plugin::PluginFeature, label: &str, indent: f32, selected: bool) -> egui::Response {
+    let top = ui.cursor().min;
+    let r = tree_row(ui, Icon::Folder, label, indent, selected, false, f.suppressed, f.error.is_some());
+    crate::plugins::row_icon(ui, f, egui::Rect::from_center_size(pos2(top.x + indent + 13.0, r.rect.center().y), egui::Vec2::splat(16.0)));
+    let tip = match &f.error {
+        Some(e) => format!("{e}\nMade by the plugin {}.", f.plugin),
+        None => format!("Made by the plugin {}. Double-click to edit it.", f.plugin),
+    };
+    r.on_hover_text(tip)
+}
+
+/// Its menu: what was chosen.
+pub fn plugin_menu(ui: &mut egui::Ui, f: &mendy_document::plugin::PluginFeature) -> Option<&'static str> {
+    for (text, what) in [("Edit Feature", "edit"), (if f.suppressed { "Unsuppress" } else { "Suppress" }, "suppress"), ("Rename", "rename"), ("Delete...", "delete")] {
+        if crate::icons::menu_item(ui, text).clicked() {
+            ui.close();
+            return Some(what);
+        }
+    }
+    None
 }
 
 /// A mate in the tree or in the View Mates window: a click selects it (what
@@ -687,6 +785,30 @@ fn do_row(ctx: &egui::Context, cad: &mut Cad, row: Row, busy: bool) {
         }),
         Row::Delete(s) => delete(cad, vec![s]),
         Row::Rename(c, text) => super::rename(cad, c, &text),
+        Row::Plugin(id, what) => match what {
+            "toggle" => {
+                if let Some(a) = &mut cad.asm && !a.open_rows.remove(&id) {
+                    a.open_rows.insert(id);
+                }
+            }
+            // Its components are what is lit.
+            "pick" => {
+                let made: Vec<Sel> = cad.asm.as_ref().map(|a| a.a.made_by_plugin(id)).unwrap_or_default().into_iter().map(Sel::Comp).collect();
+                if !additive {
+                    cad.selection.clear();
+                }
+                cad.selection.extend(made);
+            }
+            "edit" => crate::plugins::feature::ask_edit(id),
+            "suppress" => crate::plugins::feature::suppress(cad, id),
+            "delete" => crate::plugins::feature::delete(cad, id),
+            _ => {}
+        },
+        Row::RenamePlugin(id, text) => {
+            if let Err(e) = crate::plugins::feature::rename(cad, id, &text) {
+                cad.set_status(e);
+            }
+        }
     }
 }
 
@@ -1516,7 +1638,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     mate_popup(ctx, vp, cad);
     mates_window(ctx, vp, cad);
     let Some(asm) = &cad.asm else { return };
-    let (busy, menu, explode_open) = (asm.busy(), asm.menu, asm.explode_open);
+    let (busy, menu, explode_open) = (asm.busy() || crate::plugins::feature::open(), asm.menu, asm.explode_open);
     let empty = asm.a.comps.is_empty();
     if busy {
         let mut choice = None;
@@ -1531,6 +1653,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             });
         });
         match choice {
+            Some(ok) if crate::plugins::feature::open() => crate::plugins::feature::answer(ok),
             Some(true) => commit(cad),
             Some(false) => cancel(cad),
             None => {}

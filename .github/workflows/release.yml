@@ -129,6 +129,11 @@ jobs:
         shell: pwsh
         run: packaging/windows/test-thumbnails.ps1 (Resolve-Path dist/mendy-cad-${{ matrix.name }}-setup.exe)
 
+      - name: Test minimizing the window
+        if: ${{ runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: packaging/windows/test-window.ps1 (Resolve-Path pkg/mendy-cad.exe)
+
       # Straight onto the release: no artifact, so nothing fills the
       # storage of Actions (0.5 GB).
       - name: Upload to the release

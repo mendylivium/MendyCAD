@@ -292,6 +292,22 @@ pub struct Component {
     /// A name given in the tree, shown instead of its file's ("Name<1>").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Made by a plugin, which knows it by a tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<PluginTag>,
+}
+
+/// How a plugin finds a component it made again, to replace or remove it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PluginTag {
+    pub plugin: String,
+    pub tag: String,
+    /// A fingerprint of the steps its part was made with: the same steps
+    /// need not be made again.
+    pub recipe: u64,
+    /// The plugin feature (`Assembly::plugin_features`) it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -450,11 +466,17 @@ pub struct Assembly {
     /// While some components are isolated: those hidden before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolated: Option<Vec<u32>>,
+    /// What plugins keep in it, by plugin. Nothing to the model.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_data: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Features plugins made: the components tagged with each belong to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_features: Vec<crate::plugin::PluginFeature>,
 }
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], simulations: vec![], views: vec![], isolated: None }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], simulations: vec![], views: vec![], isolated: None, plugin_data: Default::default(), plugin_features: vec![] }
     }
 
     pub fn new_id(&mut self) -> u32 {
@@ -621,7 +643,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, name: None });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, name: None, tag: None });
         id
     }
 
@@ -725,6 +747,61 @@ impl Assembly {
         }
         self.drop_unused();
         changed
+    }
+
+    /// The component a plugin (in one of its features) gave this tag.
+    pub fn tagged(&self, plugin: &str, feature: Option<u32>, tag: &str) -> Option<&Component> {
+        self.comps.iter().find(|c| c.tag.as_ref().is_some_and(|t| t.plugin == plugin && t.feature == feature && t.tag == tag))
+    }
+
+    pub fn plugin_feature(&self, id: u32) -> Option<&crate::plugin::PluginFeature> {
+        self.plugin_features.iter().find(|f| f.id == id)
+    }
+
+    /// The plugin feature a component belongs to.
+    pub fn feature_of(&self, c: &Component) -> Option<u32> {
+        c.tag.as_ref().and_then(|t| t.feature).filter(|id| self.plugin_feature(*id).is_some())
+    }
+
+    /// The components of a plugin feature.
+    pub fn made_by_plugin(&self, id: u32) -> Vec<u32> {
+        self.comps.iter().filter(|c| c.tag.as_ref().is_some_and(|t| t.feature == Some(id))).map(|c| c.id).collect()
+    }
+
+    /// A plugin feature, its components and its mates.
+    pub fn delete_plugin_feature(&mut self, id: u32) {
+        for c in self.made_by_plugin(id) {
+            self.delete_comp(c);
+        }
+        if let Some(at) = self.plugin_features.iter().position(|f| f.id == id) {
+            let f = self.plugin_features.remove(at);
+            self.mates.retain(|m| !f.mates.contains(&m.id));
+        }
+    }
+
+    pub fn suppress_plugin_feature(&mut self, id: u32, on: bool) {
+        for c in &mut self.comps {
+            if c.tag.as_ref().is_some_and(|t| t.feature == Some(id)) {
+                c.suppressed = on;
+            }
+        }
+        if let Some(f) = self.plugin_features.iter_mut().find(|f| f.id == id) {
+            f.suppressed = on;
+        }
+    }
+
+    /// The part a plugin already made with these steps, if it is in use.
+    pub fn made_with(&self, plugin: &str, recipe: u64) -> Option<u32> {
+        self.comps.iter().find(|c| c.tag.as_ref().is_some_and(|t| t.plugin == plugin && t.recipe == recipe)).map(|c| c.part)
+    }
+
+    /// Another part for a component, which keeps its place and its mates.
+    pub fn set_part(&mut self, comp: u32, part: u32) {
+        if let Some(at) = self.comps.iter().position(|c| c.id == comp).filter(|at| self.comps[*at].part != part) {
+            self.comps[at].number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
+            self.comps[at].part = part;
+            self.drop_unused();
+        }
     }
 
     fn drop_unused(&mut self) {

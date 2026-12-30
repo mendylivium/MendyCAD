@@ -574,7 +574,12 @@ std::unique_ptr<std::vector<TopoDS_Solid>> builder_cells(
 
     const int material = 1;
     NCollection_List<TopoDS_Shape> take, avoid;
-    for (size_t i = 0; i < clauses.size(); ++i) {
+    // Mendy CAD: all of them joined: every piece belongs to the result. One
+    // by one, 400 of them took ten times as long as finding where they meet.
+    bool every = clauses.size() == 2 * solids.size();
+    for (size_t i = 0; every && i < solids.size(); ++i) every = clauses[2 * i] == static_cast<int64_t>(i) + 1 && clauses[2 * i + 1] == 0;
+    if (every) cb.AddAllToResult(material);
+    for (size_t i = 0; !every && i < clauses.size(); ++i) {
         int64_t lit = clauses[i];
         if (lit == 0) {
             if (!take.IsEmpty()) {
@@ -819,21 +824,36 @@ void shape_bounding_box(const TopoDS_Solid& shape,
 
 // ==================== Meshing ====================
 
+static int wires_of(const TopoDS_Face& face) {
+    int n = 0;
+    for (TopoDS_Iterator it(face); it.More(); it.Next()) n += it.Value().ShapeType() == TopAbs_WIRE;
+    return n;
+}
+
 // Extruded faces are straight one way, so that their edges give the triangles.
 // Looking for places inside that are off takes seconds where splines are
 // extruded: that is done for the other faces, which are meshed first.
+// Flat faces with many holes come last, by a triangulation that sweeps over
+// the points: adding them one by one takes seconds with 400 holes.
 bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool relative, bool parallel) {
-    TopoDS_Compound others, straight;
+    const int many = 24;
+    TopoDS_Compound others, straight, holed;
     BRep_Builder builder;
     builder.MakeCompound(others);
     builder.MakeCompound(straight);
-    bool any = false, rest = false;
+    builder.MakeCompound(holed);
+    bool any = false, rest = false, holes = false;
     for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
-        if (BRepAdaptor_Surface(TopoDS::Face(x.Current()), false).GetType() == GeomAbs_SurfaceOfExtrusion) {
-            builder.Add(straight, x.Current());
+        const TopoDS_Face& face = TopoDS::Face(x.Current());
+        const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, false).GetType();
+        if (type == GeomAbs_SurfaceOfExtrusion) {
+            builder.Add(straight, face);
             any = true;
+        } else if (type == GeomAbs_Plane && wires_of(face) > many) {
+            builder.Add(holed, face);
+            holes = true;
         } else {
-            builder.Add(others, x.Current());
+            builder.Add(others, face);
             rest = true;
         }
     }
@@ -842,12 +862,31 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
     p.Angle = angular;
     p.Relative = relative;
     p.InParallel = parallel;
-    if (!any) return BRepMesh_IncrementalMesh(shape, p).IsDone();
+    if (!any && !holes) return BRepMesh_IncrementalMesh(shape, p).IsDone();
     if (rest && !BRepMesh_IncrementalMesh(others, p).IsDone()) return false;
-    p.ControlSurfaceDeflection = false;
-    p.DeflectionInterior = linear * 1000.0;
-    p.AngleInterior = 1.5;
-    return BRepMesh_IncrementalMesh(straight, p).IsDone();
+    if (any) {
+        IMeshTools_Parameters q = p;
+        q.ControlSurfaceDeflection = false;
+        q.DeflectionInterior = linear * 1000.0;
+        q.AngleInterior = 1.5;
+        if (!BRepMesh_IncrementalMesh(straight, q).IsDone()) return false;
+    }
+    if (!holes) return true;
+    IMeshTools_Parameters q = p;
+    q.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
+    BRepMesh_IncrementalMesh sweep(holed, q);
+    // With every point on its border, a flat face with h holes and n points
+    // has n + 2h - 2 triangles. Any other number: the usual way instead.
+    bool again = !sweep.IsDone();
+    for (TopExp_Explorer x(holed, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(x.Current());
+        TopLoc_Location at;
+        const Handle(Poly_Triangulation)& t = BRep_Tool::Triangulation(face, at);
+        if (!t.IsNull() && t->NbTriangles() == t->NbNodes() + 2 * (wires_of(face) - 1) - 2) continue;
+        BRepTools::Clean(face);
+        again = true;
+    }
+    return !again || BRepMesh_IncrementalMesh(holed, p).IsDone();
 }
 
 // Mendy CAD: a face whose triangulation was kept, but one of whose edges an

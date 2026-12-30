@@ -62,6 +62,9 @@ pub fn part_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonIn
         cad.hover = None;
         return;
     }
+    if cad.points.is_some() && crate::plugins::points::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left)) {
+        return;
+    }
     let waiting = waiting_for_plane(&cad);
     let hit = pick_part(&cad, &vi, cur, waiting);
     cad.hover = hit;

@@ -141,6 +141,8 @@ pub enum EndCondition {
     ThroughAll,
     MidPlane,
     UpToSurface,
+    /// Short of a surface, or beyond it.
+    OffsetFromSurface,
     UpToVertex,
     /// As far as the first faces ahead that stop all of the profile.
     UpToNext,
@@ -209,6 +211,7 @@ impl EndCondition {
             EndCondition::ThroughAll => "Through All",
             EndCondition::MidPlane => "Mid Plane",
             EndCondition::UpToSurface => "Up To Surface",
+            EndCondition::OffsetFromSurface => "Offset From Surface",
             EndCondition::UpToVertex => "Up To Vertex",
             EndCondition::UpToNext => "Up To Next",
             EndCondition::UpToBody => "Up To Body",
@@ -240,10 +243,18 @@ pub struct ExtrudeParams {
     pub draft_outward: bool,
     #[serde(default)]
     pub thin: Option<Thin>,
-    /// Up To Surface or Vertex: stop this far short of it (Offset From
-    /// Surface); less than 0 goes beyond it.
+    /// Offset From Surface, Up To Vertex: stop this far short of it; less
+    /// than 0 goes beyond it. (Of Direction 2 it is the number in `dir2`.)
     #[serde(default)]
     pub up_to_offset: f64,
+    /// Offset From Surface, Reverse offset: beyond the surface; of each
+    /// direction.
+    #[serde(default, skip_serializing_if = "neither")]
+    pub beyond: [bool; 2],
+    /// Offset From Surface, Translate surface: the surface is moved along
+    /// the extrusion as it is, instead of grown or shrunk.
+    #[serde(default, skip_serializing_if = "neither")]
+    pub translate: [bool; 2],
     /// Selected Contours: a point of the sketch in each area picked. None:
     /// the whole sketch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -267,7 +278,48 @@ fn yes() -> bool {
     true
 }
 
+fn neither(x: &[bool; 2]) -> bool {
+    *x == [false; 2]
+}
+
+impl EndCondition {
+    /// Does it end at a surface that is picked?
+    pub fn at_surface(self) -> bool {
+        matches!(self, EndCondition::UpToSurface | EndCondition::OffsetFromSurface)
+    }
+}
+
 impl ExtrudeParams {
+    /// How far short of its surface a direction (0 or 1) ends.
+    pub fn short_of(&self, direction: usize) -> f64 {
+        let d = match (direction, self.dir2) {
+            (0, _) => self.up_to_offset,
+            (_, Some((EndCondition::OffsetFromSurface, d))) => d,
+            _ => 0.0,
+        };
+        if self.beyond[direction] { -d } else { d }
+    }
+
+    /// Before 0.20.3 an offset was a check box of Up To Surface.
+    pub fn offset_as_end(&mut self) {
+        if self.end == EndCondition::UpToSurface && self.up_to_offset != 0.0 {
+            self.end = EndCondition::OffsetFromSurface;
+            self.beyond[0] = self.up_to_offset < 0.0;
+            self.up_to_offset = self.up_to_offset.abs();
+        }
+    }
+
+    /// Another end for Direction 1. The offset begins as the depth was.
+    pub fn set_end(&mut self, end: EndCondition) {
+        let offset = |e| e == EndCondition::OffsetFromSurface;
+        if offset(end) && !offset(self.end) {
+            self.up_to_offset = self.depth;
+        } else if offset(self.end) && !offset(end) {
+            (self.up_to_offset, self.beyond[0], self.translate[0]) = (0.0, false, false);
+        }
+        self.end = end;
+    }
+
     pub fn from_kind(&self) -> FromKind {
         self.from_as.unwrap_or(match self.from {
             Some(UpTo::Vertex(..)) => FromKind::Vertex,
@@ -280,7 +332,7 @@ impl ExtrudeParams {
 
 impl Default for ExtrudeParams {
     fn default() -> Self {
-        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0, contours: vec![], from: None, up_to2: None, cap: None, from_as: None }
+        Self { end: EndCondition::Blind, depth: 10.0, reverse: false, dir2: None, flip_side: false, merge: true, start_offset: 0.0, up_to: None, draft_deg: 0.0, draft_outward: false, thin: None, up_to_offset: 0.0, beyond: [false; 2], translate: [false; 2], contours: vec![], from: None, up_to2: None, cap: None, from_as: None }
     }
 }
 
@@ -1126,6 +1178,19 @@ pub struct Document {
     /// How it is cut on a machine. Nothing to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cam: Option<Box<crate::cam::Cam>>,
+    /// What plugins keep in it, by plugin. Nothing to the model.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_data: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Features plugins made; what each made is a folder of the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_features: Vec<crate::plugin::PluginFeature>,
+    /// Where other parts connect to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<crate::plugin::Port>,
+    /// While a plugin feature is made again: the numbers its features had,
+    /// so that what is built on them finds them.
+    #[serde(skip)]
+    pub reuse: std::collections::VecDeque<FeatureId>,
 }
 
 /// A folder of the tree, as SolidWorks' Add to New Folder makes.
@@ -1135,6 +1200,9 @@ pub struct Folder {
     pub features: Vec<FeatureId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The plugin feature (`Document::plugin_features`) that made what is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<u32>,
 }
 
 /// A view saved by name: how the camera is turned, the point it looks at,
@@ -1164,11 +1232,14 @@ impl Document {
         let mut a = self.clone();
         (a.look, a.paints, a.decals, a.scene, a.color) = (o.look.clone(), o.paints.clone(), o.decals.clone(), o.scene.clone(), o.color);
         a.studies = o.studies.clone();
+        a.plugin_data = o.plugin_data.clone();
+        a.plugin_features = o.plugin_features.clone();
+        a.ports = o.ports.clone();
         a == *o
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![], studies: vec![], cam: None }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![], studies: vec![], cam: None, plugin_data: Default::default(), plugin_features: vec![], ports: vec![], reuse: Default::default() }
     }
 
     /// The folder a feature is in.
@@ -1186,7 +1257,7 @@ impl Document {
         let mut ids = ids.to_vec();
         ids.sort_by_key(|i| self.index_of(*i));
         let name = self.make_name("Folder");
-        self.folders.push(Folder { name, features: ids, closed: false });
+        self.folders.push(Folder { name, features: ids, closed: false, plugin: None });
         self.folders.len() - 1
     }
 
@@ -1197,6 +1268,15 @@ impl Document {
             f.features.retain(|x| live.contains(x));
         }
         self.folders.retain(|f| !f.features.is_empty());
+        let folders = &self.folders;
+        self.plugin_features.retain(|p| folders.iter().any(|f| f.plugin == Some(p.id)));
+        let left = &self.plugin_features;
+        self.ports.retain(|p| p.feature.is_none_or(|id| left.iter().any(|f| f.id == id)));
+    }
+
+    /// The features a plugin feature made.
+    pub fn made_by_plugin(&self, id: u32) -> Vec<FeatureId> {
+        self.folders.iter().find(|f| f.plugin == Some(id)).map_or(vec![], |f| f.features.clone())
     }
 
     /// What Copy takes of a feature: a sketch, or a feature with the
@@ -1268,8 +1348,10 @@ impl Document {
 
     /// Insert a feature at the rollback position (or the end).
     pub fn add_feature(&mut self, kind: FeatureKind) -> FeatureId {
-        let id = FeatureId(self.next_id);
-        self.next_id += 1;
+        let id = self.reuse.pop_front().unwrap_or_else(|| {
+            self.next_id += 1;
+            FeatureId(self.next_id - 1)
+        });
         let name = self.make_name(kind.base_name());
         let at = self.rollback.unwrap_or(self.features.len());
         self.features.insert(at, Feature { id, name, kind, suppressed: false, scope: Scope::default() });

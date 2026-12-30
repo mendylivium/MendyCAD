@@ -27,10 +27,17 @@ const REFS: &[&str] = &[
     // Off for one body, it would leave every later one apart, unseen: a
     // fillet at its foot then cuts into it instead of filling the corner.
     "merge",
+    // Nearly always meant for one cut only: on by itself, the next one
+    // leaves nothing but the profile. It starts off each time.
+    "flip_side",
+    // Delete Face closes the gap, unless it is told not to this time.
+    "patch",
+    // Comes with the end condition it belongs to.
+    "up_to_offset",
 ];
 
 /// Choices that need something picked with them.
-const PICKED: &[&str] = &["UpToSurface", "UpToVertex", "UpToBody", "Vertex"];
+const PICKED: &[&str] = &["UpToSurface", "OffsetFromSurface", "UpToVertex", "UpToBody", "Vertex"];
 
 fn key(cmd: CadCmd) -> String {
     format!("{cmd:?}")
@@ -103,5 +110,20 @@ fn merge(now: &mut Value, last: &Value) {
         (Value::Bool(n), Value::Bool(l)) => *n = *l,
         (Value::String(n), Value::String(l)) if !PICKED.contains(&l.as_str()) => *n = l.clone(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mendy_document::extra::{Extra, ExtraKind};
+
+    #[test]
+    fn delete_face_always_starts_with_patch() {
+        let cmd = CadCmd::Extra(ExtraKind::DeleteFace);
+        keep(cmd, &FeatureKind::Extra(Extra::DeleteFace { faces: vec![], patch: false }));
+        let mut next = FeatureKind::Extra(ExtraKind::DeleteFace.draft());
+        offer(cmd, &mut next);
+        assert!(matches!(next, FeatureKind::Extra(Extra::DeleteFace { patch: true, .. })));
     }
 }

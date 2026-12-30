@@ -29,6 +29,10 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
         return;
     }
     let Some(cur) = vi.cursor else { return };
+    // Points picked for a plugin.
+    if cad.points.is_some() && vi.over_viewport && !buttons.pressed(MouseButton::Middle) && !cad.asm.as_ref().is_some_and(|a| a.drag.is_some()) && crate::plugins::points::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left)) {
+        return;
+    }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let additive = ctrl || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     with(&mut cad, |asm, cad| step(asm, cad, &vi, &buttons, cur, ctrl, additive));
@@ -104,6 +108,14 @@ fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel
         }
         return;
     };
+    // Where on the face: plugins are told.
+    cad.pick_point = match h {
+        Sel::Face(_) => crate::view::pick_face(cad, vi, cur).map(|(_, t)| {
+            let (o, d) = vi.ray(cur);
+            (o + d * t).as_dvec3()
+        }),
+        _ => None,
+    };
     if asm.pm.is_some() {
         // The end of an edge stands for the vertex there.
         let near = match h {
@@ -118,7 +130,7 @@ fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel
 
 fn take_hold(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, at: Vec2, hit: Option<Sel>, right: bool, ctrl: bool) {
     // Move and Rotate Component drag; the other commands pick.
-    if cad.sim.edit.is_some() || (asm.pm.is_some() && drag_rule(asm).is_none()) || asm.visible_explode() != 0.0 || cad.needs_rebuild {
+    if cad.sim.edit.is_some() || asm.outside.is_some() || (asm.pm.is_some() && drag_rule(asm).is_none()) || asm.visible_explode() != 0.0 || cad.needs_rebuild {
         return;
     }
     let Some(mut id) = hit.and_then(|h| asm.comp_of(&h)) else { return };

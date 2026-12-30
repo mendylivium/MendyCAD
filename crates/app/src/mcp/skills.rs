@@ -56,7 +56,9 @@ pub fn description(s: &Skill) -> &'static str {
 
 /// Every skill, one line each, for the instructions of an agent.
 pub fn index() -> String {
-    SKILLS.iter().map(|s| format!("- {}: {}", s.name, description(s))).collect::<Vec<_>>().join("\n")
+    let own = SKILLS.iter().map(|s| format!("- {}: {}", s.name, description(s)));
+    let brought = crate::plugins::tools::skills().into_iter().map(|(name, text)| format!("- {name}: {}", crate::plugins::tools::skill_about(&text)));
+    own.chain(brought).collect::<Vec<_>>().join("\n")
 }
 
 /// The `skill` tool: without a name, the list; with one, its SKILL.md and
@@ -66,6 +68,9 @@ pub fn answer(name: Option<&str>, file: Option<&str>) -> Result<String, String> 
     let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
         return Ok(format!("Skills of Mendy CAD (read one with skill {{\"name\": ...}} before that kind of work):\n{}", index()));
     };
+    if let Some((_, text)) = crate::plugins::tools::skills().into_iter().find(|s| s.0.eq_ignore_ascii_case(name.trim())) {
+        return Ok(text);
+    }
     let s = find(name).ok_or_else(|| format!("There is no skill {name}. There are: {}.", list()))?;
     match file.filter(|f| !f.trim().is_empty()) {
         Some(f) => s.files.iter().find(|x| x.0.eq_ignore_ascii_case(f.trim())).map(|x| x.1.to_string()).ok_or_else(|| format!("{} has no file {f}. It has: {}.", s.name, s.files.iter().map(|x| x.0).collect::<Vec<_>>().join(", "))),

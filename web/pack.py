@@ -38,7 +38,7 @@ assert o == len(b), "the file is damaged"
 # may keep them; only index.html points to the newest.
 packed = gzip.compress(bytes(out), 9, mtime=0)
 glue = dist / "mendy-web.js"
-snippets = sorted(p for d in ("snippets", "splash") for p in (dist / d).rglob("*") if p.is_file())
+snippets = sorted(p for p in (dist / "snippets").rglob("*") if p.is_file())
 h = hashlib.sha256(packed)
 for p in [glue, *snippets]:
     h.update(str(p.relative_to(dist)).encode())
@@ -50,7 +50,6 @@ for old in [*dist.glob("build-*"), *dist.glob("mendy-web*.wasm*"), *dist.glob("*
 (dist / build / "mendy-web.wasm.gz").write_bytes(packed)
 glue.rename(dist / build / "mendy-web.js")
 (dist / "snippets").rename(dist / build / "snippets")
-(dist / "splash").rename(dist / build / "splash")
 page = dist / "index.html"
 html = page.read_text()
 assert "@BUILD@" in html, "index.html has no place for the program"

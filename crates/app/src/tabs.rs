@@ -34,7 +34,7 @@ fn carry(from: &mut Cad, to: &mut Cad) {
 
 /// Can what is in front be kept aside for another document?
 pub fn keepable(cad: &Cad) -> bool {
-    !cad.home && !cad.lent && cad.loading.is_none() && cad.sketch.is_none() && cad.pm.is_none() && !cad.asm.as_ref().is_some_and(|a| a.busy())
+    !cad.home && !cad.lent && cad.loading.is_none() && cad.sketch.is_none() && cad.pm.is_none() && cad.plugin_hold.is_none() && !cad.asm.as_ref().is_some_and(|a| a.busy())
 }
 
 /// A new document comes to the front; the one there is kept as a tab.
@@ -173,6 +173,34 @@ pub fn close_front(cad: &mut Cad) -> bool {
     true
 }
 
+/// Closes the first of the documents asked to be. One kept aside with
+/// changes comes to the front first, where it is asked about; `Cancel`
+/// leaves it and the rest open.
+pub fn close_asked(cad: &mut Cad) {
+    let Some(id) = cad.tab_close.first().copied() else { return };
+    let rest = cad.tab_close.split_off(1);
+    cad.tab_close.clear();
+    if let Some(k) = cad.tabs.iter().position(|t| t.tab_id == id) {
+        let at = cad.tab_at.min(cad.tabs.len());
+        if !unsaved(&cad.tabs[k]) {
+            cad.tabs.remove(k);
+            cad.tab_at = if k < at { at - 1 } else { at };
+        } else if cad.home || keepable(cad) {
+            switch(cad, if k < at { k } else { k + 1 });
+            crate::commands::close_doc(cad);
+        } else {
+            cad.set_status("Finish the current sketch or command first.");
+            return;
+        }
+    } else if !cad.home && cad.tab_id == id {
+        crate::commands::close_doc(cad);
+    }
+    // (One still there was not to be closed after all.)
+    if !cad.tabs.iter().any(|t| t.tab_id == id) && (cad.home || cad.tab_id != id) {
+        cad.tab_close = rest;
+    }
+}
+
 /// Has it changes that are not saved?
 pub fn unsaved(c: &Cad) -> bool {
     c.dirty_file || c.asm.as_ref().is_some_and(|a| a.unsaved()) || c.drawing.as_ref().is_some_and(|d| d.dirty)
@@ -286,5 +314,30 @@ mod tests {
         switch(&mut cad, 0);
         assert_eq!(cad.doc.next_id, 77);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn closed_from_their_tabs() {
+        let mut cad = Cad::default();
+        named(&mut cad, "A");
+        for n in ["B", "C", "D"] {
+            assert!(keep_front(&mut cad));
+            named(&mut cad, n);
+        }
+        let id = |cad: &Cad, n: &str| if cad.doc.name == n { cad.tab_id } else { cad.tabs.iter().find(|t| t.doc.name == n).unwrap().tab_id };
+        let names = |cad: &Cad| cad.tabs.iter().map(|t| t.doc.name.clone()).collect::<Vec<_>>();
+        // One behind: the one in front stays there.
+        cad.tab_close = vec![id(&cad, "B")];
+        close_asked(&mut cad);
+        assert_eq!((cad.doc.name.as_str(), names(&cad), cad.tab_at), ("D", vec!["A".to_string(), "C".into()], 2));
+        // The one in front: the next comes.
+        cad.tab_close = vec![id(&cad, "D")];
+        close_asked(&mut cad);
+        assert_eq!((cad.doc.name.as_str(), names(&cad)), ("C", vec!["A".to_string()]));
+        // All of them: the start page.
+        cad.tab_close = vec![id(&cad, "A"), id(&cad, "C")];
+        close_asked(&mut cad);
+        close_asked(&mut cad);
+        assert!(cad.home && cad.tabs.is_empty() && cad.tab_close.is_empty());
     }
 }

@@ -38,7 +38,7 @@ impl Default for UiLayout {
 const PANEL_BG: Color32 = Color32::from_rgb(240, 241, 243);
 const TREE_BG: Color32 = Color32::from_rgb(250, 250, 251);
 pub const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
-const HEADER_BG: Color32 = Color32::from_rgb(228, 231, 236);
+pub const HEADER_BG: Color32 = Color32::from_rgb(228, 231, 236);
 
 fn to_rect(r: ERect) -> Rect {
     Rect::new(r.min.x, r.min.y, r.max.x, r.max.y)
@@ -106,6 +106,10 @@ pub fn ui_system(
     splash: Res<crate::splash::Splash>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
+    // Minimized (on Windows its size is zero then): nothing to lay out.
+    if ctx.viewport_rect().width() < 2.0 || ctx.viewport_rect().height() < 2.0 {
+        return Ok(());
+    }
     if crate::lang::follow() {
         set_fonts(&ctx);
     }
@@ -205,6 +209,7 @@ pub fn ui_system(
     }
     if !compact {
         crate::hardware::pane(&mut root, &mut cad);
+        crate::plugins::library::pane(&mut root, &mut cad);
         crate::plugins::panels::dock(&mut root, &mut cad);
     }
     if assembly {
@@ -791,7 +796,10 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             ui.set_min_height(68.0);
             let shown = cad.cm_tab;
             crate::search::set_tab(Some(shown as u8));
-            ribbon_tab(ui, cad, shown);
+            match cad.plugin_tab.clone().filter(|t| crate::plugins::own_tabs(cad).contains(t)) {
+                Some(t) => crate::plugins::ribbon(ui, cad, &t, 30.0),
+                None => ribbon_tab(ui, cad, shown),
+            }
             // The other tabs, unseen: their commands can be searched for.
             for t in CmTab::ALL {
                 if t != shown {
@@ -806,20 +814,22 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let plugins = crate::plugins::has_ribbon();
-            for t in CmTab::ALL {
-                if t == CmTab::Plugins && !plugins {
-                    continue;
-                }
-                let name = t.name();
-                let sel = cad.cm_tab == t;
-                let txt = egui::RichText::new(name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
+            let own = crate::plugins::own_tabs(cad);
+            let mine = cad.plugin_tab.clone().filter(|t| own.contains(t));
+            let all = CmTab::ALL.into_iter().filter(|t| *t != CmTab::Plugins || plugins).map(|t| (Some(t), t.name().to_string()));
+            for (t, name) in all.chain(own.iter().map(|n| (None, n.clone()))) {
+                let sel = if t.is_some() { mine.is_none() && t == Some(cad.cm_tab) } else { mine.as_ref() == Some(&name) };
+                let txt = egui::RichText::new(&name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
                 if sel {
                     let r = resp.rect;
                     ui.painter().line_segment([r.left_top() + vec2(1.0, 0.5), r.right_top() + vec2(-1.0, 0.5)], Stroke::new(2.0, ACCENT));
                 }
                 if resp.clicked() {
-                    cad.cm_tab = t;
+                    match t {
+                        Some(t) => (cad.cm_tab, cad.plugin_tab) = (t, None),
+                        None => cad.plugin_tab = Some(name.clone()),
+                    }
                 }
             }
         });
@@ -830,7 +840,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
     ribbon_tab_own(ui, cad, tab);
     // The plugins' buttons put in this tab, after its own.
-    crate::plugins::ribbon(ui, tab.name(), 30.0);
+    crate::plugins::ribbon(ui, cad, tab.name(), 30.0);
 }
 
 fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
@@ -1403,6 +1413,9 @@ pub fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 egui::ScrollArea::vertical().id_salt(if cam { "cam_scroll" } else { "sim_scroll" }).auto_shrink([false, false]).show(ui, |ui| if cam { crate::cam::tree(ui, cad) } else { crate::sim::tree(ui, cad) });
             });
         }
+        if show_pm {
+            scroll_beside(ui);
+        }
         egui::ScrollArea::vertical().id_salt(if show_pm { "pm_scroll" } else if display { "display_scroll" } else if configs { "config_scroll" } else { "tree_scroll" }).auto_shrink([false, false]).show(ui, |ui| {
             if display {
                 crate::looks_ui::panel(ui, cad);
@@ -1414,6 +1427,8 @@ pub fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 feature_tree(ui, cad);
             } else if cad.pm.is_some() {
                 property_manager(ui, cad);
+            } else if crate::plugins::feature::open() {
+                crate::plugins::feature::panel(ui, cad);
             } else if cad.sim.edit.is_some() {
                 crate::sim::editor(ui, cad);
             } else if cad.cam.edit.is_some() {
@@ -1427,7 +1442,7 @@ pub fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
 
 /// Is there something for the PropertyManager to show?
 fn pm_wanted(cad: &Cad) -> bool {
-    cad.pm.is_some() || cad.sim.edit.is_some() || cad.cam.edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool != SketchTool::Select || cad.selection.iter().any(|x| matches!(x, Sel::SkEntity(_) | Sel::SkPoint(_) | Sel::SkConstraint(_))))
+    crate::plugins::feature::open() || cad.pm.is_some() || cad.sim.edit.is_some() || cad.cam.edit.is_some() || cad.sketch.as_ref().is_some_and(|s| s.tool != SketchTool::Select || cad.selection.iter().any(|x| matches!(x, Sel::SkEntity(_) | Sel::SkPoint(_) | Sel::SkConstraint(_))))
 }
 
 /// While the PropertyManager covers the tree, SolidWorks shows the tree as a
@@ -1633,7 +1648,11 @@ fn folder_row(ui: &mut egui::Ui, cad: &mut Cad, k: usize, act: &mut Option<(usiz
         let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 30.0));
         match rename_field(ui, &resp, &text, 7 << 40 | k as u64) {
             Some(true) => {
-                if !text.trim().is_empty() && text.trim() != name {
+                if let Some(id) = cad.doc.folders[k].plugin {
+                    if let Err(e) = crate::plugins::feature::rename(cad, id, &text) {
+                        cad.set_status(e);
+                    }
+                } else if !text.trim().is_empty() && text.trim() != name {
                     cad.checkpoint();
                     cad.doc.folders[k].name = text.trim().to_string();
                 }
@@ -1642,6 +1661,33 @@ fn folder_row(ui: &mut egui::Ui, cad: &mut Cad, k: usize, act: &mut Option<(usiz
             Some(false) => cad.folder_rename = None,
             None => cad.folder_rename = Some((k, text)),
         }
+        return;
+    }
+    // What a plugin's feature made.
+    if let Some(f) = cad.doc.folders[k].plugin.and_then(|id| cad.doc.plugin_features.iter().find(|f| f.id == id)).cloned() {
+        let label = if f.suppressed { format!("{name} (suppressed)") } else { name };
+        let r = crate::assembly::plugin_row(ui, &f, &label, 14.0, false);
+        let tip = ERect::from_center_size(pos2(r.rect.left() + 11.0, r.rect.center().y), vec2(16.0, 20.0));
+        triangle(ui.painter(), tip.center(), !closed);
+        if r.double_clicked() {
+            crate::plugins::feature::ask_edit(f.id);
+        } else if r.clicked() && r.interact_pointer_pos().is_some_and(|p| tip.contains(p)) {
+            *act = Some((k, "toggle"));
+        } else if r.clicked() {
+            // Its features are what is lit.
+            cad.selection = cad.doc.folders[k].features.iter().map(|x| Sel::Feature(*x)).collect();
+        }
+        r.context_menu(|ui| {
+            match crate::assembly::plugin_menu(ui, &f) {
+                Some("edit") => crate::plugins::feature::ask_edit(f.id),
+                Some(w) => *act = Some((k, w)),
+                None => {}
+            }
+            if crate::icons::menu_item(ui, "Dissolve into Features").on_hover_text("Its features stay, as ones you made yourself: the plugin no longer changes them.").clicked() {
+                *act = Some((k, "dissolve"));
+                ui.close();
+            }
+        });
         return;
     }
     let r = tree_row(ui, Icon::Folder, &name, 14.0, false, false, false, false);
@@ -1765,7 +1811,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut bar: Option<egui::Response> = None;
     // Folders (Add to New Folder): a row before their first feature, the
     // features under it, hidden while it is closed.
-    if !cad.doc.folders.is_empty() {
+    if (!cad.doc.folders.is_empty() || !cad.doc.plugin_features.is_empty()) && !crate::plugins::feature::open() {
         cad.doc.tidy_folders();
     }
     let top_rows: Vec<FeatureId> = rows.iter().filter(|r| r.1.is_none()).map(|r| cad.doc.features[r.0].id).collect();
@@ -1946,6 +1992,16 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
             cad.checkpoint();
             if k < cad.doc.folders.len() {
                 cad.doc.folders.remove(k);
+                cad.doc.tidy_folders();
+            }
+        }
+        Some((k, what)) => {
+            if let Some(id) = cad.doc.folders.get(k).and_then(|f| f.plugin) {
+                match what {
+                    "suppress" => crate::plugins::feature::suppress(cad, id),
+                    "delete" => crate::plugins::feature::delete(cad, id),
+                    _ => {}
+                }
             }
         }
         _ => {}
@@ -2547,15 +2603,21 @@ pub fn group_opt(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)
 
 /// A folding group with an icon before its title.
 pub fn group_icon(ui: &mut egui::Ui, title: &str, icon: Option<Icon>, add: impl FnOnce(&mut egui::Ui)) {
+    let paint = icon.map(|i| move |ui: &egui::Ui, r: ERect| crate::icons::paint(ui.painter(), r, i, true));
+    group_first(ui, title, paint.as_ref().map(|p| p as &dyn Fn(&egui::Ui, ERect)), true, add);
+}
+
+/// One that is open or folded at first, with whatever draws its icon.
+pub fn group_first(ui: &mut egui::Ui, title: &str, icon: Option<&dyn Fn(&egui::Ui, ERect)>, first: bool, add: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new(("pm_group", title.to_string()));
-    let mut open = ui.ctx().data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(true);
+    let mut open = ui.ctx().data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(first);
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 23.0), egui::Sense::click());
     let fill = if resp.hovered() { Color32::from_rgb(205, 219, 238) } else { Color32::from_rgb(217, 226, 240) };
     ui.painter().rect_filled(rect, 0.0, fill);
     let mut x = rect.left() + 10.0;
     if let Some(icon) = icon {
-        crate::icons::paint(ui.painter(), ERect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), icon, true);
+        icon(ui, ERect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)));
         x += 22.0;
     }
     bold(&ui.painter_at(rect), pos2(x, rect.center().y), title, 12.5, Color32::from_rgb(20, 45, 95));
@@ -2600,7 +2662,14 @@ pub fn combo(ui: &mut egui::Ui, id: &str, text: &str, add: impl FnOnce(&mut egui
 }
 
 /// Group box switched on and off by a checkbox in its title bar.
-fn group_check(ui: &mut egui::Ui, title: &str, on: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
+/// A PropertyManager that is scrolled leaves room for the scroll bar: it
+/// would lie on the arrows of the fields.
+pub(crate) fn scroll_beside(ui: &mut egui::Ui) {
+    let bar = &mut ui.spacing_mut().scroll;
+    bar.floating_allocated_width = bar.bar_width;
+}
+
+pub(crate) fn group_check(ui: &mut egui::Ui, title: &str, on: &mut bool, add: impl FnOnce(&mut egui::Ui)) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 23.0), egui::Sense::click());
     let fill = if resp.hovered() { Color32::from_rgb(205, 219, 238) } else { Color32::from_rgb(217, 226, 240) };
@@ -2681,10 +2750,28 @@ pub struct SelList {
 /// In these lists the Delete key belongs to the sketch.
 const SKETCH_HINT: &str = "Click or box-select entities";
 
+/// `id`, or another one if something was drawn with it already: Direction 1
+/// and Direction 2 have fields of one name in groups of one kind. Two things
+/// with one id take each other's clicks.
+fn own_id(ctx: &egui::Context, id: egui::Id) -> egui::Id {
+    let pass = ctx.cumulative_pass_nr();
+    let n = ctx.data_mut(|d| {
+        let (of, used) = d.get_temp_mut_or_default::<(u64, std::collections::HashMap<egui::Id, u32>)>(egui::Id::new("ids_used"));
+        if *of != pass {
+            *of = pass;
+            used.clear();
+        }
+        let n = used.entry(id).or_insert(0);
+        *n += 1;
+        *n - 1
+    });
+    if n == 0 { id } else { id.with(("again", n)) }
+}
+
 /// Selection box whose items can be taken out one by one: with the x, with
 /// the Delete key, or from the right-click menu.
 pub fn sel_list(ui: &mut egui::Ui, items: &[String], focused: bool, empty_hint: &str) -> SelList {
-    let id = egui::Id::new(("sel_list", empty_hint));
+    let id = own_id(ui.ctx(), egui::Id::new(("sel_list", empty_hint)));
     let old = ui.ctx().data_mut(|d| d.get_temp::<usize>(id)).filter(|i| *i < items.len());
     let mut picked = old;
     let mut out = SelList { clicked: false, removed: None, hot: None };
@@ -2912,6 +2999,7 @@ fn num_field_of(ui: &mut egui::Ui, label: &str, v: &mut f64, place: usize, speed
 #[allow(clippy::too_many_arguments)]
 fn spin_box_of(ui: &mut egui::Ui, id: egui::Id, v: &mut f64, place: usize, speed: f64, step: Option<f64>, range: std::ops::RangeInclusive<f64>, unit: &str) -> bool {
     {
+        let id = own_id(ui.ctx(), id);
         let w = ui.available_width().max(60.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), egui::Sense::hover());
         let fill = if ui.is_enabled() { Color32::WHITE } else { Color32::from_rgb(240, 240, 242) };
@@ -3236,7 +3324,14 @@ fn body_label(cad: &Cad, m: &BodyMark) -> String {
 
 /// The box for a plane or flat face, or a vertex, that an extrusion begins or
 /// ends at; `mine` is its focus.
+const SURFACE_HINT: &str = "Select a plane, or a flat or round face";
+const TRANSLATE_HINT: &str = "Moves the surface along the extrusion as it is. Off, a round surface grows or shrinks by the offset";
+
 fn up_to_box(ui: &mut egui::Ui, cad: &Cad, to: &mut Option<UpTo>, focus: &mut PmFocus, mine: PmFocus, vertex: bool) {
+    up_to_list(ui, cad, to, focus, mine, vertex, "Select a planar face or a plane");
+}
+
+fn up_to_list(ui: &mut egui::Ui, cad: &Cad, to: &mut Option<UpTo>, focus: &mut PmFocus, mine: PmFocus, vertex: bool, hint: &str) {
     let items = match to {
         Some(UpTo::Surface(p)) if !vertex => vec![plane_name(cad, p)],
         Some(UpTo::Vertex(..)) if vertex => vec!["Vertex<1>".to_string()],
@@ -3244,12 +3339,12 @@ fn up_to_box(ui: &mut egui::Ui, cad: &Cad, to: &mut Option<UpTo>, focus: &mut Pm
     };
     // Ready to pick as soon as it is chosen, unless something else is being
     // picked.
-    let id = egui::Id::new(("up_to_box", mine == PmFocus::From, vertex));
+    let id = egui::Id::new(("up_to_box", format!("{mine:?}"), vertex));
     if items.is_empty() && !ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
         *focus = mine;
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, items.is_empty()));
-    let l = sel_list(ui, &items, *focus == mine, if vertex { "Click an edge near the vertex" } else { "Select a planar face or a plane" });
+    let l = sel_list(ui, &items, *focus == mine, if vertex { "Click an edge near the vertex" } else { hint });
     if l.clicked {
         *focus = mine;
     }
@@ -3340,6 +3435,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     crate::field_eq::enter(&mut pm.draft, &pm.links);
     match &mut pm.draft {
         FeatureKind::Extrude { sketch, cut, params } => {
+            params.offset_as_end();
             group_opt(ui, "From", |ui| {
                 let mut kind = params.from_kind();
                 let was = kind;
@@ -3376,16 +3472,14 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if flip_button(ui).clicked() {
                         params.reverse = !params.reverse;
                     }
-                    combo(ui, "end1", params.end.label(), |ui| {
-                        ui.selectable_value(&mut params.end, EndCondition::Blind, "Blind");
-                        ui.selectable_value(&mut params.end, EndCondition::ThroughAll, "Through All");
-                        ui.selectable_value(&mut params.end, EndCondition::ThroughAllBoth, "Through All - Both");
-                        ui.selectable_value(&mut params.end, EndCondition::UpToNext, "Up To Next");
-                        ui.selectable_value(&mut params.end, EndCondition::UpToVertex, "Up To Vertex");
-                        ui.selectable_value(&mut params.end, EndCondition::UpToSurface, "Up To Surface");
-                        ui.selectable_value(&mut params.end, EndCondition::UpToBody, "Up To Body");
-                        ui.selectable_value(&mut params.end, EndCondition::MidPlane, "Mid Plane");
+                    let mut end = params.end;
+                    combo(ui, "end1", end.label(), |ui| {
+                        use EndCondition::*;
+                        for e in [Blind, ThroughAll, ThroughAllBoth, UpToNext, UpToVertex, UpToSurface, OffsetFromSurface, UpToBody, MidPlane] {
+                            ui.selectable_value(&mut end, e, e.label());
+                        }
                     });
+                    params.set_end(end);
                 });
                 match params.end {
                     EndCondition::Blind | EndCondition::MidPlane => {
@@ -3405,8 +3499,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                             params.up_to = None;
                         }
                     }
-                    EndCondition::UpToSurface | EndCondition::UpToVertex => {
-                        let surface = params.end == EndCondition::UpToSurface;
+                    EndCondition::UpToSurface | EndCondition::OffsetFromSurface | EndCondition::UpToVertex => {
+                        let surface = params.end.at_surface();
                         let items = match params.up_to {
                             Some(UpTo::Surface(p)) if surface => vec![plane_name(cad, &p)],
                             Some(UpTo::Vertex(..)) if !surface => vec!["Vertex<1>".to_string()],
@@ -3416,7 +3510,7 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         if items.is_empty() && *sketch != NO_SKETCH {
                             pm.focus = PmFocus::UpTo;
                         }
-                        let hint = if surface { "Select a planar face or a plane" } else { "Click an edge near the vertex" };
+                        let hint = if surface { SURFACE_HINT } else { "Click an edge near the vertex" };
                         let l = sel_list(ui, &items, pm.focus == PmFocus::UpTo, hint);
                         if l.clicked {
                             pm.focus = PmFocus::UpTo;
@@ -3424,11 +3518,17 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         if l.removed.is_some() {
                             params.up_to = None;
                         }
-                        // Offset From Surface (SolidWorks): stop short of it,
-                        // or (reversed) beyond it.
-                        let mut off = params.up_to_offset != 0.0;
-                        ui.checkbox(&mut off, "Offset distance");
-                        if off {
+                        // (Up To Surface has none: Offset From Surface is an
+                        // end condition of its own.)
+                        let mut off = !surface && params.up_to_offset != 0.0;
+                        if !surface {
+                            ui.checkbox(&mut off, "Offset distance");
+                        }
+                        if params.end == EndCondition::OffsetFromSurface {
+                            mm_field(ui, "Offset", &mut params.up_to_offset, 0.0);
+                            crate::choice::reverse(ui, &mut params.beyond[0], "Reverse offset");
+                            ui.checkbox(&mut params.translate[0], "Translate surface").on_hover_text(TRANSLATE_HINT);
+                        } else if off {
                             let mut d = params.up_to_offset.abs().max(0.001);
                             let mut beyond = params.up_to_offset < 0.0;
                             mm_field(ui, "Offset", &mut d, 0.001);
@@ -3465,14 +3565,23 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                             ui.selectable_value(&mut end2, EndCondition::ThroughAll, "Through All");
                             ui.selectable_value(&mut end2, EndCondition::UpToVertex, "Up To Vertex");
                             ui.selectable_value(&mut end2, EndCondition::UpToSurface, "Up To Surface");
+                            ui.selectable_value(&mut end2, EndCondition::OffsetFromSurface, "Offset From Surface");
                         });
                     });
-                    if matches!(end2, EndCondition::UpToVertex | EndCondition::UpToSurface) {
-                        up_to_box(ui, cad, &mut params.up_to2, &mut pm.focus, PmFocus::UpTo2, end2 == EndCondition::UpToVertex);
+                    if end2.at_surface() || end2 == EndCondition::UpToVertex {
+                        up_to_list(ui, cad, &mut params.up_to2, &mut pm.focus, PmFocus::UpTo2, end2 == EndCondition::UpToVertex, SURFACE_HINT);
                     }
                     if end2 == EndCondition::Blind {
                         crate::field_eq::stands_for(&depth2, 2);
                         mm_field(ui, "D2", &mut depth2, 0.001);
+                    }
+                    if end2 == EndCondition::OffsetFromSurface {
+                        crate::field_eq::stands_for(&depth2, 2);
+                        mm_field(ui, "Offset", &mut depth2, 0.001);
+                        crate::choice::reverse(ui, &mut params.beyond[1], "Reverse offset");
+                        ui.checkbox(&mut params.translate[1], "Translate surface").on_hover_text(TRANSLATE_HINT);
+                    } else {
+                        (params.beyond[1], params.translate[1]) = (false, false);
                     }
                 });
                 params.dir2 = on.then_some((end2, depth2));
@@ -4111,33 +4220,29 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 reach_ui(ui, cad, reach1, spacing, count, &mut pm.focus, 0);
             });
             let mut on = dir2.is_some();
-            ui.checkbox(&mut on, egui::RichText::new("Direction 2").strong());
-            if on && dir2.is_none() {
-                *dir2 = Some((AxisRef::Std(StdAxis::Z), false, 20.0, 2));
-            }
+            let mut two = dir2.unwrap_or((AxisRef::Std(StdAxis::Z), false, 20.0, 2));
+            group_check(ui, "Direction 2", &mut on, |ui| {
+                let (a2, rev2, sp2, c2) = (&mut two.0, &mut two.1, &mut two.2, &mut two.3);
+                if sel_box(ui, &[axis_name(a2)], pm.focus == PmFocus::Axis2, "").clicked() {
+                    pm.focus = PmFocus::Axis2;
+                }
+                ui.horizontal(|ui| {
+                    for (a, l) in [(StdAxis::X, "X"), (StdAxis::Y, "Y"), (StdAxis::Z, "Z")] {
+                        if ui.small_button(l).clicked() {
+                            *a2 = AxisRef::Std(a);
+                        }
+                    }
+                    if flip_button(ui).clicked() {
+                        *rev2 = !*rev2;
+                    }
+                });
+                reach_ui(ui, cad, reach2, sp2, c2, &mut pm.focus, 1);
+                ui.checkbox(seed_only, "Pattern seed only").on_hover_text("Direction 2 repeats the seed alone, not the instances of Direction 1.");
+            });
+            *dir2 = on.then_some(two);
             if !on {
-                *dir2 = None;
                 *reach2 = None;
                 *seed_only = false;
-            }
-            if let Some((a2, rev2, sp2, c2)) = dir2 {
-                ui.indent("ld2", |ui| {
-                    if sel_box(ui, &[axis_name(a2)], pm.focus == PmFocus::Axis2, "").clicked() {
-                        pm.focus = PmFocus::Axis2;
-                    }
-                    ui.horizontal(|ui| {
-                        for (a, l) in [(StdAxis::X, "X"), (StdAxis::Y, "Y"), (StdAxis::Z, "Z")] {
-                            if ui.small_button(l).clicked() {
-                                *a2 = AxisRef::Std(a);
-                            }
-                        }
-                        if flip_button(ui).clicked() {
-                            *rev2 = !*rev2;
-                        }
-                    });
-                    reach_ui(ui, cad, reach2, sp2, c2, &mut pm.focus, 1);
-                    ui.checkbox(seed_only, "Pattern seed only").on_hover_text("Direction 2 repeats the seed alone, not the instances of Direction 1.");
-                });
             }
             group_opt(ui, "Features to Pattern", |ui| {
                 let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
@@ -4175,20 +4280,16 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
             });
             let PatternMore { skip, bodies, round2, solve, visual, vary, grow, dims, .. } = more;
             let mut on = round2.is_some();
-            ui.checkbox(&mut on, egui::RichText::new("Direction 2").strong());
-            if on != round2.is_some() {
-                *round2 = on.then(|| Round2 { angle_deg: *angle_deg, count: *count, equal_spacing: *equal_spacing, symmetric: false });
-            }
-            if let Some(r) = round2 {
-                ui.indent("cd2", |ui| {
-                    ui.checkbox(&mut r.symmetric, "Symmetric").on_hover_text("As Direction 1, the other way round.");
-                    if !r.symmetric {
-                        num_field(ui, "Angle", &mut r.angle_deg, 1.0, 0.1..=360.0, "°");
-                        count_field(ui, "Instances", &mut r.count);
-                        ui.checkbox(&mut r.equal_spacing, "Equal spacing");
-                    }
-                });
-            }
+            let mut r = round2.clone().unwrap_or(Round2 { angle_deg: *angle_deg, count: *count, equal_spacing: *equal_spacing, symmetric: false });
+            group_check(ui, "Direction 2", &mut on, |ui| {
+                ui.checkbox(&mut r.symmetric, "Symmetric").on_hover_text("As Direction 1, the other way round.");
+                if !r.symmetric {
+                    num_field(ui, "Angle", &mut r.angle_deg, 1.0, 0.1..=360.0, "°");
+                    count_field(ui, "Instances", &mut r.count);
+                    ui.checkbox(&mut r.equal_spacing, "Equal spacing");
+                }
+            });
+            *round2 = on.then_some(r);
             group_opt(ui, "Features to Pattern", |ui| {
                 let l = sel_list(ui, &names(cad, features), pm.focus == PmFocus::Features, "Pick features in the FeatureManager tree");
                 if l.clicked {
@@ -5900,6 +6001,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::field_eq::popup(ctx, cad);
     crate::looks_ui::drag_drop(ctx, cad, vi);
     crate::hardware::drag_drop(ctx, cad, vi);
+    crate::plugins::library::drag_drop(ctx, cad, vi);
     crate::photo::window(ctx, cad, vi);
     #[cfg(not(target_arch = "wasm32"))]
     {

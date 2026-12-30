@@ -107,7 +107,7 @@ Use these for plates, blocks, bosses, standoffs, pins and holes. Sketch when the
 ## Features
 
 - **Naming.** Every command that makes a feature takes `name`; name each one.
-- `extrude {"sketch", "depth", "cut", "end":"blind"|"through_all"|"mid_plane", "reverse", "depth2", "thin", "start_offset", "merge"}`
+- `extrude {"sketch", "depth", "cut", "end":"blind"|"through_all"|"mid_plane"|"up_to_surface"|"offset_from_surface", "to", "offset", "reverse_offset", "translate_surface", "reverse", "depth2", "thin", "start_offset", "merge"}`
 - `revolve {"sketch", "angle_deg":360, "cut"}`. It turns about the sketch's first centerline; `cut: true` is a revolved cut (a groove).
 - `fillet {"edges":[[x,y,z]], "radius"}`. One point takes the whole tangent chain.
 - `chamfer {"edges":[[x,y,z]], "distance"}`

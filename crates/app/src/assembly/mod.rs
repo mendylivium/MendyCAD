@@ -59,7 +59,7 @@ pub fn record_video(cad: &mut Cad, path: std::path::PathBuf) {
     video::ask(cad, video::Wish { format, fps: 30.0, from: 0.0, to: 3600.0, scale: 1.0, path });
 }
 use motion::After;
-pub use ui::{bars, overlays, panel};
+pub use ui::{bars, overlays, panel, plugin_menu, plugin_row};
 
 /// What the Mate command is making.
 #[derive(Clone, Debug)]
@@ -450,6 +450,16 @@ pub struct Asm {
     pub replace: Option<pack::Replace>,
     /// Pack and Go, while it is open.
     pub pack: Option<pack::Pack>,
+    /// As it was, and whether it was saved, while a plugin's feature is
+    /// open to be made or edited.
+    pub outside: Option<(Held, bool)>,
+}
+
+/// An assembly and its history, while a plugin changes it.
+pub struct Held {
+    a: Assembly,
+    undo: Vec<(Assembly, bool)>,
+    redo: Vec<(Assembly, bool)>,
 }
 
 impl Asm {
@@ -476,7 +486,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None, outside: None }
     }
 
     /// The mates that hold a component to another, or to the assembly.
@@ -493,6 +503,28 @@ impl Asm {
         self.pm = None;
         self.a = a;
         self.undo.truncate(undo);
+    }
+
+    /// Before several changes that are to be one: as it is, with its history.
+    pub fn hold(&mut self) -> Held {
+        Held { a: self.a.clone(), undo: std::mem::take(&mut self.undo), redo: std::mem::take(&mut self.redo) }
+    }
+
+    /// None of them, after all.
+    pub fn release(&mut self, held: Held) {
+        self.pm = None;
+        (self.a, self.undo, self.redo) = (held.a, held.undo, held.redo);
+    }
+
+    /// They are one step to undo, or part of the last one. Tells whether
+    /// anything changed.
+    pub fn commit_held(&mut self, held: Held, with_last: bool) -> bool {
+        let changed = self.a != held.a;
+        (self.undo, self.redo) = (held.undo, held.redo);
+        if changed && !with_last {
+            self.remember(held.a);
+        }
+        changed
     }
 
     pub fn is_defined(&self, comp: u32) -> bool {
@@ -603,7 +635,7 @@ impl Asm {
     }
 
     pub fn busy(&self) -> bool {
-        self.pm.is_some()
+        self.pm.is_some() || self.outside.is_some()
     }
 
     /// The files of the assemblies waiting behind what is in front (a part
@@ -1325,6 +1357,9 @@ impl Asm {
         if let Some(pm) = self.pm.take() {
             self.a = pm.saved;
         }
+        if let Some((held, _)) = self.outside.take() {
+            self.release(held);
+        }
     }
 
     fn pm_error(&self) -> Option<&String> {
@@ -1977,6 +2012,9 @@ pub fn commit(cad: &mut Cad) {
 
 pub fn cancel(cad: &mut Cad) {
     with(cad, |asm, cad| {
+        if let Some((_, dirty)) = &asm.outside {
+            cad.dirty_file = *dirty;
+        }
         asm.cancel();
         cad.selection.clear();
         cad.set_status("");
@@ -1986,6 +2024,12 @@ pub fn cancel(cad: &mut Cad) {
 
 fn delete(cad: &mut Cad, items: Vec<Sel>) {
     change(cad, |asm| {
+        // All that a plugin's feature made: the feature.
+        let there = |c: &u32| items.contains(&Sel::Comp(*c));
+        let whole: Vec<u32> = asm.a.plugin_features.iter().map(|f| f.id).filter(|id| Some(asm.a.made_by_plugin(*id)).is_some_and(|m| !m.is_empty() && m.iter().all(there))).collect();
+        for id in whole {
+            asm.a.delete_plugin_feature(id);
+        }
         for s in &items {
             match s {
                 Sel::Mate(m) => asm.a.mates.retain(|x| x.id != *m),

@@ -69,7 +69,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Points and entities are the numbers create_sketch returned in drawn (points, entities), or get_feature's; they may be written p3 (point 3), e2 (entity 2) and origin. Lengths in mm, angles in degrees.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":degrees}}"}}"#, need: &["sketch", "relations"], reads: false },
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
     Tool { name: "repair_sketch", about: "Close the gaps and remove the small and overlapping entities that check_sketch finds. Returns what is left.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number"}}"#, need: &["sketch"], reads: false },
-    Tool { name: "extrude", about: "Extrude a sketch to a boss, or cut with it.", args: r#"{"sketch":{"type":"string"},"depth":{"type":"number"},"cut":{"type":"boolean"},"end":{"type":"string","enum":["blind","through_all","mid_plane"]},"reverse":{"type":"boolean"},"depth2":{"type":"number","description":"Also in the other direction"},"draft_deg":{"type":"number"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch instead of a solid"},"start_offset":{"type":"number","description":"Start this far from the sketch plane, along its normal"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["sketch"], reads: false },
+    Tool { name: "extrude", about: "Extrude a sketch to a boss, or cut with it.", args: r#"{"sketch":{"type":"string"},"depth":{"type":"number"},"cut":{"type":"boolean"},"end":{"type":"string","enum":["blind","through_all","mid_plane","up_to_surface","offset_from_surface"]},"to":{"description":"The surface to end at, for up_to_surface and offset_from_surface: \"front\", \"top\", \"right\", {\"feature\":name of a plane} or {\"face\":[x,y,z]} (flat, cylindrical or spherical)"},"offset":{"type":"number","description":"offset_from_surface: end this far short of it"},"reverse_offset":{"type":"boolean","description":"End beyond it instead"},"translate_surface":{"type":"boolean","description":"Move the surface along the extrusion instead of offsetting it"},"reverse":{"type":"boolean"},"depth2":{"type":"number","description":"Also in the other direction"},"draft_deg":{"type":"number"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch instead of a solid"},"start_offset":{"type":"number","description":"Start this far from the sketch plane, along its normal"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["sketch"], reads: false },
     Tool { name: "box", about: "A block with its sides along the axes, without drawing a sketch (a sketch and an extrusion are made for it, and stay editable). With cut: true it cuts the block away. Numbers may be expressions of global variables, which the block then follows.", args: r#"{"center":{"type":"array","items":{"type":"number"},"description":"[x, y, z] of its middle"},"corner":{"type":"array","items":{"type":"number"},"description":"Or [x, y, z] of its lowest corner"},"size":{"type":"array","items":{"type":"number"},"description":"[along x, along y, along z]"},"cut":{"type":"boolean"},"merge":{"type":"boolean","description":"false: a body of its own"}}"#, need: &["size"], reads: false },
     Tool { name: "cylinder", about: "A cylinder (a boss, or with cut: true a round cut) standing on base along an axis, without drawing a sketch (a sketch and an extrusion are made, and stay editable). Numbers may be expressions of global variables.", args: r#"{"base":{"type":"array","items":{"type":"number"},"description":"[x, y, z]: the center of its bottom"},"axis":{"type":"string","enum":["x","y","z"],"description":"It stands along this (+), z if left out"},"diameter":{"type":"number"},"height":{"type":"number"},"cut":{"type":"boolean"},"merge":{"type":"boolean"}}"#, need: &["diameter", "height"], reads: false },
     Tool { name: "revolve", about: "Turn a sketch around its centerline (a construction line of that sketch).", args: r#"{"sketch":{"type":"string"},"angle_deg":{"type":"number"},"cut":{"type":"boolean"},"reverse":{"type":"boolean"},"merge":{"type":"boolean"},"angle2_deg":{"type":"number","description":"Direction 2: an angle the other way too"},"thin":{"type":"number","description":"Wall thickness: a wall along the sketch, which may be open"},"axis_line":{"type":"integer","description":"A line of the sketch to turn around, instead of its first centerline: its entity number from create_sketch (drawn[].entities, counted from 0)"}}"#, need: &["sketch"], reads: false },
@@ -108,6 +108,9 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_force", about: "Add a force or a torque on a component to the motion study in front, which becomes a motion analysis. It acts at a face or edge, along its normal, direction or axis.", args: r#"{"kind":{"type":"string","enum":["force","torque"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"value":{"type":"number","description":"N, or N m for a torque"},"reverse":{"type":"boolean"},"keep_direction":{"type":"boolean","description":"The direction does not turn with the component"},"start":{"type":"number","description":"Seconds"},"end":{"type":"number","description":"Seconds"}}"#, need: &["kind", "on", "value"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
+    Tool { name: "library_items", about: "The parts that plugins bring. Without an item, the list. With item (and at), that part is put in the open assembly: at a port of a component (component and port, from get_state), or at a point [x, y, z]. inputs: other values than the item's own, for one made by a command.", args: r#"{"item":{"type":"string","description":"Its id or label"},"plugin":{"type":"string"},"at":{"description":"[x, y, z], or {component, port}"},"inputs":{"type":"object"}}"#, need: &[], reads: false },
+    Tool { name: "set_ports", about: "Where other parts connect to the open part: all of its ports, each with a name, at [x, y, z], direction out of the part, and size, kind and depth if they matter. Plugins (piping, wiring) route to them, and library parts are put on them.", args: r#"{"ports":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"array","items":{"type":"number"}},"direction":{"type":"array","items":{"type":"number"}},"size":{"type":"string"},"kind":{"type":"string"},"depth":{"type":"number"}}}}}"#, need: &["ports"], reads: false },
+    Tool { name: "plugin_feature", about: "Suppress, unsuppress, rename or delete a feature a plugin made (plugin_features in get_state), with all it made. To change its values, run the plugin's own command with feature: its name.", args: r#"{"name":{"type":"string","description":"As in plugin_features"},"action":{"type":"string","enum":["suppress","unsuppress","rename","delete"]},"new_name":{"type":"string"}}"#, need: &["name", "action"], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in, in all views of the sheet in front. More sheets and views: drawing_sheet, drawing_view.", args: r#"{"dimensions":{"type":"boolean"},"paper":{"type":"string","description":"A new drawing on this paper: A4, A3, A2, A1, A0"},"dimension_views":{"type":"array","items":{"type":"string"},"description":"Only these views get dimensions (names from drawing_view)"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
     Tool { name: "drawing_sheet", about: "In the drawing in front: add a sheet (new: true), go to one (name), or change the one in front: paper, scale [paper, model], title block fields; clear: true takes its views away.", args: r#"{"new":{"type":"boolean"},"name":{"type":"string"},"paper":{"type":"string","enum":["A4","A3","A2","A1","A0","A (ANSI)","B (ANSI)"]},"scale":{"type":"array","items":{"type":"number"}},"clear":{"type":"boolean"},"title_block":{"type":"object","description":"title, number, company, revision, drawn, checked, material, finish, notes"}}"#, need: &[], reads: false },
@@ -684,6 +687,64 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             commands::rebuild(cad, kernel);
             state(cad)
         }
+        "set_ports" => {
+            if cad.in_assembly() {
+                return Err("Ports belong to parts: open the part.".into());
+            }
+            let new = crate::plugins::edit::ports_of(&a["ports"])?;
+            let keep: Vec<_> = cad.doc.ports.iter().filter(|p| p.feature.is_some()).cloned().collect();
+            if let Some(p) = new.iter().find(|p| keep.iter().any(|q| q.name == p.name)) {
+                return Err(format!("{} is a port a plugin's feature made: change it there.", p.name));
+            }
+            cad.checkpoint();
+            cad.doc.ports = keep.into_iter().chain(new).collect();
+            state(cad)
+        }
+        "library_items" => {
+            use crate::plugins::{library, points};
+            let Some(item) = a["item"].as_str() else { return Ok(text(library::list(cad).to_string())) };
+            let (p, i) = library::find(a["plugin"].as_str(), item)?;
+            let at = &a["at"];
+            let place = if let Some(c) = at["component"].as_str() {
+                let id = component(cad, c)?;
+                let x = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+                let all = x.comp(id).map(|c| crate::plugins::edit::ports(x, c)).unwrap_or_default();
+                let want = at["port"].as_str().unwrap_or_default();
+                let q = all.iter().find(|q| q.name.eq_ignore_ascii_case(want)).ok_or_else(|| format!("{c} has no port {want}. It has: {}.", all.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+                Some(DVec3::from_array(q.at))
+            } else if at.is_null() { None } else { spot(a, "at")? };
+            if let Some(c) = p.manifest.commands.iter().find(|c| c.id == i.command) {
+                let mut v = i.inputs.clone();
+                if let (Some(q), Some(at)) = (c.inputs.iter().find(|q| q.kind == "points"), place) {
+                    v.insert(q.id.clone(), json!([at.to_array()]));
+                }
+                v.extend(a["inputs"].as_object().cloned().unwrap_or_default());
+                let tool = crate::plugins::tools::name(&p, c);
+                return crate::plugins::tools::call(cad, kernel, &tool, &Value::Object(v)).unwrap_or_else(|| Err("Its command may not be run by the AI.".into()));
+            }
+            let s = points::known(cad, place.unwrap_or(DVec3::ZERO));
+            let name = library::put(cad, kernel, &p, &i, &s)?;
+            commands::rebuild(cad, kernel);
+            let mut v = state(cad);
+            v["created"] = name.into();
+            v
+        }
+        "plugin_feature" => {
+            use crate::plugins::feature;
+            let name = word(a, "name")?;
+            let id = feature::named(cad, name).ok_or_else(|| format!("There is no plugin feature named {name}."))?;
+            let off = feature::get(cad, id).is_some_and(|f| f.suppressed);
+            match word(a, "action")? {
+                "delete" => feature::delete(cad, id),
+                "rename" => feature::rename(cad, id, word(a, "new_name")?)?,
+                "suppress" if !off => feature::suppress(cad, id),
+                "unsuppress" if off => feature::suppress(cad, id),
+                "suppress" | "unsuppress" => {}
+                other => return Err(format!("action is suppress, unsuppress, rename or delete, not {other}.")),
+            }
+            commands::rebuild(cad, kernel);
+            state(cad)
+        }
         "delete_component" => {
             let id = component(cad, word(a, "name")?)?;
             cad.selection = vec![Sel::Comp(id)];
@@ -1159,6 +1220,17 @@ fn plane(cad: &Cad, v: &Value) -> Result<PlaneRef> {
     if f.kind.is_plane() { Ok(PlaneRef::Feature(f.id)) } else { Err(format!("{} is not a plane.", f.name)) }
 }
 
+/// What an extrusion can end at: a plane, or a flat or round face.
+fn end_surface(cad: &Cad, v: &Value) -> Result<PlaneRef> {
+    if !v["face"].is_null() {
+        let f = &cad.out.faces[super::pick::face(cad, &v["face"])?];
+        if f.ball.is_some() || f.axis.is_some() && !f.cone {
+            return Ok(PlaneRef::Face(f.face_ref()));
+        }
+    }
+    plane(cad, v)
+}
+
 fn axis(cad: &Cad, v: &Value) -> Result<AxisRef> {
     match v.as_str().map(str::to_lowercase).as_deref() {
         Some("x") => return Ok(AxisRef::Std(StdAxis::X)),
@@ -1289,14 +1361,29 @@ pub fn state(cad: &Cad) -> Value {
         "user_is_busy": blocked(cad, "").is_some(),
     });
     if let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) {
-        v["components"] = a.a.comps.iter().map(|c| json!({ "name": a.a.comp_name(c.id), "position": xyz(c.pose.t), "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "fully_defined": a.is_defined(c.id), "file": a.a.slot(c.part).and_then(|s| s.path.clone()) })).collect();
+        v["components"] = a.a.comps.iter().map(|c| json!({ "ports": port_list(&crate::plugins::edit::ports(&a.a, c)), "name": a.a.comp_name(c.id), "position": xyz(c.pose.t), "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "fully_defined": a.is_defined(c.id), "file": a.a.slot(c.part).and_then(|s| s.path.clone()) })).collect();
         v["mates"] = a.a.mates.iter().map(|m| json!({ "name": m.name, "kind": m.kind.label(), "value": m.kind.has_value().then_some(m.value), "error": a.error(m.id) })).collect();
+    }
+    if !cad.in_assembly() && !cad.doc.ports.is_empty() {
+        v["ports"] = port_list(&cad.doc.ports);
+    }
+    let made = crate::plugins::feature::told(cad);
+    if !made.is_empty() {
+        v["plugin_features"] = made.into();
     }
     let cut = crate::weld_ui::cut_list(cad);
     if !cut.is_empty() {
         v["cut_list"] = cut.iter().enumerate().map(|(n, c)| json!({ "item": n + 1, "qty": c.qty(), "description": c.description, "length_mm": (c.length > 0.0).then_some(round(c.length)) })).collect();
     }
     v
+}
+
+/// Ports as get_state tells them; null for none.
+fn port_list(all: &[mendy_document::plugin::Port]) -> Value {
+    if all.is_empty() {
+        return Value::Null;
+    }
+    all.iter().map(|p| json!({ "name": p.name, "at": xyz(DVec3::from_array(p.at)), "direction": xyz(DVec3::from_array(p.direction)), "size": p.size, "kind": p.kind, "depth": p.depth })).collect::<Vec<_>>().into()
 }
 
 /// Something the user can pick: its name for them, and what it is for an AI.
@@ -2226,12 +2313,23 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                 "blind" => EndCondition::Blind,
                 "through_all" => EndCondition::ThroughAll,
                 "mid_plane" => EndCondition::MidPlane,
+                "up_to_surface" => EndCondition::UpToSurface,
+                "offset_from_surface" => EndCondition::OffsetFromSurface,
                 e => return Err(format!("There is no end condition {e}.")),
             };
-            let depth = if end == EndCondition::ThroughAll { 10.0 } else { positive(a, "depth")? };
+            let up_to = if end.at_surface() {
+                if a["to"].is_null() {
+                    return Err("Give the surface to end at in \"to\".".into());
+                }
+                Some(UpTo::Surface(end_surface(cad, &a["to"])?))
+            } else {
+                None
+            };
+            let up_to_offset = if end == EndCondition::OffsetFromSurface { positive(a, "offset")? } else { 0.0 };
+            let depth = if end == EndCondition::ThroughAll || end.at_surface() { 10.0 } else { positive(a, "depth")? };
             let thin = if a["thin"].is_null() { None } else { Some(Thin { thickness: positive(a, "thin")?, mid_plane: false, reverse: false }) };
             let dir2 = if a["depth2"].is_null() { None } else { Some((EndCondition::Blind, positive(a, "depth2")?)) };
-            FeatureKind::Extrude { sketch: sketch(cad, a)?, cut: flag(a, "cut"), params: ExtrudeParams { end, depth, reverse: flag(a, "reverse"), dir2, merge, draft_deg: or(a, "draft_deg", 0.0)?, thin, start_offset: or(a, "start_offset", 0.0)?, ..Default::default() } }
+            FeatureKind::Extrude { sketch: sketch(cad, a)?, cut: flag(a, "cut"), params: ExtrudeParams { end, depth, reverse: flag(a, "reverse"), dir2, merge, draft_deg: or(a, "draft_deg", 0.0)?, thin, start_offset: or(a, "start_offset", 0.0)?, up_to, up_to_offset, beyond: [flag(a, "reverse_offset"), false], translate: [flag(a, "translate_surface"), false], ..Default::default() } }
         }
         "revolve" => {
             let thin = if a["thin"].is_null() { None } else { Some(Thin { thickness: positive(a, "thin")?, mid_plane: false, reverse: false }) };

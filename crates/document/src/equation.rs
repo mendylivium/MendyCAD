@@ -487,6 +487,9 @@ fn numbers(k: &mut FeatureKind) -> Vec<Number<'_>> {
             if params.start_offset != 0.0 {
                 real(&mut out, 5, "From offset", true, Any, &mut params.start_offset);
             }
+            if params.end == crate::EndCondition::OffsetFromSurface {
+                real(&mut out, 6, "Offset distance", true, Zero, &mut params.up_to_offset);
+            }
         }
         FeatureKind::Extra(e) => {
             for (i, name, v) in e.all_numbers() {

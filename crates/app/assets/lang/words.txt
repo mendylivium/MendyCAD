@@ -436,6 +436,9 @@ Through All - Both|Passante - Ambos|Por todo - Ambos|Durch alles - Beide|À trav
 Up To Next|Até o próximo|Por siguiente|Bis nächste|Jusqu'au prochain|成形到下一面|次サーフェスまで|До следующей|Fino al successivo|다음까지
 Up To Vertex|Até o vértice|Hasta el vértice|Bis Eckpunkt|Jusqu'au sommet|成形到一顶点|頂点指定|До вершины|Fino al vertice|꼭지점까지
 Up To Surface|Até a superfície|Hasta la superficie|Bis Oberfläche|Jusqu'à la surface|成形到一面|端サーフェス指定|До поверхности|Fino alla superficie|곡면까지
+Offset From Surface|Deslocado da superfície|Equidistante de la superficie|Abstand von Oberfläche|Translaté par rapport à la surface|到离指定面指定的距离|オフセット開始サーフェス指定|На расстоянии от поверхности|Offset dalla superficie|곡면에서 오프셋
+Reverse offset|Inverter offset|Invertir equidistancia|Offset umkehren|Inverser le décalage|反向等距|オフセット方向反転|Обратное смещение|Inverti offset|오프셋 반전
+Translate surface|Transladar superfície|Trasladar superficie|Oberfläche verschieben|Translater la surface|转化曲面|サーフェス移動|Переместить поверхность|Trasla superficie|곡면 이동
 Up To Body|Até o corpo|Hasta el sólido|Bis Körper|Jusqu'au corps|成形到实体|次のボディまで|До тела|Fino al corpo|바디까지
 Mid Plane|Plano médio|Plano medio|Mittig|Plan milieu|两侧对称|中間平面|От средней поверхности|Piano medio|중간 평면
 Offset|Offset|Equidistancia|Offset|Décalage|等距|オフセット|Смещение|Offset|오프셋

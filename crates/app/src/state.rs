@@ -621,6 +621,10 @@ pub struct Cad {
     pub show_ref_planes: bool,
     pub show_relations: bool,
     pub cm_tab: CmTab,
+    /// A tab a plugin brings, shown instead.
+    pub plugin_tab: Option<String>,
+    /// The part as it was before a plugin's feature was opened.
+    pub plugin_hold: Option<Box<crate::plugins::feature::Held>>,
     pub last_command: Option<CadCmd>,
     pub reverse_wheel: bool,
     pub shortcut_bar: Option<Vec2>,
@@ -651,8 +655,6 @@ pub struct Cad {
     /// Flat Pattern DXF was clicked.
     pub export_flat: bool,
     pub donate: bool,
-    /// Show the code to scan with GCash.
-    pub donate_qr: bool,
     pub options: Option<Box<crate::prefs_ui::Draft>>,
     /// A question that is open, what was answered so far, and what asked.
     pub prompt: Option<crate::prompt::Prompt>,
@@ -697,6 +699,8 @@ pub struct Cad {
     pub tab_next: u64,
     /// A tab was clicked: it comes to the front where the kernel is at hand.
     pub tab_req: Option<usize>,
+    /// Documents to close, by their tab_id, asking about their changes.
+    pub tab_close: Vec<u64>,
     /// Another document came to the front: its own kernel comes back (all
     /// its features built), or a fresh one.
     pub fresh_kernel: bool,
@@ -797,6 +801,8 @@ pub struct Cad {
     pub pick_vertex: Option<mendy_document::sketch::EdgeSpot>,
     /// Where on a face the last click was.
     pub pick_point: Option<DVec3>,
+    /// Points being picked for a plugin.
+    pub points: Option<Box<crate::plugins::points::Picking>>,
     pub drag_mark: Option<DVec3>,
     /// Split preview: resulting bodies (center, volume) and their edges.
     pub split_pieces: Vec<(DVec3, f64)>,
@@ -944,6 +950,8 @@ impl Default for Cad {
             show_planes: crate::prefs::get().planes,
             show_relations: crate::prefs::get().relations,
             cm_tab: CmTab::Features,
+            plugin_tab: None,
+            plugin_hold: None,
             last_command: None,
             reverse_wheel: crate::prefs::get().reverse_wheel,
             shortcut_bar: None,
@@ -962,7 +970,6 @@ impl Default for Cad {
             keys: None,
             export_flat: false,
             donate: false,
-            donate_qr: false,
             options: None,
             notice: None,
             relation_note: None,
@@ -988,6 +995,7 @@ impl Default for Cad {
             tab_id: 0,
             tab_next: 0,
             tab_req: None,
+            tab_close: vec![],
             fresh_kernel: false,
             park_kernel: None,
             new_view: None,
@@ -1058,6 +1066,7 @@ impl Default for Cad {
             pick_spot: mendy_document::sketch::EdgeSpot::Start,
             pick_vertex: None,
             pick_point: None,
+            points: None,
             drag_mark: None,
             split_pieces: vec![],
             split_edges: vec![],
@@ -1185,6 +1194,7 @@ impl Cad {
             self.step_assembly(true);
             return;
         }
+        crate::plugins::feature::leave(self);
         if let Some(d) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();
@@ -1196,6 +1206,7 @@ impl Cad {
             self.step_assembly(false);
             return;
         }
+        crate::plugins::feature::leave(self);
         if let Some(d) = self.redo.pop() {
             self.undo.push_back(std::mem::replace(&mut self.doc, d));
             self.after_history_jump();

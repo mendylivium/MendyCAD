@@ -73,6 +73,8 @@ mod spline_ui;
 mod splash;
 mod state;
 #[cfg(not(target_arch = "wasm32"))]
+mod graphics;
+#[cfg(not(target_arch = "wasm32"))]
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -92,6 +94,8 @@ use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
 use commands::KernelRes;
 
 pub fn run() {
+    #[cfg(not(target_arch = "wasm32"))]
+    graphics::start();
     // Font files added before (in the browser they come with its kept files).
     font_pick::load_kept();
     // The desktop's splash box: its dark from the first frame.
@@ -144,7 +148,7 @@ pub fn run() {
         .add_plugins(looks::plugin)
         .init_resource::<perf::Motion>()
         .add_systems(Update, (perf::detect, perf::watch.after(camera::navigate), perf::light_edges.after(perf::watch)))
-        .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system))
+        .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system, plugins::points::draw))
         .add_systems(Startup, (camera::spawn_camera, scene::setup_scene, tablet::spawn_lens))
         .add_systems(Update, tablet::lens.after(camera::navigate).after(view::update_view_info))
         .add_systems(EguiPrimaryContextPass, (ui::setup_style.run_if(run_once), ui::ui_system).chain())
@@ -219,6 +223,7 @@ fn calm_down(splash: Res<splash::Splash>, mut settings: ResMut<bevy::winit::Wini
     use std::time::Duration;
     if !*done && splash.stage == splash::Stage::Done {
         *done = true;
+        graphics::started();
         // Twice a second when nothing happens (input, a thread's news, what
         // moves and the like wake it at once): ten times was most of the idle CPU.
         *settings = bevy::winit::WinitSettings { focused_mode: UpdateMode::reactive(Duration::from_millis(500)), unfocused_mode: UpdateMode::reactive_low_power(Duration::from_millis(2000)) };

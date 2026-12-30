@@ -1,0 +1,200 @@
+{
+  "name": "Pipe Run",
+  "version": "1.0",
+  "author": "Mendy CAD",
+  "mendy": "0.20.2",
+  "about": "An example plugin that works in assemblies: pipes and elbows along points clicked in the window, as a feature that follows what it is connected to, and a library of fittings to drag onto ports.",
+  "run": [ "python3", "pipe_run.py" ],
+  "icon": "icons/pipe.png",
+  "commands": [
+    {
+      "id": "run",
+      "title": "Pipe Run",
+      "about": "Straight pipes and elbows along the points clicked, as components of the open assembly. Click the rims of ports, then the corners of the path.",
+      "edits": "assembly",
+      "feature": "Pipe Run",
+      "ribbon": "Piping",
+      "inputs": [
+        {
+          "id": "points",
+          "label": "Path",
+          "kind": "points",
+          "path": true,
+          "min": 2,
+          "about": "Click the rim of a port to start at its middle. In the open, a point is square to the last one. Type exact values in the list."
+        },
+        {
+          "id": "size",
+          "label": "Size (ISO)",
+          "kind": "choice",
+          "options": [ "As the port", "DN15", "DN20", "DN25", "DN32", "DN40", "DN50", "DN65", "DN80", "DN100", "DN150", "DN200" ],
+          "about": "As the port: the size of the first port on the path; DN40 if there is none."
+        },
+        {
+          "id": "bend",
+          "label": "Elbow radius",
+          "kind": "choice",
+          "options": [ "Long (1.5 D)", "Short (1 D)" ]
+        }
+      ]
+    },
+    {
+      "id": "fitting",
+      "title": "Fitting",
+      "about": "A flange, valve or cap at a port, the end of a pipe or a point.",
+      "edits": "assembly",
+      "feature": "Fitting",
+      "ribbon": "Piping",
+      "icon": "icons/flange.png",
+      "inputs": [
+        { "id": "at", "label": "Place", "kind": "points", "min": 1, "max": 1, "about": "A port, the rim of a pipe or a point on a face: the fitting goes on from there." },
+        {
+          "id": "type",
+          "label": "Type",
+          "kind": "choice",
+          "options": [ "Plate flange", "Gate valve", "Cap" ]
+        },
+        {
+          "id": "size",
+          "label": "Size (ISO)",
+          "kind": "choice",
+          "default": "DN40",
+          "options": [ "DN15", "DN20", "DN25", "DN32", "DN40", "DN50", "DN65", "DN80", "DN100", "DN150", "DN200" ],
+          "about": "Of a port, its own size is used."
+        }
+      ]
+    },
+    { "id": "check", "title": "Check Pipe Runs", "about": "Whether the pipes run into other components.", "edits": "assembly", "asks": true, "ribbon": "Piping", "icon": "info" }
+  ],
+  "panels": [
+    { "id": "list", "title": "Pipe List", "edits": "assembly", "refresh": true, "ribbon": "Piping", "icon": "table", "about": "The cut length of each pipe, and the elbows." }
+  ],
+  "library": {
+    "title": "Fittings",
+    "ribbon": "Piping",
+    "icon": "icons/fittings.png",
+    "items": [
+      {
+        "id": "plate-flange-dn25",
+        "group": "Plate flanges",
+        "label": "Plate flange DN25",
+        "icon": "icons/flange.png",
+        "command": "fitting",
+        "inputs": { "type": "Plate flange", "size": "DN25" }
+      },
+      {
+        "id": "plate-flange-dn40",
+        "group": "Plate flanges",
+        "label": "Plate flange DN40",
+        "icon": "icons/flange.png",
+        "command": "fitting",
+        "inputs": { "type": "Plate flange", "size": "DN40" }
+      },
+      {
+        "id": "plate-flange-dn50",
+        "group": "Plate flanges",
+        "label": "Plate flange DN50",
+        "icon": "icons/flange.png",
+        "command": "fitting",
+        "inputs": { "type": "Plate flange", "size": "DN50" }
+      },
+      {
+        "id": "plate-flange-dn80",
+        "group": "Plate flanges",
+        "label": "Plate flange DN80",
+        "icon": "icons/flange.png",
+        "command": "fitting",
+        "inputs": { "type": "Plate flange", "size": "DN80" }
+      },
+      {
+        "id": "plate-flange-dn100",
+        "group": "Plate flanges",
+        "label": "Plate flange DN100",
+        "icon": "icons/flange.png",
+        "command": "fitting",
+        "inputs": { "type": "Plate flange", "size": "DN100" }
+      },
+      {
+        "id": "gate-valve-dn25",
+        "group": "Gate valves",
+        "label": "Gate valve DN25",
+        "icon": "icons/valve.png",
+        "command": "fitting",
+        "inputs": { "type": "Gate valve", "size": "DN25" }
+      },
+      {
+        "id": "gate-valve-dn40",
+        "group": "Gate valves",
+        "label": "Gate valve DN40",
+        "icon": "icons/valve.png",
+        "command": "fitting",
+        "inputs": { "type": "Gate valve", "size": "DN40" }
+      },
+      {
+        "id": "gate-valve-dn50",
+        "group": "Gate valves",
+        "label": "Gate valve DN50",
+        "icon": "icons/valve.png",
+        "command": "fitting",
+        "inputs": { "type": "Gate valve", "size": "DN50" }
+      },
+      {
+        "id": "gate-valve-dn80",
+        "group": "Gate valves",
+        "label": "Gate valve DN80",
+        "icon": "icons/valve.png",
+        "command": "fitting",
+        "inputs": { "type": "Gate valve", "size": "DN80" }
+      },
+      {
+        "id": "gate-valve-dn100",
+        "group": "Gate valves",
+        "label": "Gate valve DN100",
+        "icon": "icons/valve.png",
+        "command": "fitting",
+        "inputs": { "type": "Gate valve", "size": "DN100" }
+      },
+      {
+        "id": "cap-dn25",
+        "group": "Caps",
+        "label": "Cap DN25",
+        "icon": "icons/cap.png",
+        "command": "fitting",
+        "inputs": { "type": "Cap", "size": "DN25" }
+      },
+      {
+        "id": "cap-dn40",
+        "group": "Caps",
+        "label": "Cap DN40",
+        "icon": "icons/cap.png",
+        "command": "fitting",
+        "inputs": { "type": "Cap", "size": "DN40" }
+      },
+      {
+        "id": "cap-dn50",
+        "group": "Caps",
+        "label": "Cap DN50",
+        "icon": "icons/cap.png",
+        "command": "fitting",
+        "inputs": { "type": "Cap", "size": "DN50" }
+      },
+      {
+        "id": "cap-dn80",
+        "group": "Caps",
+        "label": "Cap DN80",
+        "icon": "icons/cap.png",
+        "command": "fitting",
+        "inputs": { "type": "Cap", "size": "DN80" }
+      },
+      {
+        "id": "cap-dn100",
+        "group": "Caps",
+        "label": "Cap DN100",
+        "icon": "icons/cap.png",
+        "command": "fitting",
+        "inputs": { "type": "Cap", "size": "DN100" }
+      }
+    ]
+  },
+  "skills": [ "skills/piping.md" ]
+}

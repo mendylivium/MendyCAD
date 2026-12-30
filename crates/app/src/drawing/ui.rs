@@ -20,40 +20,44 @@ const LINE: Color32 = Color32::from_rgb(205, 208, 214);
 /// Height of capitals, in ems of the UI font.
 const CAP: f64 = 0.729;
 
-/// The documents at the bottom: the part and its drawing.
+/// The documents at the bottom, each with its ×: the part and its drawing,
+/// and the others that are open.
 pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
     // A part opened from an assembly: the way back.
     let parent = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
-    if cad.drawing.is_none() && parent.is_none() && cad.tabs.is_empty() {
-        return;
-    }
     // The other open documents, before and after the one in front.
-    let others: Vec<(String, Icon)> = cad.tabs.iter().map(|t| crate::tabs::title(t)).collect();
+    let others: Vec<(String, Icon, u64)> = cad.tabs.iter().map(|t| crate::tabs::title(t)).zip(cad.tabs.iter().map(|t| t.tab_id)).map(|((n, i), id)| (n, i, id)).collect();
+    let (front, all) = (cad.tab_id, others.iter().map(|o| o.2).chain([cad.tab_id]).collect::<Vec<u64>>());
+    let mut close: Vec<u64> = vec![];
     let at = cad.tab_at.min(others.len());
     let mut names = vec![format!("{}{}", cad.doc.name, if cad.dirty_file { " *" } else { "" })];
     names.extend(cad.drawing.as_ref().map(|dwg| format!("{} - Drawing{}", dwg.d.name, if dwg.dirty { " *" } else { "" })));
     egui::Panel::bottom("doc_tabs").frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(6, 2))).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let other = |ui: &mut egui::Ui, k: usize, cad: &mut Cad| {
-                let (name, icon) = &others[k];
+            let other = |ui: &mut egui::Ui, k: usize, cad: &mut Cad, close: &mut Vec<u64>| {
+                let (name, icon, id) = &others[k];
                 let j = if k < at { k } else { k + 1 };
-                let r = doc_tab(ui, *icon, false, name).on_hover_text("Click to bring it to the front (Ctrl+Tab: the next one)");
-                if r.clicked() {
+                let (r, shut) = doc_tab(ui, *icon, false, name, true);
+                let r = r.on_hover_text("Click to bring it to the front (Ctrl+Tab: the next one)");
+                tab_menu(&r, shut, *id, &all, close);
+                if r.clicked() && !shut {
                     cad.tab_req = Some(j);
                 }
             };
             for k in 0..at {
-                other(ui, k, cad);
+                other(ui, k, cad, &mut close);
             }
             if let Some(p) = &parent {
-                if doc_tab(ui, Icon::Assembly, false, &format!("< {p} - Assembly")).on_hover_text("Back to the assembly").clicked() {
+                if doc_tab(ui, Icon::Assembly, false, &format!("< {p} - Assembly"), false).0.on_hover_text("Back to the assembly").clicked() {
                     crate::assembly::back(cad);
                     return;
                 }
             }
             for (i, name) in names.into_iter().enumerate() {
                 let icon = if i == 1 { Icon::Drawing } else if cad.in_assembly() { Icon::Assembly } else { Icon::Part };
-                if doc_tab(ui, icon, cad.in_drawing == (i == 1), &name).clicked() {
+                let (r, shut) = doc_tab(ui, icon, cad.in_drawing == (i == 1), &name, true);
+                tab_menu(&r, shut, front, &all, &mut close);
+                if r.clicked() && !shut {
                     if i == 1 {
                         make(cad);
                     } else {
@@ -62,22 +66,57 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             }
             for k in at..others.len() {
-                other(ui, k, cad);
+                other(ui, k, cad, &mut close);
             }
         });
     });
+    cad.tab_close.extend(close);
 }
 
-fn doc_tab(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str) -> egui::Response {
+/// The × of a tab, a click on it with the middle button, and its right-click menu.
+fn tab_menu(r: &egui::Response, shut: bool, id: u64, all: &[u64], close: &mut Vec<u64>) {
+    if shut || r.middle_clicked() {
+        close.push(id);
+    }
+    r.context_menu(|ui| {
+        if ui.button("Close").clicked() {
+            close.push(id);
+            ui.close();
+        }
+        if ui.add_enabled(all.len() > 1, egui::Button::new("Close Others")).clicked() {
+            close.extend(all.iter().filter(|o| **o != id));
+            ui.close();
+        }
+        if ui.add_enabled(all.len() > 1, egui::Button::new("Close All")).clicked() {
+            close.extend(all);
+            ui.close();
+        }
+    });
+}
+
+/// A tab, and whether its × was clicked.
+fn doc_tab(ui: &mut egui::Ui, icon: Icon, on: bool, name: &str, closes: bool) -> (egui::Response, bool) {
     let g = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(12.5), Color32::from_rgb(25, 28, 34));
-    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 23.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + if closes { 54.0 } else { 36.0 }, 23.0), Sense::click());
+    let cross = egui::Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(16.0, 16.0));
+    let over = closes && resp.hover_pos().is_some_and(|p| cross.contains(p));
     if on || resp.hovered() {
         let (fill, line) = if on { (Color32::WHITE, ACCENT) } else { (Color32::from_rgb(222, 232, 244), LINE) };
         ui.painter().rect(r, 3.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
     }
     paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), vec2(18.0, 18.0)), icon, true);
     ui.painter().galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, Color32::BLACK);
-    resp
+    if closes {
+        if over {
+            ui.painter().rect_filled(cross, 3.0, Color32::from_rgb(214, 86, 78));
+        }
+        let ink = Stroke::new(1.3, if over { Color32::WHITE } else { Color32::from_rgb(105, 110, 120) });
+        let (c, d) = (cross.center(), 3.6);
+        ui.painter().line_segment([c + vec2(-d, -d), c + vec2(d, d)], ink);
+        ui.painter().line_segment([c + vec2(-d, d), c + vec2(d, -d)], ink);
+    }
+    let shut = over && resp.clicked();
+    (if over { resp.on_hover_text("Close (Ctrl+W: the document in front)") } else { resp }, shut)
 }
 
 /// Everything, while a drawing is in front.

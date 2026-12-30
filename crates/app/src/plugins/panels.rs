@@ -41,9 +41,15 @@ pub struct PanelDef {
     /// The model is written so with each request: "3mf", "stl", "step", "obj" or none.
     #[serde(default)]
     pub format: String,
-    /// Its answers may change the open part.
+    /// Its answers may change the open part or assembly.
     #[serde(default)]
-    pub edits: bool,
+    pub edits: super::Edits,
+    /// It asks about the model while it runs.
+    #[serde(default)]
+    pub asks: bool,
+    /// The CommandManager tab of its button; empty: "Plugins".
+    #[serde(default)]
+    pub ribbon: String,
     /// Asked again when the model changes.
     #[serde(default)]
     pub refresh: bool,
@@ -159,7 +165,7 @@ pub fn any() -> bool {
 /// The answers of the programs taken in, and the events sent: each panel
 /// asks one thing at a time.
 pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
-    let mut edits: Vec<(String, String, Vec<Value>)> = vec![];
+    let mut edits: Vec<(Plugin, PanelDef, Value)> = vec![];
     let version = cad.shape_version;
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
@@ -169,8 +175,10 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
                 p.closed = true;
                 continue;
             };
-            let _ = def_plugin;
-            // An answer.
+            // What it asks, and its answer.
+            if let Some(r) = &p.running {
+                r.0.pump(cad, &mut kernel.0);
+            }
             let said = p.running.as_ref().map(|r| r.0.said());
             if let Some(done) = said.and_then(|s| s.done) {
                 p.running = None;
@@ -193,10 +201,10 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
                             }
                         }
                         if let Some(e) = &d.edit {
-                            edits.push((p.plugin.clone(), p.id.clone(), e["steps"].as_array().cloned().unwrap_or_default()));
-                            if !def.edits {
-                                p.error = Some("It answered with changes to the part, which its plugin.json does not allow (\"edits\": true). Nothing was changed.".into());
-                                edits.pop();
+                            if def.edits.any() {
+                                edits.push((def_plugin, def.clone(), e.clone()));
+                            } else {
+                                p.error = Some("It answered with changes to the model, which its plugin.json does not allow (\"edits\"). Nothing was changed.".into());
                             }
                         }
                     }
@@ -218,12 +226,13 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
             }
         }
     });
-    for (plugin, id, steps) in edits {
-        let r = super::edit::apply(cad, &mut kernel.0, &steps);
+    for (pl, def, edit) in edits {
+        let (plugin, id) = (pl.manifest.name.clone(), def.id.clone());
+        let r = super::edit::apply(cad, &mut kernel.0, &super::edit::By::new(&plugin, &pl.dir, def.edits), &edit, false).map(|n| super::edit::told(cad, n));
         OPEN.with(|o| {
             if let Some(p) = o.borrow_mut().iter_mut().find(|p| p.plugin == plugin && p.id == id) {
                 match r {
-                    Ok(n) => p.message = format!("{}{}The part was changed: {}, one Undo.", p.message, if p.message.is_empty() { "" } else { "\n" }, super::steps(n)),
+                    Ok(what) => p.message = format!("{}{}{what}", p.message, if p.message.is_empty() { "" } else { "\n" }),
                     Err(e) => p.error = Some(e),
                 }
             }
@@ -247,8 +256,11 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
         let Some((pl, def)) = find(&plugin, &id) else { continue };
         let started = (|| {
             let format = def.format()?;
-            if (format.is_some() || def.edits) && (cad.home || cad.in_drawing) {
+            if format.is_some() && (cad.home || cad.in_drawing) {
                 return Err("Open a part to see this.".to_string());
+            }
+            if def.edits.any() && !def.edits.fits(cad) {
+                return Err(format!("Open {} to use this.", def.edits.what()));
             }
             if format.is_some() && (cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild) {
                 return Err("Shown again when the sketch or command is finished.".to_string());
@@ -256,7 +268,7 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
             let work = super::work_dir()?;
             let mut r = super::request(cad, &kernel.0, &pl, &def.id, format, &work, def.edits)?;
             r["panel"] = json!({"id": def.id, "event": event, "values": values});
-            Ok((super::start(&pl, &r, &work)?, work))
+            Ok((super::start_asking(&pl, &r, &work, def.asks)?, work))
         })();
         OPEN.with(|o| {
             if let Some(p) = o.borrow_mut().iter_mut().find(|p| p.plugin == plugin && p.id == id) {

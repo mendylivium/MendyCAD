@@ -2296,13 +2296,13 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     let w = draw(r.cad(), crate::ui::property_manager);
     assert!(w.contains("Positions") && w.contains("ISO") && w.contains("Fit") && w.contains("M6"), "{w}");
     commands::cancel_pm(r.cad());
-    // Extrude, up to a surface: Offset distance.
+    // Extrude, Offset From Surface.
     commands::start_command(r.cad(), CadCmd::ExtrudeCut);
     if let Some(FeatureKind::Extrude { params, .. }) = r.cad().pm.as_mut().map(|p| &mut p.draft) {
-        params.end = EndCondition::UpToSurface;
+        params.end = EndCondition::OffsetFromSurface;
     }
     let w = draw(r.cad(), crate::ui::property_manager);
-    assert!(w.contains("Offset distance"), "{w}");
+    assert!(w.contains("Offset From Surface") && w.contains("Reverse offset") && w.contains("Translate surface"), "{w}");
     commands::cancel_pm(r.cad());
     // Sketch patterns: directions, center and instances to skip.
     r.front_sketch();
@@ -3837,6 +3837,13 @@ fn feature_values_are_offered_again() {
     let FeatureKind::Extrude { params, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
     assert_eq!((params.depth, params.end), (7.0, EndCondition::Blind));
     commands::cancel_pm(r.cad());
+    // Flip side to cut starts off, whatever the last cut had.
+    let flipped = FeatureKind::Extrude { sketch: base, cut: true, params: ExtrudeParams { flip_side: true, end: EndCondition::OffsetFromSurface, up_to_offset: 3.0, ..Default::default() } };
+    crate::remember::keep(CadCmd::ExtrudeCut, &flipped);
+    commands::start_command(r.cad(), CadCmd::ExtrudeCut);
+    let FeatureKind::Extrude { params, .. } = r.cad().pm.as_ref().unwrap().draft.clone() else { panic!() };
+    assert_eq!((params.flip_side, params.end, params.up_to_offset), (false, EndCondition::Blind, 0.0));
+    commands::cancel_pm(r.cad());
     // A fillet made through its command: its radius, not its edges.
     commands::start_command(r.cad(), CadCmd::Fillet);
     let edge = r.cad().out.edges[0].edge_ref();
@@ -4604,4 +4611,41 @@ fn appearance_begins_with_the_shininess_chosen() {
     crate::looks_ui::apply(r.cad());
     crate::looks_ui::finish(r.cad());
     assert_eq!(r.cad().doc.look.as_ref().unwrap().roughness, rough);
+}
+
+/// Two fields of one name in two groups (Direction 1 and 2 of a pattern):
+/// the arrows of each change that one, and only that one.
+#[test]
+fn arrows_of_fields_of_one_name() {
+    use bevy_egui::egui;
+    let ctx = egui::Context::default();
+    let mut v = [10.0f64, 20.0];
+    let mut rects = [egui::Rect::NOTHING; 2];
+    let mut frame = |v: &mut [f64; 2], events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(300., 600.))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_width(280.0);
+            let mut field = |ui: &mut egui::Ui, i: usize| {
+                let top = ui.cursor().top();
+                crate::ui::mm_field(ui, "Spacing", &mut v[i], 0.001);
+                rects[i] = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), top), egui::pos2(ui.max_rect().right(), top + 22.0));
+            };
+            crate::ui::group_opt(ui, "Direction 1", |ui| field(ui, 0));
+            let mut on = true;
+            crate::ui::group_check(ui, "Direction 2", &mut on, |ui| field(ui, 1));
+        });
+        out.textures_delta.clear();
+        rects
+    };
+    frame(&mut v, vec![]);
+    let at = frame(&mut v, vec![]);
+    for (i, up, want) in [(0, true, [11.0, 20.0]), (1, true, [11.0, 21.0]), (1, false, [11.0, 20.0]), (0, false, [10.0, 20.0])] {
+        let q = egui::pos2(at[i].right() - 8.0, at[i].center().y + if up { -5.0 } else { 5.0 });
+        let press = |pressed| egui::Event::PointerButton { pos: q, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut v, vec![egui::Event::PointerMoved(q)]);
+        frame(&mut v, vec![press(true)]);
+        frame(&mut v, vec![press(false)]);
+        frame(&mut v, vec![]);
+        assert_eq!(v, want, "field {i}, {}", if up { "up" } else { "down" });
+    }
 }

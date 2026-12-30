@@ -1,35 +1,216 @@
-//! A plugin that changes the open part: its answer `"edit": {"steps": [...]}`
+//! A plugin that changes what is open: its answer `"edit": {"steps": [...]}`
 //! is made with Mendy's modelling commands, as the AI uses them, as one step
-//! to undo; if a step fails, the part is left as it was. And what the user
-//! picks for it: faces, edges, bodies, features and planes, sent as what
-//! they are and a point on them, which the steps can pick them by again.
+//! to undo; if a step fails, everything is left as it was. In an assembly
+//! the steps place, mate and remove components, and make parts that live in
+//! the assembly; what a plugin made it finds again by a tag. `"data"` is
+//! kept in the document for the plugin's next request. And what the user
+//! picks for it: faces, edges, bodies, features, planes and components, sent
+//! as what they are and a point on them, which the steps can pick them by
+//! again.
 
-use bevy::math::DVec3;
-use mendy_document::{FeatureKind, StdPlane};
+use std::cell::RefCell;
+use std::path::Path;
+
+use bevy::math::{DMat3, DQuat, DVec3, EulerRot};
+use mendy_document::assembly::{PluginTag, Pose};
+use mendy_document::plugin::{PluginFeature, Port, free_name};
+use mendy_document::{FeatureId, FeatureKind, StdPlane};
 use serde_json::{Value, json};
 
 use crate::state::{Cad, Sel};
 
-/// What a plugin may do to the open part: modelling, not files or documents.
-pub fn allowed(tool: &str) -> bool {
-    super::PART_TOOLS.contains(&tool) || tool == "delete_feature"
+/// What the commands or panels of a plugin may change: `"edits": true` (a
+/// part), `"part"`, `"assembly"` or a list of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edits {
+    pub part: bool,
+    pub assembly: bool,
 }
 
-/// The steps made in the part in front, as one step to undo. Gives how many
-/// were made; on an error nothing is changed.
-pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, steps: &[Value]) -> Result<usize, String> {
-    if cad.home || cad.in_drawing || cad.in_assembly() {
-        return Err("It changes a part: open one in front, then run it again.".into());
+impl<'de> serde::Deserialize<'de> for Edits {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut e = Edits::default();
+        let v = Value::deserialize(d)?;
+        let mut add = |v: &Value| match v.as_str() {
+            Some("part") => {
+                e.part = true;
+                true
+            }
+            Some("assembly") => {
+                e.assembly = true;
+                true
+            }
+            _ => false,
+        };
+        let ok = match &v {
+            Value::Bool(b) => {
+                e.part = *b;
+                true
+            }
+            Value::Array(a) => a.iter().all(add),
+            v => add(v),
+        };
+        if ok { Ok(e) } else { Err(serde::de::Error::custom("\"edits\" is true, \"part\", \"assembly\" or [\"part\", \"assembly\"]")) }
     }
-    if cad.sketch.is_some() || cad.pm.is_some() {
+}
+
+impl Edits {
+    pub fn any(self) -> bool {
+        self.part || self.assembly
+    }
+
+    /// Is what is in front something it changes?
+    pub fn fits(self, cad: &Cad) -> bool {
+        !cad.home && !cad.in_drawing && if cad.in_assembly() { self.assembly } else { self.part }
+    }
+
+    pub fn what(self) -> &'static str {
+        match (self.part, self.assembly) {
+            (true, true) => "a part or an assembly",
+            (false, true) => "an assembly",
+            _ => "a part",
+        }
+    }
+}
+
+/// Whose change it is.
+pub struct By<'a> {
+    pub plugin: &'a str,
+    /// Its folder: parts it brings are named from there.
+    pub dir: &'a Path,
+    pub edits: Edits,
+    /// The plugin feature being made: only what is its own is changed.
+    pub feature: Option<u32>,
+    /// The components it made or kept this time.
+    touched: RefCell<Vec<u32>>,
+}
+
+impl<'a> By<'a> {
+    pub fn new(plugin: &'a str, dir: &'a Path, edits: Edits) -> By<'a> {
+        By { plugin, dir, edits, feature: None, touched: RefCell::default() }
+    }
+}
+
+/// A plugin feature to be made, or made again.
+pub struct Want<'a> {
+    pub id: Option<u32>,
+    pub command: &'a str,
+    /// Its name in the tree, before a number.
+    pub base: &'a str,
+    pub inputs: &'a serde_json::Map<String, Value>,
+}
+
+/// What a plugin may do to the open part: modelling, not files or documents.
+pub fn allowed(tool: &str) -> bool {
+    super::PART_TOOLS.contains(&tool) || matches!(tool, "set_ports" | "delete_feature" | "repair_sketch" | "set_configurations")
+}
+
+/// What it may do to the open assembly: the first two are plugins' own.
+const ASSEMBLY_TOOLS: &[&str] = &["make_component", "clear_components", "insert_component", "move_component", "delete_component", "add_mate", "delete_mate", "insert_hardware", "smart_fasteners"];
+
+/// The most a plugin may keep in a document.
+const DATA: usize = 4 << 20;
+
+/// What was changed, for the user.
+pub fn told(cad: &Cad, steps: usize) -> String {
+    let what = if cad.in_assembly() { "assembly" } else { "part" };
+    if steps == 0 { format!("What it keeps in the {what} was changed.") } else { format!("The {what} was changed: {}, one Undo.", super::steps(steps)) }
+}
+
+/// An answer's `"edit"` made in what is in front, as one step to undo. Gives
+/// how many steps were made; on an error nothing is changed. `follows`: it
+/// belongs to the change the user just made, and is undone with it.
+pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &Value, follows: bool) -> Result<usize, String> {
+    let (steps, data) = check(cad, kernel, by, edit)?;
+    if cad.in_assembly() { in_assembly(cad, kernel, by, &steps, data, follows, None)? } else { in_part(cad, kernel, by, &steps, data)? }
+    Ok(steps.len())
+}
+
+/// The same, for a plugin feature: what it made before and does not make
+/// now goes, the rest is moved or made again. Its number, and how many
+/// steps there were.
+pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &Value, want: &Want, follows: bool) -> Result<(u32, usize), String> {
+    // While its PropertyManager is open, all of it is one step.
+    let outside = cad.asm.as_mut().and_then(|a| a.outside.take());
+    let r = check(cad, kernel, by, edit).and_then(|(steps, data)| {
+        let data = data.unwrap_or(&Value::Null);
+        let id = if cad.in_assembly() {
+            let id = begin(cad, by, want)?;
+            in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1)))?;
+            id.0
+        } else {
+            feature_in_part(cad, kernel, by, &steps, data, want)?
+        };
+        Ok((id, steps.len()))
+    });
+    if let Some(a) = &mut cad.asm {
+        a.outside = outside;
+    }
+    r
+}
+
+/// Whether an answer may be made in what is in front: its steps and data.
+fn check<'v>(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &'v Value) -> Result<(Vec<Value>, Option<&'v Value>), String> {
+    if !by.edits.fits(cad) {
+        return Err(format!("It changes {}: open one in front, then run it again.", by.edits.what()));
+    }
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && (a.busy() || a.dragging() || a.in_motion())) {
         return Err("Finish the current sketch or command first, then run it again.".into());
     }
-    if let Some(at) = steps.iter().position(|s| !allowed(s["tool"].as_str().unwrap_or_default())) {
-        return Err(format!("Step {} ({}): a plugin may not use this command. Nothing was changed.", at + 1, steps[at]["tool"].as_str().unwrap_or("no tool")));
+    let steps = edit["steps"].as_array().cloned().unwrap_or_default();
+    let asm = cad.in_assembly();
+    let may = |t: &str| if asm { ASSEMBLY_TOOLS.contains(&t) } else { allowed(t) };
+    if let Some(at) = steps.iter().position(|s| !may(s["tool"].as_str().unwrap_or_default())) {
+        return Err(format!("Step {} ({}): a plugin may not use this command {}. Nothing was changed.", at + 1, steps[at]["tool"].as_str().unwrap_or("no tool"), if asm { "in an assembly" } else { "in a part" }));
+    }
+    let data = edit.get("data");
+    if data.is_some_and(|d| d.to_string().len() > DATA) {
+        return Err(format!("It wants to keep more than {} MB in the file. Nothing was changed.", DATA >> 20));
     }
     if cad.needs_rebuild {
         crate::commands::rebuild(cad, kernel);
     }
+    Ok((steps, data))
+}
+
+/// The number a feature in the assembly has or will have, and its name.
+fn begin(cad: &Cad, by: &By, want: &Want) -> Result<(u32, String), String> {
+    let a = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+    match want.id {
+        Some(id) => {
+            let f = a.plugin_feature(id).filter(|f| f.plugin == by.plugin).ok_or("The feature is no longer there.")?;
+            Ok((id, f.name.clone()))
+        }
+        None => Ok((a.next_id, free_name(&a.plugin_features, want.base))),
+    }
+}
+
+/// What a plugin keeps in a document: put in, or with null taken out.
+fn keep(all: &mut std::collections::BTreeMap<String, Value>, plugin: &str, data: Option<&Value>) {
+    match data {
+        None => {}
+        Some(Value::Null) => {
+            all.remove(plugin);
+        }
+        Some(d) => {
+            all.insert(plugin.to_string(), d.clone());
+        }
+    }
+}
+
+fn args_of(step: &Value) -> Value {
+    if step["args"].is_null() { json!({}) } else { step["args"].clone() }
+}
+
+fn failed(at: usize, tool: &str, why: &str) -> String {
+    format!("Step {} ({tool}) could not be made: {why}\nNothing was changed.", at + 1)
+}
+
+fn done(v: Value) -> Result<(), String> {
+    if v.get("isError").is_some() { Err(v["content"][0]["text"].as_str().unwrap_or("it failed").to_string()) } else { Ok(()) }
+}
+
+fn in_part(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[Value], data: Option<&Value>) -> Result<(), String> {
     // Room for the steps: the oldest go first, as they would anyway.
     while cad.undo.len() > 150 {
         cad.undo.pop_front();
@@ -37,19 +218,17 @@ pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, steps: &[Value]) 
     let (doc, undo, redo, dirty) = (cad.doc.clone(), cad.undo.len(), cad.redo.clone(), cad.dirty_file);
     for (at, step) in steps.iter().enumerate() {
         let tool = step["tool"].as_str().unwrap_or_default();
-        let args = if step["args"].is_null() { json!({}) } else { step["args"].clone() };
-        let v = super::mcp::perform(cad, kernel, tool, &args);
-        if v.get("isError").is_some() {
-            let why = v["content"][0]["text"].as_str().unwrap_or("it failed").to_string();
+        if let Err(why) = done(super::mcp::perform(cad, kernel, tool, &args_of(step))) {
             cad.doc = doc;
             cad.undo.truncate(undo);
             cad.redo = redo;
             cad.dirty_file = dirty;
             cad.needs_rebuild = true;
             crate::commands::rebuild(cad, kernel);
-            return Err(format!("Step {} ({tool}) could not be made: {why}\nNothing was changed.", at + 1));
+            return Err(failed(at, tool, &why));
         }
     }
+    keep(&mut cad.doc.plugin_data, by.plugin, data);
     // One step to undo: back to the part as it was before the first.
     cad.undo.truncate(undo);
     if cad.doc != doc {
@@ -57,7 +236,512 @@ pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, steps: &[Value]) 
         cad.redo.clear();
         cad.dirty_file = true;
     }
-    Ok(steps.len())
+    Ok(())
+}
+
+fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[Value], data: Option<&Value>, follows: bool, want: Option<(&Want, String)>) -> Result<(), String> {
+    let dirty = cad.dirty_file;
+    let Some(asm) = cad.asm.as_mut() else { return Err("No assembly is open.".into()) };
+    let held = asm.hold();
+    let ids = |a: &mendy_document::assembly::Assembly| a.comps.iter().map(|c| c.id).collect::<Vec<_>>();
+    if let (Some((w, name)), Some(id)) = (&want, by.feature) {
+        if w.id.is_none() {
+            asm.a.new_id();
+            asm.a.plugin_features.push(PluginFeature { id, plugin: by.plugin.into(), command: w.command.into(), name: name.clone(), ..Default::default() });
+        }
+        // Its mates are made again; so is what has no tag to know it by.
+        let old = asm.a.plugin_features.iter_mut().find(|f| f.id == id).map(|f| std::mem::take(&mut f.mates)).unwrap_or_default();
+        asm.a.mates.retain(|m| !old.contains(&m.id));
+        let loose: Vec<u32> = asm.a.comps.iter().filter(|c| c.tag.as_ref().is_some_and(|t| t.feature == Some(id) && t.tag.is_empty())).map(|c| c.id).collect();
+        for c in loose {
+            asm.a.delete_comp(c);
+        }
+    }
+    let (mut known, mates) = (ids(&asm.a), asm.a.mates.iter().map(|m| m.id).collect::<Vec<_>>());
+    let mut wrong = None;
+    for (at, step) in steps.iter().enumerate() {
+        let tool = step["tool"].as_str().unwrap_or_default();
+        if let Err(why) = assembly_step(cad, kernel, by, tool, args_of(step)) {
+            wrong = Some(failed(at, tool, &why));
+            break;
+        }
+        // What a feature places without a tag is its own, too.
+        if let (Some(id), Some(asm)) = (by.feature, cad.asm.as_mut()) {
+            for c in asm.a.comps.iter_mut().filter(|c| !known.contains(&c.id)) {
+                c.tag.get_or_insert_with(|| PluginTag { plugin: by.plugin.into(), tag: String::new(), recipe: 0, feature: Some(id) });
+                by.touched.borrow_mut().push(c.id);
+            }
+            known = ids(&asm.a);
+        }
+    }
+    let Some(asm) = cad.asm.as_mut() else { return Err("The assembly was closed.".into()) };
+    if let Some(why) = wrong {
+        asm.release(held);
+        cad.dirty_file = dirty;
+        cad.needs_rebuild = true;
+        crate::commands::rebuild(cad, kernel);
+        return Err(why);
+    }
+    if let (Some((w, _)), Some(id)) = (&want, by.feature) {
+        let kept = by.touched.borrow();
+        let gone: Vec<u32> = asm.a.made_by_plugin(id).into_iter().filter(|c| !kept.contains(c)).collect();
+        if !gone.is_empty() {
+            for c in gone {
+                asm.a.delete_comp(c);
+            }
+            asm.a.clean_studies();
+            cad.selection.clear();
+            cad.hover = None;
+            cad.needs_rebuild = true;
+        }
+        let made = asm.a.mates.iter().map(|m| m.id).filter(|m| !mates.contains(m)).collect();
+        if let Some(f) = asm.a.plugin_features.iter_mut().find(|f| f.id == id) {
+            (f.inputs, f.data, f.error, f.mates) = (Value::Object(w.inputs.clone()), data.cloned().unwrap_or_default(), None, made);
+            if f.suppressed {
+                asm.a.suppress_plugin_feature(id, true);
+            }
+        }
+    } else {
+        keep(&mut asm.a.plugin_data, by.plugin, data);
+    }
+    let changed = asm.commit_held(held, follows);
+    cad.dirty_file = dirty || changed;
+    if cad.needs_rebuild {
+        crate::commands::rebuild(cad, kernel);
+    }
+    Ok(())
+}
+
+/// The tools that change what is there: a feature's only on what it made.
+const OWN_ONLY: &[&str] = &["edit_feature", "set_dimension", "rename_feature", "suppress_feature", "show_feature", "set_appearance"];
+
+/// Names given in the steps of a feature, as they are in this part: another
+/// feature of the plugin may have the same.
+fn renamed(v: &mut Value, map: &[(String, String)]) {
+    match v {
+        Value::String(s) => {
+            if let Some((_, to)) = map.iter().rev().find(|m| m.0 == *s) {
+                *s = to.clone();
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| renamed(x, map)),
+        Value::Object(o) => o.iter_mut().filter(|(k, _)| !matches!(k.as_str(), "entities" | "text" | "name")).for_each(|(_, x)| renamed(x, map)),
+        _ => {}
+    }
+}
+
+/// A plugin feature in a part: its features, in a folder of the tree. Made
+/// again, they are where they were, with the numbers and names they had.
+fn feature_in_part(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[Value], data: &Value, want: &Want) -> Result<u32, String> {
+    while cad.undo.len() > 150 {
+        cad.undo.pop_front();
+    }
+    let (doc, undo, redo, dirty) = (cad.doc.clone(), cad.undo.len(), cad.redo.clone(), cad.dirty_file);
+    let old: Vec<FeatureId> = want.id.map(|id| doc.made_by_plugin(id)).unwrap_or_default();
+    if want.id.is_some_and(|id| !doc.plugin_features.iter().any(|f| f.id == id && f.plugin == by.plugin)) {
+        return Err("The feature is no longer there.".into());
+    }
+    if let Some(at) = old.iter().filter_map(|id| doc.index_of(*id)).min() {
+        cad.doc.features.retain(|f| !old.contains(&f.id));
+        cad.doc.rollback = Some(at);
+        cad.doc.reuse = old.iter().copied().collect();
+        cad.needs_rebuild = true;
+        crate::commands::rebuild(cad, kernel);
+    }
+    let there: Vec<FeatureId> = cad.doc.features.iter().map(|f| f.id).collect();
+    let mine = |cad: &Cad| cad.doc.features.iter().filter(|f| !there.contains(&f.id)).map(|f| f.name.clone()).collect::<Vec<_>>();
+    let mut map: Vec<(String, String)> = vec![];
+    let mut new_ports: Vec<Port> = vec![];
+    let mut wrong = None;
+    for (at, step) in steps.iter().enumerate() {
+        let tool = step["tool"].as_str().unwrap_or_default();
+        let mut a = args_of(step);
+        renamed(&mut a, &map);
+        if tool == "add_port" {
+            match ports_of(&json!([a])) {
+                Ok(p) => new_ports.extend(p),
+                Err(why) => {
+                    wrong = Some(failed(at, tool, &why));
+                    break;
+                }
+            }
+            continue;
+        }
+        let r = if OWN_ONLY.contains(&tool) {
+            if let Some(n) = a.get_mut("name") {
+                renamed(n, &map);
+            }
+            let on = a["feature"].as_str().or(a["name"].as_str()).unwrap_or_default();
+            if mine(cad).iter().any(|n| n == on || on.ends_with(&format!("@{n}"))) { Ok(()) } else { Err(format!("a feature may change only what it made; {} is not.", if on.is_empty() { "that" } else { on })) }
+        } else if !super::PART_TOOLS.contains(&tool) || tool == "set_equations" {
+            Err("a feature may not use this command.".into())
+        } else {
+            if let Some(n) = a["name"].as_str().map(str::to_string) {
+                let taken = |n: &str| cad.doc.features.iter().any(|f| f.name == n);
+                if let Some(to) = (2..).map(|k| format!("{n} ({k})")).take_while(|_| taken(&n)).find(|x| !taken(x)) {
+                    a["name"] = to.clone().into();
+                    map.push((n, to));
+                }
+            }
+            Ok(())
+        };
+        if let Err(why) = r.and_then(|()| done(super::mcp::perform(cad, kernel, tool, &a))) {
+            wrong = Some(failed(at, tool, &why));
+            break;
+        }
+    }
+    let made: Vec<FeatureId> = cad.doc.features.iter().map(|f| f.id).filter(|id| !there.contains(id)).collect();
+    if let Some(p) = new_ports.iter().find(|p| cad.doc.ports.iter().any(|q| q.name == p.name && (q.feature.is_none() || q.feature != want.id))) {
+        wrong = wrong.or(Some(format!("There is already a port {}.", p.name)));
+    }
+    if wrong.is_none() && made.is_empty() {
+        wrong = Some("It made nothing in this part.".into());
+    }
+    cad.undo.truncate(undo);
+    if let Some(why) = wrong {
+        (cad.doc, cad.redo, cad.dirty_file, cad.needs_rebuild) = (doc, redo, dirty, true);
+        crate::commands::rebuild(cad, kernel);
+        return Err(why);
+    }
+    let d = &mut cad.doc;
+    d.reuse.clear();
+    // "Extrude7" that was "Extrude2" is that again.
+    let plain = |n: &str, f: &mendy_document::Feature| n.strip_prefix(f.kind.base_name()).is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));
+    for id in made.iter().filter(|id| old.contains(id)) {
+        if let (Some(was), Some(f)) = (doc.get(*id), d.get_mut(*id)) {
+            if plain(&f.name, f) && plain(&was.name, f) {
+                f.name.clone_from(&was.name);
+            }
+        }
+    }
+    if made.len() <= old.len() {
+        d.counters.clone_from(&doc.counters);
+    }
+    d.rollback = doc.rollback.and_then(|r| doc.features.get(r)).and_then(|f| d.index_of(f.id));
+    d.links.retain(|l| !old.contains(&l.key.feature) || made.contains(&l.key.feature));
+    let id = want.id.unwrap_or_else(|| d.plugin_features.iter().map(|f| f.id).max().unwrap_or(0) + 1);
+    d.ports.retain(|p| p.feature != Some(id));
+    d.ports.extend(new_ports.into_iter().map(|p| Port { feature: Some(id), ..p }));
+    let inputs = Value::Object(want.inputs.clone());
+    match d.plugin_features.iter_mut().find(|f| f.id == id) {
+        Some(f) => {
+            (f.inputs, f.data, f.error) = (inputs, data.clone(), None);
+            let off = f.suppressed;
+            for id in &made {
+                if let Some(f) = d.get_mut(*id).filter(|_| off) {
+                    f.suppressed = true;
+                }
+            }
+            if let Some(f) = d.folders.iter_mut().find(|f| f.plugin == Some(id)) {
+                f.features = made;
+            }
+        }
+        None => {
+            let name = free_name(&d.plugin_features, want.base);
+            d.plugin_features.push(PluginFeature { id, plugin: by.plugin.into(), command: want.command.into(), name: name.clone(), inputs, data: data.clone(), ..Default::default() });
+            let k = d.add_folder(&made);
+            (d.folders[k].name, d.folders[k].closed, d.folders[k].plugin) = (name, true, Some(id));
+        }
+    }
+    cad.undo.push_back(doc);
+    cad.redo.clear();
+    cad.dirty_file = true;
+    cad.needs_rebuild = true;
+    crate::commands::rebuild(cad, kernel);
+    Ok(id)
+}
+
+/// The same text, the same number, on every computer and in every version.
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn vector(a: &Value, key: &str) -> Result<Option<DVec3>, String> {
+    let v = &a[key];
+    if v.is_null() {
+        return Ok(None);
+    }
+    let n: Vec<f64> = v.as_array().into_iter().flatten().filter_map(Value::as_f64).filter(|x| x.is_finite() && x.abs() < 1e7).collect();
+    if n.len() == 3 { Ok(Some(DVec3::new(n[0], n[1], n[2]))) } else { Err(format!("{key} must be [x, y, z], not {v}.")) }
+}
+
+/// How a component is turned: `z_axis` (and `x_axis`), where its own axes
+/// point, or `rotation_deg` about x, then y, then z.
+fn turn(a: &Value) -> Result<Option<DQuat>, String> {
+    if let Some(z) = vector(a, "z_axis")? {
+        let z = z.try_normalize().ok_or("z_axis has no direction.")?;
+        let x = vector(a, "x_axis")?.unwrap_or(if z.x.abs() < 0.9 { DVec3::X } else { DVec3::Y });
+        let x = (x - z * x.dot(z)).try_normalize().ok_or("x_axis points along z_axis.")?;
+        return Ok(Some(DQuat::from_mat3(&DMat3::from_cols(x, z.cross(x), z)).normalize()));
+    }
+    if !a["x_axis"].is_null() {
+        return Err("x_axis goes with z_axis.".into());
+    }
+    let deg = vector(a, "rotation_deg")?;
+    Ok(deg.map(|d| DQuat::from_euler(EulerRot::ZYX, d.z.to_radians(), d.y.to_radians(), d.x.to_radians())))
+}
+
+fn assembly_step(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, tool: &str, mut a: Value) -> Result<(), String> {
+    match tool {
+        "make_component" => return make(cad, by, &a),
+        "clear_components" => {
+            let prefix = a["prefix"].as_str().unwrap_or_default();
+            let keep: Vec<&str> = a["keep"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let asm = &mut cad.asm.as_mut().ok_or("No assembly is open.")?.a;
+            let gone: Vec<u32> = asm.comps.iter().filter(|c| c.tag.as_ref().is_some_and(|t| t.plugin == by.plugin && t.feature == by.feature && t.tag.starts_with(prefix) && !keep.contains(&t.tag.as_str()))).map(|c| c.id).collect();
+            for c in &gone {
+                asm.delete_comp(*c);
+            }
+            if !gone.is_empty() {
+                asm.clean_studies();
+                cad.selection.clear();
+                cad.hover = None;
+                cad.needs_rebuild = true;
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    names(cad, by, &mut a)?;
+    own(cad, by, tool, &a)?;
+    if matches!(tool, "insert_component" | "move_component") {
+        if let Some(q) = turn(&a)? {
+            let (z, y, x) = q.to_euler(EulerRot::ZYX);
+            a["rotation_deg"] = json!([x.to_degrees(), y.to_degrees(), z.to_degrees()]);
+        }
+        for k in ["x_axis", "z_axis"] {
+            a.as_object_mut().map(|o| o.remove(k));
+        }
+    }
+    let tag = a.as_object_mut().filter(|_| tool == "insert_component").and_then(|o| o.remove("tag")).and_then(|t| t.as_str().map(str::to_string));
+    if tool == "insert_component" {
+        // A part the plugin brought is named from its folder.
+        let path = a["path"].as_str().ok_or("path is missing.")?;
+        let recipe = fingerprint(path);
+        let path = by.dir.join(path);
+        a["path"] = path.to_string_lossy().into_owned().into();
+        if let Some(t) = &tag {
+            let old = cad.asm.as_ref().and_then(|x| x.a.tagged(by.plugin, by.feature, t).map(|c| (x.a.comp_name(c.id), c.id, c.tag.as_ref().is_some_and(|t| t.recipe == recipe))));
+            match old {
+                // The same file: it stays, and is moved.
+                Some((name, id, true)) => {
+                    by.touched.borrow_mut().push(id);
+                    a.as_object_mut().map(|o| o.remove("path"));
+                    a["component"] = name.into();
+                    return done(super::mcp::perform(cad, kernel, "move_component", &a));
+                }
+                Some((_, id, false)) => {
+                    if let Some(x) = cad.asm.as_mut() {
+                        x.a.delete_comp(id);
+                    }
+                    cad.selection.clear();
+                    cad.needs_rebuild = true;
+                }
+                None => {}
+            }
+        }
+        done(super::mcp::perform(cad, kernel, tool, &a))?;
+        if let (Some(tag), Some(c)) = (tag, cad.asm.as_mut().and_then(|x| x.a.comps.last_mut())) {
+            by.touched.borrow_mut().push(c.id);
+            c.tag = Some(PluginTag { plugin: by.plugin.into(), tag, recipe, feature: by.feature });
+        }
+        return Ok(());
+    }
+    done(super::mcp::perform(cad, kernel, tool, &a))
+}
+
+/// "#tag" for a component the plugin made, wherever one is named.
+fn names(cad: &Cad, by: &By, a: &mut Value) -> Result<(), String> {
+    let one = |v: &mut Value| -> Result<(), String> {
+        if let Some(t) = v.as_str().and_then(|s| s.strip_prefix('#')) {
+            let asm = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+            let c = asm.tagged(by.plugin, by.feature, t).ok_or_else(|| format!("It made no component with the tag {t}."))?;
+            *v = asm.comp_name(c.id).into();
+        }
+        Ok(())
+    };
+    match a {
+        Value::Object(o) => {
+            for (k, v) in o {
+                match (k.as_str(), &mut *v) {
+                    ("component" | "name", Value::String(_)) => one(v)?,
+                    ("components", Value::Array(l)) => l.iter_mut().try_for_each(one)?,
+                    (_, Value::Object(_)) => names(cad, by, v)?,
+                    _ => {}
+                }
+            }
+        }
+        _ => return Err("args must be an object.".into()),
+    }
+    Ok(())
+}
+
+/// A feature moves and removes only the components it made itself, and
+/// leaves the user's mates alone.
+fn own(cad: &Cad, by: &By, tool: &str, a: &Value) -> Result<(), String> {
+    if by.feature.is_none() {
+        return Ok(());
+    }
+    match tool {
+        "delete_mate" => Err("a feature's own mates are made again each time; it may not delete others.".into()),
+        "move_component" | "delete_component" => {
+            let name = a["component"].as_str().or(a["name"].as_str()).unwrap_or_default();
+            let x = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+            let mine = x.comps.iter().any(|c| x.feature_of(c) == by.feature && x.comp_name(c.id).eq_ignore_ascii_case(name));
+            if mine { Ok(()) } else { Err(format!("a feature may change only the components it made; {name} is not one.")) }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Ports, as a plugin or the AI gives them.
+pub fn ports_of(v: &Value) -> Result<Vec<Port>, String> {
+    let one = |v: &Value| -> Result<Port, String> {
+        let name = v["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("a port needs a name.")?;
+        let at = vector(v, "at")?.ok_or_else(|| format!("port {name} needs at: [x, y, z]."))?;
+        let d = vector(v, "direction")?.and_then(|d| d.try_normalize()).ok_or_else(|| format!("port {name} needs a direction, out of the part."))?;
+        let word = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        Ok(Port { name: name.into(), at: at.to_array(), direction: d.to_array(), size: word("size"), kind: word("kind"), depth: v["depth"].as_f64().unwrap_or(0.0).clamp(0.0, 1e6), feature: None })
+    };
+    let list = v.as_array().ok_or("ports is a list.")?.iter().map(one).collect::<Result<Vec<_>, _>>()?;
+    if let Some(p) = list.iter().enumerate().find(|(n, p)| list[..*n].iter().any(|q| q.name == p.name)) {
+        return Err(format!("Two ports are named {}.", p.1.name));
+    }
+    Ok(list)
+}
+
+/// The ports of a component, where they are in the assembly.
+pub fn ports(a: &mendy_document::assembly::Assembly, c: &mendy_document::assembly::Component) -> Vec<Port> {
+    let Some(s) = a.slot(c.part).filter(|s| s.sub.is_none() && s.mirror_of.is_none()) else { return vec![] };
+    let mut all = s.doc.ports.clone();
+    for p in &mut all {
+        p.at = c.pose.point(DVec3::from_array(p.at)).to_array();
+        p.direction = (c.pose.q * DVec3::from_array(p.direction)).to_array();
+    }
+    all
+}
+
+/// A part made of steps, as a component that lives in the assembly. With a
+/// tag it had before, that component is moved, and made again only if its
+/// steps are others: its mates stay.
+fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
+    let name = a["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("name is missing.")?;
+    let steps = a["steps"].as_array().filter(|s| !s.is_empty()).ok_or("steps are missing: the modelling commands that make its part.")?;
+    let ports = if a["ports"].is_null() { vec![] } else { ports_of(&a["ports"])? };
+    let recipe = if ports.is_empty() { fingerprint(&format!("{name}\n{}\n{}", a["steps"], a["data"])) } else { fingerprint(&format!("{name}\n{}\n{}\n{}", a["steps"], a["data"], a["ports"])) };
+    let (at, turn) = (vector(a, "position")?, turn(a)?);
+    let asm = &mut cad.asm.as_mut().ok_or("No assembly is open.")?.a;
+    let tag = a["tag"].as_str();
+    let old = tag.and_then(|t| asm.tagged(by.plugin, by.feature, t)).map(|c| (c.id, c.tag.as_ref().is_some_and(|t| t.recipe == recipe)));
+    let id = match old {
+        Some((id, true)) => id,
+        old => {
+            // Ones made alike share their part, as the bill of materials counts them.
+            let part = match asm.made_with(by.plugin, recipe) {
+                Some(p) => p,
+                None => {
+                    let mut doc = super::build_now(name.to_string(), steps.clone())?;
+                    doc.units = asm.units;
+                    doc.ports.extend(ports);
+                    if !a["data"].is_null() {
+                        doc.plugin_data.insert(by.plugin.to_string(), a["data"].clone());
+                    }
+                    // Another part by this name, which stays.
+                    let leaves = old.map(|o| o.0);
+                    let taken = |n: &str| asm.parts.iter().any(|p| p.doc.name == n && asm.comps.iter().any(|c| c.part == p.id && Some(c.id) != leaves));
+                    if let Some(n) = (2..).map(|k| format!("{name} ({k})")).take_while(|_| taken(name)).find(|n| !taken(n)) {
+                        doc.name = n;
+                    }
+                    asm.add_part(doc, None)
+                }
+            };
+            match old {
+                Some((id, _)) => {
+                    asm.set_part(id, part);
+                    id
+                }
+                None => {
+                    let id = asm.add_comp(part, Pose::default());
+                    if let Some(c) = asm.comp_mut(id) {
+                        // Where the plugin puts it, unless it says mates do.
+                        c.fixed = true;
+                    }
+                    id
+                }
+            }
+        }
+    };
+    if let Some(c) = asm.comp_mut(id) {
+        c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
+        c.fixed = a["fixed"].as_bool().unwrap_or(c.fixed);
+        c.hidden = a["hidden"].as_bool().unwrap_or(c.hidden);
+        c.tag = tag.map(|t| PluginTag { plugin: by.plugin.into(), tag: t.into(), recipe, feature: by.feature });
+        by.touched.borrow_mut().push(id);
+    }
+    // Its faces are others now.
+    cad.selection.clear();
+    cad.hover = None;
+    cad.needs_rebuild = true;
+    Ok(())
+}
+
+/// The components of the open assembly, as a plugin is sent them: where
+/// each is and how it is turned, its tag if the plugin made it, and what the
+/// plugin keeps in its part.
+pub fn components(cad: &Cad, plugin: &str) -> Value {
+    let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) else { return json!([]) };
+    let axis = |v: DVec3| super::points::xyz(v);
+    let list = a.a.comps.iter().map(|c| {
+        let slot = a.a.slot(c.part);
+        let mut v = json!({
+            "id": c.id, "name": a.a.comp_name(c.id), "position": axis(c.pose.t),
+            "x_axis": axis(c.pose.q * DVec3::X), "y_axis": axis(c.pose.q * DVec3::Y), "z_axis": axis(c.pose.q * DVec3::Z),
+            "fixed": c.fixed, "hidden": c.hidden, "suppressed": c.suppressed, "file": slot.and_then(|s| s.path.clone()),
+        });
+        if let Some(t) = c.tag.as_ref().filter(|t| t.plugin == plugin) {
+            v["tag"] = t.tag.clone().into();
+            if let Some(f) = t.feature {
+                v["feature"] = f.into();
+            }
+        }
+        if let Some(s) = slot {
+            let all = ports(&a.a, c);
+            if !all.is_empty() {
+                let one = |p: &Port| json!({"name": p.name, "point": axis(DVec3::from_array(p.at)), "direction": axis(DVec3::from_array(p.direction)), "size": p.size, "kind": p.kind, "depth": p.depth});
+                v["ports"] = all.iter().map(one).collect::<Vec<_>>().into();
+            }
+            if let Some(d) = s.sub.as_ref().map_or(&s.doc.plugin_data, |x| &x.plugin_data).get(plugin) {
+                v["data"] = d.clone();
+            }
+        }
+        v
+    });
+    list.collect::<Vec<_>>().into()
+}
+
+/// What a plugin keeps in the open document.
+pub fn data(cad: &Cad, plugin: &str) -> Option<Value> {
+    let all = match &cad.asm {
+        Some(a) if cad.in_assembly() => &a.a.plugin_data,
+        _ => &cad.doc.plugin_data,
+    };
+    all.get(plugin).cloned()
+}
+
+/// The plugin's features in the open document, as it is sent them.
+pub fn features(cad: &Cad, plugin: &str) -> Value {
+    let all = match &cad.asm {
+        Some(a) if cad.in_assembly() => &a.a.plugin_features,
+        _ => &cad.doc.plugin_features,
+    };
+    let list = all.iter().filter(|f| f.plugin == plugin).map(|f| {
+        let mut v = json!({"id": f.id, "name": f.name, "command": f.command, "inputs": f.inputs, "data": f.data, "suppressed": f.suppressed});
+        if let Some(e) = &f.error {
+            v["error"] = e.clone().into();
+        }
+        v
+    });
+    list.collect::<Vec<_>>().into()
 }
 
 /// What kind of thing a pick is, as a plugin names it.
@@ -68,7 +752,9 @@ pub fn kind(cad: &Cad, s: &Sel) -> Option<&'static str> {
         Sel::Body(_) => "body",
         Sel::Plane(_) => "plane",
         Sel::Feature(id) if cad.doc.get(*id).is_some_and(|f| matches!(f.kind, FeatureKind::Sketch { .. })) => "sketch",
-        Sel::Feature(_) => "feature",
+        Sel::Feature(_) | Sel::CompFeature(..) => "feature",
+        Sel::Comp(_) | Sel::CompOrigin(_) => "component",
+        Sel::CompPlane(..) => "plane",
         _ => return None,
     })
 }
@@ -82,6 +768,21 @@ pub fn suits(filter: &[String], kind: &str) -> bool {
     filter.iter().any(|f| f.eq_ignore_ascii_case(kind) || f.eq_ignore_ascii_case("feature") && kind == "sketch")
 }
 
+/// What an input with this filter takes of a click: the thing itself, or the
+/// component it is on.
+pub fn taken(cad: &Cad, filter: &[String], s: &Sel) -> Option<Sel> {
+    let comp = cad.asm.as_ref().filter(|_| cad.in_assembly()).and_then(|a| a.comp_of(s));
+    // Not what the open feature makes itself.
+    if comp.is_some_and(|c| super::feature::makes(cad, c)) {
+        return None;
+    }
+    if kind(cad, s).is_some_and(|k| suits(filter, k)) {
+        return Some(*s);
+    }
+    let comp = comp?;
+    suits(filter, "component").then_some(Sel::Comp(comp))
+}
+
 /// A pick as a plugin is sent it: kind, name, a point on it, and more.
 pub fn value(cad: &Cad, s: &Sel) -> Value {
     let (name, about) = super::mcp::describe(cad, s);
@@ -89,6 +790,7 @@ pub fn value(cad: &Cad, s: &Sel) -> Value {
     let mut v = match s {
         Sel::Face(_) => about["face"].clone(),
         Sel::Edge(_) => about["edge"].clone(),
+        Sel::CompPlane(..) | Sel::CompFeature(..) => about,
         _ => json!({}),
     };
     if !v.is_object() {
@@ -106,12 +808,78 @@ pub fn value(cad: &Cad, s: &Sel) -> Value {
         Sel::Body(i) => v["index"] = (*i).into(),
         _ => {}
     }
+    // Which component it is on, by name and by the number it keeps.
+    if let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) {
+        if let Some(c) = a.comp_of(s) {
+            v["component"] = a.a.comp_name(c).into();
+            v["id"] = c.into();
+            // Where it is on the component, which holds when that is moved.
+            if let (Some(p), Some(x)) = (vector(&v, "point").ok().flatten(), a.a.comp(c)) {
+                v["on"] = json!({"id": c, "point": super::points::xyz(x.pose.back(p))});
+            }
+        }
+    }
     v
 }
 
 fn xyz(p: DVec3) -> Value {
     let r = |x: f64| (x * 1e4).round() / 1e4;
     json!([r(p.x), r(p.y), r(p.z)])
+}
+
+/// A pick kept as `value` gave it, found again in the model as it is now.
+pub fn find(cad: &Cad, v: &Value) -> Option<Sel> {
+    let asm = cad.asm.as_ref().filter(|_| cad.in_assembly());
+    let id = v["on"]["id"].as_u64().or(v["id"].as_u64()).map(|i| i as u32).filter(|_| asm.is_some());
+    let kind = v["kind"].as_str().unwrap_or_default();
+    if kind == "component" {
+        return id.filter(|i| asm.is_some_and(|a| a.a.comp(*i).is_some())).map(Sel::Comp);
+    }
+    if !matches!(kind, "face" | "edge") {
+        return ["plane", "feature", "sketch", "body"].contains(&kind).then(|| resolve(cad, &[kind.to_string()], &v["name"]).ok()).flatten();
+    }
+    let at = place(cad, v)?;
+    let on = |s: Sel| asm.is_none() || asm.and_then(|a| a.comp_of(&s)) == id;
+    let near = |d: Vec<(Sel, f64)>| d.into_iter().filter(|x| x.1 < 1e-2 && on(x.0)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+    if kind == "face" {
+        near(super::mcp::face_distances(cad, at).into_iter().enumerate().map(|(i, d)| (Sel::Face(i), d)).collect())
+    } else {
+        let off = |w: &[DVec3]| {
+            let d = w[1] - w[0];
+            let t = ((at - w[0]).dot(d) / d.length_squared().max(1e-18)).clamp(0.0, 1.0);
+            (w[0] + d * t).distance(at)
+        };
+        near(cad.out.edges.iter().enumerate().map(|(i, e)| (Sel::Edge(i), e.fine.windows(2).map(off).fold(f64::MAX, f64::min))).collect())
+    }
+}
+
+/// The port a kept point is on, in the assembly.
+fn port_of(cad: &Cad, on: &Value, c: &mendy_document::assembly::Component) -> Option<Port> {
+    let name = on["port"].as_str()?;
+    ports(&cad.asm.as_ref()?.a, c).into_iter().find(|p| p.name == name)
+}
+
+/// Which way a kept point faces now, if it does.
+pub fn facing(cad: &Cad, v: &Value) -> Option<DVec3> {
+    let on = &v["on"];
+    let c = on["id"].as_u64().and_then(|id| cad.asm.as_ref().filter(|_| cad.in_assembly())?.a.comp(id as u32))?;
+    match port_of(cad, on, c) {
+        Some(p) => Some(DVec3::from_array(p.direction)),
+        None => Some(c.pose.q * vector(on, "direction").ok()??),
+    }
+}
+
+/// Where a kept pick or point is now: it goes with its component.
+pub fn place(cad: &Cad, v: &Value) -> Option<DVec3> {
+    let on = &v["on"];
+    let comp = on["id"].as_u64().and_then(|id| cad.asm.as_ref().filter(|_| cad.in_assembly())?.a.comp(id as u32));
+    match comp {
+        Some(c) => match port_of(cad, on, c) {
+            Some(p) => Some(DVec3::from_array(p.at)),
+            None => Some(c.pose.point(vector(on, "point").ok()??)),
+        },
+        None => vector(v, "point").ok()?,
+    }
 }
 
 /// What an AI gives for a pick, found: a point [x, y, z] on a face or an
@@ -133,10 +901,15 @@ pub fn resolve(cad: &Cad, filter: &[String], v: &Value) -> Result<Sel, String> {
         if let Some(f) = cad.doc.features.iter().find(|f| f.name.eq_ignore_ascii_case(n)) {
             return Ok(Sel::Feature(f.id));
         }
+        if let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) {
+            if let Some(c) = a.a.comps.iter().find(|c| a.a.comp_name(c.id).eq_ignore_ascii_case(n)) {
+                return Ok(Sel::Comp(c.id));
+            }
+        }
         if let Some(b) = (0..cad.out.bodies.len()).find(|b| cad.body_name(*b).eq_ignore_ascii_case(n)) {
             return Ok(Sel::Body(b));
         }
-        Err(format!("There is no feature, body or plane named {n}."))
+        Err(format!("There is no feature, body, plane or component named {n}."))
     };
     let sel = if point(v) {
         let edge_first = filter.iter().find(|f| matches!(f.to_lowercase().as_str(), "face" | "edge")).is_some_and(|f| f.eq_ignore_ascii_case("edge"));
@@ -151,7 +924,7 @@ pub fn resolve(cad: &Cad, filter: &[String], v: &Value) -> Result<Sel, String> {
         Sel::Face(super::mcp::pick_face(cad, &v["face"])?)
     } else if !v["edge"].is_null() {
         Sel::Edge(super::mcp::pick_edge(cad, &v["edge"])?)
-    } else if let Some(n) = v["feature"].as_str().or(v["body"].as_str()).or(v["plane"].as_str()).or(v["name"].as_str()) {
+    } else if let Some(n) = v["feature"].as_str().or(v["body"].as_str()).or(v["component"].as_str()).or(v["plane"].as_str()).or(v["name"].as_str()) {
         named(n)?
     } else {
         return Err(format!("{v} is not a pick: give a point [x, y, z] on a face or an edge, or a name."));
@@ -188,6 +961,8 @@ mod tests {
             json!({"tool": "cylinder", "args": {"base": [20, 15, 10], "diameter": 10, "height": 8}}),
             json!({"tool": "fillet", "args": {"edges": [[20, 0, 10]], "radius": 2}}),
         ];
+        let by = By::new("Test", Path::new("/p"), Edits { part: true, assembly: false });
+        let apply = |cad: &mut Cad, k: &mut mendy_kernel::Kernel, steps: &[Value]| super::apply(cad, k, &by, &json!({"steps": steps}), false);
         assert_eq!(apply(&mut cad, &mut k, &steps), Ok(2));
         assert_eq!(cad.undo.len(), before.1 + 1);
         assert_eq!(cad.undo.back(), Some(&before.0));

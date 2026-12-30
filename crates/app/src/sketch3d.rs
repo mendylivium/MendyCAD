@@ -166,6 +166,7 @@ pub fn tick(cad: &mut Cad) {
         let editing = cad.pm.as_ref().is_some_and(|p| p.editing.is_some());
         cad.s3 = Ui3 { on: true, tool: if editing { Tool3::Select } else { Tool3::Line }, ..default() };
         cad.cm_tab = CmTab::Sketch;
+        cad.plugin_tab = None;
         if let Some(s) = sketch(cad) {
             cad.s3.report = s.report();
         }
@@ -1458,7 +1459,7 @@ pub fn panel(ui: &mut egui::Ui, u: &mut Ui3, e: &mut Extra) {
                 ui.horizontal(|ui| {
                     let bad = u.report.bad.contains(ri);
                     ui.label(egui::RichText::new(label).color(if bad { INK_BAD } else { ui.visuals().text_color() }));
-                    if ui.small_button("✕").on_hover_text("Delete the relation").clicked() {
+                    if ui.small_button("×").on_hover_text("Delete the relation").clicked() {
                         del = Some(*ri);
                     }
                 });

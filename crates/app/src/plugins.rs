@@ -27,6 +27,12 @@
 //! A command with `"edits": true` may change the open part: it is sent the
 //! part as get_state gives it (`"model"`) and what is selected, and may
 //! answer `"edit": {"steps": [...]}`, made as one step to undo (`edit`).
+//! With `"edits": "assembly"` it changes assemblies: it places, makes, mates
+//! and removes components. What it made it knows again by tags, what it must
+//! remember it keeps in the document (`"data"`), and with `"follows": true`
+//! it is run again when the user changes the assembly (`follows`). With
+//! `"asks": true` it may ask about the model while it runs. An input of kind
+//! "points" asks for points in space (`points`).
 //! An input of kind "selection" asks for faces, edges, bodies, features or
 //! planes picked in the window. Commands are tools of the AI too (`tools`),
 //! buttons in the CommandManager (`"ribbon"`), and a plugin may bring color
@@ -45,11 +51,16 @@ use bevy_egui::egui;
 use serde::Deserialize;
 
 use crate::commands::{Format, KernelRes};
+pub use edit::Edits;
 
 pub mod edit;
+pub mod feature;
+mod follows;
+pub mod library;
 pub mod formats;
 pub mod grants;
 pub mod panels;
+pub mod points;
 mod preview;
 pub mod themes;
 pub mod tools;
@@ -95,6 +106,9 @@ pub struct Manifest {
     pub name: String,
     #[serde(default)]
     pub version: String,
+    /// The oldest Mendy it works with, like "0.21".
+    #[serde(default)]
+    pub mendy: String,
     #[serde(default)]
     pub about: String,
     /// The program and its arguments; a relative program is first looked
@@ -119,6 +133,13 @@ pub struct Manifest {
     /// Panels docked at the side, drawn from what it answers.
     #[serde(default)]
     pub panels: Vec<panels::PanelDef>,
+    /// Parts it brings, in a pane to drag them from.
+    #[serde(default)]
+    pub library: Option<library::Library>,
+    /// Skills for the AI: files (Markdown, in its folder) that say how to
+    /// work with its commands.
+    #[serde(default)]
+    pub skills: Vec<String>,
     /// What it says it does besides, shown before it is allowed.
     #[serde(default)]
     pub permissions: Declared,
@@ -168,13 +189,25 @@ pub struct PluginCommand {
     /// one request, `"batch": [inputs, ...]`, to be made as one part.
     #[serde(default)]
     pub batch: String,
-    /// It may change the open part: it is sent the model and may answer
-    /// `"edit": {"steps": [...]}`.
+    /// It may change the open part or assembly: it is sent the model and
+    /// may answer `"edit": {"steps": [...]}`.
     #[serde(default)]
-    pub edits: bool,
+    pub edits: Edits,
+    /// It is run again when the user changes an assembly it keeps data in.
+    #[serde(default)]
+    pub follows: bool,
+    /// What it makes is a feature of this name ("Route": Route1, Route2...)
+    /// in the tree, made again when it is edited (see `feature`).
+    #[serde(default)]
+    pub feature: String,
+    /// It asks about the model while it runs: its input stays open for the
+    /// answers.
+    #[serde(default)]
+    pub asks: bool,
     /// The CommandManager tab of its button: "Plugins" (the default), one
     /// of Mendy's ("Features", "Sketch", "Surfaces", "Sheet Metal",
-    /// "Weldments", "Evaluate", "Render Tools"), or "none".
+    /// "Weldments", "Assembly", "Evaluate", "Render Tools"), or "none";
+    /// any other name is a tab of its own.
     #[serde(default)]
     pub ribbon: String,
     /// The AI assistant may run it (when the user allowed the plugin so).
@@ -191,9 +224,10 @@ pub struct Input {
     pub label: String,
     /// "number" (the default), "integer", "choice", "bool", "text", "file",
     /// "color" (#rrggbb), "selection" (things picked in the window, of the
-    /// kinds in `filters`: face, edge, body, feature, sketch, plane; `min`
-    /// and `max` count them), or "group": a heading that can be folded,
-    /// over the inputs up to the next one.
+    /// kinds in `filters`: face, edge, body, feature, sketch, plane,
+    /// component; `min` and `max` count them), "points" (points in space;
+    /// `path` joins them), or "group": a heading that can be folded, over
+    /// the inputs up to the next one.
     #[serde(default)]
     pub kind: String,
     #[serde(default)]
@@ -218,6 +252,9 @@ pub struct Input {
     /// Mendy's own by name (text, circle, ring, border, color, font, gear...).
     #[serde(default)]
     pub icon: String,
+    /// Points: joined by lines, each square to the last in the open.
+    #[serde(default)]
+    pub path: bool,
     /// A group starts folded.
     #[serde(default)]
     pub closed: bool,
@@ -250,9 +287,14 @@ impl Input {
             "text" | "file" => self.default.as_str().unwrap_or_default().into(),
             "color" => self.default.as_str().filter(|c| color_of(c).is_some()).unwrap_or("#808080").into(),
             "group" => serde_json::Value::Null,
-            "selection" => serde_json::Value::Array(vec![]),
+            "selection" | "points" => serde_json::Value::Array(vec![]),
             _ => self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).into(),
         }
+    }
+
+    /// Picked in the window, not typed.
+    pub fn picked(&self) -> bool {
+        matches!(self.kind.as_str(), "selection" | "points")
     }
 
     fn group(&self) -> bool {
@@ -335,6 +377,17 @@ fn draw_icon(ui: &egui::Ui, dir: &Path, name: &str, rect: egui::Rect) -> bool {
     }
 }
 
+/// The picture of the plugin command that made a feature, over its row.
+pub fn row_icon(ui: &egui::Ui, f: &mendy_document::plugin::PluginFeature, r: egui::Rect) {
+    let Some((p, c)) = feature::command_of(f) else { return };
+    let name = if c.icon.is_empty() { &p.manifest.icon } else { &c.icon };
+    if name.is_empty() {
+        return;
+    }
+    ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgb(250, 250, 251));
+    draw_icon(ui, &p.dir, name, r);
+}
+
 /// A PNG of a plugin, made a texture once.
 fn picture(ctx: &egui::Context, dir: &Path, name: &str) -> Option<egui::TextureHandle> {
     let path = dir.join(name);
@@ -355,6 +408,15 @@ impl PluginCommand {
 
     fn format(&self) -> Result<Option<Format>, String> {
         parse_format(&self.format)
+    }
+
+    pub fn is_feature(&self) -> bool {
+        !self.feature.is_empty()
+    }
+
+    /// Can it be used on what is in front?
+    fn fits(&self, cad: &Cad) -> bool {
+        !self.edits.any() || self.edits.fits(cad)
     }
 }
 
@@ -399,6 +461,8 @@ thread_local! {
     static DIALOG: RefCell<Option<Dialog>> = const { RefCell::new(None) };
     /// The values last given to each command, by plugin and command.
     static GIVEN: RefCell<std::collections::HashMap<(String, String), serde_json::Map<String, serde_json::Value>>> = RefCell::default();
+    /// Inputs given for the command asked for next.
+    static PRESET: RefCell<Option<serde_json::Map<String, serde_json::Value>>> = const { RefCell::new(None) };
     static JOB: RefCell<Option<Job>> = const { RefCell::new(None) };
     /// The inputs of each part asked for together (Generate), for the run.
     static BATCH: RefCell<Vec<serde_json::Map<String, serde_json::Value>>> = const { RefCell::new(Vec::new()) };
@@ -435,6 +499,12 @@ fn folders() -> Vec<PathBuf> {
     v
 }
 
+/// Does a plugin made for version `needs` have to wait for a newer Mendy?
+fn too_new(needs: &str, have: &str) -> bool {
+    let parts = |v: &str| v.trim().split('.').map(|n| n.parse::<u64>().unwrap_or(0)).chain(std::iter::repeat(0)).take(3).collect::<Vec<_>>();
+    parts(needs) > parts(have)
+}
+
 /// The plugins in a folder, sorted by name, and the folders that are not.
 pub fn read_folder(dir: &Path) -> (Vec<Plugin>, Vec<Broken>) {
     let (mut plugins, mut broken) = (vec![], vec![]);
@@ -449,8 +519,9 @@ pub fn read_folder(dir: &Path) -> (Vec<Plugin>, Vec<Broken>) {
         }
         let read = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Manifest>(&t).map_err(|e| e.to_string()));
         match read {
+            Ok(m) if too_new(&m.mendy, env!("CARGO_PKG_VERSION")) => broken.push(Broken { dir, why: format!("{} needs Mendy CAD {} or newer; this is {}", m.name, m.mendy, env!("CARGO_PKG_VERSION")) }),
             Ok(m) if m.run.is_empty() => broken.push(Broken { dir, why: "\"run\" names no program".into() }),
-            Ok(m) => match m.commands.iter().find_map(|c| c.format().err()).or_else(|| formats::check(&m)).or_else(|| panels::check(&m)) {
+            Ok(m) => match m.commands.iter().find_map(|c| c.format().err()).or_else(|| formats::check(&m)).or_else(|| panels::check(&m)).or_else(|| library::check(&m)) {
                 Some(why) => broken.push(Broken { dir, why }),
                 None => plugins.push(Plugin { dir, manifest: m }),
             },
@@ -559,6 +630,15 @@ fn items(ui: &mut egui::Ui, wanted: impl Fn(&PluginCommand) -> bool) -> bool {
     chosen
 }
 
+/// A command asked for with some of its inputs given (from a library).
+fn ask(plugin: &str, command: &str, inputs: serde_json::Map<String, serde_json::Value>) {
+    let at = plugins().iter().enumerate().find_map(|(p, pl)| (pl.manifest.name == plugin).then(|| pl.manifest.commands.iter().position(|c| c.id == command).map(|c| (p, c))).flatten());
+    if let Some((p, c)) = at {
+        PRESET.with(|x| *x.borrow_mut() = Some(inputs));
+        ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
+    }
+}
+
 /// Whether some plugin has a command for this menu.
 pub fn has_items(post_process: bool) -> bool {
     with_found(|f| f.plugins.iter().any(|p| p.manifest.commands.iter().any(|c| c.post_process() == post_process) || !post_process && !p.manifest.panels.is_empty()))
@@ -576,21 +656,49 @@ fn ribbon_tab(c: &PluginCommand) -> Option<&str> {
     }
 }
 
+/// Mendy's tabs, in parts and in assemblies.
+const TABS: &[&str] = &["Features", "Sketch", "Surfaces", "Sheet Metal", "Weldments", "Evaluate", "Simulation", "CAM", "Render Tools", "Plugins", "Assembly"];
+
+/// The tabs plugins bring that have something for what is in front.
+pub fn own_tabs(cad: &Cad) -> Vec<String> {
+    let mut tabs: Vec<String> = vec![];
+    with_found(|f| {
+        for p in &f.plugins {
+            let commands = p.manifest.commands.iter().filter(|c| c.fits(cad)).filter_map(ribbon_tab);
+            let panels = p.manifest.panels.iter().filter(|d| !d.edits.any() || d.edits.fits(cad)).map(|d| d.ribbon.trim());
+            let library = p.manifest.library.iter().filter(|l| library::fits(cad, p, l)).map(|l| l.ribbon.trim());
+            for t in commands.chain(panels).chain(library) {
+                let known = |x: &str| x.eq_ignore_ascii_case(t);
+                if !t.is_empty() && !t.eq_ignore_ascii_case("none") && !TABS.iter().any(|x| known(x)) && !tabs.iter().any(|x| known(x)) {
+                    tabs.push(t.to_string());
+                }
+            }
+        }
+    });
+    tabs
+}
+
 /// Whether the Plugins tab has buttons.
 pub fn has_ribbon() -> bool {
-    with_found(|f| f.plugins.iter().any(|p| !p.manifest.panels.is_empty() || p.manifest.commands.iter().any(|c| ribbon_tab(c).is_some_and(|t| t.eq_ignore_ascii_case("Plugins")))))
+    with_found(|f| f.plugins.iter().any(|p| p.manifest.panels.iter().any(|d| d.ribbon.is_empty()) || p.manifest.library.as_ref().is_some_and(|l| l.ribbon.is_empty()) || p.manifest.commands.iter().any(|c| ribbon_tab(c).is_some_and(|t| t.eq_ignore_ascii_case("Plugins")))))
 }
 
 /// The plugins' buttons in a tab of the CommandManager: in "Plugins" a
 /// group for each plugin, with its panels; in one of Mendy's tabs, the
 /// commands put there, after its own.
-pub fn ribbon(ui: &mut egui::Ui, tab: &str, size: f32) {
-    let own = tab == "Plugins";
+pub fn ribbon(ui: &mut egui::Ui, cad: &mut Cad, tab: &str, size: f32) {
+    let shared = tab == "Plugins";
+    let own = shared || !TABS.iter().any(|t| t.eq_ignore_ascii_case(tab));
     let mut first = true;
     for (p, plugin) in plugins().iter().enumerate() {
         let cmds: Vec<(usize, &PluginCommand)> = plugin.manifest.commands.iter().enumerate().filter(|(_, c)| ribbon_tab(c).is_some_and(|t| t.eq_ignore_ascii_case(tab))).collect();
-        let panels: &[panels::PanelDef] = if own { &plugin.manifest.panels } else { &[] };
-        if cmds.is_empty() && panels.is_empty() {
+        // In a tab of its own, only what is of use now.
+        let cmds: Vec<(usize, &PluginCommand)> = cmds.into_iter().filter(|(_, c)| shared || c.fits(cad)).collect();
+        let at = |d: &panels::PanelDef| if d.ribbon.trim().is_empty() { shared } else { d.ribbon.trim().eq_ignore_ascii_case(tab) };
+        let panels: Vec<&panels::PanelDef> = plugin.manifest.panels.iter().filter(|d| at(d)).collect();
+        let here = |r: &str| if r.trim().is_empty() { shared } else { r.trim().eq_ignore_ascii_case(tab) };
+        let library = plugin.manifest.library.as_ref().filter(|l| here(&l.ribbon) && library::fits(cad, plugin, l));
+        if cmds.is_empty() && panels.is_empty() && library.is_none() {
             continue;
         }
         if !first || !own {
@@ -600,8 +708,15 @@ pub fn ribbon(ui: &mut egui::Ui, tab: &str, size: f32) {
         for (c, cmd) in cmds {
             let icon = if cmd.icon.is_empty() { plugin.manifest.icon.clone() } else { cmd.icon.clone() };
             let tip = if cmd.about.is_empty() { format!("Plugin: {}", plugin.manifest.name) } else { format!("{}\nPlugin: {}", cmd.about, plugin.manifest.name) };
-            if ribbon_button(ui, plugin, &icon, &cmd.title, size, false, !busy(), &tip).clicked() {
+            if ribbon_button(ui, plugin, &icon, &cmd.title, size, false, !busy() && !feature::open() && cmd.fits(cad), &tip).clicked() {
                 ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
+            }
+        }
+        if let (Some(l), Some(name)) = (library, library::title(plugin)) {
+            let icon = if l.icon.is_empty() { &plugin.manifest.icon } else { &l.icon };
+            let on = library::is_open(&plugin.manifest.name);
+            if ribbon_button(ui, plugin, icon, &name, size, on, true, "Shows or hides its parts, to drag into the assembly.").clicked() {
+                library::toggle(cad, &plugin.manifest.name);
             }
         }
         for d in panels {
@@ -652,6 +767,8 @@ pub struct Said {
     pub message: String,
     pub log: Vec<String>,
     pub done: Option<Result<Done, String>>,
+    /// What it asked about the model, not yet answered.
+    pub asks: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -660,7 +777,7 @@ pub struct Done {
     pub files: Vec<PathBuf>,
     /// A part to make: its name and steps.
     pub part: Option<serde_json::Value>,
-    /// Changes to the open part: {"steps": [...]}.
+    /// Changes to the open part or assembly: {"steps": [...], "data": ...}.
     pub edit: Option<serde_json::Value>,
     /// What a panel shows now.
     pub panel: Option<serde_json::Value>,
@@ -681,6 +798,11 @@ impl Said {
             return;
         };
         let text = |k: &str| o.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        if o.contains_key("ask") {
+            self.asks.push(serde_json::Value::Object(o));
+            crate::platform::wake();
+            return;
+        }
         if let Some(p) = o.get("progress").and_then(|v| v.as_f64()) {
             self.progress = Some(p.clamp(0.0, 1.0) as f32);
         }
@@ -723,9 +845,44 @@ pub struct Running {
     pub said: Arc<Mutex<Said>>,
     child: Arc<Mutex<Option<Child>>>,
     cancelled: Arc<Mutex<bool>>,
+    /// Its input, while it may ask.
+    input: Option<std::sync::mpsc::Sender<String>>,
 }
 
+/// What a running plugin may ask about the model: `{"ask": "list_faces",
+/// "args": {...}, "id": 1}`.
+const ASKS: &[&str] = &["get_state", "list_faces", "list_edges", "get_feature", "list_dimensions", "list_equations", "list_configurations", "measure", "mass_properties", "check_interference"];
+
 impl Running {
+    /// Answers what the program asked: `{"answer": id, "result": ...}` or
+    /// `{"answer": id, "error": "..."}`, a line each, on its input.
+    pub fn pump(&self, cad: &mut Cad, kernel: &mut mendy_kernel::Kernel) {
+        if cad.lent || cad.loading.is_some() {
+            return;
+        }
+        let asks = std::mem::take(&mut self.said.lock().unwrap_or_else(|e| e.into_inner()).asks);
+        for a in asks {
+            let Some(input) = &self.input else {
+                self.said.lock().unwrap_or_else(|e| e.into_inner()).log.push("It asked about the model without \"asks\": true in its plugin.json.".into());
+                return;
+            };
+            let tool = a["ask"].as_str().unwrap_or_default();
+            let r = if ASKS.contains(&tool) {
+                let args = if a["args"].is_null() { serde_json::json!({}) } else { a["args"].clone() };
+                let v = mcp::perform(cad, kernel, tool, &args);
+                let text = v["content"][0]["text"].as_str().unwrap_or_default().to_string();
+                if v.get("isError").is_some() { Err(text) } else { Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text))) }
+            } else {
+                Err(format!("A plugin may not ask {tool}: only {}.", ASKS.join(", ")))
+            };
+            let line = match r {
+                Ok(v) => serde_json::json!({"answer": a["id"], "result": v}),
+                Err(e) => serde_json::json!({"answer": a["id"], "error": e}),
+            };
+            let _ = input.send(line.to_string());
+        }
+    }
+
     pub fn cancel(&self) {
         *self.cancelled.lock().unwrap() = true;
         if let Some(c) = self.child.lock().unwrap().as_mut() {
@@ -784,6 +941,12 @@ fn program(plugin: &Plugin) -> PathBuf {
 
 /// Starts the program of a plugin with a request; the work goes on a thread.
 pub fn start(plugin: &Plugin, request: &serde_json::Value, work: &Path) -> Result<Running, String> {
+    start_asking(plugin, request, work, false)
+}
+
+/// The same, for one that may ask about the model while it runs: its input
+/// is not closed after the request, but when it is done with.
+pub fn start_asking(plugin: &Plugin, request: &serde_json::Value, work: &Path, asks: bool) -> Result<Running, String> {
     let mut cmd = Command::new(program(plugin));
     cmd.args(&plugin.manifest.run[1..]).current_dir(&plugin.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
@@ -797,8 +960,15 @@ pub fn start(plugin: &Plugin, request: &serde_json::Value, work: &Path) -> Resul
     let err = child.stderr.take().ok_or("no stderr")?;
     let line = request.to_string();
     // A program that does not read its input must not hold the rest up.
+    let (input, lines) = std::sync::mpsc::channel::<String>();
+    let _ = input.send(line);
+    let input = asks.then_some(input);
     std::thread::spawn(move || {
-        let _ = writeln!(stdin, "{line}");
+        for l in lines {
+            if writeln!(stdin, "{l}").and_then(|_| stdin.flush()).is_err() {
+                break;
+            }
+        }
     });
     let said = Arc::new(Mutex::new(Said::default()));
     let child = Arc::new(Mutex::new(Some(child)));
@@ -831,9 +1001,10 @@ pub fn start(plugin: &Plugin, request: &serde_json::Value, work: &Path) -> Resul
                 let _ = errors.join();
             }
             said.lock().unwrap().ended(status, cancelled);
+            crate::platform::wake();
         });
     }
-    Ok(Running { said, child, cancelled })
+    Ok(Running { said, child, cancelled, input })
 }
 
 struct Job {
@@ -842,9 +1013,10 @@ struct Job {
     work: PathBuf,
     /// The steps of the part it answered, while they are being made.
     making: Option<Making>,
-    /// It may change the open part; how its change went, once made.
-    edits: bool,
-    edited: Option<Result<usize, String>>,
+    /// The plugin and what it may change; how its change went, once made.
+    plugin: (String, PathBuf),
+    edits: Edits,
+    edited: Option<Result<String, String>>,
     kind: JobKind,
 }
 
@@ -972,15 +1144,38 @@ pub(crate) struct Picks {
     clicks: Vec<(crate::state::Sel, bevy::math::DVec3)>,
     /// The last click looked at.
     seen: Option<bevy::math::DVec3>,
+    /// The points of its "points" boxes, and one box's changed by hand.
+    points: std::collections::HashMap<String, Vec<points::Spot>>,
+    typed: Option<(String, Vec<points::Spot>)>,
 }
 
 impl Picks {
     /// Before drawing: the active box follows the window's selection, and
     /// every box's value is what it holds.
-    pub fn sync(&mut self, cad: &Cad, inputs: &[Input], values: &mut serde_json::Map<String, serde_json::Value>) {
+    pub fn sync(&mut self, cad: &mut Cad, inputs: &[Input], values: &mut serde_json::Map<String, serde_json::Value>) {
+        for i in inputs.iter().filter(|i| i.kind == "points") {
+            if self.active.as_ref() == Some(&i.id) && i.shown(values) {
+                let max = i.max.map(|m| m.max(0.0) as usize);
+                match cad.points.as_mut().filter(|p| p.owner == i.id) {
+                    Some(p) => {
+                        p.alive();
+                        self.points.insert(i.id.clone(), p.spots.clone());
+                    }
+                    None => cad.points = Some(Box::new(points::Picking::new(&i.id, self.points.get(&i.id).cloned().unwrap_or_default(), i.path, max))),
+                }
+            }
+            let v: Vec<serde_json::Value> = self.points.get(&i.id).into_iter().flatten().map(|s| s.value(cad)).collect();
+            values.insert(i.id.clone(), v.into());
+        }
+        let cad = &*cad;
         for i in inputs.iter().filter(|i| i.kind == "selection") {
             if self.active.as_ref() == Some(&i.id) {
-                let now: Vec<crate::state::Sel> = cad.selection.iter().copied().filter(|s| edit::kind(cad, s).is_some_and(|k| edit::suits(&i.filters, k))).collect();
+                let mut now: Vec<crate::state::Sel> = vec![];
+                for s in cad.selection.iter().filter_map(|s| edit::taken(cad, &i.filters, s)) {
+                    if !now.contains(&s) {
+                        now.push(s);
+                    }
+                }
                 // A face just clicked: where.
                 if let Some(p) = cad.pick_point.filter(|p| self.seen != Some(*p)) {
                     self.seen = Some(p);
@@ -1008,6 +1203,12 @@ impl Picks {
 
     /// After drawing: a box clicked takes the window's picks from now on.
     pub fn after(&mut self, cad: &mut Cad) {
+        if let Some((id, spots)) = self.typed.take() {
+            if let Some(p) = cad.points.as_mut().filter(|p| p.owner == id) {
+                p.spots.clone_from(&spots);
+            }
+            self.points.insert(id, spots);
+        }
         if let Some(id) = self.cleared.take() {
             self.sels.insert(id.clone(), vec![]);
             if self.active.as_ref() == Some(&id) {
@@ -1016,6 +1217,8 @@ impl Picks {
         }
         if let Some(id) = self.clicked.take() {
             if self.active.as_ref() != Some(&id) {
+                // Only points take clicks while they are picked.
+                cad.points = None;
                 cad.selection = self.sels.get(&id).cloned().unwrap_or_default();
                 self.active = Some(id);
             }
@@ -1024,9 +1227,9 @@ impl Picks {
 
     /// A box that needs more picks than it has, and how many.
     pub fn missing<'a>(&self, inputs: &'a [Input], values: &serde_json::Map<String, serde_json::Value>) -> Option<(&'a Input, usize)> {
-        inputs.iter().filter(|i| i.kind == "selection" && i.shown(values)).find_map(|i| {
+        inputs.iter().filter(|i| i.picked() && i.shown(values)).find_map(|i| {
             let want = i.min.unwrap_or(0.0).max(0.0) as usize;
-            let have = self.sels.get(&i.id).map_or(0, Vec::len);
+            let have = if i.kind == "points" { self.points.get(&i.id).map_or(0, Vec::len) } else { self.sels.get(&i.id).map_or(0, Vec::len) };
             (have < want).then_some((i, want))
         })
     }
@@ -1051,8 +1254,10 @@ pub fn busy() -> bool {
 
 /// A new folder for the files of one run.
 fn work_dir() -> Result<PathBuf, String> {
+    // Two that start at once have a folder each.
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let dir = std::env::temp_dir().join("mendy-plugins").join(format!("{}-{stamp}", std::process::id()));
+    let dir = std::env::temp_dir().join("mendy-plugins").join(format!("{}-{stamp}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -1072,10 +1277,21 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
             ask_by_title(&t);
         }
     });
+    points::tick(&mut cad);
+    feature::system(&mut cad, &mut kernel);
+    library::system(&mut cad, &mut kernel);
+    JOB.with(|j| {
+        if let Some(j) = j.borrow().as_ref() {
+            j.run.pump(&mut cad, &mut kernel.0);
+        }
+    });
     make_part(&mut cad, &mut kernel);
     make_edit(&mut cad, &mut kernel);
     formats::system(&mut cad, &kernel);
     panels::system(&mut cad, &mut kernel);
+    if DIALOG.with(|d| d.borrow().is_none()) && !feature::open() {
+        follows::system(&mut cad, &mut kernel);
+    }
     // Allowed just now: what was asked for goes on.
     if let Some(then) = grants::take_allowed() {
         match then {
@@ -1085,6 +1301,7 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
                     ASKED.with(|a| *a.borrow_mut() = Some((p, c, None)));
                 }
             }
+            grants::Then::Edit { id } => feature::ask_edit(id),
             grants::Then::Panel { plugin, panel } => panels::open(&plugin, &panel),
             grants::Then::Import { plugin, format, path } => formats::import(&mut cad, &plugin, &format, &path),
             grants::Then::Export { plugin, format } => formats::export(&mut cad, &plugin, &format),
@@ -1102,9 +1319,18 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     if inputs.is_none() && !grants::ensure(&plugin, grants::Then::Command { plugin: plugin.manifest.name.clone(), command: cmd.id.clone() }) {
         return;
     }
+    if inputs.is_none() && feature::docked(&cmd) {
+        let mut given = GIVEN.with(|g| g.borrow().get(&(plugin.manifest.name.clone(), cmd.id.clone())).cloned());
+        if let Some(p) = PRESET.with(|p| p.borrow_mut().take()) {
+            given.get_or_insert_default().extend(p);
+        }
+        feature::begin(&mut cad, &plugin, &cmd, given, None);
+        return;
+    }
     if inputs.is_none() && !cmd.inputs.is_empty() {
         if !busy() {
             let mut values = GIVEN.with(|g| g.borrow().get(&(plugin.manifest.name.clone(), cmd.id.clone())).cloned()).unwrap_or_default();
+            values.extend(PRESET.with(|p| p.borrow_mut().take()).unwrap_or_default());
             for i in cmd.inputs.iter().filter(|i| !i.group()) {
                 values.entry(i.id.clone()).or_insert_with(|| i.first());
                 for (name, file) in &i.option_files {
@@ -1113,9 +1339,11 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
             }
             // What is selected goes to the first box that takes it, as in a PropertyManager.
             let mut picks = Picks::default();
-            if let Some(i) = cmd.inputs.iter().find(|i| i.kind == "selection") {
-                let now: Vec<crate::state::Sel> = cad.selection.iter().copied().filter(|s| edit::kind(&cad, s).is_some_and(|k| edit::suits(&i.filters, k))).collect();
-                picks.sels.insert(i.id.clone(), now);
+            if let Some(i) = cmd.inputs.iter().find(|i| i.picked()) {
+                if i.kind == "selection" {
+                    let now: Vec<crate::state::Sel> = cad.selection.iter().filter_map(|s| edit::taken(&cad, &i.filters, s)).collect();
+                    picks.sels.insert(i.id.clone(), now);
+                }
                 picks.active = Some(i.id.clone());
             }
             DIALOG.with(|d| *d.borrow_mut() = Some(Dialog { plugin: p, command: c, values, preview: Default::default(), list: vec![], picks }));
@@ -1124,6 +1352,21 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     }
     if let Err(e) = run(&mut cad, &kernel, &plugin, &cmd, inputs) {
         cad.notice = Some(crate::import_ui::Notice { title: cmd.title.clone(), text: e, convert: None });
+    }
+}
+
+/// The values given to a command, kept for its next use; not what was picked.
+fn remember(plugin: &Plugin, cmd: &PluginCommand, values: &serde_json::Map<String, serde_json::Value>) {
+    let kept = values.iter().filter(|(k, _)| cmd.inputs.iter().any(|i| i.id == **k && !i.picked())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    GIVEN.with(|g| g.borrow_mut().insert((plugin.manifest.name.clone(), cmd.id.clone()), kept));
+}
+
+/// OK in the left panel, for a command that makes no feature: it runs.
+fn finish_docked(plugin: &Plugin, cmd: &PluginCommand, values: serde_json::Map<String, serde_json::Value>, sent: serde_json::Map<String, serde_json::Value>) {
+    remember(plugin, cmd, &values);
+    let at = plugins().iter().position(|p| p.manifest.name == plugin.manifest.name).and_then(|p| plugin.manifest.commands.iter().position(|c| c.id == cmd.id).map(|c| (p, c)));
+    if let Some((p, c)) = at {
+        ASKED.with(|a| *a.borrow_mut() = Some((p, c, Some(sent))));
     }
 }
 
@@ -1199,17 +1442,17 @@ fn make_edit(cad: &mut Cad, kernel: &mut KernelRes) {
         }
         let Some(Ok(done)) = &job.run.said().done else { return None };
         let edit = done.edit.clone()?;
-        Some((job.edits, edit))
+        Some((job.plugin.clone(), job.edits, edit))
     });
-    let Some((edits, edit)) = pending else { return };
+    let Some(((plugin, dir), edits, edit)) = pending else { return };
     // Not while the model is being built on another thread.
     if cad.lent || cad.loading.is_some() {
         return;
     }
-    let r = if edits {
-        edit::apply(cad, &mut kernel.0, edit["steps"].as_array().map_or(&[][..], |v| v))
+    let r = if edits.any() {
+        edit::apply(cad, &mut kernel.0, &edit::By::new(&plugin, &dir, edits), &edit, false).map(|n| edit::told(cad, n))
     } else {
-        Err("It answered with changes to the part, which its plugin.json does not allow (\"edits\": true). Nothing was changed.".into())
+        Err("It answered with changes to the model, which its plugin.json does not allow (\"edits\"). Nothing was changed.".into())
     };
     JOB.with(|j| {
         if let Some(job) = j.borrow_mut().as_mut() {
@@ -1226,7 +1469,7 @@ pub(crate) fn steps(n: usize) -> String {
 /// What every request of a plugin carries: the command, the model written
 /// in `format` (if any), where to work; and for one that edits, the model
 /// as get_state gives it and what is selected.
-pub(crate) fn request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin, id: &str, format: Option<Format>, work: &Path, edits: bool) -> Result<serde_json::Value, String> {
+pub(crate) fn request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin, id: &str, format: Option<Format>, work: &Path, edits: Edits) -> Result<serde_json::Value, String> {
     let input = match format {
         Some(f) => {
             let bytes = crate::commands::export_bytes(cad, kernel, f)?;
@@ -1246,8 +1489,13 @@ pub(crate) fn request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin,
         "plugin_dir": plugin.dir,
         "mendy_version": env!("CARGO_PKG_VERSION"),
     });
-    if edits && !cad.home {
+    if edits.any() && !cad.home {
         request["model"] = mcp::model_state(cad);
+        if cad.in_assembly() {
+            request["model"]["components"] = edit::components(cad, &plugin.manifest.name);
+        }
+        request["data"] = edit::data(cad, &plugin.manifest.name).unwrap_or_default();
+        request["features"] = edit::features(cad, &plugin.manifest.name);
         request["selection"] = cad.selection.iter().filter(|s| edit::kind(cad, s).is_some()).map(|s| edit::value(cad, s)).collect::<Vec<_>>().into();
     }
     Ok(request)
@@ -1257,12 +1505,12 @@ fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, 
     if busy() || crate::commands::wait_for_build(cad) {
         return Ok(());
     }
-    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild {
+    if cad.sketch.is_some() || cad.pm.is_some() || cad.needs_rebuild || cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && (a.busy() || a.in_motion())) {
         cad.set_status("Finish the current sketch or command first.");
         return Ok(());
     }
-    if cmd.edits && (cad.home || cad.in_drawing || cad.in_assembly()) {
-        cad.set_status(format!("{}: open a part in front first.", cmd.title));
+    if cmd.edits.any() && !cmd.edits.fits(cad) {
+        cad.set_status(format!("{}: open {} in front first.", cmd.title, cmd.edits.what()));
         return Ok(());
     }
     let work = work_dir()?;
@@ -1275,8 +1523,8 @@ fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, 
     if batch.len() > 1 {
         request["batch"] = serde_json::Value::Array(batch.into_iter().map(serde_json::Value::Object).collect());
     }
-    let run = start(plugin, &request, &work)?;
-    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None, edits: cmd.edits, edited: None, kind: JobKind::Command }));
+    let run = start_asking(plugin, &request, &work, cmd.asks)?;
+    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: cmd.edits, edited: None, kind: JobKind::Command }));
     cad.set_status(format!("{}: running {}...", cmd.title, plugin.manifest.name));
     Ok(())
 }
@@ -1293,15 +1541,24 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         match &edited {
             None => {
                 said.done = None;
-                said.message = "Changing the part…".into();
+                said.message = "Changing the model…".into();
             }
             Some(Err(e)) => said.done = Some(Err(e.clone())),
-            Some(Ok(n)) => {
+            Some(Ok(what)) => {
                 if let Some(Ok(d)) = &mut said.done {
-                    let what = format!("The part was changed: {}, one Undo.", steps(*n));
+                    let what = what.clone();
                     d.message = if d.message.is_empty() || d.message == "Done." { what } else { format!("{}\n{what}", d.message) };
                 }
             }
+        }
+    }
+    // The change is seen in the model: no window to close.
+    if let (Some(Ok(_)), Some(Ok(d))) = (&edited, &said.done) {
+        if d.files.is_empty() && d.part.is_none() {
+            JOB.with(|j| *j.borrow_mut() = None);
+            let _ = std::fs::remove_dir_all(&work);
+            cad.set_status(format!("{title}: {}", d.message.lines().next().unwrap_or("done")));
+            return;
         }
     }
     if let JobKind::Export(path) = &kind {
@@ -1654,8 +1911,22 @@ pub(crate) fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &m
             continue;
         }
         match group {
+            // In line with what the groups below hold.
+            None if docked_now() => {
+                egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 10, top: 4, bottom: 6 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    rows(ui, dir, left, ("plugin_rows", n), items, values, picks);
+                });
+            }
             None => {
                 rows(ui, dir, left, ("plugin_rows", n), items, values, picks);
+            }
+            // As the groups of Mendy's own PropertyManagers.
+            Some(g) if docked_now() => {
+                let paint = |ui: &egui::Ui, r: egui::Rect| {
+                    draw_icon(ui, dir, &g.icon, r);
+                };
+                crate::ui::group_first(ui, &g.label, (!g.icon.is_empty()).then_some(&paint as &dyn Fn(&egui::Ui, egui::Rect)), !g.closed, |ui| rows(ui, dir, left, ("plugin_rows", n), items, values, picks));
             }
             Some(g) => {
                 let id = ui.make_persistent_id(("plugin_group", &g.label, n));
@@ -1682,17 +1953,19 @@ fn rows(ui: &mut egui::Ui, dir: &Path, left: f32, salt: (&str, usize), items: &[
         if grid.is_empty() {
             return;
         }
-        let label_w = (LABEL_W - (ui.cursor().left() - left)).max(60.0);
+        let label_w = (label_w() - (ui.cursor().left() - left)).max(60.0);
+        // Room for icons, unless it is scarce and there are none.
+        let icons = !docked_now() || grid.iter().any(|i| !i.icon.is_empty());
         egui::Grid::new((salt, k)).num_columns(2).spacing([12.0, 6.0]).min_row_height(22.0).show(ui, |ui| {
             for i in grid.drain(..) {
                 let l = ui.horizontal(|ui| {
                     ui.set_width(label_w);
                     // The space of an icon even without one, so the labels line up.
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                    if !i.icon.is_empty() {
+                    if icons {
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                         draw_icon(ui, dir, &i.icon, r);
                     }
-                    ui.label(&i.label)
+                    ui.add(egui::Label::new(&i.label).wrap())
                 });
                 if !i.about.is_empty() {
                     l.inner.on_hover_text(&i.about);
@@ -1715,6 +1988,9 @@ fn rows(ui: &mut egui::Ui, dir: &Path, left: f32, salt: (&str, usize), items: &[
         } else if i.kind == "selection" {
             flush(ui, &mut grid, values, k);
             selection_box(ui, dir, i, picks);
+        } else if i.kind == "points" {
+            flush(ui, &mut grid, values, k);
+            points_box(ui, dir, i, picks);
         } else if i.kind == "font" {
             flush(ui, &mut grid, values, k);
             let l = ui.horizontal(|ui| {
@@ -1776,7 +2052,7 @@ fn selection_box(ui: &mut egui::Ui, dir: &Path, i: &Input, picks: &mut Picks) {
     let fill = if active { egui::Color32::from_rgb(214, 234, 252) } else { ui.visuals().extreme_bg_color };
     let stroke = if active { egui::Stroke::new(1.5, crate::ui::ACCENT) } else { egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color) };
     let r = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(3.0).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-        ui.set_width(LABEL_W + FIELD_W);
+        ui.set_width(label_w() + field_w());
         ui.set_min_height(44.0);
         if names.is_empty() {
             let what = if i.filters.is_empty() { "faces or edges".to_string() } else { i.filters.join(", ") };
@@ -1795,6 +2071,89 @@ fn selection_box(ui: &mut egui::Ui, dir: &Path, i: &Input, picks: &mut Picks) {
     ui.add_space(4.0);
 }
 
+/// A box of points: each with its coordinates to type, light blue while the
+/// window's clicks go to it.
+fn points_box(ui: &mut egui::Ui, dir: &Path, i: &Input, picks: &mut Picks) {
+    let mut spots = picks.points.get(&i.id).cloned().unwrap_or_default();
+    let was = spots.clone();
+    let active = picks.active.as_ref() == Some(&i.id);
+    let l = ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+        if !draw_icon(ui, dir, &i.icon, r) {
+            crate::icons::paint(ui.painter(), r, crate::icons::Icon::Point, true);
+        }
+        ui.label(&i.label);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !spots.is_empty() && ui.small_button("Clear").on_hover_text("Take them all out").clicked() {
+                spots.clear();
+            }
+            if i.max.is_none_or(|m| (spots.len() as f64) < m) && ui.small_button("Add").on_hover_text("Another point, 100 mm on: then type where it is").clicked() {
+                let on = match spots.as_slice() {
+                    [.., a, b] => (b.at - a.at).try_normalize(),
+                    [a] => a.direction,
+                    [] => None,
+                };
+                let from = spots.last().map(|s| s.at);
+                spots.push(points::Spot::free(from.map_or(bevy::math::DVec3::ZERO, |p| p + on.unwrap_or(bevy::math::DVec3::X) * 100.0)));
+            }
+        });
+    });
+    if !i.about.is_empty() {
+        l.response.on_hover_text(&i.about);
+    }
+    let fill = if active { egui::Color32::from_rgb(214, 234, 252) } else { ui.visuals().extreme_bg_color };
+    let stroke = if active { egui::Stroke::new(1.5, crate::ui::ACCENT) } else { egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color) };
+    let mut gone = None;
+    let r = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(3.0).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+        ui.set_width(label_w() + field_w());
+        ui.set_min_height(44.0);
+        if spots.is_empty() || active && spots.len() < 2 && i.path {
+            ui.label(egui::RichText::new(if active { "Click points in the window: rims, corners, faces, or in the open" } else { "Click here, then click points" }).weak().italics());
+        }
+        egui::ScrollArea::vertical().id_salt(("plugin_points", &i.id)).max_height(150.0).show(ui, |ui| {
+            // At the left the three just fit.
+            let (gap, places) = if docked_now() { (3.0, 1) } else { (6.0, 3) };
+            if docked_now() {
+                ui.spacing_mut().button_padding.x = 2.0;
+                ui.spacing_mut().interact_size.x = 30.0;
+            }
+            egui::Grid::new(("plugin_points_rows", &i.id)).num_columns(6).spacing([gap, 3.0]).show(ui, |ui| {
+                for (n, s) in spots.iter_mut().enumerate() {
+                    ui.label(egui::RichText::new(format!("{}", n + 1)).weak());
+                    let mut typed = false;
+                    for (name, x) in [("X", &mut s.at.x), ("Y", &mut s.at.y), ("Z", &mut s.at.z)] {
+                        typed |= ui.add(egui::DragValue::new(x).prefix(format!("{name} ")).speed(1.0).max_decimals(places)).changed();
+                    }
+                    // No longer on what was clicked.
+                    if typed {
+                        *s = points::Spot::free(s.at);
+                    }
+                    if !docked_now() {
+                        ui.label(egui::RichText::new(if s.kind == "free" { "" } else { s.kind }).weak().size(11.0));
+                    }
+                    if ui.small_button("×").on_hover_text("Take it out").clicked() {
+                        gone = Some(n);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    });
+    if let Some(n) = gone {
+        spots.remove(n);
+    }
+    if spots != was {
+        picks.typed = Some((i.id.clone(), spots));
+    }
+    if !active {
+        let r = ui.interact(r.response.rect, ui.id().with(("plugin_points", &i.id)), egui::Sense::click());
+        if r.clicked() {
+            picks.clicked = Some(i.id.clone());
+        }
+    }
+    ui.add_space(4.0);
+}
+
 /// A choice as pictures to click, its name under each.
 fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<String, serde_json::Value>) {
     let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
@@ -1802,7 +2161,9 @@ fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<
     if !i.label.is_empty() {
         ui.label(egui::RichText::new(&i.label).strong());
     }
-    let size = egui::vec2(104.0, 96.0);
+    // Three across in the panel at the left.
+    let small = docked_now();
+    let (size, side) = if small { (egui::vec2(((label_w() + field_w()) / 3.0 - 4.0).max(60.0), 66.0), 32.0) } else { (egui::vec2(104.0, 96.0), 64.0) };
     let mut chosen = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
@@ -1813,12 +2174,18 @@ fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<
             let fill = if on { vis.selection.bg_fill.gamma_multiply(0.35) } else if resp.hovered() { vis.widgets.hovered.weak_bg_fill } else { vis.extreme_bg_color };
             let stroke = if on { egui::Stroke::new(2.0, vis.selection.bg_fill) } else { egui::Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color) };
             ui.painter().rect(r, 6.0, fill, stroke, egui::StrokeKind::Inside);
-            let pic = egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 38.0), egui::vec2(64.0, 64.0));
+            let pic = egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 6.0 + side / 2.0), egui::vec2(side, side));
             if let Some(name) = i.option_icons.get(o) {
                 draw_icon(ui, dir, name, pic);
             }
             let ink = if on { vis.strong_text_color() } else { vis.text_color() };
-            ui.painter().text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, o, egui::FontId::proportional(12.0), ink);
+            // (Two lines at most, as wide as the card.)
+            let mut job = egui::text::LayoutJob::simple(o.clone(), egui::FontId::proportional(if small { 10.0 } else { 12.0 }), ink, r.width() - 4.0);
+            job.halign = egui::Align::Center;
+            job.wrap.max_rows = 2;
+            let text = ui.painter().layout_job(job);
+            let mid = (r.top() + 6.0 + side + r.bottom()) / 2.0;
+            ui.painter().galley(egui::pos2(r.center().x, mid - text.size().y / 2.0), text, ink);
             if resp.clicked() {
                 chosen = Some(o.clone());
             }
@@ -1834,6 +2201,30 @@ fn tiles(ui: &mut egui::Ui, dir: &Path, i: &Input, values: &mut serde_json::Map<
 const LABEL_W: f32 = 150.0;
 const FIELD_W: f32 = 230.0;
 
+thread_local! {
+    /// The two of them while the fields are drawn in the left panel.
+    static WIDTHS: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+fn docked_width(w: Option<f32>) {
+    WIDTHS.set(w.map(|w| {
+        let w = (w - 34.0).clamp(150.0, 420.0);
+        ((w * 0.44).min(LABEL_W), w - (w * 0.44).min(LABEL_W))
+    }));
+}
+
+fn docked_now() -> bool {
+    WIDTHS.get().is_some()
+}
+
+fn label_w() -> f32 {
+    WIDTHS.get().map_or(LABEL_W, |w| w.0)
+}
+
+fn field_w() -> f32 {
+    WIDTHS.get().map_or(FIELD_W, |w| w.1)
+}
+
 /// The value of one input.
 fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serde_json::Value>) -> egui::Response {
     let v = values.entry(i.id.clone()).or_insert_with(|| i.first());
@@ -1842,7 +2233,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
     match i.kind.as_str() {
         "choice" => {
             let mut now = v.as_str().unwrap_or_default().to_string();
-            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(FIELD_W).show_ui(ui, |ui| {
+            let r = egui::ComboBox::from_id_salt(("plugin_input", &i.id)).selected_text(&now).width(field_w()).show_ui(ui, |ui| {
                 for o in &i.options {
                     ui.selectable_value(&mut now, o.clone(), o);
                 }
@@ -1858,13 +2249,13 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         }
         "integer" => {
             let mut n = v.as_f64().unwrap_or(0.0).round() as i64;
-            let r = ui.add_sized([FIELD_W, 20.0], egui::DragValue::new(&mut n).range(lo.max(-1e15) as i64..=hi.min(1e15) as i64).speed(0.2).suffix(unit));
+            let r = ui.add_sized([field_w(), 20.0], egui::DragValue::new(&mut n).range(lo.max(-1e15) as i64..=hi.min(1e15) as i64).speed(0.2).suffix(unit));
             *v = n.into();
             r
         }
         "text" => {
             let mut t = v.as_str().unwrap_or_default().to_string();
-            let r = ui.add(egui::TextEdit::singleline(&mut t).id_salt(("plugin_text", &i.id)).desired_width(FIELD_W));
+            let r = ui.add(egui::TextEdit::singleline(&mut t).id_salt(("plugin_text", &i.id)).desired_width(field_w()));
             *v = t.into();
             r
         }
@@ -1882,7 +2273,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         "file" => {
             let now = v.as_str().unwrap_or_default().to_string();
             let r = ui.horizontal(|ui| {
-                ui.set_width(FIELD_W);
+                ui.set_width(field_w());
                 let name = Path::new(&now).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "None".into());
                 let r = ui.add(egui::Label::new(egui::RichText::new(name).monospace()).truncate()).on_hover_text(&now);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1895,7 +2286,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
                         *v = f.to_string_lossy().to_string().into();
                     }
                 }
-                if !now.is_empty() && ui.small_button("✕").on_hover_text("None").clicked() {
+                if !now.is_empty() && ui.small_button("×").on_hover_text("None").clicked() {
                     *v = "".into();
                 }
                 r
@@ -1907,7 +2298,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
             let mut n = v.as_f64().unwrap_or(0.0);
             let r = ui.horizontal(|ui| {
                 let box_w = 64.0;
-                ui.spacing_mut().slider_width = FIELD_W - box_w - ui.spacing().item_spacing.x;
+                ui.spacing_mut().slider_width = field_w() - box_w - ui.spacing().item_spacing.x;
                 // Whole degrees unless the plugin asks for finer steps.
                 let s = egui::Slider::new(&mut n, lo..=hi).show_value(false).trailing_fill(true).step_by(i.step.unwrap_or(1.0));
                 let a = ui.add(s);
@@ -1919,7 +2310,7 @@ fn field(ui: &mut egui::Ui, i: &Input, values: &mut serde_json::Map<String, serd
         }
         _ => {
             let mut n = v.as_f64().unwrap_or(0.0);
-            let r = ui.add_sized([FIELD_W, 20.0], egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.1)).max_decimals(4).suffix(unit));
+            let r = ui.add_sized([field_w(), 20.0], egui::DragValue::new(&mut n).range(lo..=hi).speed(i.step.unwrap_or(0.1)).max_decimals(4).suffix(unit));
             *v = n.into();
             r
         }
@@ -2145,6 +2536,461 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_plugin_may_need_a_newer_mendy() {
+        assert!(too_new("0.21", "0.20.2") && too_new("0.20.3", "0.20.2") && too_new("1", "0.99.9"));
+        assert!(!too_new("", "0.20.2") && !too_new("0.20", "0.20.2") && !too_new("0.20.2", "0.20.2"));
+        let read = |v: serde_json::Value| serde_json::from_value::<Edits>(v);
+        assert_eq!(read(serde_json::json!(true)).unwrap(), Edits { part: true, assembly: false });
+        assert_eq!(read(serde_json::json!("assembly")).unwrap(), Edits { part: false, assembly: true });
+        assert_eq!(read(serde_json::json!(["part", "assembly"])).unwrap(), Edits { part: true, assembly: true });
+        assert!(read(serde_json::json!("drawing")).is_err());
+    }
+
+    /// The Pipe Run example, as Mendy runs it: pipes between two ports, that
+    /// follow when one is moved; its question answered; its list shown.
+    #[cfg(unix)]
+    #[test]
+    fn the_pipe_run_example_works() {
+        use bevy::math::DVec3;
+        if Command::new("python3").arg("--version").output().is_err() {
+            eprintln!("no python3: skipped");
+            return;
+        }
+        let (found, _) = read_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins"));
+        let kit = found.into_iter().find(|p| p.manifest.name == "Pipe Run").unwrap();
+        let edits = Edits { part: false, assembly: true };
+        let by = edit::By::new("Pipe Run", &kit.dir, edits);
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = mendy_kernel::Kernel::new();
+        crate::assembly::start_new(&mut cad);
+        // Two pumps, each with a port on top.
+        let pump = |tag: &str, x: f64| serde_json::json!({"tool": "make_component", "args": {"tag": tag, "name": "Pump", "position": [x, 0, 0], "steps": [
+            {"tool": "box", "args": {"corner": [-100, -100, 0], "size": [200, 200, 100]}},
+            {"tool": "cylinder", "args": {"base": [0, 0, 100], "diameter": 60, "height": 50}}]}});
+        let others = edit::By::new("Pumps", &kit.dir, edits);
+        edit::apply(&mut cad, &mut k, &others, &serde_json::json!({"steps": [pump("a", 0.0), pump("b", 1000.0)]}), false).unwrap();
+        let count = |cad: &Cad| cad.asm.as_ref().unwrap().a.comps.len();
+        assert_eq!((count(&cad), cad.asm.as_ref().unwrap().a.parts.len()), (2, 1), "made alike, they share a part");
+        let undo = cad.asm.as_ref().unwrap().undo_len();
+        // The ports are known by their middles.
+        let at: Vec<serde_json::Value> = [[0.0, 0.0, 150.0], [0.0, 0.0, 400.0], [1000.0, 0.0, 400.0], [1000.0, 0.0, 150.0]].iter().map(|p| points::known(&cad, DVec3::from_array(*p)).value(&cad)).collect();
+        assert_eq!((at[0]["kind"].as_str(), at[1]["kind"].as_str(), at[3]["component"].as_str()), (Some("center"), Some("free"), Some("Pump<2>")), "{at:?}");
+        assert_eq!(at[3]["on"]["point"], serde_json::json!([0.0, 0.0, 150.0]));
+        let ask = |cad: &mut Cad, k: &mut mendy_kernel::Kernel, id: &str, more: serde_json::Value| -> Done {
+            let work = work_dir().unwrap();
+            let mut r = request(cad, k, &kit, id, None, &work, edits).unwrap();
+            for (key, v) in more.as_object().unwrap() {
+                r[key] = v.clone();
+            }
+            let run = start_asking(&kit, &r, &work, id == "check").unwrap();
+            let begin = std::time::Instant::now();
+            while run.said().done.is_none() {
+                assert!(begin.elapsed().as_secs() < 30, "no answer");
+                run.pump(cad, k);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let s = run.said();
+            s.done.unwrap().unwrap_or_else(|e| panic!("{id}: {e} {:?}", s.log))
+        };
+        // Its PropertyManager: the pipes are there while it is open, and
+        // are one step to undo once it is closed with OK.
+        have(&kit);
+        let mut k = KernelRes(k, Default::default());
+        let cmd = kit.manifest.commands[0].clone();
+        assert!(feature::docked(&cmd) && cmd.is_feature() && own_tabs(&cad).contains(&"Piping".to_string()));
+        let given = |v: serde_json::Value| Some(v.as_object().unwrap().clone());
+        let start_with = serde_json::json!({"points": at, "size": "DN40", "bend": "Long (1.5 D)"});
+        feature::begin(&mut cad, &kit, &cmd, given(start_with.clone()), None);
+        assert!(feature::open() && cad.asm.as_ref().unwrap().busy());
+        until(&mut cad, &mut k, |cad| count(cad) == 7);
+        // Cancel: as it was.
+        feature::answer(false);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!((count(&cad), cad.asm.as_ref().unwrap().undo_len()), (2, undo));
+        assert!(cad.asm.as_ref().unwrap().a.plugin_features.is_empty());
+        feature::begin(&mut cad, &kit, &cmd, given(start_with), None);
+        until(&mut cad, &mut k, |cad| count(cad) == 7);
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!((count(&cad), cad.asm.as_ref().unwrap().undo_len()), (7, undo + 1));
+        let f = |cad: &Cad| cad.asm.as_ref().unwrap().a.plugin_features[0].clone();
+        assert_eq!((f(&cad).name.as_str(), f(&cad).inputs["size"].as_str()), ("Pipe Run1", Some("DN40")));
+        // As long, and as big, as worked out by hand; and end to end.
+        let (r, od, id) = (72.45, 48.3, 41.9f64);
+        let length = 2.0 * (250.0 - r) + 1000.0 - 2.0 * r + 2.0 * r * std::f64::consts::FRAC_PI_2;
+        let want = (od * od - id * id) * std::f64::consts::FRAC_PI_4 * length;
+        let pipes = |cad: &Cad| -> (f64, DVec3, DVec3) {
+            let a = cad.asm.as_ref().unwrap();
+            let own: Vec<usize> = a.a.made_by_plugin(f(cad).id).into_iter().flat_map(|c| a.bodies_of(c)).collect();
+            let pts: Vec<DVec3> = cad.out.edges.iter().filter(|e| own.contains(&e.solid)).flat_map(|e| e.fine.clone()).collect();
+            let (lo, hi) = pts.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(*p), b.max(*p)));
+            (own.iter().map(|b| cad.out.bodies[*b].volume).sum(), lo, hi)
+        };
+        let (volume, lo, hi) = pipes(&cad);
+        assert!((volume - want).abs() < 1e-3 * want, "{volume} for {want}");
+        assert!((lo.z - 150.0).abs() < 1e-3 && (hi.z - 424.15).abs() < 0.2 && (hi.x - 1024.15).abs() < 0.2 && (lo.x + 24.15).abs() < 0.2, "{lo} {hi}");
+        // Its question about the model is answered: nothing overlaps.
+        let d = ask(&mut cad, &mut k.0, "check", serde_json::json!({}));
+        assert!(d.message.contains("No pipe"), "{}", d.message);
+        // The second pump moved up and away: the pipes go along, in the same step.
+        let b = cad.asm.as_ref().unwrap().a.comps[1].id;
+        let names = |cad: &Cad| { let a = cad.asm.as_ref().unwrap(); a.a.comps.iter().map(|c| a.a.comp_name(c.id)).collect::<Vec<_>>() };
+        let before = names(&cad);
+        crate::assembly::place(&mut cad, b, Some(DVec3::new(1200.0, 0.0, 50.0)), None, None, None, None);
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let steps_now = cad.asm.as_ref().unwrap().undo_len();
+        until(&mut cad, &mut k, |cad| f(cad).inputs["points"][3]["point"][0] == 1200.0);
+        assert_eq!((count(&cad), cad.asm.as_ref().unwrap().undo_len()), (7, steps_now));
+        let (longer, _, hi) = pipes(&cad);
+        assert!((longer - volume - (od * od - id * id) * std::f64::consts::FRAC_PI_4 * 150.0).abs() < 1e-3 * want, "{volume} -> {longer}");
+        assert!((hi.x - 1224.15).abs() < 0.2 && (hi.z - 424.15).abs() < 0.2, "{hi}");
+        // Only the two pipes whose length changed are other parts.
+        assert_eq!(names(&cad).iter().zip(&before).filter(|(a, b)| a != b).count(), 2, "{before:?} {:?}", names(&cad));
+        // Edited: another size; every piece is another, and there are as many.
+        feature::ask_edit(f(&cad).id);
+        until(&mut cad, &mut k, |_| feature::open());
+        feature::set_for_tests("size", "DN50".into());
+        until(&mut cad, &mut k, |cad| f(cad).inputs["size"] == "DN50");
+        // What it cannot make is said, and the last that could be stays.
+        let tight = f(&cad).inputs["points"].clone();
+        let mut short = tight.clone();
+        short[1]["point"] = serde_json::json!([0.0, 0.0, 160.0]);
+        feature::set_for_tests("points", short);
+        until(&mut cad, &mut k, |_| feature::error_for_tests().is_some_and(|e| e.contains("too near")));
+        assert_eq!(count(&cad), 7);
+        feature::set_for_tests("points", tight);
+        until(&mut cad, &mut k, |_| feature::error_for_tests().is_none());
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!((count(&cad), cad.asm.as_ref().unwrap().undo_len()), (7, steps_now + 1));
+        assert!(names(&cad)[2..].iter().all(|n| n.contains("DN50")), "{:?}", names(&cad));
+        assert!(cad.asm.as_mut().unwrap().step(true));
+        assert!(names(&cad)[2..].iter().all(|n| n.contains("DN40")));
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let d = ask(&mut cad, &mut k.0, "list", serde_json::json!({"panel": {"id": "list", "event": {"type": "open"}, "values": {}}}));
+        assert_eq!(d.panel.unwrap()["items"][1]["rows"][3], serde_json::json!(["total", 1360.2]));
+        // Kept in the file, tags and feature.
+        let a = mendy_document::assembly::Assembly::from_json(&cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+        assert_eq!(a, cad.asm.as_ref().unwrap().a);
+        assert!(a.tagged("Pipe Run", Some(f(&cad).id), "elbow1").is_some());
+        // A step that fails leaves everything as it was; the pumps are not its own.
+        let was = cad.asm.as_ref().unwrap().a.clone();
+        let inputs = f(&cad).inputs.as_object().unwrap().clone();
+        let again = edit::Want { id: Some(f(&cad).id), command: "run", base: "Pipe Run", inputs: &inputs };
+        for (component, why) in [("#pipe9", "no component with the tag"), ("Pump<1>", "only the components it made")] {
+            let e = edit::apply_feature(&mut cad, &mut k.0, &by, &serde_json::json!({"steps": [{"tool": "clear_components"}, {"tool": "move_component", "args": {"component": component, "position": [0, 0, 0]}}]}), &again, false).unwrap_err();
+            assert!(e.contains(why) && e.contains("Nothing was changed"), "{e}");
+            assert_eq!(cad.asm.as_ref().unwrap().a, was);
+        }
+        // Suppressed, renamed and deleted from the tree; and by the AI.
+        let id = f(&cad).id;
+        feature::suppress(&mut cad, id);
+        assert_eq!(cad.asm.as_ref().unwrap().a.comps.iter().filter(|c| c.suppressed).count(), 5);
+        feature::suppress(&mut cad, id);
+        feature::rename(&mut cad, id, "Cooling").unwrap();
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let r = crate::mcp::perform(&mut cad, &mut k.0, "get_state", &serde_json::json!({})).to_string();
+        assert!(r.contains("Cooling") && r.contains("plugin_pipe_run_run"), "{r}");
+        let r = crate::mcp::perform(&mut cad, &mut k.0, "plugin_feature", &serde_json::json!({"name": "cooling", "action": "delete"}));
+        assert!(r.get("isError").is_none(), "{r}");
+        assert_eq!(count(&cad), 2);
+        assert!(cad.asm.as_ref().unwrap().a.plugin_features.is_empty());
+    }
+
+    /// Parts with ports: a valve and a flange from the library put on them,
+    /// a pipe from port to port, and all of it going along with the pump.
+    #[cfg(unix)]
+    #[test]
+    fn library_parts_go_on_ports() {
+        use bevy::math::DVec3;
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (found, bad) = read_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins"));
+        assert!(bad.is_empty(), "{bad:?}");
+        let kit = found.into_iter().find(|p| p.manifest.name == "Pipe Run").unwrap();
+        have(&kit);
+        assert_eq!(library::check(&kit.manifest), None);
+        let edits = Edits { part: false, assembly: true };
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = KernelRes(mendy_kernel::Kernel::new(), Default::default());
+        crate::assembly::start_new(&mut cad);
+        let others = edit::By::new("Pumps", &kit.dir, edits);
+        let pump = serde_json::json!({"tool": "make_component", "args": {"tag": "a", "name": "Pump", "position": [0, 0, 0],
+            "steps": [{"tool": "box", "args": {"corner": [-100, -100, 0], "size": [200, 200, 150]}}],
+            "ports": [{"name": "outlet", "at": [0, 0, 150], "direction": [0, 0, 2], "size": "DN50", "kind": "pipe"}]}});
+        edit::apply(&mut cad, &mut k.0, &others, &serde_json::json!({"steps": [pump.clone()]}), false).unwrap();
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        // MENDY_PIPE_SAVE: a file with two pumps, to try the plugin on.
+        if let Ok(file) = std::env::var("MENDY_PIPE_SAVE") {
+            let mut two = pump.clone();
+            (two["args"]["tag"], two["args"]["position"]) = ("b".into(), serde_json::json!([900, 0, 0]));
+            edit::apply(&mut cad, &mut k.0, &others, &serde_json::json!({"steps": [two]}), false).unwrap();
+            std::fs::write(file, cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+            return;
+        }
+        let names = |cad: &Cad| { let a = &cad.asm.as_ref().unwrap().a; a.comps.iter().map(|c| a.comp_name(c.id)).collect::<Vec<_>>() };
+        let port = |cad: &Cad, comp: &str, port: &str| -> mendy_document::plugin::Port {
+            let a = &cad.asm.as_ref().unwrap().a;
+            let c = a.comps.iter().find(|c| a.comp_name(c.id).starts_with(comp)).unwrap_or_else(|| panic!("no {comp} in {:?}", names(cad)));
+            edit::ports(a, c).into_iter().find(|p| p.name == port).unwrap()
+        };
+        let ai = |cad: &mut Cad, k: &mut KernelRes, tool: &str, args: serde_json::Value| -> String {
+            let r = crate::mcp::perform(cad, &mut k.0, tool, &args);
+            assert!(r.get("isError").is_none(), "{tool}: {r}");
+            r["content"][0]["text"].as_str().unwrap_or_default().to_string()
+        };
+        // The AI finds the ports, the library and how to use them.
+        assert!(ai(&mut cad, &mut k, "get_state", serde_json::json!({})).contains("outlet"));
+        assert!(ai(&mut cad, &mut k, "library_items", serde_json::json!({})).contains("gate-valve-dn40"));
+        assert!(crate::mcp::skills::answer(Some("plugin-piping"), None).unwrap().contains("set_ports"));
+        // On a port: its size, facing it.
+        ai(&mut cad, &mut k, "library_items", serde_json::json!({"item": "gate-valve-dn40", "at": {"component": "Pump<1>", "port": "outlet"}}));
+        assert!(names(&cad)[1].contains("Gate Valve DN50"), "{:?}", names(&cad));
+        let (inn, out) = (port(&cad, "Gate Valve", "in"), port(&cad, "Gate Valve", "out"));
+        assert!(DVec3::from_array(inn.at).distance(DVec3::new(0.0, 0.0, 150.0)) < 1e-6 && DVec3::from_array(inn.direction).distance(-DVec3::Z) < 1e-9, "{inn:?}");
+        assert!(DVec3::from_array(out.at).distance(DVec3::new(0.0, 0.0, 300.0)) < 1e-6, "{out:?}");
+        let valve = names(&cad)[1].clone();
+        ai(&mut cad, &mut k, "library_items", serde_json::json!({"item": "plate-flange-dn50", "at": {"component": valve, "port": "out"}}));
+        assert_eq!(port(&cad, "Flange", "out").at[2], 318.0);
+        // The pipe starts at the flange's port.
+        let from = points::known(&cad, DVec3::new(0.0, 0.0, 318.0)).value(&cad);
+        assert_eq!((from["port"]["name"].as_str(), from["port"]["size"].as_str()), (Some("out"), Some("DN50")), "{from}");
+        let cmd = kit.manifest.commands[0].clone();
+        let to = |p: [f64; 3]| points::known(&Cad::default(), DVec3::from_array(p));
+        let path = serde_json::json!([from, to([0.0, 0.0, 700.0]).value(&cad), to([900.0, 0.0, 700.0]).value(&cad)]);
+        feature::begin(&mut cad, &kit, &cmd, serde_json::json!({"points": path, "size": "DN50", "bend": "Long (1.5 D)"}).as_object().cloned(), None);
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(names(&cad).len(), 6, "{:?} {}", names(&cad), cad.status);
+        // The pump turned over and moved: valve, flange and pipe follow, one after the other.
+        let id = cad.asm.as_ref().unwrap().a.comps[0].id;
+        crate::assembly::place(&mut cad, id, Some(DVec3::new(50.0, 0.0, 20.0)), None, None, None, None);
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        until(&mut cad, &mut k, |cad| cad.asm.as_ref().unwrap().a.plugin_features[2].inputs["points"][0]["point"][2] == 338.0);
+        let at = |p: mendy_document::plugin::Port| DVec3::from_array(p.at);
+        assert!(at(port(&cad, "Gate Valve", "out")).distance(DVec3::new(50.0, 0.0, 320.0)) < 1e-6);
+        assert!(at(port(&cad, "Flange", "out")).distance(DVec3::new(50.0, 0.0, 338.0)) < 1e-6);
+        // The panel tells of runs and fittings.
+        let work = work_dir().unwrap();
+        let mut r = request(&cad, &k.0, &kit, "list", None, &work, edits).unwrap();
+        r["panel"] = serde_json::json!({"id": "list", "event": {"type": "open"}, "values": {}});
+        let run = start_asking(&kit, &r, &work, false).unwrap();
+        let said = wait(&run);
+        assert!(said.done.unwrap().unwrap().panel.unwrap().to_string().contains("Gate valve"));
+        // A part file in a plugin's folder, with ports set by the AI: put
+        // against the port it is dropped on.
+        let dir = work_dir().unwrap();
+        let mut part = Cad { home: false, ..Cad::default() };
+        let mut pk = KernelRes(mendy_kernel::Kernel::new(), Default::default());
+        ai(&mut part, &mut pk, "box", serde_json::json!({"corner": [0, -10, -10], "size": [30, 20, 20]}));
+        ai(&mut part, &mut pk, "set_ports", serde_json::json!({"ports": [{"name": "in", "at": [30, 0, 0], "direction": [1, 0, 0]}]}));
+        std::fs::write(dir.join("stub.mcpart"), part.doc.to_json()).unwrap();
+        let mut own = kit.clone();
+        own.dir = dir.clone();
+        let item: library::Item = serde_json::from_value(serde_json::json!({"id": "stub", "label": "Stub", "part": "stub.mcpart"})).unwrap();
+        let spot = points::known(&cad, DVec3::new(50.0, 0.0, 170.0));
+        assert_eq!(spot.direction, Some(DVec3::Z));
+        let name = library::put(&mut cad, &mut k.0, &own, &item, &spot).unwrap();
+        let put = port(&cad, &name, "in");
+        assert!(DVec3::from_array(put.at).distance(spot.at) < 1e-6 && DVec3::from_array(put.direction).distance(-DVec3::Z) < 1e-9, "{put:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Items that cannot be used are told.
+        let mut m = kit.manifest.clone();
+        m.library.as_mut().unwrap().items[0].command = "nothing".into();
+        assert!(library::check(&m).unwrap().contains("no command nothing"));
+    }
+
+    /// A plugin found, as when its folder is read.
+    #[cfg(unix)]
+    fn have(p: &Plugin) {
+        with_found(|_| ());
+        let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        if !f.plugins.iter().any(|q| q.manifest.name == p.manifest.name) {
+            f.plugins.push(p.clone());
+        }
+    }
+
+    /// The Routing plugin, from the folder MENDY_ROUTING has its folder in:
+    /// everything in its library is sound, and pump, tank and what goes
+    /// between them do not run into each other. MENDY_ROUTING_SAVE writes it.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn routing_from_its_folder() {
+        use bevy::math::DVec3;
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let (found, bad) = read_folder(Path::new(&dir));
+        assert!(bad.is_empty(), "{bad:?}");
+        let r = found.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        assert_eq!(library::check(&r.manifest), None);
+        let new = || {
+            let mut cad = Cad { home: false, ..Cad::default() };
+            crate::assembly::start_new(&mut cad);
+            (cad, KernelRes(mendy_kernel::Kernel::new(), Default::default()))
+        };
+        let command = |id: &str| r.manifest.commands.iter().find(|c| c.id == id).unwrap().clone();
+        let run = |cad: &mut Cad, k: &mut KernelRes, id: &str, args: serde_json::Value| -> String {
+            let said = tools::run(cad, &mut k.0, &r, &command(id), &args).unwrap_or_else(|e| panic!("{id} {args}: {e}"));
+            assert!(said.get("isError").is_none(), "{id} {args}: {said}");
+            crate::commands::rebuild(cad, &mut k.0);
+            assert!(cad.out.errors.is_empty(), "{id} {args}: {:?}", cad.out.errors);
+            said["content"][0]["text"].as_str().unwrap_or_default().to_string()
+        };
+        // One of each kind, small and large, in both standards.
+        let (mut cad, mut k) = new();
+        let (mut x, mut parts) = (0.0, 0);
+        for i in r.manifest.library.as_ref().unwrap().items.iter().filter(|i| ["DN25", "DN100"].iter().any(|s| i.label.contains(s)) || i.group == "Equipment") {
+            for std in ["ISO, PN16", "ASME Sch 40"] {
+                let mut args = serde_json::to_value(&i.inputs).unwrap();
+                (args["at"], args["standard"]) = (serde_json::json!([[x, 0, 0]]), std.into());
+                run(&mut cad, &mut k, &i.command, args);
+                (x, parts) = (x + 3000.0, parts + 1);
+            }
+        }
+        println!("{parts} parts, {} components", cad.asm.as_ref().unwrap().a.comps.len());
+        let a = cad.asm.as_ref().unwrap();
+        for p in &a.a.parts {
+            let mut own = mendy_kernel::Kernel::new();
+            let out = own.rebuild(&p.doc, None);
+            assert!(out.errors.is_empty() && out.solid_count == 1 && out.volume > 100.0, "{}: {:?} {} bodies {}", p.doc.name, out.errors, out.solid_count, out.volume);
+        }
+        // Pump, tank, and routes with a valve and a tee.
+        let (mut cad, mut k) = new();
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));
+        run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Tank", "size": "DN65 (2 1/2 in)", "at": [[1900, 0, 700]], "turn": 180}));
+        let port = |cad: &Cad, comp: &str, port: &str| {
+            let a = &cad.asm.as_ref().unwrap().a;
+            let c = a.comps.iter().rfind(|c| a.comp_name(c.id).starts_with(comp)).unwrap();
+            edit::ports(a, c).into_iter().find(|p| p.name == port).unwrap_or_else(|| panic!("{comp} has no {port}")).at
+        };
+        let (from, to) = (port(&cad, "Pump", "discharge"), port(&cad, "Tank", "inlet"));
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": [from, to], "size": "As the port"}));
+        println!("{said}");
+        let valve = [from[0], from[1] + 350.0, from[2]];
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"feature": "Route1", "valves": [valve], "stub": 900, "tees": [[from[0], from[1] + 700.0, from[2]]], "branch_turn": 180}));
+        println!("{said}");
+        let branch = port(&cad, "Tee", "branch");
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": [branch, [branch[0] - 500.0, branch[1] + 400.0, branch[2] - 300.0]]}));
+        println!("{said}");
+        let free = port(&cad, "Pipe", "end");
+        run(&mut cad, &mut k, "fitting", serde_json::json!({"at": [free], "type": "Ball valve"}));
+        let low = [port(&cad, "Pump", "suction"), port(&cad, "Tank", "outlet")];
+        let said = run(&mut cad, &mut k, "route", serde_json::json!({"points": low}));
+        println!("{said}");
+        let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
+        println!("{said}");
+        assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+        // The pump moved: all of it is where it was joined.
+        if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
+            std::fs::write(f, cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+        }
+        let id = cad.asm.as_ref().unwrap().a.comps[0].id;
+        let up = port(&cad, "Pump", "suction")[1];
+        crate::assembly::place(&mut cad, id, Some(DVec3::new(-200.0, up, 150.0)), None, None, None, None);
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let t = std::time::Instant::now();
+        until(&mut cad, &mut k, |cad| {
+            let a = &cad.asm.as_ref().unwrap().a;
+            a.plugin_features.iter().filter(|f| f.command == "route").filter(|f| f.inputs["points"][0]["component"].as_str().is_some_and(|c| c.starts_with("Pump"))).all(|f| f.inputs["points"][0]["point"][2] == 150.0)
+        });
+        println!("followed in {} ms", t.elapsed().as_millis());
+        let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
+        assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+    }
+
+    /// The program goes on, frame by frame, until this is so.
+    #[cfg(unix)]
+    fn until(cad: &mut Cad, k: &mut KernelRes, so: impl Fn(&Cad) -> bool) {
+        let begin = std::time::Instant::now();
+        while !so(cad) || cad.needs_rebuild {
+            assert!(begin.elapsed().as_secs() < 60, "waited in vain: {:?} {}", feature::error_for_tests(), cad.status);
+            feature::system(cad, k);
+            if !feature::open() {
+                follows::system(cad, k);
+            }
+            if cad.needs_rebuild {
+                crate::commands::rebuild(cad, &mut k.0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Pad on Face of the Workshop Kit: a feature of a part. Edited, it is
+    /// where it was, and what was built on it still finds it.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_feature_in_a_part() {
+        if Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let (found, _) = read_folder(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins"));
+        let kit = found.into_iter().find(|p| p.manifest.name == "Workshop Kit").unwrap();
+        have(&kit);
+        let cmd = kit.manifest.commands.iter().find(|c| c.id == "pad").unwrap().clone();
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = KernelRes(mendy_kernel::Kernel::new(), Default::default());
+        crate::mcp::perform(&mut cad, &mut k.0, "box", &serde_json::json!({"corner": [0, 0, 0], "size": [40, 30, 10], "name": "Block"}));
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        let (features, undo) = (cad.doc.features.len(), cad.undo.len());
+        let face = |cad: &Cad, at: [f64; 3]| {
+            let mut v = edit::value(cad, &edit::resolve(cad, &["face".into()], &serde_json::json!(at)).unwrap());
+            v["point"] = serde_json::json!(at);
+            v
+        };
+        let given = serde_json::json!({"faces": [face(&cad, [20.0, 20.0, 10.0])], "diameter": 10, "height": 3});
+        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None);
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(cad.undo.len(), undo + 1, "{}", cad.status);
+        let made = cad.doc.features.len() - features;
+        assert!(made > 0);
+        assert_eq!((cad.doc.plugin_features[0].name.as_str(), cad.doc.folders[0].features.len()), ("Pad1", made));
+        // A round on the pad's rim, by the user.
+        let r = crate::mcp::perform(&mut cad, &mut k.0, "fillet", &serde_json::json!({"edges": [[25, 20, 13]], "radius": 0.5, "name": "Rim"}));
+        assert!(r.get("isError").is_none(), "{r}");
+        let was: Vec<_> = cad.doc.features.iter().map(|f| (f.id, f.name.clone())).collect();
+        // Edited: the part is rolled back to it; Cancel brings all back.
+        let id = cad.doc.plugin_features[0].id;
+        let before = cad.doc.clone();
+        feature::ask_edit(id);
+        until(&mut cad, &mut k, |_| feature::open());
+        assert_eq!(cad.doc.rollback, Some(features));
+        feature::answer(false);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(cad.doc, before);
+        // Twice as wide would leave the rim's fillet lost; as tall again does not.
+        feature::ask_edit(id);
+        until(&mut cad, &mut k, |_| feature::open());
+        feature::set_for_tests("height", serde_json::json!(3.2));
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(cad.doc.rollback, None);
+        assert_eq!(cad.doc.features.iter().map(|f| (f.id, f.name.clone())).collect::<Vec<_>>(), was);
+        assert_eq!(cad.doc.plugin_features[0].inputs["height"], 3.2);
+        let top = cad.out.bbox.unwrap().1.z;
+        assert!((top - 13.2).abs() < 1e-6, "{top}");
+        // A second one is another feature, and its names are its own.
+        let given = serde_json::json!({"faces": [face(&cad, [8.0, 8.0, 10.0])], "diameter": 6, "height": 2});
+        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None);
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(cad.doc.plugin_features.len(), 2);
+        let mut names: Vec<_> = cad.doc.features.iter().map(|f| f.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), cad.doc.features.len());
+        // Kept in the file; deleted, with all it made.
+        let d: mendy_document::Document = serde_json::from_str(&serde_json::to_string(&cad.doc).unwrap()).unwrap();
+        assert_eq!(d.plugin_features, cad.doc.plugin_features);
+        let id = cad.doc.plugin_features[1].id;
+        feature::delete(&mut cad, id);
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        assert_eq!((cad.doc.plugin_features.len(), cad.doc.features.len()), (1, was.len()));
+    }
+
     /// The Workshop Kit example (examples/plugins), as Mendy runs it: its
     /// edit made in a part, its format read and written, its panel shown.
     #[cfg(unix)]
@@ -2159,7 +3005,9 @@ mod tests {
         let kit = found.into_iter().find(|p| p.manifest.name == "Workshop Kit").unwrap();
         let (themes, bad) = themes::read(&kit.dir, "workshop-kit", "Workshop Kit", &kit.manifest.themes);
         assert!(bad.is_empty() && themes.len() == 2, "{bad:?}");
-        let ask = |cad: &Cad, k: &mendy_kernel::Kernel, id: &str, format: Option<Format>, edits: bool, more: serde_json::Value| -> Done {
+        let part = Edits { part: true, assembly: false };
+        let by = edit::By::new("Workshop Kit", &kit.dir, part);
+        let ask = |cad: &Cad, k: &mendy_kernel::Kernel, id: &str, format: Option<Format>, edits: Edits, more: serde_json::Value| -> Done {
             let work = work_dir().unwrap();
             let mut r = request(cad, k, &kit, id, format, &work, edits).unwrap();
             for (key, v) in more.as_object().unwrap() {
@@ -2179,23 +3027,22 @@ mod tests {
         let before = volume(&mut cad, &mut k);
         // Round Edges: an edge picked, rounded as one step to undo.
         let edge = edit::value(&cad, &edit::resolve(&cad, &["edge".into()], &serde_json::json!([20, 0, 10])).unwrap());
-        let d = ask(&cad, &k, "round", None, true, serde_json::json!({"inputs": {"edges": [edge], "radius": 3}}));
-        let steps = d.edit.unwrap()["steps"].as_array().unwrap().clone();
+        let d = ask(&cad, &k, "round", None, part, serde_json::json!({"inputs": {"edges": [edge], "radius": 3}}));
         let undo = cad.undo.len();
-        assert_eq!(edit::apply(&mut cad, &mut k, &steps), Ok(1));
+        assert_eq!(edit::apply(&mut cad, &mut k, &by, &d.edit.unwrap(), false), Ok(1));
         assert_eq!(cad.undo.len(), undo + 1);
         let rounded = volume(&mut cad, &mut k);
         let cut = 40.0 * 9.0 * (1.0 - std::f64::consts::PI / 4.0);
         assert!((before - rounded - cut).abs() < 1.0, "{before} -> {rounded}");
         // Pad on Face: on the top, standing up.
         let top = edit::value(&cad, &edit::resolve(&cad, &["face".into()], &serde_json::json!([20, 20, 10])).unwrap());
-        let d = ask(&cad, &k, "pad", None, true, serde_json::json!({"inputs": {"faces": [top], "diameter": 10, "height": 3}}));
-        assert_eq!(edit::apply(&mut cad, &mut k, d.edit.unwrap()["steps"].as_array().unwrap()), Ok(1));
+        let d = ask(&cad, &k, "pad", None, part, serde_json::json!({"inputs": {"faces": [top], "diameter": 10, "height": 3}}));
+        assert_eq!(edit::apply(&mut cad, &mut k, &by, &d.edit.unwrap(), false), Ok(1));
         let padded = volume(&mut cad, &mut k);
         assert!((padded - rounded - std::f64::consts::PI * 25.0 * 3.0).abs() < 1.0, "{rounded} -> {padded}");
         // Export: its bounding box.
         let out = work_dir().unwrap().join("block.boxes");
-        ask(&cad, &k, "boxes", Some(Format::Stl), false, serde_json::json!({"action": "export", "output": out}));
+        ask(&cad, &k, "boxes", Some(Format::Stl), Edits::default(), serde_json::json!({"action": "export", "output": out}));
         let written = std::fs::read_to_string(&out).unwrap();
         let nums: Vec<f64> = written.lines().nth(1).unwrap().split_whitespace().map(|v| v.parse().unwrap()).collect();
         assert_eq!(nums.len(), 6);
@@ -2203,12 +3050,12 @@ mod tests {
         // Import: two boxes, made a part.
         let file = work_dir().unwrap().join("two.boxes");
         std::fs::write(&file, "0 0 0 10 10 10\n# a comment\n20,0,0, 5,5,5\n").unwrap();
-        let d = ask(&cad, &k, "boxes", None, false, serde_json::json!({"action": "import", "input": file}));
+        let d = ask(&cad, &k, "boxes", None, Edits::default(), serde_json::json!({"action": "import", "input": file}));
         let part = d.part.unwrap();
         let doc = build_now(part["name"].as_str().unwrap().into(), part["steps"].as_array().unwrap().clone()).unwrap();
         assert_eq!(doc.name, "two");
         // Its panel: a table of the size, a live field, a button.
-        let d = ask(&cad, &k, "info", Some(Format::Stl), false, serde_json::json!({"panel": {"id": "info", "event": {"type": "open"}, "values": {"density": 2.7}}}));
+        let d = ask(&cad, &k, "info", Some(Format::Stl), Edits::default(), serde_json::json!({"panel": {"id": "info", "event": {"type": "open"}, "values": {"density": 2.7}}}));
         let items = d.panel.unwrap()["items"].as_array().unwrap().clone();
         assert!(items.iter().any(|i| i["kind"] == "table" && i["rows"][0][1] == 40.0), "{items:?}");
         assert!(items.iter().any(|i| i["text"].as_str().is_some_and(|t| t.starts_with("Mass"))));

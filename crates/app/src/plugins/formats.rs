@@ -167,7 +167,7 @@ fn start(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, format: &FileFormat
     let work = super::work_dir()?;
     let (request, title, kind) = match what {
         Queued::Import { path, .. } => {
-            let mut r = super::request(cad, &kernel.0, plugin, &format.id, None, &work, false)?;
+            let mut r = super::request(cad, &kernel.0, plugin, &format.id, None, &work, super::Edits::default())?;
             r["action"] = "import".into();
             r["input"] = path.to_string_lossy().to_string().into();
             r["format"] = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().into();
@@ -188,14 +188,14 @@ fn start(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, format: &FileFormat
             }
             let ext = format.exts().first().cloned().unwrap_or_default();
             let Some(out) = crate::platform::save_path(&format.name, &ext, &cad.doc.name) else { return Ok(()) };
-            let mut r = super::request(cad, &kernel.0, plugin, &format.id, Some(format.via_format()?), &work, false)?;
+            let mut r = super::request(cad, &kernel.0, plugin, &format.id, Some(format.via_format()?), &work, super::Edits::default())?;
             r["action"] = "export".into();
             r["output"] = out.to_string_lossy().to_string().into();
             (r, format!("Export {}", format.name), JobKind::Export(out))
         }
     };
     let run = super::start(plugin, &request, &work)?;
-    super::JOB.with(|j| *j.borrow_mut() = Some(Job { title, run, work, making: None, edits: false, edited: None, kind }));
+    super::JOB.with(|j| *j.borrow_mut() = Some(Job { title, run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: super::Edits::default(), edited: None, kind }));
     cad.set_status(format!("{}: running {}...", format.name, plugin.manifest.name));
     Ok(())
 }

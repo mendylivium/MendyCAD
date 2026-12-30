@@ -24,6 +24,7 @@
       "about": "A round pad standing on each face picked, at the point picked.",
       "icon": "extrude",
       "edits": true,
+      "feature": "Pad",
       "inputs": [
         { "id": "faces", "label": "Faces", "kind": "selection", "filters": ["face"], "min": 1 },
         { "id": "diameter", "label": "Diameter", "default": 10, "min": 1, "unit": "mm" },

@@ -38,8 +38,14 @@ pub fn find(tool: &str) -> Option<(Plugin, PluginCommand)> {
 }
 
 fn about(p: &Plugin, c: &PluginCommand) -> String {
-    let does = if c.edits {
-        "It changes the open part (one step to undo)."
+    let does = if c.is_feature() {
+        "It makes a feature in the tree (one step to undo), or changes one: give its name as \"feature\" and only the inputs that are to be others."
+    } else if c.edits.any() {
+        match (c.edits.part, c.edits.assembly) {
+            (true, true) => "It changes the open part or assembly (one step to undo).",
+            (_, true) => "It changes the open assembly (one step to undo).",
+            _ => "It changes the open part (one step to undo).",
+        }
     } else if c.format().ok().flatten().is_some() {
         "It is sent the open model and answers with files or a new part."
     } else {
@@ -71,18 +77,22 @@ fn schema(i: &Input) -> Value {
         "color" => json!({"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}),
         "selection" => {
             let what = if i.filters.is_empty() { "faces or edges".to_string() } else { i.filters.join(", ") };
-            words = format!("{words}. Picks ({what}): a point [x, y, z] on each face or edge (from list_faces or list_edges), or the name of a feature, body or plane.");
+            words = format!("{words}. Picks ({what}): a point [x, y, z] on each face or edge (from list_faces or list_edges), or the name of a feature, body, plane or component.");
             json!({"type": "array", "items": {}})
+        }
+        "points" => {
+            words = format!("{words}. Points [x, y, z] in mm{}; one at the middle of a round edge, at a corner or on a face is known to be on it.", if i.path { ", in order along a path" } else { "" });
+            json!({"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}})
         }
         _ => json!({"type": "number"}),
     };
     if let Some(m) = i.min {
-        s[if i.kind == "selection" { "minItems" } else { "minimum" }] = json!(m);
+        s[if i.picked() { "minItems" } else { "minimum" }] = json!(m);
     }
     if let Some(m) = i.max {
-        s[if i.kind == "selection" { "maxItems" } else { "maximum" }] = json!(m);
+        s[if i.picked() { "maxItems" } else { "maximum" }] = json!(m);
     }
-    if !i.default.is_null() && i.kind != "selection" {
+    if !i.default.is_null() && !i.picked() {
         s["default"] = i.default.clone();
     }
     if s.get("description").is_none() {
@@ -94,8 +104,12 @@ fn schema(i: &Input) -> Value {
 }
 
 fn tool(p: &Plugin, c: &PluginCommand) -> Value {
-    let props: Map<String, Value> = c.inputs.iter().filter(|i| !i.group() && !i.id.is_empty()).map(|i| (i.id.clone(), schema(i))).collect();
-    let need: Vec<&str> = c.inputs.iter().filter(|i| i.kind == "selection" && i.min.is_some_and(|m| m > 0.0) && i.show.is_empty()).map(|i| i.id.as_str()).collect();
+    let mut props: Map<String, Value> = c.inputs.iter().filter(|i| !i.group() && !i.id.is_empty()).map(|i| (i.id.clone(), schema(i))).collect();
+    let need: Vec<&str> = c.inputs.iter().filter(|i| i.picked() && i.min.is_some_and(|m| m > 0.0) && i.show.is_empty()).map(|i| i.id.as_str()).collect();
+    if c.is_feature() {
+        props.insert("feature".into(), json!({"type": "string", "description": format!("Name of the feature to change, like {}1. Leave it out to make a new one.", c.feature)}));
+    }
+    let need = if c.is_feature() { vec![] } else { need };
     json!({
         "name": name(p, c),
         "description": about(p, c),
@@ -107,6 +121,31 @@ fn tool(p: &Plugin, c: &PluginCommand) -> Value {
 /// The tools, for the full list.
 pub fn list() -> Vec<Value> {
     offered().iter().map(|(p, c)| tool(p, c)).collect()
+}
+
+/// The skills the plugins bring: plugin-<file>, and the text.
+pub fn skills() -> Vec<(String, String)> {
+    let mut out = vec![];
+    for p in super::plugins().iter().filter(|p| super::grants::ai(p)) {
+        for f in &p.manifest.skills {
+            let path = std::path::Path::new(f);
+            if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                continue;
+            }
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if let Some(t) = std::fs::read_to_string(p.dir.join(path)).ok().filter(|t| t.len() < 200_000) {
+                out.push((format!("plugin-{}", slug(&stem).replace('_', "-")), t));
+            }
+        }
+    }
+    out
+}
+
+/// What a skill is for: its description, or its first line of text.
+pub fn skill_about(text: &str) -> String {
+    let said = text.lines().find_map(|l| l.strip_prefix("description:"));
+    let line = said.or_else(|| text.lines().find(|l| !l.trim().is_empty() && !l.starts_with(['#', '-']))).unwrap_or_default();
+    line.trim().chars().take(400).collect()
 }
 
 /// One line each, for list_commands: those with a word of `want` (all if empty).
@@ -155,6 +194,18 @@ fn checked(cad: &Cad, i: &Input, v: &Value) -> Result<Value, String> {
             range(picks.len() as f64).map_err(|_| format!("{} has {} picks; it takes from {} to {}.", i.id, picks.len(), i.min.unwrap_or(0.0), i.max.map_or("any".into(), |m| m.to_string())))?;
             picks.into()
         }
+        "points" => {
+            let list = v.as_array().ok_or_else(|| bad("a list of points [x, y, z]"))?;
+            let spots = list
+                .iter()
+                .map(|p| {
+                    let n: Vec<f64> = p.as_array().into_iter().flatten().filter_map(Value::as_f64).filter(|x| x.is_finite() && x.abs() < 1e7).collect();
+                    if n.len() == 3 { Ok(super::points::known(cad, bevy::math::DVec3::new(n[0], n[1], n[2])).value(cad)) } else { Err(bad("a list of points [x, y, z]")) }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            range(spots.len() as f64).map_err(|_| format!("{} has {} points; it takes from {} to {}.", i.id, spots.len(), i.min.unwrap_or(0.0), i.max.map_or("any".into(), |m| m.to_string())))?;
+            spots.into()
+        }
         _ => range(v.as_f64().ok_or_else(|| bad("a number"))?)?.into(),
     })
 }
@@ -169,23 +220,36 @@ pub fn call(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: 
     Some(run(cad, kernel, &plugin, &cmd, args))
 }
 
-fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plugin, cmd: &PluginCommand, args: &Value) -> Result<Value, String> {
+pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plugin, cmd: &PluginCommand, args: &Value) -> Result<Value, String> {
     if crate::platform::WEB {
         return Err("Plugins run only in the desktop program.".into());
     }
-    if super::busy() {
+    if super::busy() || super::feature::open() {
         return Err("Another plugin is running in the window. Try again when it is done.".into());
     }
     let format = cmd.format()?;
-    if (format.is_some() || cmd.edits) && cad.home {
+    if format.is_some() && cad.home {
         return Err("It needs a part: open or make one first.".into());
+    }
+    if cmd.edits.any() && !cmd.edits.fits(cad) {
+        return Err(format!("It needs {} in front: open or make one first.", cmd.edits.what()));
     }
     if cad.needs_rebuild {
         crate::commands::rebuild(cad, kernel);
     }
     // The plugin's values, and over them those given.
     let mut values: Map<String, Value> = cmd.inputs.iter().filter(|i| !i.group() && !i.id.is_empty()).map(|i| (i.id.clone(), i.first())).collect();
-    let given = args.as_object().cloned().unwrap_or_default();
+    let mut given = args.as_object().cloned().unwrap_or_default();
+    let mut feature = None;
+    if cmd.is_feature() && let Some(n) = given.remove("feature") {
+        let n = n.as_str().unwrap_or_default();
+        let id = super::feature::named(cad, n).filter(|id| super::feature::get(cad, *id).is_some_and(|f| f.plugin == plugin.manifest.name && f.command == cmd.id));
+        let id = id.ok_or_else(|| format!("There is no {} named {n}. See plugin_features in get_state.", cmd.feature))?;
+        if let Some(o) = super::feature::get(cad, id).and_then(|f| f.inputs.as_object()) {
+            values.extend(super::feature::anchored(cad, cmd, o).0);
+        }
+        feature = Some(id);
+    }
     for (k, v) in &given {
         let i = cmd.inputs.iter().find(|i| i.id == *k && !i.group()).ok_or_else(|| {
             let ids: Vec<&str> = cmd.inputs.iter().filter(|i| !i.group()).map(|i| i.id.as_str()).collect();
@@ -193,16 +257,17 @@ fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plugin, cmd: &
         })?;
         values.insert(k.clone(), checked(cad, i, v)?);
     }
-    if let Some(i) = cmd.inputs.iter().find(|i| i.kind == "selection" && i.shown(&values) && i.min.is_some_and(|m| values.get(&i.id).and_then(Value::as_array).map_or(0, Vec::len) < m as usize)) {
+    if let Some(i) = cmd.inputs.iter().find(|i| i.picked() && i.shown(&values) && i.min.is_some_and(|m| values.get(&i.id).and_then(Value::as_array).map_or(0, Vec::len) < m as usize)) {
         return Err(format!("Give {}: {}.", i.id, schema(i)["description"].as_str().unwrap_or_default()));
     }
     let work = super::work_dir()?;
-    let mut request = super::request(cad, kernel, plugin, &cmd.id, format, &work, cmd.edits)?;
-    request["inputs"] = Value::Object(super::sent(cmd, &values));
+    let inputs = super::sent(cmd, &values);
+    let mut request = super::feature::request(cad, kernel, plugin, cmd, feature, &inputs, &work)?;
     request["ai"] = true.into();
-    let running = super::start(plugin, &request, &work)?;
+    let running = super::start_asking(plugin, &request, &work, cmd.asks)?;
     let start = std::time::Instant::now();
     let said = loop {
+        running.pump(cad, kernel);
         let s = running.said();
         if s.done.is_some() {
             break s;
@@ -223,11 +288,18 @@ fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plugin, cmd: &
         reply["message"] = done.message.clone().into();
     }
     if let Some(edit) = &done.edit {
-        if !cmd.edits {
-            return Err(format!("{} answered with changes to the part, which its plugin.json does not allow (\"edits\": true). Nothing was changed.", cmd.title));
+        if !cmd.edits.any() {
+            return Err(format!("{} answered with changes to the model, which its plugin.json does not allow (\"edits\"). Nothing was changed.", cmd.title));
         }
-        let steps = edit["steps"].as_array().cloned().unwrap_or_default();
-        let n = super::edit::apply(cad, kernel, &steps)?;
+        let by = super::edit::By::new(&plugin.manifest.name, &plugin.dir, cmd.edits);
+        let n = if cmd.is_feature() {
+            let want = super::edit::Want { id: feature, command: &cmd.id, base: &cmd.feature, inputs: &inputs };
+            let (id, n) = super::edit::apply_feature(cad, kernel, &by, edit, &want, false)?;
+            reply["feature"] = super::feature::get(cad, id).map(|f| f.name.clone()).into();
+            n
+        } else {
+            super::edit::apply(cad, kernel, &by, edit, false)?
+        };
         reply["changed"] = format!("{}, one step to undo", super::steps(n)).into();
     }
     if let Some(part) = &done.part {

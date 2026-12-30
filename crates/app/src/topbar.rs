@@ -250,6 +250,7 @@ fn search_box(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
             if let Some(t) = e.tab.and_then(|t| crate::state::CmTab::ALL.get(t as usize)) {
                 if !cad.in_assembly() && !cad.in_drawing {
                     cad.cm_tab = *t;
+                    cad.plugin_tab = None;
                 }
             }
         } else {

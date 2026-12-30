@@ -63,17 +63,9 @@ pub fn vary(ui: &mut egui::Ui, cad: &Cad, features: &[FeatureId], grow: &mut [f6
     let id = egui::Id::new("instances_to_vary");
     let used = *grow != [0.0; 2] || !dims.is_empty();
     let mut on = used || ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let r = ui.add_enabled(!features.is_empty() || used, egui::Checkbox::new(&mut on, egui::RichText::new("Instances to Vary").strong()));
-    if r.on_disabled_hover_text("Select a feature to pattern first").changed() && !on {
-        *grow = [0.0; 2];
-        dims.clear();
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(id, on));
-    if !on {
-        return;
-    }
     let ways = if two { 2 } else { 1 };
-    ui.indent("vary_instances", |ui| {
+    let had = on;
+    let body = |ui: &mut egui::Ui| {
         for (i, g) in grow.iter_mut().enumerate().take(ways) {
             let text = format!("Direction {} spacing increment", i + 1);
             if round { num_field(ui, &text, g, 0.5, -360.0..=360.0, "°") } else { mm_field(ui, &text, g, -1e6) };
@@ -109,5 +101,13 @@ pub fn vary(ui: &mut egui::Ui, cad: &Cad, features: &[FeatureId], grow: &mut [f6
                 }
             });
         }
-    });
+    };
+    let may = !features.is_empty() || used;
+    let r = ui.add_enabled_ui(may, |ui| crate::ui::group_check(ui, "Instances to Vary", &mut on, body));
+    r.response.on_disabled_hover_text("Select a feature to pattern first");
+    if had && !on {
+        *grow = [0.0; 2];
+        dims.clear();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, on));
 }

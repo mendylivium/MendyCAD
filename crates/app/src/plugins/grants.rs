@@ -82,9 +82,21 @@ pub fn asks(m: &Manifest) -> Vec<Ask> {
     if !formats.is_empty() {
         ask("Reads the model", format!("Mendy writes it as {} for the program.", formats.join(", ")));
     }
-    let edits: Vec<&str> = m.commands.iter().filter(|c| c.edits).map(|c| c.title.as_str()).chain(m.panels.iter().filter(|p| p.edits).map(|p| p.title.as_str())).collect();
+    let edits: Vec<&str> = m.commands.iter().filter(|c| c.edits.part).map(|c| c.title.as_str()).chain(m.panels.iter().filter(|p| p.edits.part).map(|p| p.title.as_str())).collect();
     if !edits.is_empty() {
         ask("Changes the open part", format!("{}: with Mendy's modelling commands, one step to undo.", edits.join(", ")));
+    }
+    let edits: Vec<&str> = m.commands.iter().filter(|c| c.edits.assembly).map(|c| c.title.as_str()).chain(m.panels.iter().filter(|p| p.edits.assembly).map(|p| p.title.as_str())).collect();
+    if !edits.is_empty() {
+        ask("Changes the open assembly", format!("{}: places, makes, mates and removes components, one step to undo.", edits.join(", ")));
+    }
+    let follows: Vec<&str> = m.commands.iter().filter(|c| c.follows || c.is_feature() && c.edits.assembly).map(|c| c.title.as_str()).collect();
+    if !follows.is_empty() {
+        ask("Runs by itself", format!("{}: when you change an assembly it was used in.", follows.join(", ")));
+    }
+    let asks: Vec<&str> = m.commands.iter().filter(|c| c.asks).map(|c| c.title.as_str()).chain(m.panels.iter().filter(|p| p.asks).map(|p| p.title.as_str())).collect();
+    if !asks.is_empty() {
+        ask("Asks about the model", format!("{}: faces, sizes, mass and interference, while it runs.", asks.join(", ")));
     }
     if !m.commands.is_empty() {
         ask("Makes parts and files", "Its answers may open new parts and write files in a folder of its own.".into());
@@ -104,6 +116,9 @@ pub fn asks(m: &Manifest) -> Vec<Ask> {
     }
     if !m.panels.is_empty() {
         ask("Adds panels", m.panels.iter().map(|p| p.title.clone()).collect::<Vec<_>>().join(", "));
+    }
+    if let Some(l) = &m.library {
+        ask("Brings parts", format!("{} parts to drag into assemblies.", l.items.len()));
     }
     if m.commands.iter().any(|c| c.ai) {
         ask("Works for the AI", "The AI assistant and AI programs (MCP) may run its commands.".into());
@@ -182,6 +197,8 @@ pub fn review(ui: &mut egui::Ui, m: &Manifest) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     Command { plugin: String, command: String },
+    /// Edit Feature: the feature's number.
+    Edit { id: u32 },
     Panel { plugin: String, panel: String },
     Import { plugin: String, format: String, path: PathBuf },
     Export { plugin: String, format: String },

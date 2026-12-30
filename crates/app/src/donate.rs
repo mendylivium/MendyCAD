@@ -5,8 +5,6 @@ use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, pos2, vec2};
 use crate::state::Cad;
 
 const URL: &str = "https://ko-fi.com/mendyliv";
-/// With the white margin that cameras need around it.
-const QR: &[u8] = include_bytes!("../assets/gcash_qr.png");
 const BLUE: Color32 = Color32::from_rgb(41, 171, 224);
 const RED: Color32 = Color32::from_rgb(255, 94, 91);
 
@@ -58,7 +56,6 @@ pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
     ui.painter().galley(pos2(r.left() + 31.0, r.center().y - h / 2.0), label, Color32::from_rgb(40, 44, 52));
     if resp.on_hover_text("Support Mendy CAD on Ko-fi").clicked() {
         cad.donate = true;
-        cad.donate_qr = false;
     }
 }
 
@@ -66,13 +63,13 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     if !cad.donate {
         return;
     }
-    let close = if cad.donate_qr { gcash(ctx, cad) } else { choice(ctx, cad) };
+    let close = choice(ctx);
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         cad.donate = false;
     }
 }
 
-/// The way most give: as wide as the window, with the cup before its words.
+/// As wide as the window, with the cup before its words.
 fn kofi(ui: &mut egui::Ui) -> bool {
     let resp = ui.add(egui::Button::new("").fill(Color32::from_rgb(0, 102, 204)).corner_radius(6.0).min_size(vec2(ui.available_width(), 46.0)));
     let text = ui.painter().layout_no_wrap("Support Development on Ko-fi".into(), FontId::proportional(16.0), Color32::WHITE);
@@ -84,7 +81,7 @@ fn kofi(ui: &mut egui::Ui) -> bool {
     resp.on_hover_text(URL).clicked()
 }
 
-fn choice(ctx: &egui::Context, cad: &mut Cad) -> bool {
+fn choice(ctx: &egui::Context) -> bool {
     let (mut go, mut close) = (false, false);
     crate::prompt::modal(ctx, "donate", "Support", 460.0, |ui| {
         ui.horizontal(|ui| {
@@ -104,35 +101,10 @@ fn choice(ctx: &egui::Context, cad: &mut Cad) -> bool {
         ui.add_space(4.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = crate::prompt::button(ui, "Maybe Later", false);
-            cad.donate_qr = ui.add(egui::Button::new(RichText::new("GCash").size(12.0)).min_size(vec2(60.0, 24.0))).on_hover_text("Scan a code with GCash or a bank app").clicked();
         });
     });
     if go {
         ctx.open_url(egui::OpenUrl::new_tab(URL));
     }
     go || close
-}
-
-fn gcash(ctx: &egui::Context, cad: &mut Cad) -> bool {
-    let mut close = false;
-    crate::prompt::modal(ctx, "donate_qr", "Support with GCash", 420.0, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add(egui::Label::new("Scan this code with GCash, or with any bank app that takes InstaPay.").wrap());
-            if let Some(t) = crate::home::picture(ui.ctx(), "gcash_qr", QR) {
-                // Small windows still show all of it.
-                let side = (ui.ctx().viewport_rect().height() - 210.0).clamp(160.0, 360.0);
-                let (r, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
-                ui.painter().image(t.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            ui.label("Thank you for the coffee!");
-        });
-        ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = crate::prompt::button(ui, "Close", true);
-            if crate::prompt::button(ui, "Back", false) {
-                cad.donate_qr = false;
-            }
-        });
-    });
-    close
 }

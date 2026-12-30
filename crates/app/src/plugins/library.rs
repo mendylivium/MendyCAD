@@ -1,0 +1,320 @@
+//! Parts a plugin brings, in a pane at the right as Mendy's own Hardware:
+//!
+//! ```json
+//! "library": { "title": "Piping Parts", "ribbon": "Piping", "items": [
+//!   { "id": "gate", "group": "Valves", "label": "Gate Valve", "icon": "gate.png", "part": "parts/gate.mcpart" },
+//!   { "id": "flange", "group": "Flanges", "label": "Weld Neck Flange", "command": "flange", "inputs": { "type": "Weld neck" } }] }
+//! ```
+//!
+//! An item is dragged into the assembly. One with a `"command"` opens that
+//! command with these inputs, the place it was dropped at the first of its
+//! points; one with a `"part"` file is placed as it is. Dropped on a port of
+//! a component, a part goes against it: the ports face each other. A click
+//! on an item is the same, with the place still to be picked.
+
+use std::cell::RefCell;
+
+use bevy::math::{DQuat, DVec3, Vec2};
+use bevy_egui::egui::{self, Align2, Color32, FontId, Rect, Sense, pos2, vec2};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::{Plugin, edit, points};
+use crate::commands::KernelRes;
+use crate::state::Cad;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Library {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub about: String,
+    /// The CommandManager tab of its button; empty: "Plugins".
+    #[serde(default)]
+    pub ribbon: String,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub icon: String,
+    /// A command of the plugin, opened with these inputs.
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub inputs: Map<String, Value>,
+    /// A part file in the plugin's folder.
+    #[serde(default)]
+    pub part: String,
+}
+
+/// Why a plugin's library cannot be used, if it cannot.
+pub fn check(m: &super::Manifest) -> Option<String> {
+    let l = m.library.as_ref()?;
+    l.items.iter().find_map(|i| {
+        let command = m.commands.iter().any(|c| c.id == i.command);
+        let outside = std::path::Path::new(&i.part).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+        match (i.command.is_empty(), i.part.is_empty()) {
+            _ if i.id.is_empty() || i.label.is_empty() => Some("a library item needs an id and a label".into()),
+            (false, true) if !command => Some(format!("library item {}: there is no command {}", i.id, i.command)),
+            (true, false) if outside => Some(format!("library item {}: its part must be in the plugin's folder", i.id)),
+            (false, true) | (true, false) => None,
+            _ => Some(format!("library item {} needs a command or a part", i.id)),
+        }
+    })
+}
+
+/// Has it something for what is in front?
+pub fn fits(cad: &Cad, p: &Plugin, l: &Library) -> bool {
+    l.items.iter().any(|i| p.manifest.commands.iter().find(|c| c.id == i.command).map_or(cad.in_assembly(), |c| c.fits(cad)))
+}
+
+/// An item on its way into the assembly.
+struct Hand {
+    plugin: Plugin,
+    item: Item,
+    /// Under the button still; else it is placed by a click.
+    dragged: bool,
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HAND: RefCell<Option<Hand>> = const { RefCell::new(None) };
+    static DROP: RefCell<Option<(Plugin, Item, points::Spot)>> = const { RefCell::new(None) };
+}
+
+const OWNER: &str = " library";
+
+pub fn is_open(plugin: &str) -> bool {
+    OPEN.with(|o| o.borrow().as_deref() == Some(plugin))
+}
+
+pub fn toggle(cad: &mut Cad, plugin: &str) {
+    let on = is_open(plugin);
+    OPEN.with(|o| *o.borrow_mut() = (!on).then(|| plugin.to_string()));
+    // One pane of parts at a time.
+    cad.hw.open &= on;
+}
+
+pub fn title(p: &Plugin) -> Option<String> {
+    let l = p.manifest.library.as_ref()?;
+    Some(if l.title.is_empty() { format!("{} Library", p.manifest.name) } else { l.title.clone() })
+}
+
+fn icon<'a>(p: &'a Plugin, i: &'a Item) -> &'a str {
+    if !i.icon.is_empty() {
+        return &i.icon;
+    }
+    p.manifest.commands.iter().find(|c| c.id == i.command && !c.icon.is_empty()).map_or(&p.manifest.icon, |c| &c.icon)
+}
+
+pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
+    if cad.home || cad.in_drawing || cad.hw.open {
+        return;
+    }
+    let Some(p) = OPEN.with(|o| o.borrow().clone()).and_then(|n| super::with_found(|f| f.plugins.iter().find(|p| p.manifest.name == n).cloned())) else { return };
+    let (Some(l), Some(name)) = (p.manifest.library.clone(), title(&p)) else { return };
+    if !fits(cad, &p, &l) {
+        return;
+    }
+    let mut close = false;
+    egui::Panel::right("plugin_library").resizable(true).default_size(270.0).min_size(210.0).max_size(520.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 252)).stroke(egui::Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(root, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                super::draw_icon(ui, &p.dir, if l.icon.is_empty() { &p.manifest.icon } else { &l.icon }, r);
+                ui.label(egui::RichText::new(&name).strong().size(14.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("x").on_hover_text("Close").clicked());
+            });
+            let help = if l.about.is_empty() { "Drag a part onto a port, a round edge or a face; or click it, then click where it goes." } else { &l.about };
+            ui.label(egui::RichText::new(help).weak().small());
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut groups: Vec<&str> = vec![];
+            for i in &l.items {
+                if !groups.contains(&i.group.as_str()) {
+                    groups.push(&i.group);
+                }
+            }
+            for (n, g) in groups.iter().enumerate() {
+                let items: Vec<&Item> = l.items.iter().filter(|i| i.group == *g).collect();
+                if g.is_empty() {
+                    items.iter().for_each(|i| row(ui, cad, &p, i));
+                    continue;
+                }
+                let id = ui.make_persistent_id(("plugin_library", &p.manifest.name, *g));
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, n == 0)
+                    .show_header(ui, |ui| ui.label(egui::RichText::new(*g).strong()))
+                    .body(|ui| items.iter().for_each(|i| row(ui, cad, &p, i)));
+            }
+        });
+    });
+    if close {
+        OPEN.with(|o| *o.borrow_mut() = None);
+    }
+}
+
+fn row(ui: &mut egui::Ui, cad: &mut Cad, p: &Plugin, i: &Item) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
+    let held = HAND.with(|h| h.borrow().as_ref().is_some_and(|h| h.item.id == i.id && h.plugin.manifest.name == p.manifest.name));
+    if held || resp.hovered() {
+        ui.painter().rect_filled(r, 2.0, if held { Color32::from_rgb(214, 230, 248) } else { Color32::from_rgb(232, 241, 251) });
+    }
+    super::draw_icon(ui, &p.dir, icon(p, i), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(26.0, 26.0)));
+    let up = if i.about.is_empty() { 0.0 } else { 7.0 };
+    let text = ui.painter_at(r);
+    text.text(pos2(r.left() + 40.0, r.center().y - up), Align2::LEFT_CENTER, &i.label, FontId::proportional(12.5), Color32::from_rgb(30, 34, 42));
+    if !i.about.is_empty() {
+        text.text(pos2(r.left() + 40.0, r.center().y + 8.0), Align2::LEFT_CENTER, &i.about, FontId::proportional(10.5), Color32::from_rgb(110, 116, 128));
+    }
+    let (dragged, clicked) = (resp.drag_started(), resp.clicked());
+    if !dragged && !clicked {
+        return;
+    }
+    if super::feature::open() || super::busy() || cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && a.busy()) {
+        cad.set_status("Finish the command first.");
+        return;
+    }
+    let command = p.manifest.commands.iter().find(|c| c.id == i.command);
+    let fits = command.map_or(cad.in_assembly(), |c| c.fits(cad));
+    if !fits {
+        cad.set_status(format!("{}: open {} in front first.", i.label, command.map_or("an assembly", |c| c.edits.what())));
+        return;
+    }
+    // One whose place is not asked for with a point needs none.
+    let placed = command.is_none_or(|c| c.inputs.iter().any(|i| i.kind == "points"));
+    if clicked && command.is_some() || !placed {
+        super::ask(&p.manifest.name, &i.command, i.inputs.clone());
+        return;
+    }
+    cad.points = Some(Box::new(points::Picking::new(OWNER, vec![], false, Some(1))));
+    HAND.with(|h| *h.borrow_mut() = Some(Hand { plugin: p.clone(), item: i.clone(), dragged }));
+}
+
+/// Follows what is dragged, or waits for the click, and takes it in.
+pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo) {
+    let Some((p, i, dragged)) = HAND.with(|h| h.borrow().as_ref().map(|h| (h.plugin.clone(), h.item.clone(), h.dragged))) else { return };
+    let end = |cad: &mut Cad| {
+        HAND.with(|h| *h.borrow_mut() = None);
+        cad.points = None;
+        crate::platform::wake();
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || super::feature::open() || cad.home || cad.in_drawing {
+        end(cad);
+        return;
+    }
+    let at = ctx.pointer_latest_pos();
+    let inside = at.is_some_and(|p| vi.viewport.contains(Vec2::new(p.x, p.y)) && (dragged || vi.over_viewport));
+    if let Some(at) = at {
+        egui::Area::new("plugin_drag".into()).fixed_pos(at + vec2(14.0, 14.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                    super::draw_icon(ui, &p.dir, icon(&p, &i), r);
+                    ui.label(&i.label);
+                });
+            });
+        });
+    }
+    let mut spot = None;
+    if let Some(k) = &mut cad.points {
+        k.alive();
+        spot = k.spots.first().cloned();
+    } else {
+        end(cad);
+        return;
+    }
+    if dragged {
+        // The button is held over the pane at first: the window is not told.
+        if inside && let Some(at) = at {
+            points::input(cad, vi, Vec2::new(at.x, at.y), false);
+        }
+        if ctx.input(|i| i.pointer.primary_down()) {
+            ctx.request_repaint();
+            return;
+        }
+        spot = cad.points.as_ref().and_then(|k| k.hot.clone()).filter(|_| inside);
+        if spot.is_none() {
+            end(cad);
+            return;
+        }
+    }
+    if let Some(s) = spot {
+        DROP.with(|d| *d.borrow_mut() = Some((p, i, s)));
+        end(cad);
+    }
+}
+
+/// What was dropped goes in.
+pub(super) fn system(cad: &mut Cad, kernel: &mut KernelRes) {
+    if cad.lent || cad.loading.is_some() || cad.needs_rebuild {
+        return;
+    }
+    let Some((p, i, s)) = DROP.with(|d| d.borrow_mut().take()) else { return };
+    let then = super::grants::Then::Command { plugin: p.manifest.name.clone(), command: i.command.clone() };
+    if !super::grants::ensure(&p, then) {
+        return;
+    }
+    if let Some(c) = p.manifest.commands.iter().find(|c| c.id == i.command) {
+        let mut v = i.inputs.clone();
+        if let Some(q) = c.inputs.iter().find(|q| q.kind == "points") {
+            v.insert(q.id.clone(), json!([s.value(cad)]));
+        }
+        super::ask(&p.manifest.name, &c.id, v);
+        return;
+    }
+    if let Err(e) = put(cad, &mut kernel.0, &p, &i, &s) {
+        cad.set_status(format!("{}: {}", i.label, e.lines().next().unwrap_or_default()));
+    }
+}
+
+/// A part file placed: its first port, or its origin with Z out of it, at a
+/// spot. The component made.
+pub fn put(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, p: &Plugin, i: &Item, s: &points::Spot) -> Result<String, String> {
+    let file = p.dir.join(&i.part);
+    let port = std::fs::read_to_string(&file).ok().and_then(|t| mendy_document::Document::from_json(&t).ok()).and_then(|d| d.ports.first().cloned());
+    let out = s.direction.unwrap_or(DVec3::Z);
+    // Ports face each other; an origin stands on what it is dropped on.
+    let (from, to) = match &port {
+        Some(q) => (DVec3::from_array(q.direction).normalize_or(DVec3::Z), -out),
+        None => (DVec3::Z, out),
+    };
+    let q = DQuat::from_rotation_arc(from, to);
+    let at = s.at - q * port.map_or(DVec3::ZERO, |q| DVec3::from_array(q.at));
+    let args = json!({"path": i.part, "position": points::xyz(at), "x_axis": points::xyz(q * DVec3::X), "z_axis": points::xyz(q * DVec3::Z)});
+    let by = edit::By::new(&p.manifest.name, &p.dir, super::Edits { part: false, assembly: true });
+    edit::apply(cad, kernel, &by, &json!({"steps": [{"tool": "insert_component", "args": args}]}), false)?;
+    let a = &cad.asm.as_ref().ok_or("No assembly is open.")?.a;
+    Ok(a.comps.last().map(|c| a.comp_name(c.id)).unwrap_or_default())
+}
+
+/// The items of every plugin, for the AI.
+pub fn list(cad: &Cad) -> Value {
+    let one = |p: &Plugin, i: &Item| {
+        let command = p.manifest.commands.iter().find(|c| c.id == i.command);
+        json!({"plugin": p.manifest.name, "item": i.id, "label": i.label, "group": i.group, "about": i.about, "fits": command.map_or(cad.in_assembly(), |c| c.fits(cad)), "command": command.map(|c| super::tools::name(p, c)), "inputs": i.inputs})
+    };
+    super::with_found(|f| f.plugins.iter().filter(|p| super::grants::ai(p)).filter_map(|p| Some((p, p.manifest.library.as_ref()?))).flat_map(|(p, l)| l.items.iter().map(|i| one(p, i)).collect::<Vec<_>>()).collect::<Vec<_>>()).into()
+}
+
+/// An item by its plugin (if several have it) and id or label.
+pub fn find(plugin: Option<&str>, item: &str) -> Result<(Plugin, Item), String> {
+    super::with_found(|f| {
+        let all = f.plugins.iter().filter(|p| super::grants::ai(p) && plugin.is_none_or(|n| p.manifest.name.eq_ignore_ascii_case(n)));
+        let mut hits = all.flat_map(|p| p.manifest.library.iter().flat_map(|l| &l.items).filter(|i| i.id.eq_ignore_ascii_case(item) || i.label.eq_ignore_ascii_case(item)).map(|i| (p.clone(), i.clone())).collect::<Vec<_>>());
+        let first = hits.next().ok_or_else(|| format!("No plugin has a library item {item}. See library_items without an item."))?;
+        if hits.next().is_some() { Err(format!("Several plugins have an item {item}: say which plugin.")) } else { Ok(first) }
+    })
+}

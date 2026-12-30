@@ -238,3 +238,58 @@ fn profile_app_rebuild() {
         step(&mut k, &mut doc, None, "sketch closed");
     }
 }
+
+/// A plate, and many circles on it extruded at once (as from a linear
+/// sketch pattern): bosses and holes, and bosses with a second body beside.
+#[test]
+#[ignore]
+fn many_circles() {
+    use glam::DVec2;
+    use mendy_document::sketch::{EntityKind, Sketch};
+    use mendy_document::{Document, EndCondition, ExtrudeParams, FeatureKind, PlaneRef, StdPlane};
+    let rect = |x: f64, w: f64, h: f64| {
+        let mut s = Sketch::new();
+        let p: Vec<_> = [(x, 0.0), (x + w, 0.0), (x + w, h), (x, h)].iter().map(|&(x, y)| s.add_point(DVec2::new(x, y))).collect();
+        for i in 0..4 {
+            s.add_line(p[i], p[(i + 1) % 4], false);
+        }
+        s
+    };
+    let sizes: Vec<usize> = std::env::var("MENDY_MANY").unwrap_or("10,20".into()).split(',').filter_map(|n| n.parse().ok()).collect();
+    for n in sizes {
+        for (what, cut, second, plate) in [("bosses", false, false, true), ("holes", true, false, true), ("bosses beside a second body", false, true, true), ("pins alone", false, false, false)] {
+            let mut doc = Document::new("t");
+            let side = n as f64 * 10.0;
+            let mut block = |x: f64| {
+                let sketch = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rect(x, side, side) });
+                doc.add_feature(FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams { depth: 5.0, ..Default::default() } });
+            };
+            if plate {
+                block(0.0);
+            }
+            if second {
+                block(side + 50.0);
+            }
+            let mut k = mendy_kernel::Kernel::new();
+            k.rebuild(&doc, None);
+            mendy_kernel::profile_report();
+            let mut s = Sketch::new();
+            for i in 0..n * n {
+                let center = s.add_point(DVec2::new((i % n) as f64 * 10.0 + 5.0, (i / n) as f64 * 10.0 + 5.0));
+                s.add_entity(EntityKind::Circle { center, radius: 3.0 }, false);
+            }
+            let sketch = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+            let end = if cut { EndCondition::ThroughAll } else { EndCondition::Blind };
+            let id = doc.add_feature(FeatureKind::Extrude { sketch, cut, params: ExtrudeParams { end, depth: 12.0, reverse: cut, ..Default::default() } });
+            let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+            let t = std::time::Instant::now();
+            let _ = k.preview(&doc, doc.features.len());
+            let (a, t) = (ms(t), std::time::Instant::now());
+            let _ = (k.tool_mesh(id), k.tool_lines(id));
+            let (b, t) = (ms(t), std::time::Instant::now());
+            let out = k.rebuild(&doc, None);
+            println!("\n=== {} {what}: preview {a:.0} ms, its mesh {b:.0} ms, rebuild after {:.0} ms; {} faces, {} bodies, volume {:.3}, errors {:?}", n * n, ms(t), out.faces.len(), out.bodies.len(), out.volume, out.errors);
+            print!("{}", mendy_kernel::profile_report().lines().take(14).map(|l| format!("{l}\n")).collect::<String>());
+        }
+    }
+}

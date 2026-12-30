@@ -180,6 +180,7 @@ fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
 }
 
 pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
+    crate::plugins::feature::leave(cad);
     // One command for every plane; the old offset planes are still edited
     // as they were made.
     let cmd = if cmd == CadCmd::RefPlane { CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneThrough) } else { cmd };
@@ -503,6 +504,8 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
     let edge = if let Sel::Edge(e) = s { cad.out.edges.get(e).map(|e| e.edge_ref()) } else { None };
     let plane = sel_to_plane(cad, &s);
     let feature = if let Sel::Feature(id) = s { cad.doc.get(id).cloned() } else { None };
+    // What an extrusion can end at: round faces too.
+    let surface = plane.or_else(|| face.as_ref().filter(|f| f.ball.is_some() || f.axis.is_some() && !f.cone).map(|f| PlaneRef::Face(f.face_ref())));
 
     // Extrude/revolve with no sketch yet: picking a plane starts a sketch.
     if matches!(focus, PmFocus::Sketch | PmFocus::Contours) {
@@ -592,7 +595,8 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         let vertex = edge.map(|e| UpTo::Vertex(e, spot));
         let wants_vertex = if focus == PmFocus::From { params.from_kind() == FromKind::Vertex } else { matches!(params.dir2, Some((EndCondition::UpToVertex, _))) };
         let to = if focus == PmFocus::From { &mut params.from } else { &mut params.up_to2 };
-        let Some(t) = (if wants_vertex { vertex } else { plane.map(UpTo::Surface) }) else { return false };
+        let flat = focus == PmFocus::From;
+        let Some(t) = (if wants_vertex { vertex } else { (if flat { plane } else { surface }).map(UpTo::Surface) }) else { return false };
         *to = Some(t);
         pm.preview_dirty = true;
         return true;
@@ -606,7 +610,7 @@ pub fn pm_pick(cad: &mut Cad, s: Sel) -> bool {
         let pm = cad.pm.as_mut().unwrap();
         if let FeatureKind::Extrude { params, .. } = &mut pm.draft {
             let target = match params.end {
-                EndCondition::UpToSurface => plane.map(UpTo::Surface),
+                EndCondition::UpToSurface | EndCondition::OffsetFromSurface => surface.map(UpTo::Surface),
                 EndCondition::UpToVertex => edge.map(|e| UpTo::Vertex(e, spot)),
                 EndCondition::UpToBody => body.map(UpTo::Body),
                 _ => None,
@@ -849,6 +853,7 @@ pub fn start_sketch(cad: &mut Cad, plane: PlaneRef, after: AfterSketch) {
     cad.set_status("");
     cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: true, before, after, modify: None, drag: None, woken: vec![] });
     cad.cm_tab = CmTab::Sketch;
+    cad.plugin_tab = None;
     cad.needs_rebuild = true;
     if crate::prefs::get().normal_to {
         cad.view_requests.push(ViewRequest::NormalTo(frame));
@@ -880,6 +885,7 @@ pub fn edit_sketch(cad: &mut Cad, id: FeatureId) {
     }
     cad.sketch = Some(SketchSession { feature: id, frame, tool: SketchTool::Select, ts: ToolState::default(), is_new: false, before, after: AfterSketch::None, modify: None, drag: None, woken: vec![] });
     cad.cm_tab = CmTab::Sketch;
+    cad.plugin_tab = None;
     cad.needs_rebuild = true;
     if crate::prefs::get().normal_to {
         cad.view_requests.push(ViewRequest::NormalTo(frame));
@@ -1034,6 +1040,7 @@ pub fn delete_features(cad: &mut Cad, ids: &[FeatureId]) -> Vec<String> {
 
 /// Ask first, as the Delete key and the menu do: the Confirm Delete dialog.
 pub fn ask_delete(cad: &mut Cad, ids: Vec<FeatureId>) {
+    crate::plugins::feature::leave(cad);
     let ids: Vec<FeatureId> = ids.into_iter().filter(|id| cad.doc.get(*id).is_some()).collect();
     if !ids.is_empty() {
         cad.confirm_delete = Some(ConfirmDelete { ids, absorbed: false, children: true });
@@ -1142,7 +1149,41 @@ fn unfinished(k: &FeatureKind) -> bool {
     matches!(k, FeatureKind::Extrude { sketch: NO_SKETCH, .. } | FeatureKind::Revolve { sketch: NO_SKETCH, .. } | FeatureKind::Hole { sketch: NO_SKETCH, .. } | FeatureKind::Split { tool: SplitTool::Sketch(NO_SKETCH), .. } | FeatureKind::Helix { sketch: NO_SKETCH, .. } | FeatureKind::Sweep { path: NO_SKETCH, .. })
         || matches!(k, FeatureKind::Sweep { profile: NO_SKETCH, more, .. } if more.circle.is_none())
         || matches!(k, FeatureKind::Loft { sketches, .. } if sketches.len() < 2)
-        || matches!(k, FeatureKind::Extra(e) if e.unfinished())
+        || match k {
+            FeatureKind::Fillet { edges, faces, more, .. } => match more.kind {
+                FilletKind::Constant => edges.is_empty() && faces.is_empty(),
+                FilletKind::Face => faces.is_empty() || more.faces2.is_empty(),
+                FilletKind::FullRound => faces.is_empty() || more.faces2.is_empty() || more.center.is_empty(),
+            },
+            FeatureKind::Chamfer { edges, faces, more, .. } => edges.is_empty() && faces.is_empty() && more.vertex.is_none(),
+            FeatureKind::LinearPattern { features, more, .. } | FeatureKind::CircularPattern { features, more, .. } => features.is_empty() && more.bodies.is_empty(),
+            FeatureKind::Extra(e) => e.unfinished(),
+            _ => false,
+        }
+}
+
+/// Nothing to show of it yet, though it may be made as it is: a shell
+/// without faces to remove is hollow, but its faces are about to be picked.
+fn waits_for_picks(k: &FeatureKind) -> bool {
+    unfinished(k) || matches!(k, FeatureKind::Shell { faces, thick, .. } if faces.is_empty() && thick.is_empty())
+}
+
+/// A command just opened, with nothing picked: the model is as it is shown,
+/// and nothing is worked out.
+fn nothing_picked(cad: &mut Cad) -> bool {
+    let waits = !cad.needs_rebuild && cad.pm.as_ref().is_some_and(|pm| pm.editing.is_none() && waits_for_picks(&pm.draft));
+    if waits {
+        cad.preview_tool = None;
+        cad.preview_lines.clear();
+        cad.split_pieces.clear();
+        cad.split_edges.clear();
+        cad.flex_reach = None;
+        cad.preview_version += 1;
+        if let Some(pm) = cad.pm.as_mut() {
+            (pm.preview_dirty, pm.error) = (false, None);
+        }
+    }
+    waits
 }
 
 /// Holds a slow preview back while the values are still being changed.
@@ -1183,6 +1224,9 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
         } else {
             cad.set_status("Finish the current sketch or command first.");
         }
+    }
+    if !cad.lent && !cad.fresh_kernel && cad.loading.is_none() && !cad.tab_close.is_empty() {
+        crate::tabs::close_asked(&mut cad);
     }
     if !cad.lent && std::mem::take(&mut cad.fresh_kernel) {
         // The document's own kernel when it was kept aside; the one going
@@ -1247,7 +1291,7 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     if cad.pm.is_some() && cad.loading.as_ref().is_some_and(|l| l.title.starts_with("Building ")) {
         cad.loading = None;
     }
-    let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty);
+    let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty) && !(cad.insert_next.is_none() && !cad.in_assembly() && nothing_picked(&mut cad));
     if preview {
         let pm = cad.pm.as_ref().unwrap();
         let key = (pm.draft.clone(), pm.scope.clone());
@@ -1573,7 +1617,7 @@ pub fn preview_job(cad: &mut Cad) -> PreviewJob {
     };
     let axis = matches!(&pm.draft, FeatureKind::Extra(e) if e.kind() == mendy_document::extra::ExtraKind::Axis);
     let grid = matches!(&pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Deform { .. })) || matches!(&pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Surf(s)) if s.op == mendy_document::extra::SurfOp::Freeform);
-    PreviewJob { doc, idx, id, skip: unfinished(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), grid, h: cad.model_extent() as f64 * 0.5 }
+    PreviewJob { doc, idx, id, skip: waits_for_picks(&pm.draft), flexing: matches!(pm.draft, FeatureKind::Extra(mendy_document::extra::Extra::Flex { .. })), plane: pm.draft.is_plane(), axis, curve: pm.draft.is_curve(), grid, h: cad.model_extent() as f64 * 0.5 }
 }
 
 impl PreviewJob {
@@ -1758,6 +1802,9 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         cad.eq_errors = errors;
     }
     let preview = cad.pm.as_ref().is_some_and(|p| p.preview_dirty) || (cad.pm.is_some() && cad.needs_rebuild);
+    if preview && nothing_picked(cad) {
+        return;
+    }
     if preview {
         let job = preview_job(cad);
         let Some(o) = compute_preview(kernel, job) else { return };
@@ -1971,6 +2018,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
 }
 
 pub fn save_doc(cad: &mut Cad, save_as: bool) {
+    crate::plugins::feature::leave(cad);
     if cad.in_assembly() {
         crate::assembly::save(cad, save_as);
         return;

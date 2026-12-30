@@ -69,7 +69,6 @@ else
     mkdir -p dist
     "$tools/wasm-bindgen-$bindgen_version" --target web --no-typescript --out-dir dist --out-name mendy-web $out/mendy-web.wasm
     cp index.html dist/
-    cp -r splash dist/
     cp ../packaging/linux/icons/256.png dist/icon.png
     python3 pack.py
     echo "Now run: bash web/local.sh serve"

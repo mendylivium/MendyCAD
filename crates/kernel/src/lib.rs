@@ -1758,8 +1758,68 @@ fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
     if solids.len() <= 1 {
         return Ok(solids);
     }
-    let b = solids.iter().map(Boolean::from).reduce(|a, s| a + s).unwrap();
+    // Only what may touch is joined: many circles of one sketch are as many
+    // solids, and nothing has to be worked out.
+    let boxes: Vec<_> = solids.iter().map(Solid::bounding_box).collect();
+    let groups = groups_of(&boxes, |_, _| true);
+    if groups.len() == 1 {
+        return joined(&solids.iter().collect::<Vec<_>>());
+    }
+    let mut left: Vec<Option<Solid>> = solids.into_iter().map(Some).collect();
+    let mut out = vec![];
+    for g in groups {
+        let mut of: Vec<Solid> = g.into_iter().filter_map(|i| left[i].take()).collect();
+        if of.len() == 1 {
+            out.append(&mut of);
+        } else {
+            out.extend(joined(&of.iter().collect::<Vec<_>>())?);
+        }
+    }
+    Ok(out)
+}
+
+fn joined(solids: &[&Solid]) -> Result<Vec<Solid>, String> {
+    let b = solids.iter().map(|s| Boolean::from(*s)).reduce(|a, s| a + s).ok_or("there is nothing to join")?;
     b.build_vec().map_err(|e| format!("{e:?}"))
+}
+
+type Box3 = [cadrum::DVec3; 2];
+
+/// Might what is in these boxes touch?
+fn near(a: &Box3, b: &Box3) -> bool {
+    const ROOM: f64 = 1e-4;
+    (0..3).all(|i| a[0][i] <= b[1][i] + ROOM && b[0][i] <= a[1][i] + ROOM)
+}
+
+/// Boxes that reach each other, by themselves or over others, together: each
+/// group in order, the groups by their first. `count` says which pairs count.
+fn groups_of(boxes: &[Box3], count: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
+    let mut of: Vec<usize> = (0..boxes.len()).collect();
+    fn root(of: &mut [usize], mut i: usize) -> usize {
+        while of[i] != i {
+            of[i] = of[of[i]];
+            i = of[i];
+        }
+        i
+    }
+    let mut order = of.clone();
+    order.sort_by(|a, b| boxes[*a][0].x.total_cmp(&boxes[*b][0].x));
+    for (k, &i) in order.iter().enumerate() {
+        for &j in order[k + 1..].iter().take_while(|j| boxes[**j][0].x <= boxes[i][1].x + 1e-3) {
+            if near(&boxes[i], &boxes[j]) && count(i, j) {
+                let (a, b) = (root(&mut of, i), root(&mut of, j));
+                of[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = vec![];
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for i in 0..boxes.len() {
+        let r = root(&mut of, i);
+        let g = *at.entry(r).or_insert_with(|| { groups.push(vec![]); groups.len() - 1 });
+        groups[g].push(i);
+    }
+    groups
 }
 
 /// A body hollowed, `open` taken away. OCCT's thick solid sometimes says it
@@ -2035,33 +2095,55 @@ fn apply_op(body: &mut Vec<Solid>, tool: &[Solid], op: Op) -> Result<(), String>
             // split bodies stay separate.
             // Only those the tool itself touches, as SolidWorks merges: a
             // body that touches one of them, and not the tool, stays apart.
-            for t in tool {
-                let (mut touched, mut rest) = (vec![], vec![]);
-                for b in std::mem::take(body) {
-                    if bodies_of(Boolean::<Solid>::from(t) + Boolean::<Solid>::from(&b))?.len() == 1 {
-                        touched.push(b);
-                    } else {
-                        rest.push(b);
+            let n = body.len();
+            let mut all: Vec<Solid> = std::mem::take(body);
+            all.extend(tool.iter().cloned());
+            let boxes: Vec<Box3> = all.iter().map(Solid::bounding_box).collect();
+            let mut meets: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+            for g in groups_of(&boxes, |i, j| i >= n || j >= n) {
+                let (bodies, tools): (Vec<usize>, Vec<usize>) = g.into_iter().partition(|i| *i < n);
+                // One body alone: joined with all of them at once, what does
+                // not touch it comes out as a body of its own.
+                for &t in &tools {
+                    for &b in bodies.iter().filter(|b| near(&boxes[t], &boxes[**b])) {
+                        if bodies.len() == 1 || bodies_of(Boolean::<Solid>::from(&all[t]) + Boolean::<Solid>::from(&all[b]))?.len() == 1 {
+                            meets.insert((b, t));
+                        }
                     }
                 }
-                touched.push(t.clone());
-                rest.extend(union_all(touched)?);
-                *body = rest;
             }
-            *body = cleaned(std::mem::take(body));
+            let groups = groups_of(&boxes, |i, j| (i >= n && j >= n) || meets.contains(&(i.min(j), i.max(j))));
+            let mut left: Vec<Option<Solid>> = all.into_iter().map(Some).collect();
+            let (mut rest, mut made) = (vec![], vec![]);
+            for g in groups {
+                let alone = g.iter().all(|i| *i < n);
+                let of: Vec<Solid> = g.into_iter().filter_map(|i| left[i].take()).collect();
+                if alone { rest.extend(of) } else { made.extend(union_all(of)?) }
+            }
+            rest.extend(made);
+            *body = cleaned(rest);
         }
         Op::Cut | Op::Intersect => {
             if body.is_empty() {
                 return Err("there is no body to cut".into());
             }
             // Body by body: touching bodies must not fuse.
-            let rhs = tool.iter().map(Boolean::<Solid>::from).reduce(|a, s| a + s).unwrap();
+            let boxes: Vec<Box3> = tool.iter().map(Solid::bounding_box).collect();
             let mut out = vec![];
-            for b in body.iter() {
-                let lhs = Boolean::<Solid>::from(b);
-                out.extend(bodies_of(if op == Op::Cut { lhs - rhs.clone() } else { lhs * rhs.clone() })?);
+            for b in std::mem::take(body) {
+                let mine = b.bounding_box();
+                // Only the tools that reach it.
+                let rhs = tool.iter().zip(&boxes).filter(|(_, x)| near(x, &mine)).map(|(t, _)| Boolean::<Solid>::from(t)).reduce(|a, s| a + s);
+                match rhs {
+                    Some(rhs) => {
+                        let lhs = Boolean::<Solid>::from(&b);
+                        out.extend(cleaned(bodies_of(if op == Op::Cut { lhs - rhs } else { lhs * rhs })?));
+                    }
+                    None if op == Op::Cut => out.push(b),
+                    None => {}
+                }
             }
-            *body = cleaned(out);
+            *body = out;
         }
     }
     Ok(())
@@ -2393,21 +2475,21 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 Some(UpTo::Body(_)) => return Err("Select a plane, a flat face or a vertex to extrude from.".into()),
             };
             let frame = frame.offset(params.start_offset + raised);
-            let mut regions = profile_regions(s, &params.contours)?;
+            let mut regions = prof::span("extrude: contours", || profile_regions(s, &params.contours))?;
             if let Some(t) = params.thin {
                 regions = thin_regions(s, regions, &t)?;
             }
             if regions.is_empty() {
                 return Err("The sketch has no closed contours. Turn on Thin Feature to extrude an open one.".into());
             }
-            crosses_itself(&regions)?;
+            prof::span("extrude: contours that cross", || crosses_itself(&regions))?;
             let n = frame.normal();
             let base_dir = if *cut { -n } else { n };
             let dir = if params.reverse { -base_dir } else { base_dir };
             let big = through_len(state, sketch_extent(s, &frame));
             // Extent along `dir`: [start, end], and a plane to stop at.
-            let mut stop: Option<Frame> = None;
-            let behind = || "The target lies behind the sketch. Reverse the direction.".to_string();
+            // (and one for Direction 2).
+            let (mut stop, mut stop2): (Option<Stop>, Option<Stop>) = (None, None);
             // Through All: a boss ends with the model. A cut goes far past it,
             // so that its copies in a pattern or mirror go through wherever
             // they are, and is shown as long as the model is.
@@ -2440,23 +2522,15 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     }
                     t
                 }
-                EndCondition::UpToSurface => {
+                EndCondition::UpToSurface | EndCondition::OffsetFromSurface => {
                     let Some(UpTo::Surface(p)) = params.up_to else { return Err("Select the face or plane to extrude up to.".into()) };
-                    let pf = plane_frame(doc, state, &p)?;
-                    // Offset From Surface: the stop moved back toward the sketch.
-                    let pf = if params.up_to_offset != 0.0 { pf.offset(-params.up_to_offset * pf.normal().dot(dir).signum()) } else { pf };
-                    if pf.normal().cross(dir).length() < 1e-9 {
-                        let t = (pf.origin - frame.origin).dot(dir);
-                        if t < 1e-6 {
-                            return Err(behind());
+                    match stop_at(doc, state, &p, (params.short_of(0), params.translate[0]), &regions, &frame, dir, big)? {
+                        Stop::At(t) if t < 1e-6 => return Err(behind()),
+                        Stop::At(t) => t,
+                        s => {
+                            stop = Some(s);
+                            big
                         }
-                        t
-                    } else {
-                        if pf.normal().dot(dir).abs() < 1e-6 {
-                            return Err("The surface is parallel to the extrusion.".into());
-                        }
-                        stop = Some(pf);
-                        big
                     }
                 }
             };
@@ -2472,17 +2546,16 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                     }
                     t
                 }
-                (_, Some((EndCondition::UpToSurface, _))) => {
+                (_, Some((EndCondition::UpToSurface | EndCondition::OffsetFromSurface, _))) => {
                     let Some(UpTo::Surface(p)) = &params.up_to2 else { return Err("Select the face or plane Direction 2 ends at.".into()) };
-                    let pf = plane_frame(doc, state, p)?;
-                    if pf.normal().cross(dir).length() > 1e-6 {
-                        return Err("The surface Direction 2 ends at must be parallel to the sketch.".into());
+                    match stop_at(doc, state, p, (params.short_of(1), params.translate[1]), &regions, &frame, -dir, big)? {
+                        Stop::At(t) if t < 1e-6 => return Err("The surface Direction 2 ends at lies on the side of Direction 1.".into()),
+                        Stop::At(t) => -t,
+                        s => {
+                            stop2 = Some(s);
+                            -big
+                        }
                     }
-                    let t = (pf.origin - frame.origin).dot(dir);
-                    if t > -1e-6 {
-                        return Err("The surface Direction 2 ends at lies on the side of Direction 1.".into());
-                    }
-                    t
                 }
                 (_, Some((_, d2))) => -d2,
                 _ => 0.0,
@@ -2525,33 +2598,33 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 let by = |t: f64| if t > 0.0 { t + more } else { 0.0 };
                 let a = if both { -by(behind_by) } else { start };
                 let b = if pend == EndCondition::ThroughAll { by(ahead) } else { end };
-                (b - a > 1e-9 && stop.is_none()).then(|| make(a, b)).transpose()?
+                (b - a > 1e-9 && stop.is_none() && stop2.is_none()).then(|| make(a, b)).transpose()?
             } else {
                 None
             };
-            let mut tool = match (make(start, end), &shown) {
-                (Ok(t), _) => union_all(t)?,
-                // A taper that closes before the far end.
-                (Err(_), Some(s)) => union_all(s.clone())?,
-                (Err(e), None) => return Err(e),
+            // Each direction is cut back at its own surface, and only there.
+            let halves = (stop.is_some() || stop2.is_some()) && start < -1e-9;
+            let mut tool = if halves {
+                if params.cap.is_some() && params.thin.is_some() && !*cut {
+                    return Err("Cap ends needs both directions to end parallel to the sketch.".into());
+                }
+                let mut both = vec![];
+                if end > 1e-9 {
+                    let t = make(0.0, end)?;
+                    both.extend(match &stop { Some(s) => s.trim(t, frame.origin, dir, big)?, None => t });
+                }
+                let t = make(start, 0.0)?;
+                both.extend(match &stop2 { Some(s) => s.trim(t, frame.origin, -dir, big)?, None => t });
+                union_all(both)?
+            } else {
+                let t = match (prof::span("extrude: a solid for each contour", || make(start, end)), &shown) {
+                    (Ok(t), _) => prof::span("extrude: the solids joined", || union_all(t))?,
+                    // A taper that closes before the far end.
+                    (Err(_), Some(s)) => union_all(s.clone())?,
+                    (Err(e), None) => return Err(e),
+                };
+                match &stop { Some(s) => s.trim(t, frame.origin, dir, big)?, None => t }
             };
-            if let Some(pf) = stop {
-                // Cut off everything beyond the target plane.
-                let away = if pf.normal().dot(dir) > 0.0 { pf.normal() } else { -pf.normal() };
-                let c = DVec2::new(0.0, 0.0);
-                let size = big * 2.0;
-                let q = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)].map(|p| p + c);
-                let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(q[i], q[(i + 1) % 4])).collect(), holes: vec![] }, &pf, DVec3::ZERO)?;
-                let beyond = Solid::extrude(&edges, k(away * size)).map_err(|e| format!("{e:?}"))?;
-                let mut kept = vec![];
-                for t in &tool {
-                    kept.extend(bodies_of(Boolean::<Solid>::from(t) - Boolean::<Solid>::from(&beyond))?);
-                }
-                if kept.is_empty() {
-                    return Err(behind());
-                }
-                tool = kept;
-            }
             if matches!(pend, EndCondition::UpToNext | EndCondition::UpToBody) {
                 let only = match (pend, &params.up_to) {
                     (EndCondition::UpToBody, Some(UpTo::Body(m))) => Some(marked(state, std::slice::from_ref(m))?[0]),
@@ -2568,7 +2641,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if op == Op::Add && !params.merge {
                 state.body.extend(tool.iter().cloned());
             } else {
-                apply_to(state, &tool, op)?;
+                prof::span("extrude: joined with or cut from the bodies", || apply_to(state, &tool, op))?;
             }
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));
             if let Some(s) = shown {
@@ -3199,7 +3272,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
 /// Does the feature end at something, so that a copy of it elsewhere may
 /// have to end otherwise?
 fn ends_at(f: &Feature) -> bool {
-    matches!(&f.kind, FeatureKind::Extrude { params, .. } if matches!(params.end, EndCondition::UpToSurface | EndCondition::UpToVertex | EndCondition::UpToNext | EndCondition::UpToBody) || matches!(params.dir2, Some((EndCondition::UpToSurface | EndCondition::UpToVertex, _))))
+    matches!(&f.kind, FeatureKind::Extrude { params, .. } if matches!(params.end, EndCondition::UpToSurface | EndCondition::OffsetFromSurface | EndCondition::UpToVertex | EndCondition::UpToNext | EndCondition::UpToBody) || matches!(params.dir2, Some((EndCondition::UpToSurface | EndCondition::OffsetFromSurface | EndCondition::UpToVertex, _))))
 }
 
 /// Are the instances of a pattern to be built one by one, rather than copied?
@@ -3273,6 +3346,142 @@ fn pattern_built(doc: &Document, state: &mut State, own: FeatureId, features: &[
     Ok(())
 }
 
+/// From where to where a body goes along a direction.
+fn span_along(s: &Solid, from: DVec3, dir: DVec3) -> (f64, f64) {
+    s.iter_edge().flat_map(|e| e.approximation_segments(Tessellation { deflection_linear: 0.1, deflection_angular: 0.3, relative_linear: false })).map(|p| (d(p) - from).dot(dir)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)))
+}
+
+fn behind() -> String {
+    "The target lies behind the sketch. Reverse the direction.".into()
+}
+
+/// What an extrusion ends at.
+enum Stop {
+    /// This far along, square to it.
+    At(f64),
+    Plane(Frame),
+    /// A cylinder or sphere, as the body it closes: ending where the
+    /// extrusion comes out of it (`leaves`), or where it first meets it.
+    Round { body: Solid, leaves: bool },
+}
+
+impl Stop {
+    /// What is left of an extrusion (`tool`, `big` long, from the plane
+    /// through `from`) that ends here.
+    fn trim(&self, tool: Vec<Solid>, from: DVec3, dir: DVec3, big: f64) -> Result<Vec<Solid>, String> {
+        let mut kept = vec![];
+        match self {
+            Stop::At(_) => return Ok(tool),
+            Stop::Plane(pf) => {
+                // Cut off everything beyond the target plane.
+                let away = if pf.normal().dot(dir) > 0.0 { pf.normal() } else { -pf.normal() };
+                let size = big * 2.0;
+                let q = [DVec2::new(-size, -size), DVec2::new(size, -size), DVec2::new(size, size), DVec2::new(-size, size)];
+                let edges = region_edges(&Region { outer: (0..4).map(|i| Seg::Line(q[i], q[(i + 1) % 4])).collect(), holes: vec![] }, pf, DVec3::ZERO)?;
+                let beyond = Solid::extrude(&edges, k(away * size)).map_err(|e| format!("{e:?}"))?;
+                for t in &tool {
+                    kept.extend(bodies_of(Boolean::<Solid>::from(t) - Boolean::<Solid>::from(&beyond))?);
+                }
+            }
+            Stop::Round { body, leaves } => {
+                for t in &tool {
+                    // The pieces outside: those that begin at the sketch, and
+                    // those that come after the round body.
+                    let out = bodies_of(Boolean::<Solid>::from(t) - Boolean::<Solid>::from(body))?;
+                    let (first, after): (Vec<Solid>, Vec<Solid>) = out.into_iter().partition(|p| span_along(p, from, dir).0 < 1e-4);
+                    if *leaves {
+                        let rest = after.iter().fold(Boolean::<Solid>::from(t), |a, p| a - Boolean::<Solid>::from(p));
+                        kept.extend(bodies_of(rest)?);
+                    } else {
+                        kept.extend(first);
+                    }
+                }
+                if kept.iter().any(|p| span_along(p, from, dir).1 > big - 1.0) {
+                    return Err("The surface does not stop all of the profile. Reverse the direction, or use another end condition.".into());
+                }
+            }
+        }
+        if kept.is_empty() { Err(behind()) } else { Ok(kept) }
+    }
+}
+
+/// Up To Surface and Offset From Surface: where an extrusion of `regions`
+/// along `dir` ends. `short`: this far short of the surface (beyond it when
+/// less than 0), the surface grown or shrunk by that, or moved as it is.
+#[allow(clippy::too_many_arguments)]
+fn stop_at(doc: &Document, state: &State, p: &PlaneRef, (short, moved): (f64, bool), regions: &[Region], frame: &Frame, dir: DVec3, big: f64) -> Result<Stop, String> {
+    let faces = match p {
+        PlaneRef::Face(r) if r.normal.length_squared() < 0.5 => faces_like(state.all(), r),
+        _ => vec![],
+    };
+    let round = match p {
+        PlaneRef::Face(r) if !faces.is_empty() => resolve_face(&faces, r),
+        _ => None,
+    };
+    let Some(f) = round else {
+        let pf = plane_frame(doc, state, p)?;
+        let across = pf.normal().dot(dir);
+        if across.abs() < 1e-6 {
+            return Err("The surface is parallel to the extrusion.".into());
+        }
+        // The stop moved back toward the sketch.
+        let pf = if short == 0.0 {
+            pf
+        } else if moved {
+            Frame { origin: pf.origin - dir * short, ..pf }
+        } else {
+            pf.offset(-short * across.signum())
+        };
+        return Ok(if pf.normal().cross(dir).length() < 1e-9 { Stop::At((pf.origin - frame.origin).dot(dir)) } else { Stop::Plane(pf) });
+    };
+    let (Some(radius), false) = (f.radius, f.cone) else { return Err("Select a plane, or a flat, cylindrical or spherical face.".into()) };
+    // From the axis or the center to a point.
+    let (o, axis) = match (f.ball, f.axis) {
+        (Some(c), _) => (c, None),
+        (_, Some((o, a))) => (o, Some(a.normalize())),
+        _ => return Err("Select a plane, or a flat, cylindrical or spherical face.".into()),
+    };
+    if axis.is_some_and(|a| a.cross(dir).length() < 1e-6) {
+        return Err("The surface is parallel to the extrusion.".into());
+    }
+    let out = |q: DVec3| { let v = q - o; axis.map_or(v, |a| v - a * a.dot(v)) };
+    let mut from_mid: Vec<f64> = vec![];
+    for r in regions {
+        from_mid.extend(region_edges(r, frame, DVec3::ZERO)?.iter().flat_map(polyline).map(|q| out(q).length()));
+    }
+    let inside = from_mid.iter().all(|l| *l < radius + 1e-6);
+    let outside = from_mid.iter().all(|l| *l > radius - 1e-6);
+    // Only the far side of it is there (a groove, seen from its open side).
+    let rim: Vec<f64> = state.all().get(f.solid).and_then(|s| s.iter_face().find(|x| x.id() == f.id)).map(|x| x.iter_edge().flat_map(polyline).map(|q| out(q).dot(dir) / radius).collect()).unwrap_or_default();
+    let far = rim.iter().all(|x| *x > -1e-3) && rim.iter().any(|x| *x > 1e-3);
+    let leaves = inside || far;
+    if !leaves && !outside {
+        return Err("The sketch crosses the surface to end at.".into());
+    }
+    let size = match (moved, leaves) {
+        (true, _) => radius,
+        (false, true) => radius - short,
+        (false, false) => radius + short,
+    };
+    if size < 1e-6 {
+        return Err("The offset distance is larger than the radius of the surface.".into());
+    }
+    let o = if moved { o - dir * short } else { o };
+    // Moved past the sketch, there is nothing left to extrude.
+    let shift = |l: f64| if leaves { l < size + 1e-6 } else { l > size - 1e-6 };
+    if short > 0.0 && !moved && !(far && !inside) && !from_mid.iter().all(|l| shift(*l)) {
+        return Err(behind());
+    }
+    let body = match axis {
+        None => Solid::sphere(size).translate(k(o)),
+        Some(a) => {
+            let mid = o + a * a.dot(frame.origin - o);
+            Solid::cylinder(size, k(a * big * 4.0)).translate(k(mid - a * big * 2.0))
+        }
+    };
+    Ok(Stop::Round { body, leaves })
+}
+
 /// Up To Next, or Up To Body with `only` that one: of an extrusion that goes
 /// far past everything, what lies before the first faces ahead (for a cut,
 /// what it goes through first).
@@ -3282,10 +3491,7 @@ fn up_to_next(state: &State, tool: &[Solid], from: DVec3, dir: DVec3, big: f64, 
     if bodies.is_empty() {
         return Err(none());
     }
-    // How far along each piece goes.
-    let span = |s: &Solid| {
-        s.iter_edge().flat_map(|e| e.approximation_segments(Tessellation { deflection_linear: 0.1, deflection_angular: 0.3, relative_linear: false })).map(|p| (d(p) - from).dot(dir)).fold((f64::MAX, f64::MIN), |(l, h), t| (l.min(t), h.max(t)))
-    };
+    let span = |s: &Solid| span_along(s, from, dir);
     let mut out = vec![];
     for t in tool {
         let start = span(t).0;

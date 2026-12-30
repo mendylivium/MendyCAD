@@ -288,6 +288,84 @@ fn ring() -> Sketch {
     vol(&d, 8000. - 9. * PI * 7.);
 }
 
+/// Offset From Surface: flat, slanted and round, short of it and beyond, in
+/// both directions, against volumes worked out by hand.
+#[test] fn offset_from_surface() {
+    let end = EndCondition::OffsetFromSurface;
+    let near = |got: f64, want: f64, what: &str| assert!((got - want).abs() < 1e-3 * want.max(1.), "{what}: {got}, not {want}");
+    let total = |d: &Document| build(d).bodies.iter().map(|b| b.volume).sum::<f64>();
+    // A cut into the block that leaves 3 of its 10; or goes 2 past it.
+    for (beyond, deep) in [(false, 7.), (true, 10.)] {
+        let (mut d, _) = block();
+        let s = sketch(&mut d, circle(0., 0., 3.), PlaneRef::Face(top()));
+        let bottom = FaceRef { point: DVec3::ZERO, normal: -DVec3::Z, radius: 0. };
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { end, up_to: Some(UpTo::Surface(PlaneRef::Face(bottom))), up_to_offset: 3., beyond: [beyond, false], ..Default::default() } });
+        near(total(&d), 8000. - 9. * PI * deep, "cut");
+    }
+    // Both directions: up to 4 short of a plane at 20, down to 1 beyond one
+    // at -10.
+    let mut d = Document::new("t");
+    let up = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 20., flip: false });
+    let down = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 10., flip: true });
+    let s = sketch(&mut d, rect(0., 0., 4., 4.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { end, up_to: Some(UpTo::Surface(PlaneRef::Feature(up))), up_to_offset: 4., dir2: Some((end, 1.)), up_to2: Some(UpTo::Surface(PlaneRef::Feature(down))), beyond: [false, true], ..Default::default() } });
+    near(total(&d), 16. * (16. + 11.), "both directions");
+    // A plane at 45 degrees: 2 square to it are 2.83 along; moved, 2.
+    for (moved, less) in [(false, 2. * 2f64.sqrt()), (true, 2.)] {
+        let mut d = Document::new("t");
+        let slope = d.add_feature(FeatureKind::Extra(mendy_document::extra::Extra::PlaneAngle { base: Some(PlaneRef::Std(StdPlane::Front)), axis: Some(AxisRef::Std(StdAxis::Y)), angle_deg: -45. }));
+        let s = sketch(&mut d, rect(10., 3., 14., 7.), PlaneRef::Std(StdPlane::Front));
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { end, up_to: Some(UpTo::Surface(PlaneRef::Feature(slope))), up_to_offset: 2., translate: [moved, false], ..Default::default() } });
+        near(total(&d), 16. * (12. - less), "slope");
+    }
+
+    // A rod of radius 10 along Y, 30 up, and a post of 4 x 4 below it.
+    // The height at x of the lower side of a circle about (0, 30).
+    let under = |r: f64, up: f64| { let n = 2000; (0..n).map(|i| -2. + 4. * (i as f64 + 0.5) / n as f64).map(|x| up - (r * r - x * x).sqrt()).sum::<f64>() / n as f64 };
+    let rod = || {
+        let mut d = Document::new("t");
+        // (The Top plane looks along -Y or Y: the rod is made to both sides.)
+        let s = sketch(&mut d, { let mut s = Sketch::new(); let c = s.add_point(StdPlane::Top.frame().to_local(DVec3::new(0., 0., 30.))); s.add_entity(EntityKind::Circle { center: c, radius: 10. }, false); s }, PlaneRef::Std(StdPlane::Top));
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { end: EndCondition::MidPlane, depth: 40., ..Default::default() } });
+        d
+    };
+    let wall = |d: &Document| { let o = build(d); let f = o.faces.iter().find(|f| f.radius.is_some_and(|r| (r - 10.).abs() < 1e-6)).unwrap().face_ref(); Some(UpTo::Surface(PlaneRef::Face(f))) };
+    let whole = PI * 100. * 40.;
+    for (end, short, beyond, moved, tall) in [
+        (EndCondition::UpToSurface, 0., false, false, under(10., 30.)),
+        (end, 3., false, false, under(13., 30.)),
+        (end, 3., false, true, under(10., 27.)),
+        // Beyond: into the rod, as a body of its own.
+        (end, 3., true, false, under(7., 30.)),
+        (end, 3., true, true, under(10., 33.)),
+    ] {
+        let mut d = rod();
+        let up_to = wall(&d);
+        let s = sketch(&mut d, rect(-2., -2., 2., 2.), PlaneRef::Std(StdPlane::Front));
+        d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { end, up_to, up_to_offset: short, beyond: [beyond, false], translate: [moved, false], merge: false, ..Default::default() } });
+        near(total(&d) - whole, 16. * tall, &format!("rod {short} {beyond} {moved}"));
+    }
+    // From the middle of the rod outward: a cut that leaves a wall of 3, the
+    // sketch inside the surface.
+    let mut d = rod();
+    let up_to = wall(&d);
+    let mid = d.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Front), offset: 30., flip: false });
+    let s = sketch(&mut d, rect(-2., -2., 2., 2.), PlaneRef::Feature(mid));
+    let e = d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { end, up_to, up_to_offset: 3., ..Default::default() } });
+    near(whole - total(&d), 16. * (30. - under(7., 30.)), "from inside");
+    // Both ways from there.
+    if let Some(FeatureKind::Extrude { params, .. }) = d.get_mut(e).map(|f| &mut f.kind) {
+        (params.dir2, params.up_to2) = (Some((end, 5.)), params.up_to);
+    }
+    near(whole - total(&d), 16. * (60. - under(7., 30.) - under(5., 30.)), "from inside, both ways");
+    // A post beside the rod is not stopped by it.
+    let mut d = rod();
+    let up_to = wall(&d);
+    let s = sketch(&mut d, rect(8., -2., 14., 2.), PlaneRef::Std(StdPlane::Front));
+    let e = d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: ExtrudeParams { end, up_to, up_to_offset: 3., ..Default::default() } });
+    assert!(Kernel::new().rebuild(&d, None).errors[&e].contains("does not stop all"));
+}
+
 /// A chamfer along edges that a round boss only touches (its rim tangent to
 /// two sides of the plate): OCCT made a body that looked whole but was not,
 /// and the next feature on it turned to nothing (the user's "test 1 bug").
