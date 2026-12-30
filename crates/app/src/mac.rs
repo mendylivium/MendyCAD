@@ -108,7 +108,7 @@ mod here {
     pub fn plugin(app: &mut App) {
         // (The window's plugin has made the event loop by now.)
         listen();
-        app.add_systems(PreUpdate, keys.after(bevy::input::InputSystems).before(crate::tablet::keys))
+        app.add_systems(PreUpdate, keys.after(crate::chords::hold).before(crate::tablet::keys))
             .add_systems(Update, asked)
             .add_systems(Update, fingers.before(crate::camera::navigate));
     }
@@ -134,10 +134,8 @@ mod here {
     /// Cmd holds Ctrl down, and the key above Return, which a Mac calls
     /// delete, is Delete as well (text boxes do not ask here).
     fn keys(mut keys: ResMut<ButtonInput<KeyCode>>, mut held: Local<bool>) {
-        // (Also when it was let go of within the same frame: a long one must
-        // not lose a shortcut.)
-        let either = [KeyCode::SuperLeft, KeyCode::SuperRight];
-        let cmd = keys.any_pressed(either) || keys.any_just_pressed(either);
+        // (A quick one within a long frame is held for it by `chords`.)
+        let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
         if cmd {
             keys.press(KeyCode::ControlLeft);
             *held = true;

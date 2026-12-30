@@ -4,6 +4,7 @@ mod assembly;
 mod bodies;
 mod camera;
 mod choice;
+mod chords;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod commands;
@@ -149,9 +150,9 @@ pub fn run() {
         .init_resource::<sketch_mode::DimLabels>()
         .init_resource::<sketch_mode::ClickTimer>()
         .add_systems(First, units::sync)
-        .add_systems(PreUpdate, part_mode::keypad.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, part_mode::keypad.after(bevy::input::InputSystems).after(chords::hold))
         .add_systems(PreUpdate, screen_keys::catch.after(bevy_egui::EguiPreUpdateSet::ProcessInput).before(bevy_egui::EguiPreUpdateSet::BeginPass))
-        .add_plugins(looks::plugin)
+        .add_plugins((looks::plugin, chords::plugin))
         .init_resource::<perf::Motion>()
         .add_systems(Update, (perf::detect, perf::watch.after(camera::navigate), perf::light_edges.after(perf::watch)))
         .add_systems(Update, (prefs::apply, view_aids::floor_grid, import_ui::dropped, import_ui::poll, import_ui::poll_convert, plugins::system, plugins::points::draw))
