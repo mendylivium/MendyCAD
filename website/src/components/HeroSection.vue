@@ -18,7 +18,7 @@ const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 
         <div class="mt-7 flex flex-wrap gap-3">
           <a :href="WINDOWS" class="btn btn-lg" :class="linux || mac ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
           <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
-          <a v-if="mac" :href="MAC" class="btn btn-lg btn-primary order-first">Download for macOS</a>
+          <a :href="MAC" class="btn btn-lg" :class="mac ? 'btn-primary order-first' : 'btn-outline'">Download for macOS</a>
           <a :href="WEB_APP" target="_blank" rel="noopener" class="btn btn-lg btn-outline">Open the Web Version</a>
         </div>
         <p class="mt-4">Version {{ VERSION }}. Free and open source, with no account and no subscription.</p>
