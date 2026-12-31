@@ -1,10 +1,11 @@
-//! The Support (Ko-fi) button in the menu bar, and what it opens.
+//! The Discord and Support (Ko-fi) buttons in the menu bar, and what they open.
 
 use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, pos2, vec2};
 
 use crate::state::Cad;
 
 const URL: &str = "https://ko-fi.com/mendyliv";
+const DISCORD: &str = "https://discord.gg/XekzHcygUK";
 const BLUE: Color32 = Color32::from_rgb(41, 171, 224);
 const RED: Color32 = Color32::from_rgb(255, 94, 91);
 
@@ -35,41 +36,74 @@ fn cup(p: &egui::Painter, c: egui::Pos2, w: f32, edge: Color32) {
     p.add(mesh);
 }
 
-fn label(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap("Support".into(), FontId::proportional(12.5), Color32::from_rgb(40, 44, 52))
+/// A speech bubble with two eyes, `w` wide.
+fn face(p: &egui::Painter, c: egui::Pos2, w: f32) {
+    const BLURPLE: Color32 = Color32::from_rgb(88, 101, 242);
+    let at = |x: f32, y: f32| pos2(c.x + x * w, c.y + y * w);
+    let round = |v: f32| (v * w) as u8;
+    p.rect_filled(egui::Rect::from_min_max(at(-0.5, -0.4), at(0.5, 0.3)), egui::CornerRadius::same(round(0.24)), BLURPLE);
+    p.add(egui::Shape::convex_polygon(vec![at(-0.3, 0.2), at(0.02, 0.2), at(-0.3, 0.5)], BLURPLE, Stroke::NONE));
+    for x in [-0.18, 0.18] {
+        p.circle_filled(at(x, -0.05), w * 0.095, Color32::WHITE);
+    }
+}
+
+/// The buttons, from the right to the left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link {
+    Support,
+    Discord,
+}
+
+impl Link {
+    pub const ALL: [Link; 2] = [Link::Support, Link::Discord];
+
+    fn label(self, ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
+        let text = if self == Link::Support { "Support" } else { "Discord" };
+        ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.5), Color32::from_rgb(40, 44, 52))
+    }
+
+    /// Unless the user has put it away.
+    pub fn shown(self) -> bool {
+        let p = crate::prefs::get();
+        crate::platform::WEB || if self == Link::Support { p.support } else { p.discord }
+    }
+
+    /// How wide the button is.
+    pub fn width(self, ui: &egui::Ui) -> f32 {
+        31.0 + self.label(ui).size().x + 8.0 + AWAY
+    }
 }
 
 /// Room for the × that puts the button away, on the desktop.
 const AWAY: f32 = if crate::platform::WEB { 0.0 } else { 14.0 };
 
-/// Unless the user has put it away.
-pub fn shown() -> bool {
-    crate::platform::WEB || crate::prefs::get().support
-}
-
-/// How wide the button is.
-pub fn width(ui: &egui::Ui) -> f32 {
-    31.0 + label(ui).size().x + 8.0 + AWAY
-}
-
 /// The button in `r`, which is `width` wide.
-pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
-    let label = label(ui);
-    let resp = ui.interact(r, egui::Id::new("donate_button"), egui::Sense::click());
+pub fn button(ui: &mut egui::Ui, cad: &mut Cad, link: Link, r: egui::Rect) {
+    let label = link.label(ui);
+    let resp = ui.interact(r, egui::Id::new(("link_button", link as u8)), egui::Sense::click());
     let over = ui.rect_contains_pointer(r);
     if over {
         ui.painter().rect_filled(r, 4.0, Color32::from_rgb(214, 230, 248));
     }
-    cup(ui.painter(), pos2(r.left() + 17.0, r.center().y), 18.0, Color32::from_rgb(32, 32, 32));
+    let icon = pos2(r.left() + 17.0, r.center().y);
+    match link {
+        Link::Support => cup(ui.painter(), icon, 18.0, Color32::from_rgb(32, 32, 32)),
+        Link::Discord => face(ui.painter(), icon, 17.0),
+    }
     let h = label.size().y;
     ui.painter().galley(pos2(r.left() + 31.0, r.center().y - h / 2.0), label, Color32::from_rgb(40, 44, 52));
-    if resp.on_hover_text("Support Mendy CAD on Ko-fi").clicked() {
-        cad.donate = true;
+    let tip = if link == Link::Support { "Support Mendy CAD on Ko-fi" } else { "Questions, bugs and ideas: join us on Discord" };
+    if resp.on_hover_text(tip).clicked() {
+        match link {
+            Link::Support => cad.donate = true,
+            Link::Discord => ui.ctx().open_url(egui::OpenUrl::new_tab(DISCORD)),
+        }
     }
     // The × is there only while the mouse is on the button.
     if AWAY > 0.0 && over {
         let x = egui::Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(16.0, 16.0));
-        let away = ui.interact(x, egui::Id::new("donate_away"), egui::Sense::click());
+        let away = ui.interact(x, egui::Id::new(("link_away", link as u8)), egui::Sense::click());
         if away.hovered() {
             ui.painter().circle_filled(x.center(), 7.5, Color32::from_rgb(178, 200, 226));
         }
@@ -78,7 +112,9 @@ pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
             ui.painter().line_segment([x.center() - d, x.center() + d], line);
         }
         if away.on_hover_text("Hide").clicked() {
-            let _ = crate::prefs::set(crate::prefs::Prefs { support: false, ..crate::prefs::get() });
+            let mut p = crate::prefs::get();
+            *(if link == Link::Support { &mut p.support } else { &mut p.discord }) = false;
+            let _ = crate::prefs::set(p);
         }
     }
 }

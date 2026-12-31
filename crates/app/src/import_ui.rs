@@ -86,6 +86,8 @@ pub struct Reading {
     name: String,
     rx: std::sync::mpsc::Receiver<Result<mendy_kernel::import::Imported, String>>,
     watch: mendy_kernel::import::Watch,
+    /// Its window: put back if the build of another document ends meanwhile.
+    shown: crate::state::Loading,
 }
 
 impl Drop for Reading {
@@ -119,9 +121,10 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
     if let Err(e) = spawned {
         return tell(cad, Err(e.to_string()));
     }
-    *cad.reading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reading { name: name.to_string(), rx, watch });
+    let window = crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: shown, ..Default::default() };
+    *cad.reading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reading { name: name.to_string(), rx, watch, shown: window.clone() });
     cad.home = false;
-    cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: shown, ..Default::default() });
+    cad.loading = Some(window);
 }
 
 /// A file read on another thread: made into a part when it is done.
@@ -142,7 +145,16 @@ pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => r.take().map(|x| (x.name.clone(), Err("The file could not be read.".to_string()))),
         }
     })();
-    let Some((name, res)) = done else { return };
+    let Some((name, res)) = done else {
+        // Given on the command line, it is read while the first empty part is built.
+        if cad.loading.is_none() {
+            let still = cad.reading.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.shown.clone());
+            if still.is_some() {
+                cad.loading = still;
+            }
+        }
+        return;
+    };
     cad.loading = None;
     if res.as_ref().is_err_and(|e| e == mendy_kernel::import::CANCELLED) {
         cad.home = true;
@@ -586,6 +598,11 @@ mod thread_tests {
         world.init_resource::<Cad>();
         open_later(&mut world.resource_mut::<Cad>(), "t.stl", None, Ok(stl.into_bytes()));
         assert!(world.resource::<Cad>().loading.is_some());
+        // The build of another part ends: the window comes back.
+        world.resource_mut::<Cad>().loading = None;
+        world.run_system_once(poll).unwrap();
+        let cad = world.resource::<Cad>();
+        assert_eq!(cad.loading.is_some(), cad.reading.lock().unwrap().is_some());
         let mut world = std::thread::spawn(move || {
             for _ in 0..600 {
                 world.run_system_once(poll).unwrap();

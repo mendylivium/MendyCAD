@@ -36,6 +36,8 @@ pub struct Prefs {
     pub triad: bool,
     /// The Support button in the title bar, until its × is clicked.
     pub support: bool,
+    /// The Discord button in the title bar, the same.
+    pub discord: bool,
     pub origin: bool,
     /// A grid on the plane one sketches on (`view_aids::grid_plane`).
     pub floor_grid: bool,
@@ -125,6 +127,7 @@ pub const DEFAULT: Prefs = Prefs {
     planes: false,
     relations: true,
     support: true,
+    discord: true,
     triad: true,
     origin: true,
     floor_grid: false,
