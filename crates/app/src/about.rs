@@ -46,14 +46,18 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
         ui.add_space(2.0);
         ui.separator();
         ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            for (text, url) in [("Website", SITE.to_string()), ("Source code", SOURCE.to_string()), ("What is new", format!("{SOURCE}/releases")), ("License", format!("{SOURCE}/blob/master/LICENSE.txt"))] {
-                if ui.link(text).on_hover_text(&url).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        let links = |ui: &mut egui::Ui, all: &[(&str, String)]| {
+            ui.horizontal(|ui| {
+                for (text, url) in all {
+                    if ui.link(*text).on_hover_text(url).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    ui.add_space(6.0);
                 }
-                ui.add_space(6.0);
-            }
-        });
+            });
+        };
+        links(ui, &[("Website", SITE.to_string()), ("Source code", SOURCE.to_string()), ("What is new", format!("{SOURCE}/releases")), ("License", format!("{SOURCE}/blob/master/LICENSE.txt"))]);
+        links(ui, &[("Support MendyCAD", crate::donate::URL.into()), ("Join Discord", crate::donate::DISCORD.into())]);
         ui.add(egui::Label::new(RichText::new("Copyright © mendylivium. Free software under the GNU General Public License, version 3. It comes without any warranty.").size(11.5).weak()).wrap());
         ui.add_space(10.0);
         ui.horizontal(|ui| {

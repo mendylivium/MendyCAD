@@ -4,8 +4,8 @@ use bevy_egui::egui::{self, Color32, FontId, RichText, Stroke, pos2, vec2};
 
 use crate::state::Cad;
 
-const URL: &str = "https://ko-fi.com/mendyliv";
-const DISCORD: &str = "https://discord.gg/XekzHcygUK";
+pub const URL: &str = "https://ko-fi.com/mendyliv";
+pub const DISCORD: &str = "https://discord.gg/XekzHcygUK";
 const BLUE: Color32 = Color32::from_rgb(41, 171, 224);
 const RED: Color32 = Color32::from_rgb(255, 94, 91);
 
