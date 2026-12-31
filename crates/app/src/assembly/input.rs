@@ -7,7 +7,7 @@ use mendy_document::{DQuat, DVec3};
 use super::moving::{How, drag_rule, hold_shift};
 use super::{Asm, Draft, Drag, pm_pick, show, with};
 use crate::state::{Cad, Sel};
-use crate::view::{ViewInfo, pick_part};
+use crate::view::{ViewInfo, pick_part, seg_dist};
 
 pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
     // Drawn moved as pieces, but no longer dragged (the drag ended some
@@ -96,7 +96,7 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         cad.hover = None;
         return;
     }
-    let hit = pick_part(cad, vi, cur, false);
+    let hit = system_at(asm, cad, vi, cur).or_else(|| pick_part(cad, vi, cur, false));
     cad.hover = hit;
     for (b, right) in [(MouseButton::Left, false), (MouseButton::Right, true)] {
         if buttons.just_pressed(b) {
@@ -104,6 +104,17 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
             asm.drag = Some(Drag::Press { at: cur, hit, right });
         }
     }
+}
+
+/// The coordinate system of a component whose arrows are under the cursor,
+/// while a mate asks for one. They are drawn over the model and picked first.
+pub(super) fn system_at(asm: &Asm, cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<Sel> {
+    if !cad.filter.takes_other() || asm.editing.is_some() {
+        return None;
+    }
+    let l = vi.scale as f64 * 40.0;
+    let near = |f: &mendy_document::Frame| [f.x, f.y, f.normal()].iter().map(|d| seg_dist(s, vi.to_screen_d(f.origin), vi.to_screen_d(f.origin + *d * l)).0).fold(f32::MAX, |a, b| a.min(b));
+    asm.systems(|_| false).into_iter().map(|(sel, f)| (sel, near(&f))).filter(|x| x.1 < 6.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
 }
 
 fn click(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, cur: Vec2, hit: Option<Sel>, additive: bool) {

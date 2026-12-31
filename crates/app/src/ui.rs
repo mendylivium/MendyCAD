@@ -55,7 +55,8 @@ fn set_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // Sheets are shown in the font they are printed in.
     fonts.font_data.insert("sheet".into(), std::sync::Arc::new(egui::FontData::from_static(mendy_document::text::DEFAULT_DATA)));
-    fonts.families.insert(egui::FontFamily::Name("sheet".into()), vec!["sheet".into()]);
+    fonts.families.insert(egui::FontFamily::Name("sheet".into()), ["sheet", "jp", "sc", "kr"].map(String::from).to_vec());
+    mendy_document::text::set_other_fonts(crate::lang::CJK.to_vec());
     if let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()).or_else(bundled) {
         fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
@@ -2432,7 +2433,7 @@ pub fn export_bodies_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) ->
 }
 
 /// A submenu in an egui menu and in the viewport's right-click popup alike.
-fn popup_submenu(ui: &mut egui::Ui, picture: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub fn popup_submenu(ui: &mut egui::Ui, picture: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     use egui::containers::menu::{SubMenuButton, is_in_menu};
     if is_in_menu(ui) {
         crate::icons::submenu(ui, picture, label, add);

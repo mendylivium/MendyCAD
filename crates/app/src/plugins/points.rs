@@ -209,11 +209,57 @@ fn open_place(vi: &ViewInfo, cur: Vec2, last: Option<DVec3>, square: bool) -> Op
     Some(DVec3::new(round(p.x, l.x, n.x), round(p.y, l.y, n.y), round(p.z, l.z, n.z)))
 }
 
+/// A point of a plan under the pointer, where nothing is before it: the end
+/// of a line or the middle of an arc, or else a point on a line.
+fn on_plan(cad: &Cad, vi: &ViewInfo, cur: Vec2) -> Option<Spot> {
+    let near = vi.reach.max(1.0);
+    let mut best: Option<(f32, Spot)> = None;
+    let mut take = |far: f32, at: DVec3, kind: &'static str, comp: u32| {
+        if best.as_ref().is_none_or(|b| far < b.0) {
+            best = Some((far, Spot { at, kind, direction: None, radius: None, comp: Some(comp), port: None }));
+        }
+    };
+    for (comp, pose, lines) in crate::assembly::plans(cad) {
+        for l in lines.iter().filter(|l| !l.letter) {
+            for p in [l.pts.first(), l.pts.last(), l.center.as_ref()].into_iter().flatten() {
+                let p = pose.point(*p);
+                let d = vi.to_screen_d(p).distance(cur);
+                if d < 9.0 * near {
+                    // Before any point on a line.
+                    take(d - 100.0, p, "vertex", comp);
+                }
+            }
+            for w in l.pts.windows(2) {
+                let (p, q) = (pose.point(w[0]), pose.point(w[1]));
+                let (a, b) = (vi.to_screen_d(p), vi.to_screen_d(q));
+                let t = ((cur - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+                let d = a.lerp(b, t).distance(cur);
+                if d < 5.0 * near {
+                    take(d, p.lerp(q, t as f64), "edge", comp);
+                }
+            }
+        }
+    }
+    let s = best?.1;
+    // Not through what stands in front of it.
+    let hidden = crate::view::pick_face(cad, vi, cur).is_some_and(|(_, t)| {
+        let (o, d) = vi.ray(cur);
+        let face = (o + d * t).as_dvec3();
+        (s.at - face).dot(d.as_dvec3()) > 1.0 + vi.px() * 4.0
+    });
+    (!hidden).then_some(s)
+}
+
 /// What a click here would pick.
 fn under(cad: &Cad, vi: &ViewInfo, cur: Vec2, last: Option<DVec3>, square: bool) -> Option<Spot> {
     // A port comes before what it is on.
     let port = ports(cad).into_iter().map(|s| (vi.to_screen_d(s.at).distance(cur), s)).filter(|x| x.0 < 13.0 * vi.reach.max(1.0)).min_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((_, s)) = port {
+        return Some(s);
+    }
+    // The ends, middles of arcs and lines of a plan (a DXF under the
+    // assembly) are there to be drawn to.
+    if let Some(s) = on_plan(cad, vi, cur) {
         return Some(s);
     }
     // What the points themselves make is not something to put them on: a

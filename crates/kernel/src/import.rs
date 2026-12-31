@@ -31,8 +31,12 @@ impl Watch {
     }
 }
 
-/// Faces and edges a body may have, so that it can still be worked with.
-pub const MOST: usize = 30_000;
+/// Faces a file may have, so that it can still be worked with: a browser has
+/// much less memory to give.
+pub const MOST: usize = if cfg!(target_arch = "wasm32") { 30_000 } else { 200_000 };
+
+/// Triangles a mesh may have: each becomes a face with edges of its own.
+const MOST_TRIANGLES: usize = 120_000;
 
 pub struct Imported {
     pub data: Blob,
@@ -140,8 +144,8 @@ fn pack(solids: Vec<Solid>) -> Result<Imported, String> {
 }
 
 fn from_mesh(m: &mesh::Mesh, fit: Option<f64>, w: &Watch) -> Result<Vec<Solid>, String> {
-    if m.triangles.len() > 4 * MOST {
-        return Err(format!("This mesh has {} triangles; up to {} can be opened. Reduce it first, for example in Blender or MeshLab.", m.triangles.len(), 4 * MOST));
+    if m.triangles.len() > MOST_TRIANGLES {
+        return Err(format!("This mesh has {} triangles; up to {} can be opened. Reduce it first, for example in Blender or MeshLab.", m.triangles.len(), MOST_TRIANGLES));
     }
     // Pieces that share edges, each a body of its own.
     let edge = |a: u32, b: u32| (a.min(b), a.max(b));

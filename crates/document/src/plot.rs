@@ -50,7 +50,7 @@ fn letters(text: &str, height: f64) -> Vec<Vec<DVec2>> {
     t.resolved = text.to_string();
     t.height = height;
     t.align = TextAlign::Left;
-    crate::text::outlines(&t, DVec2::ZERO)
+    crate::text::on_sheet(&t)
 }
 
 pub fn text_width(text: &str, height: f64) -> f64 {

@@ -39,11 +39,14 @@ pub struct SketchText {
     pub spacing_pct: f64,
     /// Mirrored, for stamps and molds.
     pub mirrored: bool,
+    /// Words to be read (those of a DXF), not a shape to extrude or cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub words: bool,
 }
 
 impl SketchText {
     pub fn new(anchor: EntityId) -> Self {
-        SketchText { anchor, text: "Text".into(), resolved: "Text".into(), font: DEFAULT_FONT.into(), height: 10.0, align: TextAlign::Left, angle_deg: 0.0, width_pct: 100.0, spacing_pct: 100.0, mirrored: false }
+        SketchText { anchor, text: "Text".into(), resolved: "Text".into(), font: DEFAULT_FONT.into(), height: 10.0, align: TextAlign::Left, angle_deg: 0.0, width_pct: 100.0, spacing_pct: 100.0, mirrored: false, words: false }
     }
 }
 
@@ -210,24 +213,74 @@ impl ttf_parser::OutlineBuilder for Pen {
     }
 }
 
+/// Fonts asked for characters that the one in use does not have.
+static OTHERS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
+
+/// Gives the fonts for characters the built-in one lacks (Chinese, Japanese,
+/// Korean), the first that has a character draws it. Once, at the start.
+pub fn set_other_fonts(list: Vec<&'static [u8]>) {
+    let _ = OTHERS.set(list);
+}
+
+/// If a font can draw a character.
+pub fn has_letter(font: &[u8], c: char) -> bool {
+    ttf_parser::Face::parse(font, 0).is_ok_and(|f| f.glyph_index(c).is_some())
+}
+
+/// The faces of a text: its own first, then those of [`set_other_fonts`]
+/// if some character needs them. With each, how many units of the first one
+/// a unit of it is.
+fn faces<'a>(data: &'a [u8], text: &str) -> Vec<(ttf_parser::Face<'a>, f64)> {
+    let Ok(own) = ttf_parser::Face::parse(data, 0) else { return vec![] };
+    let em = own.units_per_em() as f64;
+    let lacks = text.chars().any(|c| !c.is_control() && own.glyph_index(c).is_none());
+    let mut out = vec![(own, 1.0)];
+    if lacks {
+        let others = OTHERS.get().into_iter().flatten().filter_map(|d| ttf_parser::Face::parse(d, 0).ok());
+        out.extend(others.map(|f| {
+            let k = em / f.units_per_em() as f64;
+            (f, k)
+        }));
+    }
+    out
+}
+
+/// Who draws a character. One that nobody knows shows as the "missing
+/// glyph" box of the first.
+fn glyph(faces: &[(ttf_parser::Face, f64)], c: char) -> (usize, ttf_parser::GlyphId) {
+    faces.iter().enumerate().find_map(|(i, f)| Some((i, f.0.glyph_index(c)?))).unwrap_or((0, ttf_parser::GlyphId(0)))
+}
+
 /// Width of one line in the built-in font, for capitals `height` high.
 pub fn advance(text: &str, height: f64) -> f64 {
     let data = font_data(DEFAULT_FONT);
-    let Ok(face) = ttf_parser::Face::parse(&data, 0) else { return 0.0 };
+    let faces = faces(&data, text);
+    let Some((face, _)) = faces.first() else { return 0.0 };
     let em = face.units_per_em() as f64;
     let cap = face.capital_height().map(|c| c as f64).filter(|c| *c > 0.0).unwrap_or(em * 0.7);
-    text.chars().map(|c| face.glyph_hor_advance(face.glyph_index(c).unwrap_or(ttf_parser::GlyphId(0))).unwrap_or(0) as f64).sum::<f64>() * height / cap
+    let wide = |c: char| {
+        let (i, id) = glyph(&faces, c);
+        faces[i].0.glyph_hor_advance(id).unwrap_or(0) as f64 * faces[i].1
+    };
+    text.chars().map(wide).sum::<f64>() * height / cap
 }
 
 /// Closed polygons of a text placed at `at`.
 pub fn outlines(t: &SketchText, at: DVec2) -> Vec<Vec<DVec2>> {
-    contours_in(&font_data(&t.font), t, at).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
+    contours_in(&font_data(&t.font), t, at, false).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
+}
+
+/// The letters of a text on a drawing sheet: also those of
+/// [`set_other_fonts`]. (Text of a sketch is only of the font chosen: it is
+/// a shape, which must be the same everywhere.)
+pub fn on_sheet(t: &SketchText) -> Vec<Vec<DVec2>> {
+    contours_in(&font_data(&t.font), t, DVec2::ZERO, true).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
 }
 
 /// Closed contours of a text placed at `at`, counterclockwise. With each
 /// point, whether the piece from the point before to it is part of a curve.
 pub fn contours(t: &SketchText, at: DVec2) -> Vec<Vec<(DVec2, bool)>> {
-    contours_in(&font_data(&t.font), t, at)
+    contours_in(&font_data(&t.font), t, at, false)
 }
 
 /// `text` in a font, capitals 1 high, for showing what the font looks like.
@@ -246,11 +299,12 @@ pub fn sample(font: &str, text: &str) -> Vec<Vec<DVec2>> {
     t.text = text.to_string();
     t.resolved = text.to_string();
     t.height = 1.0;
-    contours_in(&data, &t, DVec2::ZERO).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
+    contours_in(&data, &t, DVec2::ZERO, false).into_iter().map(|c| c.into_iter().map(|p| p.0).collect()).collect()
 }
 
-fn contours_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<(DVec2, bool)>> {
-    let Ok(face) = ttf_parser::Face::parse(data, 0) else { return vec![] };
+fn contours_in(data: &[u8], t: &SketchText, at: DVec2, others: bool) -> Vec<Vec<(DVec2, bool)>> {
+    let faces = faces(data, if others { &t.resolved } else { "" });
+    let Some((face, _)) = faces.first() else { return vec![] };
     let em = face.units_per_em() as f64;
     let cap = face.capital_height().map(|c| c as f64).filter(|c| *c > 0.0).unwrap_or(em * 0.7);
     let k = t.height / cap;
@@ -260,15 +314,15 @@ fn contours_in(data: &[u8], t: &SketchText, at: DVec2) -> Vec<Vec<(DVec2, bool)>
         let mut x = 0.0;
         let mut glyphs: Vec<Vec<(DVec2, bool)>> = vec![];
         for ch in line.chars() {
-            // Unknown characters show the font's "missing glyph" box.
-            let id = face.glyph_index(ch).unwrap_or(ttf_parser::GlyphId(0));
-            let mut pen = Pen { done: vec![], cur: vec![], tol: em * 0.002 };
+            let (i, id) = glyph(&faces, ch);
+            let (face, unit) = &faces[i];
+            let mut pen = Pen { done: vec![], cur: vec![], tol: em * 0.002 / unit };
             face.outline_glyph(id, &mut pen);
             pen.finish();
             for c in pen.done {
-                glyphs.push(c.into_iter().map(|(p, curved)| (DVec2::new(x + p.x, p.y), curved)).collect());
+                glyphs.push(c.into_iter().map(|(p, curved)| (DVec2::new(x + p.x * unit, p.y * unit), curved)).collect());
             }
-            x += face.glyph_hor_advance(id).unwrap_or(0) as f64 * t.spacing_pct / 100.0;
+            x += face.glyph_hor_advance(id).unwrap_or(0) as f64 * unit * t.spacing_pct / 100.0;
         }
         let shift = match t.align {
             TextAlign::Left => 0.0,
@@ -420,7 +474,7 @@ impl Sketch {
     /// face for each of those is slow to build and to show.
     pub fn text_loops(&self) -> Vec<Loop> {
         let mut out = vec![];
-        for (_, t) in self.live_texts() {
+        for (_, t) in self.live_texts().filter(|(_, t)| !t.words) {
             let mut turned = t.clone();
             turned.angle_deg = self.text_angle(t);
             for c in contours(&turned, self.p(self.text_point(t))) {

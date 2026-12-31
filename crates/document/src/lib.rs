@@ -15,6 +15,7 @@ pub mod hardware;
 pub mod import;
 pub mod looks;
 pub mod motion;
+pub mod plan;
 pub mod planes;
 pub mod plot;
 pub mod plugin;

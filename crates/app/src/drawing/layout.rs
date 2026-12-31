@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use mendy_document::drawing::*;
 use mendy_document::equation::DimKey;
+use crate::drawing::words;
 use mendy_document::plot::{self, BLACK, Dash, Prim, Rgb, text_width};
 use mendy_document::sketch::Sketch;
 use mendy_document::*;
@@ -16,6 +17,8 @@ const THICK: f64 = 0.35;
 const WHITE: Rgb = [255, 255, 255];
 /// Annotations whose edge is gone.
 const DANGLING: Rgb = [150, 120, 0];
+/// The plan of a building, under what is drawn on it.
+const PLAN: Rgb = [130, 134, 142];
 
 /// What a line on the sheet belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,6 +56,11 @@ pub struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
+    /// A word of the program, in the language of the drawing.
+    fn say(&self, word: &str) -> String {
+        words::say(&self.d.language, word)
+    }
+
     /// What the view `w` shows: the drawing's own model, or another one.
     pub fn of(&self, w: &View) -> Source<'a> {
         match self.models.get(&w.model) {
@@ -127,9 +135,10 @@ pub fn fmt(x: f64, decimals: u32) -> String {
     if s == "-0" { "0".into() } else { s }
 }
 
-/// The standard note names the units of the part, whatever they are by now.
-fn unit_note(s: &str) -> String {
-    s.replace("DIMENSIONS ARE IN MILLIMETERS", &format!("DIMENSIONS ARE IN {}", crate::units::now().length.name().to_uppercase()))
+/// The notes of the title block, in the language of the drawing and with
+/// the units of the part, whatever they are by now.
+fn notes(s: &Source, text: &str) -> String {
+    words::notes(&s.d.language, text, &crate::units::now().length.name().to_uppercase())
 }
 
 /// A length, in the units of the part.
@@ -319,8 +328,8 @@ pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
         "Date" => t.date.clone(),
         "Material" | "SW-Material" => or(&t.material, s.doc.material.clone().unwrap_or_default()),
         "Finish" => t.finish.clone(),
-        "Notes" => unit_note(&t.notes),
-        "Tolerances" => t.tolerances.clone(),
+        "Notes" => notes(s, &t.notes),
+        "Tolerances" => notes(s, &t.tolerances),
         "SW-Mass" => if s.mass > 0.0 { crate::units::now().mass(s.mass) } else { String::new() },
         "SW-Sheet Scale" => scale_text(sheet.ratio()),
         "SW-Sheet Format Size" => sheet.paper.label().split(' ').next().unwrap_or("").into(),
@@ -329,8 +338,8 @@ pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
         "SW-Total Sheets" => s.d.sheets.len().to_string(),
         "SW-File Name" => s.d.name.clone(),
         "SW-Model Name" => s.doc.name.clone(),
-        "SW-Projection" => if sheet.third_angle { "THIRD ANGLE" } else { "FIRST ANGLE" }.into(),
-        "SW-Units" => crate::units::now().length.name().to_uppercase(),
+        "SW-Projection" => s.say(if sheet.third_angle { "THIRD ANGLE" } else { "FIRST ANGLE" }),
+        "SW-Units" => s.say(&crate::units::now().length.name().to_uppercase()),
         "SW-Configuration Name" => s.doc.config_name().to_string(),
         // The part's own custom properties ($PRP:"Vendor").
         other => return s.doc.prop(other),
@@ -431,6 +440,36 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
     }
     let hatch = w.hatch.unwrap_or_else(|| Hatch::of_material(s.doc.material.as_deref()));
     hatching(&mut p, w, k, &shown.p.caps, None, hatch);
+    // The plan under an assembly, lighter than what stands on it.
+    if let (true, Some(a)) = (w.plan && w.model == 0, s.asm) {
+        p.color = PLAN;
+        for (_, pose, lines) in mendy_document::plan::of(a) {
+            for l in lines.iter() {
+                let (flat, dashed): (Vec<DVec2>, bool) = (l.pts.iter().map(|q| w.flat(pose.point(*q))).collect(), l.dashed);
+                for l in clipped(&flat, w) {
+                    p.path(l.into_iter().map(to).collect(), 0.13, if dashed { Dash::Hidden } else { Dash::Solid });
+                }
+            }
+        }
+        p.color = BLACK;
+    }
+    if w.model == 0 {
+        for l in super::groups::labels(s, sheet, w, s.d.text * 0.8) {
+            let h = s.d.text * 0.8;
+            if let Some((a, b)) = l.leader {
+                p.line(a, b);
+            }
+            if let Some((a, b)) = l.arrow {
+                let d = (b - a).normalize_or(DVec2::X);
+                p.line(a, b);
+                p.solid(vec![b + d * 1.2, b - d * 1.2 + d.perp() * 0.5, b - d * 1.2 - d.perp() * 0.5]);
+            }
+            if !l.text.is_empty() {
+                let d = DVec2::from_angle(l.angle);
+                p.out.prims.push((p.owner, Prim::Text { at: l.at - d.perp() * h / 2.0, height: h, text: l.text, angle: l.angle, align: 0.5, color: BLACK }));
+            }
+        }
+    }
     // The edge of a detail or a crop, and of breaks.
     if let Some(r) = window(w) {
         p.circle(to(r.center), r.radius * k);
@@ -454,8 +493,8 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
     let (a, b) = bounds(sheet, w, shown);
     let th = s.d.text * 1.2;
     let title = match &w.kind {
-        ViewKind::Section { label, .. } => Some(format!("SECTION {label}-{label}")),
-        ViewKind::Detail { label, .. } => Some(format!("DETAIL {label}")),
+        ViewKind::Section { label, .. } => Some(format!("{} {label}-{label}", s.say("SECTION"))),
+        ViewKind::Detail { label, .. } => Some(format!("{} {label}", s.say("DETAIL"))),
         _ => None,
     };
     let mut y = a.y - th - 1.5;
@@ -464,7 +503,7 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
         y -= th * 1.6;
     }
     if (k - sheet.ratio()).abs() > 1e-9 {
-        p.text(v((a.x + b.x) / 2.0, y), th * 0.8, &format!("SCALE {}", scale_text(k)), 0.5);
+        p.text(v((a.x + b.x) / 2.0, y), th * 0.8, &format!("{} {}", s.say("SCALE"), scale_text(k)), 0.5);
     }
     // What was made from this view.
     for c in sheet.views.iter().filter(|c| c.parent == Some(w.id)) {
@@ -609,7 +648,10 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
                 // What is empty must still be there to be taken hold of.
                 Some(if t.is_empty() && s.format { format!("{{{n}}}") } else { t })
             };
-            let (lo, hi) = paragraph(&mut p, place, h, &expand(text, &get), *look);
+            // The program's own words; a note of the sheet stays as typed.
+            let own = i.id == u32::MAX || sheet.format.iter().flatten().any(|f| f.id == i.id);
+            let text = if own { words::label(&s.d.language, text) } else { text.clone() };
+            let (lo, hi) = paragraph(&mut p, place, h, &expand(&text, &get), *look);
             p.grab(lo, hi);
             if let Some(q) = to.as_ref().and_then(aim) {
                 leader(&mut p, lo, hi, h, q);
@@ -749,8 +791,9 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             for (n, it) in crate::weld_ui::cut_list_of(s.doc, s.out).iter().enumerate() {
                 rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), it.length_text()]);
             }
-            table(&mut p, i.pos, th * 0.85, &rows);
+            table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows));
         }
+        Kind::GroupTable { group } => table(&mut p, i.pos, th * 0.85, &group_rows(s, group)),
         Kind::BodyTable => table(&mut p, i.pos, th * 0.85, &body_rows(s)),
         Kind::Line { pts, style } => {
             let (width, dash) = match style {
@@ -780,7 +823,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
         Kind::RevisionTable => {
             let mut rows = vec![["REV".to_string(), "DESCRIPTION".into(), "DATE".into(), "BY".into()]];
             rows.extend(sheet.revisions.iter().map(|r| [r.rev.clone(), r.text.clone(), r.date.clone(), r.by.clone()]));
-            table(&mut p, i.pos, th * 0.85, &rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>());
+            table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows.iter().map(|r| r.to_vec()).collect()));
         }
     }
 }
@@ -829,6 +872,30 @@ pub fn bodies(s: &Source) -> Vec<(usize, usize)> {
         match out.iter_mut().find(|o| (s.out.bodies[o.0].volume - b.volume).abs() < 1e-6 * b.volume.abs().max(1e-9)) {
             Some(o) => o.1 += 1,
             None => out.push((i, 1)),
+        }
+    }
+    out
+}
+
+/// The parts one group of the assembly has: the number of each in the Bill
+/// of Materials of the whole, a body of it in the group, and how many.
+pub fn bodies_in(s: &Source, only: Option<&str>) -> Vec<(usize, usize, usize)> {
+    let all = bodies(s);
+    let (Some(name), Some(asm)) = (only, s.asm) else { return all.into_iter().enumerate().map(|(n, (b, c))| (n + 1, b, c)).collect() };
+    let inside = super::groups::members(asm, s.out, name);
+    let mut out = vec![];
+    for (n, (b, _)) in all.into_iter().enumerate() {
+        let part = s.out.labels[b].part;
+        let mut comps: Vec<u32> = vec![];
+        let mut first = None;
+        for (i, l) in s.out.labels.iter().enumerate().filter(|(i, l)| inside[*i] && l.part == part) {
+            first.get_or_insert(i);
+            if !comps.contains(&l.comp) {
+                comps.push(l.comp);
+            }
+        }
+        if let Some(i) = first {
+            out.push((n + 1, i, comps.len()));
         }
     }
     out
@@ -1779,6 +1846,10 @@ fn spread(out: &mut [(DimKey, DVec2)], middle: DVec2, k: f64) {
 /// What a hole is, going by its faces: diameter, depth, through or not, and
 /// how many like it there are in this view.
 fn hole_text(s: &Source, a: &At, to: &Anchor) -> String {
+    words::hole(&s.d.language, &english_hole(s, a, to))
+}
+
+fn english_hole(s: &Source, a: &At, to: &Anchor) -> String {
     let Some((center, r, _)) = circle_of(a.w, a.p, to) else { return "?".into() };
     if let Some(t) = wizard_text(s, a, center, r) {
         return t;
@@ -1908,7 +1979,7 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
     let all = list.clone();
     list.retain(|c| !all.iter().any(|d| d.0.distance(c.0) < 1e-4 && d.1 < c.1 - 1e-4));
     list.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.x.total_cmp(&y.0.x)).then(x.0.y.total_cmp(&y.0.y)));
-    let mut rows = vec![vec!["TAG".to_string(), "X LOC".into(), "Y LOC".into(), "SIZE".into()]];
+    let mut rows = vec![vec!["TAG".to_string(), "X LOC".into(), "Y LOC".into(), "HOLE SIZE".into()]];
     let (mut letter, mut n, mut last) = (0u8, 0, f64::NAN);
     let th = s.d.text;
     for (c, r) in &list {
@@ -1929,20 +2000,42 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
         p.arrow(q + d * 10.0, d);
         p.text(q + d * 12.0 - v(0.0, th * 0.4), th * 0.8, t, 0.5);
     }
+    let mut rows = words::head(&s.d.language, rows);
+    if rows[0][3] == "HOLE SIZE" {
+        rows[0][3] = "SIZE".into();
+    }
     table(p, i.pos, th * 0.85, &rows);
 }
 
 /// `at`: the upper left corner.
-/// The rows of the Bill of Materials (an assembly) or of the bodies (a part).
+/// The rows of the Bill of Materials (an assembly) or of the bodies (a
+/// part), in the language of the drawing.
 pub fn body_rows(s: &Source) -> Vec<Vec<String>> {
-    if !s.out.labels.is_empty() {
-        let mut rows = vec![["ITEM NO.", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY."].map(String::from).to_vec()];
-        for (n, (b, count)) in bodies(s).into_iter().enumerate() {
+    words::head(&s.d.language, english_rows(s))
+}
+
+/// The Bill of Materials of one group.
+pub fn group_rows(s: &Source, group: &str) -> Vec<Vec<String>> {
+    words::head(&s.d.language, parts_rows(s, Some(group)))
+}
+
+fn parts_rows(s: &Source, only: Option<&str>) -> Vec<Vec<String>> {
+    let mut rows = vec![["ITEM NO.", "PART NUMBER", "DESCRIPTION", "MATERIAL", "QTY."].map(String::from).to_vec()];
+    for (n, b, count) in bodies_in(s, only) {
             let Some(l) = s.out.labels.get(b) else { continue };
-            let (number, description, material) = bom_row(s, l);
-            rows.push(vec![(n + 1).to_string(), number, description, material, count.to_string()]);
-        }
-        return rows;
+            let (number, mut description, material) = bom_row(s, l);
+            // Hardware has names of the program.
+            if s.asm.and_then(|a| a.slot(l.part)).is_some_and(|x| x.hardware.is_some()) {
+                description = s.say(&description);
+            }
+            rows.push(vec![n.to_string(), number, description, material, count.to_string()]);
+    }
+    rows
+}
+
+fn english_rows(s: &Source) -> Vec<Vec<String>> {
+    if !s.out.labels.is_empty() {
+        return parts_rows(s, None);
     }
     {
         let mut rows = vec![["ITEM", "NAME", "QTY", "MATERIAL", "MASS (g)"].map(String::from).to_vec()];

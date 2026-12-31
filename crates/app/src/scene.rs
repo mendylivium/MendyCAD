@@ -41,6 +41,8 @@ pub struct Dims;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct BehindDashed;
 
+pub mod pieces;
+
 #[derive(Component)]
 pub struct BodyMesh;
 #[derive(Component)]
@@ -79,6 +81,8 @@ pub struct MovingPiece(usize);
 #[derive(Resource, Default)]
 pub struct SceneCache {
     body_version: u64,
+    /// The components are drawn each by itself (`pieces`), and the body is empty.
+    pieces: bool,
     preview_version: u64,
     highlight_key: u64,
     planes_key: String,
@@ -299,7 +303,8 @@ pub fn sync_moving(
             let at = place(&mc.delta);
             let v0 = mc.verts.start as u32;
             let tris: Vec<usize> = mc.tris.clone().filter(|t| !out.faces.get(out.mesh.tri_face[*t]).is_some_and(|f| cad.body_hidden(f.solid))).filter(|t| out.mesh.indices[t * 3..t * 3 + 3].iter().all(|i| mc.verts.contains(&(*i as usize)))).collect();
-            if let (false, Some(material)) = (tris.is_empty(), &material) {
+            // (Drawn as pieces already, they are moved as they are.)
+            if let (false, Some(material)) = (tris.is_empty() || cache.pieces, &material) {
                 let sub = RenderMesh {
                     positions: out.mesh.positions[mc.verts.clone()].to_vec(),
                     normals: out.mesh.normals[mc.verts.clone()].to_vec(),
@@ -456,6 +461,26 @@ fn rgba(c: Color, a: f32) -> [f32; 4] {
     [l.red, l.green, l.blue, a]
 }
 
+/// Another number whenever the faces of the model are to be drawn anew.
+fn body_version(cad: &Cad) -> u64 {
+    (cad.sim.version << 32).wrapping_add(cad.cam.version << 40).wrapping_add((cad.cam.showing() as u64) << 1).wrapping_add(cad.sim.showing() as u64).wrapping_add(cad.shape_version.wrapping_mul(1 << 24)).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64)
+}
+
+/// Whether a face is drawn with the model: not of a hidden or a transparent
+/// body, nor one that has an appearance of its own over it.
+fn faces_shown(cad: &Cad, face: usize) -> bool {
+    !cad.out.faces.get(face).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid)) && !crate::looks::covered(cad, face)
+}
+
+/// These triangles alone, each in its color.
+fn shown_colored(m: &RenderMesh, tris: &[usize], colors: &[[f32; 4]]) -> Mesh {
+    indexed_colored(m, Some(tris), colors).unwrap_or_else(|| {
+        let mut mesh = to_bevy_mesh(m, Some(tris), None);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| [colors[*t]; 3]).collect::<Vec<[f32; 4]>>());
+        mesh
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sync_meshes(
     cad: Res<Cad>,
@@ -469,7 +494,7 @@ pub fn sync_meshes(
     ghost: Query<&Mesh3d, (With<SeeThroughMesh>, Without<BodyMesh>, Without<PreviewMesh>, Without<HighlightMesh>, Without<PlanesMesh>)>,
 ) {
     if let Ok((h, mut vis)) = body.single_mut() {
-        let version = (cad.sim.version << 32).wrapping_add(cad.cam.version << 40).wrapping_add((cad.cam.showing() as u64) << 1).wrapping_add(cad.sim.showing() as u64).wrapping_add(cad.shape_version.wrapping_mul(1 << 24)).wrapping_add(cad.eval.version).wrapping_add(cad.looks.stamp << 48).wrapping_add(matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) as u64);
+        let version = body_version(&cad);
         if cache.body_version != version {
             cache.body_version = version;
             if let Some(mut m) = meshes.get_mut(&h.0) {
@@ -478,23 +503,19 @@ pub fn sync_meshes(
                 let see = cad.see_through.contains(&true);
                 let shown: Option<Vec<usize>> = (some || cad.hidden.contains(&true) || see).then(|| {
                     let faces = &cad.out.mesh.tri_face;
-                    (0..faces.len()).filter(|t| !cad.out.faces.get(faces[*t]).is_some_and(|f| cad.body_hidden(f.solid) || cad.body_see_through(f.solid)) && !crate::looks::covered(&cad, faces[*t])).collect()
+                    (0..faces.len()).filter(|t| faces_shown(&cad, faces[*t])).collect()
                 });
                 let colors = if cad.eval.tri_colors.is_empty() { &cad.tint } else { &cad.eval.tri_colors };
-                *m = non_empty(if let Some(found) = crate::cam::model(&cad).or_else(|| crate::sim::model(&cad)) {
+                *m = non_empty(if cache.pieces {
+                    to_bevy_mesh(&RenderMesh::default(), None, None)
+                } else if let Some(found) = crate::cam::model(&cad).or_else(|| crate::sim::model(&cad)) {
                     found
                 } else if let Some(s) = &cad.eval.section {
                     colored(&s.cut.mesh, &s.colors)
                 } else if !colors.is_empty() && colors.len() == cad.out.mesh.tri_face.len() {
-                    match indexed_colored(&cad.out.mesh, shown.as_deref(), colors) {
-                        Some(mesh) => mesh,
-                        None => {
-                            let all: Vec<usize> = (0..colors.len()).collect();
-                            let tris = shown.unwrap_or(all);
-                            let mut mesh = to_bevy_mesh(&cad.out.mesh, Some(&tris), None);
-                            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, tris.iter().flat_map(|t| [colors[*t]; 3]).collect::<Vec<[f32; 4]>>());
-                            mesh
-                        }
+                    match &shown {
+                        Some(tris) => shown_colored(&cad.out.mesh, tris, colors),
+                        None => colored(&cad.out.mesh, colors),
                     }
                 } else {
                     to_bevy_mesh(&cad.out.mesh, shown.as_deref(), None)
@@ -524,7 +545,7 @@ pub fn sync_meshes(
         }
         let shown = matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some() || cad.sim.showing() || cad.cam.showing();
         // Components being dragged are drawn as pieces (`sync_moving`).
-        let want = if shown && cad.moving.is_none() { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if shown && cad.moving.is_none() && !cache.pieces { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
@@ -933,11 +954,11 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         ov.line(p - Vec3::Z * w, p + Vec3::Z * w, c);
         ov.sphere(p, vi.scale * 2.0, c);
     }
-    for (id, f) in &cad.out.triads {
-        let s = Sel::Feature(*id);
-        if !cad.doc.visible(*id) && !cad.is_selected(s) && cad.hover != Some(s) {
-            continue;
-        }
+    let mut systems: Vec<(Sel, mendy_document::Frame)> = cad.out.triads.iter().map(|(id, f)| (*id, Sel::Feature(*id), *f)).filter(|(id, s, _)| cad.doc.visible(*id) || cad.is_selected(*s) || cad.hover == Some(*s)).map(|(_, s, f)| (s, f)).collect();
+    if let Some(a) = cad.asm.as_ref().filter(|a| a.editing.is_none()) {
+        systems.extend(a.systems(|s| cad.is_selected(s) || cad.hover == Some(s)));
+    }
+    for (s, f) in systems {
         let (o, l) = (f.origin.as_vec3(), vi.scale * 40.0);
         for (d, c) in [(f.x, Color::srgb(0.85, 0.15, 0.15)), (f.y, Color::srgb(0.15, 0.6, 0.2)), (f.normal(), Color::srgb(0.15, 0.3, 0.9))] {
             let c = shade(s, c);
@@ -1036,6 +1057,25 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         let oc = if cad.hover == Some(Sel::Origin) { crate::prefs::hover() } else { Color::srgb(0.3, 0.35, 0.6) };
         for d in [Vec3::X, Vec3::Y, Vec3::Z] {
             solid_arrow(&mut ov, Vec3::ZERO, d * l, l * 0.25, oc, &vi);
+        }
+    }
+
+    // The plans of an assembly (a DXF of a building): under what is on them.
+    for (comp, pose, lines) in crate::assembly::plans(&cad) {
+        let c = if cad.is_selected(Sel::Comp(comp)) {
+            crate::prefs::select()
+        } else if cad.hover == Some(Sel::Comp(comp)) {
+            crate::prefs::hover()
+        } else {
+            IDLE
+        };
+        for l in lines.iter() {
+            let pts = l.pts.iter().map(|p| pose.point(*p).as_vec3());
+            if l.dashed {
+                dash.linestrip(pts, c);
+            } else {
+                g.linestrip(pts, c);
+            }
         }
     }
 

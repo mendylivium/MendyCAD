@@ -161,3 +161,36 @@ fn step_colors_are_kept() {
     let i = import::read("step", &painted(&[(&bodies[0], RED), (&bodies[1], BLUE), (&faces[2], BLUE)])).unwrap();
     assert_eq!(i.color, Some(BLUE));
 }
+
+/// A machine of many bodies: MENDY_FACES=46000 for another size.
+/// `cargo test -p mendy-kernel --test all -- --ignored --nocapture large_step`
+#[cfg(not(feature = "own"))]
+#[test]
+#[ignore]
+fn a_large_step_file() {
+    let faces: usize = std::env::var("MENDY_FACES").ok().and_then(|v| v.parse().ok()).unwrap_or(46_000);
+    let used = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM"))?.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1e6;
+    let cube = cadrum::Solid::cube(cadrum::DVec3::ZERO, cadrum::DVec3::new(20., 12., 8.));
+    let block = cube.fillet_edges(1.5, cube.iter_edge()).unwrap();
+    let (each, n) = (block.iter_face().count(), faces / block.iter_face().count());
+    let mut step = vec![];
+    {
+        let all: Vec<cadrum::Solid> = (0..n).map(|i| {
+            let at = cadrum::DVec3::new((i % 50) as f64 * 25., (i / 50 % 50) as f64 * 15., (i / 2500) as f64 * 10.);
+            let c = ["#8899aa", "#aa8866", "#66aa88"][i % 3];
+            block.clone().translate(at).color(c)
+        }).collect();
+        cadrum::Solid::write_step(&all, &mut step).unwrap();
+    }
+    println!("{n} bodies of {each} faces, {:.1} MB of STEP, {:.2} GB used", step.len() as f64 / 1e6, used());
+    let t = std::time::Instant::now();
+    let read = import::read("step", &step).unwrap();
+    println!("read: {:.1} s, {:.2} GB at most", t.elapsed().as_secs_f64(), used());
+    assert_eq!((read.bodies, read.faces), (n, n * each));
+    let d = part(read.data);
+    let mut k = Kernel::new();
+    let t = std::time::Instant::now();
+    let out = k.rebuild(&d, None);
+    println!("shown: {:.1} s, {} triangles, {:.2} GB at most", t.elapsed().as_secs_f64(), out.mesh.indices.len() / 3, used());
+    assert!(out.errors.is_empty() && out.solid_count == n, "{:?}", out.errors);
+}

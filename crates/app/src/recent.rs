@@ -485,6 +485,15 @@ pub fn draw(cad: &Cad, shot: &Shot, w: usize, h: usize, on: &[crate::state::Sel]
             (lo, hi) = (lo.min(p), hi.max(p));
         }
     }
+    // The plans of an assembly belong to the whole of it.
+    let plans = if shot.alone { vec![] } else { crate::assembly::plans(cad) };
+    let whole = shot.area.is_none() && wanted.is_none();
+    for (_, pose, lines) in plans.iter().filter(|_| whole) {
+        for p in lines.iter().flat_map(|l| &l.pts) {
+            let p = rot * pose.point(*p).as_vec3();
+            (lo, hi) = (lo.min(p), hi.max(p));
+        }
+    }
     if !lo.is_finite() || !hi.is_finite() {
         return c.finish();
     }
@@ -525,6 +534,14 @@ pub fn draw(cad: &Cad, shot: &Shot, w: usize, h: usize, on: &[crate::state::Sel]
             let color = cad.spring_colors.get(t[0] as usize).map_or(steel, |c| [c[0], c[1], c[2]]);
             let light = [0, 1, 2].map(|i| 0.62 + 0.5 * (rot * Vec3::from(s.normals[t[i] as usize])).dot(sun).abs());
             c.triangle([0, 1, 2].map(|i| put(rot * Vec3::from(s.positions[t[i] as usize]))), light, color, 1.0);
+        }
+    }
+    for (_, pose, lines) in &plans {
+        for l in lines.iter() {
+            let pts: Vec<Vec3> = l.pts.iter().map(|p| put(rot * pose.point(*p).as_vec3())).collect();
+            for w in pts.windows(2) {
+                c.line(w[0], w[1], 1.6, 0.5, [0.45, 0.45, 0.47]);
+            }
         }
     }
     // Bodies seen through: over the rest, the farthest first.

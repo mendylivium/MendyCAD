@@ -635,7 +635,16 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
     let name = a["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or("name is missing.")?;
     let steps = a["steps"].as_array().filter(|s| !s.is_empty()).ok_or("steps are missing: the modelling commands that make its part.")?;
     let ports = if a["ports"].is_null() { vec![] } else { ports_of(&a["ports"])? };
+    let run = match a["run"].as_array() {
+        Some(r) if r.len() == 2 => {
+            let p = |i: usize| vector(&json!({ "at": r[i] }), "at");
+            p(0)?.zip(p(1)?)
+        }
+        Some(_) => return Err("run is two points: [[x, y, z], [x, y, z]].".into()),
+        None => None,
+    };
     let recipe = if ports.is_empty() { fingerprint(&format!("{name}\n{}\n{}", a["steps"], a["data"])) } else { fingerprint(&format!("{name}\n{}\n{}\n{}", a["steps"], a["data"], a["ports"])) };
+    let recipe = if a["run"].is_null() && a["properties"].is_null() { recipe } else { fingerprint(&format!("{recipe}\n{}\n{}", a["run"], a["properties"])) };
     let (at, turn) = (vector(a, "position")?, turn(a)?);
     // Of this component alone: its part, one article, stays as it is.
     let color = vector(a, "color")?.map(|c| c.to_array().map(|v| v.clamp(0.0, 1.0) as f32));
@@ -652,6 +661,10 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
                     let mut doc = super::build_now(name.to_string(), steps.clone())?;
                     doc.units = asm.units;
                     doc.ports.extend(ports);
+                    doc.run = run;
+                    for (k, v) in a["properties"].as_object().into_iter().flatten() {
+                        doc.set_prop(k, v.as_str().ok_or("properties are texts, by name.")?);
+                    }
                     if !a["data"].is_null() {
                         doc.plugin_data.insert(by.plugin.to_string(), a["data"].clone());
                     }
@@ -684,6 +697,9 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
         c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
         c.fixed = a["fixed"].as_bool().unwrap_or(c.fixed);
         c.hidden = a["hidden"].as_bool().unwrap_or(c.hidden);
+        if let Some(g) = a["group"].as_str() {
+            c.group = Some(g.trim().to_string()).filter(|g| !g.is_empty());
+        }
         if color != c.tag.as_ref().and_then(|t| t.color) || old.is_none() && color.is_some() {
             c.look = color.map(|k| Box::new(crate::looks::plain(k)));
         }

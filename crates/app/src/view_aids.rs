@@ -240,8 +240,9 @@ pub fn view_cube(ctx: &egui::Context, vp: egui::Rect, vi: &ViewInfo, cad: &mut C
         // Where an edge is hidden, or the part past the cube goes away, it is
         // drawn first, and the cube covers it where it is in front.
         let axes = [(Vec3::X, Color32::from_rgb(220, 40, 40), "X"), (Vec3::Y, Color32::from_rgb(40, 170, 40), "Y"), (Vec3::Z, Color32::from_rgb(40, 80, 230), "Z")];
-        // (The middle of the cut edges.)
-        let corner = Vec3::splat(-(1.0 + FLAT) / 2.0);
+        // (Where the corner would be without its cut, and a little out, so
+        // that they run by the cube and not into it.)
+        let corner = Vec3::splat(-1.07);
         let seen = |n: Vec3| (inv * n).z > 0.02;
         let axis = |a: Vec3, col: Color32, l: &str, edge: bool, out: bool| {
             // Seen end on it is only a dot, and would cover a label.

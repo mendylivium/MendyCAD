@@ -1556,7 +1556,7 @@ impl Cad {
 
     /// Overall size of the model for plane display / zoom.
     pub fn model_extent(&self) -> f32 {
-        match crate::camera::usable_box(self.out.bbox) {
+        match crate::camera::usable_box(self.out.bbox.or_else(|| crate::assembly::plan_box(self))) {
             Some((lo, hi)) => ((hi - lo).length() * 0.6).max(50.0),
             None => 50.0,
         }

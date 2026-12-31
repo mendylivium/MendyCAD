@@ -23,6 +23,8 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 - `new_document {"kind": "assembly"}`, then `insert_component {"path": ..., "position": [x, y, z], "rotation_deg": [rx, ry, rz]}`. The second copy of a part is `Name<2>`.
 - Many copies of one part: all of them in one call, `insert_component {"path": ..., "positions": [[x, y, z], {"position": [x, y, z], "rotation_deg": [0, 90, 0]}, ...]}`. Evenly spaced ones are a pattern: `component_pattern {"components": ["Post<1>"], "kind": "linear", "direction": "x", "spacing": 1800, "count": 118}`, or `"kind": "circular"` with an `axis`, or `"kind": "follow"` with a pattern or a sketch of a part. The copies follow the original.
 - A color for each component: `set_appearance {"components": ["Pipe<3>", "Pipe<4>"], "color": [0.2, 0.5, 0.9]}`. It covers the colors of the part there and leaves the part itself as it is.
+- A plan under it all: `insert_component {"path": "<folder>/Site.dxf"}` lays the lines and texts of a DXF on the floor, fixed at the origin. Points of routes snap to its lines; `move_component` with `hidden` hides it.
+- Groups with a name, as "Sector 1": `component_group {"name": "Sector 1", "components": ["Route1", "Pump<1>"]}` (a route stands for all it made). `hidden`, `isolate` and `color` are for the whole group, and a drawing can show it alone.
 - Look closely with `render_view {"components": ["Valve<1>"]}`, a `box`, or `from` any side; `alone` leaves out what is in the way.
 - Insert a part near where it goes: mates move it the shortest way, so a good start avoids flipped results.
 - `move_component` places, turns, fixes or frees a component (`fixed`), hides it (`hidden`) or shows it see-through (`transparent`). Its mates are kept and may move it on.
@@ -37,6 +39,7 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 - `{"face": [x, y, z]}` or `{"edge": [x, y, z]}` (or an index from `list_faces`/`list_edges`, which give `component` too)
 - `{"component": "Pin<1>", "plane": "front"}`: a standard plane of a component
 - `{"plane": "front"}`: a standard plane of the assembly
+- `{"component": "Pin<1>", "coordinate_system": "Joint"}`: a coordinate system made in the part (`add_feature` with `CoordSys`: `origin`, `x`, `z`). `coincident` of two of them brings the origins and all axes together, and the component is fully defined with one mate; `align: false` turns it over. Give parts one where they join, and they are put together without looking for faces.
 
 | kind | holds | notes |
 |---|---|---|

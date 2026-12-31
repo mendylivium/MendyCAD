@@ -985,6 +985,46 @@ mod tests {
     }
 
     #[test]
+    fn coordinate_systems_bring_components_together() {
+        use bevy::math::DVec3;
+        let dir = std::env::temp_dir().join(format!("mendy-systems-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let system = |at: [i32; 3], x: &str, z: &str, name: &str| json!({ "kind": { "Extra": { "CoordSys": { "origin": { "At": at }, "x": x, "z": z, "flip_x": false, "flip_z": false } } }, "name": name });
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        ai.ok("add_feature", system([40, 20, 10], "Y", "X", "Joint"));
+        ai.ok("save_document", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 6, "height": 30 }));
+        ai.ok("add_feature", system([0, 0, 0], "X", "Z", "Foot"));
+        ai.ok("save_document", json!({ "path": file("Pin.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mcpart"), "positions": [[100, 60, 0], { "position": [-50, 0, 0], "rotation_deg": [30, 40, 50] }, [0, 90, 0]] }));
+        // Three equal pins share one mesh.
+        assert_eq!(crate::scene::pieces::counted(&ai.0), Some((4, 2)));
+        assert!(ai.fails("add_mate", json!({ "kind": "coincident", "a": { "component": "Plate<1>", "coordinate_system": "None" }, "b": { "component": "Pin<1>", "plane": "top" } })).contains("no coordinate system"));
+        for (pin, align) in [("Pin<1>", true), ("Pin<2>", false)] {
+            ai.ok("add_mate", json!({ "kind": "coincident", "a": { "component": "Plate<1>", "coordinate_system": "Joint" }, "b": { "component": pin, "coordinate_system": "Foot" }, "align": align }));
+        }
+        let a = &ai.0.asm.as_ref().unwrap().a;
+        let pose = |n: usize| a.comps[n].pose;
+        for (n, z) in [(1, 1.0), (2, -1.0)] {
+            // Its Z along the plate's X, its X along the plate's Y.
+            assert!(pose(n).t.distance(DVec3::new(40.0, 20.0, 10.0)) < 1e-6, "{:?}", pose(n));
+            assert!(pose(n).dir(DVec3::Z).distance(DVec3::X * z) < 1e-6 && pose(n).dir(DVec3::X).distance(DVec3::Y) < 1e-6, "{:?}", pose(n));
+        }
+        let s = ai.ok("get_state", json!({}));
+        assert!(s["components"].as_array().unwrap().iter().take(3).all(|c| c["fixed"] == true || c["fully_defined"] == true), "{}", s["components"]);
+        // As it was after it is read again.
+        ai.ok("save_document", json!({ "path": file("Asm.mcasm") }));
+        ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
+        assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn files_and_assemblies() {
         let dir = std::env::temp_dir().join(format!("mendy-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2579,7 +2619,7 @@ mod tests {
         let Ok(file) = std::env::var("MENDY_FILE") else { return };
         let mut ai = Ai::new();
         let start = std::time::Instant::now();
-        let mut step = |ai: &mut Ai, tool: &str, args: Value| {
+        let step = |ai: &mut Ai, tool: &str, args: Value| {
             let t = std::time::Instant::now();
             let r = ai.raw(tool, args.clone());
             let made = t.elapsed().as_millis();

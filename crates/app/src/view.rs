@@ -494,7 +494,7 @@ pub fn ghost_convert_at(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame, hit: Optio
     near.filter(|_| !over).map(|i| project(i).map(|_| vec![i]))
 }
 
-fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
+pub fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> (f32, f32) {
     let ab = b - a;
     let t = if ab.length_squared() < 1e-9 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
     (p.distance(a + ab * t), t)

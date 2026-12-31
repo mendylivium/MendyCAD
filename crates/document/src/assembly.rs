@@ -66,6 +66,8 @@ pub enum Geo {
     Face(FaceRef),
     Edge(EdgeRef),
     Vertex(EdgeRef, EdgeSpot),
+    /// A coordinate system of the part, by its feature.
+    System(crate::FeatureId),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -189,6 +191,7 @@ pub struct Mate {
     pub turn: Option<DVec3>,
     /// Lock: the second component as seen from the first. Concentric with
     /// Lock rotation: the same, of which only the turn about the axis holds.
+    /// Coincident of two coordinate systems with Align axes: likewise.
     #[serde(default)]
     pub held: Option<Pose>,
     /// Width: the second face of either component.
@@ -301,9 +304,26 @@ pub struct Component {
     /// A name given in the tree, shown instead of its file's ("Name<1>").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The named group it is in ("Sector 1"): shown, hidden, listed and
+    /// drawn together, wherever its components come from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Made by a plugin, which knows it by a tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<PluginTag>,
+}
+
+/// "Sector 2" comes before "Sector 10".
+pub fn natural(name: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = vec![];
+    let mut rest = name;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        let word = rest[digits..].find(|c: char| c.is_ascii_digit()).map_or(rest.len(), |i| i + digits);
+        out.push((rest[..digits].parse().unwrap_or(0), rest[digits..word].to_lowercase()));
+        rest = &rest[word..];
+    }
+    out
 }
 
 /// How a plugin finds a component it made again, to replace or remove it.
@@ -656,7 +676,7 @@ impl Assembly {
         let id = self.new_id();
         let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, tag: None });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, group: None, tag: None });
         id
     }
 
@@ -801,6 +821,25 @@ impl Assembly {
         if let Some(f) = self.plugin_features.iter_mut().find(|f| f.id == id) {
             f.suppressed = on;
         }
+    }
+
+    /// The names of the groups there are, in order.
+    pub fn groups(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.comps.iter().filter_map(|c| c.group.clone()).collect();
+        out.sort_by_key(|n| natural(n));
+        out.dedup();
+        out
+    }
+
+    /// If a component is in the group of this name, or was made by the
+    /// plugin feature of it ("Route1").
+    pub fn belongs(&self, c: &Component, name: &str) -> bool {
+        c.group.as_deref() == Some(name) || self.feature_of(c).and_then(|f| self.plugin_feature(f)).is_some_and(|f| f.name == name)
+    }
+
+    /// The components of such a group or feature.
+    pub fn members(&self, name: &str) -> Vec<u32> {
+        self.comps.iter().filter(|c| self.belongs(c, name)).map(|c| c.id).collect()
     }
 
     /// The part a plugin already made with these steps, if it is in use.
@@ -1136,6 +1175,8 @@ impl Tie {
     fn residual(&self, a: &Geom, b: &Geom, s: &mut Sum) -> bool {
         let side = if self.flip { -1.0 } else { 1.0 };
         match self.kind {
+            // Origins are one point; with Align axes nothing can turn either.
+            MateKind::Coincident if self.held.is_some() && matches!((a, b), (Geom::Frame(_), Geom::Frame(_))) => return Tie { kind: MateKind::Lock, ..self.clone() }.residual(a, b, s),
             MateKind::Lock => {
                 let (Geom::Frame(a), Geom::Frame(b), Some(h)) = (a, b, &self.held) else { return false };
                 s.vec(b.t - a.point(h.t));

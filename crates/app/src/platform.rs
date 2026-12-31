@@ -44,7 +44,7 @@ impl Pick {
     fn filter(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Pick::Part => ("All that can be opened", OPENS),
-            Pick::Component => ("Mendy CAD Part or Assembly", mendy_document::files::COMPONENTS),
+            Pick::Component => ("Mendy CAD Part or Assembly, or a DXF Plan", mendy_document::files::COMPONENTS),
             Pick::Press | Pick::InsertPart => ("Mendy CAD Part", mendy_document::files::PARTS),
             Pick::Equations => ("Equations", &["txt"]),
             Pick::Points => ("Points", &["txt", "csv", "sldcrv"]),

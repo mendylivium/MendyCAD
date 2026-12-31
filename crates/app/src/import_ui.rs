@@ -174,7 +174,7 @@ fn sketch(cad: &mut Cad, name: &str, bytes: &[u8]) -> Result<String, String> {
     cad.doc.rename_feature(id, &stem(name));
     cad.undo.clear();
     cad.view_requests = vec![ViewRequest::Std(crate::camera::StdView::Front), ViewRequest::Fit];
-    let mut t = format!("{name}: {} lines and curves in a sketch on the Front Plane", r.count);
+    let mut t = format!("{name}: {} lines and curves{} in a sketch on the Front Plane", r.count, if r.texts > 0 { format!(" and {} texts", r.texts) } else { String::new() });
     if r.fixed {
         t += ", fixed, because there are many";
     }

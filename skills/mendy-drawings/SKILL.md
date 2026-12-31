@@ -19,7 +19,7 @@ A drawing tells someone else how to make the part. Choose views that show every 
 
 ## Sheets
 
-- `drawing_sheet {"paper": "A3", "scale": [1, 2], "title_block": {"title": ..., "number": ..., "material": ..., "drawn": ...}}` changes the sheet in front.
+- `drawing_sheet {"paper": "A3", "scale": [1, 2], "title_block": {"title": ..., "number": ..., "material": ..., "drawn": ...}}` changes the sheet in front. `"language": "fr-FR"` puts the title block, the headers of tables and the hole callouts of all sheets in that language (a new drawing has the language of the program).
 - `drawing_sheet {"new": true, "name": "Sheet2", "paper": "A2"}` adds a sheet and puts it in front; `clear: true` takes its views away.
 - Paper sizes in mm: A4 297 x 210, A3 420 x 297, A2 594 x 420, A1 841 x 594, A0 1189 x 841.
 - The title block takes the lower right corner, about 180 x 60 mm. Tables and balloons need room round the views.
@@ -32,6 +32,8 @@ A drawing tells someone else how to make the part. Choose views that show every 
 - **Section:** `{"kind": "section", "parent": "Drawing View1", "through": [x, y, z], "cut": "vertical", "at": [x, y]}` cuts the model along a line of the parent through that model point, seen from the side `at` is on. It stays in line with its parent unless `aligned: false`.
 - **Detail:** `{"kind": "detail", "parent": ..., "center": [x, y, z], "radius": r, "at": [x, y]}`, twice the parent's scale unless `scale`.
 - `scale` [paper, model] for one view; `style`: `hidden_removed`, `hidden_visible`, `wireframe`, `shaded_edges`, `shaded`.
+- **Pipes and groups (assemblies):** `only` "Drain" or "Route1" shows one group or route alone; `labels` ["size", "length", "slope", "flow"] writes along each pipe, and follows it; `plan: true` draws the DXF plan of the assembly under it. `{"change": "Drawing View1", "labels": [...]}` changes a view that is there.
+- `drawing_group_sheets {"names": ["Route1", "Drain"]}` makes a sheet for each, for those who put it together: an isometric view, the cut length on each pipe, the fittings numbered, and their own table. Without `names`: every route.
 - `drawing_note {"text": ..., "at": [x, y], "size": 3.5}` for notes: material, finish, general tolerances, "break sharp edges".
 
 ## Good drawings

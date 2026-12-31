@@ -112,7 +112,7 @@ pub fn controls(ui: &mut egui::Ui, bar: &mut TitleBar, cad: &mut crate::state::C
     // Support sits just left of Search Commands, when there is room for it.
     let support_w = crate::donate::width(ui);
     let support = egui::Rect::from_min_size(pos2(tools_at.left() - 8.0 - support_w, rect.top()), vec2(support_w, rect.height()));
-    let support = (support.left() > rect.left() + 40.0).then_some(support);
+    let support = (crate::donate::shown() && support.left() > rect.left() + 40.0).then_some(support);
     let free = egui::Rect::from_min_max(full.min, pos2(support.map_or(tools_at.left(), |r| r.left()) - 8.0, full.bottom()));
     let ink = Color32::from_rgb(60, 60, 60);
     if free.is_positive() {

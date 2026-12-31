@@ -1,0 +1,58 @@
+# The words of drawing sheets, in the language of the drawing.
+# English|pt-BR|es-ES|de-DE|fr-FR|zh-CN|ja-JP|ru-RU|it-IT|ko-KR
+ITEM NO.|ITEM|N.º DE ELEMENTO|POS.-NR.|REPÈRE|项目号|部品番号|ПОЗ.|N. ART.|항목 번호
+PART NUMBER|CÓDIGO|N.º DE PIEZA|TEILENUMMER|RÉFÉRENCE|零件号|部品名|ОБОЗНАЧЕНИЕ|NUMERO PARTE|파트 번호
+DESCRIPTION|DESCRIÇÃO|DESCRIPCIÓN|BENENNUNG|DÉSIGNATION|说明|説明|НАИМЕНОВАНИЕ|DESCRIZIONE|설명
+MATERIAL|MATERIAL|MATERIAL|WERKSTOFF|MATIÈRE|材料|材料|МАТЕРИАЛ|MATERIALE|재질
+QTY.|QTD.|CANT.|MENGE|QTÉ|数量|数量|КОЛ.|QTÀ|수량
+QTY|QTD.|CANT.|MENGE|QTÉ|数量|数量|КОЛ.|QTÀ|수량
+ITEM|ITEM|ELEMENTO|POS.|REPÈRE|项目|番号|ПОЗ.|ART.|항목
+NAME|NOME|NOMBRE|NAME|NOM|名称|名前|ИМЯ|NOME|이름
+MASS|MASSA|MASA|MASSE|MASSE|质量|質量|МАССА|MASSA|질량
+MASS (g)|MASSA (g)|MASA (g)|MASSE (g)|MASSE (g)|质量 (g)|質量 (g)|МАССА (г)|MASSA (g)|질량 (g)
+LENGTH|COMPRIMENTO|LONGITUD|LÄNGE|LONGUEUR|长度|長さ|ДЛИНА|LUNGHEZZA|길이
+TAG|MARCA|MARCA|BEZ.|REPÈRE|标记|記号|МЕТКА|SIGLA|기호
+X LOC|POS. X|POS. X|X-POS.|POS. X|X 位置|X 位置|X|POS. X|X 위치
+Y LOC|POS. Y|POS. Y|Y-POS.|POS. Y|Y 位置|Y 位置|Y|POS. Y|Y 위치
+SIZE|FORMATO|FORMATO|FORMAT|FORMAT|大小|サイズ|ФОРМАТ|FORMATO|크기
+HOLE SIZE|TAMANHO|TAMAÑO|GRÖSSE|TAILLE|大小|サイズ|РАЗМЕР|DIMENSIONE|크기
+REV|REV.|REV.|REV.|IND.|修订|改訂|ИЗМ.|REV.|리비전
+DATE|DATA|FECHA|DATUM|DATE|日期|日付|ДАТА|DATA|날짜
+BY|POR|POR|NAME|PAR|作者|作成者|КЕМ|DA|작성자
+DRAWN|DESENHADO|DIBUJADO|GEZEICHNET|DESSINÉ|绘图|作成|РАЗРАБ.|DISEGNATO|작성
+CHECKED|VERIFICADO|VERIFICADO|GEPRÜFT|VÉRIFIÉ|检查|確認|ПРОВ.|VERIFICATO|검사
+APPROVED|APROVADO|APROBADO|FREIGEGEBEN|APPROUVÉ|核准|認可|УТВ.|APPROVATO|확정
+FINISH|ACABAMENTO|ACABADO|OBERFLÄCHE|FINITION|表面|仕上|ПОКРЫТИЕ|FINITURA|표면
+TITLE|TÍTULO|TÍTULO|BENENNUNG|TITRE|标题|タイトル|НАИМЕНОВАНИЕ|TITOLO|제목
+DWG NO.|N.º DO DESENHO|N.º DE DIBUJO|ZEICHN.-NR.|N° DE PLAN|图号|図面番号|№ ЧЕРТЕЖА|N. DISEGNO|도면 번호
+SCALE|ESCALA|ESCALA|MASSSTAB|ÉCHELLE|比例|尺度|МАСШТАБ|SCALA|배율
+SHEET %1 OF %2|FOLHA %1 DE %2|HOJA %1 DE %2|BLATT %1 VON %2|FEUILLE %1 SUR %2|图纸 %1 / %2|シート %1 / %2|ЛИСТ %1 ИЗ %2|FOGLIO %1 DI %2|시트 %1 / %2
+SECTION|CORTE|SECCIÓN|SCHNITT|COUPE|剖面|断面|РАЗРЕЗ|SEZIONE|단면
+DETAIL|DETALHE|DETALLE|DETAIL|DÉTAIL|局部|詳細|ВИД|DETTAGLIO|상세
+THIRD ANGLE|3.º DIEDRO|TERCER DIEDRO|DRITTER WINKEL|TROISIÈME DIÈDRE|第三角|第三角|ТРЕТИЙ УГОЛ|TERZO DIEDRO|3각법
+FIRST ANGLE|1.º DIEDRO|PRIMER DIEDRO|ERSTER WINKEL|PREMIER DIÈDRE|第一角|第一角|ПЕРВЫЙ УГОЛ|PRIMO DIEDRO|1각법
+UNLESS OTHERWISE SPECIFIED:|SALVO INDICAÇÃO EM CONTRÁRIO:|SALVO INDICACIÓN CONTRARIA:|WENN NICHT ANDERS ANGEGEBEN:|SAUF INDICATION CONTRAIRE :|除非另有说明:|指定のない限り:|ЕСЛИ НЕ УКАЗАНО ИНОЕ:|SALVO DIVERSA INDICAZIONE:|다른 지정이 없으면:
+DIMENSIONS ARE IN %1|DIMENSÕES EM %1|COTAS EN %1|MASSE IN %1|COTES EN %1|尺寸单位: %1|寸法単位: %1|РАЗМЕРЫ: %1|QUOTE IN %1|치수 단위: %1
+DO NOT SCALE DRAWING|NÃO MEDIR NO DESENHO|NO MEDIR SOBRE EL DIBUJO|NICHT AUS DER ZEICHNUNG MESSEN|NE PAS MESURER SUR LE PLAN|不要在图纸上测量|図面を測定しない|НЕ ИЗМЕРЯТЬ ПО ЧЕРТЕЖУ|NON MISURARE SUL DISEGNO|도면에서 측정하지 마십시오
+LINEAR|LINEAR|LINEAL|LINEAR|LINÉAIRE|线性|直線|ЛИНЕЙНЫЕ|LINEARI|선형
+ANGULAR|ANGULAR|ANGULAR|WINKEL|ANGULAIRE|角度|角度|УГЛОВЫЕ|ANGOLARI|각도
+MILLIMETERS|MILÍMETROS|MILÍMETROS|MILLIMETERN|MILLIMÈTRES|mm|mm|ММ|MILLIMETRI|mm
+CENTIMETERS|CENTÍMETROS|CENTÍMETROS|ZENTIMETERN|CENTIMÈTRES|cm|cm|СМ|CENTIMETRI|cm
+METERS|METROS|METROS|METERN|MÈTRES|m|m|М|METRI|m
+INCHES|POLEGADAS|PULGADAS|ZOLL|POUCES|in|in|ДЮЙМЫ|POLLICI|in
+FEET|PÉS|PIES|FUSS|PIEDS|ft|ft|ФУТЫ|PIEDI|ft
+THRU|PASSANTE|PASANTE|DURCH|DÉBOUCHANT|贯穿|貫通|СКВОЗН.|PASSANTE|관통
+DEPTH|PROF.|PROF.|TIEFE|PROF.|深度|深さ|ГЛУБ.|PROF.|깊이
+# Hardware, in the description of a Bill of Materials.
+Socket Head Cap Screw|Parafuso Allen cabeça cilíndrica|Tornillo Allen de cabeza cilíndrica|Zylinderschraube mit Innensechskant|Vis à tête cylindrique six pans creux|内六角圆柱头螺钉|六角穴付きボルト|Винт с внутренним шестигранником|Vite a testa cilindrica con esagono incassato|육각 구멍붙이 볼트
+Button Head Screw|Parafuso Allen cabeça abaulada|Tornillo Allen de cabeza abombada|Linsenkopfschraube|Vis à tête bombée six pans creux|内六角圆头螺钉|ボタンボルト|Винт с полукруглой головкой|Vite a testa bombata|버튼 볼트
+Countersunk Screw|Parafuso de cabeça escareada|Tornillo avellanado|Senkschraube|Vis à tête fraisée|沉头螺钉|皿ねじ|Винт с потайной головкой|Vite a testa svasata|접시머리 나사
+Hex Bolt|Parafuso sextavado|Perno hexagonal|Sechskantschraube|Boulon à tête hexagonale|六角螺栓|六角ボルト|Болт с шестигранной головкой|Bullone a testa esagonale|육각 볼트
+Hex Screw|Parafuso sextavado rosca total|Tornillo hexagonal|Sechskantschraube, Vollgewinde|Vis à tête hexagonale|六角螺钉|六角ねじ|Винт с шестигранной головкой|Vite a testa esagonale|육각 나사
+Set Screw|Parafuso sem cabeça|Prisionero|Gewindestift|Vis sans tête|紧定螺钉|止めねじ|Установочный винт|Grano filettato|멈춤 나사
+Hex Nut|Porca sextavada|Tuerca hexagonal|Sechskantmutter|Écrou hexagonal|六角螺母|六角ナット|Гайка шестигранная|Dado esagonale|육각 너트
+Nylon Lock Nut|Porca autotravante|Tuerca autoblocante|Sicherungsmutter|Écrou frein nylon|防松螺母|ナイロンナット|Гайка самоконтрящаяся|Dado autobloccante|나일론 너트
+Plain Washer|Arruela lisa|Arandela plana|Unterlegscheibe|Rondelle plate|平垫圈|平座金|Шайба плоская|Rondella piana|평와셔
+Large Washer|Arruela larga|Arandela ancha|Unterlegscheibe, groß|Rondelle large|大垫圈|大形座金|Шайба увеличенная|Rondella larga|대형 와셔
+Dowel Pin|Pino-guia|Pasador cilíndrico|Zylinderstift|Goupille cylindrique|圆柱销|平行ピン|Штифт цилиндрический|Spina cilindrica|평행 핀
+Deep Groove Ball Bearing|Rolamento rígido de esferas|Rodamiento rígido de bolas|Rillenkugellager|Roulement à billes à gorge profonde|深沟球轴承|深溝玉軸受|Подшипник шариковый радиальный|Cuscinetto radiale a sfere|깊은 홈 볼 베어링

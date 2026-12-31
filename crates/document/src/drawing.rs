@@ -180,6 +180,37 @@ pub struct View {
     /// [`Drawing::models`].
     #[serde(default, skip_serializing_if = "is_zero")]
     pub model: u32,
+    /// Assemblies: only the components of this group, or of this plugin
+    /// feature ("Sector 1", "Route1").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+    /// Assemblies: the plans (a DXF of a building) are drawn, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
+    /// What is written along each pipe.
+    #[serde(default, skip_serializing_if = "PipeLabels::none")]
+    pub labels: PipeLabels,
+}
+
+/// The label of each pipe in a view: written along it, and with it wherever
+/// it goes.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PipeLabels {
+    /// The property Size of its part.
+    pub size: bool,
+    /// Its length, as it is cut.
+    pub length: bool,
+    /// How far it falls, in percent.
+    pub slope: bool,
+    /// An arrow the way it flows: along the route, or down a slope.
+    pub flow: bool,
+}
+
+impl PipeLabels {
+    pub fn none(&self) -> bool {
+        *self == PipeLabels::default()
+    }
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -544,6 +575,9 @@ pub enum Kind {
     RevisionTable,
     /// The bodies of the part, with how many there are of each.
     BodyTable,
+    /// The Bill of Materials of one group or plugin feature of an assembly,
+    /// with the item numbers of the whole.
+    GroupTable { group: String },
     /// Weldments: the members grouped by profile and length.
     CutList,
     /// A line sketched on the sheet, measured from the item's place.
@@ -911,6 +945,10 @@ pub struct Drawing {
     pub decimals: u32,
     /// Height of the letters, on paper.
     pub text: f64,
+    /// The language of the words the program puts on the sheets ("fr-FR").
+    /// Empty: English. What one types is not translated.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     /// Where the part was when the drawing was saved.
     #[serde(default)]
     pub part_path: Option<String>,
@@ -933,7 +971,7 @@ struct Saved {
 
 impl Drawing {
     pub fn new(name: &str) -> Drawing {
-        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, part_path: None, models: vec![] }
+        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, language: String::new(), part_path: None, models: vec![] }
     }
 
     pub fn sheet(&self) -> &Sheet {
@@ -962,7 +1000,7 @@ impl Drawing {
         let style = parent.and_then(|p| self.sheet().view(p)).map_or(Display::HiddenRemoved, |p| p.style);
         // Views made from another show the same model.
         let model = parent.and_then(|p| self.sheet().view(p)).map_or(0, |p| p.model);
-        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0, free: false, model }
+        View { id, name, kind, parent, right, up, pos, scale: None, style, tangent: Tangent::Font, crop: None, breaks: vec![], cutout: None, hatch: None, explode: 0.0, free: false, model, only: None, plan: false, labels: Default::default() }
     }
 
     pub fn to_json(&self, part: &Document) -> String {
@@ -1014,6 +1052,10 @@ impl Drawing {
 }
 
 /// The usual scales, largest first.
+/// Scales for a view that should fill its sheet, 1 to these: the usual ones
+/// and some between.
+pub const FILLING: [f64; 22] = [0.1, 0.2, 0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 75.0, 100.0, 150.0, 200.0, 500.0];
+
 pub const SCALES: [(f64, f64); 14] = [(10.0, 1.0), (5.0, 1.0), (4.0, 1.0), (2.0, 1.0), (1.0, 1.0), (1.0, 2.0), (1.0, 3.0), (1.0, 4.0), (1.0, 5.0), (1.0, 10.0), (1.0, 20.0), (1.0, 50.0), (1.0, 100.0), (1.0, 200.0)];
 
 pub fn scale_text(s: f64) -> String {

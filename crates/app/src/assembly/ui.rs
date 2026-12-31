@@ -1026,6 +1026,10 @@ fn mate_popup(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                     changed = true;
                 }
             }
+            if asm.frames(d) && ui.checkbox(&mut d.axes, "Align axes").changed() {
+                d.held = None;
+                changed = true;
+            }
             if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").changed() {
                 d.held = None;
                 changed = true;
@@ -1344,11 +1348,15 @@ fn mate_fields(ui: &mut egui::Ui, asm: &Asm, d: &mut MateDraft, cad: &mut Cad, m
     };
     group_opt(ui, "Standard Mates", |ui| {
         kinds(ui, d, &MateKind::ALL);
+        if asm.frames(d) && ui.checkbox(&mut d.axes, "Align axes").on_hover_text("Not only the two origins: X on X, Y on Y and Z on Z. The component is then fully defined.").changed() {
+            d.held = None;
+            changed = true;
+        }
+        if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").on_hover_text("It may not turn about the axis.").changed() {
+            d.held = None;
+            changed = true;
+        }
     });
-    if d.kind == MateKind::Concentric && ui.checkbox(&mut d.lock_rot, "Lock rotation").on_hover_text("It may not turn about the axis.").changed() {
-        d.held = None;
-        changed = true;
-    }
     if d.kind == MateKind::Concentric {
         changed |= misaligned_fields(ui, asm, d, made);
     }
@@ -1737,6 +1745,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             });
         }
     }
+    super::groups::window(ctx, cad);
     let Some((at, comp)) = menu else { return };
     let mut todo: Option<Do> = None;
     let mut close = false;
@@ -1760,6 +1769,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 let picked = cad.asm.as_ref().map_or(1, |a| a.print_picks(&cad.selection, c.id).len());
                 let hand = cad.asm.as_ref().is_some_and(|a| a.a.slot(c.part).is_some_and(|s| s.mirror_of.is_some()));
                 todo = comp_menu(ui, c, sub, virt, hand, hw, &configs, picked, cad.is_isolated());
+                close |= super::groups::menu(ui, cad, c.id);
                 ui.separator();
             }
             if !cad.menu_faces.is_empty() && crate::icons::menu_item(ui, "Select Other").clicked() {

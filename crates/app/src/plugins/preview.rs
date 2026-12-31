@@ -110,7 +110,9 @@ impl Preview {
             "units": "mm",
             "work_dir": work,
             "plugin_dir": plugin.dir,
+            "keep_dir": super::kept(plugin),
             "mendy_version": env!("CARGO_PKG_VERSION"),
+            "language": crate::lang::ALL[crate::prefs::get().language as usize % crate::lang::ALL.len()].1,
             "inputs": values,
         });
         match super::start(plugin, &request, &work) {

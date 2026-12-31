@@ -134,8 +134,19 @@ One line of JSON on its standard input:
 ```json
 { "command": "report", "input": "/tmp/mendy-plugins/…/Part1.stl", "format": "stl",
   "units": "mm", "document": "Part1", "work_dir": "/tmp/mendy-plugins/…",
-  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.9.0", "inputs": { … } }
+  "plugin_dir": "…/plugins/model-report", "mendy_version": "0.9.0",
+  "keep_dir": "…/plugin-files/model-report", "language": "fr-FR", "inputs": { … } }
 ```
+
+`language` is the one chosen under Tools > Language (`en-US`, `pt-BR`,
+`es-ES`, `de-DE`, `fr-FR`, `zh-CN`, `ja-JP`, `ru-RU`, `it-IT`, `ko-KR`). Name
+what you make in it if you can, but keep what your plugin goes by apart from
+its name (in the tag or the data of a component): the language may be another
+one the next time.
+
+`keep_dir` is where the plugin may keep files of the user, as a price list: its own
+folder, `plugin_dir`, is replaced by each update, this one never. Make it if it is
+not there yet.
 
 ## What the plugin answers
 
@@ -253,7 +264,7 @@ highest corner of each of its bodies, in the assembly), its `tag` if this plugin
 
 | Step | What it does |
 |------|--------------|
-| `make_component` | A part made of modelling `steps`, which lives in the assembly: `name`, `steps`, `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` (it is, unless `false`), `hidden`, `data`, `color` (`[r, g, b]`, 0 to 1: of this component alone, so that the same part in two colors is one article) |
+| `make_component` | A part made of modelling `steps`, which lives in the assembly: `name`, `steps`, `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` (it is, unless `false`), `hidden`, `data`, `color` (`[r, g, b]`, 0 to 1: of this component alone, so that the same part in two colors is one article), `group` (the name of the group it belongs to, as a network of pipes; `""` takes it out), `properties` (`{"PartNo": "4711", "Description": "…"}`, custom properties of the part, for the bill of materials) and `run` (see below) |
 | `insert_component` | A part or subassembly from a file: `path` (relative to the plugin's folder, or absolute), `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` |
 | `clear_components` | Removes the plugin's own components whose tag starts with `prefix`, but not those in `keep` |
 | `move_component`, `delete_component` | As the AI's commands |
@@ -274,6 +285,11 @@ So a plugin may answer with all of its components each time. Where a component
 is named, `"#run1/pipe1"` means the one with that tag. Components made with the
 same name and steps share one part, and are counted together in a bill of
 materials.
+
+A pipe, a cable or a duct has a `run`: `[[0, 0, 0], [0, 0, 500]]`, from where to where it
+goes in its own axes, the way of the flow. With `"properties": {"Size": "d110 PN10",
+"Length": "500"}` a drawing can write the size, the length, the slope and an arrow
+beside it.
 
 ## Features
 

@@ -474,6 +474,12 @@ pub fn folder() -> Option<PathBuf> {
     Some(crate::recent::dir()?.join("plugins"))
 }
 
+/// Where a plugin may keep files of the user: its own folder is replaced by
+/// each update, this one never.
+pub(crate) fn kept(plugin: &Plugin) -> Option<PathBuf> {
+    Some(crate::recent::dir()?.join("plugin-files").join(plugin.dir.file_name()?))
+}
+
 /// The folders read: the user's, those that came with Mendy (next to the
 /// program) and those named by MENDY_PLUGINS.
 fn folders() -> Vec<PathBuf> {
@@ -1604,7 +1610,10 @@ pub(crate) fn request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin,
         "document": cad.doc.name,
         "work_dir": work,
         "plugin_dir": plugin.dir,
+        "keep_dir": kept(plugin),
         "mendy_version": env!("CARGO_PKG_VERSION"),
+        // For the names of what it makes: "en-US", "fr-FR"...
+        "language": crate::lang::ALL[crate::prefs::get().language as usize % crate::lang::ALL.len()].1,
     });
     if edits.any() && !cad.home {
         request["model"] = mcp::model_state(cad);

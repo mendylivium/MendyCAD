@@ -158,6 +158,7 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     if crate::side::shown(cad, false) {
         side_panel(root, &mut dwg, cad, &kernel.0);
     }
+    super::groups::window(root.ctx(), &mut dwg, cad, &kernel.0);
     super::palette::panel(root, &mut dwg, cad);
     crate::side::handle(&root.ctx().clone(), root.available_rect_before_wrap(), cad);
     canvas(root, &mut dwg, cad, &kernel.0);
@@ -486,6 +487,12 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                     if !cad.out.members.is_empty() && picture_button(ui, "Weldment\nCut List", Some(Tool::Holes), false, "The members of the weldment, grouped by profile and length.") {
                         add_cut_list(dwg);
                     }
+                    if asm {
+                        let routes = super::groups::names(cad);
+                        if !routes.is_empty() && picture_button(ui, "Group\nSheets", Some(Tool::View(isometric().0, isometric().1)), dwg.group_sheets.is_some(), "A sheet for each route or group of the assembly: an isometric view of it alone, the length on each pipe, its fittings numbered, and its own table.") {
+                            dwg.group_sheets = Some(super::groups::routes(cad));
+                        }
+                    }
                     if picture_button(ui, "Auto\nBalloon", Some(Tool::Balloon), false, "Balloons every part in the selected view (or the last one), numbered as in the Bill of Materials.") {
                         add_bodies(dwg, cad, false);
                     }
@@ -776,15 +783,22 @@ fn add_revisions(dwg: &mut Dwg) {
 pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let sheet = dwg.d.sheet().clone();
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
-    let list = layout::bodies(&src);
+    let list: Vec<(usize, usize)>;
     let chosen = dwg.sel.iter().find_map(|s| if let Owner::View(v) = s { Some(*v) } else { None }).or(sheet.views.last().map(|w| w.id));
+    // A view of one group: the parts of that, and not the pipes that have
+    // their length written on them.
+    let one = chosen.and_then(|id| sheet.view(id)).filter(|w| w.model == 0);
+    let labeled = |b: usize| one.is_some_and(|w| w.labels.length) && src.out.labels.get(b).and_then(|l| src.asm?.slot(l.part)).is_some_and(|x| x.doc.run.is_some());
+    list = layout::bodies_in(&src, one.and_then(|w| w.only.as_deref())).into_iter().filter(|x| !labeled(x.1)).map(|x| (x.0 - 1, x.1)).collect();
     let table = layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85);
+    let mut tables: Vec<(DVec2, DVec2)> = sheet.items.iter().filter_map(|i| if let Kind::GroupTable { group } = &i.kind { Some((i.pos, layout::table_extent(&layout::group_rows(&src, group), dwg.d.text * 0.85))) } else { None }).map(|(p, t)| (DVec2::new(p.x, p.y - t.y), DVec2::new(p.x + t.x, p.y))).collect();
     if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
         let at = table_place(dwg, &sheet, table);
         add(dwg, None, at, Kind::BodyTable);
     }
     // Balloons keep off the table and the title block.
     let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
+    keep_off.append(&mut tables);
     keep_off.extend(block_box(&sheet));
     // And off the other views.
     keep_off.extend(sheet.views.iter().filter(|w| Some(w.id) != chosen).filter_map(|w| Some(layout::bounds(&sheet, w, dwg.views.get(&w.id)?))));
@@ -804,17 +818,35 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         // The model's box as the view shows it.
         let (blo, bhi) = cad.out.bbox.unwrap_or((middle - DVec3::splat(50.0), middle + DVec3::splat(50.0)));
         let (mut lo, mut hi) = (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY));
-        for i in 0..8 {
+        if w.only.is_some() {
+            let (size, mid) = super::groups::extent(cad, w.right, w.up, w.only.as_deref());
+            (lo, hi) = (mid - size / 2.0, mid + size / 2.0);
+        }
+        for i in (0..8).filter(|_| w.only.is_none()) {
             let c = DVec3::new(if i & 1 == 0 { blo.x } else { bhi.x }, if i & 2 == 0 { blo.y } else { bhi.y }, if i & 4 == 0 { blo.z } else { bhi.z });
             let q = w.flat(c + (c - middle) * w.explode);
             lo = lo.min(q);
             hi = hi.max(q);
         }
+        // Among pipes with labels: near what they point at.
+        if one.is_some_and(|w| !w.labels.none()) {
+            let paper = sheet.paper.size();
+            let free = |s: DVec2| s.x > 16.0 && s.y > 16.0 && s.x < paper.x - 16.0 && s.y < paper.y - 16.0 && keep_off.iter().all(|(a, b)| s.x < a.x - 6.0 || s.x > b.x + 6.0 || s.y < a.y - 6.0 || s.y > b.y + 6.0);
+            let list: Vec<(usize, DVec2)> = list.iter().filter(|x| !had.contains(&(x.0 + 1).to_string())).map(|(n, b)| (*n, w.flat(cad.out.bodies[*b].center))).collect();
+            let targets: Vec<DVec2> = list.iter().map(|x| w.to_sheet(x.1, k)).collect();
+            let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+            let spots = super::groups::beside(&src, &sheet, w, dwg.d.text * 0.8, &targets, &free);
+            for ((n, q), at) in list.into_iter().zip(spots) {
+                add(dwg, Some(w.id), w.from_sheet(at, k), Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
+            }
+            dwg.sel.clear();
+            return;
+        }
         let centre = (lo + hi) / 2.0;
         // On an oval just outside the view's box, long enough for all.
         let ring = super::oval((hi - lo) * k, list.len()) / k;
         let mut wanted: Vec<(usize, DVec2, f64)> = vec![];
-        for (n, (b, _)) in list.into_iter().enumerate() {
+        for (n, b) in list {
             if had.contains(&(n + 1).to_string()) {
                 continue;
             }
@@ -1043,7 +1075,11 @@ fn side_panel(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) 
             tree(ui, dwg);
             ui.add_space(6.0);
             match dwg.sel.last().copied() {
-                Some(Owner::View(id)) => view_properties(ui, dwg, id),
+                Some(Owner::View(id)) => {
+                    let names = super::groups::names(cad);
+                    let plan = super::live_asm(cad).is_some_and(|a| !mendy_document::plan::of(a).is_empty());
+                    view_properties(ui, dwg, id, &names, plan)
+                }
                 Some(Owner::Item(id)) => item_properties(ui, dwg, cad, id),
                 _ if dwg.format => super::format::properties(ui, dwg),
                 _ => sheet_properties(ui, dwg),
@@ -1134,6 +1170,13 @@ fn sheet_properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
         ui.label("Type of projection");
         ui.radio_value(&mut s.third_angle, false, "First angle");
         ui.radio_value(&mut s.third_angle, true, "Third angle");
+        ui.label("Language");
+        let was = crate::lang::by_code(&d.language);
+        let mut l = was;
+        pick(ui, "sheet_language", &mut l, &crate::lang::ALL.iter().enumerate().map(|(i, a)| (i as u8, a.0.to_string())).collect::<Vec<_>>());
+        if l != was {
+            d.language = if l == 0 { String::new() } else { crate::lang::ALL[l as usize].1.into() };
+        }
     });
     group_opt(ui, "Annotations", |ui| {
         mm_field(ui, "Text height", &mut d.text, 0.5);
@@ -1194,7 +1237,7 @@ fn revisions(ui: &mut egui::Ui, s: &mut Sheet) {
     });
 }
 
-fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32) {
+fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32, names: &[String], plan: bool) {
     let ratio = dwg.d.sheet().ratio();
     let Some(w) = dwg.d.sheet_mut().view_mut(id) else { return };
     let mut gone = false;
@@ -1215,6 +1258,29 @@ fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32) {
             _ => {}
         }
     });
+    if !names.is_empty() || w.only.is_some() {
+        group_opt(ui, "Components", |ui| {
+            let mut i = w.only.as_ref().map_or(0, |n| names.iter().position(|x| x == n).map_or(usize::MAX, |i| i + 1));
+            let was = i;
+            let mut list = vec![(0, "All components".to_string())];
+            list.extend(names.iter().enumerate().map(|(i, n)| (i + 1, n.clone())));
+            pick(ui, "view_only", &mut i, &list);
+            if i != was {
+                w.only = i.checked_sub(1).and_then(|i| names.get(i).cloned());
+            }
+        });
+        group_opt(ui, "Pipe Labels", |ui| {
+            let l = &mut w.labels;
+            for (on, name) in [(&mut l.size, "Size"), (&mut l.length, "Length"), (&mut l.slope, "Slope"), (&mut l.flow, "Flow arrow")] {
+                ui.checkbox(on, name);
+            }
+        });
+    }
+    if plan || w.plan {
+        group_opt(ui, "Plan", |ui| {
+            ui.checkbox(&mut w.plan, "Show the plan (DXF)");
+        });
+    }
     group_opt(ui, "Display Style", |ui| {
         for d in Display::ALL {
             ui.radio_value(&mut w.style, d, d.label());
@@ -1403,7 +1469,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::CutList => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -1686,15 +1752,22 @@ fn draw(p: &egui::Painter, prim: &Prim, px: &dyn Fn(DVec2) -> Pos2, zoom: f64, l
                 p.add(egui::Shape::convex_polygon(pts, fill, edge));
             }
         }
-        Prim::Text { at, height, text, align, color: c, .. } => {
+        Prim::Text { at, height, text, align, color: c, angle } => {
             let size = ((height * zoom / CAP) * 2.0).round() / 2.0;
             if size < 2.0 {
                 return;
             }
             let w = text_width(text, *height);
             let galley = p.layout_no_wrap(text.clone(), FontId::new(size.min(200.0) as f32, egui::FontFamily::Name("sheet".into())), color(c));
-            let mid = px(*at + DVec2::new(w * (0.5 - align), height / 2.0));
-            p.galley(mid - galley.size() / 2.0, galley, Color32::BLACK);
+            let mid = px(*at + DVec2::from_angle(*angle).rotate(DVec2::new(w * (0.5 - align), height / 2.0)));
+            if *angle == 0.0 {
+                p.galley(mid - galley.size() / 2.0, galley, Color32::BLACK);
+            } else {
+                // (On the screen y goes down.)
+                let turn = -*angle as f32;
+                let at = mid - egui::emath::Rot2::from_angle(turn) * (galley.size() / 2.0);
+                p.add(egui::epaint::TextShape::new(at, galley, Color32::BLACK).with_angle(turn));
+            }
         }
     }
 }
@@ -1966,7 +2039,7 @@ fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
 }
 
 fn is_table(k: &Kind) -> bool {
-    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::CutList)
+    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList)
 }
 
 /// Moves something, and the annotations that were chosen with it.

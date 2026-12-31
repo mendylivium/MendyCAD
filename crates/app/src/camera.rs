@@ -269,7 +269,7 @@ pub fn navigate(
 
     let prefs = crate::prefs::get();
     // Rotation pivot: center of the model (SolidWorks rotates about it).
-    let middle = usable_box(cad.out.bbox).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5);
+    let middle = usable_box(cad.out.bbox.or_else(|| crate::assembly::plan_box(&cad))).map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) * 0.5);
     let delta = motion.delta;
     // A middle click on a vertex, an edge or a face: the view turns about
     // it from now on; on nothing, about the middle of the model again.

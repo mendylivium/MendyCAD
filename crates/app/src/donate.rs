@@ -39,16 +39,25 @@ fn label(ui: &egui::Ui) -> std::sync::Arc<egui::Galley> {
     ui.painter().layout_no_wrap("Support".into(), FontId::proportional(12.5), Color32::from_rgb(40, 44, 52))
 }
 
+/// Room for the × that puts the button away, on the desktop.
+const AWAY: f32 = if crate::platform::WEB { 0.0 } else { 14.0 };
+
+/// Unless the user has put it away.
+pub fn shown() -> bool {
+    crate::platform::WEB || crate::prefs::get().support
+}
+
 /// How wide the button is.
 pub fn width(ui: &egui::Ui) -> f32 {
-    31.0 + label(ui).size().x + 8.0
+    31.0 + label(ui).size().x + 8.0 + AWAY
 }
 
 /// The button in `r`, which is `width` wide.
 pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
     let label = label(ui);
     let resp = ui.interact(r, egui::Id::new("donate_button"), egui::Sense::click());
-    if resp.hovered() {
+    let over = ui.rect_contains_pointer(r);
+    if over {
         ui.painter().rect_filled(r, 4.0, Color32::from_rgb(214, 230, 248));
     }
     cup(ui.painter(), pos2(r.left() + 17.0, r.center().y), 18.0, Color32::from_rgb(32, 32, 32));
@@ -56,6 +65,21 @@ pub fn button(ui: &mut egui::Ui, cad: &mut Cad, r: egui::Rect) {
     ui.painter().galley(pos2(r.left() + 31.0, r.center().y - h / 2.0), label, Color32::from_rgb(40, 44, 52));
     if resp.on_hover_text("Support Mendy CAD on Ko-fi").clicked() {
         cad.donate = true;
+    }
+    // The × is there only while the mouse is on the button.
+    if AWAY > 0.0 && over {
+        let x = egui::Rect::from_center_size(pos2(r.right() - 11.0, r.center().y), vec2(16.0, 16.0));
+        let away = ui.interact(x, egui::Id::new("donate_away"), egui::Sense::click());
+        if away.hovered() {
+            ui.painter().circle_filled(x.center(), 7.5, Color32::from_rgb(178, 200, 226));
+        }
+        let line = Stroke::new(1.3, Color32::from_rgb(60, 60, 60));
+        for d in [vec2(3.0, 3.0), vec2(3.0, -3.0)] {
+            ui.painter().line_segment([x.center() - d, x.center() + d], line);
+        }
+        if away.on_hover_text("Hide").clicked() {
+            let _ = crate::prefs::set(crate::prefs::Prefs { support: false, ..crate::prefs::get() });
+        }
     }
 }
 

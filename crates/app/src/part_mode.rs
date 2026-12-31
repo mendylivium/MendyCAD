@@ -639,6 +639,11 @@ pub(crate) fn scene_fit(cad: &Cad, rot: Quat, vp: Vec2) -> Option<(Vec3, f32)> {
         hi = hi.max(b);
         any = true;
     }
+    if let Some((a, b)) = usable_box(crate::assembly::plan_box(cad)) {
+        lo = lo.min(a);
+        hi = hi.max(b);
+        any = true;
+    }
     let part = any;
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if let FeatureKind::Sketch { sketch, .. } = &f.kind {

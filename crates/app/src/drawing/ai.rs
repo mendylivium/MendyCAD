@@ -29,6 +29,15 @@ fn with_dwg<T>(cad: &mut Cad, f: impl FnOnce(&mut Dwg, &Cad) -> Result<T, String
     out
 }
 
+/// "fr", "fr-FR": the language the program's words on the sheets get.
+fn code_of(l: &str) -> Result<String, String> {
+    match (crate::lang::by_code(l), l.to_lowercase().starts_with("en")) {
+        (0, true) => Ok(String::new()),
+        (0, false) => Err(format!("No language {l}: {}.", crate::lang::ALL.map(|a| a.1).join(", "))),
+        (n, _) => Ok(crate::lang::ALL[n as usize].1.into()),
+    }
+}
+
 /// A new sheet, or changes to the one in front: paper, scale, name and title block.
 pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
     let paper = match a["paper"].as_str() {
@@ -40,7 +49,14 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         Some(_) => return Err("scale is [paper, model], like [1, 5].".into()),
         None => None,
     };
+    let language = match a["language"].as_str() {
+        Some(l) => Some(code_of(l)?),
+        None => None,
+    };
     with_dwg(cad, |dwg, _| {
+        if let Some(l) = language {
+            dwg.d.language = l;
+        }
         if a["new"] == true {
             let first = dwg.d.sheets[0].clone();
             let name = a["name"].as_str().map(String::from).unwrap_or_else(|| format!("Sheet{}", dwg.d.sheets.len() + 1));
@@ -75,7 +91,7 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
             }
         }
         let s = dwg.d.sheet();
-        Ok(serde_json::json!({ "sheet": s.name, "sheets": dwg.d.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "paper": s.paper.label(), "size_mm": [s.paper.size().x, s.paper.size().y], "scale": [s.scale.0, s.scale.1] }))
+        Ok(serde_json::json!({ "language": if dwg.d.language.is_empty() { "en-US" } else { &dwg.d.language }, "sheet": s.name, "sheets": dwg.d.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "paper": s.paper.label(), "size_mm": [s.paper.size().x, s.paper.size().y], "scale": [s.scale.0, s.scale.1] }))
     })
 }
 
@@ -114,10 +130,48 @@ fn axes(kind: &str) -> Option<(DVec3, DVec3)> {
     })
 }
 
+/// What of an assembly a view shows, and what it writes on the pipes.
+fn options(w: &mut View, a: &Value, names: &[String]) -> Result<(), String> {
+    match a["only"].as_str() {
+        Some("") => w.only = None,
+        Some(n) if names.iter().any(|x| x == n) => w.only = Some(n.into()),
+        Some(n) => return Err(format!("only {n}: there is no such group or route. There are: {}.", names.join(", "))),
+        None => {}
+    }
+    w.plan = a["plan"].as_bool().unwrap_or(w.plan);
+    if let Some(l) = a["labels"].as_array() {
+        let mut on = PipeLabels::default();
+        for x in l {
+            match x.as_str() {
+                Some("size") => on.size = true,
+                Some("length") => on.length = true,
+                Some("slope") => on.slope = true,
+                Some("flow") => on.flow = true,
+                _ => return Err("labels is a list of size, length, slope and flow.".into()),
+            }
+        }
+        w.labels = on;
+    }
+    Ok(())
+}
+
 /// A view on the sheet in front: a model view (front, top, right, left,
 /// back, bottom, isometric, exploded), a section through a point of the
 /// model across a parent view, or a detail of a parent view.
 pub fn view(cad: &mut Cad, a: &Value) -> Result<Value, String> {
+    if let Some(n) = a["change"].as_str() {
+        let names = super::groups::names(cad);
+        return with_dwg(cad, |dwg, _| {
+            let sheet = dwg.d.sheet().name.clone();
+            let w = dwg.d.sheet_mut().views.iter_mut().find(|v| v.name == n).ok_or(format!("There is no view {n} on the sheet {sheet}."))?;
+            options(w, a, &names)?;
+            if let Some(s) = a["style"].as_str() {
+                w.style = style(s).ok_or(format!("style {s}: wireframe, hidden_visible, hidden_removed, shaded_edges or shaded."))?;
+            }
+            Ok(serde_json::json!({ "view": n, "sheet": sheet }))
+        });
+    }
+    let names = super::groups::names(cad);
     let kind = a["kind"].as_str().ok_or("Give kind: front, top, right, left, back, bottom, isometric, exploded, section or detail.")?.to_ascii_lowercase();
     let at = point2(&a["at"]).ok_or("Give at: [x, y], where the middle of the view goes on the sheet, in mm from its lower left corner.")?;
     let scale = a["scale"].as_array().filter(|s| s.len() == 2).map(|s| s[0].as_f64().unwrap_or(1.0) / s[1].as_f64().unwrap_or(1.0).max(1e-9));
@@ -176,7 +230,7 @@ pub fn view(cad: &mut Cad, a: &Value) -> Result<Value, String> {
                     (Some(r), Some(u)) if r.cross(u).length() > 1e-6 => (r.normalize(), r.cross(u).cross(r).normalize()),
                     _ => (r, u),
                 };
-                let (_, c) = extent(cad, r, u);
+                let (_, c) = super::groups::extent(cad, r, u, a["only"].as_str());
                 let s = scale.unwrap_or(sheet.ratio());
                 let mut w = dwg.d.new_view(ViewKind::Model, None, r, u, at - c * s);
                 w.scale = scale;
@@ -189,13 +243,14 @@ pub fn view(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         if let Some(s) = a["style"].as_str() {
             w.style = style(s).ok_or(format!("style {s}: wireframe, hidden_visible, hidden_removed, shaded_edges or shaded."))?;
         }
+        options(&mut w, a, &names)?;
         let name = w.name.clone();
         let id = w.id;
         dwg.d.sheet_mut().views.push(w);
         dwg.d.sheet_mut().settle();
         let w = dwg.d.sheet().view(id).cloned().ok_or("The view went missing.")?;
         // Its middle as it ended up (a section keeps in line with its parent).
-        let c = match &w.kind { ViewKind::Detail { region, .. } => region.center, _ => extent(cad, w.right, w.up).1 };
+        let c = match &w.kind { ViewKind::Detail { region, .. } => region.center, _ => super::groups::extent(cad, w.right, w.up, w.only.as_deref()).1 };
         let m = w.to_sheet(c, dwg.d.sheet().scale_of(&w));
         Ok(serde_json::json!({ "view": name, "sheet": dwg.d.sheet().name, "scale": dwg.d.sheet().scale_of(&w), "at": [(m.x * 100.0).round() / 100.0, (m.y * 100.0).round() / 100.0] }))
     })

@@ -1224,6 +1224,10 @@ pub struct Document {
     /// Configurations and their table (ConfigurationManager).
     #[serde(default, skip_serializing_if = "crate::config::Configs::is_empty")]
     pub configs: crate::config::Configs,
+    /// The line a pipe or a bar runs along, from its start: what a label on
+    /// it in a drawing is written along. Of parts made by plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<(DVec3, DVec3)>,
     /// Custom properties (File > Properties).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub props: Vec<crate::config::Prop>,
@@ -1305,7 +1309,7 @@ impl Document {
     }
 
     pub fn new(name: &str) -> Self {
-        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), props: vec![], views: vec![], folders: vec![], recent: vec![], studies: vec![], cam: None, plugin_data: Default::default(), plugin_features: vec![], ports: vec![], reuse: Default::default() }
+        Document { name: name.into(), features: vec![], next_id: 1, rollback: None, counters: HashMap::new(), color: default_color(), globals: vec![], links: vec![], suppress: vec![], material: None, hidden: vec![], isolated: None, body_names: vec![], shown: vec![], units: Default::default(), look: None, paints: vec![], decals: vec![], scene: None, configs: Default::default(), run: None, props: vec![], views: vec![], folders: vec![], recent: vec![], studies: vec![], cam: None, plugin_data: Default::default(), plugin_features: vec![], ports: vec![], reuse: Default::default() }
     }
 
     /// The folder a feature is in.

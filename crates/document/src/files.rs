@@ -11,7 +11,7 @@ pub const PARTS: &[&str] = &[PART, "mendy"];
 pub const ASSEMBLIES: &[&str] = &[ASSEMBLY, "mendyasm"];
 pub const DRAWINGS: &[&str] = &[DRAWING, "mendydrw"];
 /// What may go into an assembly.
-pub const COMPONENTS: &[&str] = &[PART, ASSEMBLY, "mendy", "mendyasm"];
+pub const COMPONENTS: &[&str] = &[PART, ASSEMBLY, "mendy", "mendyasm", "dxf"];
 pub const ALL: &[&str] = &[PART, ASSEMBLY, DRAWING, "mendy", "mendyasm", "mendydrw"];
 /// Sheet formats of drawings.
 pub const FORMATS: &[&str] = &["mcfmt", "mendyfmt"];

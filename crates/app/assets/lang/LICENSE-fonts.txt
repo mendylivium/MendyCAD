@@ -1,6 +1,5 @@
-sc.ttf, jp.ttf and kr.ttf hold a few hundred characters each of Noto Sans SC,
-Noto Sans JP and Noto Sans KR (those that words.txt uses), as Google Fonts
-gives them out.
+sc.ttf, jp.ttf and kr.ttf hold a few hundred characters each (those that
+words.txt and sheet.txt use) of Noto Sans CJK SC, JP and KR.
 
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name
 'Source'. Licensed under the SIL Open Font License, Version 1.1:

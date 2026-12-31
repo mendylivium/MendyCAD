@@ -906,3 +906,18 @@ Pointed|Pontiagudo|En punta|Spitz|Pointu|尖顶|先端あり|Заострённ�
 Flat top|Topo plano|Parte superior plana|Oben flach|Dessus plat|平顶|上面平ら|Плоский верх|Sommità piatta|평평한 상단
 Roof Angle|Ângulo do teto|Ángulo del techo|Dachwinkel|Angle du toit|顶角|屋根角度|Угол свода|Angolo del tetto|지붕 각도
 Clearance (diameter)|Folga (diâmetro)|Holgura (diámetro)|Freiraum (Durchmesser)|Jeu (diamètre)|间隙（直径）|クリアランス (直径)|Зазор (диаметр)|Gioco (diametro)|틈새 (지름)
+Group|Grupo|Grupo|Gruppe|Groupe|组|グループ|Группа|Gruppo|그룹
+Group Sheets|Folhas por grupo|Hojas por grupo|Gruppenblätter|Feuilles par groupe|组图纸|グループ図面|Листы групп|Fogli per gruppo|그룹 시트
+Pipe Labels|Rótulos de tubos|Etiquetas de tubos|Rohrbeschriftung|Repères des tubes|管标签|管ラベル|Метки труб|Etichette tubi|파이프 라벨
+Flow arrow|Seta de fluxo|Flecha de flujo|Fließrichtungspfeil|Flèche d'écoulement|流向箭头|流れ矢印|Стрелка потока|Freccia di flusso|흐름 화살표
+Slope|Inclinação|Pendiente|Gefälle|Pente|坡度|勾配|Уклон|Pendenza|경사
+Show Group|Mostrar grupo|Mostrar grupo|Gruppe einblenden|Afficher le groupe|显示组|グループを表示|Показать группу|Mostra gruppo|그룹 표시
+Hide Group|Ocultar grupo|Ocultar grupo|Gruppe ausblenden|Cacher le groupe|隐藏组|グループを非表示|Скрыть группу|Nascondi gruppo|그룹 숨기기
+Isolate Group|Isolar grupo|Aislar grupo|Gruppe isolieren|Isoler le groupe|隔离组|グループを分離|Изолировать группу|Isola gruppo|그룹 분리
+Select Group|Selecionar grupo|Seleccionar grupo|Gruppe auswählen|Sélectionner le groupe|选择组|グループを選択|Выбрать группу|Seleziona gruppo|그룹 선택
+Remove from Group|Remover do grupo|Quitar del grupo|Aus Gruppe entfernen|Retirer du groupe|从组中移除|グループから削除|Удалить из группы|Rimuovi dal gruppo|그룹에서 제거
+New Group|Novo grupo|Nuevo grupo|Neue Gruppe|Nouveau groupe|新建组|新規グループ|Новая группа|Nuovo gruppo|새 그룹
+All components|Todos os componentes|Todos los componentes|Alle Komponenten|Tous les composants|所有零部件|すべての構成部品|Все компоненты|Tutti i componenti|모든 부품
+Show the plan (DXF)|Mostrar a planta (DXF)|Mostrar el plano (DXF)|Grundriss anzeigen (DXF)|Afficher le plan (DXF)|显示平面图 (DXF)|平面図を表示 (DXF)|Показать план (DXF)|Mostra la pianta (DXF)|평면도 표시 (DXF)
+Plan|Planta|Plano|Grundriss|Plan|平面图|平面図|План|Pianta|평면도
+Align axes|Alinhar eixos|Alinear ejes|Achsen ausrichten|Aligner les axes|对齐轴|軸を整列|Выровнять оси|Allinea assi|축 정렬

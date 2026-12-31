@@ -3,7 +3,8 @@
 //! The code says everything in English. Where text is laid out (`REWRITE` in
 //! `vendor/epaint`), a text that is in `assets/lang/words.txt` is shown in the
 //! language chosen; one that is not stays English. What one types is never
-//! touched, and neither are drawing sheets, which must look as they print.
+//! touched, and neither are drawing sheets, which must look as they print:
+//! a drawing has a language of its own ([`crate::drawing::words`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -46,6 +47,13 @@ fn table() -> &'static Table {
         })
         .collect()
     })
+}
+
+/// The place in [`ALL`] of a code like "fr-FR"; of "fr" too. An unknown one
+/// or none is English.
+pub fn by_code(code: &str) -> u8 {
+    let two = |c: &str| c.get(..2).map(str::to_lowercase);
+    ALL.iter().position(|a| a.1.eq_ignore_ascii_case(code)).or_else(|| ALL.iter().position(|a| two(a.1) == two(code))).unwrap_or(0) as u8
 }
 
 /// A text without the colon or dots at its end, and those.
@@ -176,11 +184,14 @@ pub fn follow() -> bool {
     true
 }
 
+/// The Japanese, simplified Chinese and Korean characters of the tables.
+pub const CJK: [&[u8]; 3] = [include_bytes!("../assets/lang/jp.ttf"), include_bytes!("../assets/lang/sc.ttf"), include_bytes!("../assets/lang/kr.ttf")];
+
 /// The characters of the table's Chinese, Japanese and Korean, and with one
 /// of those chosen the computer's own font for the others (names one types).
 pub fn fonts(f: &mut FontDefinitions) {
     let l = crate::prefs::get().language;
-    let mut order = vec![("jp", JA, &include_bytes!("../assets/lang/jp.ttf")[..]), ("sc", ZH, &include_bytes!("../assets/lang/sc.ttf")[..]), ("kr", KO, &include_bytes!("../assets/lang/kr.ttf")[..])];
+    let mut order = vec![("jp", JA, CJK[0]), ("sc", ZH, CJK[1]), ("kr", KO, CJK[2])];
     // The same character is drawn differently in each: the chosen one's first.
     order.sort_by_key(|x| x.1 != l);
     let mut names: Vec<String> = vec![];

@@ -70,12 +70,19 @@ pub fn add_picture(cad: &mut Cad, name: &str, image: Blob, ratio: f64) {
 pub fn dxf_opened(cad: &mut Cad, f: Opened) {
     let name = f.name.clone();
     let read = bytes_of(f).and_then(|b| dxf::read(&b));
-    let r = match read {
+    let mut r = match read {
         Ok(r) => r,
         Err(e) => return cad.set_status(format!("{name}: {e}")),
     };
     if cad.active_sketch().is_none() {
         return;
+    }
+    // Its texts would be loose points here.
+    for t in std::mem::take(&mut r.sketch.texts) {
+        r.sketch.entities[t.anchor].deleted = true;
+    }
+    if r.texts > 0 {
+        r.skipped.push(("texts".into(), r.texts));
     }
     let t = sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::ZERO };
     let mut made = vec![];

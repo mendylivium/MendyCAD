@@ -2,10 +2,12 @@
 
 pub mod ai;
 mod format;
+pub mod groups;
 pub mod layout;
 pub mod models;
 pub mod palette;
 pub mod ui;
+pub mod words;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -119,6 +121,8 @@ pub struct Dwg {
     typing: Option<(u32, String)>,
     /// Edit Sheet Format is on.
     format: bool,
+    /// Group Sheets is open: the ones ticked.
+    group_sheets: Option<Vec<String>>,
     /// The text of the chosen note wants the keyboard.
     focus: bool,
     /// The Task Pane's View Palette.
@@ -153,7 +157,7 @@ impl Dwg {
     }
 
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, group_sheets: None, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
     }
 
     fn set_tool(&mut self, t: Tool) {
@@ -229,6 +233,15 @@ impl Dwg {
                     self.laid = None;
                     continue;
                 }
+            };
+            // Only one group of the assembly: the others are as if hidden.
+            let mask: Vec<bool>;
+            let hidden = match (&w.only, live_asm(cad)) {
+                (Some(name), Some(a)) if w.model == 0 && !out.labels.is_empty() => {
+                    mask = groups::members(a, out, name).iter().enumerate().map(|(b, on)| !on || hidden.get(b).copied().unwrap_or(false)).collect();
+                    &mask[..]
+                }
+                _ => hidden,
             };
             let key = format!("{:?} {:?} {:?} {:?} {} {} {} {:?}", w.right, w.up, cut.as_ref().map(|c| (c.0.right, c.0.up, &c.1)), depth, w.explode, w.model, version, hidden);
             if self.keys.get(&w.id) == Some(&key) {
@@ -641,6 +654,14 @@ fn grow(dwg: &mut Dwg, cad: &Cad, table: DVec2, balloons: usize) {
     }
 }
 
+/// The language of a new drawing: that of the interface.
+fn language_now() -> String {
+    match crate::prefs::get().language {
+        0 => String::new(),
+        l => crate::lang::ALL[l as usize % crate::lang::ALL.len()].1.to_string(),
+    }
+}
+
 /// File > Make Drawing from Part, or back to the one there is.
 pub fn make(cad: &mut Cad) {
     leave_part(cad);
@@ -653,6 +674,7 @@ pub fn make(cad: &mut Cad) {
         let p = crate::prefs::get();
         dwg.d.text = p.text;
         dwg.d.decimals = cad.units().decimals as u32;
+        dwg.d.language = language_now();
         let sheet = dwg.d.sheet_mut();
         sheet.third_angle = p.third_angle;
         sheet.paper = *Paper::ALL.get(p.paper as usize).unwrap_or(&Paper::A4);

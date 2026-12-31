@@ -1,6 +1,7 @@
 //! Assemblies: the document that is open, its components, mates and files.
 
 pub mod fasten;
+pub mod groups;
 mod forces;
 pub mod pack;
 mod input;
@@ -80,6 +81,8 @@ struct MateDraft {
     teeth: (f64, f64),
     /// Concentric: it may not turn about the axis.
     lock_rot: bool,
+    /// Coincident of two coordinate systems (or origins): their axes too.
+    axes: bool,
     /// Concentric: holes out of line with those of another concentric mate.
     misaligned: Option<Misaligned>,
     /// The pop-up toolbar near the mouse, once both are picked in the view.
@@ -458,6 +461,8 @@ pub struct Asm {
     motion: motion::Motion,
     /// The component whose part is being renamed in the tree, and the text so far.
     pub renaming: Option<(u32, String)>,
+    /// New Group is open: for these, and the name so far.
+    pub new_group: Option<(Vec<u32>, String)>,
     /// Replace Components, while it is open.
     pub replace: Option<pack::Replace>,
     /// Pack and Go, while it is open.
@@ -498,7 +503,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, replace: None, pack: None, outside: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, new_group: None, replace: None, pack: None, outside: None }
     }
 
     /// The mates that hold a component to another, or to the assembly.
@@ -756,6 +761,7 @@ impl Asm {
         match (&r.geo, span, out) {
             (Geo::Plane(p), ..) => Some(Sel::CompPlane(c, *p)),
             (Geo::Origin, ..) => Some(Sel::Comp(c)),
+            (Geo::System(f), ..) => Some(Sel::CompFeature(c, *f)),
             (Geo::Face(f), Some(s), Some(out)) => find_face(out, f).map(|i| Sel::Face(s.face + i)),
             (Geo::Edge(e) | Geo::Vertex(e, _), Some(s), Some(out)) => {
                 let hit = find_edge(out, e)?;
@@ -847,6 +853,7 @@ impl Asm {
             Sel::Origin => Some(MateRef { comp: None, geo: Geo::Origin }),
             Sel::CompPlane(c, p) => of(c, Geo::Plane(p)),
             Sel::CompOrigin(c) | Sel::Comp(c) => of(c, Geo::Origin),
+            Sel::CompFeature(c, f) if self.shape(self.a.comp(c)?.part)?.triads.contains_key(&f) => of(c, Geo::System(f)),
             Sel::Face(i) => {
                 let x = self.span_of(s)?;
                 of(x.comp, Geo::Face(self.shape(x.part)?.faces.get(i - x.face)?.face_ref()))
@@ -874,6 +881,7 @@ impl Asm {
         match &r.geo {
             Geo::Plane(p) => Some(Geom::Plane(DVec3::ZERO, p.frame().normal())),
             Geo::Origin => Some(Geom::Frame(Pose::default())),
+            Geo::System(id) => out?.triads.get(id).map(|f| Geom::Frame(pose_of_frame(f))),
             Geo::Face(f) => {
                 let hit = &out?.faces[find_face(out?, f)?];
                 match (hit.planar, hit.axis, hit.ball, hit.radius) {
@@ -930,6 +938,7 @@ impl Asm {
             Geo::Face(_) => "Face".into(),
             Geo::Edge(_) => "Edge".into(),
             Geo::Vertex(..) => "Vertex".into(),
+            Geo::System(id) => r.comp.and_then(|c| self.a.slot(self.a.comp(c)?.part)?.doc.get(id).map(|f| f.name.clone())).unwrap_or_else(|| "Coordinate System".into()),
         };
         format!("{what}@{}", r.comp.map_or(self.a.name.clone(), |c| self.a.comp_name(c)))
     }
@@ -1348,6 +1357,12 @@ impl Asm {
                     if lock && d.held.is_none() {
                         d.held = Some(self.pose_of(&b).within(&self.pose_of(&a)));
                     }
+                    // The other way round: Z against Z, X with X.
+                    let axes = d.axes && self.frames(d);
+                    if axes {
+                        d.held = Some(Pose { q: if d.align { DQuat::IDENTITY } else { DQuat::from_rotation_x(std::f64::consts::PI) }, ..Pose::default() });
+                    }
+                    let lock = lock || axes;
                     let (a, b) = if d.kind == MateKind::Lock { (MateRef { geo: Geo::Origin, ..a }, MateRef { geo: Geo::Origin, ..b }) } else { (a, b) };
                     let old = d.editing.and_then(|id| self.a.mates.iter().position(|m| m.id == id));
                     let (id, name) = match old {
@@ -1398,6 +1413,15 @@ impl Asm {
 
     fn pm_error(&self) -> Option<&String> {
         self.errors.get(&self.pm.as_ref()?.made?)
+    }
+
+    /// Each component as it was put into the picture, to be drawn by itself.
+    /// None where one is not in one piece (a flexible subassembly).
+    pub fn pieces(&self) -> Option<Vec<crate::scene::pieces::Part<'_>>> {
+        self.spans
+            .iter()
+            .map(|s| Some(crate::scene::pieces::Part { shape: self.shape(s.part).filter(|_| self.flexed(s.comp).is_none())?, face: s.face, tri: s.tri, pose: s.pose }))
+            .collect()
     }
 
     /// With two selections: the kind that suits them best, and the alignment
@@ -1472,6 +1496,34 @@ impl Asm {
         Some(p.q.conjugate() * w)
     }
 
+    /// Coincident of two coordinate systems, or origins.
+    fn frames(&self, d: &MateDraft) -> bool {
+        d.kind == MateKind::Coincident && d.refs.len() == 2 && d.refs.iter().all(|r| matches!(r.0.geo, Geo::Origin | Geo::System(_)))
+    }
+
+    /// The coordinate systems of the components' parts, where they are in the
+    /// assembly: all while two are picked for a mate, else those lit.
+    pub fn systems(&self, lit: impl Fn(Sel) -> bool) -> Vec<(Sel, Frame)> {
+        let all = matches!(&self.pm, Some(Pm { draft: Draft::Mate(_), .. }));
+        let mut out = vec![];
+        for c in self.a.comps.iter().filter(|c| !c.hidden && !c.suppressed) {
+            for (id, f) in self.shape(c.part).iter().flat_map(|s| &s.triads) {
+                let s = Sel::CompFeature(c.id, *id);
+                if all || lit(s) {
+                    out.push((s, Frame { origin: c.pose.point(f.origin), x: c.pose.dir(f.x), y: c.pose.dir(f.y) }));
+                }
+            }
+        }
+        out
+    }
+
+    /// A coordinate system of a component's part by its name.
+    pub fn system(&self, comp: u32, name: &str) -> Option<Sel> {
+        let c = self.a.comp(comp)?;
+        let f = self.a.slot(c.part)?.doc.features.iter().find(|f| f.name.eq_ignore_ascii_case(name))?;
+        self.shape(c.part)?.triads.contains_key(&f.id).then_some(Sel::CompFeature(comp, f.id))
+    }
+
     fn suits(&self, d: &MateDraft, kind: MateKind) -> bool {
         let [(a, _), (b, _)] = d.refs[..] else { return true };
         if kind == MateKind::Lock {
@@ -1484,6 +1536,10 @@ impl Asm {
         let (Some(ga), Some(gb)) = (self.geom(&a), self.geom(&b)) else { return false };
         probe(ga, gb, kind).suits()
     }
+}
+
+fn pose_of_frame(f: &Frame) -> Pose {
+    Pose { t: f.origin, q: DQuat::from_mat3(&bevy::math::DMat3::from_cols(f.x, f.y, f.normal())).normalize() }
 }
 
 /// The references of a mate, once there are enough of them.
@@ -1827,10 +1883,10 @@ fn start_mate(cad: &mut Cad, editing: Option<u32>) {
     with(cad, |asm, cad| {
         asm.cancel();
         asm.explode = 0.0;
-        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), turn: None, held: None, teeth: (1.0, 1.0), lock_rot: false, misaligned: None, pop: None, pop_ask: false };
+        let mut d = MateDraft { editing, kind: MateKind::Coincident, chosen: false, refs: vec![], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), turn: None, held: None, teeth: (1.0, 1.0), lock_rot: false, axes: false, misaligned: None, pop: None, pop_ask: false };
         if let Some(m) = editing.and_then(|id| asm.a.mates.iter().find(|m| m.id == id)) {
             let shown = |r: &MateRef| r.comp.map_or(Sel::Origin, Sel::Comp);
-            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), turn: m.turn, held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), misaligned: m.misaligned, pop: None, pop_ask: false };
+            d = MateDraft { editing, kind: m.kind, chosen: true, refs: m.refs().into_iter().map(|r| (r, shown(&r))).collect(), align: m.align, flip: m.flip, value: m.value, limits: m.limit.is_some(), limit: m.limit.unwrap_or((m.value * 0.5, m.value * 1.5)), turn: m.turn, held: m.held, teeth: m.teeth, lock_rot: m.kind == MateKind::Concentric && m.held.is_some(), axes: m.kind == MateKind::Coincident && m.held.is_some(), misaligned: m.misaligned, pop: None, pop_ask: false };
         }
         let picked = std::mem::take(&mut cad.selection);
         asm.pm = Some(Pm { draft: Draft::Mate(d), saved: asm.a.clone(), made: None });
@@ -1926,6 +1982,7 @@ fn pm_pick(asm: &mut Asm, cad: &mut Cad, s: Sel, near: Option<EdgeSpot>) {
                     d.pop = None;
                     d.pop_ask = fresh && chosen(d).is_some();
                     if fresh {
+                        d.axes = d.refs.iter().any(|r| matches!(r.0.geo, Geo::System(_)));
                         asm.guess(d);
                         if d.kind == MateKind::Distance || d.kind == MateKind::Angle {
                             d.limits = false;
@@ -2556,8 +2613,39 @@ pub fn follow_rename(cad: &mut Cad, from: &Path, to: &Path) {
     }
 }
 
+/// The plans of the assembly in front, that are shown: the component, where
+/// it is, and its lines there.
+pub fn plans(cad: &Cad) -> Vec<(u32, Pose, Arc<Vec<mendy_document::plan::Line>>)> {
+    cad.asm.as_ref().filter(|_| cad.in_assembly()).map_or(vec![], |a| mendy_document::plan::of(&a.a))
+}
+
+/// The box around those.
+pub fn plan_box(cad: &Cad) -> Option<(DVec3, DVec3)> {
+    cad.asm.as_ref().filter(|_| cad.in_assembly()).and_then(|a| mendy_document::plan::bounds(&a.a))
+}
+
+/// A DXF inserted as a component: a plan, that lies on the floor.
+fn plan_inserted(cad: &mut Cad, file: platform::Opened) {
+    let name = file.name.clone();
+    match crate::picture_ui::bytes_of(file).and_then(|b| mendy_document::import::dxf::read(&b)) {
+        Ok(r) => {
+            let mut t = format!("{name}: {} lines and curves and {} texts, on the Top Plane. Hide it in the tree", r.count, r.texts);
+            if !r.skipped.is_empty() {
+                t += &format!(". Left out: {}", r.skipped.iter().map(|(k, n)| format!("{n} {}", k.to_lowercase())).collect::<Vec<_>>().join(", "));
+            }
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |x| x.0);
+            cad.insert_next = Some((mendy_document::plan::part(stem, r), None, None));
+            cad.set_status(t + ".");
+        }
+        Err(e) => cad.set_status(format!("{name}: {e}")),
+    }
+}
+
 /// A part that Insert Components asked for is here.
 pub fn inserted(cad: &mut Cad, file: platform::Opened) {
+    if mendy_document::import::ext(&file.name) == "dxf" {
+        return plan_inserted(cad, file);
+    }
     // The same file again is the same part, as it is saved now.
     reload_parts(cad);
     if mendy_document::files::kind(&file.name) == Some(mendy_document::files::Kind::Assembly) {
@@ -2628,10 +2716,12 @@ pub fn place_inserted_at(cad: &mut Cad, kernel: &mut Kernel, places: &[(Option<D
             Some(r) => changed = asm.a.replace_comps(&r.comps, part, r.all).len(),
             None => {
                 for (at, turn) in places {
-                    let mut pose = if at.is_some() { Pose::default() } else { beside(asm, part, Pose::default()) };
+                    // A plan stays where its own origin is.
+                    let plan = asm.a.slot(part).is_some_and(|s| s.sub.is_none() && mendy_document::plan::is_plan(&s.doc));
+                    let mut pose = if at.is_some() || plan { Pose::default() } else { beside(asm, part, Pose::default()) };
                     pose = Pose { t: at.unwrap_or(pose.t), q: turn.unwrap_or(pose.q) };
                     let id = asm.a.add_comp(part, pose);
-                    if let (Some(on), Some(c)) = (fixed, asm.a.comp_mut(id)) {
+                    if let (Some(on), Some(c)) = (fixed.or(plan.then_some(true)), asm.a.comp_mut(id)) {
                         c.fixed = on;
                     }
                     made.push(id);
@@ -2778,6 +2868,7 @@ pub fn add_mate(cad: &mut Cad, kernel: &mut Kernel, kind: MateKind, a: Sel, b: S
             d.align = align.unwrap_or(d.align);
             d.flip = flip.unwrap_or(d.flip);
             d.lock_rot = lock_rot && kind == MateKind::Concentric;
+            d.axes |= lock_rot;
             d.value = value.unwrap_or(if kind == MateKind::Angle { 45.0 } else { 10.0 });
             // Gear: the Ratio fields, instead of the sizes of the faces.
             if let Some(r) = ratio.filter(|r| kind == MateKind::Gear && r.0 > 0.0 && r.1 > 0.0) {

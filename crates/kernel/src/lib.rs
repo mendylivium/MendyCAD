@@ -140,10 +140,26 @@ fn part_room() -> usize {
     }
 }
 
+/// Faces from which on a model is shown coarser than the Image Quality says:
+/// so many small ones look the same, and take a lot of memory.
+const LARGE: usize = 30_000;
+const COARSE: u8 = 9;
+
+thread_local! {
+    /// The model that is being shown is that large.
+    static IS_LARGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The quality bodies are meshed with now.
+fn quality() -> u8 {
+    if IS_LARGE.get() { COARSE } else { image_quality() }
+}
+
 /// The display mesh's tolerances: medium takes half the time of high, with
 /// about half the triangles.
 fn shown_mesh() -> Tessellation {
-    match image_quality() {
+    match quality() {
+        COARSE => Tessellation { deflection_linear: 0.006, deflection_angular: 0.4, relative_linear: true },
         0 => Tessellation { deflection_linear: 0.003, deflection_angular: 0.25, relative_linear: true },
         2 => SHOWN,
         _ => Tessellation { deflection_linear: 0.0015, deflection_angular: 0.17, relative_linear: true },
@@ -162,7 +178,7 @@ fn mesh_of(solids: &[&Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> 
     }
     // The faces keep their triangles for the next body, which shares
     // those a feature did not touch; all anew when the quality changed.
-    let q = image_quality();
+    let q = quality();
     let fresh = MESHED_AT.swap(q, std::sync::atomic::Ordering::Relaxed) != q;
     let mesh = Solid::mesh_shown(solids.iter().copied(), shown_mesh(), fresh).map_err(|e| format!("{e:?}"))?;
     let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
@@ -1167,7 +1183,7 @@ impl Part {
             }
             let pts: Vec<DVec3> = prof::span("part: edge points", || e.approximation_segments(SHOWN).into_iter().map(d).collect());
             if pts.len() >= 2 {
-                let fine = prof::span("part: fine edge points", || e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect());
+                let fine = if IS_LARGE.get() { pts.clone() } else { prof::span("part: fine edge points", || e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect()) };
                 index.insert(e.id(), edges.len());
                 edges.push(EdgeInfo { points: pts, fine, solid: 0, index: ei });
             }
@@ -1177,7 +1193,7 @@ impl Part {
         }
         let [lo, hi] = s.bounding_box();
         static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Part { serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed), solid: s.share(), open, quality: image_quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
+        Part { serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed), solid: s.share(), open, quality: quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
     }
 
     fn mesh(&self) -> &RenderMesh {
@@ -1204,9 +1220,10 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
     for b in state.info.iter().chain(&state.surf_info) {
         (b.feature, b.surface).hash(&mut key);
     }
+    IS_LARGE.set(state.all().iter().map(|s| s.iter_face().count()).sum::<usize>() > LARGE);
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
-        let part = match known.iter().position(|p| p.open == open && p.quality == image_quality() && p.solid.is_same(s)) {
+        let part = match known.iter().position(|p| p.open == open && p.quality == quality() && p.solid.is_same(s)) {
             // The one used last comes last.
             Some(k) => known.remove(k),
             None => match guarded(|| Ok(Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))))) {
