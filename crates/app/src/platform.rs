@@ -526,10 +526,17 @@ pub fn changed_doc(cad: &Cad) -> Option<&Cad> {
     std::iter::once(cad).filter(|c| !c.home).chain(cad.tabs.iter().map(|t| &**t)).find(|c| crate::tabs::unsaved(c))
 }
 
+/// Does the program close as it should? Not when the engine ends it because
+/// of a fault: nobody was asked about unsaved work then.
+fn closes_well<'a>(exits: impl Iterator<Item = &'a bevy::app::AppExit>) -> bool {
+    let all: Vec<_> = exits.collect();
+    !all.is_empty() && all.iter().all(|e| e.is_success())
+}
+
 /// The program closes as it should, after the question about unsaved work:
 /// what this run kept is not offered back at the next start.
 pub fn forget_kept(mut exit: MessageReader<bevy::app::AppExit>) {
-    if WEB || exit.read().next().is_none() || !KEPT.swap(false, Ordering::Relaxed) {
+    if WEB || !closes_well(exit.read()) || !KEPT.swap(false, Ordering::Relaxed) {
         return;
     }
     if let Some(f) = kept_file() {
@@ -579,13 +586,27 @@ fn desktop_keep(cad: &Cad, now: f64, last: &mut (f64, u64, bool)) {
     if sum == last.1 {
         return;
     }
-    let body = serde_json::json!({ "name": name, "text": text, "when": now_text(), "path": doc.path });
-    let tmp = file.with_extension("tmp");
-    let ok = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, &file).is_ok();
-    if ok {
-        KEPT.store(true, Ordering::Relaxed);
+    if write_kept(&file, doc, &name, &text) {
         last.1 = sum;
     }
+}
+
+fn write_kept(file: &std::path::Path, doc: &Cad, name: &str, text: &str) -> bool {
+    let body = serde_json::json!({ "name": name, "text": text, "when": now_text(), "path": doc.path });
+    let tmp = file.with_extension("tmp");
+    let ok = file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&tmp, body.to_string()).is_ok() && std::fs::rename(&tmp, file).is_ok();
+    if ok {
+        KEPT.store(true, Ordering::Relaxed);
+    }
+    ok
+}
+
+/// The program has to end now: unsaved work is written at once, to be offered
+/// at the next start. Is there any, and is it safe?
+pub fn keep_now(cad: &Cad) -> Option<bool> {
+    let doc = changed_doc(cad)?;
+    let (name, text) = snapshot(doc);
+    Some(kept_file().is_some_and(|f| write_kept(&f, doc, &name, &text)))
 }
 
 /// The question at start whether to open what the last run kept.
@@ -612,5 +633,17 @@ pub fn recover_window(ctx: &bevy_egui::egui::Context, cad: &mut Cad) {
         deliver(Opened { pick: Pick::Part, name, path: None, text: Ok(text), bytes: None });
         RECOVERED.store(true, Ordering::Relaxed);
         cad.set_status("Recovered. Save it to keep it.");
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use bevy::app::AppExit;
+
+    #[test]
+    fn only_a_proper_close_forgets_the_copy() {
+        let well = |e: &[AppExit]| super::closes_well(e.iter());
+        assert!(well(&[AppExit::Success]));
+        assert!(!well(&[]) && !well(&[AppExit::error()]) && !well(&[AppExit::Success, AppExit::error()]));
     }
 }

@@ -5276,8 +5276,15 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         // Converted entities are On Edge: deleting that relation breaks the
         // link, as in SolidWorks.
         let on_edge: Vec<usize> = ents.iter().copied().filter(|e| sk.entities[*e].converted.is_some() || sk.entities[*e].plane.is_some()).collect();
+        // What is held without a relation is told as well, or it would be
+        // Fully Defined for no reason to be seen.
+        let held: Vec<(usize, &'static str)> = ents.iter().filter_map(|e| Some((*e, match mendy_document::sketch_ops::hold_of(&sk, *e)? {
+            mendy_document::sketch_ops::Hold::Fixed => "Fix",
+            mendy_document::sketch_ops::Hold::Patterned => "Patterned",
+        }))).collect();
         let mut del = None;
         let mut unlink = None;
+        let mut loose = None;
         group_opt(ui, "Existing Relations", |ui| {
             let mut items: Vec<(String, &'static str, bool)> = mine
                 .iter()
@@ -5291,8 +5298,10 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                 })
                 .collect();
             items.extend(on_edge.iter().map(|e| (if sk.entities[*e].plane.is_some() { "On Plane".to_string() } else { "On Edge".to_string() }, "On Edge", sk.entities[*e].dangling)));
+            items.extend(held.iter().map(|h| (h.1.to_string(), h.1, false)));
             match relation_list(ui, &items) {
                 Some(i) if i < mine.len() => del = Some(mine[i]),
+                Some(i) if i >= mine.len() + on_edge.len() => loose = held.get(i - mine.len() - on_edge.len()).map(|h| h.0),
                 Some(i) => unlink = on_edge.get(i - mine.len()).copied(),
                 None => {}
             }
@@ -5305,6 +5314,14 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
             };
             info_row(ui, text, color);
         });
+        if let Some(e) = loose {
+            cad.checkpoint();
+            if let Some(s) = cad.active_sketch_mut() {
+                mendy_document::sketch_ops::let_go(s, e);
+                s.solve();
+            }
+            return;
+        }
         if let Some(e) = unlink {
             cad.checkpoint();
             if let Some(s) = cad.active_sketch_mut() {
@@ -5737,8 +5754,15 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let mut count: std::collections::HashMap<usize, usize> = Default::default();
         for (_, c) in sk.live_constraints() {
             let Some(gl) = relation_glyph(&c.kind) else { continue };
-            // anchor: first entity midpoint or first point
-            let (anchor, key) = if let Some(e) = c.kind.entities().first() {
+            // anchor: the point that is held on something, else the first
+            // entity's midpoint or the first point
+            let held = match c.kind {
+                Constraint::PointOnLine(p, _) | Constraint::PointOnCircle(p, _) | Constraint::Midpoint(p, _) => Some(p),
+                _ => None,
+            };
+            let (anchor, key) = if let Some(p) = held {
+                (sk.p(p), p)
+            } else if let Some(e) = c.kind.entities().first() {
                 let pts = sk.entity_points(*e);
                 let m = match sk.entities[*e].kind {
                     EntityKind::Line { a, b } => (sk.p(a) + sk.p(b)) * 0.5,

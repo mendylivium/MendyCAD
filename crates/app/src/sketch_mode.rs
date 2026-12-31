@@ -1407,7 +1407,7 @@ pub fn sketch_input(
             if let Some(rel) = rel {
                 let id = sk.add_constraint(rel, DVec2::ZERO);
                 sk.solve();
-                if sk.report.bad_constraints.contains(&id) {
+                if sk.report.bad_constraints.contains(&id) || sk.report.repeated.contains(&id) {
                     sk.delete_constraint(id);
                     sk.solve();
                 }
@@ -2947,34 +2947,73 @@ fn drop_relation(cad: &mut Cad, frame: &Frame, snap: DragSnap, pts: &[(PointId, 
     }
 }
 
-/// Add a relation unless it would over-define the sketch. Collinear is
-/// reduced to what is missing when the lines are parallel already.
+/// Lengths of the lines, radii of the round ones, by entity.
+fn sizes(sk: &Sketch) -> Vec<(usize, f64)> {
+    sk.live_entities().filter_map(|(i, _)| Some((i, sk.line_points(i).map(|(a, b)| sk.p(a).distance(sk.p(b))).or_else(|| sk.radius(i))?))).collect()
+}
+
+/// Add a relation unless it fights those there are: it cannot be met, it
+/// would shrink something to nothing, or it gives what a dimension gives.
+/// One that only says again what holds is fine.
 pub fn add_checked(sk: &mut Sketch, c: Constraint) -> bool {
     let before = sk.clone();
     let was_over = before.state() == DefinitionState::OverDefined;
+    let was = sizes(&before);
+    // Added, and whether it says anything new.
     let attempt = |sk: &mut Sketch, c: Constraint| {
-        sk.add_constraint(c, DVec2::ZERO);
+        let id = sk.add_constraint(c, DVec2::ZERO);
         sk.solve();
-        was_over || sk.state() != DefinitionState::OverDefined
+        let gone = || sizes(sk).iter().zip(&was).any(|(now, then)| now.1.is_nan() || then.1 > 1e-6 && now.1 < 1e-3 * then.1);
+        let ok = (was_over || sk.state() != DefinitionState::OverDefined) && !gone();
+        ok.then(|| !sk.report.repeated.contains(&id))
     };
-    if attempt(sk, c.clone()) {
+    let first = attempt(sk, c.clone());
+    if first == Some(true) {
         return true;
     }
+    let said_again = first.map(|_| sk.clone());
     *sk = before.clone();
-    if let Constraint::Collinear(f, l) = c {
-        // Put an end of the free line on the other one.
-        let (fixed, free) = if sk.entities[l].converted.is_some() || sk.entities[l].reference.is_some() { (l, f) } else { (f, l) };
-        if let Some((a, b)) = sk.line_points(free) {
-            for p in [a, b] {
-                if !sk.points[p].fixed && attempt(sk, Constraint::PointOnLine(p, fixed)) {
-                    return true;
-                }
-                *sk = before.clone();
-            }
+    // A point that slides on a line, now to be held at its middle or at
+    // another point of it: that it lies on the line follows. The new
+    // relation takes the place of that one.
+    let ends: Vec<PointId> = match c {
+        Constraint::Midpoint(p, _) => vec![p],
+        Constraint::Coincident(p, q) => vec![p, q],
+        _ => vec![],
+    };
+    let slides: Vec<usize> = sk.live_constraints().filter(|(_, x)| matches!(x.kind, Constraint::PointOnLine(p, _) | Constraint::PointOnCircle(p, _) if ends.contains(&p))).map(|(i, _)| i).collect();
+    for i in slides {
+        let kind = sk.constraints[i].kind.clone();
+        sk.delete_constraint(i);
+        let still = |sk: &Sketch| match kind {
+            Constraint::PointOnLine(p, e) => sk.line_points(e).is_some_and(|(a, b)| mendy_document::sketch::point_line_distance(sk.p(p), sk.p(a), sk.p(b)).abs() < 1e-6),
+            Constraint::PointOnCircle(p, e) => sk.center(e).zip(sk.radius(e)).is_some_and(|(m, r)| (sk.p(p).distance(sk.p(m)) - r).abs() < 1e-6),
+            _ => false,
+        };
+        if attempt(sk, c.clone()) == Some(true) && still(sk) {
+            return true;
         }
+        *sk = before.clone();
+    }
+    if let Some(with) = said_again {
+        *sk = with;
+        return true;
     }
     sk.solve();
     false
+}
+
+/// Whether the sketch has this relation, said either way around.
+fn has_relation(sk: &Sketch, c: &Constraint) -> bool {
+    let of = |c: &Constraint| {
+        let (mut p, mut e) = (c.points(), c.entities());
+        p.sort_unstable();
+        e.sort_unstable();
+        (c.name(), p, e)
+    };
+    // The middle of two points is not the same point for each of them.
+    let turned = !matches!(c, Constraint::Between(..) | Constraint::FixPoint(..));
+    !c.is_dimension() && sk.live_constraints().any(|(_, x)| x.kind == *c || turned && !x.kind.is_dimension() && of(&x.kind) == of(c))
 }
 
 pub fn delete_selection(cad: &mut Cad) {
@@ -3049,6 +3088,9 @@ fn relations_of(sk: &Sketch, sel: &[Sel]) -> Vec<(&'static str, Vec<Constraint>)
             _ => {}
         }
     }
+    // One point picked as itself and as the end of something is one point.
+    let mut met = std::collections::HashSet::new();
+    points.retain(|p| met.insert(*p));
     let mut out: Vec<(&'static str, Vec<Constraint>)> = vec![];
     if !lines.is_empty() && circles.is_empty() && points.is_empty() {
         // Model edges cannot be turned.
@@ -3195,25 +3237,22 @@ pub fn add_pierce(cad: &mut Cad, (p, i, spot): (PointId, usize, EdgeSpot)) {
 }
 
 pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
-    let cs_points: Vec<usize> = cs.iter().filter_map(|c| if let Constraint::Coincident(a, b) = c { Some([*a, *b]) } else { None }).flatten().collect();
+    let sk = cad.active_sketch().unwrap();
+    // Those there already are not added a second time.
+    let cs: Vec<Constraint> = cs.into_iter().filter(|c| !has_relation(sk, c)).collect();
+    if cs.is_empty() {
+        cad.set_status("The selected items have that relation already (see Existing Relations).");
+        cad.relation_note = Some((cad.status.clone(), cad.selection.clone()));
+        return;
+    }
     cad.checkpoint();
     let sk = cad.active_sketch_mut().unwrap();
     let before = sk.clone();
-    let mut ok = true;
-    for c in cs {
-        ok &= add_checked(sk, c);
-    }
-    if !ok {
+    if !cs.into_iter().all(|c| add_checked(sk, c)) {
         *sk = before;
         sk.solve();
-        // Points held together already: say so, rather than "over-define".
-        let together = cs_points.chunks(2).all(|w| w.len() == 2 && sk.p(w[0]).distance(sk.p(w[1])) < 1e-6);
         cad.undo.pop_back();
-        if !cs_points.is_empty() && together {
-            cad.set_status("Those points are coincident already: the relations they have keep them together.");
-        } else {
-            cad.set_status("That relation would over-define the sketch: it fights the relations or dimensions there are (see Existing Relations).");
-        }
+        cad.set_status("That relation would over-define the sketch: it fights the relations or dimensions there are (see Existing Relations).");
         // Shown under Add Relations too, while the same things are selected.
         cad.relation_note = Some((cad.status.clone(), cad.selection.clone()));
     }
@@ -3222,6 +3261,42 @@ pub fn add_relation(cad: &mut Cad, cs: Vec<Constraint>) {
 #[cfg(test)]
 mod quadrant_tests {
     use super::*;
+
+    #[test]
+    fn a_point_that_slides_on_a_line_can_go_to_its_middle() {
+        let v = DVec2::new;
+        // The line is held, as one of the model is; or free.
+        for held in [true, false] {
+            for by_point in [false, true] {
+                let mut sk = Sketch::new();
+                let (a, b) = (sk.add_point(v(-50.0, 20.0)), sk.add_point(v(50.0, 20.0)));
+                let l = sk.add_line(a, b, false);
+                (sk.points[a].fixed, sk.points[b].fixed) = (held, held);
+                let (p, q) = (sk.add_point(v(-30.0, 20.0)), sk.add_point(v(-60.0, -40.0)));
+                sk.add_line(p, q, true);
+                assert!(add_checked(&mut sk, Constraint::PointOnLine(p, l)));
+                let c = if by_point {
+                    // Another point that is at the middle already.
+                    let m = sk.add_point(v(0.0, 20.0));
+                    sk.add_entity(EntityKind::Point { p: m }, true);
+                    assert!(add_checked(&mut sk, Constraint::Midpoint(m, l)));
+                    Constraint::Coincident(p, m)
+                } else {
+                    Constraint::Midpoint(p, l)
+                };
+                assert!(add_checked(&mut sk, c.clone()), "{held} {by_point}");
+                let mid = (sk.p(a) + sk.p(b)) * 0.5;
+                assert!(sk.p(p).distance(mid) < 1e-6 && sk.state() != DefinitionState::OverDefined);
+                assert!(!sk.live_constraints().any(|(_, x)| matches!(x.kind, Constraint::PointOnLine(..))));
+                // What cannot be is still refused, and nothing is changed.
+                let n = sk.live_constraints().count();
+                if held {
+                    assert!(!add_checked(&mut sk, Constraint::Coincident(p, a)));
+                    assert_eq!(sk.live_constraints().count(), n);
+                }
+            }
+        }
+    }
 
     fn circle() -> (Sketch, usize, PointId) {
         let mut sk = Sketch::new();

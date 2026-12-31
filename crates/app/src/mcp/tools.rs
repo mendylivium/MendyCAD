@@ -463,6 +463,10 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "check_interference" => {
             // At the time a motion study shows, not where it was built.
             crate::assembly::sync(cad, kernel);
+            // On several threads, as the command in the window does it.
+            #[cfg(not(target_arch = "wasm32"))]
+            let v = kernel.bodies().interference(&Default::default())?;
+            #[cfg(target_arch = "wasm32")]
             let v = kernel.interference()?;
             // Like SolidWorks' Create fasteners folder: a screw is drawn at
             // its full size, a tapped hole at the tap drill's.

@@ -275,7 +275,7 @@ fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps:
         // What a feature places without a tag is its own, too.
         if let (Some(id), Some(asm)) = (by.feature, cad.asm.as_mut()) {
             for c in asm.a.comps.iter_mut().filter(|c| !known.contains(&c.id)) {
-                c.tag.get_or_insert_with(|| PluginTag { plugin: by.plugin.into(), tag: String::new(), recipe: 0, feature: Some(id) });
+                c.tag.get_or_insert_with(|| PluginTag { plugin: by.plugin.into(), tag: String::new(), recipe: 0, feature: Some(id), color: None });
                 by.touched.borrow_mut().push(c.id);
             }
             known = ids(&asm.a);
@@ -550,7 +550,7 @@ fn assembly_step(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, tool
         done(super::mcp::perform(cad, kernel, tool, &a))?;
         if let (Some(tag), Some(c)) = (tag, cad.asm.as_mut().and_then(|x| x.a.comps.last_mut())) {
             by.touched.borrow_mut().push(c.id);
-            c.tag = Some(PluginTag { plugin: by.plugin.into(), tag, recipe, feature: by.feature });
+            c.tag = Some(PluginTag { plugin: by.plugin.into(), tag, recipe, feature: by.feature, color: None });
         }
         return Ok(());
     }
@@ -637,6 +637,8 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
     let ports = if a["ports"].is_null() { vec![] } else { ports_of(&a["ports"])? };
     let recipe = if ports.is_empty() { fingerprint(&format!("{name}\n{}\n{}", a["steps"], a["data"])) } else { fingerprint(&format!("{name}\n{}\n{}\n{}", a["steps"], a["data"], a["ports"])) };
     let (at, turn) = (vector(a, "position")?, turn(a)?);
+    // Of this component alone: its part, one article, stays as it is.
+    let color = vector(a, "color")?.map(|c| c.to_array().map(|v| v.clamp(0.0, 1.0) as f32));
     let asm = &mut cad.asm.as_mut().ok_or("No assembly is open.")?.a;
     let tag = a["tag"].as_str();
     let old = tag.and_then(|t| asm.tagged(by.plugin, by.feature, t)).map(|c| (c.id, c.tag.as_ref().is_some_and(|t| t.recipe == recipe)));
@@ -682,7 +684,10 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
         c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
         c.fixed = a["fixed"].as_bool().unwrap_or(c.fixed);
         c.hidden = a["hidden"].as_bool().unwrap_or(c.hidden);
-        c.tag = tag.map(|t| PluginTag { plugin: by.plugin.into(), tag: t.into(), recipe, feature: by.feature });
+        if color != c.tag.as_ref().and_then(|t| t.color) || old.is_none() && color.is_some() {
+            c.look = color.map(|k| Box::new(crate::looks::plain(k)));
+        }
+        c.tag = tag.map(|t| PluginTag { plugin: by.plugin.into(), tag: t.into(), recipe, feature: by.feature, color });
         by.touched.borrow_mut().push(id);
     }
     // Its faces are others now.

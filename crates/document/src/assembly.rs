@@ -317,6 +317,10 @@ pub struct PluginTag {
     /// The plugin feature (`Assembly::plugin_features`) it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<u32>,
+    /// The color the plugin gave it. The user's own stays when this is the
+    /// same as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]

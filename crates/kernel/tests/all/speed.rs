@@ -182,3 +182,26 @@ fn plate(n: usize) -> Document {
     d.add_feature(FeatureKind::Extra(Extra::DeleteFace { faces: vec![f], patch: true }));
     only_first(&d, 2);
 }
+
+/// A mirrored part that joins the original: its sides run on in the planes
+/// they were in, and are part of the preview all the same.
+#[test] fn the_preview_of_a_mirror_is_whole() {
+    let mut d = Document::new("m");
+    let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rect(0., 0., 20., 10.) });
+    let boss = d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: rect(5., 5., 10., 8.) });
+    let cut = d.add_feature(FeatureKind::Extrude { sketch: s, cut: true, params: ExtrudeParams { end: EndCondition::ThroughAll, reverse: true, ..Default::default() } });
+    for features in [vec![], vec![boss, cut]] {
+        let mut d = d.clone();
+        let id = d.add_feature(FeatureKind::Mirror { features: features.clone(), plane: PlaneRef::Std(StdPlane::Right), alone: false, bodies: vec![], more: Default::default() });
+        let mut k = Kernel::new();
+        let full = k.preview(&d, d.features.len());
+        assert!(full.errors.is_empty(), "{:?}", full.errors);
+        let m = k.tool_mesh(id).expect("the copy itself");
+        // The front of it is there, up to the plane and to its far end.
+        let front: Vec<_> = (0..m.positions.len()).filter(|i| m.normals[*i][1] > 0.9 || m.normals[*i][1] < -0.9).map(|i| m.positions[i]).collect();
+        let (lo, hi) = front.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+        assert!((lo + 20.).abs() < 1e-3 && hi.abs() < 1e-3, "{features:?}: {lo} {hi}");
+        assert!(!k.tool_lines(id).is_empty());
+    }
+}

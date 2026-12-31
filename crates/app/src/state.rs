@@ -712,6 +712,9 @@ pub struct Cad {
     pub display_tab: crate::looks_ui::Tab,
     pub scene_drag: Option<()>,
     pub notice: Option<crate::import_ui::Notice>,
+    /// A file being read, and bodies being converted, on other threads.
+    pub reading: std::sync::Mutex<Option<crate::import_ui::Reading>>,
+    pub converting: std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::import_ui::Converted>>>,
     /// Why the last relation was not added, and for what selection.
     pub relation_note: Option<(String, Vec<Sel>)>,
     /// The open 3D sketch's tools and selection.
@@ -974,6 +977,8 @@ impl Default for Cad {
             donate: false,
             options: None,
             notice: None,
+            reading: Default::default(),
+            converting: Default::default(),
             relation_note: None,
             s3: Default::default(),
             convert_mesh: None,

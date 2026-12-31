@@ -49,7 +49,7 @@ pub struct Solid {
 	edges: OnceLock<Vec<Edge>>,
 	faces: OnceLock<Vec<Face>>,
 	/// Keyed by a face's TShape id, or by `Solid::id()` for the solid as a whole; a face
-	/// colour wins over the solid's. Other solids' keys may be present (`from_ffi`).
+	/// colour wins over the solid's.
 	colormap: std::collections::HashMap<u64, crate::common::color::Color>,
 	/// Face-derivation history from the most recent boolean operation.
 	///
@@ -89,7 +89,8 @@ impl Solid {
 		vec
 	}
 
-	/// Wrap the solids of one FFI result. Each gets a clone of the whole `colormap`
+	/// Wrap the solids of one FFI result. Each gets its own part of the
+	/// `colormap` (one of the whole for every solid is a square of their number)
 	/// and the `history` pairs whose post face it owns.
 	pub(super) fn from_ffi(solids: &cxx::CxxVector<ffi::TopoDS_Solid>, colormap: &std::collections::HashMap<u64, crate::common::color::Color>, history: &[u64]) -> Vec<Solid> {
 		solids
@@ -97,7 +98,8 @@ impl Solid {
 			.map(|s| {
 				let local: std::collections::HashSet<u64> = ffi::solid_faces(s).iter().map(ffi::face_tshape_id).collect();
 				let history = history.chunks_exact(2).filter(|p| local.contains(&p[0])).flatten().copied().collect();
-				Solid::new(ffi::clone_solid_handle(s), colormap.clone(), history)
+				let colors = local.iter().copied().chain([ffi::solid_tshape_id(s)]).filter_map(|id| Some((id, *colormap.get(&id)?))).collect();
+				Solid::new(ffi::clone_solid_handle(s), colors, history)
 			})
 			.collect()
 	}

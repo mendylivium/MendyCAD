@@ -278,8 +278,28 @@ impl Canvas {
         // but tinted by one only: it is looked at a little beside its middle,
         // where no edge is likely to go through.
         let (beside, slack) = if solid < 1.0 { (Vec2::new(0.0137, 0.0071), 0.0) } else { (Vec2::ZERO, 1e-4) };
+        let (x0, x1) = (lo.x.floor().max(0.0), hi.x.ceil().max(0.0).min((self.w - 1) as f32));
         for y in lo.y.floor().max(0.0) as usize..=(hi.y.ceil().max(0.0) as usize).min(self.h - 1) {
-            for x in lo.x.floor().max(0.0) as usize..=(hi.x.ceil().max(0.0) as usize).min(self.w - 1) {
+            // Only where the triangle is in this row: the box around a long
+            // thin one, as a pipe seen at an angle, may be the whole picture.
+            // A pixel more on both sides; what is inside is told below.
+            let at = y as f32 + 0.5 + beside.y;
+            let (mut l, mut r) = (x0, x1);
+            for (u, v) in [(p[1], p[2]), (p[2], p[0]), (p[0], p[1])] {
+                let (u, e) = (u.truncate(), (v - u).truncate());
+                let step = -e.y / area;
+                if step.abs() < 1e-12 {
+                    continue;
+                }
+                let x = (-slack - e.perp_dot(Vec2::new(0.5 + beside.x, at) - u) / area) / step;
+                // Rounding moves the end more where the edge is almost level.
+                let spare = 1.0 + 1e-5 / step.abs();
+                if step > 0.0 { l = l.max(x - spare) } else { r = r.min(x + spare) }
+            }
+            if l > r {
+                continue;
+            }
+            for x in l.floor() as usize..=(r.ceil() as usize).min(x1 as usize) {
                 let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) + beside;
                 let b = (p[2] - p[1]).truncate().perp_dot(q - p[1].truncate()) / area;
                 let c = (p[0] - p[2]).truncate().perp_dot(q - p[2].truncate()) / area;
@@ -578,6 +598,60 @@ pub fn sheet_marked(page: &plot::Page, w: usize, h: usize, place: Option<(DVec2,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each pixel of the box looked at, as the rows were before.
+    fn plain(c: &mut Canvas, p: [Vec3; 3], solid: f32) {
+        let area = (p[1] - p[0]).truncate().perp_dot((p[2] - p[0]).truncate());
+        if area.abs() < 1e-6 {
+            return;
+        }
+        let (beside, slack) = if solid < 1.0 { (Vec2::new(0.0137, 0.0071), 0.0) } else { (Vec2::ZERO, 1e-4) };
+        for i in 0..c.w * c.h {
+            let q = Vec2::new((i % c.w) as f32 + 0.5, (i / c.w) as f32 + 0.5) + beside;
+            let b = (p[2] - p[1]).truncate().perp_dot(q - p[1].truncate()) / area;
+            let d = (p[0] - p[2]).truncate().perp_dot(q - p[2].truncate()) / area;
+            let a = 1.0 - b - d;
+            let z = b * p[0].z + d * p[1].z + a * p[2].z;
+            if b < -slack || d < -slack || a < -slack || z >= c.depth[i] {
+                continue;
+            }
+            if solid < 1.0 {
+                c.px[i] = mix(c.px[i], [0.5; 3], solid);
+            } else {
+                (c.depth[i], c.px[i]) = (z, [0.5; 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn long_triangles_paint_the_same_pixels() {
+        let mut seed = 7u32;
+        let mut next = |to: f32| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * to
+        };
+        for n in 0..600 {
+            let mut one = Canvas::new(60, 45, [0.0; 3], [0.0; 3]);
+            let (w, h) = (one.w as f32, one.h as f32);
+            let mut two = Canvas { w: one.w, h: one.h, px: one.px.clone(), depth: one.depth.clone() };
+            // Some far beyond the picture, some thin, some with level edges.
+            let mut at = |k: f32| Vec3::new(next(w * k) - w * (k - 1.0) / 2.0, next(h * k) - h * (k - 1.0) / 2.0, next(9.0));
+            let k = [1.0, 1.5, 40.0][n % 3];
+            let (a, b) = (at(k), at(k));
+            let c = match n % 4 {
+                0 => a.lerp(b, 0.4) + Vec3::new(0.7, -0.4, 0.0),
+                1 => Vec3::new(b.x + 20.0, a.y, 1.0),
+                2 => b + Vec3::new(1.5, 0.3, 0.2),
+                _ => at(k),
+            };
+            for solid in [1.0, 0.4] {
+                one.triangle([a, b, c], [1.0; 3], [0.5; 3], solid);
+                plain(&mut two, [a, b, c], solid);
+            }
+            let odd = (0..one.px.len()).filter(|i| (0..3).any(|k| (one.px[*i][k] - two.px[*i][k]).abs() > 1e-5) || one.depth[*i] != two.depth[*i]).count();
+            assert_eq!(odd, 0, "{n}: {a} {b} {c}");
+        }
+    }
 
     #[test]
     fn kinds_and_rows() {

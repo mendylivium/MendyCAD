@@ -568,7 +568,9 @@ pub(crate) fn settle(s: &mut Sketch, first: usize) -> bool {
     let mut all = true;
     for _ in 0..8 {
         s.solve();
-        let bad: Vec<usize> = s.report.bad_constraints.iter().copied().filter(|c| *c >= first).collect();
+        let mut bad: Vec<usize> = s.report.bad_constraints.iter().chain(&s.report.repeated).copied().filter(|c| *c >= first).collect();
+        bad.sort_unstable();
+        bad.dedup();
         if bad.is_empty() {
             break;
         }
@@ -1282,6 +1284,50 @@ pub fn unlink(s: &mut Sketch, e: EntityId) -> bool {
     true
 }
 
+/// What keeps points of an entity in place without a relation or a link to
+/// the model that would say so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Fixed where they are: what was left of a trimmed edge, geometry taken
+    /// from another component, a drawing with many lines.
+    Fixed,
+    /// A copy of a sketch pattern, held where its seed puts it.
+    Patterned,
+}
+
+/// The points of `e` that are held so. (Not those of a model edge, nor what
+/// shares them with one.)
+fn held_points(s: &Sketch, e: EntityId) -> Vec<PointId> {
+    let linked = |i: EntityId| s.entities[i].converted.is_some() || s.entities[i].plane.is_some();
+    if linked(e) {
+        return vec![];
+    }
+    let mut own: Vec<PointId> = s.entity_points(e).into_iter().filter(|p| *p != 0 && s.points[*p].fixed).collect();
+    own.retain(|p| !s.live_entities().any(|(i, _)| linked(i) && s.entity_points(i).contains(p)));
+    own
+}
+
+pub fn hold_of(s: &Sketch, e: EntityId) -> Option<Hold> {
+    let own = held_points(s, e);
+    if own.is_empty() {
+        return None;
+    }
+    let copy = s.linked.iter().any(|l| l.points.iter().any(|x| own.contains(&x.1)));
+    Some(if copy { Hold::Patterned } else { Hold::Fixed })
+}
+
+/// Lets go of the points of `e` that `hold_of` tells of. A copy of a pattern
+/// no longer follows its seed then.
+pub fn let_go(s: &mut Sketch, e: EntityId) {
+    let own = held_points(s, e);
+    for l in &mut s.linked {
+        l.points.retain(|x| !own.contains(&x.1));
+    }
+    for p in own {
+        s.points[p].fixed = false;
+    }
+}
+
 /// Every link of the sketch to the model and to other sketches broken
 /// (Break External Links). Returns how many entities it freed.
 pub fn unlink_all(s: &mut Sketch) -> usize {
@@ -1930,6 +1976,31 @@ mod tests {
         assert!(trim(&mut s, l1, DVec2::new(-5.0, 0.0)));
         let (pa, pb) = s.line_points(l1).unwrap();
         assert!(s.p(pa).distance(DVec2::ZERO) < 1e-9 || s.p(pb).distance(DVec2::ZERO) < 1e-9);
+    }
+
+    #[test]
+    fn what_holds_a_line_is_told_and_can_be_let_go() {
+        let v = DVec2::new;
+        let mut s = Sketch::new();
+        let a = add_fixed(&mut s, Projected::Line(v(0.0, 0.0), v(10.0, 0.0)));
+        let b = add_fixed(&mut s, Projected::Line(v(10.0, 0.0), v(10.0, 5.0)));
+        let free = { let (p, q) = (s.add_point(v(20.0, 0.0)), s.add_point(v(30.0, 0.0))); s.add_line(p, q, false) };
+        s.solve();
+        assert!(s.entity_defined(a) && !s.entity_defined(free));
+        assert_eq!([a, b, free].map(|e| hold_of(&s, e)), [Some(Hold::Fixed), Some(Hold::Fixed), None]);
+        // One let go, the end it shares with it; the other end of `b` stays.
+        let_go(&mut s, a);
+        s.solve();
+        assert!(!s.entity_defined(a) && !s.entity_defined(b));
+        assert_eq!((hold_of(&s, a), hold_of(&s, b)), (None, Some(Hold::Fixed)));
+        // A copy of a pattern goes with its seed until it is let go.
+        let copy = duplicate_linked(&mut s, &[free], &Placement { center: v(0.0, 0.0), angle: 0.0, scale: 1.0, shift: v(0.0, 8.0) }, None)[0];
+        s.solve();
+        assert_eq!(hold_of(&s, copy), Some(Hold::Patterned));
+        let_go(&mut s, copy);
+        s.sync_linked();
+        s.solve();
+        assert!(hold_of(&s, copy).is_none() && !s.entity_defined(copy) && s.linked.is_empty());
     }
 
     #[test]

@@ -23,8 +23,12 @@ pub struct SolveReport {
     pub point_defined: Vec<bool>,
     /// Indexed by entity id (only meaningful for circles).
     pub radius_defined: Vec<bool>,
-    /// Constraints that are unsatisfied or redundant (draw red).
+    /// Constraints that are unmet, and dimensions whose value the rest gives
+    /// already (draw red).
     pub bad_constraints: Vec<usize>,
+    /// Relations that hold and say (in part) what the ones before them say.
+    /// They fight nothing: two horizontal lines may be parallel too.
+    pub repeated: Vec<usize>,
     /// Remaining degrees of freedom.
     pub dof: usize,
 }
@@ -114,6 +118,9 @@ struct Ctx<'a> {
     /// When given, every unknown read is noted here: what an equation
     /// depends on.
     seen: Option<&'a RefCell<Vec<usize>>>,
+    /// Horizontal and Vertical turn a line: making it shorter does not bring
+    /// it nearer to them.
+    turn: bool,
 }
 
 impl Ctx<'_> {
@@ -141,6 +148,13 @@ impl Ctx<'_> {
         match self.s.entities.get(e)?.kind {
             EntityKind::Line { a, b } => Some((self.p(a), self.p(b))),
             _ => None,
+        }
+    }
+    /// How long a line was, to how long it is (only where lines are turned).
+    fn grown(&self, e: usize, a: DVec2, b: DVec2) -> f64 {
+        match self.s.line_points(e) {
+            Some((p, q)) if self.turn => self.s.p(p).distance(self.s.p(q)) / a.distance(b).max(1e-9),
+            _ => 1.0,
         }
     }
     fn center(&self, e: usize) -> Option<DVec2> {
@@ -188,12 +202,12 @@ fn residuals(c: &Constraint, ctx: &Ctx, out: &mut Vec<f64>) {
         }
         Horizontal(e) => {
             if let Some((a, b)) = ctx.line(*e) {
-                out.push(a.y - b.y);
+                out.push((a.y - b.y) * ctx.grown(*e, a, b));
             }
         }
         Vertical(e) => {
             if let Some((a, b)) = ctx.line(*e) {
-                out.push(a.x - b.x);
+                out.push((a.x - b.x) * ctx.grown(*e, a, b));
             }
         }
         HorizontalPoints(a, b) => out.push(ctx.p(*a).y - ctx.p(*b).y),
@@ -354,6 +368,9 @@ enum Src {
     Arc(usize),
     /// The mouse pulling a point (index into the drag list).
     Drag(usize),
+    /// A line or a round one would rather keep its size (only while the
+    /// solver goes in small steps).
+    Size(usize),
 }
 
 fn sources(s: &Sketch, drags: usize) -> Vec<Src> {
@@ -391,6 +408,14 @@ fn eval_src(ctx: &Ctx, src: Src, drag: &[(usize, DVec2)], out: &mut Vec<f64>) ->
             }
             usize::MAX
         }
+        Src::Size(e) => {
+            let was = ctx.s.line_points(e).map(|(a, b)| ctx.s.p(a).distance(ctx.s.p(b))).or_else(|| ctx.s.radius(e));
+            let now = ctx.line(e).map_or_else(|| ctx.r(e), |(a, b)| a.distance(b));
+            if let Some(was) = was.filter(|w| *w > 1e-6) {
+                out.push(0.2 * was * (now.abs().max(1e-9) / was).ln());
+            }
+            usize::MAX
+        }
         Src::Drag(k) => {
             let (p, target) = drag[k];
             // Light weight: relations come first, the mouse second.
@@ -404,7 +429,7 @@ fn eval_src(ctx: &Ctx, src: Src, drag: &[(usize, DVec2)], out: &mut Vec<f64>) ->
 
 /// The residuals of these sources; `owners[i]` is the owner of equation `i`.
 fn eval(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[Src], owners: Option<&mut Vec<usize>>) -> Vec<f64> {
-    let ctx = Ctx { s, sys, x, seen: None };
+    let ctx = Ctx { s, sys, x, seen: None, turn: matches!(srcs.last(), Some(Src::Size(_))) };
     let mut out = vec![];
     let mut own = vec![];
     for &src in srcs {
@@ -420,9 +445,9 @@ fn eval(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[Sr
 
 /// What one source reads: its unknowns (indices into `sys.vars`), and how
 /// many equations it gives.
-fn deps(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], src: Src) -> (Vec<usize>, usize) {
+fn deps(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], src: Src, turn: bool) -> (Vec<usize>, usize) {
     let seen = RefCell::new(vec![]);
-    let ctx = Ctx { s, sys, x, seen: Some(&seen) };
+    let ctx = Ctx { s, sys, x, seen: Some(&seen), turn };
     let mut out = vec![];
     eval_src(&ctx, src, drag, &mut out);
     let mut v = seen.into_inner();
@@ -447,8 +472,9 @@ impl Plan {
         let n = x.len();
         let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n];
         let mut row_vars: Vec<Vec<usize>> = vec![];
+        let turn = matches!(srcs.last(), Some(Src::Size(_)));
         for &src in &srcs {
-            let (d, rows) = deps(s, sys, x, drag, src);
+            let (d, rows) = deps(s, sys, x, drag, src, turn);
             for _ in 0..rows {
                 for &k in &d {
                     rows_of[k].push(row_vars.len());
@@ -539,7 +565,114 @@ fn lin_solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(y)
 }
 
-fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)], plan: &Plan) -> f64 {
+/// What has a size: the ends of lines and of radii (as places in the
+/// unknowns, or fixed), and radii that are unknowns.
+struct Sizes {
+    spans: Vec<[Result<usize, f64>; 4]>,
+    radii: Vec<usize>,
+}
+
+impl Sizes {
+    fn new(s: &Sketch, sys: &System) -> Self {
+        let place = |p: usize| {
+            let at = s.points[p].pos;
+            [sys.px.get(&p).copied().ok_or(at.x), sys.py.get(&p).copied().ok_or(at.y)]
+        };
+        let mut spans = vec![];
+        for (_, e) in s.live_entities() {
+            let (a, b) = match e.kind {
+                EntityKind::Line { a, b } => (a, b),
+                EntityKind::Arc { center, start, .. } => (center, start),
+                _ => continue,
+            };
+            let ([ax, ay], [bx, by]) = (place(a), place(b));
+            if [ax, ay, bx, by].iter().any(|v| v.is_ok()) {
+                spans.push([ax, ay, bx, by]);
+            }
+        }
+        let mut radii: Vec<usize> = sys.pr.values().copied().collect();
+        radii.sort_unstable();
+        Sizes { spans, radii }
+    }
+
+    fn span(&self, i: usize, x: &[f64]) -> DVec2 {
+        let [ax, ay, bx, by] = self.spans[i].map(|v| v.map_or_else(|at| at, |k| x[k]));
+        DVec2::new(bx - ax, by - ay)
+    }
+
+    /// The part of a step after which nothing has turned, grown or shrunk by
+    /// more than a third.
+    fn part(&self, x: &[f64], to: &[f64]) -> f64 {
+        let spans = (0..self.spans.len()).map(|i| {
+            let was = self.span(i, x);
+            (was.length(), self.span(i, to).distance(was))
+        });
+        let radii = self.radii.iter().map(|&k| (x[k].abs(), (to[k] - x[k]).abs()));
+        spans.chain(radii).filter(|(size, _)| *size > 1e-9).fold(1.0, |t, (size, by)| if by * t > size / 3.0 { size / 3.0 / by } else { t })
+    }
+
+    /// Something shrank to nothing.
+    fn gone(&self, x: &[f64], to: &[f64]) -> bool {
+        let none = |was: f64, now: f64| was > 1e-6 && now < 1e-3 * was;
+        (0..self.spans.len()).any(|i| none(self.span(i, x).length(), self.span(i, to).length())) || self.radii.iter().any(|&k| none(x[k], to[k]))
+    }
+}
+
+/// How far the unknowns are from where they were, and how wide they lie.
+fn moved(x: &[f64], to: &[f64]) -> f64 {
+    x.iter().zip(to).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)
+}
+
+fn width(x: &[f64]) -> f64 {
+    let (lo, hi) = x.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+    (hi - lo).max(1.0)
+}
+
+/// Solve from `x`. Full steps are quick and right for what is near; from far
+/// off they may shrink a line to nothing, or throw it away. Then small
+/// steps are tried as well, and the better of the two is kept.
+fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, plan: &Plan) -> f64 {
+    let from = x.clone();
+    let cost = descend(s, sys, x, &[], plan, None);
+    if from.is_empty() {
+        return cost;
+    }
+    let met = cost < 1e-12;
+    let far = moved(&from, x);
+    if met && far < 1e-6 {
+        return cost;
+    }
+    let sizes = Sizes::new(s, sys);
+    let gone = sizes.gone(&from, x);
+    if met && !gone && far < 3.0 * width(&from) {
+        return cost;
+    }
+    // Held loosely to the sizes there were, then without that.
+    let mut srcs = plan.srcs.clone();
+    srcs.extend(s.live_entities().filter(|(e, _)| !deps(s, sys, &from, &[], Src::Size(*e), false).0.is_empty()).map(|(e, _)| Src::Size(e)));
+    let loose = Plan::new(s, sys, &from, &[], srcs);
+    let small = 0.03 * width(&from);
+    // (Not for the largest, where one try takes long.)
+    let nudges = if from.len() > 150 { &[0.0][..] } else { &[0.0, small, -small][..] };
+    for &nudge in nudges {
+        // A line exactly across the way it is to have turns no more to one
+        // side than to the other: moved a little, it does.
+        let mut y: Vec<f64> = from.iter().enumerate().map(|(k, v)| v + nudge * (k as f64 * 2.4).sin()).collect();
+        descend(s, sys, &mut y, &[], &loose, Some(&sizes));
+        let c = descend(s, sys, &mut y, &[], plan, Some(&sizes));
+        let better = !met || gone || moved(&from, &y) < far;
+        if c < 1e-12 && better && !sizes.gone(&from, &y) {
+            *x = y;
+            return c;
+        }
+        if met && !gone {
+            break;
+        }
+    }
+    cost
+}
+
+fn descend(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)], plan: &Plan, gentle: Option<&Sizes>) -> f64 {
     let mut r = eval(s, sys, x, drag, &plan.srcs, None);
     let m = r.len();
     let n = x.len();
@@ -575,7 +708,11 @@ fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)], plan:
                 lambda *= 10.0;
                 continue;
             };
-            let xn: Vec<f64> = (0..n).map(|k| x[k] - (0..m).map(|i| j[i][k] * y[i]).sum::<f64>()).collect();
+            let mut xn: Vec<f64> = (0..n).map(|k| x[k] - (0..m).map(|i| j[i][k] * y[i]).sum::<f64>()).collect();
+            if let Some(sizes) = gentle {
+                let t = sizes.part(x, &xn);
+                xn.iter_mut().zip(x.iter()).for_each(|(b, a)| *b = a + (*b - a) * t);
+            }
             let rn = eval(s, sys, &xn, drag, &plan.srcs, None);
             let cn = norm2(&rn);
             if cn < cost {
@@ -596,9 +733,10 @@ fn lm(s: &Sketch, sys: &System, x: &mut Vec<f64>, drag: &[(usize, DVec2)], plan:
     cost
 }
 
-/// Row-reduce `j` in place; returns pivot columns.
-fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
+/// Row-reduce `j`; returns pivot columns too, and the smallest pivot.
+fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>, f64) {
     let m = j.len();
+    let mut least = f64::MAX;
     let mut pivots = vec![];
     let mut row = 0;
     for col in 0..n {
@@ -611,6 +749,7 @@ fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
         }
         j.swap(row, piv);
         let d = j[row][col];
+        least = least.min(d.abs());
         for k in 0..n {
             j[row][k] /= d;
         }
@@ -631,7 +770,7 @@ fn rref(mut j: Vec<Vec<f64>>, n: usize) -> (Vec<Vec<f64>>, Vec<usize>) {
         pivots.push(col);
         row += 1;
     }
-    (j, pivots)
+    (j, pivots, least)
 }
 
 /// Unknowns that share equations, and those equations: a sketch falls into
@@ -643,7 +782,9 @@ struct Piece {
     srcs: Vec<Src>,
 }
 
-fn pieces(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[Src]) -> (Vec<Piece>, Vec<Src>) {
+/// `whole`: the unknowns of a line, or of a radius, stay in one piece too, so
+/// that it can be turned.
+fn pieces(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[Src], whole: bool) -> (Vec<Piece>, Vec<Src>) {
     let n = x.len();
     let mut parent: Vec<usize> = (0..n).collect();
     fn root(p: &mut [usize], mut k: usize) -> usize {
@@ -653,8 +794,9 @@ fn pieces(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[
         }
         k
     }
-    let reads: Vec<Vec<usize>> = srcs.iter().map(|&src| deps(s, sys, x, drag, src).0).collect();
-    for d in &reads {
+    let reads: Vec<Vec<usize>> = srcs.iter().map(|&src| deps(s, sys, x, drag, src, false).0).collect();
+    let sizes: Vec<Vec<usize>> = if whole { s.live_entities().map(|(e, _)| deps(s, sys, x, drag, Src::Size(e), false).0).collect() } else { vec![] };
+    for d in reads.iter().chain(&sizes) {
         for w in d.windows(2) {
             let (a, b) = (root(&mut parent, w[0]), root(&mut parent, w[1]));
             if a != b {
@@ -687,9 +829,97 @@ fn pieces(s: &Sketch, sys: &System, x: &[f64], drag: &[(usize, DVec2)], srcs: &[
     (out, constant)
 }
 
-/// The rank of one piece's equations, its unknowns still free (local
-/// indices), and the relations among its equations that are redundant.
-fn definition(s: &Sketch, sys: &System, x: &[f64], plan: &Plan, bad: &mut Vec<usize>) -> (usize, Vec<usize>) {
+/// Rows made square to each other, one by one, to see which of them say
+/// nothing new.
+#[derive(Default)]
+struct Basis {
+    rows: Vec<Vec<f64>>,
+}
+
+impl Basis {
+    /// Adds a row; an error when the rows there are give it already. The last
+    /// `extra` columns go along but do not count: what is left in them then
+    /// tells whether the row agrees with the others in those too.
+    fn add(&mut self, mut v: Vec<f64>, extra: usize) -> Result<(), Vec<f64>> {
+        let n = v.len() - extra;
+        let size = |v: &[f64]| v[..n].iter().map(|a| a * a).sum::<f64>().sqrt();
+        let n0 = size(&v);
+        // Twice, against the rounding of the first time.
+        for _ in 0..2 {
+            for b in &self.rows {
+                let d: f64 = v[..n].iter().zip(b).map(|(a, c)| a * c).sum();
+                if d != 0.0 {
+                    for (a, c) in v.iter_mut().zip(b) {
+                        *a -= d * c;
+                    }
+                }
+            }
+        }
+        let n1 = size(&v);
+        if n1 <= 1e-6 * n0.max(1e-12) {
+            return Err(v[n..].to_vec());
+        }
+        self.rows.push(v.into_iter().map(|a| a / n1).collect());
+        Ok(())
+    }
+}
+
+/// How each equation of a dimension changes with its value.
+fn by_value(s: &Sketch, sys: &System, x: &[f64], c: usize) -> Vec<f64> {
+    let ctx = Ctx { s, sys, x, seen: None, turn: false };
+    let at = |by: f64| {
+        let mut kind = s.constraints[c].kind.clone();
+        if let Constraint::Offset { value, .. } = &mut kind {
+            *value += by;
+        }
+        let mut out = vec![];
+        residuals(&kind, &ctx, &mut out);
+        out
+    };
+    let now = at(0.0);
+    if matches!(s.constraints[c].kind, Constraint::Offset { .. }) { at(1.0).iter().zip(&now).map(|(a, b)| a - b).collect() } else { vec![1.0; now.len()] }
+}
+
+/// The dimensions whose value the relations and the other dimensions give
+/// already. Relations go first: the one to blame is a dimension, for only a
+/// value can come to disagree.
+fn overdone(s: &Sketch, sys: &System, x: &[f64], j: &[Vec<f64>], owners: &[usize]) -> Vec<usize> {
+    let dim = |o: usize| s.constraints.get(o).is_some_and(|c| c.kind.is_dimension());
+    let mut basis = Basis::default();
+    for (row, &o) in j.iter().zip(owners) {
+        if !dim(o) {
+            let _ = basis.add(row.clone(), 0);
+        }
+    }
+    let mut dims: Vec<usize> = owners.iter().copied().filter(|&o| dim(o)).collect();
+    dims.sort_unstable();
+    dims.dedup();
+    let mut out = vec![];
+    for d in dims {
+        // The value as one more unknown of its own: where the equations
+        // follow from the others but the value is still in them, it is one
+        // the others give.
+        basis.rows.iter_mut().for_each(|r| r.push(0.0));
+        let by = by_value(s, sys, x, d);
+        let rows = j.iter().zip(owners).filter(|(_, o)| **o == d).map(|(r, _)| r);
+        for (row, v) in rows.zip(by) {
+            let mut row = row.clone();
+            row.push(v);
+            if basis.add(row, 1).is_err_and(|left| left[0].abs() > 1e-4) && !out.contains(&d) {
+                out.push(d);
+            }
+        }
+        basis.rows.iter_mut().for_each(|r| {
+            r.pop();
+        });
+    }
+    out
+}
+
+/// The rank of one piece's equations and its unknowns still free (local
+/// indices). `bad` gets what is unmet and the dimensions too many;
+/// `repeated` all that say what the ones before them say.
+fn definition(s: &Sketch, sys: &System, x: &[f64], plan: &Plan, bad: &mut Vec<usize>, repeated: &mut Vec<usize>) -> (usize, Vec<usize>) {
     let mut owners = vec![];
     let r = eval(s, sys, x, &[], &plan.srcs, Some(&mut owners));
     let (n, m) = (x.len(), r.len());
@@ -705,39 +935,38 @@ fn definition(s: &Sketch, sys: &System, x: &[f64], plan: &Plan, bad: &mut Vec<us
         return (0, (0..n).collect());
     }
     let j = jacobian(s, sys, x, &[], plan, m);
-    let (red, pivots) = rref(j.clone(), n);
+    let (mut red, mut pivots, least) = rref(j.clone(), n);
+    // (A tiny pivot may be rounding, of a row that adds nothing.)
+    if pivots.len() < m || least < 1e-4 {
+        let mut basis = Basis::default();
+        let mut again = false;
+        for (row, &o) in j.iter().zip(&owners) {
+            if basis.add(row.clone(), 0).is_err() {
+                again = true;
+                if o < usize::MAX - 1 && !repeated.contains(&o) {
+                    repeated.push(o);
+                }
+            }
+        }
+        if again {
+            for d in overdone(s, sys, x, &j, &owners) {
+                if !bad.contains(&d) {
+                    bad.push(d);
+                }
+            }
+        }
+        // Without the rows that add nothing, whose rounding could pass for
+        // something held.
+        (red, pivots, _) = rref(basis.rows, n);
+    }
     // Null-space basis: one vector per free column.
-    let free_cols: Vec<usize> = (0..n).filter(|c| !pivots.contains(c)).collect();
-    let mut undetermined = vec![false; n];
-    for &f in &free_cols {
-        undetermined[f] = true;
+    let mut is_pivot = vec![false; n];
+    pivots.iter().for_each(|&c| is_pivot[c] = true);
+    let mut undetermined: Vec<bool> = is_pivot.iter().map(|p| !p).collect();
+    for f in (0..n).filter(|&f| !is_pivot[f]) {
         for (row, &pc) in pivots.iter().enumerate() {
             if red[row][f].abs() > 1e-7 {
                 undetermined[pc] = true;
-            }
-        }
-    }
-    // Redundant equations → over-defined. Identify their owners by
-    // incrementally checking which rows add no rank.
-    if pivots.len() < m {
-        let mut basis: Vec<Vec<f64>> = vec![];
-        for i in 0..m {
-            let mut v = j[i].clone();
-            let n0 = v.iter().map(|a| a * a).sum::<f64>().sqrt();
-            for b in &basis {
-                let d: f64 = v.iter().zip(b).map(|(a, c)| a * c).sum();
-                for (a, c) in v.iter_mut().zip(b) {
-                    *a -= d * c;
-                }
-            }
-            let n1 = v.iter().map(|a| a * a).sum::<f64>().sqrt();
-            if n1 <= 1e-6 * n0.max(1e-12) {
-                let o = owners[i];
-                if o < usize::MAX - 1 && !bad.contains(&o) {
-                    bad.push(o);
-                }
-            } else {
-                basis.push(v.into_iter().map(|a| a / n1).collect());
             }
         }
     }
@@ -749,7 +978,7 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
     let x0 = sys.read(s);
     let mut x = x0.clone();
     let srcs = sources(s, drag.len());
-    let (pieces, constant) = pieces(s, &sys, &x0, drag, &srcs);
+    let (pieces, constant) = pieces(s, &sys, &x0, drag, &srcs, false);
 
     struct Solved {
         sys: System,
@@ -765,18 +994,18 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
         let mut p = p0.clone();
         let c = if piece.srcs.iter().any(|s| matches!(s, Src::Drag(_))) {
             let pulled = Plan::new(s, &sub, &p0, drag, piece.srcs.clone());
-            lm(s, &sub, &mut p, drag, &pulled);
+            descend(s, &sub, &mut p, drag, &pulled, None);
             // The mouse may ask for what the relations forbid. Keep the part
             // they allow: settle onto them from the compromise just found.
-            let c = lm(s, &sub, &mut p, &[], &plan);
+            let c = descend(s, &sub, &mut p, &[], &plan, None);
             if c > 1e-12 {
                 p = p0.clone();
-                lm(s, &sub, &mut p, &[], &plan)
+                descend(s, &sub, &mut p, &[], &plan, None)
             } else {
                 c
             }
         } else {
-            lm(s, &sub, &mut p, &[], &plan)
+            descend(s, &sub, &mut p, &[], &plan, None)
         };
         cost += c;
         for (&k, v) in piece.vars.iter().zip(&p) {
@@ -787,6 +1016,25 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
     // Equations of nothing that moves: as they are.
     let still: Vec<Src> = constant.iter().copied().filter(|s| !matches!(s, Src::Drag(_))).collect();
     cost += norm2(&eval(s, &sys, &x0, &[], &still, None));
+    // Unmet, thrown away or shrunk to nothing: once more, with more care.
+    if drag.is_empty() && (1..=600).contains(&x.len()) && norm2(&eval(s, &sys, &x0, &[], &still, None)) < 1e-12 {
+        let poor = |x: &[f64]| Sizes::new(s, &sys).gone(&x0, x) || moved(&x0, x) >= 3.0 * width(&x0);
+        if cost >= 1e-12 || poor(&x) {
+            let (mut y, mut c) = (x0.clone(), 0.0);
+            for piece in self::pieces(s, &sys, &x0, &[], &srcs, true).0 {
+                let sub = sys.subset(&piece.vars);
+                let mut p: Vec<f64> = piece.vars.iter().map(|&k| x0[k]).collect();
+                let plan = Plan::new(s, &sub, &p, &[], piece.srcs);
+                c += lm(s, &sub, &mut p, &plan);
+                for (&k, v) in piece.vars.iter().zip(&p) {
+                    y[k] = *v;
+                }
+            }
+            if c < 1e-12 {
+                (x, cost) = (y, c);
+            }
+        }
+    }
     let converged = cost < 1e-12;
     if !converged {
         // Keep the user's geometry rather than a half-solved mess.
@@ -796,11 +1044,12 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
 
     // ---- definition analysis, piece by piece ----
     let mut bad = vec![];
+    let mut repeated = vec![];
     let mut rank = 0;
     let mut free_vars: Vec<usize> = vec![];
     for (piece, sv) in pieces.iter().zip(&solved) {
         let p: Vec<f64> = piece.vars.iter().map(|&k| x[k]).collect();
-        let (r, free) = definition(s, &sv.sys, &p, &sv.plan, &mut bad);
+        let (r, free) = definition(s, &sv.sys, &p, &sv.plan, &mut bad, &mut repeated);
         rank += r;
         free_vars.extend(free.into_iter().map(|k| piece.vars[k]));
     }
@@ -812,21 +1061,20 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
         }
     }
     free_vars.extend((0..x.len()).filter(|&k| !held[k]));
-    // Equations of fixed geometry only: wrong when unmet, and redundant
-    // anyway (they cannot add rank).
+    // Equations of fixed geometry only: wrong when unmet, and a value there
+    // is one too many. (With nothing free at all a dimension may stay.)
     let mut owners = vec![];
     let r = eval(s, &sys, &x, &[], &still, Some(&mut owners));
-    for (i, v) in r.iter().enumerate() {
-        if v.abs() > 1e-6 && owners[i] < usize::MAX - 1 && !bad.contains(&owners[i]) {
-            bad.push(owners[i]);
+    for (v, &o) in r.iter().zip(&owners) {
+        if o >= usize::MAX - 1 {
+            continue;
         }
-    }
-    // (With nothing free at all there is no rank to compare with.)
-    if !x.is_empty() {
-        for &o in &owners {
-            if o < usize::MAX - 1 && !bad.contains(&o) {
-                bad.push(o);
-            }
+        let dim = s.constraints[o].kind.is_dimension();
+        if (v.abs() > 1e-6 || dim && !x.is_empty()) && !bad.contains(&o) {
+            bad.push(o);
+        }
+        if !repeated.contains(&o) {
+            repeated.push(o);
         }
     }
 
@@ -846,7 +1094,7 @@ pub fn solve(s: &mut Sketch, drag: &[(usize, DVec2)]) -> SolveReport {
     } else {
         DefinitionState::UnderDefined
     };
-    SolveReport { converged: converged && bad.is_empty(), state, point_defined, radius_defined, bad_constraints: bad, dof }
+    SolveReport { converged: converged && bad.is_empty(), state, point_defined, radius_defined, bad_constraints: bad, repeated, dof }
 }
 
 #[cfg(test)]
@@ -887,12 +1135,35 @@ mod tests {
     }
 
     #[test]
-    fn redundant_is_over_defined() {
+    fn a_relation_said_twice_is_fine_and_a_value_is_not() {
         let mut s = Sketch::new();
         let [l0, _, l2, _] = rect(&mut s, 10.0, 5.0);
-        s.add_constraint(Constraint::Parallel(l0, l2), DVec2::ZERO);
+        let c = s.add_constraint(Constraint::Parallel(l0, l2), DVec2::ZERO);
+        assert!(s.solve());
+        assert_eq!((s.state(), s.report.dof), (DefinitionState::UnderDefined, 2));
+        assert_eq!(s.report.repeated, vec![c]);
+        // Both long sides dimensioned: the second value is one too many.
+        let long = |s: &mut Sketch, l: usize| {
+            let (a, b) = s.line_points(l).unwrap();
+            let value = s.p(a).distance(s.p(b));
+            s.add_constraint(Constraint::Distance { a, b, value, orient: DistOrient::Aligned }, DVec2::ZERO)
+        };
+        long(&mut s, l0);
+        assert!(s.solve());
+        let twice = long(&mut s, l2);
         s.solve();
-        assert_eq!(s.state(), DefinitionState::OverDefined);
+        assert_eq!((s.state(), &s.report.bad_constraints), (DefinitionState::OverDefined, &vec![twice]));
+        s.delete_constraint(twice);
+        // An angle that the relations give is one too many as well, though
+        // it was there before them.
+        let mut s = Sketch::new();
+        let (a, b, c) = (s.add_point(DVec2::new(1.0, 1.0)), s.add_point(DVec2::new(9.0, 1.0)), s.add_point(DVec2::new(9.0, 6.0)));
+        let (h, v) = (s.add_line(a, b, false), s.add_line(b, c, false));
+        let angle = s.add_constraint(Constraint::Angle { l1: h, l2: v, value: std::f64::consts::FRAC_PI_2, flip: false }, DVec2::ZERO);
+        assert!(s.solve());
+        s.add_constraint(Constraint::Perpendicular(h, v), DVec2::ZERO);
+        s.solve();
+        assert_eq!(s.report.bad_constraints, vec![angle]);
     }
 
     #[test]
@@ -1003,7 +1274,8 @@ mod pieces_tests {
             if m > 2 {
                 j[m - 1] = j[0].iter().map(|v| v * 2.0).collect();
             }
-            assert_eq!(rref(j.clone(), n), rref_dense(j.clone(), n), "case {t}");
+            let (red, pivots, _) = rref(j.clone(), n);
+            assert_eq!((red, pivots), rref_dense(j.clone(), n), "case {t}");
             if m == n {
                 let b: Vec<f64> = (0..m).map(|_| rnd()).collect();
                 let dense = {
@@ -1050,7 +1322,8 @@ mod pieces_tests {
         let plan = Plan::new(&s, &sys, &x, &[], sources(&s, 0));
         let m = eval(&s, &sys, &x, &[], &plan.srcs, None).len();
         let j = jacobian(&s, &sys, &x, &[], &plan, m);
-        assert_eq!(rref(j.clone(), x.len()), rref_dense(j, x.len()));
+        let (red, pivots, _) = rref(j.clone(), x.len());
+        assert_eq!((red, pivots), rref_dense(j, x.len()));
     }
 
     /// A long chain of lengths solves and drags as before, and the time
@@ -1080,15 +1353,18 @@ mod pieces_tests {
     /// One relation between fixed points only: it is redundant, as it was
     /// in one system.
     #[test]
-    fn relation_of_fixed_points_is_over_defined() {
+    fn a_value_of_fixed_points_is_over_defined() {
         let mut s = Sketch::new();
         let a = s.add_point(DVec2::new(5.0, 0.0));
         let b = s.add_point(DVec2::new(9.0, 3.0));
         s.add_line(a, b, false);
         s.add_constraint(Constraint::FixPoint(a, DVec2::new(5.0, 0.0)), DVec2::ZERO);
         s.add_constraint(Constraint::HorizontalPoints(ORIGIN, ORIGIN), DVec2::ZERO);
+        assert!(s.solve());
+        assert_eq!(s.state(), DefinitionState::UnderDefined);
+        s.add_constraint(Constraint::Distance { a: ORIGIN, b: ORIGIN, value: 0.0, orient: DistOrient::Horizontal }, DVec2::ZERO);
         s.solve();
         assert_eq!(s.state(), DefinitionState::OverDefined);
-        assert_eq!(s.report.bad_constraints, vec![1]);
+        assert_eq!(s.report.bad_constraints, vec![2]);
     }
 }

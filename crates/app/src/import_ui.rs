@@ -82,7 +82,7 @@ fn adopt(cad: &mut Cad, name: &str, i: mendy_kernel::import::Imported) -> String
 
 /// A file being read on another thread (desktop): the window keeps drawing,
 /// with how long it has taken, and Cancel answers.
-struct Reading {
+pub struct Reading {
     name: String,
     rx: std::sync::mpsc::Receiver<Result<mendy_kernel::import::Imported, String>>,
     watch: mendy_kernel::import::Watch,
@@ -93,10 +93,6 @@ impl Drop for Reading {
         // Given up: the reading ends as well.
         self.watch.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-}
-
-thread_local! {
-    static READING: std::cell::RefCell<Option<Reading>> = const { std::cell::RefCell::new(None) };
 }
 
 /// As `open`, with the reading on another thread where there is one; how it
@@ -123,7 +119,7 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
     if let Err(e) = spawned {
         return tell(cad, Err(e.to_string()));
     }
-    READING.with(|r| *r.borrow_mut() = Some(Reading { name: name.to_string(), rx, watch }));
+    *cad.reading.lock().unwrap_or_else(|e| e.into_inner()) = Some(Reading { name: name.to_string(), rx, watch });
     cad.home = false;
     cad.loading = Some(crate::state::Loading { title: format!("Importing {name}"), step: if fitting { "Reading the mesh and recognizing its surfaces…".into() } else { "Reading the file and making its faces into solids…".into() }, opening: true, since: Some(bevy::platform::time::Instant::now()), watch: shown, ..Default::default() });
 }
@@ -131,8 +127,9 @@ pub fn open_later(cad: &mut Cad, name: &str, path: Option<&Path>, bytes: Result<
 /// A file read on another thread: made into a part when it is done.
 pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
     told_so_far(&mut cad);
-    let Some(done) = READING.with(|r| {
-        let mut r = r.borrow_mut();
+    // (Kept in the program's state: this may run on another thread each time.)
+    let done = (|| {
+        let mut r = cad.reading.lock().unwrap_or_else(|e| e.into_inner());
         let reading = r.as_ref()?;
         // Cancelled: the start page came back.
         if cad.home {
@@ -144,10 +141,8 @@ pub fn poll(mut cad: bevy::prelude::ResMut<Cad>) {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => r.take().map(|x| (x.name.clone(), Err("The file could not be read.".to_string()))),
         }
-    }) else {
-        return;
-    };
-    let (name, res) = done;
+    })();
+    let Some((name, res)) = done else { return };
     cad.loading = None;
     if res.as_ref().is_err_and(|e| e == mendy_kernel::import::CANCELLED) {
         cad.home = true;
@@ -405,11 +400,7 @@ pub fn start_convert(cad: &mut Cad) {
 }
 
 /// Each imported body converted, or why not.
-type Converted = Vec<(FeatureId, Result<(mendy_kernel::import::Imported, usize, Vec<String>), String>)>;
-
-thread_local! {
-    static CONVERTING: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Converted>>> = const { std::cell::RefCell::new(None) };
-}
+pub type Converted = Vec<(FeatureId, Result<(mendy_kernel::import::Imported, usize, Vec<String>), String>)>;
 
 fn convert_all(list: Vec<(FeatureId, mendy_document::import::Blob)>, tol: f64, w: &mendy_kernel::import::Watch) -> Converted {
     let mut out = vec![];
@@ -503,15 +494,15 @@ fn run_convert(cad: &mut Cad, tol: f64) {
     if let Err(e) = spawned {
         return cad.set_status(e.to_string());
     }
-    CONVERTING.with(|c| *c.borrow_mut() = Some(rx));
+    *cad.converting.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     cad.loading = Some(crate::state::Loading { title: "Convert Mesh".into(), step: "Recognizing the surfaces in the triangles…".into(), since: Some(bevy::platform::time::Instant::now()), watch: Some(watch), ..Default::default() });
 }
 
 /// Convert Mesh done on another thread: its bodies put in the part.
 pub fn poll_convert(mut cad: bevy::prelude::ResMut<Cad>) {
     told_so_far(&mut cad);
-    let Some(done) = CONVERTING.with(|c| {
-        let mut c = c.borrow_mut();
+    let done = (|| {
+        let mut c = cad.converting.lock().unwrap_or_else(|e| e.into_inner());
         let r = match c.as_ref()?.try_recv() {
             Ok(done) => Some(done),
             Err(std::sync::mpsc::TryRecvError::Empty) => return None,
@@ -519,9 +510,8 @@ pub fn poll_convert(mut cad: bevy::prelude::ResMut<Cad>) {
         };
         *c = None;
         r
-    }) else {
-        return;
-    };
+    })();
+    let Some(done) = done else { return };
     // Closing the window may have taken its window away already.
     if cad.loading.as_ref().is_some_and(|l| l.watch.is_some()) {
         cad.loading = None;
@@ -573,4 +563,42 @@ fn converted(cad: &mut Cad, done: Converted) -> bool {
     }
     cad.set_status(s);
     true
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A file given on the command line is opened on one thread, and looked
+    /// for on whichever thread runs `poll`.
+    #[test]
+    fn a_file_read_is_found_from_any_thread() {
+        let p = [[0, 0, 0], [20, 0, 0], [0, 20, 0], [0, 0, 20]];
+        let mut stl = "solid t\n".to_string();
+        for t in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            stl += "facet normal 0 0 0\nouter loop\n";
+            t.iter().for_each(|i: &usize| stl += &format!("vertex {} {} {}\n", p[*i][0], p[*i][1], p[*i][2]));
+            stl += "endloop\nendfacet\n";
+        }
+        stl += "endsolid\n";
+        let mut world = bevy::prelude::World::new();
+        world.init_resource::<Cad>();
+        open_later(&mut world.resource_mut::<Cad>(), "t.stl", None, Ok(stl.into_bytes()));
+        assert!(world.resource::<Cad>().loading.is_some());
+        let mut world = std::thread::spawn(move || {
+            for _ in 0..600 {
+                world.run_system_once(poll).unwrap();
+                if world.resource::<Cad>().loading.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            world
+        })
+        .join()
+        .unwrap();
+        assert!(world.resource::<Cad>().loading.is_none(), "still being read");
+        assert!(!world.resource_mut::<Cad>().doc.features.is_empty());
+    }
 }

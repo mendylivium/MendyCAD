@@ -253,7 +253,7 @@ highest corner of each of its bodies, in the assembly), its `tag` if this plugin
 
 | Step | What it does |
 |------|--------------|
-| `make_component` | A part made of modelling `steps`, which lives in the assembly: `name`, `steps`, `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` (it is, unless `false`), `hidden`, `data` |
+| `make_component` | A part made of modelling `steps`, which lives in the assembly: `name`, `steps`, `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` (it is, unless `false`), `hidden`, `data`, `color` (`[r, g, b]`, 0 to 1: of this component alone, so that the same part in two colors is one article) |
 | `insert_component` | A part or subassembly from a file: `path` (relative to the plugin's folder, or absolute), `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` |
 | `clear_components` | Removes the plugin's own components whose tag starts with `prefix`, but not those in `keep` |
 | `move_component`, `delete_component` | As the AI's commands |

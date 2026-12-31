@@ -3204,6 +3204,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
             if features.is_empty() {
                 let mirrored: Vec<Solid> = state.body[state.apart..].iter().flat_map(images).collect();
                 let sheets: Vec<Solid> = state.surf.iter().flat_map(images).collect();
+                // All of the copy is shown, also what of it runs on in one
+                // plane with the original.
+                state.shown.insert(f.id, Rc::new(mirrored.iter().chain(&sheets).map(Solid::share).collect()));
                 state.surf.extend(sheets);
                 let metal: Vec<sheet::Sheet> = state.sheets.iter().map(|s| s.mirrored(fr.origin, fr.normal())).collect();
                 apply_to(state, &mirrored, Op::Add)?;
@@ -3231,6 +3234,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 if let Some(s) = seen {
                     state.shown.insert(f.id, Rc::new(s));
                 }
+            } else {
+                // Adding and cutting both: only to be shown.
+                state.shown.insert(f.id, Rc::new(made));
             }
             Ok(())
         }
@@ -3687,6 +3693,7 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
     let copies: Vec<Solid> = marked(state, bodies)?.into_iter().flat_map(|i| instances(&state.body[i])).collect();
     // What the pattern made, so that it can be mirrored or repeated in turn.
     let mut made: Option<Tool> = None;
+    let mut every: Vec<Solid> = copies.iter().map(Solid::share).collect();
     let seen = shown_copies(state, features, &instances);
     for id in features {
         let tool = state.tools.get(id).cloned().ok_or("feature to pattern has no geometry")?;
@@ -3694,6 +3701,7 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
         for s in &tool.solids {
             all.extend(instances(s));
         }
+        every.extend(all.iter().map(Solid::share));
         let mut kept = Some(Tool { solids: all.clone(), op: tool.op });
         match (&mut made, kept.take()) {
             (Some(m), Some(t)) if m.op == t.op => m.solids.extend(t.solids),
@@ -3721,6 +3729,9 @@ fn pattern(doc: &Document, state: &mut State, own: FeatureId, features: &[Featur
         if let Some(s) = seen {
             state.shown.insert(own, Rc::new(s));
         }
+    } else if !every.is_empty() {
+        // It cannot be repeated, but all of it is shown.
+        state.shown.insert(own, Rc::new(every));
     }
     Ok(())
 }

@@ -2689,6 +2689,18 @@ mod tests {
         edit::apply(&mut cad, &mut k, &others, &serde_json::json!({"steps": [pump("a", 0.0), pump("b", 1000.0)]}), false).unwrap();
         let count = |cad: &Cad| cad.asm.as_ref().unwrap().a.comps.len();
         assert_eq!((count(&cad), cad.asm.as_ref().unwrap().a.parts.len()), (2, 1), "made alike, they share a part");
+        // In another color as well: that is the component's own. The user's
+        // color stays until the plugin gives another.
+        let look = |cad: &Cad| cad.asm.as_ref().unwrap().a.comps.iter().map(|c| c.look.as_ref().map(|l| l.color)).collect::<Vec<_>>();
+        for (given, mine, want) in [(Some([1.0, 0.0, 0.0f32]), None, Some([1.0, 0.0, 0.0f32])), (Some([1.0, 0.0, 0.0]), Some([0.0, 0.0, 1.0f32]), Some([0.0, 0.0, 1.0])), (None, None, None)] {
+            if let Some(m) = mine {
+                cad.asm.as_mut().unwrap().a.comps[1].look = Some(Box::new(crate::looks::plain(m)));
+            }
+            let mut b = pump("b", 1000.0);
+            b["args"]["color"] = serde_json::json!(given);
+            edit::apply(&mut cad, &mut k, &others, &serde_json::json!({"steps": [pump("a", 0.0), b]}), false).unwrap();
+            assert_eq!((look(&cad), cad.asm.as_ref().unwrap().a.parts.len()), (vec![None, want], 1));
+        }
         let undo = cad.asm.as_ref().unwrap().undo_len();
         // The ports are known by their middles.
         let at: Vec<serde_json::Value> = [[0.0, 0.0, 150.0], [0.0, 0.0, 400.0], [1000.0, 0.0, 400.0], [1000.0, 0.0, 150.0]].iter().map(|p| points::known(&cad, DVec3::from_array(*p)).value(&cad)).collect();
@@ -2926,6 +2938,36 @@ mod tests {
         let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
         if !f.plugins.iter().any(|q| q.manifest.name == p.manifest.name) {
             f.plugins.push(p.clone());
+        }
+    }
+
+    /// How long headers with many saddle clamps take, one after the other.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn routing_headers_in_time() {
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let (found, _) = read_folder(Path::new(&dir));
+        let r = found.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        let mut cad = Cad { home: false, ..Cad::default() };
+        crate::assembly::start_new(&mut cad);
+        let mut k = KernelRes(mendy_kernel::Kernel::new(), Default::default());
+        let route = r.manifest.commands.iter().find(|c| c.id == "route").unwrap().clone();
+        for n in 0..4 {
+            let z = n as f64 * 4000.0;
+            let clamps: Vec<_> = (0..29).map(|i| serde_json::json!([1200.0 + i as f64 * 1800.0, 0, z])).collect();
+            let color = ["#ff0000", "#00ff00", "#0000ff", "#ffff00"][n];
+            let args = serde_json::json!({"points": [[0, 0, z], [54000, 0, z]], "auto": false, "standard": "PVC-U, PN10", "glued_size": "d110", "saddles": clamps, "glued_saddle": "d50", "stock": 6000, "paint": true, "color": color});
+            let t = std::time::Instant::now();
+            let said = tools::run(&mut cad, &mut k.0, &r, &route, &args).unwrap_or_else(|e| panic!("{e}"));
+            let made = t.elapsed();
+            crate::commands::rebuild(&mut cad, &mut k.0);
+            let a = &cad.asm.as_ref().unwrap().a;
+            println!("header {n}: {} ms + rebuild {} ms, {} components of {} parts", made.as_millis(), (t.elapsed() - made).as_millis(), a.comps.len(), a.parts.len());
+            // (With MENDY_PROFILE=1.)
+            print!("{}", mendy_kernel::prof::report());
+            assert!(said.get("isError").is_none(), "{said}");
         }
     }
 

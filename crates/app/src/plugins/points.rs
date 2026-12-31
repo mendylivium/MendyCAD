@@ -140,7 +140,10 @@ pub fn known(cad: &Cad, p: DVec3) -> Spot {
     if let Some(s) = ports(cad).into_iter().find(|s| near(s.at)) {
         return s;
     }
-    if let Some(s) = (0..cad.out.edges.len()).filter_map(|e| center(cad, e)).find(|s| near(s.at)) {
+    // (Where the middle is first: which way it faces is looked for among all
+    // the faces there are.)
+    let round = |e: &usize| crate::evaluate::circle(&cad.out.edges[*e]).is_some_and(|(at, _)| near(at));
+    if let Some(s) = (0..cad.out.edges.len()).filter(round).find_map(|e| center(cad, e)) {
         return s;
     }
     for (i, e) in cad.out.edges.iter().enumerate() {

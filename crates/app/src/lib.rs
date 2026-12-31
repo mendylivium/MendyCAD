@@ -81,6 +81,8 @@ mod graphics;
 #[cfg(not(target_arch = "wasm32"))]
 mod surface;
 #[cfg(test)]
+mod relation_tests;
+#[cfg(test)]
 mod tests;
 mod theme;
 mod titlebar;
