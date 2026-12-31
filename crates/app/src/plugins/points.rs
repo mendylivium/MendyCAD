@@ -25,11 +25,15 @@ pub struct Spot {
     pub comp: Option<u32>,
     /// The port of it, when it is on one.
     pub port: Option<Port>,
+    /// The line through the middle of the cylinder it is on.
+    pub axis: Option<(DVec3, DVec3)>,
+    /// The library item it stands for: its id and its inputs.
+    pub item: Option<Value>,
 }
 
 impl Spot {
     pub fn free(at: DVec3) -> Spot {
-        Spot { at, kind: "free", direction: None, radius: None, comp: None, port: None }
+        Spot { at, kind: "free", direction: None, radius: None, comp: None, port: None, axis: None, item: None }
     }
 
     /// One a feature kept, where it is now.
@@ -40,7 +44,9 @@ impl Spot {
         let comp = v["on"]["id"].as_u64().map(|i| i as u32).filter(|i| cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && a.a.comp(*i).is_some()));
         let turned = super::edit::facing(cad, v);
         let port = comp.and_then(|i| Some((cad.asm.as_ref()?, i))).and_then(|(a, i)| super::edit::ports(&a.a, a.a.comp(i)?).into_iter().find(|p| v["on"]["port"] == p.name.as_str()));
-        Some(Spot { at, kind, direction: turned.or_else(|| list(&v["direction"])), radius: v["radius"].as_f64(), comp, port })
+        let pose = comp.and_then(|i| cad.asm.as_ref()?.a.comp(i)).map(|c| c.pose);
+        let axis = pose.zip(list(&v["on"]["axis"]["point"])).zip(list(&v["on"]["axis"]["direction"])).map(|((q, p), d)| (q.point(p), q.q * d));
+        Some(Spot { at, kind, direction: turned.or_else(|| list(&v["direction"])), radius: v["radius"].as_f64(), comp, port, axis, item: Some(v["item"].clone()).filter(Value::is_object) })
     }
 
     /// As a plugin is sent it.
@@ -52,6 +58,12 @@ impl Spot {
         if let Some(r) = self.radius {
             v["radius"] = json!((r * 1e4).round() / 1e4);
         }
+        if let Some((p, d)) = self.axis {
+            v["axis"] = json!({"point": xyz(p), "direction": xyz(d)});
+        }
+        if let Some(i) = &self.item {
+            v["item"] = i.clone();
+        }
         // Where it is on its component, which holds when that is moved.
         if let Some((c, name)) = self.comp.and_then(|id| cad.asm.as_ref().and_then(|a| a.a.comp(id).map(|c| (c.clone(), a.a.comp_name(id))))) {
             v["component"] = name.into();
@@ -62,6 +74,14 @@ impl Spot {
             }
             if let Some(d) = self.direction {
                 v["on"]["direction"] = xyz(c.pose.q.conjugate() * d);
+            }
+            if let Some((p, d)) = self.axis {
+                v["on"]["axis"] = json!({"point": xyz(c.pose.back(p)), "direction": xyz(c.pose.q.conjugate() * d)});
+            }
+            // The plugin feature that made it, and as what.
+            if let Some((t, f)) = c.tag.as_ref().and_then(|t| Some((t, t.feature?))) {
+                v["on"]["feature"] = f.into();
+                v["on"]["tag"] = t.tag.clone().into();
             }
         }
         v
@@ -83,13 +103,23 @@ pub struct Picking {
     pub hot: Option<Spot>,
     pub path: bool,
     pub max: Option<usize>,
+    /// One of the points under the button, and where that went down.
+    held: Option<(usize, Vec2)>,
+    /// What is dragged would go here, along a pipe: where, which way, and
+    /// the radius of the pipe.
+    pub sleeve: Option<(DVec3, DVec3, f64)>,
     /// Frames since the box they are for was drawn: gone, it stops.
     idle: u8,
 }
 
 impl Picking {
     pub fn new(owner: &str, spots: Vec<Spot>, path: bool, max: Option<usize>) -> Picking {
-        Picking { owner: owner.into(), spots, hot: None, path, max, idle: 0 }
+        Picking { owner: owner.into(), spots, hot: None, path, max, held: None, sleeve: None, idle: 0 }
+    }
+
+    /// Is one of them under the button?
+    pub fn dragged(&self) -> bool {
+        self.held.is_some()
     }
 
     pub fn alive(&mut self) {
@@ -131,7 +161,7 @@ fn center(cad: &Cad, e: usize) -> Option<Spot> {
         let u = *p.first()? - at;
         p.iter().map(|q| u.cross(*q - at)).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))?.try_normalize()
     });
-    Some(Spot { at, kind: "center", direction, radius: Some(radius), comp: comp_of(cad, &Sel::Edge(e)), port: None })
+    Some(Spot { at, kind: "center", direction, radius: Some(radius), comp: comp_of(cad, &Sel::Edge(e)), port: None, axis: None, item: None })
 }
 
 /// What a point given by its coordinates is on: for the AI, which picks by them.
@@ -151,7 +181,7 @@ pub fn known(cad: &Cad, p: DVec3) -> Spot {
     for (i, e) in cad.out.edges.iter().enumerate() {
         let r = e.edge_ref();
         if r.a.distance(r.b) > 1e-6 && (near(r.a) || near(r.b)) && !mine(&Sel::Edge(i)) {
-            return Spot { at: p, kind: "vertex", direction: None, radius: None, comp: comp_of(cad, &Sel::Edge(i)), port: None };
+            return Spot { at: p, kind: "vertex", direction: None, radius: None, comp: comp_of(cad, &Sel::Edge(i)), port: None, axis: None, item: None };
         }
     }
     let far = super::mcp::face_distances(cad, p);
@@ -162,9 +192,11 @@ pub fn known(cad: &Cad, p: DVec3) -> Spot {
     }
 }
 
-fn on_face(cad: &Cad, f: usize, at: DVec3) -> Spot {
-    let direction = cad.out.faces.get(f).filter(|x| x.planar).map(|x| x.normal);
-    Spot { at, kind: "face", direction, radius: None, comp: comp_of(cad, &Sel::Face(f)), port: None }
+pub(super) fn on_face(cad: &Cad, f: usize, at: DVec3) -> Spot {
+    let face = cad.out.faces.get(f);
+    let direction = face.filter(|x| x.planar).map(|x| x.normal);
+    let round = face.filter(|x| !x.planar && !x.cone && x.ball.is_none()).and_then(|x| x.axis.zip(x.radius));
+    Spot { at, kind: "face", direction, radius: round.map(|r| r.1), comp: comp_of(cad, &Sel::Face(f)), port: None, axis: round.map(|r| r.0), item: None }
 }
 
 /// The ports of the components that are shown, but for what the open
@@ -172,7 +204,14 @@ fn on_face(cad: &Cad, f: usize, at: DVec3) -> Spot {
 fn ports(cad: &Cad) -> Vec<Spot> {
     let Some(a) = cad.asm.as_ref().filter(|_| cad.in_assembly()) else { return vec![] };
     let shown = a.a.comps.iter().filter(|c| !c.hidden && !c.suppressed && !super::feature::makes(cad, c.id));
-    shown.flat_map(|c| super::edit::ports(&a.a, c).into_iter().map(|p| Spot { at: DVec3::from_array(p.at), kind: "port", direction: Some(DVec3::from_array(p.direction)), radius: None, comp: Some(c.id), port: Some(p) })).collect()
+    shown.flat_map(|c| super::edit::ports(&a.a, c).into_iter().map(|p| Spot { at: DVec3::from_array(p.at), kind: "port", direction: Some(DVec3::from_array(p.direction)), radius: None, comp: Some(c.id), port: Some(p), axis: None, item: None })).collect()
+}
+
+/// A port of a component, by its name.
+pub fn port(cad: &Cad, comp: u32, name: &str) -> Option<Spot> {
+    let a = &cad.asm.as_ref().filter(|_| cad.in_assembly())?.a;
+    let p = super::edit::ports(a, a.comp(comp)?).into_iter().find(|p| p.name == name)?;
+    Some(Spot { at: DVec3::from_array(p.at), kind: "port", direction: Some(DVec3::from_array(p.direction)), radius: None, comp: Some(comp), port: Some(p), axis: None, item: None })
 }
 
 /// The step places in the open are rounded to: 1, 2 or 5 of a power of
@@ -218,7 +257,7 @@ fn on_plan(cad: &Cad, vi: &ViewInfo, cur: Vec2) -> Option<Spot> {
     let mut best: Option<(f32, Spot)> = None;
     let mut take = |far: f32, at: DVec3, kind: &'static str, comp: u32| {
         if best.as_ref().is_none_or(|b| far < b.0) {
-            best = Some((far, Spot { at, kind, direction: None, radius: None, comp: Some(comp), port: None }));
+            best = Some((far, Spot { at, kind, direction: None, radius: None, comp: Some(comp), port: None, axis: None, item: None }));
         }
     };
     for (comp, pose, lines) in crate::assembly::plans(cad) {
@@ -284,7 +323,7 @@ fn under(cad: &Cad, vi: &ViewInfo, cur: Vec2, last: Option<DVec3>, square: bool)
             }
             let comp = comp_of(cad, &Sel::Edge(e));
             if let Some(at) = end {
-                return Some(Spot { at, kind: "vertex", direction: None, radius: None, comp, port: None });
+                return Some(Spot { at, kind: "vertex", direction: None, radius: None, comp, port: None, axis: None, item: None });
             }
             let on = |w: &[DVec3]| {
                 let (a, b) = (vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
@@ -292,7 +331,7 @@ fn under(cad: &Cad, vi: &ViewInfo, cur: Vec2, last: Option<DVec3>, square: bool)
                 (w[0].lerp(w[1], t as f64), a.lerp(b, t).distance(cur))
             };
             let at = edge.fine.windows(2).map(on).min_by(|a, b| a.1.total_cmp(&b.1))?.0;
-            Some(Spot { at, kind: "edge", direction: None, radius: None, comp, port: None })
+            Some(Spot { at, kind: "edge", direction: None, radius: None, comp, port: None, axis: None, item: None })
         }
         Some(Sel::Face(f)) => {
             let (_, t) = crate::view::pick_face(cad, vi, cur)?;
@@ -303,9 +342,46 @@ fn under(cad: &Cad, vi: &ViewInfo, cur: Vec2, last: Option<DVec3>, square: bool)
     }
 }
 
-/// The pointer while points are picked. True: it is taken.
-pub fn input(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, click: bool) -> bool {
+/// How near the pointer has to be to a point to take hold of it.
+const GRIP: f32 = 9.0;
+
+/// The pointer while points are picked: a click is a new one, and one that
+/// is there goes where it is dragged. True: it is taken.
+pub fn input(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, click: bool, down: bool) -> bool {
     let Some(p) = &cad.points else { return false };
+    if !down && p.held.is_some() || p.held.is_some_and(|h| h.0 >= p.spots.len()) {
+        if let Some(p) = cad.points.as_mut() {
+            p.held = None;
+        }
+        return true;
+    }
+    if let Some((n, from)) = p.held {
+        // The next one of a path is square to the one before it, or after.
+        let beside = if p.path { n.checked_sub(1).or(Some(n + 1)).and_then(|k| p.spots.get(k)).map(|s| s.at) } else { None };
+        let (was, square) = (p.spots[n].clone(), beside.is_some());
+        if cur.distance(from) < 4.0 {
+            return true;
+        }
+        let spot = under(cad, vi, cur, beside.or(Some(was.at)), square);
+        cad.hover = None;
+        if let (Some(p), Some(mut s)) = (cad.points.as_mut(), spot) {
+            // It moves from the first step on.
+            p.held = Some((n, Vec2::splat(f32::INFINITY)));
+            s.item = was.item;
+            p.hot = Some(s.clone());
+            p.spots[n] = s;
+        }
+        return true;
+    }
+    let grip = p.spots.iter().enumerate().map(|(n, s)| (n, vi.to_screen_d(s.at).distance(cur))).filter(|x| x.1 < GRIP * vi.reach.max(1.0)).min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((n, _)) = grip.filter(|_| p.owner != super::library::OWNER) {
+        cad.hover = None;
+        if let Some(p) = cad.points.as_mut() {
+            p.hot = p.spots.get(n).cloned();
+            p.held = click.then_some((n, cur));
+        }
+        return true;
+    }
     let full = p.max.is_some_and(|m| p.spots.len() >= m);
     let (last, square) = (p.spots.last().map(|s| s.at), p.path);
     let spot = if full { None } else { under(cad, vi, cur, last, square) };
@@ -347,6 +423,19 @@ pub fn draw(cad: Res<Cad>, vi: Res<ViewInfo>, mut g: Gizmos<crate::scene::Overla
     }
     if let Some(s) = &p.hot {
         dot(s.at, hot);
+    }
+    if let Some((at, d, r)) = p.sleeve {
+        // The part lies along the pipe.
+        let (at, d, r) = (at.as_vec3(), d.as_vec3().normalize_or(Vec3::Z), r as f32 * 1.25);
+        let turn = Quat::from_rotation_arc(Vec3::Z, d);
+        for k in [-1.6, -1.2, 0.0, 1.2, 1.6] {
+            g.circle(Isometry3d::new(at + d * r * k, turn), r * if k == 0.0 { 1.35 } else { 1.0 }, hot);
+        }
+        for k in 0..8 {
+            let out = turn * Quat::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_4) * Vec3::X * r;
+            g.line(at + out - d * r * 1.6, at + out + d * r * 1.6, hot);
+        }
+        g.line(at - d * r * 4.0, at + d * r * 4.0, hot);
     }
     if p.path {
         g.linestrip(p.spots.iter().map(|s| s.at.as_vec3()), set);

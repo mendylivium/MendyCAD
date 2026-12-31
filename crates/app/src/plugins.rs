@@ -55,7 +55,7 @@ pub use edit::Edits;
 
 pub mod edit;
 pub mod feature;
-mod follows;
+pub(crate) mod follows;
 pub mod library;
 pub mod formats;
 pub mod grants;
@@ -252,6 +252,14 @@ pub struct Input {
     /// Mendy's own by name (text, circle, ring, border, color, font, gear...).
     #[serde(default)]
     pub icon: String,
+    /// Points: the components made for them have these tags, with the number
+    /// of the point: "valve" for valve1, valve1in, valve2... One of them
+    /// deleted takes its point out, and the feature is made again.
+    #[serde(default)]
+    pub makes: String,
+    /// A text with a value for each point of that input, between commas.
+    #[serde(default)]
+    pub each: String,
     /// Points: joined by lines, each square to the last in the open.
     #[serde(default)]
     pub path: bool,
@@ -1270,6 +1278,8 @@ pub(crate) struct Picks {
     /// The points of its "points" boxes, and one box's changed by hand.
     points: std::collections::HashMap<String, Vec<points::Spot>>,
     typed: Option<(String, Vec<points::Spot>)>,
+    /// Frames in which the group of the active box is opened and shown.
+    unfold: u8,
 }
 
 impl Picks {
@@ -1447,7 +1457,7 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
         if let Some(p) = PRESET.with(|p| p.borrow_mut().take()) {
             given.get_or_insert_default().extend(p);
         }
-        feature::begin(&mut cad, &plugin, &cmd, given, None);
+        feature::begin(&mut cad, &plugin, &cmd, given, None, None);
         return;
     }
     if inputs.is_none() && !cmd.inputs.is_empty() {
@@ -2052,7 +2062,16 @@ pub(crate) fn fields(ui: &mut egui::Ui, dir: &Path, inputs: &[Input], values: &m
                 let paint = |ui: &egui::Ui, r: egui::Rect| {
                     draw_icon(ui, dir, &g.icon, r);
                 };
+                let show = picks.unfold > 0 && items.iter().any(|i| picks.active.as_ref() == Some(&i.id));
+                if show {
+                    crate::ui::unfold(ui.ctx(), &g.label);
+                }
                 crate::ui::group_first(ui, &g.label, (!g.icon.is_empty()).then_some(&paint as &dyn Fn(&egui::Ui, egui::Rect)), !g.closed, |ui| rows(ui, dir, left, ("plugin_rows", n), items, values, picks));
+                if show {
+                    picks.unfold -= 1;
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                    ui.ctx().request_repaint();
+                }
             }
             Some(g) => {
                 let id = ui.make_persistent_id(("plugin_group", &g.label, n));
@@ -2739,7 +2758,7 @@ mod tests {
         assert!(feature::docked(&cmd) && cmd.is_feature() && own_tabs(&cad).contains(&"Piping".to_string()));
         let given = |v: serde_json::Value| Some(v.as_object().unwrap().clone());
         let start_with = serde_json::json!({"points": at, "size": "DN40", "bend": "Long (1.5 D)"});
-        feature::begin(&mut cad, &kit, &cmd, given(start_with.clone()), None);
+        feature::begin(&mut cad, &kit, &cmd, given(start_with.clone()), None, None);
         assert!(feature::open() && cad.asm.as_ref().unwrap().busy());
         until(&mut cad, &mut k, |cad| count(cad) == 7);
         // Cancel: as it was.
@@ -2747,7 +2766,7 @@ mod tests {
         until(&mut cad, &mut k, |_| !feature::open());
         assert_eq!((count(&cad), cad.asm.as_ref().unwrap().undo_len()), (2, undo));
         assert!(cad.asm.as_ref().unwrap().a.plugin_features.is_empty());
-        feature::begin(&mut cad, &kit, &cmd, given(start_with), None);
+        feature::begin(&mut cad, &kit, &cmd, given(start_with), None, None);
         until(&mut cad, &mut k, |cad| count(cad) == 7);
         feature::answer(true);
         until(&mut cad, &mut k, |_| !feature::open());
@@ -2898,7 +2917,7 @@ mod tests {
         let cmd = kit.manifest.commands[0].clone();
         let to = |p: [f64; 3]| points::known(&Cad::default(), DVec3::from_array(p));
         let path = serde_json::json!([from, to([0.0, 0.0, 700.0]).value(&cad), to([900.0, 0.0, 700.0]).value(&cad)]);
-        feature::begin(&mut cad, &kit, &cmd, serde_json::json!({"points": path, "size": "DN50", "bend": "Long (1.5 D)"}).as_object().cloned(), None);
+        feature::begin(&mut cad, &kit, &cmd, serde_json::json!({"points": path, "size": "DN50", "bend": "Long (1.5 D)"}).as_object().cloned(), None, None);
         feature::answer(true);
         until(&mut cad, &mut k, |_| !feature::open());
         assert_eq!(names(&cad).len(), 6, "{:?} {}", names(&cad), cad.status);
@@ -3186,7 +3205,8 @@ mod tests {
             println!("{said}");
             assert!(said.contains("The start is on the port") && said.contains("The end is on the port") && !said.contains("Warning"), "{said}");
         }
-        let ends = |cad: &Cad| cad.asm.as_ref().unwrap().a.plugin_features.iter().filter(|f| f.command == "route").map(|f| f.data["ends"].clone()).collect::<Vec<_>>();
+        // (The points are on these ports from now on.)
+        let ends = |cad: &Cad| cad.asm.as_ref().unwrap().a.plugin_features.iter().filter(|f| f.command == "route").map(|f| serde_json::json!([f.inputs["points"][0]["on"], f.inputs["points"][1]["on"]])).collect::<Vec<_>>();
         let was = ends(&cad);
         assert!(was.len() == 2 && was[0][0]["port"] != was[1][0]["port"] && was[0][1]["port"] != was[1][1]["port"], "{was:?}");
         let at = port(&cad, "Tank", was[0][1]["port"].as_str().unwrap());
@@ -3202,6 +3222,111 @@ mod tests {
         let said = run(&mut cad, &mut k, "check", serde_json::json!({}));
         println!("{said}");
         assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
+    }
+
+    /// Issue #66: a valve from the library, dropped on a pipe of a route,
+    /// goes into that route; deleted, the pipe is whole again.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn routing_from_its_folder_takes_a_valve() {
+        use bevy::math::DVec3;
+        use serde_json::json;
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let r = read_folder(Path::new(&dir)).0.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        let command = |id: &str| r.manifest.commands.iter().find(|c| c.id == id).unwrap().clone();
+        let item = |id: &str| r.manifest.library.as_ref().unwrap().items.iter().find(|i| i.id == id).unwrap().clone();
+        let run = |cad: &mut Cad, k: &mut KernelRes, id: &str, args: serde_json::Value| {
+            let said = tools::run(cad, &mut k.0, &r, &command(id), &args).unwrap_or_else(|e| panic!("{id} {args}: {e}"));
+            assert!(said.get("isError").is_none(), "{id} {args}: {said}");
+            crate::commands::rebuild(cad, &mut k.0);
+        };
+        let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, KernelRes(mendy_kernel::Kernel::new(), Default::default()));
+        crate::assembly::start_new(&mut cad);
+        run(&mut cad, &mut k, "route", json!({"points": [[0, 0, 0], [6000, 0, 0]], "size": "DN50 (2 in)", "auto": false, "tees": [[3000, 0, 0], [4500, 0, 0]], "branch_turns": "0, 90"}));
+        let tagged = |cad: &Cad, tag: &str| -> Vec<String> {
+            let a = &cad.asm.as_ref().unwrap().a;
+            let mut l: Vec<String> = a.comps.iter().filter(|c| c.tag.as_ref().unwrap().tag.starts_with(tag)).map(|c| format!("{} {}", c.tag.as_ref().unwrap().tag, a.comp_name(c.id))).collect();
+            l.sort();
+            l
+        };
+        let inputs = |cad: &Cad| cad.asm.as_ref().unwrap().a.plugin_features[0].inputs.clone();
+        let undos = |cad: &Cad| cad.asm.as_ref().unwrap().undo_len();
+        assert_eq!((tagged(&cad, "pipe").len(), tagged(&cad, "tee").len()), (3, 2));
+        // Dropped on the round face of the first pipe: Route1 opens with it.
+        let valve = item("ball-valve-dn50");
+        let on = points::known(&cad, DVec3::new(1000.0, 30.15, 0.0));
+        assert!(on.kind == "face" && on.axis.is_some(), "{on:?}");
+        assert_eq!(library::onto(&cad, &r, &valve, &on).unwrap().name, "Route1");
+        assert!(library::onto(&cad, &r, &item("weld-neck-flange-dn50"), &on).is_none());
+        let undo = undos(&cad);
+        library::drop_for_tests(&r, &valve, on);
+        library::system(&mut cad, &mut k);
+        until(&mut cad, &mut k, |cad| feature::open() && !tagged(cad, "valve1").is_empty());
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(undos(&cad), undo + 1);
+        let i = inputs(&cad);
+        // Its point dragged, which does not end on the pipe: it is put there.
+        feature::ask_edit(cad.asm.as_ref().unwrap().a.plugin_features[0].id);
+        until(&mut cad, &mut k, |_| feature::open());
+        let mut off = i["valves"].clone();
+        off[0]["point"] = json!([1200.0, 80.0, 5.0]);
+        feature::set_for_tests("valves", off);
+        until(&mut cad, &mut k, |cad| inputs(cad)["valves"][0]["point"] == json!([1200.0, 0.0, 0.0]));
+        feature::answer(false);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!(inputs(&cad), i);
+        assert_eq!((i["valves"][0]["item"]["id"].as_str(), i["valves"][0]["point"].clone()), (Some("ball-valve-dn50"), json!([1000.0, 0.0, 0.0])));
+        assert!(tagged(&cad, "valve1").iter().any(|n| n.contains("Ball valve")), "{:?}", tagged(&cad, "valve1"));
+        assert_eq!((tagged(&cad, "pipe").len(), cad.asm.as_ref().unwrap().a.plugin_features.len()), (4, 1));
+        // The AI: in the middle of a pipe, one of another size.
+        let said = crate::mcp::perform(&mut cad, &mut k.0, "library_items", &json!({"item": "gate-valve-dn80", "at": [2000, 0, 0]}));
+        crate::commands::rebuild(&mut cad, &mut k.0);
+        assert!(said.to_string().contains("Valve 2 is made in the size of the pipe, DN50, not in DN80"), "{said}");
+        assert_eq!((tagged(&cad, "pipe").len(), inputs(&cad)["valves"].as_array().unwrap().len()), (5, 2));
+        assert!(tagged(&cad, "valve1").iter().any(|n| n.contains("Ball valve")) && tagged(&cad, "valve2").iter().any(|n| n.contains("Gate valve")));
+        // Deleted, the first tee closes its pipe, and the other keeps its angle.
+        let before = (tagged(&cad, ""), inputs(&cad));
+        let undo = undos(&cad);
+        let delete = |cad: &mut Cad, k: &mut KernelRes, tag: &str| {
+            let c = cad.asm.as_ref().unwrap().a.comps.iter().find(|c| c.tag.as_ref().unwrap().tag == tag).unwrap().id;
+            // By one of its faces, as a click selects it.
+            let a = cad.asm.as_ref().unwrap();
+            let face = (0..cad.out.faces.len()).map(crate::state::Sel::Face).find(|f| a.comp_of(f) == Some(c)).unwrap();
+            cad.selection = vec![face];
+            crate::assembly::delete_selected(cad);
+            crate::commands::rebuild(cad, &mut k.0);
+        };
+        delete(&mut cad, &mut k, "tee1");
+        until(&mut cad, &mut k, |cad| tagged(cad, "pipe").len() == 4);
+        let i = inputs(&cad);
+        assert_eq!((i["tees"].as_array().unwrap().len(), i["branch_turns"].as_str(), tagged(&cad, "tee").len()), (1, Some("90"), 1));
+        assert_eq!(undos(&cad), undo + 1, "one step");
+        assert!(cad.asm.as_mut().unwrap().step(true));
+        cad.needs_rebuild = true;
+        until(&mut cad, &mut k, |_| true);
+        assert_eq!((tagged(&cad, ""), inputs(&cad)), before);
+        // A flange of a valve is a part of it.
+        delete(&mut cad, &mut k, "valve1in");
+        until(&mut cad, &mut k, |cad| tagged(cad, "pipe").len() == 4);
+        assert!(tagged(&cad, "valve2").is_empty() && tagged(&cad, "valve1").iter().any(|n| n.contains("Gate valve")), "{:?}", tagged(&cad, "valve"));
+        // A fitting put on the body of a pump says which port it took.
+        run(&mut cad, &mut k, "equipment", json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 3000]]}));
+        let a = cad.asm.as_ref().unwrap();
+        let pump = a.a.comps.iter().find(|c| a.a.comp_name(c.id).starts_with("Pump")).unwrap();
+        let free = edit::ports(&a.a, pump);
+        let body = (0..cad.out.faces.len()).filter(|f| a.comp_of(&crate::state::Sel::Face(*f)) == Some(pump.id)).filter_map(|f| mcp::point_on_face(&cad, f)).find(|p| free.iter().all(|q| p.distance(DVec3::from_array(q.at)) > 60.0)).unwrap();
+        let mut given = valve.inputs.clone();
+        given.insert("at".into(), json!([points::known(&cad, body).value(&cad)]));
+        feature::begin(&mut cad, &r, &command("fitting"), Some(given), None, None);
+        until(&mut cad, &mut k, |cad| cad.asm.as_ref().unwrap().a.plugin_features.iter().any(|f| f.command == "fitting"));
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        let f = cad.asm.as_ref().unwrap().a.plugin_features.iter().find(|f| f.command == "fitting").unwrap().inputs.clone();
+        let port = free.iter().find(|q| f["at"][0]["on"]["port"] == q.name.as_str()).unwrap_or_else(|| panic!("{f}"));
+        assert!(serde_json::from_value::<DVec3>(f["at"][0]["point"].clone()).unwrap().distance(DVec3::from_array(port.at)) < 1e-6);
     }
 
     /// The program goes on, frame by frame, until this is so.
@@ -3244,7 +3369,7 @@ mod tests {
             v
         };
         let given = serde_json::json!({"faces": [face(&cad, [20.0, 20.0, 10.0])], "diameter": 10, "height": 3});
-        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None);
+        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None, None);
         feature::answer(true);
         until(&mut cad, &mut k, |_| !feature::open());
         assert_eq!(cad.undo.len(), undo + 1, "{}", cad.status);
@@ -3277,7 +3402,7 @@ mod tests {
         assert!((top - 13.2).abs() < 1e-6, "{top}");
         // A second one is another feature, and its names are its own.
         let given = serde_json::json!({"faces": [face(&cad, [8.0, 8.0, 10.0])], "diameter": 6, "height": 2});
-        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None);
+        feature::begin(&mut cad, &kit, &cmd, given.as_object().cloned(), None, None);
         feature::answer(true);
         until(&mut cad, &mut k, |_| !feature::open());
         assert_eq!(cad.doc.plugin_features.len(), 2);

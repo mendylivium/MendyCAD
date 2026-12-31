@@ -72,8 +72,12 @@ thread_local! {
     /// The feature the open one makes: its own components are not picked.
     static CURRENT: Cell<Option<u32>> = const { Cell::new(None) };
     static IS_OPEN: Cell<bool> = const { Cell::new(false) };
-    static EDIT: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The feature to be edited, and a point to put in an input of it.
+    static EDIT: RefCell<Option<(u32, More)>> = const { RefCell::new(None) };
 }
+
+/// A point more for one of its inputs.
+type More = Option<(String, Value)>;
 
 /// Is a plugin's PropertyManager open?
 pub fn open() -> bool {
@@ -96,7 +100,56 @@ pub fn as_open<T>(id: Option<u32>, f: impl FnOnce() -> T) -> T {
 
 /// Edit Feature, from the tree.
 pub fn ask_edit(id: u32) {
-    EDIT.set(Some(id));
+    EDIT.set(Some((id, None)));
+}
+
+/// Edit Feature with a point more in one of its inputs: a part from the
+/// library was dropped on what it made.
+pub fn ask_more(id: u32, input: &str, point: Value) {
+    EDIT.set(Some((id, Some((input.into(), point)))));
+}
+
+/// The point a component was made for, by the `makes` of an input: the
+/// feature, the input, and which of its points.
+fn stands_for(cad: &Cad, comp: u32) -> Option<(u32, PluginCommand, String, usize)> {
+    let t = cad.asm.as_ref()?.a.comp(comp)?.tag.as_ref()?;
+    let id = t.feature?;
+    let f = get(cad, id)?;
+    let (_, cmd) = command_of(f)?;
+    let hit = cmd.inputs.iter().filter(|i| i.kind == "points" && !i.makes.is_empty()).find_map(|i| {
+        let rest = t.tag.strip_prefix(i.makes.as_str())?;
+        let n: usize = rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()?;
+        (n >= 1 && f.inputs[&i.id].as_array().is_some_and(|a| n <= a.len())).then(|| (i.id.clone(), n - 1))
+    });
+    hit.map(|(i, n)| (id, cmd, i, n))
+}
+
+/// The inputs of the features that made these components, without the
+/// points they were made for.
+pub fn without(cad: &Cad, comps: &[u32]) -> Vec<(u32, Value)> {
+    let mut gone: std::collections::BTreeMap<u32, (PluginCommand, std::collections::BTreeSet<(String, usize)>)> = Default::default();
+    for (id, cmd, i, n) in comps.iter().filter_map(|c| stands_for(cad, *c)) {
+        gone.entry(id).or_insert_with(|| (cmd, Default::default())).1.insert((i, n));
+    }
+    let one = |(id, (cmd, points)): (u32, (PluginCommand, std::collections::BTreeSet<(String, usize)>))| {
+        let mut inputs = get(cad, id)?.inputs.clone();
+        // From the last on, so that the numbers of the others hold.
+        for (key, n) in points.iter().rev() {
+            if let Some(a) = inputs[key].as_array_mut().filter(|a| *n < a.len()) {
+                a.remove(*n);
+            }
+            for i in cmd.inputs.iter().filter(|i| i.each == *key) {
+                let mut list: Vec<&str> = inputs[&i.id].as_str().unwrap_or_default().split([',', ';']).collect();
+                if *n < list.len() {
+                    list.remove(*n);
+                    let left = list.join(",");
+                    inputs[&i.id] = left.trim().into();
+                }
+            }
+        }
+        Some((id, inputs))
+    };
+    gone.into_iter().filter_map(one).collect()
 }
 
 /// Set by the check and the cross over the view.
@@ -237,6 +290,13 @@ pub fn kept(cad: &Cad, id: u32, inputs: &Map<String, Value>, edit: &Value) -> Ma
             continue;
         }
         for (v, at) in list.iter_mut().zip(now) {
+            // On this port of that component, which was not said.
+            if let (Some(on), Some(name)) = (at["on"]["id"].as_u64(), at["on"]["port"].as_str()) {
+                if let Some(s) = points::port(cad, on as u32, name).filter(|s| s.comp.is_some_and(|c| !as_open(Some(id), || makes(cad, c)))) {
+                    *v = s.value(cad);
+                }
+                continue;
+            }
             if v["point"].is_array() && numbers(at).is_some() && elsewhere(cad, id, v).is_none() {
                 v["point"] = at.clone();
                 v.as_object_mut().map(|o| o.remove("on"));
@@ -316,7 +376,7 @@ fn same_pick(a: &Value, b: &Value) -> bool {
         (None, None) => true,
         _ => false,
     };
-    a["kind"] == b["kind"] && a["on"]["id"] == b["on"]["id"] && near(&a["point"], &b["point"]) && near(&a["direction"], &b["direction"]) && (a["point"].is_array() || a["name"] == b["name"])
+    a["kind"] == b["kind"] && a["item"] == b["item"] && a["on"]["id"] == b["on"]["id"] && near(&a["point"], &b["point"]) && near(&a["direction"], &b["direction"]) && (a["point"].is_array() || a["name"] == b["name"])
 }
 
 fn same_map(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
@@ -347,7 +407,7 @@ fn blocked(cad: &Cad) -> bool {
 
 /// Opens the PropertyManager of a command: for a new feature, or for one
 /// that is there.
-pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: Option<Map<String, Value>>, id: Option<u32>) {
+pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: Option<Map<String, Value>>, id: Option<u32>, more: More) {
     if open() || blocked(cad) || super::busy() {
         cad.set_status("Finish the current sketch or command first.");
         return;
@@ -365,6 +425,11 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
     let mut values = given.unwrap_or_default();
     if let Some(f) = &feature {
         values = f.inputs.as_object().map(|o| anchored(cad, cmd, f.id, o).0).unwrap_or_default();
+    }
+    if let Some((i, point)) = &more {
+        if let Value::Array(a) = values.entry(i.clone()).or_insert_with(|| json!([])) {
+            a.push(point.clone());
+        }
     }
     for i in cmd.inputs.iter().filter(|i| !i.group()) {
         values.entry(i.id.clone()).or_insert_with(|| i.first());
@@ -395,7 +460,8 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
             picks.sels.insert(i.id.clone(), now);
         }
     }
-    picks.active = first.map(|i| i.id.clone());
+    picks.unfold = if more.is_some() { 3 } else { 0 };
+    picks.active = more.map(|m| m.0).or(first.map(|i| i.id.clone()));
     if feature.is_some() {
         cad.selection.clear();
     }
@@ -441,10 +507,10 @@ pub fn leave(cad: &mut Cad) {
 }
 
 pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
-    if let Some(id) = EDIT.take() {
+    if let Some((id, more)) = EDIT.take() {
         match get(cad, id).cloned() {
             Some(f) => match command_of(&f) {
-                Some((p, c)) if super::grants::ensure(&p, super::grants::Then::Edit { id }) => begin(cad, &p, &c, None, Some(id)),
+                Some((p, c)) if super::grants::ensure(&p, super::grants::Then::Edit { id }) => begin(cad, &p, &c, None, Some(id), more),
                 Some(_) => {}
                 None => cad.set_status(format!("{} was made by the plugin {}, which is not installed. What it made stays as it is.", f.name, f.plugin)),
             },
@@ -493,7 +559,7 @@ fn step(s: &mut Session, cad: &mut Cad, kernel: &mut KernelRes) -> bool {
         s.ok = false;
         return true;
     }
-    let now = super::sent(&s.cmd, &s.values);
+    let mut now = super::sent(&s.cmd, &s.values);
     if !feature {
         if s.ok {
             super::finish_docked(&s.plugin, &s.cmd, s.values.clone(), now);
@@ -526,6 +592,12 @@ fn step(s: &mut Session, cad: &mut Cad, kernel: &mut KernelRes) -> bool {
         } else {
             s.tried = None;
         }
+    }
+    // Not while one of the points is dragged.
+    let made = s.made && s.tried.as_ref().is_some_and(|t| same_map(t, &now));
+    if made && cad.points.as_ref().is_none_or(|p| !p.dragged()) && s.settle(cad) {
+        now = super::sent(&s.cmd, &s.values);
+        s.tried = Some(now.clone());
     }
     let current = s.tried.as_ref().is_some_and(|t| same_map(t, &now));
     if s.ok && current {
@@ -594,6 +666,31 @@ impl Session {
         if self.picks.sels.is_empty() && self.picks.points.is_empty() && self.cmd.inputs.iter().any(held) {
             self.picks.restore(cad, &self.cmd.inputs, &self.values);
         }
+    }
+}
+
+impl Session {
+    /// The points are shown where the plugin has them now: on the port it
+    /// found on a part that was clicked anywhere, or in the middle of the
+    /// pipe. Whether any was elsewhere.
+    fn settle(&mut self, cad: &mut Cad) -> bool {
+        let Some(f) = self.id.and_then(|id| get(cad, id)) else { return false };
+        let mut any = false;
+        for i in self.cmd.inputs.iter().filter(|i| i.kind == "points") {
+            let (Some(Value::Array(list)), Some(now)) = (self.values.get_mut(&i.id), f.inputs[&i.id].as_array()) else { continue };
+            for (v, now) in list.iter_mut().zip(now) {
+                let port = now["on"]["port"].is_string() && (v["on"]["port"] != now["on"]["port"] || v["on"]["id"] != now["on"]["id"]);
+                let off = numbers(&v["point"]).zip(numbers(&now["point"])).is_some_and(|(a, b)| a.distance(b) > 1e-3);
+                if port || off {
+                    *v = now.clone();
+                    any = true;
+                }
+            }
+        }
+        if any {
+            self.picks.restore(cad, &self.cmd.inputs, &self.values);
+        }
+        any
     }
 }
 

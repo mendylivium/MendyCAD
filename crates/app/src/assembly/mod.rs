@@ -2146,7 +2146,17 @@ pub fn cancel(cad: &mut Cad) {
 }
 
 fn delete(cad: &mut Cad, items: Vec<Sel>) {
+    // What a plugin's feature made for one of its points, as a valve in a
+    // pipe, takes that point out of it.
+    let comps: Vec<u32> = cad.asm.as_ref().map(|a| items.iter().filter_map(|s| a.comp_of(s)).filter(|c| a.a.comp(*c).is_some_and(|c| c.made_by.is_none())).collect()).unwrap_or_default();
+    let less = crate::plugins::feature::without(cad, &comps);
+    let again: Vec<u32> = less.iter().map(|l| l.0).collect();
     change(cad, |asm| {
+        for (id, inputs) in less {
+            if let Some(f) = asm.a.plugin_features.iter_mut().find(|f| f.id == id) {
+                f.inputs = inputs;
+            }
+        }
         // All that a plugin's feature made: the feature.
         let there = |c: &u32| items.contains(&Sel::Comp(*c));
         let whole: Vec<u32> = asm.a.plugin_features.iter().map(|f| f.id).filter(|id| Some(asm.a.made_by_plugin(*id)).is_some_and(|m| !m.is_empty() && m.iter().all(there))).collect();
@@ -2166,6 +2176,7 @@ fn delete(cad: &mut Cad, items: Vec<Sel>) {
             }
         }
     });
+    again.into_iter().for_each(crate::plugins::follows::remake);
 }
 
 pub fn delete_selected(cad: &mut Cad) {

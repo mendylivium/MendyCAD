@@ -48,6 +48,8 @@ struct Run {
 }
 
 thread_local! {
+    /// Features with other inputs than what they made: made again.
+    static ASKED: RefCell<std::collections::BTreeSet<u32>> = const { RefCell::new(std::collections::BTreeSet::new()) };
     static STATE: RefCell<State> = RefCell::default();
 }
 
@@ -140,6 +142,13 @@ pub fn system(cad: &mut Cad, kernel: &mut KernelRes) {
     });
 }
 
+/// This feature's inputs were changed: it is made again, as a part of the
+/// change that was made last.
+pub fn remake(id: u32) {
+    ASKED.with(|a| a.borrow_mut().insert(id));
+    crate::platform::wake();
+}
+
 /// The next plugin feature whose inputs are elsewhere now, made again.
 fn again(s: &mut State, cad: &mut Cad, kernel: &mut KernelRes) {
     let Some(a) = &cad.asm else { return };
@@ -147,6 +156,7 @@ fn again(s: &mut State, cad: &mut Cad, kernel: &mut KernelRes) {
     for f in a.a.plugin_features.iter().filter(|f| !f.suppressed) {
         let (Some((plugin, cmd)), Some(inputs)) = (super::feature::command_of(f), f.inputs.as_object()) else { continue };
         let (now, moved) = super::feature::anchored(cad, &cmd, f.id, inputs);
+        let moved = moved || ASKED.with(|a| a.borrow().contains(&f.id));
         if moved && super::grants::granted(&plugin) && s.failed.get(&f.id) != Some(&now) {
             next = Some((f.id, plugin, cmd, now));
             break;
@@ -165,6 +175,7 @@ fn again(s: &mut State, cad: &mut Cad, kernel: &mut KernelRes) {
         return;
     }
     s.since = None;
+    ASKED.with(|a| a.borrow_mut().remove(&id));
     let run = super::work_dir().and_then(|work| {
         let mut r = super::feature::request(cad, &kernel.0, &plugin, &cmd, Some(id), &now, &work)?;
         r["event"] = "changed".into();

@@ -199,7 +199,8 @@ fn sketch(cad: &mut Cad, name: &str, bytes: &[u8]) -> Result<String, String> {
 
 fn closed(cad: &mut Cad, name: &str, program: &str, how: &str, convert: Option<(PathBuf, &'static str)>) -> String {
     let can = if convert.is_some() { format!("\n\n{program} is installed on this computer: it can do that now.") } else { String::new() };
-    let text = format!("{name} is a file of {program}. Its format is secret, and only {program} reads it.\n\nOpen it there and save it as STEP, which Mendy CAD opens with exact geometry:\n\n        {how}\n\nThe features are not in a STEP file, only the finished body.{can}");
+    let plugin = if crate::platform::WEB { "" } else { "\n\nA plugin can open such files as well, with a program you have that reads them: see Tools > Options > Plugins." };
+    let text = format!("{name} is a file of {program}. Its format is secret, and only {program} reads it.\n\nOpen it there and save it as STEP, which Mendy CAD opens with exact geometry:\n\n        {how}\n\nThe features are not in a STEP file, only the finished body.{can}{plugin}");
     cad.notice = Some(Notice { title: "A file of another program".into(), text, convert });
     format!("{name} can only be opened by {program}. Save it there as STEP: {how}")
 }

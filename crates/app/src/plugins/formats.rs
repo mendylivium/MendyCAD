@@ -8,6 +8,8 @@
 //! File > Open lists the extensions; such a file is handed to the program
 //! (`"action": "import"`, `"input"`: the file), which answers with a part
 //! (`"part"`) or a file Mendy opens itself (`"files"`, the first opened).
+//! That may be a kind Mendy knows but cannot read, as those of other
+//! programs (`import::CLOSED`): it is the plugin's then.
 //! File > Export lists the formats; Mendy asks where, writes the model as
 //! `via` (step, the default, stl, 3mf, obj) and hands both to the program
 //! (`"action": "export"`, `"input"`: the model, `"output"`: where it goes).
@@ -55,6 +57,11 @@ impl FileFormat {
     }
 }
 
+/// Does Mendy read files with this end itself?
+pub fn ours(ext: &str) -> bool {
+    crate::platform::OPENS.contains(&ext) && !mendy_document::import::CLOSED.iter().any(|c| c.0 == ext)
+}
+
 /// Why a plugin's formats cannot be used, if they cannot.
 pub fn check(m: &Manifest) -> Option<String> {
     for f in &m.formats {
@@ -67,11 +74,11 @@ pub fn check(m: &Manifest) -> Option<String> {
         if let Err(e) = f.via_format() {
             return Some(e);
         }
-        if let Some(e) = f.exts().into_iter().find(|e| e.is_empty() || !e.chars().all(|c| c.is_ascii_alphanumeric())) {
-            return Some(format!("the format {} has the extension \"{e}\": letters and digits only", f.name));
+        if let Some(e) = f.exts().into_iter().find(|e| e.is_empty() || !e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+            return Some(format!("the format {} has the extension \"{e}\": letters, digits and _ only", f.name));
         }
         if f.import {
-            if let Some(e) = f.exts().into_iter().find(|e| crate::platform::OPENS.contains(&e.as_str())) {
+            if let Some(e) = f.exts().into_iter().find(|e| ours(e)) {
                 return Some(format!("the format {} would open .{e} files, which Mendy opens itself", f.name));
             }
         }
@@ -85,7 +92,7 @@ pub fn open_extensions() -> Vec<(String, Vec<String>)> {
 }
 
 /// The plugin and format that opens a file of this name.
-fn importer(name: &str) -> Option<(Plugin, FileFormat)> {
+pub(super) fn importer(name: &str) -> Option<(Plugin, FileFormat)> {
     let ext = Path::new(name).extension()?.to_string_lossy().to_lowercase();
     super::plugins().into_iter().find_map(|p| p.manifest.formats.iter().find(|f| f.import && f.exts().contains(&ext)).cloned().map(|f| (p.clone(), f)))
 }
@@ -160,6 +167,15 @@ pub fn system(cad: &mut Cad, kernel: &KernelRes) {
     }
 }
 
+/// What the program is asked to read a file.
+pub(super) fn import_request(cad: &Cad, kernel: &mendy_kernel::Kernel, plugin: &Plugin, format: &FileFormat, path: &Path, work: &Path) -> Result<serde_json::Value, String> {
+    let mut r = super::request(cad, kernel, plugin, &format.id, None, work, super::Edits::default())?;
+    r["action"] = "import".into();
+    r["input"] = path.to_string_lossy().to_string().into();
+    r["format"] = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().into();
+    Ok(r)
+}
+
 fn start(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, format: &FileFormat, what: &Queued) -> Result<(), String> {
     if super::busy() {
         return Err("Another plugin is running. Try again when it is done.".into());
@@ -167,10 +183,7 @@ fn start(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, format: &FileFormat
     let work = super::work_dir()?;
     let (request, title, kind) = match what {
         Queued::Import { path, .. } => {
-            let mut r = super::request(cad, &kernel.0, plugin, &format.id, None, &work, super::Edits::default())?;
-            r["action"] = "import".into();
-            r["input"] = path.to_string_lossy().to_string().into();
-            r["format"] = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default().into();
+            let r = import_request(cad, &kernel.0, plugin, format, path, &work)?;
             let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             (r, format!("Opening {file}"), JobKind::Import)
         }
@@ -216,6 +229,8 @@ mod tests {
         assert!(bad(serde_json::json!({"id": "x", "name": "X", "extensions": ["x"], "export": true, "via": "dwg"})).contains("step, stl"));
         assert!(bad(serde_json::json!({"id": "x", "name": "X", "extensions": ["stl"], "import": true})).contains("Mendy opens itself"));
         assert!(bad(serde_json::json!({"id": "x", "name": "X", "extensions": ["a/b"], "import": true})).contains("letters"));
+        // A kind that Mendy only knows by name may be a plugin's.
+        assert_eq!(check(&manifest(serde_json::json!([{"id": "a", "name": "A", "extensions": ["sldprt", "X_T"], "import": true}]))), None);
         // Exporting a kind Mendy opens is fine: a plugin may write STL its way.
         assert_eq!(check(&manifest(serde_json::json!([{"id": "s", "name": "S", "extensions": ["stl"], "export": true}]))), None);
     }

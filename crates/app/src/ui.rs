@@ -2630,6 +2630,11 @@ pub fn group_icon(ui: &mut egui::Ui, title: &str, icon: Option<Icon>, add: impl 
     group_first(ui, title, paint.as_ref().map(|p| p as &dyn Fn(&egui::Ui, ERect)), true, add);
 }
 
+/// Opens a group that may be folded.
+pub fn unfold(ctx: &egui::Context, title: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pm_group", title.to_string())), true));
+}
+
 /// One that is open or folded at first, with whatever draws its icon.
 pub fn group_first(ui: &mut egui::Ui, title: &str, icon: Option<&dyn Fn(&egui::Ui, ERect)>, first: bool, add: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new(("pm_group", title.to_string()));

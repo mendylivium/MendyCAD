@@ -10,7 +10,7 @@ mod args;
 mod pick;
 pub mod png;
 pub mod skills;
-mod tools;
+pub mod tools;
 mod window;
 
 use std::collections::VecDeque;

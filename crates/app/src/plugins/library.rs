@@ -11,6 +11,12 @@
 //! points; one with a `"part"` file is placed as it is. Dropped on a port of
 //! a component, a part goes against it: the ports face each other. A click
 //! on an item is the same, with the place still to be picked.
+//!
+//! With `"into": {"command": "route", "input": "valves", "on": ["pipe"]}` an
+//! item that is dropped on a component a feature of that command made, with
+//! the tag pipe1, pipe2..., becomes a point more of that feature: its
+//! PropertyManager opens with it. The point is on the axis of the cylinder,
+//! and has `"item": {"id", "inputs"}`.
 
 use std::cell::RefCell;
 
@@ -56,6 +62,18 @@ pub struct Item {
     /// A part file in the plugin's folder.
     #[serde(default)]
     pub part: String,
+    /// Dropped on what a feature made, it goes into that.
+    #[serde(default)]
+    pub into: Option<Into>,
+}
+
+/// The input of a feature an item is added to.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Into {
+    pub command: String,
+    pub input: String,
+    /// The tags of the components it goes on, without their numbers.
+    pub on: Vec<String>,
 }
 
 /// Why a plugin's library cannot be used, if it cannot.
@@ -64,6 +82,10 @@ pub fn check(m: &super::Manifest) -> Option<String> {
     l.items.iter().find_map(|i| {
         let command = m.commands.iter().any(|c| c.id == i.command);
         let outside = std::path::Path::new(&i.part).components().any(|c| !matches!(c, std::path::Component::Normal(_)));
+        let no_into = |t: &&Into| !m.commands.iter().any(|c| c.id == t.command && c.is_feature() && c.inputs.iter().any(|x| x.id == t.input && x.kind == "points"));
+        if let Some(t) = i.into.as_ref().filter(no_into) {
+            return Some(format!("library item {}: there is no feature command {} with points {}", i.id, t.command, t.input));
+        }
         match (i.command.is_empty(), i.part.is_empty()) {
             _ if i.id.is_empty() || i.label.is_empty() => Some("a library item needs an id and a label".into()),
             (false, true) if !command => Some(format!("library item {}: there is no command {}", i.id, i.command)),
@@ -77,6 +99,52 @@ pub fn check(m: &super::Manifest) -> Option<String> {
 /// Has it something for what is in front?
 pub fn fits(cad: &Cad, p: &Plugin, l: &Library) -> bool {
     l.items.iter().any(|i| p.manifest.commands.iter().find(|c| c.id == i.command).map_or(cad.in_assembly(), |c| c.fits(cad)))
+}
+
+/// The feature an item goes into, where it was put, and the pipe there.
+pub struct Onto {
+    pub feature: u32,
+    pub name: String,
+    pub at: DVec3,
+    pub along: DVec3,
+    pub radius: f64,
+}
+
+/// What an item that is put there would go into, if it does not stand on
+/// its own: the feature that made the component under it.
+pub fn onto(cad: &Cad, p: &Plugin, i: &Item, s: &points::Spot) -> Option<Onto> {
+    let t = i.into.as_ref()?;
+    let ((from, along), radius) = s.axis.zip(s.radius).filter(|_| s.kind == "face")?;
+    let tag = cad.asm.as_ref().filter(|_| cad.in_assembly())?.a.comp(s.comp?)?.tag.as_ref()?;
+    let f = super::feature::get(cad, tag.feature?)?;
+    let ours = f.plugin == p.manifest.name && f.command == t.command && !f.suppressed;
+    let along = along.try_normalize()?;
+    (ours && t.on.iter().any(|o| o == tag.tag.trim_end_matches(|c: char| c.is_ascii_digit()))).then(|| Onto { feature: f.id, name: f.name.clone(), at: from + along * (s.at - from).dot(along), along, radius })
+}
+
+/// The same for a place given by its numbers, which may be in the pipe.
+pub fn onto_at(cad: &Cad, p: &Plugin, i: &Item, at: DVec3) -> Option<Onto> {
+    i.into.as_ref()?;
+    if let Some(o) = onto(cad, p, i, &points::known(cad, at)) {
+        return Some(o);
+    }
+    // (A port, or the middle of a rim, is where a pipe ends.)
+    let on = |n: usize| {
+        let f = &cad.out.faces[n];
+        let ((from, d), r) = f.axis.zip(f.radius)?;
+        let d = d.try_normalize()?;
+        let t = (at - from).dot(d);
+        let ends = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).flat_map(|e| e.fine.iter()).map(|q| (*q - from).dot(d));
+        let (lo, hi) = ends.fold((f64::MAX, f64::MIN), |a, x| (a.0.min(x), a.1.max(x)));
+        let inside = t > lo + 1e-3 && t < hi - 1e-3 && (at - from - d * t).length() <= r * 1.05;
+        inside.then(|| onto(cad, p, i, &points::on_face(cad, n, at))).flatten()
+    };
+    (0..cad.out.faces.len()).find_map(on)
+}
+
+/// The point an item is in the feature it goes into.
+pub fn point(i: &Item, o: &Onto) -> Value {
+    json!({"kind": "free", "point": points::xyz(o.at), "item": {"id": i.id, "inputs": i.inputs}})
 }
 
 /// An item on its way into the assembly.
@@ -93,7 +161,7 @@ thread_local! {
     static DROP: RefCell<Option<(Plugin, Item, points::Spot)>> = const { RefCell::new(None) };
 }
 
-const OWNER: &str = " library";
+pub(super) const OWNER: &str = " library";
 
 pub fn is_open(plugin: &str) -> bool {
     OPEN.with(|o| o.borrow().as_deref() == Some(plugin))
@@ -203,6 +271,12 @@ fn row(ui: &mut egui::Ui, cad: &mut Cad, p: &Plugin, i: &Item) {
     HAND.with(|h| *h.borrow_mut() = Some(Hand { plugin: p.clone(), item: i.clone(), dragged }));
 }
 
+/// An item let go at a place in the window.
+#[cfg(test)]
+pub fn drop_for_tests(p: &Plugin, i: &Item, s: points::Spot) {
+    DROP.with(|d| *d.borrow_mut() = Some((p.clone(), i.clone(), s)));
+}
+
 /// Follows what is dragged, or waits for the click, and takes it in.
 pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo) {
     let Some((p, i, dragged)) = HAND.with(|h| h.borrow().as_ref().map(|h| (h.plugin.clone(), h.item.clone(), h.dragged))) else { return };
@@ -216,6 +290,8 @@ pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo)
         return;
     }
     let at = ctx.pointer_latest_pos();
+    let hot = cad.points.as_ref().and_then(|k| k.hot.clone());
+    let into = hot.and_then(|s| onto(cad, &p, &i, &s));
     let inside = at.is_some_and(|p| vi.viewport.contains(Vec2::new(p.x, p.y)) && (dragged || vi.over_viewport));
     if let Some(at) = at {
         egui::Area::new("plugin_drag".into()).fixed_pos(at + vec2(14.0, 14.0)).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
@@ -224,6 +300,9 @@ pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo)
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                     super::draw_icon(ui, &p.dir, icon(&p, &i), r);
                     ui.label(&i.label);
+                    if let Some(o) = into.as_ref().filter(|_| inside) {
+                        ui.label(egui::RichText::new(format!("> {}", o.name)).strong());
+                    }
                 });
             });
         });
@@ -231,6 +310,7 @@ pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo)
     let mut spot = None;
     if let Some(k) = &mut cad.points {
         k.alive();
+        k.sleeve = into.as_ref().filter(|_| inside).map(|o| (o.at, o.along, o.radius));
         spot = k.spots.first().cloned();
     } else {
         end(cad);
@@ -239,7 +319,7 @@ pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo)
     if dragged {
         // The button is held over the pane at first: the window is not told.
         if inside && let Some(at) = at {
-            points::input(cad, vi, Vec2::new(at.x, at.y), false);
+            points::input(cad, vi, Vec2::new(at.x, at.y), false, false);
         }
         if ctx.input(|i| i.pointer.primary_down()) {
             ctx.request_repaint();
@@ -263,6 +343,12 @@ pub(super) fn system(cad: &mut Cad, kernel: &mut KernelRes) {
         return;
     }
     let Some((p, i, s)) = DROP.with(|d| d.borrow_mut().take()) else { return };
+    if let (Some(o), Some(t)) = (onto(cad, &p, &i, &s), &i.into) {
+        if super::grants::ensure(&p, super::grants::Then::Edit { id: o.feature }) {
+            super::feature::ask_more(o.feature, &t.input, point(&i, &o));
+        }
+        return;
+    }
     let then = super::grants::Then::Command { plugin: p.manifest.name.clone(), command: i.command.clone() };
     if !super::grants::ensure(&p, then) {
         return;

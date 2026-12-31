@@ -37,6 +37,8 @@ struct Rest {
     cmd: PluginCommand,
     feature: Option<u32>,
     inputs: Map<String, Value>,
+    /// It reads a file for open_document: may unsaved work be lost for it?
+    open: Option<bool>,
 }
 
 type Front = (Option<std::path::PathBuf>, String, bool);
@@ -277,8 +279,9 @@ fn checked(cad: &Cad, i: &Input, v: &Value) -> Result<Value, String> {
             let spots = list
                 .iter()
                 .map(|p| {
+                    let (p, item) = if p.is_object() { (&p["point"], Some(p["item"].clone()).filter(Value::is_object)) } else { (p, None) };
                     let n: Vec<f64> = p.as_array().into_iter().flatten().filter_map(Value::as_f64).filter(|x| x.is_finite() && x.abs() < 1e7).collect();
-                    if n.len() == 3 { Ok(super::points::known(cad, bevy::math::DVec3::new(n[0], n[1], n[2])).value(cad)) } else { Err(bad("a list of points [x, y, z]")) }
+                    if n.len() == 3 { Ok(super::points::Spot { item, ..super::points::known(cad, bevy::math::DVec3::new(n[0], n[1], n[2])) }.value(cad)) } else { Err(bad("a list of points [x, y, z]")) }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             range(spots.len() as f64).map_err(|_| format!("{} has {} points; it takes from {} to {}.", i.id, spots.len(), i.min.unwrap_or(0.0), i.max.map_or("any".into(), |m| m.to_string())))?;
@@ -345,21 +348,53 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
     let mut request = super::feature::request(cad, kernel, plugin, cmd, feature, &inputs, &work)?;
     request["ai"] = true.into();
     let running = super::start_asking(plugin, &request, &work, cmd.asks)?;
+    answer(cad, kernel, running, Rest { plugin: plugin.clone(), cmd: cmd.clone(), feature, inputs, open: None })
+}
+
+/// open_document for a kind of file a plugin opens. None: no plugin does.
+pub fn open(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, path: &std::path::Path, discard: bool) -> Option<Result<Value, String>> {
+    let (plugin, format) = super::formats::importer(&path.to_string_lossy())?;
+    if !super::grants::ai(&plugin) {
+        return Some(Err(format!("The plugin {} opens {} files, but the user has not allowed the AI to run it: Tools > Options > Plugins.", plugin.manifest.name, format.name)));
+    }
+    Some(open_with(cad, kernel, &plugin, &format, path, discard))
+}
+
+fn open_with(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plugin, format: &super::formats::FileFormat, path: &std::path::Path, discard: bool) -> Result<Value, String> {
+    if crate::platform::WEB {
+        return Err("Plugins run only in the desktop program.".into());
+    }
+    if super::busy() || super::feature::open() || WAITING.with(|w| w.borrow().is_some()) {
+        return Err("Another plugin is running in the window. Try again when it is done.".into());
+    }
+    if !path.is_file() {
+        return Err(format!("There is no file {}.", path.display()));
+    }
+    let work = super::work_dir()?;
+    let mut request = super::formats::import_request(cad, kernel, plugin, format, path, &work)?;
+    request["ai"] = true.into();
+    let running = super::start(plugin, &request, &work)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let cmd = serde_json::from_value(json!({"id": format.id, "title": format!("Opening {name}")})).map_err(|e| e.to_string())?;
+    answer(cad, kernel, running, Rest { plugin: plugin.clone(), cmd, feature: None, inputs: Map::new(), open: Some(discard) })
+}
+
+/// Waits for its answer, or says that it comes later.
+fn answer(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, running: super::Running, rest: Rest) -> Result<Value, String> {
     let start = std::time::Instant::now();
-    let rest = Rest { plugin: plugin.clone(), cmd: cmd.clone(), feature, inputs };
     loop {
         running.pump(cad, kernel);
         if let Some(done) = running.said().done {
             return finish(cad, kernel, rest, done);
         }
         if start.elapsed() > SOON && MAY.get() {
-            let w = Waiting { running, title: format!("{} ({})", cmd.title, plugin.manifest.name), start, watch: Default::default(), doc: front(cad), rest };
+            let w = Waiting { running, title: format!("{} ({})", rest.cmd.title, rest.plugin.manifest.name), start, watch: Default::default(), doc: front(cad), rest };
             WAITING.with(|x| *x.borrow_mut() = Some(w));
             return Err(LATER.into());
         }
         if start.elapsed() > WAIT {
             running.cancel();
-            return Err(too_long(&cmd.title));
+            return Err(too_long(&rest.cmd.title));
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -367,11 +402,32 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
 
 /// What it answered, done to the model and told.
 fn finish(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, rest: Rest, done: Result<super::Done, String>) -> Result<Value, String> {
-    let Rest { plugin, cmd, feature, inputs } = rest;
+    let Rest { plugin, cmd, feature, inputs, open } = rest;
     let done = done.map_err(|e| format!("{}: {e}", cmd.title))?;
     let mut reply = json!({"plugin": plugin.manifest.name, "command": cmd.title});
     if !done.message.is_empty() {
         reply["message"] = done.message.clone().into();
+    }
+    if let Some(discard) = open {
+        // The user may have gone on working while it read the file.
+        let unsaved = crate::mcp::tools::unsaved(cad);
+        if unsaved && !discard {
+            return Err(format!("{}: there is unsaved work now. Save it, or ask the user and give discard_changes: true.", cmd.title));
+        }
+        if done.part.is_none() {
+            let file = done.files.first().ok_or_else(|| format!("{}: {} answered without a file or a part.", cmd.title, plugin.manifest.name))?;
+            if !file.extension().is_some_and(|e| super::formats::ours(&e.to_string_lossy().to_lowercase())) {
+                return Err(format!("{}: {} answered with {}, which Mendy cannot open.", cmd.title, plugin.manifest.name, file.display()));
+            }
+            let mut v = crate::mcp::perform(cad, kernel, "open_document", &json!({"path": file, "discard_changes": true}));
+            if v["isError"] == true {
+                return Err(v["content"][0]["text"].as_str().unwrap_or("It could not be opened.").to_string());
+            }
+            if let Some(list) = v["content"].as_array_mut() {
+                list.push(json!({"type": "text", "text": reply.to_string()}));
+            }
+            return Ok(v);
+        }
     }
     if let Some(edit) = &done.edit {
         if !cmd.edits.any() {
@@ -480,6 +536,47 @@ mod tests {
         assert!(run(&mut cad, &mut k, &kit, &round, &json!({})).unwrap_err().starts_with("Give edges"));
         assert!(run(&mut cad, &mut k, &kit, &round, &json!({"size": 3, "edges": [[0, 0, 5]]})).unwrap_err().contains("not one of its inputs"));
         assert_eq!(cad.doc.features.len(), features + 1);
+    }
+
+    /// A file of another program, read by a plugin that answers with a STEP
+    /// file; or with nothing of use.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_opened_by_a_plugin() {
+        let dir = super::super::work_dir().unwrap();
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = mendy_kernel::Kernel::new();
+        let mut ask = |cad: &mut Cad, tool: &str, a: Value| {
+            let v = crate::mcp::perform(cad, &mut k, tool, &a);
+            assert!(v["isError"] != true, "{tool}: {v}");
+            v.to_string()
+        };
+        ask(&mut cad, "box", json!({"corner": [0, 0, 0], "size": [40, 30, 10]}));
+        ask(&mut cad, "export", json!({"path": dir.join("made.step")}));
+        std::fs::write(dir.join("Bracket.sldprt"), "not read here").unwrap();
+        let mut p = plugin();
+        p.dir = dir.clone();
+        p.manifest.formats = serde_json::from_value(json!([{"id": "other", "name": "Other CAD", "extensions": ["sldprt"], "import": true}])).unwrap();
+        assert_eq!(super::super::formats::check(&p.manifest), None);
+        let open = |cad: &mut Cad, says: Value, discard: bool| {
+            let mut p = p.clone();
+            p.manifest.run = vec!["sh".into(), "-c".into(), format!("read x; echo \"$x\" > asked.json; echo '{says}'")];
+            let f = p.manifest.formats[0].clone();
+            open_with(cad, &mut mendy_kernel::Kernel::new(), &p, &f, &dir.join("Bracket.sldprt"), discard)
+        };
+        let good = json!({"ok": true, "message": "read by Other", "files": [dir.join("made.step")]});
+        // The box is not saved: it stays.
+        cad.dirty_file = true;
+        assert!(open(&mut cad, good.clone(), false).unwrap_err().contains("unsaved work"));
+        let r = open(&mut cad, good, true).unwrap().to_string();
+        assert!(r.contains("read by Other") && r.contains("new part"), "{r}");
+        assert!((cad.out.volume - 12000.0).abs() < 1e-3 && cad.doc.features.iter().any(|f| matches!(f.kind, mendy_document::FeatureKind::Extra(_))));
+        let asked: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("asked.json")).unwrap()).unwrap();
+        assert_eq!((asked["action"].as_str(), asked["format"].as_str(), asked["input"].as_str()), (Some("import"), Some("sldprt"), dir.join("Bracket.sldprt").to_str()));
+        assert!(open(&mut cad, json!({"ok": true, "files": [dir.join("Bracket.sldprt")]}), true).unwrap_err().contains("cannot open"));
+        assert!(open(&mut cad, json!({"ok": true}), true).is_err());
+        assert!((cad.out.volume - 12000.0).abs() < 1e-3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A slow plugin: the window goes on, and its answer comes later.

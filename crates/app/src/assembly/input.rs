@@ -30,7 +30,7 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
     }
     let Some(cur) = vi.cursor else { return };
     // Points picked for a plugin.
-    if cad.points.is_some() && vi.over_viewport && !buttons.pressed(MouseButton::Middle) && !cad.asm.as_ref().is_some_and(|a| a.drag.is_some()) && crate::plugins::points::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left)) {
+    if cad.points.is_some() && vi.over_viewport && !buttons.pressed(MouseButton::Middle) && !cad.asm.as_ref().is_some_and(|a| a.drag.is_some()) && crate::plugins::points::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left), buttons.pressed(MouseButton::Left)) {
         return;
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);

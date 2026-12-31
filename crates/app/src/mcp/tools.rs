@@ -61,7 +61,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "cam_program", about: "The G-code of a setup, its beginning and end to be read, and written to a file with save. Refused while anything must be mended.", args: crate::cam::ai::PROGRAM, need: &[], reads: false },
     Tool { name: "check_interference", about: "Bodies or components that overlap. Overlaps of Toolbox fasteners (screws in tapped holes) are listed apart, under fasteners.", args: NONE, need: &[], reads: true },
     Tool { name: "new_document", about: "Start a new part or assembly. Fails if there are unsaved changes, unless told to discard them.", args: r#"{"kind":{"type":"string","enum":["part","assembly"]},"discard_changes":{"type":"boolean"}}"#, need: &["kind"], reads: false },
-    Tool { name: "open_document", about: "Open a .mcpart part, .mcasm assembly or .mcdrw drawing (or one of an older version: .mendy, .mendyasm, .mendydrw); or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
+    Tool { name: "open_document", about: "Open a .mcpart part, .mcasm assembly or .mcdrw drawing (or one of an older version: .mendy, .mendyasm, .mendydrw); or import a .step, .stp, .brep, .stl, .obj, .3mf or .dxf file as a new part; or a kind of file that an installed plugin opens.", args: r#"{"path":{"type":"string","description":"Absolute path"},"discard_changes":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "convert_mesh", about: "Convert Mesh: the imported STL, OBJ or 3MF bodies of the part made of planes, cylinders, cones, spheres and tori found in their triangles, so holes are round and faces can be picked by radius. A body that is open or not one solid stays triangles.", args: r#"{"tolerance":{"type":"number","description":"mm the triangles may be from the surfaces found; 0.05 if left out, more for a coarse mesh"}}"#, need: &[], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mcpart, .mcasm or .mcdrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step, .stl, .obj, .3mf (3D printing), .ifc (Revit, BIM) or .glb (web pages; with colors and appearances, without what is hidden) file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
@@ -109,7 +109,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_force", about: "Add a force or a torque on a component to the motion study in front, which becomes a motion analysis. It acts at a face or edge, along its normal, direction or axis.", args: r#"{"kind":{"type":"string","enum":["force","torque"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"value":{"type":"number","description":"N, or N m for a torque"},"reverse":{"type":"boolean"},"keep_direction":{"type":"boolean","description":"The direction does not turn with the component"},"start":{"type":"number","description":"Seconds"},"end":{"type":"number","description":"Seconds"}}"#, need: &["kind", "on", "value"], reads: false },
     Tool { name: "add_motion_key", about: "Place a key in the motion study: the value of a distance or angle mate, or the position of a component, at a time in seconds.", args: r#"{"time":{"type":"number"},"mate":{"type":"string"},"value":{"type":"number"},"component":{"type":"string"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"}}}"#, need: &["time"], reads: false },
     Tool { name: "run_motion", about: "Calculate the motion study in front and show the time show_at. Returns where the components are at the given times.", args: r#"{"duration":{"type":"number"},"fps":{"type":"number"},"times":{"type":"array","items":{"type":"number"}},"show_at":{"type":"number"}}"#, need: &[], reads: false },
-    Tool { name: "library_items", about: "The parts that plugins bring. Without an item, the list. With item (and at), that part is put in the open assembly: at a port of a component (component and port, from get_state), or at a point [x, y, z]. inputs: other values than the item's own, for one made by a command.", args: r#"{"item":{"type":"string","description":"Its id or label"},"plugin":{"type":"string"},"at":{"description":"[x, y, z], or {component, port}"},"inputs":{"type":"object"}}"#, need: &[], reads: false },
+    Tool { name: "library_items", about: "The parts that plugins bring. Without an item, the list. With item (and at), that part is put in the open assembly: at a port of a component (component and port, from get_state), or at a point [x, y, z]. A valve or a tee on the middle of a pipe of a route goes into that route, which is cut for it. inputs: other values than the item's own, for one made by a command.", args: r#"{"item":{"type":"string","description":"Its id or label"},"plugin":{"type":"string"},"at":{"description":"[x, y, z], or {component, port}"},"inputs":{"type":"object"}}"#, need: &[], reads: false },
     Tool { name: "set_ports", about: "Where other parts connect to the open part: all of its ports, each with a name, at [x, y, z], direction out of the part, and size, kind and depth if they matter. Plugins (piping, wiring) route to them, and library parts are put on them.", args: r#"{"ports":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"array","items":{"type":"number"}},"direction":{"type":"array","items":{"type":"number"}},"size":{"type":"string"},"kind":{"type":"string"},"depth":{"type":"number"}}}}}"#, need: &["ports"], reads: false },
     Tool { name: "plugin_feature", about: "Suppress, unsuppress, rename or delete a feature a plugin made (plugin_features in get_state), with all it made. To change its values, run the plugin's own command with feature: its name.", args: r#"{"name":{"type":"string","description":"As in plugin_features"},"action":{"type":"string","enum":["suppress","unsuppress","rename","delete"]},"new_name":{"type":"string"}}"#, need: &["name", "action"], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly; or a component pattern, and what it made.", args: FEATURE, need: &["name"], reads: false },
@@ -488,6 +488,11 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "open_document" => {
             keep_work(cad, a)?;
+            // A kind of file a plugin opens.
+            let given = PathBuf::from(word(a, "path")?);
+            if given.is_absolute() && let Some(r) = crate::plugins::tools::open(cad, kernel, &given, flag(a, "discard_changes")) {
+                return r;
+            }
             let path = path(a, &["mcpart", "mcasm", "mcdrw", "mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"])?;
             if import::foreign(&path.to_string_lossy()) {
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
@@ -763,6 +768,18 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 let q = all.iter().find(|q| q.name.eq_ignore_ascii_case(want)).ok_or_else(|| format!("{c} has no port {want}. It has: {}.", all.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")))?;
                 Some(DVec3::from_array(q.at))
             } else if at.is_null() { None } else { spot(a, "at")? };
+            // On the middle of a pipe: into the route that has it.
+            let into = place.filter(|_| at["port"].is_null()).and_then(|at| library::onto_at(cad, &p, &i, at));
+            if let (Some(o), Some(t)) = (into, &i.into) {
+                let Some(c) = p.manifest.commands.iter().find(|c| c.id == t.command) else { return Err("Its command is gone.".into()) };
+                let mut v = a["inputs"].as_object().cloned().unwrap_or_default();
+                let mut all = crate::plugins::feature::get(cad, o.feature).and_then(|f| f.inputs[&t.input].as_array().cloned()).unwrap_or_default();
+                all.push(library::point(&i, &o));
+                v.insert("feature".into(), o.name.into());
+                v.insert(t.input.clone(), all.into());
+                let tool = crate::plugins::tools::name(&p, c);
+                return crate::plugins::tools::call(cad, kernel, &tool, &Value::Object(v)).unwrap_or_else(|| Err("Its command may not be run by the AI.".into()));
+            }
             if let Some(c) = p.manifest.commands.iter().find(|c| c.id == i.command) {
                 let mut v = i.inputs.clone();
                 if let (Some(q), Some(at)) = (c.inputs.iter().find(|q| q.kind == "points"), place) {
@@ -1354,10 +1371,14 @@ fn may_write(p: &Path, own: Option<&Path>, a: Args) -> Result<()> {
     Ok(())
 }
 
+/// Is there work the user has not saved?
+pub fn unsaved(cad: &Cad) -> bool {
+    cad.dirty_file || cad.drawing.as_ref().is_some_and(|d| d.dirty) || cad.asm.as_ref().is_some_and(|x| x.unsaved())
+}
+
 /// Not at the cost of what the user has not saved.
 fn keep_work(cad: &Cad, a: Args) -> Result<()> {
-    let unsaved = cad.dirty_file || cad.drawing.as_ref().is_some_and(|d| d.dirty) || cad.asm.as_ref().is_some_and(|x| x.unsaved());
-    if unsaved && !flag(a, "discard_changes") {
+    if unsaved(cad) && !flag(a, "discard_changes") {
         return Err("The open document has unsaved changes. Save it, or ask the user and give discard_changes: true.".into());
     }
     Ok(())
