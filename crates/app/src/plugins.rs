@@ -429,7 +429,8 @@ pub(crate) fn parse_format(f: &str) -> Result<Option<Format>, String> {
         "step" | "stp" => Format::Step,
         "obj" => Format::Obj,
         "ifc" => Format::Ifc,
-        f => return Err(format!("the format \"{f}\" is not known (3mf, stl, step, obj or ifc)")),
+        "glb" => Format::Glb,
+        f => return Err(format!("the format \"{f}\" is not known (3mf, stl, step, obj, ifc or glb)")),
     }))
 }
 

@@ -4089,6 +4089,19 @@ fn one_body_exported() {
     for (f, what) in [(Format::Step, "MANIFOLD_SOLID_BREP("), (Format::Obj, "\no "), (Format::Ifc, "IFCBUILDINGELEMENTPROXY(")] {
         assert_eq!((count(f, None, what), count(f, Some(&bodies), what)), (2, 1), "{f:?}");
     }
+    // GLB: what is hidden is left out, unless it is asked for.
+    let nodes = |r: &Rig, only: Option<&[usize]>| {
+        let b = commands::export_bytes_of(r.0.get_resource::<Cad>().unwrap(), &r.0.get_non_send::<KernelRes>().unwrap().0, Format::Glb, only).unwrap();
+        let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+        let v: serde_json::Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+        (v["nodes"].as_array().unwrap().iter().skip(1).map(|n| n["name"].as_str().unwrap().to_string()).collect::<Vec<_>>(), v["materials"].as_array().unwrap().len())
+    };
+    assert_eq!((nodes(&r, None).0.len(), nodes(&r, None).1), (2, 1));
+    assert_eq!(nodes(&r, Some(&bodies)).0, [name.clone()]);
+    let was = std::mem::replace(&mut r.cad().hidden, (0..2).map(|b| b != small).collect());
+    assert_eq!(nodes(&r, None).0, [name.clone()]);
+    r.cad().hidden = was;
+    let write = |f: Format, only: Option<&[usize]>| commands::export_bytes_of(r.0.get_resource::<Cad>().unwrap(), &r.0.get_non_send::<KernelRes>().unwrap().0, f, only).unwrap();
     // Triangles of the small block alone: twelve of them, from x 50 to 60.
     let stl = write(Format::Stl, Some(&bodies));
     let number = |at: usize| f32::from_le_bytes(stl[at..at + 4].try_into().unwrap());

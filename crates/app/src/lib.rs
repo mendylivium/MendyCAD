@@ -26,6 +26,7 @@ mod hardware;
 mod search;
 mod topbar;
 mod font_pick;
+mod glb;
 mod home;
 mod icons;
 mod loader;

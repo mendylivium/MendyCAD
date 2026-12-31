@@ -2125,6 +2125,8 @@ pub enum Format {
     Obj,
     ThreeMf,
     Ifc,
+    /// For web pages: with colors and appearances.
+    Glb,
 }
 
 impl Format {
@@ -2135,6 +2137,7 @@ impl Format {
             Format::Obj => "obj",
             Format::ThreeMf => "3mf",
             Format::Ifc => "ifc",
+            Format::Glb => "glb",
         }
     }
 
@@ -2145,6 +2148,7 @@ impl Format {
             "obj" => Some(Format::Obj),
             "3mf" => Some(Format::ThreeMf),
             "ifc" => Some(Format::Ifc),
+            "glb" => Some(Format::Glb),
             _ => None,
         }
     }
@@ -2172,6 +2176,7 @@ pub fn export_bytes_of(cad: &Cad, kernel: &mendy_kernel::Kernel, f: Format, only
             bytes = if f == Format::Obj { mendy_document::export::obj(&bodies).into_bytes() } else { mendy_document::export::three_mf(&bodies) };
         }
         Format::Ifc => bytes = ifc_text(cad, kernel, only)?.into_bytes(),
+        Format::Glb => bytes = crate::glb::write(cad, only)?,
     }
     Ok(bytes)
 }
@@ -2251,6 +2256,7 @@ fn export_some(cad: &mut Cad, kernel: &KernelRes, format: Format, only: Option<V
         Format::Obj => ("Wavefront OBJ", "obj"),
         Format::ThreeMf => ("3MF (3D printing)", "3mf"),
         Format::Ifc => ("IFC 4 (Revit, BIM)", "ifc"),
+        Format::Glb => ("GLB (web pages)", "glb"),
     };
     if platform::WEB {
         let file = format!("{file}.{ext}");

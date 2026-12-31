@@ -2374,6 +2374,9 @@ pub fn export_menu(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes) {
         if row(ui, Icon::Badged(&Icon::Body, Badge::Pattern), "STL per Body...", "A file for each body.") {
             commands::export_bodies(cad, kernel);
         }
+        if row(ui, Icon::Render, "GLB (web pages)...", "The model with its colors and appearances, for web pages, viewers and rendering programs. What is hidden is left out.") {
+            commands::export_as(cad, kernel, commands::Format::Glb);
+        }
         if !part {
             return;
         }
@@ -2413,6 +2416,7 @@ pub fn export_bodies_menu(ui: &mut egui::Ui, cad: &mut Cad, bodies: &[usize]) ->
             (Icon::Body, "STL...", "For 3D printing and other programs.", Format::Stl),
             (Icon::Printer, "3MF (3D printing)...", "", Format::ThreeMf),
             (Icon::Appearance, "OBJ...", "", Format::Obj),
+            (Icon::Render, "GLB (web pages)...", "With its colors and appearances, for web pages, viewers and rendering programs.", Format::Glb),
             (Icon::Member, "IFC (Revit, BIM)...", "IFC 4 for Revit, ArchiCAD and other BIM programs.", Format::Ifc),
         ] {
             let r = menu_row(ui, Some(icon), true, text);

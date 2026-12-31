@@ -91,7 +91,7 @@ export const areas = [
   ['Plugins', 'Piping, gears and name keychains; installed from a catalog in the program, with their own tabs, features and part libraries. A plugin can be written in any language'],
   ['AI', 'A chat that builds in the open model, through Claude Code, Codex, Gemini CLI or another agent you have, your own API key, or a local model. Each step shows as it is done, every answer can be undone, chats are kept, and another assistant takes over if one fails. A built-in MCP server for other AI programs, off until you allow it'],
   ['Open', 'STEP, BREP, STL, OBJ and 3MF as solids; DXF as a sketch'],
-  ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; PDF and DXF of drawings; videos of motion studies; renders as PNG'],
+  ['Save', 'Parts, assemblies and drawings; STEP, STL, OBJ and 3MF; GLB for web pages; PDF and DXF of drawings; videos of motion studies; renders as PNG'],
 ]
 
 // Whole projects made in the program, from the first sketch to the drawing.

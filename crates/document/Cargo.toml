@@ -10,3 +10,7 @@ serde_json.workspace = true
 ttf-parser = "0.25"
 # Packed files (3MF), and imported bodies kept in a document.
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+
+[dev-dependencies]
+# Another reader, to check the GLB files written.
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

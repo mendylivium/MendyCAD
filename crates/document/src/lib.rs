@@ -10,6 +10,7 @@ pub mod equation;
 pub mod export;
 pub mod extra;
 pub mod files;
+pub mod gltf;
 pub mod hardware;
 pub mod import;
 pub mod looks;
