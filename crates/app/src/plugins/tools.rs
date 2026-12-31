@@ -410,7 +410,7 @@ fn finish(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, rest: Rest, done: Re
     }
     if let Some(discard) = open {
         // The user may have gone on working while it read the file.
-        let unsaved = crate::mcp::tools::unsaved(cad);
+        let unsaved = super::mcp::tools::unsaved(cad);
         if unsaved && !discard {
             return Err(format!("{}: there is unsaved work now. Save it, or ask the user and give discard_changes: true.", cmd.title));
         }
@@ -419,7 +419,7 @@ fn finish(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, rest: Rest, done: Re
             if !file.extension().is_some_and(|e| super::formats::ours(&e.to_string_lossy().to_lowercase())) {
                 return Err(format!("{}: {} answered with {}, which Mendy cannot open.", cmd.title, plugin.manifest.name, file.display()));
             }
-            let mut v = crate::mcp::perform(cad, kernel, "open_document", &json!({"path": file, "discard_changes": true}));
+            let mut v = super::mcp::perform(cad, kernel, "open_document", &json!({"path": file, "discard_changes": true}));
             if v["isError"] == true {
                 return Err(v["content"][0]["text"].as_str().unwrap_or("It could not be opened.").to_string());
             }

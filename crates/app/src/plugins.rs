@@ -98,6 +98,11 @@ pub(crate) mod mcp {
     pub fn point_on_face(_: &Cad, _: usize) -> Option<DVec3> {
         None
     }
+    pub mod tools {
+        pub fn unsaved(_: &crate::state::Cad) -> bool {
+            true
+        }
+    }
 }
 use crate::state::Cad;
 
