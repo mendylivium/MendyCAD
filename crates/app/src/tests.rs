@@ -3454,6 +3454,38 @@ fn dragged_component_moves_as_a_piece() {
     assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 0.0)) < 0.05, "{}", r.pose(1));
 }
 
+/// The arrow of the section view is dragged in an assembly, and what lies
+/// behind it stays where it is.
+#[test]
+fn section_arrow_is_dragged_in_an_assembly() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    let was = r.pose(1);
+    let tip = crate::evaluate::section_for_tests(r.cad(), true).unwrap();
+    // The arrow is along the view: from the side, it can be dragged.
+    r.0.resource_mut::<ViewInfo>().rot = Quat::from_rotation_y(0.9);
+    r.at(tip);
+    r.frame();
+    assert!(r.cad().eval.section.as_ref().unwrap().hot);
+    r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+    r.frame();
+    r.at(tip + DVec3::Z * 6.0);
+    r.frame();
+    r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+    r.frame();
+    let s = r.cad().eval.section.as_ref().unwrap();
+    assert!((s.offset.abs() - 6.0).abs() < 0.2 && s.drag.is_none(), "{}", s.offset);
+    assert_eq!(r.pose(1), was);
+    // With a finger, the arrow is something to drag, and it is found from
+    // farther away.
+    let p = crate::touch::place(r.cad());
+    assert!(p.handles && p.drags && !p.aims);
+}
+
 /// The rollback bar dragged snaps to the gap before the first row whose
 /// middle is below the pointer, or after the last row.
 #[test]

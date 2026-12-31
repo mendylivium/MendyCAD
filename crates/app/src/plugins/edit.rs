@@ -140,9 +140,11 @@ pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, 
         let data = data.unwrap_or(&Value::Null);
         let id = if cad.in_assembly() {
             let id = begin(cad, by, want)?;
-            let inputs = super::feature::kept(cad, id.0, want.inputs, edit);
+            // What only went along has its numbers still.
+            let numbers = if follows { vec![] } else { super::feature::numbers_of(cad, id.0, want.inputs) };
+            let inputs = super::feature::kept(cad, id.0, want.inputs, edit, follows);
             let want = &Want { inputs: &inputs, ..*want };
-            in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), read: RefCell::default(), unbuilt: Default::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1)))?;
+            in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), read: RefCell::default(), unbuilt: Default::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1, numbers)))?;
             id.0
         } else {
             feature_in_part(cad, kernel, by, &steps, data, want)?
@@ -245,12 +247,13 @@ fn in_part(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[V
     Ok(())
 }
 
-fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[Value], data: Option<&Value>, follows: bool, want: Option<(&Want, String)>) -> Result<(), String> {
+fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps: &[Value], data: Option<&Value>, follows: bool, want: Option<(&Want, String, super::feature::Numbers)>) -> Result<(), String> {
     let dirty = cad.dirty_file;
     let Some(asm) = cad.asm.as_mut() else { return Err("No assembly is open.".into()) };
     let held = asm.hold();
     let ids = |a: &mendy_document::assembly::Assembly| a.comps.iter().map(|c| c.id).collect::<Vec<_>>();
-    if let (Some((w, name)), Some(id)) = (&want, by.feature) {
+    if let (Some((w, name, numbers)), Some(id)) = (&want, by.feature) {
+        super::feature::renumber(&mut asm.a, id, numbers);
         if w.id.is_none() {
             asm.a.new_id();
             asm.a.plugin_features.push(PluginFeature { id, plugin: by.plugin.into(), command: w.command.into(), name: name.clone(), ..Default::default() });
@@ -293,7 +296,7 @@ fn in_assembly(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, steps:
         crate::commands::rebuild(cad, kernel);
         return Err(why);
     }
-    if let (Some((w, _)), Some(id)) = (&want, by.feature) {
+    if let (Some((w, ..)), Some(id)) = (&want, by.feature) {
         let kept = by.touched.borrow();
         let gone: Vec<u32> = asm.a.made_by_plugin(id).into_iter().filter(|c| !kept.contains(c)).collect();
         if !gone.is_empty() {

@@ -199,7 +199,7 @@ fn drag_trim(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<Mous
         for (i, h) in handles.iter().enumerate() {
             let at = vi.to_screen_d(h.0 + h.1 * h.2);
             let tip = at + (vi.to_screen_d(h.0 + h.1 * (h.2 + 1.0)) - at).normalize_or_zero() * 14.0;
-            if vi.over_viewport && (at.distance(cur) < 10.0 || tip.distance(cur) < 12.0) {
+            if vi.over_viewport && (at.distance(cur) < 10.0 * vi.reach.max(1.0) || tip.distance(cur) < 12.0 * vi.reach.max(1.0)) {
                 cad.flex_hot = Some(i);
                 if let (true, Some(t)) = (buttons.just_pressed(MouseButton::Left), along(h)) {
                     cad.flex_drag = Some((i, t - h.2));
@@ -234,7 +234,7 @@ fn drag_handle(cad: &mut Cad, vi: &ViewInfo, cur: Vec2, buttons: &ButtonInput<Mo
     }
     let at = ((cur - origin).dot(per_mm) / len2) as f64;
     let tip = origin + per_mm * depth as f32;
-    let near = vi.over_viewport && tip.distance(cur) < 14.0;
+    let near = vi.over_viewport && tip.distance(cur) < 14.0 * vi.reach.max(1.0);
     if buttons.just_pressed(MouseButton::Left) && near {
         cad.handle_drag = Some(at - depth);
     }

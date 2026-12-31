@@ -117,22 +117,94 @@ fn stands_for(cad: &Cad, comp: u32) -> Option<(u32, PluginCommand, String, usize
     let f = get(cad, id)?;
     let (_, cmd) = command_of(f)?;
     let hit = cmd.inputs.iter().filter(|i| i.kind == "points" && !i.makes.is_empty()).find_map(|i| {
-        let rest = t.tag.strip_prefix(i.makes.as_str())?;
-        let n: usize = rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()?;
-        (n >= 1 && f.inputs[&i.id].as_array().is_some_and(|a| n <= a.len())).then(|| (i.id.clone(), n - 1))
+        let (n, _) = numbered(&t.tag, &i.makes)?;
+        f.inputs[&i.id].as_array().is_some_and(|a| n < a.len()).then(|| (i.id.clone(), n))
     });
     hit.map(|(i, n)| (id, cmd, i, n))
 }
 
+/// Which number the points of an input have now, by the start of the tags
+/// of what is made for them: none for those that are no longer there.
+pub type Numbers = Vec<(String, Vec<Option<usize>>)>;
+
+/// What a feature made for the points that stay keeps its component when
+/// the list of them is another one: the plugin numbers its tags by the
+/// place in that list. Without this the second tee of a route would come
+/// back as a new one when the first is taken out, and all that is joined to
+/// it would hold on to nothing.
+pub fn renumber(a: &mut mendy_document::assembly::Assembly, id: u32, numbers: &Numbers) {
+    for t in a.comps.iter_mut().filter_map(|c| c.tag.as_mut()).filter(|t| t.feature == Some(id)) {
+        let new = numbers.iter().find_map(|(start, to)| {
+            let (n, rest) = numbered(&t.tag, start)?;
+            // Those that go stand aside until the plugin has answered.
+            let new = (*to.get(n)?).unwrap_or(1_000_000 + n);
+            Some(format!("{start}{}{rest}", new + 1))
+        });
+        if let Some(new) = new {
+            t.tag = new;
+        }
+    }
+}
+
+/// The place in the list, from 0, and what follows it, in a tag as `valve2in`.
+fn numbered<'a>(tag: &'a str, start: &str) -> Option<(usize, &'a str)> {
+    let rest = tag.strip_prefix(start)?;
+    let (n, rest) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()));
+    Some((n.parse::<usize>().ok()?.checked_sub(1)?, rest))
+}
+
+/// How the points of a feature that is edited are numbered with new inputs:
+/// one at the same place is the same, then one with the same number, then
+/// the nearest.
+pub fn numbers_of(cad: &Cad, id: u32, inputs: &Map<String, Value>) -> Numbers {
+    let Some((f, (_, cmd))) = get(cad, id).and_then(|f| Some((f, command_of(f)?))) else { return vec![] };
+    let places = |v: Option<&Value>| -> Vec<Option<DVec3>> { v.and_then(Value::as_array).into_iter().flatten().map(|v| numbers(&v["point"]).or_else(|| numbers(v))).collect() };
+    let one = |i: &Input| {
+        let to = paired(&places(f.inputs.get(&i.id)), &places(inputs.get(&i.id)));
+        to.iter().enumerate().any(|(n, t)| *t != Some(n)).then(|| (i.makes.clone(), to))
+    };
+    cmd.inputs.iter().filter(|i| i.kind == "points" && !i.makes.is_empty()).filter_map(one).collect()
+}
+
+/// The new place in the list of each that was in it.
+fn paired(was: &[Option<DVec3>], now: &[Option<DVec3>]) -> Vec<Option<usize>> {
+    let apart = |a: usize, b: usize| was[a].zip(now[b]).map_or(f64::INFINITY, |(a, b)| a.distance(b));
+    let mut to = vec![None; was.len()];
+    let mut free: Vec<usize> = (0..now.len()).collect();
+    for n in 0..was.len() {
+        if let Some(k) = free.iter().position(|b| apart(n, *b) < 1e-3) {
+            to[n] = Some(free.remove(k));
+        }
+    }
+    for n in 0..was.len() {
+        if let Some(k) = free.iter().position(|b| *b == n).filter(|_| to[n].is_none()) {
+            to[n] = Some(free.remove(k));
+        }
+    }
+    for b in free {
+        let left = (0..was.len()).filter(|n| to[*n].is_none()).min_by(|x, y| apart(*x, b).total_cmp(&apart(*y, b)));
+        if let Some(n) = left {
+            to[n] = Some(b);
+        }
+    }
+    to
+}
+
 /// The inputs of the features that made these components, without the
-/// points they were made for.
-pub fn without(cad: &Cad, comps: &[u32]) -> Vec<(u32, Value)> {
+/// points they were made for; and the numbers of those that stay.
+pub fn without(cad: &Cad, comps: &[u32]) -> Vec<(u32, Value, Numbers)> {
     let mut gone: std::collections::BTreeMap<u32, (PluginCommand, std::collections::BTreeSet<(String, usize)>)> = Default::default();
     for (id, cmd, i, n) in comps.iter().filter_map(|c| stands_for(cad, *c)) {
         gone.entry(id).or_insert_with(|| (cmd, Default::default())).1.insert((i, n));
     }
     let one = |(id, (cmd, points)): (u32, (PluginCommand, std::collections::BTreeSet<(String, usize)>))| {
         let mut inputs = get(cad, id)?.inputs.clone();
+        let stay = |i: &Input| {
+            let mut left = 0..;
+            let many = inputs[&i.id].as_array().map_or(0, Vec::len);
+            (i.makes.clone(), (0..many).map(|n| if points.contains(&(i.id.clone(), n)) { None } else { left.next() }).collect())
+        };
+        let numbers = cmd.inputs.iter().filter(|i| points.iter().any(|p| p.0 == i.id)).map(stay).collect();
         // From the last on, so that the numbers of the others hold.
         for (key, n) in points.iter().rev() {
             if let Some(a) = inputs[key].as_array_mut().filter(|a| *n < a.len()) {
@@ -147,7 +219,7 @@ pub fn without(cad: &Cad, comps: &[u32]) -> Vec<(u32, Value)> {
                 }
             }
         }
-        Some((id, inputs))
+        Some((id, inputs, numbers))
     };
     gone.into_iter().filter_map(one).collect()
 }
@@ -188,13 +260,37 @@ pub fn named(cad: &Cad, name: &str) -> Option<u32> {
     features(cad).iter().find(|f| f.name.eq_ignore_ascii_case(name.trim())).map(|f| f.id)
 }
 
+/// What to tell of a feature with a pick on a component that was deleted,
+/// as a pipe that began at a tee: it is where it was, but follows nothing.
+/// Edited and accepted, it is as it says, and this is no longer told.
+pub fn let_go(a: &mendy_document::assembly::Assembly, f: &PluginFeature) -> Option<String> {
+    let lost = |v: &&Value| v["on"]["id"].as_u64().is_some_and(|id| a.comp(id as u32).is_none());
+    let mut gone: Vec<(&String, &Value)> = f.inputs.as_object()?.iter().filter_map(|(k, v)| Some((k, v.as_array()?))).flat_map(|(k, l)| l.iter().filter(lost).map(move |v| (k, v))).collect();
+    if gone.is_empty() {
+        return None;
+    }
+    // Points of what it makes itself are on its own pieces, which come and go.
+    if let Some((_, c)) = command_of(f) {
+        gone.retain(|(k, _)| c.inputs.iter().all(|i| i.id != **k || i.makes.is_empty()));
+    }
+    let mut names: Vec<&str> = gone.iter().map(|g| g.1).map(|v| v["component"].as_str().unwrap_or("A component")).collect();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("No longer connected to {}, which was deleted. Edit the feature to connect it again, or click OK in it to keep it as it is.", names.join(" and ")))
+}
+
+/// The same for the feature `id` of the open assembly.
+pub fn let_go_of(cad: &Cad, id: u32) -> Option<String> {
+    let a = &cad.asm.as_ref().filter(|_| cad.in_assembly())?.a;
+    let_go(a, a.plugin_feature(id)?)
+}
+
 /// The plugins' features, as get_state tells the AI.
 pub fn told(cad: &Cad) -> Vec<Value> {
     let part = !cad.in_assembly();
     let one = |f: &PluginFeature| {
         let tool = command_of(f).map(|(p, c)| super::tools::name(&p, &c));
         let made: Vec<String> = if part { cad.doc.made_by_plugin(f.id).iter().map(|x| cad.feature_name(*x)).collect() } else { cad.asm.as_ref().map(|a| a.a.made_by_plugin(f.id).iter().map(|c| a.a.comp_name(*c)).collect()).unwrap_or_default() };
-        json!({"name": f.name, "plugin": f.plugin, "command": tool, "inputs": f.inputs, "suppressed": f.suppressed, "error": f.error, "made": made})
+        json!({"name": f.name, "plugin": f.plugin, "command": tool, "inputs": f.inputs, "suppressed": f.suppressed, "error": f.error, "warning": let_go_of(cad, f.id), "made": made})
     };
     features(cad).iter().map(one).collect()
 }
@@ -281,8 +377,9 @@ fn elsewhere<'a>(cad: &'a Cad, id: u32, v: &Value) -> Option<&'a mendy_document:
 /// The inputs to keep: where the plugin's answer has the points that went
 /// along with what it made (`"inputs"` of an `"edit"`: as many places as
 /// there are points), they are there now. Those on other components are not
-/// the plugin's to move.
-pub fn kept(cad: &Cad, id: u32, inputs: &Map<String, Value>, edit: &Value) -> Map<String, Value> {
+/// the plugin's to move. One that only follows (`follows`) still says what
+/// it was on when that is gone, for `let_go`.
+pub fn kept(cad: &Cad, id: u32, inputs: &Map<String, Value>, edit: &Value, follows: bool) -> Map<String, Value> {
     let mut out = inputs.clone();
     for (k, now) in edit["inputs"].as_object().into_iter().flatten() {
         let (Some(Value::Array(list)), Some(now)) = (out.get_mut(k), now.as_array()) else { continue };
@@ -299,7 +396,18 @@ pub fn kept(cad: &Cad, id: u32, inputs: &Map<String, Value>, edit: &Value) -> Ma
             }
             if v["point"].is_array() && numbers(at).is_some() && elsewhere(cad, id, v).is_none() {
                 v["point"] = at.clone();
-                v.as_object_mut().map(|o| o.remove("on"));
+                let gone = v["on"]["id"].as_u64().is_some_and(|c| cad.asm.as_ref().is_some_and(|a| a.a.comp(c as u32).is_none()));
+                if !(follows && gone) {
+                    v.as_object_mut().map(|o| o.remove("on"));
+                }
+            }
+        }
+    }
+    // Accepted as it is, a point is no longer on what was deleted.
+    if let Some(a) = cad.asm.as_ref().filter(|_| !follows && cad.in_assembly()) {
+        for v in out.values_mut().filter_map(Value::as_array_mut).flatten() {
+            if v["point"].is_array() && v["on"]["id"].as_u64().is_some_and(|c| a.a.comp(c as u32).is_none()) {
+                v.as_object_mut().map(|o| ["on", "component", "port"].map(|k| o.remove(k)));
             }
         }
     }
@@ -468,7 +576,8 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
     let title = feature.as_ref().map_or(cmd.title.clone(), |f| f.name.clone());
     let sent = super::sent(cmd, &values);
     // One opened to be edited is there already, as it says.
-    let there = cad.in_assembly() && feature.as_ref().is_some_and(|f| f.error.is_none() && f.inputs.as_object().is_some_and(|o| same_map(o, &sent)));
+    let lost = feature.as_ref().and_then(|f| let_go_of(cad, f.id));
+    let there = cad.in_assembly() && lost.is_none() && feature.as_ref().is_some_and(|f| f.error.is_none() && f.inputs.as_object().is_some_and(|o| same_map(o, &sent)));
     let s = Session {
         plugin: plugin.clone(),
         cmd: cmd.clone(),
@@ -483,7 +592,7 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
         last: sent,
         since: Instant::now(),
         message: String::new(),
-        error: feature.and_then(|f| f.error),
+        error: feature.and_then(|f| f.error).or(lost),
         ok: false,
         cancel: false,
     };
@@ -804,5 +913,27 @@ impl Picks {
             }
             self.sels.insert(i.id.clone(), sels);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #74: which of the points in a changed list are the same ones.
+    #[test]
+    fn points_of_a_changed_list_are_known_again() {
+        let at = |l: &[f64]| -> Vec<Option<DVec3>> { l.iter().map(|x| Some(DVec3::X * *x)).collect() };
+        let pair = |a: &[f64], b: &[f64]| paired(&at(a), &at(b));
+        // One taken out, put between, moved; two in the other order.
+        assert_eq!(pair(&[3.0, 6.0, 8.0], &[6.0, 8.0]), [None, Some(0), Some(1)]);
+        assert_eq!(pair(&[3.0, 6.0], &[3.0, 4.0, 6.0]), [Some(0), Some(2)]);
+        assert_eq!(pair(&[3.0, 6.0], &[3.0, 7.0]), [Some(0), Some(1)]);
+        assert_eq!(pair(&[3.0, 6.0], &[6.0, 3.0]), [Some(1), Some(0)]);
+        // One taken out and another moved at once: the nearest.
+        assert_eq!(pair(&[1.0, 3.0, 6.0], &[3.0, 6.5]), [None, Some(0), Some(1)]);
+        assert_eq!(pair(&[1.0], &[]), [None]);
+        assert_eq!(numbered("valve12in", "valve"), Some((11, "in")));
+        assert!(numbered("valve0", "valve").is_none() && numbered("valves", "valve").is_none() && numbered("tee1", "valve").is_none());
     }
 }

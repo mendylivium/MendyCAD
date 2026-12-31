@@ -29,6 +29,11 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
         return;
     }
     let Some(cur) = vi.cursor else { return };
+    // The arrow of the section view goes before the component behind it.
+    if cad.asm.as_ref().is_some_and(|a| a.drag.is_none()) && crate::evaluate::drag_section(&mut cad, &vi, cur, &buttons) {
+        cad.hover = None;
+        return;
+    }
     // Points picked for a plugin.
     if cad.points.is_some() && vi.over_viewport && !buttons.pressed(MouseButton::Middle) && !cad.asm.as_ref().is_some_and(|a| a.drag.is_some()) && crate::plugins::points::input(&mut cad, &vi, cur, buttons.just_pressed(MouseButton::Left), buttons.pressed(MouseButton::Left)) {
         return;

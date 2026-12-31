@@ -133,6 +133,13 @@ fn reset(d: &mut SplineData, i: Option<usize>) {
 
 /// Dragging a grip. True while the mouse is the handle's. `both`: Alt is
 /// held, and the two sides pull alike.
+static HOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Was the cursor on a handle of the selected spline when last looked?
+pub fn hot(cad: &Cad) -> bool {
+    HOT.load(std::sync::atomic::Ordering::Relaxed) && cad.active_sketch().is_some_and(|s| selected(cad, s).is_some())
+}
+
 pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons: &ButtonInput<MouseButton>, both: bool) -> bool {
     let mut drag = DRAG.lock().unwrap_or_else(|e| e.into_inner());
     if !buttons.pressed(MouseButton::Left) {
@@ -141,6 +148,7 @@ pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons:
     let Some(s) = cad.active_sketch() else { return false };
     let Some(id) = selected(cad, s) else { return drag.is_some() };
     let hs = handles(s, id);
+    HOT.store(over && q.and_then(|q| hit(&hs, q, px)).is_some(), std::sync::atomic::Ordering::Relaxed);
     if buttons.just_pressed(MouseButton::Left) && over && drag.is_none() {
         match q.and_then(|q| hit(&hs, q, px)) {
             Some((i, side, grip)) => {

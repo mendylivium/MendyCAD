@@ -1687,7 +1687,7 @@ fn folder_row(ui: &mut egui::Ui, cad: &mut Cad, k: usize, act: &mut Option<(usiz
     // What a plugin's feature made.
     if let Some(f) = cad.doc.folders[k].plugin.and_then(|id| cad.doc.plugin_features.iter().find(|f| f.id == id)).cloned() {
         let label = if f.suppressed { format!("{name} (suppressed)") } else { name };
-        let r = crate::assembly::plugin_row(ui, &f, &label, 14.0, false);
+        let r = crate::assembly::plugin_row(ui, &f, &label, 14.0, false, None);
         let tip = ERect::from_center_size(pos2(r.rect.left() + 11.0, r.rect.center().y), vec2(16.0, 20.0));
         triangle(ui.painter(), tip.center(), !closed);
         if r.double_clicked() {

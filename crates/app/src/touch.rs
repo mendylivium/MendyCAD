@@ -3,7 +3,8 @@
 //! mode (see `tablet`): while a sketch tool draws, the finger aims (the
 //! cursor follows it, with snaps and a magnifier) and clicks where it is
 //! lifted, and in a sketch a finger put on a point, line or dimension drags
-//! it. A stylus acts as a mouse and never comes here; while it is near the
+//! it. The arrows of Extrude, Section View and Flex are dragged in either
+//! mode. A stylus acts as a mouse and never comes here; while it is near the
 //! screen, the palm resting on it is no finger.
 
 use bevy::input::touch::Touches;
@@ -55,8 +56,10 @@ pub struct Place {
     pub aims: bool,
     /// Sketch items can be dragged (the sketch's Select).
     pub drags: bool,
-    /// A sketch point, line or dimension is under the cursor.
+    /// A sketch point, line, dimension or an arrow is under the cursor.
     pub on_item: bool,
+    /// Arrows of a command on the model can be dragged, in tablet mode or not.
+    pub handles: bool,
 }
 
 /// What to do in this frame.
@@ -96,7 +99,7 @@ impl Gesture {
         let same = before.len() == now.len() && before.iter().zip(now).all(|(a, b)| a.0 == b.0);
         let changed = now.iter().zip(before).any(|(a, b)| a.1 != b.1);
         if self.kind == Kind::Open {
-            self.kind = if !place.tablet || now.len() > 1 || canceled {
+            self.kind = if !(place.tablet || place.handles) || now.len() > 1 || canceled {
                 Kind::Orbit
             } else if place.aims {
                 Kind::Aim
@@ -151,7 +154,8 @@ impl Gesture {
                     }
                 } else {
                     act.cursor = Some(self.last);
-                    act.lens = true;
+                    // An arrow is big enough to be seen beside the finger.
+                    act.lens = !place.handles;
                 }
             }
             Kind::Orbit => {}
@@ -209,9 +213,14 @@ pub fn place(cad: &Cad) -> Place {
     let tablet = crate::tablet::on();
     let s3 = crate::sketch3d::active(cad);
     let aims = cad.sketch.as_ref().is_some_and(|s| s.tool != SketchTool::Select && s.modify.is_none()) || (s3 && cad.s3.tool != crate::sketch3d::Tool3::Select);
-    let drags = cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Select && s.modify.is_none());
-    let on_item = matches!(cad.hover, Some(Sel::SkPoint(_) | Sel::SkEntity(_) | Sel::SkConstraint(_)));
-    Place { tablet, aims, drags, on_item }
+    let selects = cad.sketch.as_ref().is_some_and(|s| s.tool == SketchTool::Select && s.modify.is_none());
+    let on_item = matches!(cad.hover, Some(Sel::SkPoint(_) | Sel::SkEntity(_) | Sel::SkConstraint(_))) || crate::spline_ui::hot(cad) || crate::picture_ui::hot(cad);
+    // Outside a sketch: the arrows of Extrude, Section View and Flex.
+    let model = cad.sketch.is_none() && !cad.in_drawing && !cad.home;
+    let section = cad.eval.section.as_ref().filter(|s| s.dialog && model);
+    let handles = section.is_some() || model && (cad.extrude_handle().is_some() || !cad.flex_handles().is_empty());
+    let on_handle = section.is_some_and(|s| s.hot) || model && (cad.handle_hot && cad.extrude_handle().is_some() || cad.flex_hot.is_some());
+    Place { tablet, aims, drags: selects || handles, on_item: if selects { on_item } else { on_handle }, handles }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,8 +275,12 @@ pub fn touch_input(
     if let Some(b) = nav.held.take() {
         buttons.release(b);
         layout.pointer_over_ui = false;
-    } else if nav.gesture.is_none() && !nav.keep && nav.cursor.take().is_some() && cad.hover.is_some() {
+    } else if nav.gesture.is_none() && !nav.keep && nav.cursor.take().is_some() {
         cad.hover = None;
+        (cad.handle_hot, cad.flex_hot) = (false, None);
+        if let Some(s) = &mut cad.eval.section {
+            s.hot = false;
+        }
     }
     let before = std::mem::replace(&mut nav.fingers, now.clone());
     if before.is_empty() && !now.is_empty() && nav.gesture.is_none() {
@@ -345,7 +358,7 @@ fn steer(cam: &mut CadCamera, cad: &Cad, center: Vec2, before: &[(u64, Vec2)], n
 mod tests {
     use super::*;
 
-    const TABLET: Place = Place { tablet: true, aims: false, drags: false, on_item: false };
+    const TABLET: Place = Place { tablet: true, aims: false, drags: false, on_item: false, handles: false };
 
     /// Runs frames of fingers (one list a frame) through a gesture that is
     /// in the graphics area; the acts of each frame.
@@ -413,6 +426,19 @@ mod tests {
         assert_eq!(acts[2].cursor, Some(at(30.0, 10.0)));
         assert!(!acts[2].steer);
         assert!(acts[3].release);
+    }
+
+    #[test]
+    fn a_finger_on_an_arrow_drags_it_in_either_mode() {
+        for tablet in [true, false] {
+            let place = |on: bool| move |i: usize| Place { tablet, drags: true, handles: true, on_item: on && i >= 1, ..TABLET };
+            let frames: &[&[(u64, Vec2)]] = &[&[(1, at(10.0, 10.0))], &[(1, at(10.0, 10.0))], &[(1, at(40.0, 10.0))], &[]];
+            let acts = run(place(true), frames, 0.02);
+            assert!(acts[1].press == Some(MouseButton::Left) && acts[2].cursor == Some(at(40.0, 10.0)) && !acts[2].steer && !acts[2].lens && acts[3].release);
+            // Beside it, the view turns.
+            let acts = run(place(false), frames, 0.02);
+            assert!(acts[2].steer && acts.iter().all(|a| a.press.is_none()));
+        }
     }
 
     #[test]

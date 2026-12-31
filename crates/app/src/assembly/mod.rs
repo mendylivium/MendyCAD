@@ -2151,8 +2151,14 @@ fn delete(cad: &mut Cad, items: Vec<Sel>) {
     let comps: Vec<u32> = cad.asm.as_ref().map(|a| items.iter().filter_map(|s| a.comp_of(s)).filter(|c| a.a.comp(*c).is_some_and(|c| c.made_by.is_none())).collect()).unwrap_or_default();
     let less = crate::plugins::feature::without(cad, &comps);
     let again: Vec<u32> = less.iter().map(|l| l.0).collect();
+    let let_go = |cad: &Cad| -> Vec<(String, String)> {
+        let Some(a) = cad.asm.as_ref().map(|a| &a.a) else { return vec![] };
+        a.plugin_features.iter().filter_map(|f| Some((f.name.clone(), crate::plugins::feature::let_go(a, f)?))).collect()
+    };
+    let before = let_go(cad);
     change(cad, |asm| {
-        for (id, inputs) in less {
+        for (id, inputs, numbers) in less {
+            crate::plugins::feature::renumber(&mut asm.a, id, &numbers);
             if let Some(f) = asm.a.plugin_features.iter_mut().find(|f| f.id == id) {
                 f.inputs = inputs;
             }
@@ -2177,6 +2183,9 @@ fn delete(cad: &mut Cad, items: Vec<Sel>) {
         }
     });
     again.into_iter().for_each(crate::plugins::follows::remake);
+    if let Some((name, why)) = let_go(cad).into_iter().find(|l| !before.contains(l)) {
+        cad.set_status(format!("{name}: {why}"));
+    }
 }
 
 pub fn delete_selected(cad: &mut Cad) {

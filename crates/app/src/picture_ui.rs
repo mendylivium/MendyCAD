@@ -212,6 +212,13 @@ static DRAG: std::sync::Mutex<Option<Drag>> = std::sync::Mutex::new(None);
 /// While Sketch Picture is open, the left button drags the picture: inside
 /// it moves it, a corner sizes it (the opposite corner stays). Returns the
 /// handles to show, or None when no picture is being edited.
+static HOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Was the cursor on the picture that is edited when last looked?
+pub fn hot(cad: &Cad) -> bool {
+    HOT.load(std::sync::atomic::Ordering::Relaxed) && cad.picture_edit.is_some() && cad.active_sketch().is_some()
+}
+
 pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons: &ButtonInput<MouseButton>, frame: mendy_document::Frame) -> Option<Vec<(mendy_document::DVec3, bool)>> {
     let i = cad.picture_edit?;
     let p = cad.active_sketch()?.pictures.get(i)?.clone();
@@ -227,6 +234,7 @@ pub fn drag_input(cad: &mut Cad, q: Option<DVec2>, px: f64, over: bool, buttons:
         let l = local(q, &p);
         l.x >= 0.0 && l.y >= 0.0 && l.x <= p.width && l.y <= p.height
     });
+    HOT.store(over && (near.is_some() || inside), std::sync::atomic::Ordering::Relaxed);
     if buttons.just_pressed(MouseButton::Left) && over && drag.is_none() {
         if let Some(q) = q.filter(|_| near.is_some() || inside) {
             cad.checkpoint();

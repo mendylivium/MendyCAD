@@ -3229,6 +3229,83 @@ mod tests {
         assert!(said.contains("No pipe or fitting runs into anything"), "{said}");
     }
 
+    /// Issue #74: a tee that stays is the same component when another one
+    /// before it is taken out, so that the route on its branch follows it.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn routing_from_its_folder_keeps_the_branch() {
+        use bevy::math::DVec3;
+        use serde_json::json;
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let r = read_folder(Path::new(&dir)).0.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        let route = r.manifest.commands.iter().find(|c| c.id == "route").unwrap().clone();
+        let run = |cad: &mut Cad, k: &mut KernelRes, args: serde_json::Value| {
+            let said = tools::run(cad, &mut k.0, &r, &route, &args).unwrap_or_else(|e| panic!("{args}: {e}"));
+            assert!(said.get("isError").is_none(), "{args}: {said}");
+            crate::commands::rebuild(cad, &mut k.0);
+        };
+        let tee = |cad: &Cad, tag: &str| cad.asm.as_ref().unwrap().a.comps.iter().find(|c| c.tag.as_ref().is_some_and(|t| t.tag == tag)).map(|c| c.id);
+        let start = |cad: &Cad| -> DVec3 { serde_json::from_value(cad.asm.as_ref().unwrap().a.plugin_features[1].data["path"][0].clone()).unwrap() };
+        for by_list in [false, true] {
+            let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, KernelRes(mendy_kernel::Kernel::new(), Default::default()));
+            crate::assembly::start_new(&mut cad);
+            let pvc = json!({"standard": "PVC-U, PN10", "glued_size": "d63"});
+            let with = |more: serde_json::Value| {
+                let mut a = pvc.clone();
+                a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                a
+            };
+            run(&mut cad, &mut k, with(json!({"points": [[0, 0, 0], [9000, 0, 0]], "auto": false, "tees": [[3000, 0, 0], [6000, 0, 0]]})));
+            let second = tee(&cad, "tee2").unwrap();
+            let a = &cad.asm.as_ref().unwrap().a;
+            let branch = edit::ports(a, a.comp(second).unwrap()).into_iter().find(|p| p.name == "branch").unwrap().at;
+            run(&mut cad, &mut k, with(json!({"points": [branch, [branch[0], branch[1] + 1500.0, branch[2]]], "auto": false})));
+            assert_eq!(cad.asm.as_ref().unwrap().a.plugin_features[1].inputs["points"][0]["on"]["id"], second);
+            let before = start(&cad);
+            if by_list {
+                run(&mut cad, &mut k, json!({"feature": "Route1", "tees": [[6000, 0, 0]]}));
+            } else {
+                let first = tee(&cad, "tee1").unwrap();
+                cad.selection = vec![crate::state::Sel::Comp(first)];
+                crate::assembly::delete_selected(&mut cad);
+                until(&mut cad, &mut k, |cad| cad.asm.as_ref().unwrap().a.comps.iter().filter(|c| c.tag.as_ref().unwrap().tag.starts_with("pipe") && c.tag.as_ref().unwrap().feature == Some(cad.asm.as_ref().unwrap().a.plugin_features[0].id)).count() == 2);
+            }
+            assert_eq!((tee(&cad, "tee1"), tee(&cad, "tee2")), (Some(second), None), "by_list {by_list}");
+            run(&mut cad, &mut k, json!({"feature": "Route1", "tees": [[7000, 0, 0]]}));
+            assert_eq!(tee(&cad, "tee1"), Some(second));
+            until(&mut cad, &mut k, |cad| start(cad).distance(before + DVec3::X * 1000.0) < 0.01);
+            // One put in before it.
+            run(&mut cad, &mut k, json!({"feature": "Route1", "tees": [[2000, 0, 0], [7000, 0, 0]]}));
+            assert_eq!(tee(&cad, "tee2"), Some(second));
+            assert!(start(&cad).distance(before + DVec3::X * 1000.0) < 0.01);
+            // Its own tee deleted: the branch says so, also after it was made
+            // again for another reason, until it is edited.
+            let told = |cad: &Cad| feature::let_go_of(cad, cad.asm.as_ref().unwrap().a.plugin_features[1].id);
+            assert_eq!(told(&cad), None);
+            cad.selection = vec![crate::state::Sel::Comp(second)];
+            crate::assembly::delete_selected(&mut cad);
+            assert!(told(&cad).is_some_and(|t| t.starts_with("No longer connected to Tee")) && cad.status.contains("No longer connected"), "{:?} {}", told(&cad), cad.status);
+            until(&mut cad, &mut k, |cad| tee(cad, "tee2").is_none());
+            follows::remake(cad.asm.as_ref().unwrap().a.plugin_features[1].id);
+            for _ in 0..200 {
+                until(&mut cad, &mut k, |_| true);
+                follows::system(&mut cad, &mut k);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(told(&cad).is_some());
+            assert!(feature::let_go_of(&cad, cad.asm.as_ref().unwrap().a.plugin_features[0].id).is_none());
+            let at = start(&cad);
+            feature::ask_edit(cad.asm.as_ref().unwrap().a.plugin_features[1].id);
+            until(&mut cad, &mut k, |_| feature::open());
+            until(&mut cad, &mut k, |cad| told(cad).is_none());
+            feature::answer(true);
+            until(&mut cad, &mut k, |_| !feature::open());
+            assert!(told(&cad).is_none() && start(&cad).distance(at) < 0.01);
+        }
+    }
+
     /// Issue #66: a valve from the library, dropped on a pipe of a route,
     /// goes into that route; deleted, the pipe is whole again.
     #[test]

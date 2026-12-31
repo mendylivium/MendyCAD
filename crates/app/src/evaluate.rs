@@ -550,6 +550,17 @@ fn plane_of(cad: &Cad, s: &Sel) -> Option<(String, Frame)> {
     }
 }
 
+/// The section view with its dialog open, and the tip of its arrow.
+#[cfg(test)]
+pub fn section_for_tests(cad: &mut Cad, open: bool) -> Option<DVec3> {
+    if open {
+        cad.eval.section = Some(Section::new());
+    }
+    let s = cad.eval.section.as_ref()?;
+    let (c, half) = s.shown(cad);
+    Some(c + s.frame().normal() * (half * 0.5))
+}
+
 /// Drag the arrow of the section plane while its dialog is open. Returns true
 /// while it has the mouse.
 pub fn drag_section(cad: &mut Cad, vi: &crate::view::ViewInfo, cur: Vec2, buttons: &ButtonInput<MouseButton>) -> bool {
@@ -566,7 +577,7 @@ pub fn drag_section(cad: &mut Cad, vi: &crate::view::ViewInfo, cur: Vec2, button
     }
     let at = ((cur - o).dot(per) / per.length_squared()) as f64;
     let (a, b) = (vi.to_screen_d(c), vi.to_screen_d(c + d * (half * 0.5)));
-    let near = vi.over_viewport && (b.distance(cur) < 14.0 || dist_to_segment(cur, a, b) < 6.0);
+    let near = vi.over_viewport && (b.distance(cur) < 14.0 * vi.reach.max(1.0) || dist_to_segment(cur, a, b) < 6.0 * vi.reach.max(1.0));
     let s = cad.eval.section.as_mut().unwrap();
     if buttons.just_pressed(MouseButton::Left) && near && s.drag.is_none() {
         s.drag = Some(at - s.offset * sign);

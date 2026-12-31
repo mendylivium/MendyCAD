@@ -532,7 +532,7 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             let all = |on: &dyn Fn(Sel) -> bool| !made.is_empty() && made.iter().all(|c| on(Sel::Comp(c.id)));
             let label = if f.suppressed { format!("{} (suppressed)", f.name) } else { f.name.clone() };
-            let r = plugin_row(ui, f, &label, 22.0, all(&|s| cad.is_selected(s)));
+            let r = plugin_row(ui, f, &label, 22.0, all(&|s| cad.is_selected(s)), crate::plugins::feature::let_go(&asm.a, f).as_ref());
             let tip = egui::Rect::from_center_size(pos2(r.rect.left() + 18.0, r.rect.center().y), vec2(16.0, 20.0));
             triangle(ui.painter(), tip.center(), asm.open_rows.contains(&f.id));
             if r.clicked() {
@@ -688,11 +688,11 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
 }
 
 /// A plugin's feature in the tree, with the plugin's picture.
-pub fn plugin_row(ui: &mut egui::Ui, f: &mendy_document::plugin::PluginFeature, label: &str, indent: f32, selected: bool) -> egui::Response {
+pub fn plugin_row(ui: &mut egui::Ui, f: &mendy_document::plugin::PluginFeature, label: &str, indent: f32, selected: bool, warning: Option<&String>) -> egui::Response {
     let top = ui.cursor().min;
-    let r = tree_row(ui, Icon::Folder, label, indent, selected, false, f.suppressed, f.error.is_some());
+    let r = tree_row(ui, Icon::Folder, label, indent, selected, false, f.suppressed, f.error.is_some() || warning.is_some());
     crate::plugins::row_icon(ui, f, egui::Rect::from_center_size(pos2(top.x + indent + 13.0, r.rect.center().y), egui::Vec2::splat(16.0)));
-    let tip = match &f.error {
+    let tip = match f.error.as_ref().or(warning) {
         Some(e) => format!("{e}\nMade by the plugin {}.", f.plugin),
         None => format!("Made by the plugin {}. Double-click to edit it.", f.plugin),
     };
