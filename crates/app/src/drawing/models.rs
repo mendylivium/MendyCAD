@@ -239,7 +239,7 @@ pub fn file_opened(cad: &mut Cad, file: crate::platform::Opened) {
 mod tests {
     use super::*;
     use crate::drawing::layout::Owner;
-    use crate::drawing::{Tool, ui};
+    use crate::drawing::{Tool, layout, plot, ui};
     use mendy_document::drawing::{Kind, ViewKind};
     use serde_json::{Value, json};
 
@@ -247,6 +247,49 @@ mod tests {
         let v = crate::mcp::perform(cad, k, tool, &args);
         assert!(v.get("isError").is_none(), "{tool}: {v}");
         v
+    }
+
+    /// The length of a long bar, 27 mm under it as its sketch has it, ran
+    /// through the title block.
+    #[test]
+    fn the_dimensions_of_a_long_bar_keep_off_the_title_block() {
+        let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, Kernel::new());
+        let (c, k) = (&mut cad, &mut k);
+        ok(c, k, "new_document", json!({ "kind": "part", "discard_changes": true }));
+        ok(c, k, "box", json!({ "corner": [0, 0, 0], "size": [900, 63, 63] }));
+        ok(c, k, "make_drawing", json!({ "paper": "A3" }));
+        let mut dwg = c.drawing.take().unwrap();
+        dwg.refresh(c, k);
+        let sheet = dwg.d.sheet().clone();
+        assert_eq!(sheet.items.len(), 3);
+        // With some air around it.
+        let block = ui::block_box(&sheet).map(|(l, h)| (l - DVec2::splat(3.0), h + DVec2::splat(3.0))).unwrap();
+        let src = layout::Source { d: &dwg.d, views: &dwg.views, doc: &c.doc, out: &c.out, asm: crate::drawing::live_asm(c), mass: 0.0, format: false, models: &dwg.models };
+        for i in &sheet.items {
+            let mut laid = layout::Laid::default();
+            layout::item(&src, &sheet, i, &mut laid);
+            let mut seen = 0;
+            for (_, l) in &laid.prims {
+                let plot::Prim::Line { pts, .. } = l else { continue };
+                let (lo, hi) = pts.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(a, b), q| (a.min(*q), b.max(*q)));
+                assert!(lo.x > block.1.x || block.0.x > hi.x || lo.y > block.1.y || block.0.y > hi.y, "{lo} {hi} on {block:?}");
+                seen += 1;
+            }
+            assert!(seen > 0);
+        }
+    }
+
+    /// Rectangles that share a side are drawn, and make one body.
+    #[test]
+    fn rectangles_side_by_side_are_drawn() {
+        let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, Kernel::new());
+        let (c, k) = (&mut cad, &mut k);
+        ok(c, k, "new_document", json!({ "kind": "part", "discard_changes": true }));
+        ok(c, k, "create_sketch", json!({ "plane": "front", "entities": [
+            { "type": "rectangle", "corner": [0, 0], "width": 30, "height": 40 },
+            { "type": "rectangle", "corner": [30, 0], "width": 50, "height": 40 }] }));
+        ok(c, k, "extrude", json!({ "sketch": "Sketch1", "depth": 25 }));
+        assert_eq!((c.out.solid_count, c.out.faces.len(), c.out.edges.len()), (1, 6, 12));
     }
 
     /// Two plates, the top one with holes, as an assembly; its drawing

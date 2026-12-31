@@ -121,7 +121,12 @@ pub fn copy_features(cad: &mut Cad) {
 /// Ctrl+A in a sketch: all that is drawn in it.
 pub fn select_entities(cad: &mut Cad) {
     let Some(sketch) = cad.sketch.as_ref().and_then(|s| cad.doc.sketch(s.feature)) else { return };
-    cad.selection = sketch.live_entities().filter(|(_, e)| e.reference.is_none()).map(|(i, _)| Sel::SkEntity(i)).collect();
+    let all: Vec<usize> = sketch.live_entities().filter(|(_, e)| e.reference.is_none()).map(|(i, _)| i).collect();
+    cad.selection = all.iter().map(|i| Sel::SkEntity(*i)).collect();
+    // Into the list of the tool that is open.
+    if let Some(s) = cad.sketch.as_mut().filter(|s| matches!(s.tool, SketchTool::Xform(_))) {
+        s.ts.mirror_list = all;
+    }
 }
 
 /// Ctrl+C in a sketch: the entities selected are kept to paste, in this

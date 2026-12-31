@@ -2,7 +2,8 @@
 //! click will do shows where one looks.
 
 use crate::icons::Icon;
-use crate::state::Cad;
+use crate::state::{Cad, Sel};
+use crate::view::ViewInfo;
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 /// Where it is, from the tip of the pointer, and how big.
@@ -39,4 +40,53 @@ pub fn badge(ctx: &egui::Context, cad: &Cad, area: Rect) {
     let (Some(tip), Some(icon)) = (ctx.pointer_latest_pos(), active(cad)) else { return };
     let (p, r) = plate(ctx, tip, area);
     crate::icons::paint(&p, r, icon, true);
+}
+
+/// How far the pointer goes from where it was before the measurement there
+/// goes away.
+const LEAVE: f32 = 140.0;
+
+/// What is shown where something was selected, until the pointer leaves,
+/// the view turns or something else is selected.
+#[derive(Clone)]
+struct Shown {
+    of: (Vec<Sel>, u64),
+    view: (bevy::math::Vec3, bevy::math::Quat, f32),
+    at: Option<Pos2>,
+}
+
+/// The measurement of what was just selected, beside the pointer: the length
+/// of an edge, the distance between two faces (the status bar has it too).
+pub fn readout(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo, area: Rect) {
+    let id = egui::Id::new("measured_at_pointer");
+    let of = (cad.selection.clone(), cad.out_version);
+    let view = (vi.target, vi.rot, vi.scale);
+    let tip = ctx.pointer_latest_pos();
+    let was = ctx.data(|d| d.get_temp::<Shown>(id));
+    let mut now = match was {
+        Some(w) if w.of == of => w,
+        // Selected in the view: a feature picked in the tree is not.
+        _ => Shown { of, view, at: tip.filter(|p| area.contains(*p) && ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released())) },
+    };
+    let busy = cad.pm.is_some() || cad.sketch.is_some() || cad.s3.on || cad.eval.measure || cad.context_menu.is_some() || cad.home || cad.in_drawing;
+    if busy || now.view != view || now.at.zip(tip).is_some_and(|(a, b)| a.distance(b) > LEAVE) {
+        now.at = None;
+    }
+    let at = now.at;
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    let Some(at) = at else { return };
+    let Some(text) = crate::evaluate::short(cad) else { return };
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("vp_overlay"))).with_clip_rect(area);
+    let words = p.layout_no_wrap(text, egui::FontId::proportional(12.5), Color32::from_rgb(25, 30, 40));
+    let size = vec2(words.size().x + SIZE + 14.0, 24.0);
+    // Below the pointer on the right, or where there is room.
+    let mut corner = at + vec2(16.0, 18.0);
+    corner.x = corner.x.min(area.right() - size.x - 6.0);
+    if corner.y + size.y > area.bottom() - 6.0 {
+        corner.y = at.y - size.y - 12.0;
+    }
+    let r = Rect::from_min_size(corner, size);
+    p.rect(r, 4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 240), egui::Stroke::new(1.0, Color32::from_rgb(150, 160, 175)), egui::StrokeKind::Inside);
+    crate::icons::paint(&p, Rect::from_center_size(pos2(r.left() + 5.0 + SIZE / 2.0, r.center().y), vec2(SIZE - 4.0, SIZE - 4.0)), Icon::Measure, true);
+    p.galley(pos2(r.left() + SIZE + 8.0, r.center().y - words.size().y / 2.0), words, Color32::BLACK);
 }

@@ -104,6 +104,17 @@ pub struct XformParams {
     pub skip: Vec<(u32, u32)>,
     /// Which box clicks in the graphics area go to.
     pub pick: PatPick,
+    /// Move and Copy: From/To, two points clicked, or else X/Y, distances
+    /// typed; and the first of the two points.
+    pub from_to: bool,
+    pub base: Option<DVec2>,
+}
+
+impl XformParams {
+    /// Are the points of From/To being clicked now?
+    pub fn placing(&self, tool: SketchTool) -> bool {
+        self.from_to && matches!(tool, SketchTool::Xform(Xform::Move | Xform::Copy)) && matches!(self.pick, PatPick::From | PatPick::To)
+    }
 }
 
 /// One direction of a Linear Sketch Pattern.
@@ -126,6 +137,9 @@ pub enum PatPick {
     Dir2,
     Center,
     Skip,
+    /// The start point of Move and Copy, and where it goes.
+    From,
+    To,
 }
 
 impl ToolState {
@@ -1064,6 +1078,8 @@ impl Default for Cad {
                 reverse: false,
                 skip: vec![],
                 pick: PatPick::Entities,
+                from_to: true,
+                base: None,
             },
             fly: Default::default(),
             handle_drag: None,

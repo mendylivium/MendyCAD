@@ -1801,9 +1801,52 @@ pub fn insert_sketch(s: &mut Sketch, src: &Sketch, t: &Placement) -> Vec<EntityI
     made
 }
 
+/// Entities drawn from the origin get a point of their own there, so that
+/// they can be moved off it. Their sizes and relations among themselves stay.
+fn leave_origin(s: &mut Sketch, list: &[EntityId]) {
+    use crate::sketch::ORIGIN;
+    let pts: Vec<PointId> = list.iter().flat_map(|e| s.entity_points(*e)).collect();
+    if !pts.contains(&ORIGIN) {
+        return;
+    }
+    let q = s.add_point(s.p(ORIGIN));
+    let swap = |p: &mut PointId| if *p == ORIGIN { *p = q };
+    for &e in list {
+        match &mut s.entities[e].kind {
+            EntityKind::Point { p } => swap(p),
+            EntityKind::Line { a, b } => [a, b].into_iter().for_each(swap),
+            EntityKind::Circle { center, .. } => swap(center),
+            EntityKind::Arc { center, start, end } => [center, start, end].into_iter().for_each(swap),
+            EntityKind::Ellipse { center, a, b } => [center, a, b].into_iter().for_each(swap),
+            EntityKind::Spline { id } => s.splines[*id].points.iter_mut().for_each(swap),
+        }
+    }
+    for c in s.constraints.iter_mut().filter(|c| !c.deleted) {
+        if !(c.kind.entities().iter().all(|e| list.contains(e)) && c.kind.points().iter().all(|p| pts.contains(p))) {
+            continue;
+        }
+        match &mut c.kind {
+            Constraint::Coincident(a, b) | Constraint::HorizontalPoints(a, b) | Constraint::VerticalPoints(a, b) | Constraint::Symmetric(a, b, _) | Constraint::Distance { a, b, .. } => [a, b].into_iter().for_each(swap),
+            Constraint::Between(a, b, m) => [a, b, m].into_iter().for_each(swap),
+            Constraint::Midpoint(p, _) | Constraint::PointOnLine(p, _) | Constraint::PointOnCircle(p, _) | Constraint::PointLineDistance { p, .. } => swap(p),
+            Constraint::Offset { items, .. } => {
+                for i in items {
+                    match i {
+                        crate::sketch::OffsetItem::Line { p, .. } => swap(p),
+                        crate::sketch::OffsetItem::Foot { src_p, p, .. } | crate::sketch::OffsetItem::Radial { src_p, p, .. } => [src_p, p].into_iter().for_each(swap),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Move, rotate or scale entities in place. Relations that tie them to other
 /// geometry, or that the change breaks, are removed.
 pub fn transform(s: &mut Sketch, list: &[EntityId], t: &Placement) -> Result<(), String> {
+    leave_origin(s, list);
     let pts: Vec<PointId> = list.iter().flat_map(|e| s.entity_points(*e)).collect();
     if pts.iter().any(|p| s.points[*p].fixed) || list.iter().any(|e| s.entities[*e].converted.is_some()) {
         return Err("Entities on the origin or on model edges cannot be moved. Use Copy instead.".into());

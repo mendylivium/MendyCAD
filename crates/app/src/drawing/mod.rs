@@ -460,18 +460,23 @@ fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
     }
     if iso {
         let (r, u) = isometric();
-        let (_, c) = extent(cad, r, u);
-        let pos = DVec2::new(size.x - 22.0 - front.x.max(top.y) * k * 0.75, size.y - 22.0 - front.y.max(top.y) * k * 0.75) - c * k;
+        let (s, c) = extent(cad, r, u);
+        let at = DVec2::new(size.x - 22.0 - front.x.max(top.y) * k * 0.75, size.y - 22.0 - front.y.max(top.y) * k * 0.75);
+        // A long model is far higher in this view than in the others: it
+        // stays inside the frame.
+        let half = s * k / 2.0 + DVec2::splat(15.0);
+        let pos = at.min(size - half).max(half.min(size / 2.0)) - c * k;
         let mut w = dwg.d.new_view(ViewKind::Model, None, r, u, pos);
         w.style = Display::HiddenRemoved;
         dwg.d.sheet_mut().views.push(w);
         dwg.d.sheet_mut().settle();
-        // A long model: its isometric view would lie on the others.
+        // Its isometric view would lie on the others, or on the title block.
         let rects: Vec<Rect2> = dwg.d.sheet().views.iter().map(|w| {
             let (s, c) = extent(cad, w.right, w.up);
             (w.pos + (c - s / 2.0) * k, w.pos + (c + s / 2.0) * k)
         }).collect();
-        if dwg.d.sheet().views.len() == 4 && (0..3).any(|i| !apart(rects[i], rects[3], 2.0)) {
+        let block = ui::block_box(dwg.d.sheet());
+        if dwg.d.sheet().views.len() == 4 && ((0..3).any(|i| !apart(rects[i], rects[3], 2.0)) || block.is_some_and(|b| !apart(b, rects[3], 2.0))) {
             tidy(dwg, cad, DVec2::ZERO, 0);
         }
         return;
@@ -994,5 +999,45 @@ mod arranging {
                 assert!(size.max_element() * k.0 / k.1 >= 38.0, "{size} at {k:?}");
             }
         }
+    }
+
+    /// Issue #70: the isometric view of a long model left the sheet.
+    #[test]
+    fn the_standard_views_stay_on_the_sheet() {
+        let mut bad = vec![];
+        for size in [[900.0, 63.0, 63.0], [3000.0, 63.0, 63.0], [6000.0, 63.0, 63.0], [63.0, 900.0, 63.0], [63.0, 63.0, 900.0], [63.0, 63.0, 6000.0], [63.0, 3000.0, 63.0], [100.0, 60.0, 20.0], [50.0, 50.0, 50.0], [300.0, 300.0, 5.0], [300.0, 5.0, 300.0], [20.0, 200.0, 200.0], [1200.0, 400.0, 100.0]] {
+            for paper in Paper::ALL {
+                for third in [true, false] {
+                    let mut cad = Cad::default();
+                    cad.out.bbox = Some((DVec3::ZERO, DVec3::from_array(size)));
+                    let mut dwg = Dwg::new(Drawing::new("t"));
+                    dwg.d.sheet_mut().paper = paper;
+                    dwg.d.sheet_mut().third_angle = third;
+                    standard_views(&mut dwg, &cad, true);
+                    let sheet = dwg.d.sheet();
+                    let (k, room) = (sheet.scale.0 / sheet.scale.1, sheet.paper.size());
+                    let mut all: Vec<Rect2> = sheet.views.iter().map(|w| {
+                        let (s, c) = extent(&cad, w.right, w.up);
+                        (w.pos + (c - s / 2.0) * k, w.pos + (c + s / 2.0) * k)
+                    }).collect();
+                    assert_eq!(all.len(), 4);
+                    let what = format!("{size:?} on {paper:?}, third angle {third}, scale {:?}", sheet.scale);
+                    for (i, r) in all.iter().enumerate() {
+                        if r.0.min_element() < 10.0 || (room - r.1).min_element() < 10.0 {
+                            bad.push(format!("{what}: view {i} leaves the frame: {r:?}"));
+                        }
+                    }
+                    all.extend(ui::block_box(sheet));
+                    for i in 0..all.len() {
+                        for j in 0..i {
+                            if !apart(all[i], all[j], 0.0) {
+                                bad.push(format!("{what}: {i} lies on {j}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} places: {bad:#?}", bad.len());
     }
 }

@@ -68,7 +68,7 @@ pub(crate) fn build(doc: &Document, state: &State, prof: FeatureId, path: Featur
         let (outer, holes) = ring(r, &frame)?;
         tool.extend(hollowed(one(&outer)?, holes.iter().map(|h| one(h)).collect::<Result<_, _>>()?)?);
     }
-    union_all(tool)
+    one_tool(tool, &regions)
 }
 
 fn regions_start(regions: &[Region], frame: &Frame) -> DVec3 {
@@ -217,7 +217,7 @@ fn guided(regions: &[Region], frame: &Frame, line: &[DVec3], guides: &[Vec<DVec3
         };
         tool.extend(hollowed(skin(&r.outer)?, r.holes.iter().map(skin).collect::<Result<_, _>>()?)?);
     }
-    union_all(tool)
+    one_tool(tool, regions)
 }
 
 fn carried(s: &Seg, to: &dyn Fn(DVec2) -> DVec2, grown: f64) -> Seg {

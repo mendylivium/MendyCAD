@@ -1863,6 +1863,30 @@ pub fn model_items(s: &Source, sheet: &Sheet, w: &View, holes_only: bool, used: 
             *at = p;
         }
     }
+    // A long part has its dimensions far off in the sketch: one whose lines
+    // would run over the title block or another view comes nearer its own.
+    let walls: Vec<(DVec2, DVec2)> = others.iter().take(others.len() - 1).copied().chain(super::ui::block_box(sheet).map(|(l, h)| (l - DVec2::splat(4.0), h + DVec2::splat(4.0)))).collect();
+    let free = |key: DimKey, at: DVec2| {
+        model_dim(s, &a, key, at).is_none_or(|g| {
+            g.lines.iter().all(|l| {
+                let (lo, hi) = l.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(l, h), q| (l.min(*q), h.max(*q)));
+                walls.iter().all(|o| lo.x > o.1.x || o.0.x > hi.x || lo.y > o.1.y || o.0.y > hi.y)
+            })
+        })
+    };
+    for i in 0..out.len() {
+        let (key, at) = out[i];
+        let on = at.clamp(shown.p.lo, shown.p.hi);
+        let far = (at - on).length() * a.k;
+        if far < 9.0 || holes.iter().any(|h| h.0 == key) || free(key, at) {
+            continue;
+        }
+        let (w, h) = (14.0 / a.k, 4.5 / a.k);
+        let nearer = (1..).map(|i| far - i as f64).take_while(|t| *t >= 8.0).map(|t| on + (at - on) * t / far);
+        if let Some(p) = nearer.into_iter().find(|p| free(key, *p) && !out.iter().any(|(k, q)| *k != key && (q.x - p.x).abs() < w && (q.y - p.y).abs() < h)) {
+            out[i].1 = p;
+        }
+    }
     // Inside the sheet's frame, clear of its edge by a text's height or so.
     let paper = sheet.paper.size();
     let edge = sheet.margin() + 6.0;

@@ -16,6 +16,7 @@ mod flex;
 mod hardware;
 mod high_value;
 mod import;
+mod joined;
 mod limits;
 mod loft_splines;
 mod mesh_fit;

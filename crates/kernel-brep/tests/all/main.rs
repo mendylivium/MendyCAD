@@ -28,6 +28,8 @@ mod hardware;
 mod high_value;
 #[path = "../../../kernel/tests/all/import.rs"]
 mod import;
+#[path = "../../../kernel/tests/all/joined.rs"]
+mod joined;
 #[path = "../../../kernel/tests/all/limits.rs"]
 mod limits;
 #[path = "../../../kernel/tests/all/loft_splines.rs"]

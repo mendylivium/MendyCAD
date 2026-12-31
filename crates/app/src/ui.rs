@@ -319,6 +319,7 @@ pub fn ui_system(
     layout.over_selector = !recording && !cad.in_drawing && !cad.home && crate::view_selector::show(&ctx, &painter, vp, &vi, &mut cad, !layout.pointer_over_ui);
     if !layout.pointer_over_ui && !layout.over_selector && !recording && touch.gesture.is_none() {
         crate::cursor::badge(&ctx, &cad, vp);
+        crate::cursor::readout(&ctx, &mut cad, &vi, vp);
     }
     // A tree row pointed at before: the pointer is now elsewhere off the
     // view, and the sketch it lit goes dark again.
@@ -1327,7 +1328,7 @@ fn status_bar(ui: &mut egui::Ui, cad: &mut Cad) {
                         ui.label(egui::RichText::new(format!("(!) {} rebuild error(s)", cad.out.errors.len())).size(12.0).color(Color32::from_rgb(200, 0, 0)));
                     }
                     // What is selected, measured.
-                    if let Some(m) = crate::evaluate::quick(cad) {
+                    if let Some(m) = crate::evaluate::short(cad) {
                         ui.separator();
                         ui.label(egui::RichText::new(m).size(12.0).strong());
                     }
@@ -1356,6 +1357,8 @@ fn hint(cad: &Cad) -> String {
             SketchTool::SplitEnt => "Click a line or arc where it should be divided.".into(),
             SketchTool::Segment => "Click a line, an arc or a circle to mark or divide it equally.".into(),
             SketchTool::Extend => "Click a line or arc near the end to extend.".into(),
+            t if cad.xform.placing(t) => if cad.xform.pick == PatPick::To { "Click where the start point goes." } else { "Click the point to move from." }.into(),
+            SketchTool::Xform(Xform::Move | Xform::Copy) if cad.xform.from_to => "Click or box-select entities (Ctrl+A: all), then right-click and click the start point.".into(),
             SketchTool::Xform(_) => "Click or box-select entities, set the values, then OK (or right-click).".into(),
             SketchTool::Mirror if s.ts.mirror_pick_axis => "Click the line to mirror about, then OK (or right-click).".into(),
             SketchTool::Mirror => "Click or box-select the entities to mirror, then right-click.".into(),
@@ -5022,7 +5025,7 @@ fn pattern_panel(ui: &mut egui::Ui, cad: &mut Cad, kind: Xform, sk: &mendy_docum
             PatPick::Dir1 | PatPick::Dir2 => "Click a line, a centerline or a straight model edge for the direction.",
             PatPick::Center => "Click a point, the origin, or a circle or arc for its center.",
             PatPick::Skip => "Click the dots of the instances to leave out; click again to bring one back.",
-            PatPick::Entities => "",
+            PatPick::Entities | PatPick::From | PatPick::To => "",
         });
     }
     if clear || removed.is_some() {
@@ -5108,12 +5111,36 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         let mut removed = None;
         group_opt(ui, "Entities", |ui| {
             let items: Vec<String> = sess.ts.mirror_list.iter().map(|e| format!("Entity<{}>", e + 1)).collect();
-            removed = sel_list(ui, &items, true, SKETCH_HINT).removed;
+            let l = sel_list(ui, &items, !cad.xform.placing(sess.tool), SKETCH_HINT);
+            if l.clicked && cad.xform.placing(sess.tool) {
+                (cad.xform.pick, cad.xform.base, cad.xform.shift) = (PatPick::Entities, None, DVec2::ZERO);
+            }
+            removed = l.removed;
             clear = !items.is_empty() && ui.small_button("Clear Selections").clicked();
         });
         group_opt(ui, "Parameters", |ui| {
             let x = &mut cad.xform;
-            if matches!(kind, Xform::Move | Xform::Copy) {
+            let by_points = matches!(kind, Xform::Move | Xform::Copy);
+            if by_points {
+                let was = x.from_to;
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut x.from_to, true, "From/To");
+                    ui.radio_value(&mut x.from_to, false, "X/Y");
+                });
+                if was != x.from_to {
+                    x.pick = if x.from_to && !sess.ts.mirror_list.is_empty() { PatPick::From } else { PatPick::Entities };
+                    (x.base, x.shift) = (None, DVec2::ZERO);
+                }
+            }
+            if by_points && x.from_to {
+                ui.label("Start point:");
+                let items: Vec<String> = x.base.iter().map(|b| format!("({}, {})", fmt_mm(b.x), fmt_mm(b.y))).collect();
+                let l = sel_list(ui, &items, x.placing(sess.tool), "Click the point to move from");
+                if l.removed.is_some() || (l.clicked && !x.placing(sess.tool)) {
+                    (x.pick, x.base, x.shift) = (PatPick::From, None, DVec2::ZERO);
+                }
+            }
+            if by_points && !x.from_to {
                 num_field(ui, "ΔX", &mut x.shift.x, 0.5, -1e6..=1e6, "mm");
                 num_field(ui, "ΔY", &mut x.shift.y, 0.5, -1e6..=1e6, "mm");
             }
@@ -5828,7 +5855,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
             (Some(s), _) => s.glyph(),
             _ => None,
         };
-        let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
+        let drawing = cad.xform.placing(sess.tool) || !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
         if drawing {
             if let Some(g) = glyph {
                 // Beside the tool's own icon.
@@ -6485,6 +6512,16 @@ fn named_views(ui: &mut egui::Ui, cad: &mut Cad, vi: &ViewInfo) {
     }
 }
 
+/// Measure from the shortcut menu, starting with what was clicked.
+fn measure_item(cad: &mut Cad, hit: Sel, item: &mut dyn FnMut(&str) -> bool) {
+    if cad.pm.is_none() && cad.sketch.is_none() && !cad.eval.measure && item("Measure") {
+        if !cad.selection.contains(&hit) {
+            cad.selection = vec![hit];
+        }
+        cad.eval.measure = true;
+    }
+}
+
 fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     let Some((at, hit)) = cad.context_menu else { return };
     let mut close = false;
@@ -6537,6 +6574,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
             match hit {
                 Some(Sel::Face(f)) => {
                     let planar = cad.out.faces.get(f).is_some_and(|x| x.planar);
+                    measure_item(cad, Sel::Face(f), &mut |t| item(ui, t));
                     if planar && item(ui, "Sketch") {
                         let r = cad.out.faces[f].face_ref();
                         commands::start_sketch(cad, PlaneRef::Face(r), AfterSketch::None);
@@ -6562,6 +6600,7 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     }
                 }
                 Some(Sel::Edge(e)) => {
+                    measure_item(cad, Sel::Edge(e), &mut |t| item(ui, t));
                     if item(ui, "Fillet") {
                         if !cad.selection.contains(&Sel::Edge(e)) {
                             cad.selection = vec![Sel::Edge(e)];

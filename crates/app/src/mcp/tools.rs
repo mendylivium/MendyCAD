@@ -2125,6 +2125,15 @@ fn create_sketch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
         pen.add(i, e).map_err(|err| format!("entities[{i}] ({}): {err}", e["type"].as_str().unwrap_or("?")))?;
     }
     pen.s.solve();
+    // Shapes that share a side hold it twice. All was drawn from the numbers
+    // given, so nothing can contradict: what says a thing again only
+    // measures it, or goes if it is a relation.
+    for _ in 0..200 {
+        let Some(c) = (pen.s.state() == DefinitionState::OverDefined).then(|| pen.s.report.bad_constraints.iter().max().copied()).flatten() else { break };
+        let c = &mut pen.s.constraints[c];
+        if c.kind.is_dimension() { c.driven = true } else { c.deleted = true }
+        pen.s.solve();
+    }
     let state = pen.s.state();
     if state == DefinitionState::OverDefined {
         return Err("The entities contradict each other.".into());

@@ -474,7 +474,9 @@ pub fn sketch_input(
         *viz = SnapViz::default();
         return;
     }
-    let drawing = !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
+    // Move and Copy, From/To: a point is clicked, with the snaps of drawing.
+    let placing = cad.xform.placing(sess.tool);
+    let drawing = placing || !matches!(sess.tool, SketchTool::Select | SketchTool::SmartDim | SketchTool::Trim | SketchTool::Fillet | SketchTool::Offset | SketchTool::Convert | SketchTool::Mirror | SketchTool::Chamfer | SketchTool::Extend | SketchTool::SplitEnt | SketchTool::Segment | SketchTool::Xform(_));
 
     // Snapping and cursor feedback.
     let from = sess.ts.clicks.last().map(|c| c.0);
@@ -746,6 +748,12 @@ pub fn sketch_input(
     }
 
     // ---- keyboard ----
+    // Back by one step.
+    if placing && keys.just_pressed(KeyCode::Escape) {
+        cad.xform.pick = if cad.xform.pick == PatPick::To { PatPick::From } else { PatPick::Entities };
+        (cad.xform.base, cad.xform.shift) = (None, DVec2::ZERO);
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) && sess.tool == SketchTool::Spline && !sess.ts.clicks.is_empty() {
         finish_spline(&mut cad, false);
         return;
@@ -811,6 +819,15 @@ pub fn sketch_input(
         return;
     }
 
+    if placing {
+        if let (PatPick::To, Some(base)) = (cad.xform.pick, cad.xform.base) {
+            cad.xform.shift = sp - base;
+        }
+        if pressed {
+            place_click(&mut cad, sess.tool, sp);
+            return;
+        }
+    }
     // Enter or the right button is OK, for what waits for one. A click is not.
     let accept = keys.just_pressed(KeyCode::Enter) || (buttons.just_pressed(MouseButton::Right) && over);
     if sess.tool.waits() && sess.tool != SketchTool::Mirror && sess.ts.pending() && accept {
@@ -1679,6 +1696,13 @@ pub fn apply_tool(cad: &mut Cad) {
         SketchTool::Fillet | SketchTool::Chamfer => apply_corners(cad),
         SketchTool::Convert => apply_convert(cad),
         SketchTool::Mirror => apply_mirror(cad),
+        // From/To goes on to the next point; the last click does it.
+        SketchTool::Xform(Xform::Move | Xform::Copy) if cad.xform.from_to => {
+            if cad.xform.pick == PatPick::Entities {
+                cad.xform.pick = PatPick::From;
+            }
+            cad.set_status(if cad.xform.pick == PatPick::To { "Click where the start point goes." } else { "Click the point to move from." });
+        }
         SketchTool::Xform(k) => apply_xform(cad, k),
         _ => {}
     }
@@ -2113,7 +2137,8 @@ pub fn start_xform(cad: &mut Cad, kind: Xform) {
     }
     cad.xform.angle_deg = if kind == Xform::Rotate { 90.0 } else { 360.0 };
     cad.xform.skip.clear();
-    cad.xform.pick = PatPick::Entities;
+    cad.xform.pick = if cad.xform.from_to && matches!(kind, Xform::Move | Xform::Copy) && !list.is_empty() { PatPick::From } else { PatPick::Entities };
+    cad.xform.base = None;
     cad.xform.center_point = None;
     cad.xform.dirs[0].line = None;
     cad.xform.dirs[1].line = None;
@@ -2124,6 +2149,25 @@ pub fn start_xform(cad: &mut Cad, kind: Xform) {
     s.ts = ToolState { mirror_list: list, ..Default::default() };
     cad.set_status("");
     mirror_selection(cad);
+}
+
+/// A click of From/To: the start point, then where it goes.
+fn place_click(cad: &mut Cad, tool: SketchTool, at: DVec2) {
+    let SketchTool::Xform(kind) = tool else { return };
+    match (cad.xform.pick, cad.xform.base) {
+        (PatPick::To, Some(base)) => {
+            if at.distance(base) > 1e-9 {
+                cad.xform.shift = at - base;
+                apply_xform(cad, kind);
+            }
+        }
+        _ => {
+            cad.xform.base = Some(at);
+            cad.xform.shift = DVec2::ZERO;
+            cad.xform.pick = PatPick::To;
+            cad.set_status("Click where the start point goes.");
+        }
+    }
 }
 
 pub fn apply_xform(cad: &mut Cad, kind: Xform) {
@@ -2159,6 +2203,7 @@ pub fn apply_xform(cad: &mut Cad, kind: Xform) {
     });
     if done {
         cad.selection.clear();
+        cad.xform.base = None;
         cad.xform.pick = PatPick::Entities;
         if let Some(s) = &mut cad.sketch {
             s.tool = SketchTool::Select;
@@ -2226,7 +2271,7 @@ fn pattern_pick(cad: &mut Cad, kind: Xform, q: DVec2, px: f64, model: Option<usi
                 }
             }
         }
-        PatPick::Entities => {}
+        PatPick::Entities | PatPick::From | PatPick::To => {}
     }
 }
 

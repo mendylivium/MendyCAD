@@ -221,6 +221,9 @@ Mirror Entities|Espelhar entidades|Simetría de entidades|Elemente spiegeln|Enti
 Linear Sketch Pattern|Padrão linear de esboço|Matriz lineal de croquis|Lineares Skizzenmuster|Répétition linéaire d'esquisse|线性草图阵列|直線スケッチ パターン|Линейный массив эскиза|Ripetizione lineare di schizzo|선형 스케치 패턴
 Circular Sketch Pattern|Padrão circular de esboço|Matriz circular de croquis|Skizzen-Kreismuster|Répétition circulaire d'esquisse|圆周草图阵列|円形スケッチ パターン|Круговой массив эскиза|Ripetizione circolare di schizzo|원형 스케치 패턴
 Move Entities|Mover entidades|Mover entidades|Elemente verschieben|Déplacer les entités|移动实体|エンティティの移動|Переместить объекты|Sposta entità|요소 이동
+From/To|De/Para|Desde/Hasta|Von/Nach|De/Vers|从/到|始点/終点|Откуда/Куда|Da/A|시작/끝
+Start point|Ponto inicial|Punto inicial|Startpunkt|Point de départ|起点|始点|Начальная точка|Punto iniziale|시작점
+Click the point to move from|Clique no ponto de partida|Haga clic en el punto de partida|Auf den Ausgangspunkt klicken|Cliquez sur le point de départ|单击移动的起点|移動の始点をクリック|Щёлкните начальную точку|Fare clic sul punto di partenza|이동 시작점을 클릭하세요
 Copy Entities|Copiar entidades|Copiar entidades|Elemente kopieren|Copier les entités|复制实体|エンティティのコピー|Копировать объекты|Copia entità|요소 복사
 Rotate Entities|Girar entidades|Girar entidades|Elemente drehen|Faire pivoter les entités|旋转实体|エンティティの回転|Повернуть объекты|Ruota entità|요소 회전
 Scale Entities|Dimensionar entidades|Escalar entidades|Elemente skalieren|Mettre à l'échelle les entités|缩放实体比例|エンティティのスケール|Масштабировать объекты|Scala entità|요소 배율

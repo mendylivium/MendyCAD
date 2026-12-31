@@ -1786,8 +1786,18 @@ fn closed_on_axis(s: &Sketch, a: DVec2, b: DVec2, skip: Option<usize>) -> Option
     Some(t)
 }
 
+const SIDE_BY_SIDE: &str = "The contours of the sketch share part of a side. Pick the areas to use in Selected Contours.";
+
+/// A sketch with closed areas that do not come apart into plain contours.
+fn side_by_side(s: &Sketch) -> bool {
+    !profile::Areas::of(s).is_empty()
+}
+
 /// Why a sketch gives no closed contour: where its loose ends are.
 fn open_ends_message(s: &Sketch) -> String {
+    if side_by_side(s) {
+        return SIDE_BY_SIDE.into();
+    }
     let mut degree: HashMap<usize, usize> = HashMap::new();
     for (_, e) in s.live_entities().filter(|(_, e)| !e.construction) {
         if let EntityKind::Line { a, b } | EntityKind::Arc { start: a, end: b, .. } = e.kind {
@@ -1922,6 +1932,29 @@ fn union_all(solids: Vec<Solid>) -> Result<Vec<Solid>, String> {
         }
     }
     Ok(out)
+}
+
+/// The solids of the areas of a sketch, or of the two directions, joined
+/// into what one feature makes. Areas side by side leave no edge where they
+/// meet (issue #73): with Merge result off, and in the yellow preview,
+/// nothing after this would take it away.
+fn one_tool(solids: Vec<Solid>, regions: &[Region]) -> Result<Vec<Solid>, String> {
+    let n = solids.len();
+    let v = union_all(solids)?;
+    let parted = || regions.iter().any(|r| std::iter::once(&r.outer).chain(&r.holes).any(side_in_parts));
+    Ok(if v.len() < n || parted() { cleaned(v) } else { v })
+}
+
+/// Does a side of the contour go on in the next segment, on the same line or
+/// circle? Areas made one leave such sides where they met.
+fn side_in_parts(l: &profile::Loop) -> bool {
+    let near = |a: DVec2, b: DVec2| a.distance(b) < 1e-6;
+    (0..l.len()).any(|i| match (&l[i], &l[(i + 1) % l.len()]) {
+        _ if l.len() < 2 => false,
+        (Seg::Line(a, b), Seg::Line(c, d)) => (*b - *a).normalize_or_zero().dot((*d - *c).normalize_or_zero()) > 1.0 - 1e-12,
+        (Seg::Arc { start: a, center: c, .. }, Seg::Arc { start: b, center: d, .. }) => near(*c, *d) && (a.distance(*c) - b.distance(*d)).abs() < 1e-6,
+        _ => false,
+    })
 }
 
 fn joined(solids: &[&Solid]) -> Result<Vec<Solid>, String> {
@@ -2626,6 +2659,9 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 regions = thin_regions(s, regions, &t)?;
             }
             if regions.is_empty() {
+                if side_by_side(s) {
+                    return Err(SIDE_BY_SIDE.into());
+                }
                 return Err("The sketch has no closed contours. Turn on Thin Feature to extrude an open one.".into());
             }
             prof::span("extrude: contours that cross", || crosses_itself(&regions))?;
@@ -2744,7 +2780,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 let by = |t: f64| if t > 0.0 { t + more } else { 0.0 };
                 let a = if both { -by(behind_by) } else { start };
                 let b = if pend == EndCondition::ThroughAll { by(ahead) } else { end };
-                (b - a > 1e-9 && stop.is_none() && stop2.is_none()).then(|| make(a, b)).transpose()?
+                (b - a > 1e-9 && stop.is_none() && stop2.is_none()).then(|| make(a, b).and_then(|t| if t.len() <= 50 { one_tool(t, &regions) } else { Ok(t) })).transpose()?
             } else {
                 None
             };
@@ -2761,12 +2797,12 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 }
                 let t = make(start, 0.0)?;
                 both.extend(match &stop2 { Some(s) => s.trim(t, frame.origin, -dir, big)?, None => t });
-                union_all(both)?
+                one_tool(both, &regions)?
             } else {
                 let t = match (prof::span("extrude: a solid for each contour", || make(start, end)), &shown) {
-                    (Ok(t), _) => prof::span("extrude: the solids joined", || union_all(t))?,
+                    (Ok(t), _) => prof::span("extrude: the solids joined", || one_tool(t, &regions))?,
                     // A taper that closes before the far end.
-                    (Err(_), Some(s)) => union_all(s.clone())?,
+                    (Err(_), Some(s)) => one_tool(s.clone(), &regions)?,
                     (Err(e), None) => return Err(e),
                 };
                 match &stop { Some(s) => s.trim(t, frame.origin, dir, big)?, None => t }
@@ -2871,7 +2907,7 @@ fn apply_feature(doc: &Document, f: &Feature, state: &mut State) -> Result<(), S
                 }
                 tool.push(Solid::revolve(&edges, k(pa), k(ax), ang).map_err(|e| format!("{e:?}"))?);
             }
-            let tool = union_all(tool)?;
+            let tool = one_tool(tool, &regions)?;
             let op = if *cut { Op::Cut } else { Op::Add };
             apply_to(state, &tool, op)?;
             state.tools.insert(f.id, Rc::new(Tool { solids: tool, op }));

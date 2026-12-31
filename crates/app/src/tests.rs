@@ -4828,3 +4828,83 @@ fn many_components_through_the_tools() {
     assert_eq!(comps(&mut r).len(), 6);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Move Entities, From/To (#71): all of a sketch by one of its points onto
+/// the origin, with its sizes; and Copy the same way.
+#[test]
+fn entities_are_moved_from_a_point_onto_the_origin() {
+    let mut r = Rig::new();
+    r.front_sketch();
+    let (l, m) = {
+        let s = r.cad().active_sketch_mut().unwrap();
+        let p = [(12.0, 7.0), (22.0, 7.0), (22.0, 13.0), (12.0, 13.0)].map(|(x, y)| s.add_point(DVec2::new(x, y)));
+        let l: Vec<usize> = (0..4).map(|i| s.add_line(p[i], p[(i + 1) % 4], false)).collect();
+        s.add_constraint(Constraint::Distance { a: p[0], b: p[1], value: 10.0, orient: mendy_document::sketch::DistOrient::Horizontal }, DVec2::ZERO);
+        s.solve();
+        (l, p)
+    };
+    commands::select_entities(r.cad());
+    assert_eq!(r.cad().selection.len(), 4);
+    sketch_mode::start_xform(r.cad(), Xform::Move);
+    let w = draw(r.cad(), crate::ui::sketch_pm);
+    assert!(w.contains("From/To") && w.contains("X/Y") && w.contains("Start point"), "{w}");
+    // Not quite on the corner, nor on the origin: both snap.
+    r.click(12.2, 7.2, 0.0);
+    assert!(r.cad().xform.base.is_some_and(|b| b.distance(DVec2::new(12.0, 7.0)) < 1e-9), "{:?}", r.cad().xform.base);
+    // Escape goes back to the start point.
+    r.key(KeyCode::Escape);
+    assert!(r.cad().xform.base.is_none() && r.cad().xform.placing(SketchTool::Xform(Xform::Move)));
+    r.click(12.2, 7.2, 0.0);
+    r.click(0.2, -0.2, 0.0);
+    assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Select);
+    let at = |r: &mut Rig| m.map(|p| r.sk().p(p));
+    for (p, want) in at(&mut r).into_iter().zip([(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)]) {
+        assert!(p.distance(DVec2::new(want.0, want.1)) < 1e-6, "{p} {want:?}");
+    }
+    assert_eq!(r.sk().live_constraints().count(), 1, "its size is kept");
+    // Copied: picked in the tool, then the right button for the points.
+    r.cad().selection.clear();
+    sketch_mode::start_xform(r.cad(), Xform::Copy);
+    assert!(!r.cad().xform.placing(SketchTool::Xform(Xform::Copy)));
+    r.click(5.0, 6.0, 0.0);
+    sketch_mode::apply_tool(r.cad());
+    r.click(10.0, 6.0, 0.0);
+    r.click(30.0, 20.0, 0.0);
+    let lines: Vec<(DVec2, DVec2)> = { let s = r.sk(); (0..s.entities.len()).filter(|e| !s.entities[*e].deleted && !l.contains(e)).filter_map(|e| s.line_points(e)).map(|(a, b)| (s.p(a), s.p(b))).collect() };
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].0.y - 20.0).abs() < 1e-6 && (lines[0].0.x - 30.0).abs() < 1e-6, "{lines:?}");
+}
+
+/// What is drawn from the origin can be moved off it, with its size.
+#[test]
+fn entities_on_the_origin_are_moved() {
+    use mendy_document::sketch::{DistOrient, ORIGIN};
+    let mut s = Sketch::new();
+    let b = s.add_point(DVec2::new(10.0, 0.0));
+    let c = s.add_point(DVec2::new(0.0, 5.0));
+    let (l, k) = (s.add_line(ORIGIN, b, false), s.add_line(ORIGIN, c, false));
+    s.add_constraint(Constraint::Distance { a: ORIGIN, b, value: 10.0, orient: DistOrient::Horizontal }, DVec2::ZERO);
+    let t = mendy_document::sketch_ops::Placement { center: DVec2::ZERO, angle: 0.0, scale: 1.0, shift: DVec2::new(3.0, 4.0) };
+    mendy_document::sketch_ops::transform(&mut s, &[l, k], &t).unwrap();
+    let (a, b) = s.line_points(l).unwrap();
+    assert!(s.p(a).distance(DVec2::new(3.0, 4.0)) < 1e-9 && s.p(b).distance(DVec2::new(13.0, 4.0)) < 1e-9);
+    assert_eq!(s.line_points(k).unwrap().0, a, "their shared end stays shared");
+    assert_eq!(s.live_constraints().count(), 1);
+    assert_eq!(s.p(ORIGIN), DVec2::ZERO);
+}
+
+/// Two things measured where there is no plain distance between them (#72).
+#[test]
+fn an_edge_and_a_face_are_measured() {
+    let mut r = Rig::new();
+    r.block();
+    let out = r.cad().out.clone();
+    let top = out.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap();
+    let under = out.edges.iter().position(|e| e.fine.iter().all(|p| (p.z - out.bbox.unwrap().0.z).abs() < 1e-6)).unwrap();
+    r.cad().selection = vec![Sel::Edge(under), Sel::Face(top)];
+    assert_eq!(crate::evaluate::short(r.cad()).unwrap(), "Normal Distance: 10 mm");
+    // Square to it: how near it comes.
+    let up = out.edges.iter().position(|e| { let r = e.edge_ref(); (r.b - r.a).normalize().z.abs() > 0.9 }).unwrap();
+    r.cad().selection = vec![Sel::Face(top), Sel::Edge(up)];
+    assert_eq!(crate::evaluate::short(r.cad()).unwrap(), "Minimum Distance: about 0 mm");
+}

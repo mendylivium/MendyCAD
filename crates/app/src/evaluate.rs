@@ -142,6 +142,8 @@ pub struct CurveMore {
 
 pub struct Eval {
     pub measure: bool,
+    /// The last two things [`short`] had to measure point by point.
+    near: Option<([Sel; 2], u64, Option<f64>)>,
     pub points: Vec<DVec3>,
     pub section: Option<Section>,
     pub clash: bool,
@@ -191,6 +193,7 @@ impl Default for Eval {
     fn default() -> Self {
         Eval {
             measure: false,
+            near: None,
             points: vec![],
             section: None,
             clash: false,
@@ -1034,7 +1037,25 @@ pub(crate) fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[D
     Some(one(&a.0, &b.1).min(one(&b.0, &a.1)))
 }
 
-/// Center and radius of a circular edge.
+/// [`quick`], or for two things it has no measurement for the least
+/// distance between them, worked out once.
+pub fn short(cad: &mut Cad) -> Option<String> {
+    if let Some(t) = quick(cad) {
+        return Some(t);
+    }
+    let sel: Vec<Sel> = cad.selection.iter().copied().filter(|s| matches!(s, Sel::Edge(_) | Sel::Face(_))).collect();
+    let [a, b] = sel[..] else { return None };
+    if cad.eval.near.as_ref().is_none_or(|n| n.0 != [a, b] || n.1 != cad.out_version) {
+        let d = match (shape_of(cad, &a), shape_of(cad, &b)) {
+            // (Not so many triangles that a click would be felt.)
+            (Some(x), Some(y)) if x.0.len() * y.1.len() + y.0.len() * x.1.len() < 1_000_000 => nearest(&x, &y).filter(|d| d.is_finite()),
+            _ => None,
+        };
+        cad.eval.near = Some(([a, b], cad.out_version, d));
+    }
+    cad.eval.near.as_ref().and_then(|n| n.2).map(|d| format!("Minimum Distance: about {}", crate::units::len(d)))
+}
+
 /// A short measurement of what is selected, for the status bar: the length
 /// of an edge, the radius of a round one, the area of a face, or the
 /// distance or angle between two.
@@ -1078,6 +1099,20 @@ pub fn quick(cad: &Cad) -> Option<String> {
                 let w = q - p;
                 return Some(if n.cross(m).length() < 1e-6 { format!("Distance: {}", len((w - n * w.dot(n)).length())) } else { format!("Angle: {}°", u().angle(n.dot(m).abs().min(1.0).acos().to_degrees())) });
             }
+            // A flat face and a straight edge along it.
+            if let (Some((p, n)), Some((q, d))) = (flat(a).or_else(|| flat(b)), line(a).or_else(|| line(b))) {
+                if n.dot(d).abs() < 1e-6 {
+                    return Some(format!("Normal Distance: {}", len((q - p).dot(n).abs())));
+                }
+            }
+            // Two cylinders side by side: between their axes.
+            let axis = |s: Sel| if let Sel::Face(f) = s { cad.out.faces.get(f).filter(|f| !f.planar).and_then(|f| f.axis) } else { None };
+            if let (Some((p, n)), Some((q, m))) = (axis(a), axis(b)) {
+                if n.cross(m).length() < 1e-6 {
+                    let w = q - p;
+                    return Some(format!("Center Distance: {}", len((w - n * w.dot(n)).length())));
+                }
+            }
             if let (Some(p), Some(q)) = (round(a), round(b)) {
                 return Some(format!("Center Distance: {}", len(p.distance(q))));
             }
@@ -1095,6 +1130,7 @@ pub fn quick(cad: &Cad) -> Option<String> {
     }
 }
 
+/// Center and radius of a circular edge.
 pub(crate) fn circle(e: &EdgeInfo) -> Option<(DVec3, f64)> {
     let p = &e.fine;
     if p.len() < 4 {

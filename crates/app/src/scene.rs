@@ -1630,6 +1630,12 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
                 ov.linestrip(entity_polyline(sk, *e).into_iter().map(|p| w(t.apply(p))), col);
             }
         }
+        // From/To: the way the start point goes.
+        if let Some(base) = cad.xform.base.filter(|_| cad.xform.placing(s.tool)) {
+            let r = vi.px() * 4.0;
+            ov.linestrip(arc_points(base, r, 0.0, std::f64::consts::TAU, 16).into_iter().map(w), crate::prefs::select());
+            ov.line(w(base), w(base + cad.xform.shift), crate::prefs::select());
+        }
         if matches!(kind, crate::state::Xform::Linear | crate::state::Xform::Circular) {
             use crate::state::PatPick;
             let x = &cad.xform;
