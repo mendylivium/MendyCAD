@@ -6,6 +6,7 @@ export const LINUX = `${LATEST}/download/mendy-cad-linux-x64.tar.gz`
 export const MAC = `${LATEST}/download/mendy-cad-macos.dmg`
 // The browser version, served by functions/app.
 export const WEB_APP = '/app/'
+export const DISCORD = 'https://discord.gg/XekzHcygUK'
 export const KOFI = 'https://ko-fi.com/mendyliv'
 export const VERSION = __VERSION__
 

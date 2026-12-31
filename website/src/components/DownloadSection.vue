@@ -1,6 +1,7 @@
 <script setup>
-import { KOFI, LATEST, LINUX, MAC, REPO, VERSION, WEB_APP, WINDOWS, WINDOWS_ZIP } from '../data'
+import { DISCORD, KOFI, LATEST, LINUX, MAC, REPO, VERSION, WEB_APP, WINDOWS, WINDOWS_ZIP } from '../data'
 import CupIcon from './CupIcon.vue'
+import DiscordIcon from './DiscordIcon.vue'
 </script>
 
 <template>
@@ -44,10 +45,11 @@ import CupIcon from './CupIcon.vue'
     <div class="sky mt-14 grid items-center gap-6 rounded border border-base-300 p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:p-10">
       <div>
         <h2 class="text-3xl">Help with the development</h2>
-        <p class="mt-3 max-w-[65ch] leading-relaxed">If you like using Mendy CAD, you can help its development by donating. Donations go into new features and fixes for everyone who uses it. Bug reports are just as welcome.</p>
+        <p class="mt-3 max-w-[65ch] leading-relaxed">If you like using Mendy CAD, you can help its development by donating. Donations go into new features and fixes for everyone who uses it. Bug reports are just as welcome, and so are questions and ideas on Discord.</p>
       </div>
       <div class="flex flex-wrap gap-3">
         <a :href="KOFI" target="_blank" rel="noopener" class="btn btn-neutral"><CupIcon />Support on Ko-fi</a>
+        <a :href="DISCORD" target="_blank" rel="noopener" class="btn btn-outline"><DiscordIcon />Join us on Discord</a>
         <a :href="`${REPO}/issues`" class="btn btn-outline">Report a bug</a>
       </div>
     </div>

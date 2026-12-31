@@ -13,6 +13,7 @@
   <a href="#showcase">Showcase</a> ·
   <a href="#features">Features</a> ·
   <a href="#build-from-source">Build</a> ·
+  <a href="https://discord.gg/XekzHcygUK">Discord</a> ·
   <a href="#help-with-the-development">Donate</a> ·
   <a href="#independence-and-trademarks">Independence</a>
 </p>
