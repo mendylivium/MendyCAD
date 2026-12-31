@@ -2832,6 +2832,27 @@ pub fn place(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, f
     });
 }
 
+/// The same for one of many steps that are one edit: whoever holds the edit
+/// keeps what Undo goes back to, and builds once at the end.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn place_held(cad: &mut Cad, comp: u32, at: Option<DVec3>, turn: Option<DQuat>, fixed: Option<bool>, hidden: Option<bool>) {
+    with(cad, |asm, cad| {
+        asm.cancel();
+        motion::stop(asm);
+        if let Some(c) = asm.a.comp_mut(comp) {
+            c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
+            c.fixed = fixed.unwrap_or(c.fixed);
+            c.hidden = hidden.unwrap_or(c.hidden);
+        }
+        if !asm.a.comps.iter().any(|c| c.hidden) {
+            asm.a.isolated = None;
+        }
+        cad.needs_rebuild = true;
+        cad.selection.clear();
+        cad.hover = None;
+    });
+}
+
 /// A mate between two things. Nothing changes if it cannot hold.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // Only the desktop uses it.
 #[allow(clippy::too_many_arguments)]

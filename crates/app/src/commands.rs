@@ -1279,6 +1279,7 @@ pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, m
     if !cad.lent && !cad.fresh_kernel && cad.loading.is_none() && !cad.tab_close.is_empty() {
         crate::tabs::close_asked(&mut cad);
     }
+    HANDED.with(|h| kernel.1.extend(h.borrow_mut().drain(..)));
     if !cad.lent && std::mem::take(&mut cad.fresh_kernel) {
         // The document's own kernel when it was kept aside; the one going
         // back is kept with its tab.
@@ -1834,8 +1835,26 @@ pub fn offer_sketches(cad: &mut Cad) {
     cad.out_changed();
 }
 
+thread_local! {
+    /// Kernels of documents that went to a tab while a tool built the next one:
+    /// `rebuild_system` keeps them with their tabs.
+    static HANDED: std::cell::RefCell<Vec<(u64, Kernel)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
 /// Bring the model up to date with the document.
 pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
+    // Opened or made by a tool, and built at once: in a kernel of its own, not in
+    // that of the document it took the place of, which goes to its tab.
+    if cad.fresh_kernel && cad.needs_rebuild && !cad.lent {
+        cad.fresh_kernel = false;
+        let old = std::mem::replace(kernel, Kernel::new());
+        if let Some(id) = cad.park_kernel.take() {
+            HANDED.with(|h| h.borrow_mut().push((id, old)));
+        }
+        if let Some(a) = &mut cad.asm {
+            a.forget_shapes();
+        }
+    }
     if cad.in_assembly() {
         if cad.insert_next.is_some() {
             crate::assembly::place_inserted(cad, kernel);

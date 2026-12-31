@@ -265,7 +265,7 @@ highest corner of each of its bodies, in the assembly), its `tag` if this plugin
 | Step | What it does |
 |------|--------------|
 | `make_component` | A part made of modelling `steps`, which lives in the assembly: `name`, `steps`, `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` (it is, unless `false`), `hidden`, `data`, `color` (`[r, g, b]`, 0 to 1: of this component alone, so that the same part in two colors is one article), `group` (the name of the group it belongs to, as a network of pipes; `""` takes it out), `properties` (`{"PartNo": "4711", "Description": "…"}`, custom properties of the part, for the bill of materials) and `run` (see below) |
-| `insert_component` | A part or subassembly from a file: `path` (relative to the plugin's folder, or absolute), `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed` |
+| `insert_component` | A part or subassembly from a file: `path` (relative to the plugin's folder, or absolute), `position`, `z_axis` and `x_axis` (or `rotation_deg`), `tag`, `fixed`, `hidden`. From 0.21.9 also `color`, `group` and `properties`, as `make_component` has them: they belong to these components, the file is not changed. Many copies of a file are quick: it is read once, and the assembly is built at the end |
 | `clear_components` | Removes the plugin's own components whose tag starts with `prefix`, but not those in `keep` |
 | `move_component`, `delete_component` | As the AI's commands |
 | `add_mate`, `delete_mate` | As the AI's commands |

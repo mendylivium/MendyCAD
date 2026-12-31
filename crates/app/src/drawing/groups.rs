@@ -84,12 +84,13 @@ fn runs(s: &Source, w: &View) -> Vec<Run> {
     let Some(asm) = s.asm else { return vec![] };
     let mut runs: Vec<Run> = vec![];
     for c in asm.comps.iter().filter(|c| !c.hidden && !c.suppressed && w.only.as_ref().is_none_or(|n| asm.belongs(c, n))) {
-        let Some(doc) = asm.slot(c.part).filter(|x| x.sub.is_none()).map(|x| &x.doc) else { continue };
+        let Some(slot) = asm.slot(c.part).filter(|x| x.sub.is_none()) else { continue };
+        let doc = &slot.doc;
         let Some((a, b)) = doc.run else { continue };
         // The largest circle of its sketches is its outside.
         let round = |k: &FeatureKind| if let FeatureKind::Sketch { sketch, .. } = k { (0..sketch.entities.len()).filter_map(|e| sketch.radius(e)).fold(0.0, f64::max) } else { 0.0 };
         let half = doc.features.iter().map(|f| round(&f.kind)).fold(0.0, f64::max).min(a.distance(b) / 2.0);
-        runs.push(Run { a: c.pose.point(a), b: c.pose.point(b), size: doc.prop("Size"), length: doc.prop("Length"), half });
+        runs.push(Run { a: c.pose.point(a), b: c.pose.point(b), size: slot.prop("Size"), length: slot.prop("Length"), half });
     }
     runs.sort_by(|x, y| y.a.distance(y.b).total_cmp(&x.a.distance(x.b)));
     runs

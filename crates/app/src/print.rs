@@ -267,7 +267,7 @@ pub fn sources_of(cad: &Cad, bodies: &[usize]) -> Vec<Source> {
 fn bought(cad: &Cad, comp: u32) -> bool {
     let Some(a) = cad.asm.as_ref() else { return false };
     let Some(slot) = a.a.comp(comp).and_then(|c| a.a.slot(c.part)) else { return false };
-    slot.hardware.is_some() || is_purchased(&slot.doc.props)
+    slot.hardware.is_some() || is_purchased(&slot.props) || is_purchased(&slot.doc.props)
 }
 
 fn is_purchased(props: &[mendy_document::config::Prop]) -> bool {

@@ -2840,6 +2840,52 @@ fn tabs_keep_their_kernels() {
     assert_eq!(r.0.get_non_send::<KernelRes>().unwrap().1.len(), 0);
 }
 
+/// An assembly opened by a tool is there for the next tool, also after a frame
+/// has passed, and the document it took the place of keeps its own kernel.
+#[test]
+fn a_document_opened_by_a_tool_stays_built() {
+    use serde_json::json;
+    let mut r = Rig::new();
+    let dir = std::env::temp_dir().join(format!("mendy-opened-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let call = |r: &mut Rig, tool: &str, args: serde_json::Value| -> serde_json::Value {
+        let mut k = r.0.remove_non_send::<KernelRes>().unwrap();
+        let v = crate::mcp::perform(r.cad(), &mut k.0, tool, &args);
+        r.0.insert_non_send(k);
+        let text: String = v["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join(" ");
+        assert!(v["isError"] != true, "{tool}: {text}");
+        r.step();
+        serde_json::from_str(&text).unwrap_or(v)
+    };
+    r.cad().home = false;
+    call(&mut r, "box", json!({ "corner": [0, 0, 0], "size": [20, 20, 20] }));
+    call(&mut r, "save_document", json!({ "path": dir.join("Cube.mcpart") }));
+    call(&mut r, "new_document", json!({ "kind": "assembly" }));
+    call(&mut r, "insert_component", json!({ "path": dir.join("Cube.mcpart"), "positions": [[0, 0, 0], [10, 0, 0]] }));
+    call(&mut r, "save_document", json!({ "path": dir.join("Two.mcasm") }));
+    let clash = call(&mut r, "check_interference", json!({}));
+    let mass = call(&mut r, "mass_properties", json!({}));
+    call(&mut r, "new_document", json!({ "kind": "part" }));
+    call(&mut r, "box", json!({ "corner": [0, 0, 0], "size": [5, 5, 5] }));
+    call(&mut r, "open_document", json!({ "path": dir.join("Two.mcasm"), "discard_changes": true }));
+    r.step();
+    assert!(clash.to_string().contains("4000"), "{clash}");
+    assert_eq!(call(&mut r, "check_interference", json!({})), clash);
+    assert_eq!(call(&mut r, "mass_properties", json!({})), mass);
+    assert_eq!(r.0.get_non_send::<KernelRes>().unwrap().0.bodies().len(), 2);
+    // And the other documents' kernels hold their own models.
+    let tabs = r.cad().tabs.len();
+    for i in 0..tabs {
+        r.cad().tab_req = Some(i);
+        r.step();
+        r.build_frames();
+        let want = if r.cad().in_assembly() { 2 } else { r.cad().out.bodies.len() };
+        let (name, got) = (r.cad().doc.name.clone(), r.0.get_non_send::<KernelRes>().unwrap().0.bodies().len());
+        assert_eq!(got, want, "tab {i} {name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn long_build_on_another_thread() {
     let mut r = Rig::new();

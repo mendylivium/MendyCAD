@@ -83,11 +83,15 @@ pub struct By<'a> {
     pub feature: Option<u32>,
     /// The components it made or kept this time.
     touched: RefCell<Vec<u32>>,
+    /// The files it inserted in this edit, and the part each became.
+    read: RefCell<std::collections::HashMap<std::path::PathBuf, u32>>,
+    /// Whether components were put down since the assembly was last built.
+    unbuilt: std::cell::Cell<bool>,
 }
 
 impl<'a> By<'a> {
     pub fn new(plugin: &'a str, dir: &'a Path, edits: Edits) -> By<'a> {
-        By { plugin, dir, edits, feature: None, touched: RefCell::default() }
+        By { plugin, dir, edits, feature: None, touched: RefCell::default(), read: RefCell::default(), unbuilt: Default::default() }
     }
 }
 
@@ -138,7 +142,7 @@ pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, 
             let id = begin(cad, by, want)?;
             let inputs = super::feature::kept(cad, id.0, want.inputs, edit);
             let want = &Want { inputs: &inputs, ..*want };
-            in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1)))?;
+            in_assembly(cad, kernel, &By { feature: Some(id.0), touched: RefCell::default(), read: RefCell::default(), unbuilt: Default::default(), ..*by }, &steps, Some(data), follows, Some((want, id.1)))?;
             id.0
         } else {
             feature_in_part(cad, kernel, by, &steps, data, want)?
@@ -522,6 +526,7 @@ fn assembly_step(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, tool
     }
     let tag = a.as_object_mut().filter(|_| tool == "insert_component").and_then(|o| o.remove("tag")).and_then(|t| t.as_str().map(str::to_string));
     if tool == "insert_component" {
+        let look = Look::take(&mut a)?;
         // A part the plugin brought is named from its folder.
         let path = a["path"].as_str().ok_or("path is missing.")?;
         let recipe = fingerprint(path);
@@ -534,6 +539,10 @@ fn assembly_step(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, tool
                 Some((name, id, true)) => {
                     by.touched.borrow_mut().push(id);
                     a.as_object_mut().map(|o| o.remove("path"));
+                    look.give(cad, by, id);
+                    if set_down(cad, by, id, &a)? {
+                        return Ok(());
+                    }
                     a["component"] = name.into();
                     return done(super::mcp::perform(cad, kernel, "move_component", &a));
                 }
@@ -547,14 +556,107 @@ fn assembly_step(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, tool
                 None => {}
             }
         }
-        done(super::mcp::perform(cad, kernel, tool, &a))?;
+        let before = cad.asm.as_ref().map_or(0, |x| x.a.comps.len());
+        // The same file again: another component of the part it became. It is
+        // read once, and all of them are built and shown together at the end.
+        let again = by.read.borrow().get(&path).copied().filter(|_| !a["position"].is_null() && simple(&a));
+        match again.and_then(|p| Some((p, cad.asm.as_mut()?))).filter(|(p, x)| x.a.slot(*p).is_some()) {
+            Some((part, x)) => {
+                let id = x.a.add_comp(part, Pose::default());
+                set_down(cad, by, id, &a)?;
+            }
+            None => {
+                done(super::mcp::perform(cad, kernel, tool, &a))?;
+                if let Some(c) = cad.asm.as_ref().and_then(|x| x.a.comps.last()).filter(|_| mendy_document::import::ext(&path.to_string_lossy()) != "dxf") {
+                    by.read.borrow_mut().insert(path, c.part);
+                }
+            }
+        }
         if let (Some(tag), Some(c)) = (tag, cad.asm.as_mut().and_then(|x| x.a.comps.last_mut())) {
             by.touched.borrow_mut().push(c.id);
             c.tag = Some(PluginTag { plugin: by.plugin.into(), tag, recipe, feature: by.feature, color: None });
         }
+        let new: Vec<u32> = cad.asm.iter().flat_map(|x| x.a.comps.iter().skip(before).map(|c| c.id)).collect();
+        for id in new {
+            look.give(cad, by, id);
+        }
         return Ok(());
     }
+    if tool == "move_component" {
+        let id = a["component"].as_str().and_then(|n| cad.asm.as_ref()?.a.comps.iter().map(|c| c.id).find(|c| cad.asm.as_ref().is_some_and(|x| x.a.comp_name(*c) == n)));
+        if let Some(id) = id {
+            if set_down(cad, by, id, &a)? {
+                return Ok(());
+            }
+        }
+    }
+    // The others (mates, hardware) go by the assembly as it is built.
+    if by.unbuilt.take() {
+        crate::commands::rebuild(cad, kernel);
+    }
     done(super::mcp::perform(cad, kernel, tool, &a))
+}
+
+/// What `insert_component` takes beside a file and its place, as
+/// `make_component` does.
+struct Look {
+    group: Option<String>,
+    color: Option<[f32; 3]>,
+    props: Vec<mendy_document::config::Prop>,
+}
+
+impl Look {
+    fn take(a: &mut Value) -> Result<Look, String> {
+        let color = vector(a, "color")?.map(|c| c.to_array().map(|v| v.clamp(0.0, 1.0) as f32));
+        let group = a["group"].as_str().map(|g| g.trim().to_string());
+        let mut props: Vec<mendy_document::config::Prop> = vec![];
+        for (k, v) in a["properties"].as_object().into_iter().flatten() {
+            let (name, value) = (k.trim(), v.as_str().ok_or("properties are texts, by name.")?.trim());
+            if !name.is_empty() && !value.is_empty() {
+                props.push(mendy_document::config::Prop { name: name.into(), value: value.into() });
+            }
+        }
+        for k in ["group", "color", "properties"] {
+            a.as_object_mut().map(|o| o.remove(k));
+        }
+        Ok(Look { group, color, props })
+    }
+
+    fn give(&self, cad: &mut Cad, by: &By, id: u32) {
+        let Some(asm) = cad.asm.as_mut().map(|x| &mut x.a) else { return };
+        asm.set_props(id, self.props.clone());
+        let Some(c) = asm.comp_mut(id) else { return };
+        if let Some(g) = &self.group {
+            c.group = Some(g.clone()).filter(|g| !g.is_empty());
+        }
+        // The user's own color stays while the plugin asks for the same.
+        if self.color != c.tag.as_ref().and_then(|t| t.color) {
+            c.look = self.color.map(|k| Box::new(crate::looks::plain(k)));
+        }
+        if let Some(t) = &mut c.tag {
+            t.color = self.color;
+        }
+        by.unbuilt.set(true);
+        cad.needs_rebuild = true;
+    }
+}
+
+/// Whether a step only says where a component is, and nothing that needs the
+/// command itself.
+fn simple(a: &Value) -> bool {
+    a.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "path" | "component" | "position" | "rotation_deg" | "fixed" | "hidden")))
+}
+
+/// Puts a component where a step says, without building the assembly for each
+/// one. False if the step asks for more.
+fn set_down(cad: &mut Cad, by: &By, id: u32, a: &Value) -> Result<bool, String> {
+    if !simple(a) {
+        return Ok(false);
+    }
+    let (at, turn) = (vector(a, "position")?, turn(a)?);
+    crate::assembly::place_held(cad, id, at, turn, a["fixed"].as_bool(), a["hidden"].as_bool());
+    by.unbuilt.set(true);
+    Ok(true)
 }
 
 /// "#tag" for a component the plugin made, wherever one is named.
@@ -1013,6 +1115,83 @@ mod tests {
         // Files and documents are not a plugin's.
         let e = apply(&mut cad, &mut k, &[json!({"tool": "save_document", "args": {"path": "/tmp/x.mendy"}})]).unwrap_err();
         assert!(e.contains("may not"), "{e}");
+    }
+
+    #[test]
+    fn many_copies_of_a_file_are_quick() {
+        let dir = std::env::temp_dir().join(format!("mendy-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut k = mendy_kernel::Kernel::new();
+        for (n, size) in [("Post", 10), ("Rail", 20)] {
+            let mut part = Cad { home: false, ..Cad::default() };
+            crate::mcp::perform(&mut part, &mut k, "box", &json!({"corner": [0, 0, 0], "size": [size, 10, 10]}));
+            std::fs::write(dir.join(format!("{n}.mcpart")), part.doc.to_json()).unwrap();
+        }
+        let mut cad = Cad::default();
+        crate::assembly::new_assembly(&mut cad);
+        cad.home = false;
+        crate::commands::rebuild(&mut cad, &mut k);
+        let by = By::new("Test", &dir, Edits { part: false, assembly: true });
+        let steps = |up: f64| -> Vec<Value> {
+            (0..300).map(|i| json!({"tool": "insert_component", "args": {"path": if i % 2 == 0 { "Post.mcpart" } else { "Rail.mcpart" }, "tag": format!("t{i}"), "position": [i * 30, 0, up], "x_axis": [0, 1, 0], "z_axis": [0, 0, 1], "fixed": i == 7}})).collect()
+        };
+        let undo = |cad: &Cad| cad.asm.as_ref().unwrap().can_undo();
+        assert!(!undo(&cad));
+        for up in [0.0, 50.0] {
+            let by = By::new(by.plugin, by.dir, by.edits);
+            let t = std::time::Instant::now();
+            assert_eq!(super::apply(&mut cad, &mut k, &by, &json!({"steps": steps(up)}), false), Ok(300));
+            println!("300 copies in {} ms", t.elapsed().as_millis());
+            assert!(t.elapsed().as_secs() < 10);
+            let a = &cad.asm.as_ref().unwrap().a;
+            assert_eq!((a.comps.len(), a.parts.len()), (300, 2));
+            for (i, c) in a.comps.iter().enumerate() {
+                assert!((c.pose.t - DVec3::new(i as f64 * 30.0, 0.0, up)).length() < 1e-9, "{i} {:?}", c.pose);
+                assert!((c.pose.q * DVec3::X - DVec3::Y).length() < 1e-9);
+                assert_eq!(a.slot(c.part).unwrap().doc.name, if i % 2 == 0 { "Post" } else { "Rail" });
+                assert_eq!(c.tag.as_ref().unwrap().tag, format!("t{i}"));
+                assert_eq!(c.fixed, i == 7);
+            }
+            assert!(!cad.needs_rebuild);
+            assert_eq!(k.bodies().len(), 300);
+        }
+        // With a group, a color and properties: of these components, not of the file.
+        let step = |i: usize, no: &str| json!({"tool": "insert_component", "args": {"path": "Post.mcpart", "tag": format!("v{i}"), "position": [0, 100 * i, 0], "group": "Water", "color": [1, 0, 0], "properties": {"PartNo": no, "Description": "Valve"}}});
+        let edit = |cad: &mut Cad, k: &mut mendy_kernel::Kernel, s: Vec<Value>| super::apply(cad, k, &By::new("Test", &dir, Edits { part: false, assembly: true }), &json!({"steps": s}), true);
+        assert_eq!(edit(&mut cad, &mut k, vec![step(0, "V-1"), step(1, "V-2"), step(2, "V-1")]), Ok(3));
+        let own = |cad: &Cad| -> Vec<(u32, String, bool, String)> {
+            let a = &cad.asm.as_ref().unwrap().a;
+            a.comps.iter().filter(|c| c.group.as_deref() == Some("Water")).map(|c| (c.part, a.slot(c.part).unwrap().prop("PartNo").unwrap(), c.look.is_some(), a.comp_name(c.id))).collect()
+        };
+        let got = own(&cad);
+        assert_eq!(got.iter().map(|g| g.1.as_str()).collect::<Vec<_>>(), ["V-1", "V-2", "V-1"]);
+        assert!(got.iter().all(|g| g.2) && got[0].0 == got[2].0 && got[0].3 != got[1].3, "{got:?}");
+        assert_eq!(k.bodies().len(), 303);
+        // Saved and opened again they are still there, and in a bill of materials.
+        let file = dir.join("Plant.mcasm");
+        std::fs::write(&file, cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+        let (mut other, mut k2) = (Cad { home: false, ..Cad::default() }, mendy_kernel::Kernel::new());
+        for (tool, args) in [("open_document", json!({"path": file})), ("make_drawing", json!({"bill_of_materials": true}))] {
+            let v = crate::mcp::perform(&mut other, &mut k2, tool, &args);
+            assert!(v["isError"] != true, "{tool}: {v}");
+        }
+        let rows: Vec<_> = crate::drawing::bom_rows(&other).into_iter().filter(|r| r.iter().any(|x| x.starts_with("V-"))).collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r.iter().any(|x| x == "Valve")), "{rows:?}");
+        // The same again changes nothing; another number does.
+        assert_eq!(edit(&mut cad, &mut k, vec![step(0, "V-1"), step(1, "V-1"), step(2, "V-1")]), Ok(3));
+        let again = own(&cad);
+        assert!(again.iter().all(|g| g.1 == "V-1" && g.0 == again[0].0), "{again:?}");
+        assert_eq!(cad.asm.as_ref().unwrap().a.parts.len(), 3);
+        assert_eq!(k.bodies().len(), 303);
+        assert!(!std::fs::read_to_string(dir.join("Post.mcpart")).unwrap().contains("V-1"));
+        assert!(edit(&mut cad, &mut k, vec![json!({"tool": "insert_component", "args": {"path": "Post.mcpart", "properties": {"PartNo": 7}}})]).is_err());
+        // Each edit is one step to undo.
+        cad.undo();
+        assert_eq!(cad.asm.as_ref().unwrap().a.comps[4].pose.t.z, 0.0);
+        cad.undo();
+        assert!(cad.asm.as_ref().unwrap().a.comps.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

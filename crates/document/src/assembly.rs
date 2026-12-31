@@ -245,9 +245,23 @@ pub struct Slot {
     /// The configuration of the part that is used; None: its active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<String>,
+    /// Custom properties it has here, in front of those of its file: the
+    /// part number of a valve of the library in this plant. Components of
+    /// the same file with other properties are parts of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<crate::config::Prop>,
     /// Changed since it was read from or written to its file.
     #[serde(skip)]
     pub dirty: bool,
+}
+
+impl Slot {
+    /// A custom property of the part, as it is here.
+    pub fn prop(&self, name: &str) -> Option<String> {
+        let n = name.trim();
+        let here = self.props.iter().find(|p| p.name.trim().eq_ignore_ascii_case(n)).map(|p| p.value.trim().to_string());
+        here.filter(|v| !v.is_empty()).or_else(|| self.doc.prop(n))
+    }
 }
 
 mod nested {
@@ -548,11 +562,11 @@ impl Assembly {
 
     pub fn add_part(&mut self, doc: Document, path: Option<String>) -> u32 {
         let config = (!doc.configs.is_empty()).then(|| doc.config_name().to_string());
-        if let Some(s) = self.parts.iter().find(|s| path.is_some() && s.path == path && s.config == config) {
+        if let Some(s) = self.parts.iter().find(|s| path.is_some() && s.path == path && s.config == config && s.props.is_empty()) {
             return s.id;
         }
         let id = self.new_id();
-        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, made_from: None, hardware: None, config, dirty: false });
+        self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: None, made_from: None, hardware: None, config, props: vec![], dirty: false });
         id
     }
 
@@ -569,12 +583,12 @@ impl Assembly {
         }
         let doc = slot.doc.in_config(name)?;
         let config = Some(doc.config_name().to_string());
-        let (path, mirror) = (slot.path.clone(), slot.mirror_of);
-        let id = match self.parts.iter().find(|s| s.path.is_some() && s.path == path && s.config == config && s.mirror_of == mirror) {
+        let (path, mirror, props) = (slot.path.clone(), slot.mirror_of, slot.props.clone());
+        let id = match self.parts.iter().find(|s| s.path.is_some() && s.path == path && s.config == config && s.mirror_of == mirror && s.props == props) {
             Some(s) => s.id,
             None => {
                 let id = self.new_id();
-                self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: mirror, made_from: None, hardware: None, config, dirty: false });
+                self.parts.push(Slot { id, path, doc: Arc::new(doc), sub: None, mirror_of: mirror, made_from: None, hardware: None, config, props, dirty: false });
                 id
             }
         };
@@ -586,6 +600,38 @@ impl Assembly {
             self.parts.retain(|s| s.id != old);
         }
         Ok(())
+    }
+
+    /// Custom properties for the part of a component from a file, in front of
+    /// those in the file, which stays as it is. Others of the same file keep
+    /// theirs; those with the same ones share a part.
+    pub fn set_props(&mut self, comp: u32, props: Vec<crate::config::Prop>) {
+        let Some(old) = self.comp(comp).and_then(|c| self.slot(c.part)) else { return };
+        if old.props == props {
+            return;
+        }
+        let same = self.parts.iter().find(|s| old.path.is_some() && s.path == old.path && s.config == old.config && s.mirror_of == old.mirror_of && s.props == props).map(|s| s.id);
+        let part = old.id;
+        let shared = self.comps.iter().any(|c| c.part == part && c.id != comp) || self.parts.iter().any(|s| s.mirror_of == Some(part) || s.made_from == Some(part));
+        let to = match same {
+            Some(id) => id,
+            None if !shared => {
+                if let Some(s) = self.slot_mut(part) {
+                    s.props = props;
+                }
+                return;
+            }
+            None => {
+                let new = Slot { props, ..old.clone() };
+                let id = self.new_id();
+                self.parts.push(Slot { id, ..new });
+                id
+            }
+        };
+        if let Some(c) = self.comps.iter_mut().find(|c| c.id == comp) {
+            c.part = to;
+        }
+        self.drop_unused();
     }
 
     /// The part for a piece of hardware: the one there is, or a new one.
@@ -674,7 +720,10 @@ impl Assembly {
     /// The first component is fixed, like in SolidWorks.
     pub fn add_comp(&mut self, part: u32, pose: Pose) -> u32 {
         let id = self.new_id();
-        let number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
+        // Parts of one file with other properties have one name: numbered together.
+        let path = self.slot(part).and_then(|s| s.path.as_ref());
+        let kin: Vec<u32> = self.parts.iter().filter(|s| s.id == part || path.is_some() && s.path.as_ref() == path).map(|s| s.id).collect();
+        let number = 1 + self.comps.iter().filter(|c| kin.contains(&c.part)).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
         self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, group: None, tag: None });
         id
@@ -2816,6 +2865,40 @@ mod tests {
     }
 
     #[test]
+    fn properties_of_a_part_from_a_file() {
+        let prop = |v: &str| vec![crate::config::Prop { name: "PartNo".into(), value: v.into() }];
+        let mut doc = Document::new("Valve");
+        doc.set_prop("PartNo", "V-0");
+        doc.set_prop("Vendor", "ACME");
+        let path = || Some("/lib/Valve.mcpart".to_string());
+        let mut a = Assembly::new("Plant");
+        let part = a.add_part(doc.clone(), path());
+        let c: Vec<u32> = (0..4).map(|_| a.add_comp(part, Pose::default())).collect();
+        a.set_props(c[1], prop("V-7"));
+        a.set_props(c[2], prop("V-7"));
+        let of = |a: &Assembly, c: u32| a.slot(a.comp(c).unwrap().part).unwrap().clone();
+        assert_eq!(a.parts.len(), 2);
+        assert_eq!(of(&a, c[1]).id, of(&a, c[2]).id);
+        assert_eq!((of(&a, c[0]).prop("partno").unwrap(), of(&a, c[1]).prop("partno").unwrap()), ("V-0".into(), "V-7".into()));
+        assert_eq!(of(&a, c[1]).prop("Vendor").unwrap(), "ACME");
+        // The file's own are not touched, and names stay one of a kind.
+        assert_eq!(*of(&a, c[1]).doc, doc);
+        a.add_comp(of(&a, c[1]).id, Pose::default());
+        assert_eq!(a.add_part(doc.clone(), path()), part);
+        a.add_comp(part, Pose::default());
+        let mut names: Vec<String> = a.comps.iter().map(|c| a.comp_name(c.id)).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 6);
+        assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
+        // Taken back: the parts are one again.
+        for id in a.comps.iter().map(|c| c.id).collect::<Vec<_>>() {
+            a.set_props(id, vec![]);
+        }
+        assert_eq!(a.parts.len(), 1);
+    }
+
+    #[test]
     fn subassemblies() {
         let mut inner = Assembly::new("Inner");
         let part = inner.add_part(Document::new("P"), Some("/p.mendy".into()));
@@ -2826,7 +2909,7 @@ mod tests {
         assert_eq!(a.comp_name(c), "Inner<1>");
         assert!(a.uses_file("/inner.mendyasm") && !a.uses_file("/p.mendy"));
         assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
-        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, made_from: None, hardware: None, config: None, dirty: true };
+        let new = Slot { id: 9, path: Some("/p.mendy".into()), doc: Arc::new(Document::new("Q")), sub: None, mirror_of: None, made_from: None, hardware: None, config: None, props: vec![], dirty: true };
         a.spread(&new);
         assert_eq!(a.slot(sub).unwrap().sub.as_ref().unwrap().parts[0].doc.name, "Q");
         // Mirrored, the part stays while its opposite is used.

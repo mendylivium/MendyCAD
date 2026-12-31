@@ -441,13 +441,16 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
     let hatch = w.hatch.unwrap_or_else(|| Hatch::of_material(s.doc.material.as_deref()));
     hatching(&mut p, w, k, &shown.p.caps, None, hatch);
     // The plan under an assembly, lighter than what stands on it.
+    let mut under = f64::INFINITY;
     if let (true, Some(a)) = (w.plan && w.model == 0, s.asm) {
         p.color = PLAN;
         for (_, pose, lines) in mendy_document::plan::of(a) {
             for l in lines.iter() {
                 let (flat, dashed): (Vec<DVec2>, bool) = (l.pts.iter().map(|q| w.flat(pose.point(*q))).collect(), l.dashed);
                 for l in clipped(&flat, w) {
-                    p.path(l.into_iter().map(to).collect(), 0.13, if dashed { Dash::Hidden } else { Dash::Solid });
+                    let l: Vec<DVec2> = l.into_iter().map(to).collect();
+                    under = l.iter().fold(under, |u, q| u.min(q.y));
+                    p.path(l, 0.13, if dashed { Dash::Hidden } else { Dash::Solid });
                 }
             }
         }
@@ -497,7 +500,8 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
         ViewKind::Detail { label, .. } => Some(format!("{} {label}", s.say("DETAIL"))),
         _ => None,
     };
-    let mut y = a.y - th - 1.5;
+    // Below the plan too, which is mostly the larger one.
+    let mut y = a.y.min(under) - th - 1.5;
     if let Some(t) = title {
         p.text(v((a.x + b.x) / 2.0, y), th, &t, 0.5);
         y -= th * 1.6;
@@ -843,10 +847,11 @@ pub fn bom_row(s: &Source, l: &mendy_kernel::assembly::Label) -> (String, String
         return (number, h.kind.label().to_string(), slot.doc.material.clone().unwrap_or_else(material));
     }
     if let Some(sub) = &slot.sub {
-        return (sub.name.clone(), String::new(), String::new());
+        let own = |n: &str| slot.props.iter().find(|p| p.name.trim().eq_ignore_ascii_case(n)).map(|p| p.value.clone());
+        return (own("PartNo").unwrap_or_else(|| sub.name.clone()), own("Description").unwrap_or_default(), String::new());
     }
     let d = &slot.doc;
-    (d.part_number(), d.prop("Description").unwrap_or_default(), d.material.clone().unwrap_or_else(material))
+    (slot.prop("PartNo").unwrap_or_else(|| d.name.clone()), slot.prop("Description").unwrap_or_default(), d.material.clone().unwrap_or_else(material))
 }
 
 /// The solid bodies, one of each kind, with how many there are.
