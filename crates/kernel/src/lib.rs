@@ -18,8 +18,8 @@ mod loft;
 mod sweep;
 
 use cadrum::{BSplineEnd, Boolean, ProfileOrient, Edge, Solid, SurfaceKind, Tessellation};
-pub use mendy_kernel_types::{BodyInfo, BuildOutput, Cut, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality};
-use mendy_kernel_types::{cache_budget, image_quality, polyline_mid};
+pub use mendy_kernel_types::{BodyInfo, BuildOutput, Cut, EdgeInfo, FaceInfo, RenderMesh, face_frame, prof, set_cache_budget, set_image_quality, set_large_quality};
+use mendy_kernel_types::{cache_budget, image_quality, large_quality, polyline_mid};
 use mendy_document::profile::{self, Region, Seg};
 use mendy_document::sketch::{EdgeSpot, EntityKind, Sketch};
 use mendy_document::*;
@@ -119,9 +119,6 @@ impl State {
 /// edges that references were made from and are looked up in.
 const SHOWN: Tessellation = Tessellation { deflection_linear: 0.0008, deflection_angular: 0.12, relative_linear: true };
 
-/// The quality the last display mesh was made with (none yet: 255).
-static MESHED_AT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
-
 /// Built steps of a part kept, for a part of `n` features.
 fn feature_room(n: usize) -> usize {
     match cache_budget() {
@@ -141,9 +138,11 @@ fn part_room() -> usize {
 }
 
 /// Faces from which on a model is shown coarser than the Image Quality says:
-/// so many small ones look the same, and take a lot of memory.
+/// so many small ones look the same, and take a lot of memory. The user can
+/// have them as fine as any other, or coarser still.
 const LARGE: usize = 30_000;
 const COARSE: u8 = 9;
+const COARSEST: u8 = 10;
 
 thread_local! {
     /// The model that is being shown is that large.
@@ -152,7 +151,11 @@ thread_local! {
 
 /// The quality bodies are meshed with now.
 fn quality() -> u8 {
-    if IS_LARGE.get() { COARSE } else { image_quality() }
+    match large_quality() {
+        0 if IS_LARGE.get() => COARSE,
+        2 if IS_LARGE.get() => COARSEST,
+        _ => image_quality(),
+    }
 }
 
 /// The display mesh's tolerances: medium takes half the time of high, with
@@ -160,6 +163,7 @@ fn quality() -> u8 {
 fn shown_mesh() -> Tessellation {
     match quality() {
         COARSE => Tessellation { deflection_linear: 0.006, deflection_angular: 0.4, relative_linear: true },
+        COARSEST => Tessellation { deflection_linear: 0.012, deflection_angular: 0.7, relative_linear: true },
         0 => Tessellation { deflection_linear: 0.003, deflection_angular: 0.25, relative_linear: true },
         2 => SHOWN,
         _ => Tessellation { deflection_linear: 0.0015, deflection_angular: 0.17, relative_linear: true },
@@ -173,14 +177,56 @@ fn edge_dir(a: DVec3, b: DVec3) -> DVec3 {
 }
 
 fn mesh_of(solids: &[&Solid], faces: &[FaceInfo]) -> Result<RenderMesh, String> {
+    mesh_within(solids, faces, None)
+}
+
+/// How far, in mm, the triangles of bodies may be off their round faces where
+/// a thin body lies on another, as lettering does: else the triangles of one
+/// come through the other. `None` where that cannot happen: as a part of each
+/// face's size, as everything else.
+fn closer(bodies: &[(&Part, f64)]) -> Vec<Option<f64>> {
+    let mut out = vec![None; bodies.len()];
+    let part = shown_mesh().deflection_linear;
+    let size = |p: &Part| p.bbox.0.distance(p.bbox.1);
+    let mut take = |i: usize, thick: f64| {
+        let p = bodies[i].0;
+        // (Not without end: a sheet on the hull of a ship.)
+        let off = (thick / 4.0).max(size(p) * 2e-5);
+        if off < part * size(p) && p.faces.iter().any(|f| !f.planar) {
+            out[i] = Some(out[i].map_or(off, |x: f64| x.min(off)));
+        }
+    };
+    for (i, (b, volume)) in bodies.iter().enumerate() {
+        let area: f64 = b.faces.iter().map(|f| f.area).sum();
+        let thick = 2.0 * volume / area.max(1e-12);
+        if b.open || thick < 1e-4 || thick > 0.05 * size(b) {
+            continue;
+        }
+        let (lo, hi) = (b.bbox.0 - thick, b.bbox.1 + thick);
+        let mut on = false;
+        for (j, (o, _)) in bodies.iter().enumerate() {
+            if j != i && thick / 4.0 < part * size(o) && size(o) > size(b) && lo.cmple(o.bbox.1).all() && hi.cmpge(o.bbox.0).all() {
+                take(j, thick);
+                on = true;
+            }
+        }
+        if on {
+            take(i, thick);
+        }
+    }
+    out
+}
+
+/// `off`: the most its triangles may be off, in mm, see [`closer`].
+fn mesh_within(solids: &[&Solid], faces: &[FaceInfo], off: Option<f64>) -> Result<RenderMesh, String> {
     if solids.is_empty() {
         return Ok(RenderMesh::default());
     }
     // The faces keep their triangles for the next body, which shares
-    // those a feature did not touch; all anew when the quality changed.
-    let q = quality();
-    let fresh = MESHED_AT.swap(q, std::sync::atomic::Ordering::Relaxed) != q;
-    let mesh = Solid::mesh_shown(solids.iter().copied(), shown_mesh(), fresh).map_err(|e| format!("{e:?}"))?;
+    // those a feature did not touch; all anew where they were made with
+    // another quality.
+    let how = off.map_or_else(shown_mesh, |d| Tessellation { deflection_linear: d, relative_linear: false, ..shown_mesh() });
+    let mesh = Solid::mesh_shown(solids.iter().copied(), how, off.is_some()).map_err(|e| format!("{e:?}"))?;
     let by_id: HashMap<u64, usize> = faces.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
     Ok(RenderMesh {
         positions: mesh.vertices.iter().map(|v| [v.x as f32, v.y as f32, v.z as f32]).collect(),
@@ -690,7 +736,7 @@ impl Kernel {
             let Some(frame) = out.frames.get(&id).copied() else { continue };
             let reach = out.bbox.map_or(0.0, |(lo, hi)| (hi - lo).length());
             // Entities converted from other sketches follow those.
-            let others: Vec<EdgeInfo> = mendy_document::sketch_ops::sketch_edges(doc, &out.frames, i, id, true).into_iter().map(|p| EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }).collect();
+            let others: Vec<EdgeInfo> = mendy_document::sketch_ops::sketch_edges(doc, &out.frames, i, id, true).into_iter().map(|p| EdgeInfo { points: p.clone(), fine: p, long: 0.0, solid: usize::MAX, index: usize::MAX }).collect();
             let reach = if reach > 0.0 { reach } else { others.iter().flat_map(|e| &e.points).fold(0.0f64, |m, p| m.max(p.length() * 2.0)) };
             let sk = doc.sketch_mut(id).unwrap();
             let mut changed = false;
@@ -1157,6 +1203,8 @@ struct Part {
     open: bool,
     /// The Image Quality it was meshed with.
     quality: u8,
+    /// See [`closer`].
+    off: Option<f64>,
     faces: Vec<FaceInfo>,
     edges: Vec<EdgeInfo>,
     mesh: OnceCell<RenderMesh>,
@@ -1185,19 +1233,28 @@ impl Part {
             if pts.len() >= 2 {
                 let fine = if IS_LARGE.get() { pts.clone() } else { prof::span("part: fine edge points", || e.approximation_segments(Tessellation { deflection_linear: 0.0005, deflection_angular: 0.03, relative_linear: true }).into_iter().map(d).collect()) };
                 index.insert(e.id(), edges.len());
-                edges.push(EdgeInfo { points: pts, fine, solid: 0, index: ei });
+                edges.push(EdgeInfo { points: pts, fine, long: prof::span("part: edge lengths", || e.length()).max(0.0), solid: 0, index: ei });
             }
         }
         for (info, f) in faces.iter_mut().zip(s.iter_face()) {
             info.edges = f.iter_edge().filter_map(|e| index.get(&e.id()).copied()).collect();
         }
         let [lo, hi] = s.bounding_box();
-        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Part { serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed), solid: s.share(), open, quality: quality(), faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
+        Part { serial: Part::next(), solid: s.share(), open, quality: quality(), off: None, faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
     }
 
     fn mesh(&self) -> &RenderMesh {
-        self.mesh.get_or_init(|| prof::span("mesh of a body", || mesh_of(&[&self.solid], &self.faces).unwrap_or_default()))
+        self.mesh.get_or_init(|| prof::span("mesh of a body", || mesh_within(&[&self.solid], &self.faces, self.off).unwrap_or_default()))
+    }
+
+    /// The same body, to be meshed anew.
+    fn within(&self, off: f64) -> Part {
+        Part { serial: Part::next(), solid: self.solid.share(), open: self.open, quality: self.quality, off: Some(off), faces: self.faces.clone(), edges: self.edges.clone(), mesh: OnceCell::new(), bbox: self.bbox }
+    }
+
+    fn next() -> u64 {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -1221,11 +1278,13 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
         (b.feature, b.surface).hash(&mut key);
     }
     IS_LARGE.set(state.all().iter().map(|s| s.iter_face().count()).sum::<usize>() > LARGE);
+    let mut parts: Vec<(usize, Rc<Part>)> = vec![];
     for (si, s) in state.all().into_iter().enumerate() {
         let open = si >= state.body.len();
         let part = match known.iter().position(|p| p.open == open && p.quality == quality() && p.solid.is_same(s)) {
             // The one used last comes last.
             Some(k) => known.remove(k),
+            None if parts.iter().any(|(_, p)| p.open == open && p.solid.is_same(s)) => parts.iter().find(|(_, p)| p.open == open && p.solid.is_same(s)).map(|x| x.1.clone()).unwrap_or_else(|| Rc::new(Part::new(s, open))),
             None => match guarded(|| Ok(Rc::new(prof::span("faces and edges of a body", || Part::new(s, open))))) {
                 Ok(p) => p,
                 Err(e) => {
@@ -1234,6 +1293,21 @@ fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOut
                 }
             },
         };
+        parts.push((si, part));
+    }
+    if mesh {
+        let of: Vec<(&Part, f64)> = parts.iter().map(|(si, p)| (&**p, state.info.get(*si).map_or(0.0, |b| b.volume))).collect();
+        let off = closer(&of);
+        for ((_, p), off) in parts.iter_mut().zip(off) {
+            // (One that is finer already is good enough.)
+            if let Some(d) = off.filter(|d| p.off.is_none_or(|x| x > d * 1.001)) {
+                *p = Rc::new(p.within(d));
+            }
+        }
+    }
+    let all = state.all();
+    for (si, part) in parts {
+        let (s, open) = (all[si], si >= state.body.len());
         // (Made here for the first time.)
         if let Err(e) = guarded(|| Ok(mesh.then(|| part.mesh()).is_some())) {
             fault(&mut out, state, si, e);
@@ -3836,6 +3910,23 @@ mod tests {
             s.add_line(p[i], p[(i + 1) % 4], false);
         }
         s
+    }
+
+    /// Only large models take the quality set for them.
+    #[test]
+    fn large_models_have_a_quality_of_their_own() {
+        let at = |large: bool, q: u8| {
+            IS_LARGE.set(large);
+            set_large_quality(q);
+            let d = shown_mesh().deflection_linear;
+            IS_LARGE.set(false);
+            set_large_quality(0);
+            d
+        };
+        let usual = at(false, 0);
+        assert!([1, 2].iter().all(|q| at(false, *q) == usual));
+        assert_eq!(at(true, 1), usual);
+        assert!(usual < at(true, 0) && at(true, 0) < at(true, 2));
     }
 
     /// A fault of our own kernel is an error at the feature; the model stays

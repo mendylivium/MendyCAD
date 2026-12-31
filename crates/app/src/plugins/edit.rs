@@ -722,7 +722,7 @@ pub fn ports_of(v: &Value) -> Result<Vec<Port>, String> {
 /// The ports of a component, where they are in the assembly.
 pub fn ports(a: &mendy_document::assembly::Assembly, c: &mendy_document::assembly::Component) -> Vec<Port> {
     let Some(s) = a.slot(c.part).filter(|s| s.sub.is_none() && s.mirror_of.is_none()) else { return vec![] };
-    let mut all = s.doc.ports.clone();
+    let mut all = c.ports.as_ref().unwrap_or(&s.doc.ports).clone();
     for p in &mut all {
         p.at = c.pose.point(DVec3::from_array(p.at)).to_array();
         p.direction = (c.pose.q * DVec3::from_array(p.direction)).to_array();
@@ -745,7 +745,9 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
         Some(_) => return Err("run is two points: [[x, y, z], [x, y, z]].".into()),
         None => None,
     };
-    let recipe = if ports.is_empty() { fingerprint(&format!("{name}\n{}\n{}", a["steps"], a["data"])) } else { fingerprint(&format!("{name}\n{}\n{}\n{}", a["steps"], a["data"], a["ports"])) };
+    // (Which of its ports are still open does not make it another part: one
+    // flange is one article, wherever pipes are on it.)
+    let recipe = fingerprint(&format!("{name}\n{}\n{}", a["steps"], a["data"]));
     let recipe = if a["run"].is_null() && a["properties"].is_null() { recipe } else { fingerprint(&format!("{recipe}\n{}\n{}", a["run"], a["properties"])) };
     let (at, turn) = (vector(a, "position")?, turn(a)?);
     // Of this component alone: its part, one article, stays as it is.
@@ -762,7 +764,7 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
                 None => {
                     let mut doc = super::build_now(name.to_string(), steps.clone())?;
                     doc.units = asm.units;
-                    doc.ports.extend(ports);
+                    doc.ports.extend(ports.iter().cloned());
                     doc.run = run;
                     for (k, v) in a["properties"].as_object().into_iter().flatten() {
                         doc.set_prop(k, v.as_str().ok_or("properties are texts, by name.")?);
@@ -795,7 +797,9 @@ fn make(cad: &mut Cad, by: &By, a: &Value) -> Result<(), String> {
             }
         }
     };
+    let same = asm.comp(id).and_then(|c| asm.slot(c.part)).is_some_and(|s| s.doc.ports == ports);
     if let Some(c) = asm.comp_mut(id) {
+        c.ports = (!same).then_some(ports);
         c.pose = Pose { t: at.unwrap_or(c.pose.t), q: turn.unwrap_or(c.pose.q) };
         c.fixed = a["fixed"].as_bool().unwrap_or(c.fixed);
         c.hidden = a["hidden"].as_bool().unwrap_or(c.hidden);
@@ -1192,6 +1196,37 @@ mod tests {
         cad.undo();
         assert!(cad.asm.as_ref().unwrap().a.comps.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Issue #68: the same flange with other ports still open is the same
+    /// article: one part, one row; each has its own open ports.
+    #[test]
+    fn open_ports_do_not_make_another_part() {
+        let mut cad = Cad { home: false, ..Cad::default() };
+        crate::assembly::start_new(&mut cad);
+        let mut k = mendy_kernel::Kernel::new();
+        let by = By::new("Pipes", Path::new("/p"), Edits { part: false, assembly: true });
+        let port = |n: &str, x: f64| json!({"name": n, "at": [x, 0, 0], "direction": [if x > 0.0 { 1 } else { -1 }, 0, 0]});
+        let (a, b) = (port("a", -10.0), port("b", 10.0));
+        let make = |tag: &str, y: f64, ports: Value| json!({"tool": "make_component", "args": {"tag": tag, "name": "Flange", "position": [0, y, 0], "ports": ports, "steps": [{"tool": "box", "args": {"corner": [-10, -5, -5], "size": [20, 10, 10]}}]}});
+        let steps = vec![make("1", 0.0, json!([a])), make("2", 50.0, json!([b])), make("3", 100.0, json!([a, b])), make("4", 150.0, json!([])), make("5", 200.0, json!([a]))];
+        let see = |cad: &Cad| -> Vec<Vec<String>> {
+            let a = &cad.asm.as_ref().unwrap().a;
+            a.comps.iter().map(|c| ports(a, c).into_iter().map(|p| p.name).collect()).collect()
+        };
+        let want = [vec!["a"], vec!["b"], vec!["a", "b"], vec![], vec!["a"]];
+        for _ in 0..2 {
+            assert_eq!(super::apply(&mut cad, &mut k, &by, &json!({"steps": steps}), false), Ok(5));
+            assert_eq!(cad.asm.as_ref().unwrap().a.parts.len(), 1);
+            assert_eq!(see(&cad), want);
+        }
+        // Another choice of them for one: of that one alone.
+        super::apply(&mut cad, &mut k, &by, &json!({"steps": [make("1", 0.0, json!([b]))]}), true).unwrap();
+        assert_eq!((see(&cad)[0].clone(), see(&cad)[4].clone(), cad.asm.as_ref().unwrap().a.parts.len()), (vec!["b".to_string()], vec!["a".to_string()], 1));
+        // And in the file.
+        let a = &cad.asm.as_ref().unwrap().a;
+        let back = mendy_document::assembly::Assembly::from_json(&a.to_json()).unwrap();
+        assert!(back.comps.iter().zip(&a.comps).all(|(x, y)| x.ports == y.ports));
     }
 
     #[test]

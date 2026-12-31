@@ -193,4 +193,17 @@ fn a_large_step_file() {
     let out = k.rebuild(&d, None);
     println!("shown: {:.1} s, {} triangles, {:.2} GB at most", t.elapsed().as_secs_f64(), out.mesh.indices.len() / 3, used());
     assert!(out.errors.is_empty() && out.solid_count == n, "{:?}", out.errors);
+    // The user may have it as fine as any other model, or coarser still.
+    let shown = out.mesh.indices.len();
+    let mut with = |q: u8, name: &str| {
+        mendy_kernel::set_large_quality(q);
+        let t = std::time::Instant::now();
+        let n = k.rebuild(&d, None).mesh.indices.len();
+        println!("{name}: {:.1} s, {} triangles, {:.2} GB at most", t.elapsed().as_secs_f64(), n / 3, used());
+        n
+    };
+    let coarse = with(2, "coarse");
+    let fine = with(1, "fine");
+    assert_eq!(with(0, "automatic again"), shown);
+    assert!(coarse < shown && shown < fine, "{coarse} {shown} {fine}");
 }

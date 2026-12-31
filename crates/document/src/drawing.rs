@@ -561,7 +561,13 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Look::is_plain")]
         look: Look,
     },
-    Balloon { text: String, to: Anchor },
+    Balloon {
+        text: String,
+        to: Anchor,
+        /// The part it stands for: it follows that, with its item number.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<Marked>,
+    },
     /// Text worked out from the hole; `text` replaces it.
     Callout { to: Anchor, text: String },
     CenterMark { at: Anchor },
@@ -584,6 +590,32 @@ pub enum Kind {
     Line { pts: Vec<DVec2>, style: LineStyle },
     /// The symbol of first or third angle projection.
     Projection,
+    /// One of [`Drawing::pictures`]; its place is its lower left corner.
+    Picture { image: u32, size: DVec2 },
+}
+
+/// What a balloon stands for.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Marked {
+    /// The component of an assembly, or the feature that made the body.
+    pub id: u32,
+    /// The part of that component: another one of it, when it is gone.
+    #[serde(default)]
+    pub part: u32,
+    /// Where it was then, to tell the bodies of one feature apart.
+    pub at: DVec3,
+    /// Its item number then. While the balloon says that, it says what the
+    /// number is now; other words stay.
+    pub item: u32,
+}
+
+/// A picture on the sheets, as a company's logo.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Picture {
+    pub id: u32,
+    pub name: String,
+    /// A PNG or SVG file.
+    pub data: crate::import::Blob,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -919,21 +951,41 @@ pub fn expand(text: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
     out + rest
 }
 
-/// A sheet format as a file. Without changes to the title block it is what
-/// older versions wrote.
-pub fn format_to_json(s: &Sheet) -> String {
+/// The pictures some items show.
+fn shown_in<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<u32> {
+    items.filter_map(|i| if let Kind::Picture { image, .. } = &i.kind { Some(*image) } else { None }).collect()
+}
+
+/// A title block from a file.
+pub struct SheetFormat {
+    pub paper: Paper,
+    pub title: Title,
+    pub items: Option<Vec<Item>>,
+    pub pictures: Vec<Picture>,
+}
+
+/// The format of the sheet in front as a file. Without changes to the title
+/// block it is what older versions wrote, and also without pictures.
+pub fn format_to_json(d: &Drawing) -> String {
+    let s = d.sheet();
+    let used = shown_in(s.format.iter().flatten());
+    let pictures: Vec<&Picture> = d.pictures.iter().filter(|p| used.contains(&p.id)).collect();
     match &s.format {
+        Some(f) if !pictures.is_empty() => serde_json::to_string_pretty(&(s.paper, &s.title, f, pictures)),
         Some(f) => serde_json::to_string_pretty(&(s.paper, &s.title, f)),
         None => serde_json::to_string_pretty(&(s.paper, &s.title)),
     }
     .unwrap_or_default()
 }
 
-pub fn format_from_json(s: &str) -> Result<(Paper, Title, Option<Vec<Item>>), String> {
-    if let Ok((paper, title, f)) = serde_json::from_str::<(Paper, Title, Vec<Item>)>(s) {
-        return Ok((paper, title, Some(f)));
+pub fn format_from_json(s: &str) -> Result<SheetFormat, String> {
+    if let Ok((paper, title, f, pictures)) = serde_json::from_str::<(Paper, Title, Vec<Item>, Vec<Picture>)>(s) {
+        return Ok(SheetFormat { paper, title, items: Some(f), pictures });
     }
-    serde_json::from_str::<(Paper, Title)>(s).map(|(p, t)| (p, t, None)).map_err(|e| e.to_string())
+    if let Ok((paper, title, f)) = serde_json::from_str::<(Paper, Title, Vec<Item>)>(s) {
+        return Ok(SheetFormat { paper, title, items: Some(f), pictures: vec![] });
+    }
+    serde_json::from_str::<(Paper, Title)>(s).map(|(paper, title)| SheetFormat { paper, title, items: None, pictures: vec![] }).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -955,6 +1007,9 @@ pub struct Drawing {
     /// Other models its views show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelRef>,
+    /// Those its sheets show, each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
 }
 
 /// What a file holds: the drawing, and the part as it was last.
@@ -971,7 +1026,7 @@ struct Saved {
 
 impl Drawing {
     pub fn new(name: &str) -> Drawing {
-        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, language: String::new(), part_path: None, models: vec![] }
+        Drawing { name: name.into(), sheets: vec![Sheet::new("Sheet1")], active: 0, next_id: 1, decimals: 2, text: 3.0, language: String::new(), part_path: None, models: vec![], pictures: vec![] }
     }
 
     pub fn sheet(&self) -> &Sheet {
@@ -1022,6 +1077,58 @@ impl Drawing {
     pub fn used_models(&mut self) {
         let used: Vec<u32> = self.sheets.iter().flat_map(|s| s.views.iter().map(|v| v.model)).collect();
         self.models.retain(|m| used.contains(&m.id));
+    }
+
+    /// The pictures some sheet shows; the others are let go.
+    pub fn used_pictures(&mut self) {
+        let used = shown_in(self.sheets.iter().flat_map(|s| s.items.iter().chain(s.format.iter().flatten())));
+        self.pictures.retain(|p| used.contains(&p.id));
+    }
+
+    /// A picture for the sheets: the one there is, if it is the same.
+    pub fn add_picture(&mut self, name: &str, data: crate::import::Blob) -> u32 {
+        if let Some(p) = self.pictures.iter().find(|p| p.data == data) {
+            return p.id;
+        }
+        let id = self.new_id();
+        self.pictures.push(Picture { id, name: name.into(), data });
+        id
+    }
+
+    /// The format from a file on the sheet in front, on `paper` (None: the
+    /// file's own). What the title block says of this one drawing (its
+    /// title, number and so on) stays, unless `all` is wanted as it is in
+    /// the file.
+    pub fn take_format(&mut self, f: SheetFormat, paper: Option<Paper>, all: bool) {
+        let images: Vec<(u32, u32)> = f.pictures.into_iter().map(|p| (p.id, self.add_picture(&p.name, p.data))).collect();
+        let items = f.items.map(|list| {
+            list.into_iter()
+                .map(|mut i| {
+                    if let Kind::Picture { image, .. } = &mut i.kind
+                        && let Some(n) = images.iter().find(|n| n.0 == *image)
+                    {
+                        *image = n.1;
+                    }
+                    Item { id: self.new_id(), view: None, ..i }
+                })
+                .collect()
+        });
+        let s = self.sheet_mut();
+        let mut t = f.title;
+        if !all {
+            let own = &s.title;
+            (t.title, t.number, t.revision, t.date, t.material, t.finish) = (own.title.clone(), own.number.clone(), own.revision.clone(), own.date.clone(), own.material.clone(), own.finish.clone());
+            for (new, old) in [(&mut t.company, &own.company), (&mut t.drawn, &own.drawn), (&mut t.checked, &own.checked), (&mut t.approved, &own.approved)] {
+                if !old.is_empty() {
+                    new.clone_from(old);
+                }
+            }
+            t.shown = true;
+        }
+        (s.paper, s.title, s.format) = (f.paper, t, items);
+        if let Some(p) = paper {
+            s.refit(|s| s.paper = p);
+        }
     }
 
     /// A number for a new model.
@@ -1134,11 +1241,38 @@ mod tests {
     #[test]
     fn formats() {
         let mut d = Drawing::new("t");
+        let old = format_from_json(&format_to_json(&d)).unwrap();
+        assert!((old.paper, &old.title, old.items.is_none()) == (d.sheet().paper, &d.sheet().title, true));
         let s = d.sheet_mut();
-        let old = format_to_json(s);
-        assert_eq!(format_from_json(&old).unwrap(), (s.paper, s.title.clone(), None));
         s.format = Some(s.standard_format().into_iter().enumerate().map(|(i, (pos, kind))| Item { id: i as u32 + 9, view: None, pos, kind }).collect());
-        assert!(format_from_json(&format_to_json(s)).unwrap().2 == s.format);
+        assert!(format_from_json(&format_to_json(&d)).unwrap().items == d.sheet().format);
+        // With a logo, on another drawing that has pictures of its own.
+        d.next_id = 100;
+        let logo = d.add_picture("logo.png", crate::import::Blob::pack(b"logo"));
+        assert_eq!(d.add_picture("again.png", crate::import::Blob::pack(b"logo")), logo);
+        d.add_picture("unused.png", crate::import::Blob::pack(b"unused"));
+        let at = d.sheet().paper.size() - DVec2::splat(40.0);
+        d.sheet_mut().format.as_mut().unwrap().push(Item { id: 99, view: None, pos: at, kind: Kind::Picture { image: logo, size: DVec2::splat(20.0) } });
+        (d.sheet_mut().title.company, d.sheet_mut().title.title) = ("ACME".into(), "PLATE".into());
+        let file = format_from_json(&format_to_json(&d)).unwrap();
+        assert_eq!(file.pictures.len(), 1);
+        let mut other = Drawing::new("o");
+        other.next_id = 300;
+        other.add_picture("own.png", crate::import::Blob::pack(b"own"));
+        other.sheet_mut().title.number = "7".into();
+        other.take_format(file, Some(Paper::A2), false);
+        let s = other.sheet();
+        assert_eq!((s.paper, s.title.company.as_str(), s.title.title.as_str(), s.title.number.as_str()), (Paper::A2, "ACME", "", "7"));
+        let i = s.format.iter().flatten().last().unwrap();
+        let Kind::Picture { image, .. } = i.kind else { panic!() };
+        assert_eq!(other.pictures.iter().find(|p| p.id == image).unwrap().name, "logo.png");
+        // As far from its corner as before, but for the wider border.
+        assert!((Paper::A2.size() - i.pos).distance(DVec2::splat(45.0)) < 1e-9, "{}", i.pos);
+        assert!(s.format.iter().flatten().all(|i| i.id >= 300));
+        other.used_pictures();
+        assert_eq!(other.pictures.len(), 1);
+        let s = d.sheet_mut();
+        s.format.as_mut().unwrap().pop();
         // All of it is on the paper, also on other papers.
         for p in Paper::ALL {
             s.refit(|s| s.paper = p);

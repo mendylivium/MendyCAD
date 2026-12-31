@@ -20,6 +20,7 @@ A drawing tells someone else how to make the part. Choose views that show every 
 ## Sheets
 
 - `drawing_sheet {"paper": "A3", "scale": [1, 2], "title_block": {"title": ..., "number": ..., "material": ..., "drawn": ...}}` changes the sheet in front. `"language": "fr-FR"` puts the title block, the headers of tables and the hole callouts of all sheets in that language (a new drawing has the language of the program).
+- `drawing_sheet {"format": "/path/ours.mcfmt"}` puts a saved title block on the sheet, with its logo; the title, number and other fields of this drawing stay. The user makes one with Edit Sheet Format, Picture, and File, Save Sheet Format. New sheets take the title block of the first sheet, so do this first.
 - `drawing_sheet {"new": true, "name": "Sheet2", "paper": "A2"}` adds a sheet and puts it in front; `clear: true` takes its views away.
 - Paper sizes in mm: A4 297 x 210, A3 420 x 297, A2 594 x 420, A1 841 x 594, A0 1189 x 841.
 - The title block takes the lower right corner, about 180 x 60 mm. Tables and balloons need room round the views.

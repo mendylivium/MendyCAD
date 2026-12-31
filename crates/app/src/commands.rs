@@ -1803,7 +1803,7 @@ pub fn apply_preview(cad: &mut Cad, o: PreviewOut) {
 fn shown_lines(cad: &Cad) -> Vec<mendy_kernel::EdgeInfo> {
     let Some((s, n)) = cad.sketch.as_ref().and_then(|s| Some((s, cad.doc.index_of(s.feature)? + 1))) else { return vec![] };
     let lines = mendy_document::sketch_ops::sketch_edges(&cad.doc, &cad.out.frames, n, s.feature, false);
-    lines.into_iter().map(|p| mendy_kernel::EdgeInfo { points: p.clone(), fine: p, solid: usize::MAX, index: usize::MAX }).collect()
+    lines.into_iter().map(|p| mendy_kernel::EdgeInfo { points: p.clone(), fine: p, long: 0.0, solid: usize::MAX, index: usize::MAX }).collect()
 }
 
 /// A sketch was shown or hidden while another is edited: from now on it can,
@@ -2378,7 +2378,7 @@ pub fn flat_dxf(flat: &mendy_kernel::sheet::Flat) -> String {
         for p in &mut prims {
             match p {
                 Prim::Line { pts, .. } => pts.iter_mut().for_each(|q| *q += by),
-                Prim::Text { at, .. } => *at += by,
+                Prim::Text { at, .. } | Prim::Picture { at, .. } => *at += by,
                 Prim::Fill { polys, .. } => polys.iter_mut().flatten().for_each(|q| *q += by),
             }
         }

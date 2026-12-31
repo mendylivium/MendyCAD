@@ -160,17 +160,17 @@ pub fn halves(out: &BuildOutput, f: &Frame, hidden: &[bool], step: Option<f64>) 
     for e in out.edges.iter().filter(|e| e.solid != usize::MAX && shown(e.solid)) {
         if e.points.iter().all(|p| off(*p) == 0.0) {
             let s = if left.contains(&e.solid) { &mut kept } else { &mut rest };
-            s.half.edges.push(EdgeInfo { points: e.points.clone(), fine: vec![], solid: e.solid, index: usize::MAX });
+            s.half.edges.push(EdgeInfo { points: e.points.clone(), fine: vec![], long: 0.0, solid: e.solid, index: usize::MAX });
             continue;
         }
         for (s, sign) in [(&mut kept, -1.0), (&mut rest, 1.0)] {
             for points in sides(&e.points, sign, &off) {
-                s.half.edges.push(EdgeInfo { points, fine: vec![], solid: e.solid, index: usize::MAX });
+                s.half.edges.push(EdgeInfo { points, fine: vec![], long: 0.0, solid: e.solid, index: usize::MAX });
             }
         }
     }
     for (solid, lines) in drawn {
-        kept.half.edges.extend(joined(lines, size * 1e-6).into_iter().map(|points| EdgeInfo { points, fine: vec![], solid, index: usize::MAX }));
+        kept.half.edges.extend(joined(lines, size * 1e-6).into_iter().map(|points| EdgeInfo { points, fine: vec![], long: 0.0, solid, index: usize::MAX }));
     }
     let hatch = step.map_or(vec![], |s| rims.iter().flat_map(|(b, rim)| hatched(*b, rim, s)).map(|(b, l)| (b, l.map(|q| (o + x * q.x + y * q.y).as_vec3()))).collect());
     Halves { kept: kept.half, rest: rest.half, hatch }

@@ -333,7 +333,9 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
             let ids: Vec<&str> = cmd.inputs.iter().filter(|i| !i.group()).map(|i| i.id.as_str()).collect();
             format!("{k} is not one of its inputs: {}.", ids.join(", "))
         })?;
-        values.insert(k.clone(), checked(cad, i, v)?);
+        // A point the feature goes through is a place, not a port of what it
+        // made there itself.
+        values.insert(k.clone(), super::feature::as_open(feature, || checked(cad, i, v))?);
     }
     if let Some(i) = cmd.inputs.iter().find(|i| i.picked() && i.shown(&values) && i.min.is_some_and(|m| values.get(&i.id).and_then(Value::as_array).map_or(0, Vec::len) < m as usize)) {
         return Err(format!("Give {}: {}.", i.id, schema(i)["description"].as_str().unwrap_or_default()));

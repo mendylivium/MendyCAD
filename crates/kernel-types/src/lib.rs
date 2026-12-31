@@ -76,11 +76,16 @@ pub struct EdgeInfo {
     pub points: Vec<DVec3>,
     /// Denser sampling, for recognising the curve.
     pub fine: Vec<DVec3>,
+    /// Its length along the exact curve; 0 where only the points are known.
+    pub long: f64,
     pub solid: usize,
     pub index: usize,
 }
 
 impl EdgeInfo {
+    pub fn length(&self) -> f64 {
+        if self.long > 0.0 { self.long } else { self.fine.windows(2).map(|w| w[0].distance(w[1])).sum() }
+    }
     pub fn edge_ref(&self) -> EdgeRef {
         let a = self.points[0];
         let b = *self.points.last().unwrap();
@@ -99,6 +104,19 @@ pub fn set_image_quality(q: u8) {
 
 pub fn image_quality() -> u8 {
     QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How finely large models are meshed: 0 coarser than the Image Quality,
+/// 1 as the Image Quality says, 2 coarser still.
+static LARGE_QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set the quality of large models: those built from now on are meshed with it.
+pub fn set_large_quality(q: u8) {
+    LARGE_QUALITY.store(q.min(2), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn large_quality() -> u8 {
+    LARGE_QUALITY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How many built steps are kept to rebuild from: 0 few (less memory), 1

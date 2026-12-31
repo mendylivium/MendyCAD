@@ -3297,12 +3297,12 @@ fn pick_model(n: usize) -> mendy_kernel::BuildOutput {
     tri(&mut m, [Vec3::new(30., -8., 12.), Vec3::new(50., -8., 12.), Vec3::new(40., 8., 12.)], usize::MAX);
     let mut edges = vec![];
     for j in 1..n / 2 {
-        edges.push(mendy_kernel::EdgeInfo { points: (0..=n).map(|i| ball(i, j).as_dvec3()).collect(), fine: vec![], solid: 0, index: edges.len() });
+        edges.push(mendy_kernel::EdgeInfo { points: (0..=n).map(|i| ball(i, j).as_dvec3()).collect(), fine: vec![], long: 0.0, solid: 0, index: edges.len() });
     }
     for k in 0..8 {
         let s = |b: usize| if k & b == 0 { -5. } else { 5. };
         let p = c.as_dvec3() + DVec3::new(s(1), s(2), s(4));
-        edges.push(mendy_kernel::EdgeInfo { points: vec![p, p + DVec3::new(0., 0., -2. * s(4))], fine: vec![], solid: 0, index: edges.len() });
+        edges.push(mendy_kernel::EdgeInfo { points: vec![p, p + DVec3::new(0., 0., -2. * s(4))], fine: vec![], long: 0.0, solid: 0, index: edges.len() });
     }
     mendy_kernel::BuildOutput { mesh: m, edges, bbox: Some((DVec3::splat(-25.), DVec3::new(50., 25., 35.))), ..Default::default() }
 }

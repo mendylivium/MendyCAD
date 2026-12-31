@@ -1,5 +1,6 @@
 //! Mendy CAD document model — pure data and math, no rendering, no kernel.
 
+pub mod art;
 pub mod assembly;
 pub mod config;
 pub mod define;

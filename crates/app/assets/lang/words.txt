@@ -562,6 +562,7 @@ Sketch line width|Espessura das linhas do esboço|Grosor de líneas de croquis|S
 Brightness|Brilho|Brillo|Helligkeit|Luminosité|亮度|明るさ|Яркость|Luminosità|밝기
 Shininess|Reflexo|Reflejo|Glanz|Brillance|光泽度|光沢|Блеск|Lucentezza|광택
 Image quality|Qualidade da imagem|Calidad de imagen|Bildqualität|Qualité d'image|图像品质|イメージ品質|Качество изображения|Qualità immagine|이미지 품질
+Large model quality|Qualidade de modelos grandes|Calidad de modelos grandes|Qualität großer Modelle|Qualité des grands modèles|大型模型品质|大規模モデルの品質|Качество больших моделей|Qualità modelli grandi|대형 모델 품질
 Frame rate limit|Limite de quadros|Límite de fotogramas|Bildratenbegrenzung|Limite d'images par seconde|帧率限制|フレームレート制限|Ограничение частоты кадров|Limite fotogrammi|프레임 속도 제한
 While the view turns|Enquanto a vista gira|Mientras gira la vista|Beim Drehen der Ansicht|Pendant la rotation de la vue|视图旋转时|ビュー回転中|При вращении вида|Durante la rotazione della vista|뷰 회전 중
 Rebuild cache|Cache de reconstrução|Caché de reconstrucción|Neuaufbau-Cache|Cache de reconstruction|重建缓存|再構築キャッシュ|Кэш перестроения|Cache di ricostruzione|재생성 캐시
@@ -921,3 +922,8 @@ All components|Todos os componentes|Todos los componentes|Alle Komponenten|Tous 
 Show the plan (DXF)|Mostrar a planta (DXF)|Mostrar el plano (DXF)|Grundriss anzeigen (DXF)|Afficher le plan (DXF)|显示平面图 (DXF)|平面図を表示 (DXF)|Показать план (DXF)|Mostra la pianta (DXF)|평면도 표시 (DXF)
 Plan|Planta|Plano|Grundriss|Plan|平面图|平面図|План|Pianta|평면도
 Align axes|Alinhar eixos|Alinear ejes|Achsen ausrichten|Aligner les axes|对齐轴|軸を整列|Выровнять оси|Allinea assi|축 정렬
+Picture|Imagem|Imagen|Bild|Image|图片|画像|Изображение|Immagine|그림
+Use This Title Block|Usar este bloco de título|Usar este cajetín|Dieses Schriftfeld verwenden|Utiliser ce cartouche|应用标题栏|このタイトル ブロックを使用|Использовать эту основную надпись|Usa questo cartiglio|제목 블록 사용
+On all sheets|Em todas as folhas|En todas las hojas|Auf allen Blättern|Sur toutes les feuilles|用于所有图纸|すべてのシートに|На всех листах|Su tutti i fogli|모든 시트에
+For new drawings|Para novos desenhos|Para dibujos nuevos|Für neue Zeichnungen|Pour les nouvelles mises en plan|用于新工程图|新しい図面に|Для новых чертежей|Per i nuovi disegni|새 도면에
+New drawings: the standard one|Novos desenhos: o padrão|Dibujos nuevos: el estándar|Neue Zeichnungen: das normale|Nouvelles mises en plan : le standard|新工程图：标准标题栏|新しい図面: 標準|Новые чертежи: стандартная|Nuovi disegni: quello standard|새 도면: 표준

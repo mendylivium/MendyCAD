@@ -47,6 +47,10 @@ pub(super) fn buttons(ui: &mut egui::Ui, dwg: &mut Dwg) {
             dwg.set_tool(if again { Tool::Select } else { t });
         }
     }
+    if own_button(ui, Icon::Decal, "Picture", "A logo from a PNG, JPEG or SVG file. It is kept in the drawing and in the saved sheet format.") {
+        dwg.set_tool(Tool::Select);
+        platform::open(platform::Pick::Logo);
+    }
     ui.separator();
     egui::ComboBox::from_id_salt("format_style").selected_text(dwg.style.label()).show_ui(ui, |ui| {
         for s in LineStyle::ALL {
@@ -67,6 +71,17 @@ pub(super) fn buttons(ui: &mut egui::Ui, dwg: &mut Dwg) {
     }
 }
 
+/// A button like those of the tools, with a picture of its own.
+fn own_button(ui: &mut egui::Ui, icon: Icon, name: &str, tip: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(68.0, 66.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect(r, 3.0, Color32::from_rgb(229, 241, 251), Stroke::new(1.0, Color32::from_rgb(160, 200, 235)), egui::StrokeKind::Inside);
+    }
+    paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, r.top() + 18.0), vec2(24.0, 24.0)), icon, true);
+    ui.painter().text(pos2(r.center().x, r.top() + 34.0), egui::Align2::CENTER_TOP, name, egui::FontId::proportional(10.5), Color32::from_rgb(30, 30, 30));
+    resp.on_hover_text(tip).clicked()
+}
+
 fn check(p: &egui::Painter, c: Pos2) {
     p.add(egui::Shape::line(vec![c + vec2(-10.0, 0.0), c + vec2(-3.0, 8.0), c + vec2(11.0, -9.0)], Stroke::new(4.0, Color32::from_rgb(30, 150, 60))));
 }
@@ -83,7 +98,7 @@ pub(super) fn corner(ui: &mut egui::Ui, dwg: &mut Dwg, area: egui::Rect) {
 }
 
 /// PropertyManager with nothing chosen.
-pub(super) fn properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
+pub(super) fn properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
     let mut reset = false;
     let s = dwg.d.sheet_mut();
     group_opt(ui, "Sheet Format", |ui| {
@@ -99,6 +114,34 @@ pub(super) fn properties(ui: &mut egui::Ui, dwg: &mut Dwg) {
         reset = ui.button("Back to the standard one").clicked();
     });
     title_fields(ui, s);
+    let mut all = false;
+    group_opt(ui, "Use This Title Block", |ui| {
+        all = ui.add_enabled(dwg.d.sheets.len() > 1, egui::Button::new("On all sheets")).on_hover_text("The other sheets of this drawing get the same lines, texts and pictures").clicked();
+        if let Some(there) = pictures::has_default() {
+            if ui.button("For new drawings").on_hover_text("New drawings begin with it, on any size of paper: with its pictures, company and notes, but not the title and number of this one").clicked() {
+                cad.set_status(match pictures::keep_default(&dwg.d) {
+                    Ok(()) => "New drawings begin with this title block.".into(),
+                    Err(e) => format!("Save failed: {e}"),
+                });
+            }
+            if there && ui.button("New drawings: the standard one").clicked() {
+                pictures::forget_default();
+                cad.set_status("New drawings begin with the standard title block.");
+            }
+        }
+    });
+    if all {
+        let front = dwg.d.sheet().clone();
+        for s in &mut dwg.d.sheets {
+            let paper = s.paper;
+            (s.paper, s.format) = (front.paper, front.format.clone());
+            let (size, own) = (&front.title, &mut s.title);
+            (own.border, own.zones, own.margin, own.shown) = (size.border, size.zones, size.margin, true);
+            s.refit(|s| s.paper = paper);
+        }
+        cad.set_status(format!("The title block is on all {} sheets.", dwg.d.sheets.len()));
+    }
+    let s = dwg.d.sheet_mut();
     if reset {
         s.title.margin = None;
         s.title.border = true;
@@ -122,6 +165,7 @@ pub(super) fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, i
         }
         _ => None,
     };
+    let named = if let Kind::Picture { image, .. } = &i.kind { dwg.d.pictures.iter().find(|p| p.id == *image).map(|p| p.name.clone()) } else { None };
     let (standard, focus) = (dwg.d.text, std::mem::take(&mut dwg.focus));
     let Some(it) = dwg.d.sheet_mut().item_mut(i.id) else { return };
     match &mut it.kind {
@@ -170,6 +214,19 @@ pub(super) fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, i
                 ui.label(egui::RichText::new("Wider text is made smaller. 0: never.").weak());
             });
         }
+        Kind::Picture { size, .. } => group_opt(ui, "Picture", |ui| {
+            if let Some(n) = &named {
+                ui.label(egui::RichText::new(n).weak());
+            }
+            let (was, mut now) = (*size, *size);
+            mm_field(ui, "Width", &mut now.x, 0.5);
+            mm_field(ui, "Height", &mut now.y, 0.5);
+            // Its proportions stay.
+            let k = if now.x != was.x { now.x / was.x } else { now.y / was.y };
+            if k != 1.0 && k.is_finite() && k > 0.0 {
+                *size = was * k;
+            }
+        }),
         Kind::Line { style, .. } => group_opt(ui, "Line", |ui| pick(ui, "format_line", style, &LineStyle::ALL.map(|s| (s, s.label().to_string())))),
         _ => {}
     }
@@ -232,6 +289,7 @@ fn many(ui: &mut egui::Ui, dwg: &mut Dwg) {
 fn points(i: &Item) -> Vec<DVec2> {
     match &i.kind {
         Kind::Line { pts, .. } if pts.len() < 20 => pts.iter().map(|p| i.pos + *p).collect(),
+        Kind::Picture { size, .. } => vec![i.pos, i.pos + DVec2::X * size.x, i.pos + *size, i.pos + DVec2::Y * size.y],
         _ => vec![],
     }
 }
@@ -247,6 +305,16 @@ pub(super) fn point_at(dwg: &Dwg, q: DVec2) -> Option<(u32, usize)> {
 pub(super) fn move_point(dwg: &mut Dwg, id: u32, n: usize, q: DVec2) {
     let mut q = snap(dwg, q, Some(id));
     let Some(i) = dwg.d.sheet_mut().item_mut(id) else { return };
+    if let Kind::Picture { size, .. } = &mut i.kind {
+        // The corner across from it stays, and so do its proportions.
+        let corner = |k: usize| i.pos + DVec2::new(if k == 1 || k == 2 { size.x } else { 0.0 }, if k >= 2 { size.y } else { 0.0 });
+        let still = corner((n + 2) % 4);
+        let k = ((q - still).abs() / *size).max_element().max(1.0 / size.min_element().max(1e-6));
+        let new = *size * k;
+        i.pos = DVec2::new(if n == 0 || n == 3 { still.x - new.x } else { still.x }, if n < 2 { still.y - new.y } else { still.y });
+        *size = new;
+        return;
+    }
     let Kind::Line { pts, .. } = &mut i.kind else { return };
     if pts.len() == 2 {
         let other = i.pos + pts[1 - n];

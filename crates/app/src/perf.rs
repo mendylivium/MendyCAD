@@ -290,6 +290,10 @@ mod tests {
         assert_eq!(crate::prefs::read(r#"{"zoom_speed": 2}"#).profile, AUTOMATIC);
         // Chosen since: as chosen.
         assert_eq!(crate::prefs::read(r#"{"profile": 1, "antialias": false}"#).profile, LOW);
+        // The quality of large models is apart from the profiles.
+        let p = crate::prefs::read(r#"{"large_quality": 2}"#);
+        assert_eq!((p.profile, p.large_quality), (AUTOMATIC, 2));
+        assert_eq!(crate::prefs::read(r#"{"large_quality": 7}"#).large_quality, 0);
     }
 
     #[test]

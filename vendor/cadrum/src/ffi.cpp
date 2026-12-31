@@ -95,6 +95,7 @@
 // --- Mesh, classification, mass / surface properties ---
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <IMeshTools_Parameters.hxx>
+#include <Poly_TriangulationParameters.hxx>
 #include <BRepMesh_Context.hxx>
 #include <BRepMesh_DefaultRangeSplitter.hxx>
 #include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
@@ -114,6 +115,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_CompCurve.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <Extrema_ExtPC.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -1020,6 +1022,35 @@ void drop_stale(const TopoDS_Shape& shape) {
     }
 }
 
+// Mendy CAD: what the triangles of a face were made with is noted on them (as
+// their angle, and as their least size the deflection that was asked for,
+// below zero where it is not relative). BRepMesh alone keeps triangles that
+// are finer than asked: a body to be shown coarser would stay as it is.
+static double asked(double linear, bool relative) {
+    return relative ? linear : -linear;
+}
+
+static bool made_otherwise(const TopoDS_Shape& shape, double linear, double angular, bool relative) {
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation)& t = BRep_Tool::Triangulation(TopoDS::Face(x.Current()), loc);
+        if (t.IsNull() || t->Parameters().IsNull()) continue;
+        if (t->Parameters()->Angle() != angular || t->Parameters()->MinSize() != asked(linear, relative)) return true;
+    }
+    return false;
+}
+
+static void note_made(const TopoDS_Shape& shape, double linear, double angular, bool relative) {
+    Handle(Poly_TriangulationParameters) how;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        TopLoc_Location loc;
+        const Handle(Poly_Triangulation)& t = BRep_Tool::Triangulation(TopoDS::Face(x.Current()), loc);
+        if (t.IsNull()) continue;
+        if (how.IsNull()) how = new Poly_TriangulationParameters(-1.0, angular, asked(linear, relative));
+        t->Parameters(how);
+    }
+}
+
 // keep: 0 meshes afresh and drops the triangulation after (exports get the
 // same mesh whatever was shown); 1 keeps it on the faces, so that faces a
 // later body shares (a boolean leaves the faces it does not touch as they
@@ -1048,7 +1079,7 @@ MeshData mesh_faces(const std::vector<TopoDS_Face>& faces, double linear, double
 static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angular, bool relative, uint8_t keep) {
     MeshData result;
     result.success = false;
-    if (keep != 1) BRepTools::Clean(shape);
+    if (keep != 1 || made_otherwise(shape, linear, angular, relative)) BRepTools::Clean(shape);
     else drop_stale(shape);
 
     // BRepMesh_IncrementalMesh(shape, linDeflection, isRelative, angDeflection, isInParallel)
@@ -1060,6 +1091,8 @@ static MeshData mesh_compound(TopoDS_Compound shape, double linear, double angul
     if (!mesh_all(shape, linear, angular, relative, parallel)) {
         return result;
     }
+
+    note_made(shape, linear, angular, relative);
 
     uint32_t global_vertex_offset = 0;
 
@@ -1613,6 +1646,16 @@ void edge_tangents(const TopoDS_Edge& edge,
 
 double precision_confusion() {
     return Precision::Confusion();
+}
+
+double edge_length(const TopoDS_Edge& edge) {
+    return guarded_or<double>(-1.0, [&]() -> double {
+    try {
+        return GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(edge), 1e-7);
+    } catch (const Standard_Failure&) {
+        return -1.0;
+    }
+    });
 }
 
 bool edge_project_point(const TopoDS_Edge& edge,

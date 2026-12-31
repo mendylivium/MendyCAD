@@ -959,3 +959,64 @@ fn where_two_tubes_of_one_size_cross() {
         assert!(large.cos().count() <= 6, "{size} {round}: {} edges", large.cos().count());
     }
 }
+
+/// A rib with a round top over a bend, set on it at a slant: the sides of the
+/// rib are lower at the bend than the ball touches, so that it goes from the
+/// side of the rib to its top on one hand before it goes from the flange to the
+/// bend on the other. Begun at any edge of its foot; also as a hollow, where
+/// as much is taken off as is filled in here.
+#[test]
+fn from_face_to_face_on_one_side_first() {
+    let p = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+    let (turn, depth, half, r) = (120f64.to_radians(), 10.0, 5.0, 3.0);
+    let (last, ahead) = (p(turn.sin(), -turn.cos(), 0.0), p(turn.cos(), turn.sin(), 0.0));
+    let middle = p((turn / 2.0).sin(), -(turn / 2.0).cos(), 0.0);
+    let line = |a: DVec3, b: DVec3| Edge::line(a, b).unwrap();
+    // The room inside of a bent sheet whose inner radius is so large.
+    let room = |rho: f64, high: f64, big: f64| {
+        let z = DVec3::Z * high;
+        let (a, m, b) = (-DVec3::Y * rho - z, middle * rho - z, last * rho - z);
+        let (x, v) = (-DVec3::X * big, ahead * big);
+        Solid::extrude(&[line(a + x, a), Edge::arc_3pts(a, m, b).unwrap(), line(b, b + v), line(b + v, a + x)], z * 2.0).unwrap()
+    };
+    let sharp = p(r * (turn / 2.0).tan(), -r, 0.0);
+    let l = depth / (turn / 2.0).sin();
+    let (from, to) = (sharp - DVec3::X * l, sharp + ahead * l);
+    let g = (to - from).normalize();
+    let up = { let n = p(-g.y, g.x, 0.0); if n.dot(from - sharp) < 0.0 { -n } else { n } };
+    let beam = {
+        let (o, z, d) = (from - g * 40.0, DVec3::Z * half, up * 40.0);
+        Solid::extrude(&[line(o - z - d, o + z - d), line(o + z - d, o + z - up * half), Edge::arc_3pts(o + z - up * half, o, o - z - up * half).unwrap(), line(o - z - up * half, o - z - d)], g * 120.0).unwrap()
+    };
+    let b = |s: &Solid| Boolean::<Solid>::from(s);
+    let one = |v: Boolean<Solid>| { let mut v = v.build_vec().unwrap(); assert_eq!(v.len(), 1); v.remove(0) };
+    let inside = room(r, 12.0, 60.0);
+    // The hollow, less the rib; and what is around it, with the rib.
+    let hollow = one(b(&inside) - b(&beam));
+    let block = one(b(&Solid::cube(p(-80.0, -30.0, -20.0), p(60.0, 90.0, 20.0))) - b(&hollow));
+    let foot = |s: &Solid| -> Vec<Edge> {
+        let on = |q: DVec3| {
+            let high = if q.x < 0.0 { r + q.y } else if last.x * q.y - last.y * q.x < 0.0 { r - q.truncate().length() } else { r - q.dot(last) };
+            let d = (from - q).dot(up);
+            let off = if d < half { q.z.hypot(half - d) - half } else { q.z.abs() - half };
+            high.abs() < 1e-4 && off.abs() < 1e-4
+        };
+        s.iter_edge().filter(|e| { let v = e.approximation_segments(Tessellation::default()); v.iter().all(|q| on(*q)) && (v.len() > 2 || on((v[0] + v[1]) * 0.5)) }).map(|e| e.share()).collect()
+    };
+    for (s, sign) in [(&block, 1.0), (&hollow, -1.0)] {
+        let edges = foot(s);
+        assert!(edges.len() >= 6, "{}", edges.len());
+        for r in [0.3, 0.6, 1.0, 1.2] {
+            // About a fifth of its square, all along the foot.
+            let made = s.fillet_edges(r, &edges).unwrap();
+            assert!(boolean::valid(made.body()).is_ok());
+            let v = sign * (made.volume() - s.volume());
+            assert!((v / (r * r) - 6.5).abs() < 0.2, "{sign} {r}: {v}");
+        }
+        let all = s.fillet_edges(1.0, &edges).unwrap().volume();
+        for e in &edges {
+            let x = s.fillet_edges(1.0, [e]).unwrap().volume();
+            assert!((x - all).abs() < 1e-3, "{sign}: {x} {all}");
+        }
+    }
+}

@@ -53,7 +53,19 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         Some(l) => Some(code_of(l)?),
         None => None,
     };
+    let format = match a["format"].as_str() {
+        Some(f) => {
+            let ok = std::path::Path::new(f).extension().and_then(|e| e.to_str()).is_some_and(|e| files::FORMATS.iter().any(|x| x.eq_ignore_ascii_case(e)));
+            if !ok {
+                return Err(format!("format {f}: the path of a saved sheet format (.{}).", FORMAT_EXT));
+            }
+            let text = std::fs::read_to_string(f).map_err(|e| format!("format {f}: {e}"))?;
+            Some(format_from_json(&text).map_err(|e| format!("format {f}: {e}"))?)
+        }
+        None => None,
+    };
     with_dwg(cad, |dwg, _| {
+        let was = (dwg.d.active, dwg.d.sheet().paper);
         if let Some(l) = language {
             dwg.d.language = l;
         }
@@ -64,6 +76,7 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
             s.paper = first.paper;
             s.third_angle = first.third_angle;
             s.title = first.title.clone();
+            s.format = first.format.clone();
             s.scale = first.scale;
             dwg.d.sheets.push(s);
             dwg.d.active = dwg.d.sheets.len() - 1;
@@ -73,9 +86,13 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
                 None => dwg.d.sheet_mut().name = n.into(),
             }
         }
+        if let Some(f) = format {
+            let now = dwg.d.sheet().paper;
+            dwg.d.take_format(f, Some(now), false);
+        }
         let s = dwg.d.sheet_mut();
         if let Some(p) = paper {
-            s.paper = p;
+            s.refit(|s| s.paper = p);
         }
         if let Some(k) = scale {
             s.scale = k;
@@ -90,6 +107,8 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
                 *field = v.into();
             }
         }
+        // Another sheet or paper: all of it is seen.
+        dwg.fit |= was != (dwg.d.active, dwg.d.sheet().paper);
         let s = dwg.d.sheet();
         Ok(serde_json::json!({ "language": if dwg.d.language.is_empty() { "en-US" } else { &dwg.d.language }, "sheet": s.name, "sheets": dwg.d.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), "paper": s.paper.label(), "size_mm": [s.paper.size().x, s.paper.size().y], "scale": [s.scale.0, s.scale.1] }))
     })
@@ -307,7 +326,7 @@ pub fn restandard(cad: &mut Cad, p: &str) -> Result<(), String> {
             return Ok(());
         }
         let s = dwg.d.sheet_mut();
-        s.paper = p;
+        s.refit(|s| s.paper = p);
         s.views.clear();
         s.items.retain(|i| i.view.is_none() && !matches!(i.kind, Kind::Balloon { .. }));
         standard_views(dwg, cad, true);

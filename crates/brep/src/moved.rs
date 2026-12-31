@@ -2007,6 +2007,15 @@ pub fn leant(b: &Body, to: &[To]) -> Res<Made> {
             (m, f.normal(m), if f.flip { s.sd(m) } else { -s.sd(m) }, (p[1] - p[0]).cross(p[2] - p[0]).length() * 0.5)
         }).collect::<Vec<_>>()
     }).collect();
+    // (A round face moved aside goes in on one side and out on the other: its
+    // edges and a few points of it may all be on the one. A little more than
+    // those told is not worth other walls.)
+    let all = steps.iter().fold([0f64; 2], |m, (_, _, d, _)| [m[0].max(-d), m[1].max(*d)]);
+    for (m, a) in most.iter_mut().zip(all) {
+        if a > *m * 1.5 {
+            *m = a;
+        }
+    }
     let (want, swept) = steps.iter().fold((0.0, 0.0), |(w, s), (_, _, d, a)| (w + d * a, s + d.abs() * a));
     const K: usize = 5;
     // (Some hundreds of them tell it well enough: each asks where five points

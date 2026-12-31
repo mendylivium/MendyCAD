@@ -683,6 +683,12 @@ pub fn blend(b: &Body, cuts: &[(E, Cut)]) -> Res<crate::boolean::Made> {
     if all.iter().all(|x| matches!(x.1, Cut::Round(..))) && let Some(m) = before_the_small(b, &all, true) {
         return Ok(m);
     }
+    if let Some(way) = rolled(b, &all)
+        && let Ok(m) = blend_with(b, &all, &[], 1e-5, &mut 0, Some(&way))
+        && crate::boolean::valid(&m.body).is_ok()
+    {
+        return in_one(b, attached(b, only_there(b, m, &all)), &all).map(faded).map(joined);
+    }
     if let Some(m) = in_turn(b, &all) {
         return in_one(b, attached(b, only_there(b, m, &all)), &all).map(faded).map(joined);
     }
@@ -1667,6 +1673,334 @@ fn size(c: &Cut) -> f64 {
 /// `ends`: where they end although their edge goes on smoothly, or the wall
 /// they run out on there.
 fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64, left: &mut usize) -> Res<crate::boolean::Made> {
+    blend_with(b, all, ends, least, left, None)
+}
+
+/// What the ball does where it goes from one face onto the next on one side
+/// before it does on the other: between two faces that share no edge there.
+struct Rolled {
+    /// Up to where along these edges the ball is between their own faces.
+    until: HashMap<*const Edg, [Option<f64>; 2]>,
+    /// Edges by which it never is.
+    never: HashSet<*const Edg>,
+    /// Its way in between.
+    tools: Vec<(bool, Body)>,
+}
+
+/// A pair of surfaces the ball rolls between, along where they meet.
+struct Pair {
+    s: Seam,
+    simple: bool,
+}
+
+/// Follow the ball at the ends of the edges where it leaves the face on one
+/// side, smoothly, sooner than the one on the other. `None` if that is nowhere
+/// so (all is as it should be), or it cannot be followed.
+fn rolled(b: &Body, all: &[(E, Cut)]) -> Option<Rolled> {
+    let uses = b.uses();
+    let mut seams: Vec<(Pair, f64)> = vec![];
+    for (e, c) in all {
+        let Cut::Round(x, y) = *c else { return None };
+        if x != y {
+            return None;
+        }
+        if let Some(mut s) = seam(b, &uses, e) {
+            for i in 0..2 {
+                s.s[i] = s.f[i].s.longer(12.0 * x);
+            }
+            let on = [0.0, 0.3, 0.6, 1.0].iter().all(|k| { let p = s.e.c.p(s.e.a + (s.e.b - s.e.a) * k); s.s.iter().all(|f| f.sd(p).abs() < 2e-6) });
+            let simple = matches!(s.e.c, Curve::Line { .. } | Curve::Circle { .. }) && on;
+            seams.push((Pair { s, simple }, x));
+        }
+    }
+    fn along(p: &Pair, r: f64) -> Along<'_> {
+        Along { s: &p.s, cut: Cut::Round(r, r), simple: p.simple, square: None }
+    }
+    let side = |f: &F, p: DVec3| f.trim().has(f, p, 1e-6);
+    // Those that go on smoothly at an end, where the ball does not come to
+    // the ends of both faces at once.
+    let goes_on = |i: usize, k: usize| {
+        let s = &seams[i].0.s;
+        let v = &s.e.v[k];
+        let out = s.e.c.tangent(if k == 0 { s.e.a } else { s.e.b }) * if k == 0 { -1.0 } else { 1.0 };
+        seams.iter().enumerate().any(|(j, (o, _))| j != i && o.s.convex == s.convex && !o.s.e.closed() && (0..2).any(|q| Arc::ptr_eq(&o.s.e.v[q], v) && (o.s.e.c.tangent(if q == 0 { o.s.e.a } else { o.s.e.b }) * if q == 0 { 1.0 } else { -1.0 }).dot(out) > 0.999))
+    };
+    let mut early = vec![];
+    for i in 0..seams.len() {
+        let (p, r) = &seams[i];
+        if p.s.e.closed() {
+            continue;
+        }
+        for k in 0..2 {
+            if !goes_on(i, k) {
+                continue;
+            }
+            let x = along(p, *r).section(if k == 0 { p.s.e.a } else { p.s.e.b })?;
+            // (By how much the ball would be off the face it is really at there.
+            // Where that is next to nothing its band is better left whole.)
+            let off = |q: usize| -> bool {
+                let (f, p) = (&p.s.f[q], x.p[q]);
+                side(f, p) == Side::Out
+                    && f.cos()
+                        .map(|c| &c.e)
+                        .min_by(|a, b| a.near(p).1.total_cmp(&b.near(p).1))
+                        .and_then(|e| uses.get(&Arc::as_ptr(e))?.iter().map(|u| &b.faces[u.0]).find(|g| !Arc::ptr_eq(g, f)))
+                        .is_some_and(|g| g.s.sd(p).abs() > 2e-5)
+            };
+            if (0..2).any(off) {
+                early.push((i, k));
+            }
+        }
+    }
+    if early.is_empty() {
+        return None;
+    }
+    // Where along each the ball touches its own two faces.
+    let good: Vec<Vec<f64>> = seams
+        .iter()
+        .map(|(p, r)| {
+            let (e, a) = (&p.s.e, along(p, *r));
+            (0..=32).map(|k| e.a + (e.b - e.a) * k as f64 / 32.0).filter(|t| a.section(*t).is_some_and(|x| (0..2).all(|q| side(&p.s.f[q], x.p[q]) != Side::Out))).collect()
+        })
+        .collect();
+    let mut out = Rolled { until: HashMap::default(), never: HashSet::default(), tools: vec![] };
+    for (i, k) in early {
+        let key = Arc::as_ptr(&seams[i].0.s.e);
+        if good[i].is_empty() || out.until.get(&key).is_some_and(|x| x[k].is_some()) {
+            continue;
+        }
+        let r = seams[i].1;
+        let from = if k == 0 { good[i][0] } else { *good[i].last()? };
+        // (An edge may end where neither of its ends is near: only what is
+        // near this one.)
+        let Some(way) = follow(b, &uses, &seams, &good, i, k == 1, from, r) else { continue };
+        // Those between the two it does not come to: each hangs on the last by
+        // its end.
+        let (mut last, mut v) = (i, seams[i].0.s.e.v[k].clone());
+        let there = &seams[way.lands.0].0.s.e.v[way.lands.1];
+        let mut passed = vec![];
+        while !Arc::ptr_eq(&v, there) {
+            let (j, e) = seams.iter().enumerate().map(|(j, x)| (j, &x.0.s.e)).find(|(j, e)| *j != last && !e.closed() && seams[*j].0.s.convex == seams[i].0.s.convex && e.v.iter().any(|w| Arc::ptr_eq(w, &v)))?;
+            if passed.len() > 8 || good[j].len() > 2 {
+                return None;
+            }
+            passed.push(Arc::as_ptr(e));
+            v = if Arc::ptr_eq(&e.v[0], &v) { e.v[1].clone() } else { e.v[0].clone() };
+            last = j;
+        }
+        out.never.extend(passed);
+        out.until.entry(key).or_default()[k] = Some(way.leaves);
+        out.until.entry(Arc::as_ptr(&seams[way.lands.0].0.s.e)).or_default()[way.lands.1] = Some(way.lands.2);
+        for (p, lo, hi) in &way.pairs {
+            out.tools.push((p.s.convex, tool(&along(p, r), *lo, *hi, false)?));
+        }
+    }
+    // What is left of one may be no more than a hair.
+    for (p, _) in &seams {
+        let e = &p.s.e;
+        if let Some(x) = out.until.get(&Arc::as_ptr(e))
+            && (x[1].unwrap_or(e.b) - x[0].unwrap_or(e.a)) * e.c.eval(e.a)[1].length() < 1e-5
+        {
+            out.never.insert(Arc::as_ptr(e));
+        }
+    }
+    // (From each right to the next: that needs nothing new.)
+    (!out.tools.is_empty() || !out.never.is_empty()).then_some(out)
+}
+
+struct Way {
+    leaves: f64,
+    pairs: Vec<(Pair, f64, f64)>,
+    /// The edge it comes to, at which end of it, and where.
+    lands: (usize, usize, f64),
+}
+
+/// The ball from a place where it touches both faces of an edge on past its
+/// end (forward along it or back), to where it does so at another edge.
+#[allow(clippy::too_many_arguments)]
+fn follow(b: &Body, uses: &Uses, seams: &[(Pair, f64)], good: &[Vec<f64>], i: usize, fwd: bool, from: f64, r: f64) -> Option<Way> {
+    let cut = Cut::Round(r, r);
+    let side = |f: &F, p: DVec3| f.trim().has(f, p, 1e-6);
+    let of = |p: &Pair| Pair { s: p.s.clone(), simple: p.simple };
+    // Where along a pair the ball's centre is there.
+    let place = |a: &Along, c: DVec3, mut t: f64| -> Option<f64> {
+        for _ in 0..40 {
+            let x = a.section(t)?;
+            let h = 1e-4 * r / a.s.e.c.eval(t.clamp(a.s.e.a, a.s.e.b))[1].length();
+            let y = a.section(t + h)?;
+            let v = y.c - x.c;
+            if v.length() < 1e-12 {
+                return None;
+            }
+            let by = (c - x.c).dot(v) / v.length_squared();
+            t += h * by.clamp(-1e4, 1e4);
+            if (h * by).abs() < 1e-12 * (1.0 + t.abs()) {
+                break;
+            }
+        }
+        (a.section(t)?.c.distance(c) < 1e-6).then_some(t)
+    };
+    let mut now = of(&seams[i].0);
+    let mut faces = now.s.f.clone();
+    let mut forward = fwd;
+    let mut t = from;
+    let mut pairs: Vec<(Pair, f64, f64)> = vec![];
+    let mut leaves = None;
+    for _ in 0..16 {
+        let a = Along { s: &now.s, cut, simple: now.simple, square: None };
+        let e = &now.s.e;
+        let speed = e.c.eval(t.clamp(e.a, e.b))[1].length();
+        let step = r / 16.0 / speed * if forward { 1.0 } else { -1.0 };
+        let off = |t: f64, i: usize| -> Option<bool> { Some(side(&faces[i], a.section(t)?.p[i]) == Side::Out) };
+        // On to where it leaves one of them, or both.
+        let start = t;
+        let mut n = 0;
+        let hit = loop {
+            n += 1;
+            if n > 400 {
+                return None;
+            }
+            let x = start + step * n as f64;
+            let gone = [off(x, 0)?, off(x, 1)?];
+            if gone != [false; 2] {
+                break (x - step, x, gone);
+            }
+        };
+        let mut at = [None; 2];
+        for i in (0..2).filter(|i| hit.2[*i]) {
+            let (mut lo, mut hi) = (hit.0, hit.1);
+            for _ in 0..50 {
+                let m = 0.5 * (lo + hi);
+                if off(m, i)? { hi = m } else { lo = m }
+            }
+            // (That is when it is off by a hair: just where it comes over the
+            // edge there, seen along its way.)
+            let p = |t: f64| a.section(t).map(|x| x.p[i]);
+            let (q, way) = (p(hi)?, (p(hit.1)? - p(hit.0)?).normalize_or_zero());
+            let x = faces[i].cos().map(|c| &c.e).min_by(|a, b| a.near(q).1.total_cmp(&b.near(q).1))?;
+            let past = |t: f64| p(t).map(|q| (q - x.c.p(x.near(q).0)).dot(way));
+            let (mut l, mut h) = (hit.0, hi);
+            if past(l)? < 0.0 && past(h)? > 0.0 {
+                for _ in 0..50 {
+                    let m = 0.5 * (l + h);
+                    if past(m)? > 0.0 { h = m } else { l = m }
+                }
+                hi = h;
+            }
+            at[i] = Some(hi);
+        }
+        let first = match at {
+            [Some(x), Some(y)] => if (x < y) == forward { x } else { y },
+            [x, y] => x.or(y)?,
+        };
+        let sec = a.section(first)?;
+        let mut same = true;
+        for i in 0..2 {
+            // (The side test leaves a hair of room.)
+            if !at[i].is_some_and(|x| (x - first).abs() * speed < 1e-4) {
+                continue;
+            }
+            let (x, d) = faces[i].cos().map(|c| (c.e.clone(), c.e.near(sec.p[i]).1)).min_by(|a, b| a.1.total_cmp(&b.1))?;
+            if d > 1e-4 {
+                return None;
+            }
+            let g = uses.get(&Arc::as_ptr(&x))?.iter().map(|u| &b.faces[u.0]).find(|g| !Arc::ptr_eq(g, &faces[i]))?.clone();
+            if g.normal(sec.p[i]).dot(faces[i].normal(sec.p[i])) < 1.0 - 1e-6 {
+                return None;
+            }
+            same &= crate::clean::one(&faces[i], &g);
+            faces[i] = g;
+        }
+        t = first;
+        if same {
+            continue;
+        }
+        // From here on between these two.
+        if leaves.is_none() {
+            leaves = Some(first);
+        } else {
+            let (lo, hi) = if forward { (start, first) } else { (first, start) };
+            if (hi - lo) * speed > 1e-5 {
+                pairs.push((of(&now), lo, hi));
+            }
+        }
+        let real = seams.iter().enumerate().find_map(|(j, (o, q))| {
+            let turned = if (0..2).all(|i| Arc::ptr_eq(&o.s.f[i], &faces[i])) { false } else if (0..2).all(|i| Arc::ptr_eq(&o.s.f[i], &faces[1 - i])) { true } else { return None };
+            if *q != r || o.s.convex != now.s.convex {
+                return None;
+            }
+            let x = place(&Along { s: &o.s, cut, simple: o.simple, square: None }, sec.c, o.s.e.c.nearest(sec.e, o.s.e.a, o.s.e.b))?;
+            Some((j, turned, x))
+        });
+        if let Some((j, turned, x)) = real {
+            let o = &seams[j].0;
+            let on = o.s.e.c.tangent(x.clamp(o.s.e.a, o.s.e.b)).dot(sec.t) > 0.0;
+            forward = on == forward;
+            if !good[j].is_empty() {
+                return Some(Way { leaves: leaves?, pairs, lands: (j, if forward { 0 } else { 1 }, x) });
+            }
+            // One it is never quite at: only its line counts.
+            if turned {
+                faces.swap(0, 1);
+            }
+            now = of(o);
+            t = x;
+            continue;
+        }
+        // Where the two surfaces would meet.
+        let s = [0, 1].map(|i| faces[i].s.longer(12.0 * r));
+        let meet = |mut q: DVec3, d: DVec3| -> Option<DVec3> {
+            for _ in 0..30 {
+                let x = planes(&[s[0].grad(q), s[1].grad(q), d], &[-s[0].sd(q), -s[1].sd(q), 0.0])?;
+                q += x;
+                if x.length() < 1e-12 {
+                    break;
+                }
+            }
+            s.iter().all(|s| s.sd(q).abs() < 1e-9).then_some(q)
+        };
+        let mut d = sec.t * if forward { 1.0 } else { -1.0 };
+        let mut q = meet(sec.e, d)?;
+        if q.distance(sec.c) > 20.0 * r {
+            return None;
+        }
+        let h = r / 8.0;
+        let mut line: Vec<(DVec3, DVec3)> = vec![];
+        for _ in 0..80 {
+            let n = s[0].grad(q).cross(s[1].grad(q)).normalize_or_zero();
+            if n.length() < 0.5 {
+                break;
+            }
+            d = if n.dot(d) < 0.0 { -n } else { n };
+            line.push((q, d));
+            let Some(x) = meet(q + d * h, d) else { break };
+            q = x;
+        }
+        if line.len() < 4 {
+            return None;
+        }
+        if !forward {
+            line.reverse();
+            line.iter_mut().for_each(|x| x.1 = -x.1);
+        }
+        let ts: Vec<f64> = (0..line.len()).map(|i| i as f64 * h).collect();
+        let c = Curve::Spline(Spline::hermite(&ts, &line.iter().map(|x| x.0).collect::<Vec<_>>(), &line.iter().map(|x| x.1).collect::<Vec<_>>()));
+        let last = ts[ts.len() - 1];
+        let e = edge(c, 0.0, last, vert(line[0].0), vert(line[line.len() - 1].0));
+        let next = Pair { s: Seam { e, f: faces.clone(), s, convex: now.s.convex }, simple: false };
+        t = place(&Along { s: &next.s, cut, simple: false, square: None }, sec.c, if forward { 0.0 } else { last })?;
+        // What is filled in must have no gap below it, nor what is taken off
+        // leave any.
+        let bad = if next.s.convex { Side::In } else { Side::Out };
+        if b.at(next.s.e.c.p(t.clamp(0.0, last))) == bad {
+            return None;
+        }
+        now = next;
+    }
+    None
+}
+
+fn blend_with(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64, left: &mut usize, rolled: Option<&Rolled>) -> Res<crate::boolean::Made> {
     let uses = b.uses();
     let mut seams = vec![];
     for (e, c) in all {
@@ -1728,7 +2062,7 @@ fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64
             }
         }
     }
-    let mut tools: Vec<(bool, Body)> = vec![];
+    let mut tools: Vec<(bool, Body)> = rolled.map_or(vec![], |r| r.tools.clone());
     for (s, cut) in &mut seams {
         let big = match *cut {
             Cut::Round(a, b) | Cut::Slope(a, b) => a.max(b),
@@ -1755,8 +2089,13 @@ fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64
         // What it leaves must be on the faces, or past one that ends at a
         // wall: the blend then ends there as well.
         let mut walls: Vec<F> = vec![];
+        if rolled.is_some_and(|r| r.never.contains(&Arc::as_ptr(&s.e))) {
+            continue;
+        }
+        let until = rolled.and_then(|r| r.until.get(&Arc::as_ptr(&s.e)).copied()).unwrap_or_default();
+        let (lo, hi) = (until[0].unwrap_or(s.e.a), until[1].unwrap_or(s.e.b));
         for i in 0..2 {
-            let at = |k: usize| along.section(s.e.a + (s.e.b - s.e.a) * k as f64 / 10.0);
+            let at = |k: usize| along.section(lo + (hi - lo) * k as f64 / 10.0);
             let over: Vec<Result<Vec<F>, ()>> = (1..10).map(|k| at(k).ok_or(()).and_then(|x| runs_over(b, &uses, s, i, &x))).collect();
             if [1, 4, 7].iter().all(|k| over[*k].is_err()) {
                 return Err(fail());
@@ -1780,6 +2119,10 @@ fn blend_but(b: &Body, all: &[(E, Cut)], ends: &[(DVec3, Option<F>)], least: f64
         let mut over: Vec<(DVec3, DVec3, DVec3)> = vec![];
         let mut halves: Vec<(DVec3, DVec3, f64, Option<(Along, usize, F)>)> = vec![];
         for k in 0..2 {
+            if let Some(x) = until[k] {
+                t[k] = x;
+                continue;
+            }
             let v = &s.e.v[k];
             let out = s.e.c.tangent(t[k]) * if k == 0 { -1.0 } else { 1.0 };
             // Others of them from here on. A smooth one: up to it. One at an

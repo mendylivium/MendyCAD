@@ -800,6 +800,7 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
     keep_off.append(&mut tables);
     keep_off.extend(block_box(&sheet));
+    keep_off.extend(sheet.format.iter().flatten().filter(|_| sheet.title.shown).filter_map(|i| if let Kind::Picture { size, .. } = &i.kind { Some((i.pos, i.pos + *size)) } else { None }));
     // And off the other views.
     keep_off.extend(sheet.views.iter().filter(|w| Some(w.id) != chosen).filter_map(|w| Some(layout::bounds(&sheet, w, dwg.views.get(&w.id)?))));
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
@@ -810,7 +811,21 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             keep_off.push((DVec2::new(mid - 22.0, a.y - th * 3.2 - 2.0), DVec2::new(mid + 22.0, a.y - 1.0)));
         }
         // Auto Balloon: the numbers this view has already keep their balloons.
-        let had: Vec<String> = sheet.items.iter().filter(|i| i.view == Some(w.id)).filter_map(|i| if let Kind::Balloon { text, .. } = &i.kind { Some(text.clone()) } else { None }).collect();
+        // (As they are numbered now; those whose part is gone make room.)
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+        let balloon = |i: &Item| match &i.kind {
+            Kind::Balloon { text, of, .. } if i.view == Some(w.id) => Some(match of {
+                Some(m) => layout::marked(&src, w, m).map(|x| if *text == m.item.to_string() { x.0.to_string() } else { text.clone() }),
+                None => Some(text.clone()),
+            }),
+            _ => None,
+        };
+        let had: Vec<String> = sheet.items.iter().filter_map(balloon).flatten().collect();
+        let gone: Vec<u32> = sheet.items.iter().filter(|i| balloon(i) == Some(None)).map(|i| i.id).collect();
+        // What each new one stands for: the drawing's own model only.
+        let marks: std::collections::HashMap<(usize, usize), Marked> = list.iter().filter(|_| w.model == 0).map(|(n, b)| ((*n, *b), layout::mark(&src, *b, n + 1))).collect();
+        let marks = |n: usize, b: usize| marks.get(&(n, b)).copied();
+        dwg.d.sheet_mut().items.retain(|i| !gone.contains(&i.id));
         let k = sheet.scale_of(w);
         let middle = cad.out.bbox.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0);
         // Around the view, as Auto Balloon lays them out: each in the
@@ -832,12 +847,12 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         if one.is_some_and(|w| !w.labels.none()) {
             let paper = sheet.paper.size();
             let free = |s: DVec2| s.x > 16.0 && s.y > 16.0 && s.x < paper.x - 16.0 && s.y < paper.y - 16.0 && keep_off.iter().all(|(a, b)| s.x < a.x - 6.0 || s.x > b.x + 6.0 || s.y < a.y - 6.0 || s.y > b.y + 6.0);
-            let list: Vec<(usize, DVec2)> = list.iter().filter(|x| !had.contains(&(x.0 + 1).to_string())).map(|(n, b)| (*n, w.flat(cad.out.bodies[*b].center))).collect();
+            let list: Vec<(usize, DVec2, Option<Marked>)> = list.iter().filter(|x| !had.contains(&(x.0 + 1).to_string())).map(|(n, b)| (*n, w.flat(cad.out.bodies[*b].center), marks(*n, *b))).collect();
             let targets: Vec<DVec2> = list.iter().map(|x| w.to_sheet(x.1, k)).collect();
             let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
             let spots = super::groups::beside(&src, &sheet, w, dwg.d.text * 0.8, &targets, &free);
-            for ((n, q), at) in list.into_iter().zip(spots) {
-                add(dwg, Some(w.id), w.from_sheet(at, k), Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
+            for ((n, q, of), at) in list.into_iter().zip(spots) {
+                add(dwg, Some(w.id), w.from_sheet(at, k), Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q), of });
             }
             dwg.sel.clear();
             return;
@@ -845,7 +860,7 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         let centre = (lo + hi) / 2.0;
         // On an oval just outside the view's box, long enough for all.
         let ring = super::oval((hi - lo) * k, list.len()) / k;
-        let mut wanted: Vec<(usize, DVec2, f64)> = vec![];
+        let mut wanted: Vec<(usize, DVec2, f64, Option<Marked>)> = vec![];
         for (n, b) in list {
             if had.contains(&(n + 1).to_string()) {
                 continue;
@@ -854,7 +869,7 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             let q = w.flat(c + (c - middle) * w.explode);
             let d = q - centre;
             let angle = if d.length() > 1e-9 { (d.y / ring.y).atan2(d.x / ring.x) } else { 0.8 + n as f64 };
-            wanted.push((n, q, angle));
+            wanted.push((n, q, angle, marks(n, b)));
         }
         // In order round the ring, each at least a balloon's width from the last.
         wanted.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -895,21 +910,33 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             }
             centre + out * r
         };
+        // Where the view has lines, by squares of 4 mm on the paper: a balloon
+        // there would lie on the model.
+        let square = |p: DVec2| ((p.x * k / 4.0).floor() as i64, (p.y * k / 4.0).floor() as i64);
+        let mut lined: std::collections::HashSet<(i64, i64)> = Default::default();
+        for s in dwg.views.get(&w.id).into_iter().flat_map(|v| v.p.pieces.iter()).filter(|x| !x.hidden).flat_map(|x| x.pts.windows(2)) {
+            let n = (s[0].distance(s[1]) * k / 2.0).ceil().clamp(1.0, 500.0) as usize;
+            lined.extend((0..=n).map(|i| square(s[0].lerp(s[1], i as f64 / n as f64))));
+        }
+        let off = |p: &DVec2| {
+            let (x, y) = square(*p);
+            (-1..=1).all(|i| (-1..=1).all(|j| !lined.contains(&(x + i, y + j))))
+        };
         let mut placed: Vec<DVec2> = vec![];
         // (Two circles of 8 mm, and a little.)
         let apart = 9.5 / k;
-        for ((n, q, _), angle) in wanted.into_iter().zip(angles) {
+        for ((n, q, _, of), angle) in wanted.into_iter().zip(angles) {
             // Turned a little either way, further each time, until clear of the others.
             let turn = |i: i32| angle + 0.045 * ((i + 1) / 2) as f64 * if i % 2 == 0 { 1.0 } else { -1.0 };
             let clear = |p: &DVec2| inside(*p) && placed.iter().all(|o| o.distance(*p) >= apart);
-            // And further out where the ring is full.
-            let spot = (0..140)
-                .map(|i| land(turn(i)))
-                .find(clear)
-                .or_else(|| [1.25, 1.5, 1.8, 2.2].into_iter().find_map(|f| (0..140).map(|i| centre + DVec2::from_angle(turn(i)) * ring * f).find(clear)))
-                .unwrap_or_else(|| land(angle));
+            // And further out where the ring is full. Off the model, if at all
+            // possible, and not far from what it points at rather than on the ring.
+            let out = |f: f64, i: i32| centre + DVec2::from_angle(turn(i)) * ring * f;
+            let find = |upto: i32, ok: &dyn Fn(&DVec2) -> bool| (0..upto).map(|i| land(turn(i))).find(|p| ok(p)).or_else(|| [1.25, 1.5, 1.8, 2.2].into_iter().find_map(|f| (0..upto).map(|i| out(f, i)).find(|p| ok(p))));
+            let free = |p: &DVec2| clear(p) && off(p);
+            let spot = find(20, &free).or_else(|| find(140, &free)).or_else(|| find(140, &clear)).unwrap_or_else(|| land(angle));
             placed.push(spot);
-            add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q) });
+            add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q), of });
         }
     }
     dwg.sel.clear();
@@ -1081,7 +1108,7 @@ fn side_panel(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) 
                     view_properties(ui, dwg, id, &names, plan)
                 }
                 Some(Owner::Item(id)) => item_properties(ui, dwg, cad, id),
-                _ if dwg.format => super::format::properties(ui, dwg),
+                _ if dwg.format => super::format::properties(ui, dwg, cad),
                 _ => sheet_properties(ui, dwg),
             }
         });
@@ -1353,6 +1380,13 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
         return;
     }
     let measured = layout::measure(dwg.d.sheet(), &dwg.views, &i);
+    // The item number of the part a balloon stands for, as it is now.
+    let number = if let (Kind::Balloon { of: Some(m), .. }, Some(w)) = (&i.kind, i.view.and_then(|v| dwg.d.sheet().view(v))) {
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+        layout::marked(&src, w, m).map(|x| x.0)
+    } else {
+        None
+    };
     if let Kind::ModelDim { key, .. } = i.kind {
         model_dim_properties(ui, dwg, cad, id, key);
         return;
@@ -1432,7 +1466,15 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
             num_field(ui, "Height", size, 0.5, 0.0..=100.0, "mm");
             ui.label(egui::RichText::new("0: the height of the document.").weak());
         }),
-        Kind::Balloon { text, .. } => group_opt(ui, "Balloon", |ui| text_row(ui, "Text", text)),
+        Kind::Balloon { text, of, .. } => group_opt(ui, "Balloon", |ui| {
+            // The item number as it is now, until something else is typed.
+            let own = of.as_ref().filter(|m| *text == m.item.to_string()).and(number);
+            let mut t = own.map_or(text.clone(), |n| n.to_string());
+            text_row(ui, "Text", &mut t);
+            if own.is_none_or(|n| t != n.to_string()) {
+                *text = t;
+            }
+        }),
         Kind::Callout { text, .. } => group_opt(ui, "Hole Callout", |ui| {
             ui.label("Text (empty: worked out from the hole)");
             ui.add(egui::TextEdit::multiline(text).desired_rows(3).desired_width(f32::INFINITY));
@@ -1469,7 +1511,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Picture { .. } => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -1750,6 +1792,13 @@ fn draw(p: &egui::Painter, prim: &Prim, px: &dyn Fn(DVec2) -> Pos2, zoom: f64, l
                 let edge = if *c == [255, 255, 255] || *c == [0, 0, 0] { Stroke::NONE } else { Stroke::new(0.6, fill) };
                 let pts: Vec<Pos2> = poly.iter().map(|q| px(*q)).collect();
                 p.add(egui::Shape::convex_polygon(pts, fill, edge));
+            }
+        }
+        Prim::Picture { at, size, art } => {
+            let r = egui::Rect::from_two_pos(px(*at), px(*at + *size));
+            super::pictures::draw(p, r, art);
+            if let Some(c) = light {
+                p.rect_stroke(r, 0.0, Stroke::new(1.5, c), egui::StrokeKind::Outside);
             }
         }
         Prim::Text { at, height, text, align, color: c, angle } => {
@@ -2349,7 +2398,7 @@ fn attached(dwg: &Dwg, q: DVec2) -> Option<(Kind, DVec2)> {
     let count = sheet.items.iter().filter(|i| matches!(i.kind, Kind::Balloon { .. })).count();
     Some(match dwg.tool {
         Tool::Note => (Kind::Note { text: "NOTE".into(), size: 0.0, to: Some(to), look: Look::default() }, pos),
-        Tool::Balloon => (Kind::Balloon { text: (count + 1).to_string(), to }, pos),
+        Tool::Balloon => (Kind::Balloon { text: (count + 1).to_string(), to, of: None }, pos),
         Tool::Callout => (Kind::Callout { to, text: String::new() }, pos),
         Tool::Datum => (Kind::Datum { letter: sheet.next_datum(), to }, pos),
         Tool::Gtol => (Kind::Gtol { symbol: Gtol::Position, diameter: false, value: "0.1".into(), modifier: String::new(), datums: ["A".into(), String::new(), String::new()], to: Some(to) }, pos),

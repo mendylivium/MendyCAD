@@ -86,6 +86,14 @@ pub fn makes(cad: &Cad, comp: u32) -> bool {
     cad.asm.as_ref().is_some_and(|a| a.a.comp(comp).is_some_and(|c| c.tag.as_ref().is_some_and(|t| t.feature == Some(id))))
 }
 
+/// With this feature as the open one: what it made is not there to be picked.
+pub fn as_open<T>(id: Option<u32>, f: impl FnOnce() -> T) -> T {
+    let was = CURRENT.replace(id.or(CURRENT.get()));
+    let out = f();
+    CURRENT.set(was);
+    out
+}
+
 /// Edit Feature, from the tree.
 pub fn ask_edit(id: u32) {
     EDIT.set(Some(id));

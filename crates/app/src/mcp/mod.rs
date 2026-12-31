@@ -1272,6 +1272,157 @@ mod tests {
         }
     }
 
+    /// Rows of parts, whose balloons would come down on the title block or the
+    /// view's name: beside the model then, not on it.
+    #[test]
+    fn balloons_stay_off_the_model() {
+        let dir = std::env::temp_dir().join(format!("mendy-balloons-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        let names = ["A.mcpart", "B.mcpart", "C.mcpart"];
+        for n in names {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("box", json!({ "corner": [-38, -57, -57], "size": [180, 160, 115] }));
+            ai.ok("save_document", json!({ "path": file(n) }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        for (r, n) in names.iter().enumerate() {
+            let at: Vec<_> = (0..6).map(|k| json!([r * 300, 0, -150 * k])).collect();
+            ai.ok("insert_component", json!({ "path": file(n), "positions": at }));
+        }
+        for paper in ["A3", "A4", "A2"] {
+            ai.ok("make_drawing", json!({ "paper": paper, "bill_of_materials": true }));
+            let d = ai.0.drawing.as_ref().unwrap();
+            let sheet = d.d.sheet();
+            let mut seen = 0;
+            for i in &sheet.items {
+                let (mendy_document::drawing::Kind::Balloon { .. }, Some(w)) = (&i.kind, i.view.and_then(|v| sheet.view(v))) else { continue };
+                let k = sheet.scale_of(w);
+                let lines = d.views[&w.id].p.pieces.iter().filter(|x| !x.hidden).flat_map(|x| x.pts.windows(2));
+                let near = lines.map(|s| {
+                    let (a, b) = (s[0], s[1] - s[0]);
+                    let t = if b.length_squared() > 0.0 { ((i.pos - a).dot(b) / b.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                    i.pos.distance(a + b * t) * k
+                });
+                assert!(near.fold(f64::INFINITY, f64::min) > 3.9, "{paper}: {:?}", i.kind);
+                seen += 1;
+            }
+            assert_eq!(seen, 3, "{paper}");
+            ai.ok("back_to_model", json!({}));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What the balloons of the sheet say, sorted.
+    fn balloons(cad: &Cad) -> Vec<String> {
+        use crate::drawing::layout::{lay_out, Owner, Source};
+        let dwg = cad.drawing.as_ref().unwrap();
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+        let laid = lay_out(&src);
+        let of = |id: u32| laid.prims.iter().find_map(|p| match p {
+            (o, mendy_document::plot::Prim::Text { text, .. }) if *o == Owner::Item(id) => Some(text.clone()),
+            _ => None,
+        });
+        let mut all: Vec<String> = dwg.d.sheet().items.iter().filter(|i| matches!(i.kind, mendy_document::drawing::Kind::Balloon { .. })).filter_map(|i| of(i.id)).collect();
+        all.sort();
+        all
+    }
+
+    /// Issue #68: a component deleted takes its balloon away, and those of
+    /// the parts after it say their new numbers.
+    #[test]
+    fn balloons_follow_their_parts() {
+        let dir = std::env::temp_dir().join(format!("mendy-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        for (n, size) in [("A", 20), ("B", 30), ("C", 40)] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("box", json!({ "corner": [0, 0, 0], "size": [size, 20, 20] }));
+            ai.ok("save_document", json!({ "path": file(&format!("{n}.mcpart")) }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        for (i, n) in ["A", "B", "C", "A"].iter().enumerate() {
+            ai.ok("insert_component", json!({ "path": file(&format!("{n}.mcpart")), "position": [i * 80, 0, 0] }));
+        }
+        ai.ok("make_drawing", json!({ "bill_of_materials": true }));
+        assert_eq!(balloons(&ai.0), ["1", "2", "3"]);
+        let count = |ai: &Ai| ai.0.drawing.as_ref().unwrap().d.sheet().items.iter().filter(|i| matches!(i.kind, mendy_document::drawing::Kind::Balloon { .. })).count();
+        let delete = |ai: &mut Ai, n: &str| {
+            ai.ok("back_to_model", json!({}));
+            ai.ok("delete_component", json!({ "name": n }));
+            ai.ok("make_drawing", json!({}));
+        };
+        // The part itself is still there: the balloon goes to the other one.
+        delete(&mut ai, "A<1>");
+        assert_eq!(balloons(&ai.0).len(), 3);
+        delete(&mut ai, "B<1>");
+        assert_eq!(balloons(&ai.0), ["1", "2"]);
+        // Saved and read, they still do.
+        let d = &ai.0.drawing.as_ref().unwrap().d;
+        let back: mendy_document::drawing::Drawing = serde_json::from_value(serde_json::to_value(d).unwrap()).unwrap();
+        assert_eq!(back.sheets, d.sheets);
+        // Asked for again: one each, and the ones without a part are gone.
+        ai.ok("make_drawing", json!({ "bill_of_materials": true }));
+        assert_eq!((balloons(&ai.0), count(&ai)), (vec!["1".to_string(), "2".to_string()], 2));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Issue #64: a logo on the title block, on the paper, in the PDF, in a
+    /// saved sheet format and on the sheets that take that.
+    #[test]
+    fn a_logo_on_the_title_block() {
+        use mendy_document::drawing::{format_to_json, Kind};
+        let dir = std::env::temp_dir().join(format!("mendy-logo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let logos = |cad: &Cad| -> Vec<(u32, bevy::math::DVec2, bevy::math::DVec2)> {
+            let s = cad.drawing.as_ref().unwrap().d.sheet();
+            s.format.iter().flatten().filter_map(|i| if let Kind::Picture { image, size } = i.kind { Some((image, i.pos, size)) } else { None }).collect()
+        };
+        let mut ai = Ai::new();
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [40, 30, 10] }));
+        ai.ok("make_drawing", json!({ "paper": "A4" }));
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 50"><rect width="50" height="50" fill="#c00"/><circle cx="100" cy="25" r="20" fill="#00f" fill-opacity="0.5"/></svg>"##;
+        let dwg = ai.0.drawing.as_mut().unwrap();
+        crate::drawing::pictures::add(dwg, "logo.svg", svg).unwrap();
+        assert!(crate::drawing::pictures::add(dwg, "bad.png", b"not a picture").is_err());
+        assert!(dwg.format);
+        let step = dwg.undo.len();
+        dwg.format = false;
+        let was = logos(&ai.0);
+        assert_eq!(was.len(), 1);
+        assert!((was[0].2.x / was[0].2.y - 4.0).abs() < 1e-6 && step > 0, "{was:?}");
+        let paper = ai.0.drawing.as_ref().unwrap().d.sheet().paper.size();
+        assert!(was[0].1.min_element() > 0.0 && was[0].1.x + was[0].2.x < paper.x && was[0].1.y + was[0].2.y < paper.y);
+        ai.ok("export", json!({ "path": file("Sheet.pdf") }));
+        let pdf = std::fs::read(dir.join("Sheet.pdf")).unwrap();
+        assert!(pdf.starts_with(b"%PDF") && pdf.windows(9).any(|w| w == b"ExtGState"));
+        // On larger paper it stays at the title block's corner (whose border is
+        // 5 mm further in there).
+        ai.ok("drawing_sheet", json!({ "paper": "A2" }));
+        let large = ai.0.drawing.as_ref().unwrap().d.sheet().paper.size();
+        let there = logos(&ai.0);
+        assert!((there[0].1 - was[0].1 - bevy::math::DVec2::new(large.x - paper.x - 5.0, 5.0)).length() < 1e-6, "{was:?} {there:?}");
+        // A new sheet has it too.
+        ai.ok("drawing_sheet", json!({ "new": true, "name": "Two" }));
+        assert_eq!(logos(&ai.0), there);
+        // Kept in a file, and put on the drawing of another part.
+        std::fs::write(dir.join("ours.mcfmt"), format_to_json(&ai.0.drawing.as_ref().unwrap().d)).unwrap();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [20, 30, 10] }));
+        ai.ok("make_drawing", json!({ "paper": "A4" }));
+        assert!(logos(&ai.0).is_empty());
+        assert!(ai.fails("drawing_sheet", json!({ "format": file("Sheet.pdf") })).contains("sheet format"));
+        ai.ok("drawing_sheet", json!({ "format": file("ours.mcfmt") }));
+        let now = logos(&ai.0);
+        assert!(now.len() == 1 && (now[0].1 - was[0].1).length() < 1e-6 && now[0].2 == was[0].2, "{was:?} {now:?}");
+        let d = &ai.0.drawing.as_ref().unwrap().d;
+        assert_eq!((d.pictures.len(), d.pictures[0].id, d.sheet().paper), (1, now[0].0, mendy_document::drawing::Paper::A4));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn configurations_and_bill_of_materials() {
         let dir = std::env::temp_dir().join(format!("mendy-configs-{}", std::process::id()));

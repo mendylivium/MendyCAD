@@ -372,6 +372,18 @@ impl Canvas {
         }
     }
 
+    /// Pixels over what is there, from the upper left.
+    fn picture(&mut self, at: Vec2, p: &mendy_document::art::Pixels) {
+        for (i, q) in p.rgba.chunks_exact(4).enumerate() {
+            let (x, y) = (at.x + (i % p.px[0]) as f32, at.y + (i / p.px[0]) as f32);
+            if q[3] == 0 || x < 0.0 || y < 0.0 || x >= self.w as f32 || y >= self.h as f32 {
+                continue;
+            }
+            let to = &mut self.px[y as usize * self.w + x as usize];
+            *to = mix(*to, [q[0], q[1], q[2]].map(|v| f32::from(v) / 255.0), f32::from(q[3]) / 255.0);
+        }
+    }
+
     fn finish(&self) -> Vec<u8> {
         let (w, h) = (self.w / FINE, self.h / FINE);
         let mut out = Vec::with_capacity(w * h * 3);
@@ -598,6 +610,11 @@ pub fn sheet_marked(page: &plot::Page, w: usize, h: usize, place: Option<(DVec2,
             Prim::Fill { polys, color } => {
                 let v: Vec<Vec<Vec2>> = polys.iter().map(|p| p.iter().map(put).collect()).collect();
                 c.fill(&v, shade(color, 0.0));
+            }
+            Prim::Picture { at, size, art } => {
+                let (a, b) = (put(&DVec2::new(at.x, at.y + size.y)), put(&DVec2::new(at.x + size.x, at.y)));
+                let (w, h) = ((b.x - a.x).round().max(1.0) as usize, (b.y - a.y).round().max(1.0) as usize);
+                c.picture(a.round(), &art.pixels(w, h));
             }
             Prim::Text { at, height, text, angle, align, color } => {
                 let v: Vec<Vec<Vec2>> = plot::text_polys(*at, *height, text, *angle, *align).iter().map(|p| p.iter().map(put).collect()).collect();

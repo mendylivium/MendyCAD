@@ -1608,7 +1608,7 @@ fn find_edge<'a>(out: &'a BuildOutput, r: &EdgeRef) -> Option<&'a mendy_kernel::
 
 fn edge_geom(e: &mendy_kernel::EdgeInfo) -> Option<Geom> {
     let r = e.edge_ref();
-    let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let len = e.length();
     if (r.a.distance(r.b) - len).abs() < 1e-6 * len.max(1.0) {
         return Some(Geom::Line(r.a, (r.b - r.a).normalize_or(DVec3::X)));
     }

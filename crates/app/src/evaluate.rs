@@ -1041,7 +1041,7 @@ pub(crate) fn nearest(a: &(Vec<DVec3>, Vec<[DVec3; 3]>), b: &(Vec<DVec3>, Vec<[D
 pub fn quick(cad: &Cad) -> Option<String> {
     use crate::units::len;
     let sel: Vec<Sel> = cad.selection.iter().copied().filter(|s| matches!(s, Sel::Edge(_) | Sel::Face(_))).collect();
-    let length = |e: &EdgeInfo| e.fine.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+    let length = |e: &EdgeInfo| e.length();
     let straight = |e: &EdgeInfo| {
         let r = e.edge_ref();
         let l = length(e);
@@ -1127,7 +1127,7 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
         match s {
             Sel::Edge(e) => {
                 let Some(e) = cad.out.edges.get(*e) else { continue };
-                let len: f64 = e.fine.windows(2).map(|w| w[0].distance(w[1])).sum();
+                let len = e.length();
                 lines.push(format!("Edge<{}>   Length: {} {}", i + 1, fmt_mm(len), sym()));
                 let r = e.edge_ref();
                 if let Some((c, r)) = circle(e) {
@@ -1142,7 +1142,7 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
             }
             Sel::Face(f) => {
                 let Some(f) = cad.out.faces.get(*f) else { continue };
-                let around: f64 = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
+                let around: f64 = f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).map(|e| e.length()).sum();
                 lines.push(format!("Face<{}>   Area: {}   Perimeter: {}", i + 1, u().area(f.area), crate::units::len(around)));
                 if f.planar {
                     flat.push((f.center, f.normal));
@@ -1202,7 +1202,7 @@ fn measure(ctx: &egui::Context, cad: &mut Cad) {
         }
     }
     if sel.len() > 2 {
-        let len: f64 = sel.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e) } else { None }).flat_map(|e| e.fine.windows(2)).map(|w| w[0].distance(w[1])).sum();
+        let len: f64 = sel.iter().filter_map(|s| if let Sel::Edge(e) = s { cad.out.edges.get(*e) } else { None }).map(|e| e.length()).sum();
         let area: f64 = sel.iter().filter_map(|s| if let Sel::Face(f) = s { cad.out.faces.get(*f) } else { None }).map(|f| f.area).sum();
         lines.push(format!("Total length: {}   Total area: {}", crate::units::len(len), u().area(area)));
     }

@@ -298,6 +298,9 @@ void edge_tangents(const TopoDS_Edge& edge,
 // Smallest distance OCCT treats as zero (Precision::Confusion).
 double precision_confusion();
 
+// Mendy CAD: the length of the edge along its curve; negative if it has none.
+double edge_length(const TopoDS_Edge& edge);
+
 // Project a world point onto the edge's underlying curve. Returns false if
 // the curve is missing or the projector cannot converge (leaves outputs 0).
 bool edge_project_point(const TopoDS_Edge& edge,

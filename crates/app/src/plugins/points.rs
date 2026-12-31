@@ -142,18 +142,20 @@ pub fn known(cad: &Cad, p: DVec3) -> Spot {
     }
     // (Where the middle is first: which way it faces is looked for among all
     // the faces there are.)
+    // Not what the feature made itself: that is made anew.
+    let mine = |s: &Sel| comp_of(cad, s).is_some_and(|c| super::feature::makes(cad, c));
     let round = |e: &usize| crate::evaluate::circle(&cad.out.edges[*e]).is_some_and(|(at, _)| near(at));
-    if let Some(s) = (0..cad.out.edges.len()).filter(round).find_map(|e| center(cad, e)) {
+    if let Some(s) = (0..cad.out.edges.len()).filter(round).filter(|e| !mine(&Sel::Edge(*e))).find_map(|e| center(cad, e)) {
         return s;
     }
     for (i, e) in cad.out.edges.iter().enumerate() {
         let r = e.edge_ref();
-        if r.a.distance(r.b) > 1e-6 && (near(r.a) || near(r.b)) {
+        if r.a.distance(r.b) > 1e-6 && (near(r.a) || near(r.b)) && !mine(&Sel::Edge(i)) {
             return Spot { at: p, kind: "vertex", direction: None, radius: None, comp: comp_of(cad, &Sel::Edge(i)), port: None };
         }
     }
     let far = super::mcp::face_distances(cad, p);
-    let best = far.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).filter(|x| *x.1 < 1e-2).map(|x| x.0);
+    let best = far.iter().enumerate().filter(|x| *x.1 < 1e-2 && !mine(&Sel::Face(x.0))).min_by(|a, b| a.1.total_cmp(b.1)).map(|x| x.0);
     match best {
         Some(f) => on_face(cad, f, p),
         None => Spot::free(p),

@@ -3108,6 +3108,33 @@ mod tests {
         // Changed after it: they stay there.
         run(&mut cad, &mut k, "route", serde_json::json!({"feature": "Route1", "bolts": false}));
         assert!(was.iter().zip(&beside(&cad)).all(|(a, b)| a.distance(*b) < 0.01), "{was:?} {:?}", beside(&cad));
+        // Issue #68: changed through the same points it began with, a route has
+        // ends of its own, not on what it made; and its flanges are one part.
+        for flanged in [false, true] {
+            let (mut cad, mut k) = new();
+            let mut at = |last: f64, more: serde_json::Value| {
+                let mut args = serde_json::json!({"points": [[0, 0, 0], [last, 0, 0], [last, 0, 900]], "standard": "ASME Sch 40", "size": "DN80 (3 in)"});
+                more.as_object().unwrap().iter().for_each(|(n, v)| args[n] = v.clone());
+                if flanged {
+                    args["valves"] = serde_json::json!([[last / 2.0, 0, 0]]);
+                }
+                let said = run(&mut cad, &mut k, "route", args);
+                println!("{said}");
+                assert!(!said.contains("on the port") && !said.contains("Warning"), "{said}");
+                let a = &cad.asm.as_ref().unwrap().a;
+                let f = a.plugin_features.iter().find(|f| f.name == "Route1").unwrap();
+                let path: Vec<DVec3> = serde_json::from_value(f.data["path"].clone()).unwrap();
+                assert!(path[0].length() < 1e-6 && path.last().unwrap().distance(DVec3::new(last, 0.0, 900.0)) < 1e-6, "{path:?}");
+                let flanges = |f: &dyn Fn(&str) -> bool| a.parts.iter().filter(|p| p.doc.name.contains("lange") && f(&p.doc.name)).count();
+                (a.comps.len(), flanges(&|_| true))
+            };
+            let first = at(1500.0, serde_json::json!({}));
+            let again = at(1500.0, serde_json::json!({"feature": "Route1"}));
+            assert_eq!(first, again);
+            let longer = at(1900.0, serde_json::json!({"feature": "Route1"}));
+            assert_eq!(first.0, longer.0);
+            assert_eq!(longer.1, flanged as usize, "flanges of one kind");
+        }
         // The same in glued plastic, with a branch.
         let (mut cad, mut k) = new();
         run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));

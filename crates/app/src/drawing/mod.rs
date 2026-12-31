@@ -6,6 +6,7 @@ pub mod groups;
 pub mod layout;
 pub mod models;
 pub mod palette;
+pub mod pictures;
 pub mod ui;
 pub mod words;
 
@@ -93,7 +94,7 @@ pub struct Dwg {
     pub d: Drawing,
     pub path: Option<PathBuf>,
     pub dirty: bool,
-    undo: Vec<Drawing>,
+    pub(crate) undo: Vec<Drawing>,
     redo: Vec<Drawing>,
     /// The drawing before the change that is being made.
     pending: Option<Drawing>,
@@ -113,14 +114,14 @@ pub struct Dwg {
     middle: DVec2,
     fit: bool,
     drag: Option<Drag>,
-    views: Views,
+    pub(crate) views: Views,
     keys: HashMap<u32, String>,
     laid: Option<(Drawing, u64, Arc<Laid>)>,
     mass: Option<(u64, f64)>,
     /// Value of a dimension of the part that is being typed.
     typing: Option<(u32, String)>,
     /// Edit Sheet Format is on.
-    format: bool,
+    pub(crate) format: bool,
     /// Group Sheets is open: the ones ticked.
     group_sheets: Option<Vec<String>>,
     /// The text of the chosen note wants the keyboard.
@@ -129,7 +130,7 @@ pub struct Dwg {
     palette: palette::Palette,
     /// The other models, by their number (see [`Drawing::models`]); and
     /// those chosen in the View Palette but not yet put on a sheet.
-    models: HashMap<u32, models::Model>,
+    pub(crate) models: HashMap<u32, models::Model>,
     /// Copies of them from the drawing's file, until they are read.
     copies: HashMap<u32, Document>,
     /// `out_version` when they were last compared with where they live.
@@ -650,7 +651,7 @@ fn grow(dwg: &mut Dwg, cad: &Cad, table: DVec2, balloons: usize) {
         if largest(dwg, cad, table, balloons).is_some_and(|(k, _)| long * k.0 / k.1 >= 90.0) {
             break;
         }
-        dwg.d.sheet_mut().paper = *next;
+        dwg.d.sheet_mut().refit(|s| s.paper = *next);
     }
 }
 
@@ -691,6 +692,7 @@ pub fn make(cad: &mut Cad) {
             }
         }
         dwg.d.sheet_mut().title.date = platform::today();
+        pictures::begin(&mut dwg.d);
         standard_views(&mut dwg, cad, true);
         dwg.dirty = true;
         cad.drawing = Some(Box::new(dwg));
@@ -789,7 +791,7 @@ pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool)
     if !fits {
         let first = dwg.d.sheet().clone();
         let mut s = Sheet::new(&format!("Sheet{}", dwg.d.sheets.len() + 1));
-        (s.paper, s.third_angle, s.title, s.scale) = (first.paper, first.third_angle, first.title.clone(), first.scale);
+        (s.paper, s.third_angle, s.title, s.scale, s.format) = (first.paper, first.third_angle, first.title.clone(), first.scale, first.format.clone());
         let paper = s.paper.size();
         let front = dwg.d.active;
         own = Some(s.name.clone());
@@ -829,6 +831,7 @@ pub fn save(cad: &mut Cad, save_as: bool) {
     dwg.d.part_path = cad.path.as_ref().map(|p| p.to_string_lossy().into_owned());
     // The other models go along, those still shown.
     dwg.d.used_models();
+    dwg.d.used_pictures();
     let copies = dwg.model_copies();
     let assembly = cad.asm.as_ref().filter(|a| a.editing.is_none()).map(|a| a.a.clone());
     let json = |d: &Drawing, cad: &Cad| d.pack_all(&cad.doc, assembly.as_ref(), copies.clone());
@@ -921,8 +924,7 @@ fn export(dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, what: Output) {
 
 /// The title block of the sheet, as a file for other drawings.
 fn save_format(dwg: &Dwg, cad: &mut Cad) {
-    let sheet = dwg.d.sheet();
-    let json = format_to_json(sheet);
+    let json = format_to_json(&dwg.d);
     if platform::WEB {
         platform::download(&format!("{}.{FORMAT_EXT}", dwg.d.name), json.as_bytes());
         return;
@@ -937,14 +939,10 @@ fn save_format(dwg: &Dwg, cad: &mut Cad) {
 pub fn format_opened(cad: &mut Cad, file: platform::Opened) {
     let read = file.text.and_then(|s| format_from_json(&s));
     match read {
-        Ok((paper, title, format)) => {
+        Ok(f) => {
             if let Some(dwg) = &mut cad.drawing {
                 let before = dwg.d.clone();
-                let format = format.map(|f| f.into_iter().map(|i| Item { id: dwg.d.new_id(), view: None, ..i }).collect());
-                let sheet = dwg.d.sheet_mut();
-                sheet.paper = paper;
-                sheet.title = title;
-                sheet.format = format;
+                dwg.d.take_format(f, None, true);
                 dwg.edit_format(false);
                 dwg.fit = true;
                 dwg.undo.push(before);

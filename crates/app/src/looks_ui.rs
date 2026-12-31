@@ -363,6 +363,11 @@ fn picture_kind(bytes: &[u8]) -> Result<&'static str, String> {
 }
 
 pub fn picture(bytes: &[u8]) -> Result<(Blob, f64), String> {
+    picture_upto(bytes, 1024)
+}
+
+/// The same with at most so many pixels to a side.
+pub fn picture_upto(bytes: &[u8], most: usize) -> Result<(Blob, f64), String> {
     use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
     let mime = picture_kind(bytes)?;
     let img = Image::from_buffer(bytes, ImageType::MimeType(mime), CompressedImageFormats::NONE, true, ImageSampler::Default, bevy::asset::RenderAssetUsages::MAIN_WORLD).map_err(|e| format!("This picture cannot be read ({e}). Save it again as PNG and pick that."))?;
@@ -370,7 +375,7 @@ pub fn picture(bytes: &[u8]) -> Result<(Blob, f64), String> {
     let img = if img.texture_descriptor.format == bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb { img } else { img.convert(bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb).ok_or("This picture has colors in a form that cannot be used (such as 16 bits each). Save it again as an 8-bit PNG or a JPEG.")? };
     let (w, h) = (img.width() as usize, img.height() as usize);
     let data = img.data.filter(|d| d.len() == w * h * 4 && w * h > 0).ok_or("This picture is empty or cannot be read. Save it again as PNG and pick that.")?;
-    let k = (w.max(h) as f64 / 1024.0).max(1.0);
+    let k = (w.max(h) as f64 / most as f64).max(1.0);
     let (nw, nh) = (((w as f64 / k) as usize).max(1), ((h as f64 / k) as usize).max(1));
     let mut px = Vec::with_capacity(nw * nh * 4);
     for y in 0..nh {

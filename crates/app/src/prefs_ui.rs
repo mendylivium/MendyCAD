@@ -300,7 +300,7 @@ fn reset(d: &mut Draft) {
         Page::Display => {
             (p.style, p.perspective, p.planes, p.relations, p.triad, p.origin, p.antialias, p.edge_width, p.sketch_width, p.brightness, p.shine, p.quality) = (n.style, n.perspective, n.planes, n.relations, n.triad, n.origin, n.antialias, n.edge_width, n.sketch_width, n.brightness, n.shine, n.quality);
             (p.floor_grid, p.view_cube, p.view_selector, p.section_rest, p.section_hatch) = (n.floor_grid, n.view_cube, n.view_selector, n.section_rest, n.section_hatch);
-            (p.profile, p.max_fps, p.light_moving, p.cache) = (n.profile, n.max_fps, n.light_moving, n.cache);
+            (p.profile, p.max_fps, p.light_moving, p.cache, p.large_quality) = (n.profile, n.max_fps, n.light_moving, n.cache, n.large_quality);
         }
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.dims, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.dims, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
@@ -353,6 +353,7 @@ fn performance(ui: &mut egui::Ui, p: &mut Prefs) {
         .on_hover_text(tip);
     };
     pick(ui, "Image quality", "image_quality", &mut v.quality, &[(0, "Low (faster)"), (1, "Medium"), (2, "High (smoother curves)")], "How finely curved faces are shown. Lower builds and opens faster; the model itself is the same.");
+    pick(ui, "Large model quality", "large_quality", &mut p.large_quality, &[(0, "Automatic"), (1, "Fine"), (2, "Coarse")], "Models of more than 30,000 faces. Automatic shows their curves coarser, to open sooner and take less memory. Fine follows the image quality: slower, with more memory. Coarse is the lightest. The model itself is the same.");
     pick(ui, "Frame rate limit", "max_fps", &mut v.max_fps, &[(30, "30 a second"), (60, "60 a second"), (0, "As the screen")], "Fewer frames leave the processor and graphics more time, and a laptop cooler");
     pick(ui, "While the view turns", "light_moving", &mut v.light_moving, &[(0, "Draw everything"), (1, "No edges on large models"), (2, "No edges")], "Model edges left out while the view turns or zooms, back as soon as it stops");
     pick(ui, "Rebuild cache", "cache", &mut v.cache, &[(0, "Small (less memory)"), (1, "Normal"), (2, "Large (faster edits)")], "How many built steps are kept, so that an edit rebuilds from the nearest one");

@@ -56,6 +56,9 @@ pub struct Prefs {
     pub shine: f32,
     /// Image Quality: 0 low, 1 medium, 2 high.
     pub quality: u8,
+    /// Models of very many faces: 0 Automatic (coarser), 1 Fine (as the
+    /// Image Quality), 2 Coarse. Apart from the performance profile.
+    pub large_quality: u8,
     /// Performance profile (`perf`): 0 Automatic, 1 Low-End, 2 Balanced,
     /// 3 High Quality, 4 Custom. Only Custom takes `antialias`, `quality`
     /// and the three below as they are.
@@ -141,6 +144,7 @@ pub const DEFAULT: Prefs = Prefs {
     brightness: 1.0,
     shine: 0.55,
     quality: 1,
+    large_quality: 0,
     profile: 0,
     max_fps: 0,
     light_moving: 1,
@@ -308,6 +312,7 @@ impl Prefs {
         c(&mut self.brightness, 0.3, 2.0, 1.0);
         c(&mut self.shine, 0.0, 1.0, 0.55);
         self.quality = self.quality.min(2);
+        self.large_quality = if self.large_quality > 2 { 0 } else { self.large_quality };
         self.kernel = self.kernel.min(1);
         self.profile = self.profile.min(4);
         self.light_moving = self.light_moving.min(2);
@@ -434,8 +439,10 @@ pub fn apply(
     if *last == Some((p, t)) {
         return;
     }
-    let old = last.replace((p, t)).map(|o| o.1);
+    let before = last.replace((p, t));
+    let old = before.map(|o| o.1);
     mendy_kernel::set_image_quality(t.quality);
+    mendy_kernel::set_large_quality(p.large_quality);
     mendy_kernel::set_cache_budget(t.cache);
     mendy_kernel::set_workers(crate::perf::workers(&t));
     let was = mendy_kernel::engine();
@@ -446,7 +453,7 @@ pub fn apply(
         cad.needs_rebuild = true;
     }
     // Another Image Quality: what is shown is meshed again.
-    if old.is_some_and(|o| o.quality != t.quality) {
+    if before.is_some_and(|(o, was)| was.quality != t.quality || o.large_quality != p.large_quality) {
         crate::assembly::forget_built(&mut cad);
         cad.needs_rebuild = true;
     }

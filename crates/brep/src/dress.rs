@@ -15,6 +15,8 @@ use glam::DVec3;
 use crate::hash::HashSet;
 use std::sync::Arc;
 
+const APART: &str = "what they hold together would come apart";
+
 impl Solid {
     fn own(&self, e: &Edge) -> Option<E> {
         self.body.edges().into_iter().find(|x| x.id == e.e.id)
@@ -312,8 +314,16 @@ impl Solid {
     /// The faces taken away, and those around them made to meet.
     pub fn heal_faces(&self, ids: &[u64]) -> Result<Vec<Solid>, Error> {
         let to: Vec<To> = self.body.faces.iter().map(|f| if ids.contains(&f.id) { To::Gone } else { To::Same }).collect();
-        let m = moved::change(&self.body, &to).or_else(|e| crate::mend::closed_up(&self.body, ids).map_err(|_| e)).map_err(Error::Validation)?;
+        let whole = |m: crate::boolean::Made| self.whole(&m).then_some(m).ok_or_else(|| APART.to_string());
+        let m = moved::change(&self.body, &to).and_then(whole).or_else(|e| crate::mend::closed_up(&self.body, ids).and_then(whole).map_err(|_| e)).map_err(Error::Validation)?;
         Ok(self.pieces(m.body, m.from))
+    }
+    /// Has it not come apart? Without the neck between two knobs each of them
+    /// closes by itself, but that is not what was meant.
+    fn whole(&self, m: &crate::boolean::Made) -> bool {
+        let shells = |b: &Body| b.shells().len();
+        let solids = |b: &Body| self.pieces(b.clone(), vec![]).len();
+        shells(&m.body) <= shells(&self.body) || solids(&m.body) <= solids(&self.body)
     }
     /// The same where a wall of a pocket or of a boss is given, whose sides
     /// run on beside each other and never meet: all of it goes then, rather
@@ -341,10 +351,11 @@ impl Solid {
             moved::change(b, &to)
         };
         let why = match met(ids) {
-            Ok(m) => return Ok(self.pieces(m.body, m.from)),
+            Ok(m) if self.whole(&m) => return Ok(self.pieces(m.body, m.from)),
+            Ok(_) => APART.into(),
             Err(e) => e,
         };
-        let closed = crate::mend::closed_up(b, ids);
+        let closed = crate::mend::closed_up(b, ids).and_then(|m| self.whole(&m).then_some(m).ok_or_else(|| APART.into()));
         *healed = Some(closed.clone().map_err(|_| why.clone()));
         // They, and those that share an edge with them.
         let uses = b.uses();
@@ -365,7 +376,7 @@ impl Solid {
         let calm = |m: &crate::boolean::Made, ids: &[u64]| calmly(m, ids, false);
         // (Only a closed body will do: the volume of one that is not says
         // nothing.)
-        let shut = |m: &crate::boolean::Made| m.body.closed();
+        let shut = |m: &crate::boolean::Made| m.body.closed() && self.whole(m);
         if let Ok(m) = &closed
             && shut(m)
             && calm(m, ids)

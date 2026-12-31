@@ -3,7 +3,9 @@
 
 use glam::DVec2;
 use std::fmt::Write;
+use std::sync::Arc;
 
+use crate::art::{Art, Shape};
 use crate::text::{SketchText, TextAlign};
 
 pub type Rgb = [u8; 3];
@@ -36,6 +38,8 @@ pub enum Prim {
     Fill { polys: Vec<Vec<DVec2>>, color: Rgb },
     /// `at`: the baseline. `align`: 0 left, 0.5 center, 1 right.
     Text { at: DVec2, height: f64, text: String, angle: f64, align: f64, color: Rgb },
+    /// From its lower left corner, this large.
+    Picture { at: DVec2, size: DVec2, art: Arc<Art> },
 }
 
 #[derive(Clone, Debug)]
@@ -187,51 +191,125 @@ pub struct Image {
     pub rgb: Vec<u8>,
 }
 
+/// A PDF object of pixels; `mask`: how solid each is, in another object.
+fn image_object(px: [usize; 2], space: &str, data: &[u8], mask: Option<usize>) -> Vec<u8> {
+    let z = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
+    let mask = mask.map_or(String::new(), |n| format!(" /SMask {n} 0 R"));
+    let mut b = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{space} /BitsPerComponent 8{mask} /Filter /FlateDecode /Length {} >>\nstream\n", px[0], px[1], z.len()).into_bytes();
+    b.extend(z);
+    b.extend_from_slice(b"\nendstream");
+    b
+}
+
 pub fn pdf_with(pages: &[(Page, Vec<Image>)]) -> Vec<u8> {
     const MM: f64 = 72.0 / 25.4;
-    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
-    let mut at = vec![];
-    let mut object = |out: &mut Vec<u8>, body: &[u8]| {
-        at.push(out.len());
-        let n = at.len();
-        out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\nendobj\n");
+    // The first is the catalog, the second the list of pages.
+    let mut objects: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), vec![]];
+    let add = |objects: &mut Vec<Vec<u8>>, body: Vec<u8>| {
+        objects.push(body);
+        objects.len()
     };
-    // Each page, what is on it, and its pictures.
-    let first: Vec<usize> = pages.iter().scan(3, |n, p| { let at = *n; *n += 2 + p.1.len(); Some(at) }).collect();
-    let kids: Vec<String> = first.iter().map(|n| format!("{n} 0 R")).collect();
-    object(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
-    object(&mut out, &format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).as_bytes());
-    for ((p, pictures), n) in pages.iter().zip(first) {
-        let named: String = (0..pictures.len()).map(|k| format!("/I{k} {} 0 R ", n + 2 + k)).collect();
-        let with = if pictures.is_empty() { String::new() } else { format!(" /XObject << {named}>> ") };
-        object(&mut out, &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.3} {:.3}] /Resources <<{with} >> /Contents {} 0 R >>", p.size.x * MM, p.size.y * MM, n + 1).as_bytes());
+    let mut kids = vec![];
+    // A logo is in the file once, however many sheets show it.
+    let mut known: Vec<(*const Art, usize)> = vec![];
+    for (p, beneath) in pages {
+        let page = add(&mut objects, vec![]);
+        let content = add(&mut objects, vec![]);
+        kids.push(format!("{page} 0 R"));
+        let mut named = String::new();
         let mut s = String::new();
-        for (k, i) in pictures.iter().enumerate() {
+        for (k, i) in beneath.iter().enumerate() {
+            let n = add(&mut objects, image_object(i.px, "DeviceRGB", &i.rgb, None));
+            let _ = write!(named, "/I{k} {n} 0 R ");
             let _ = writeln!(s, "q {:.3} 0 0 {:.3} {:.3} {:.3} cm /I{k} Do Q", i.size.x * MM, i.size.y * MM, i.at.x * MM, i.at.y * MM);
         }
-        s.push_str(&stream(p, MM));
-        object(&mut out, format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()).as_bytes());
-        for i in pictures {
-            let z = miniz_oxide::deflate::compress_to_vec_zlib(&i.rgb, 6);
-            let mut b = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n", i.px[0], i.px[1], z.len()).into_bytes();
-            b.extend(z);
-            b.extend_from_slice(b"\nendstream");
-            object(&mut out, &b);
+        let mut solid: Vec<u32> = vec![];
+        for prim in &p.prims {
+            let Prim::Picture { art, .. } = prim else { continue };
+            match &**art {
+                Art::Shapes { shapes, .. } => solid.extend(shapes.iter().map(|s| percent(s.alpha))),
+                Art::Pixels(x) => {
+                    let at = Arc::as_ptr(art);
+                    let n = known.iter().find(|k| k.0 == at).map(|k| k.1).unwrap_or_else(|| {
+                        let alpha: Vec<u8> = x.rgba.chunks_exact(4).map(|q| q[3]).collect();
+                        let mask = alpha.iter().any(|a| *a < 255).then(|| add(&mut objects, image_object(x.px, "DeviceGray", &alpha, None)));
+                        let rgb: Vec<u8> = x.rgba.chunks_exact(4).flat_map(|q| [q[0], q[1], q[2]]).collect();
+                        let n = add(&mut objects, image_object(x.px, "DeviceRGB", &rgb, mask));
+                        known.push((at, n));
+                        n
+                    });
+                    if !named.contains(&format!("/P{n} ")) {
+                        let _ = write!(named, "/P{n} {n} 0 R ");
+                    }
+                }
+            }
         }
+        solid.sort_unstable();
+        solid.dedup();
+        solid.retain(|a| *a < 100);
+        let states: String = solid.iter().map(|a| format!("/A{a} << /ca {} /CA {} >> ", f64::from(*a) / 100.0, f64::from(*a) / 100.0)).collect();
+        let mut with = String::new();
+        for (what, list) in [("XObject", &named), ("ExtGState", &states)] {
+            if !list.is_empty() {
+                let _ = write!(with, " /{what} << {list}>>");
+            }
+        }
+        s.push_str(&stream(p, MM, &|art| known.iter().find(|k| k.0 == Arc::as_ptr(art)).map_or(0, |k| k.1)));
+        objects[page - 1] = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.3} {:.3}] /Resources <<{with} >> /Contents {content} 0 R >>", p.size.x * MM, p.size.y * MM).into_bytes();
+        objects[content - 1] = format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()).into_bytes();
+    }
+    objects[1] = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).into_bytes();
+    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut tail = format!("0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (n, body) in objects.iter().enumerate() {
+        let _ = write!(tail, "{:010} 00000 n \n", out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", n + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
     }
     let start = out.len();
-    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1);
-    for a in &at {
-        let _ = write!(tail, "{a:010} 00000 n \n");
-    }
-    let _ = write!(tail, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n", at.len() + 1);
-    out.extend_from_slice(tail.as_bytes());
+    out.extend_from_slice(format!("xref\n{tail}trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1).as_bytes());
     out
 }
 
-fn stream(page: &Page, mm: f64) -> String {
+fn percent(alpha: f64) -> u32 {
+    (alpha.clamp(0.0, 1.0) * 100.0).round() as u32
+}
+
+/// Shapes in the units of the picture's file.
+fn shape(s: &mut String, x: &Shape, rgb: &dyn Fn(Rgb) -> String) {
+    let a = percent(x.alpha);
+    if a == 0 {
+        return;
+    }
+    s.push_str("q ");
+    if a < 100 {
+        let _ = write!(s, "/A{a} gs ");
+    }
+    if let Some((c, _)) = x.fill {
+        let _ = write!(s, "{} rg ", rgb(c));
+    }
+    if let Some((c, w)) = x.stroke {
+        let _ = write!(s, "{} RG {w:.4} w [] 0 d ", rgb(c));
+    }
+    for p in &x.paths {
+        for (i, q) in p.iter().enumerate() {
+            let _ = write!(s, "{:.4} {:.4} {} ", q.x, q.y, if i == 0 { "m" } else { "l" });
+        }
+        if p.len() > 2 && p[0].distance(p[p.len() - 1]) < 1e-9 {
+            s.push_str("h ");
+        }
+    }
+    s.push_str(match (x.fill, x.stroke) {
+        (Some((_, true)), Some(_)) => "B* Q\n",
+        (Some(_), Some(_)) => "B Q\n",
+        (Some((_, true)), None) => "f* Q\n",
+        (Some(_), None) => "f Q\n",
+        _ => "S Q\n",
+    });
+}
+
+fn stream(page: &Page, mm: f64, object: &dyn Fn(&Arc<Art>) -> usize) -> String {
     let mut s = format!("{mm:.6} 0 0 {mm:.6} 0 0 cm\n1 J 1 j\n");
     let rgb = |c: Rgb| format!("{:.3} {:.3} {:.3}", c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0);
     let path = |s: &mut String, pts: &[DVec2]| {
@@ -249,6 +327,16 @@ fn stream(page: &Page, mm: f64) -> String {
             }
             Prim::Line { .. } => {}
             Prim::Fill { polys, color } => fill(&mut s, polys, &rgb(*color), &path),
+            Prim::Picture { at, size, art } => match &**art {
+                Art::Pixels(_) => {
+                    let _ = writeln!(s, "q {:.4} 0 0 {:.4} {:.4} {:.4} cm /P{} Do Q", size.x, size.y, at.x, at.y, object(art));
+                }
+                Art::Shapes { size: own, shapes } => {
+                    let _ = writeln!(s, "q {:.6} 0 0 {:.6} {:.4} {:.4} cm", size.x / own.x.max(1e-9), size.y / own.y.max(1e-9), at.x, at.y);
+                    shapes.iter().for_each(|x| shape(&mut s, x, &rgb));
+                    s.push_str("Q\n");
+                }
+            },
             Prim::Text { at, height, text, angle, align, color } => fill(&mut s, &text_polys(*at, *height, text, *angle, *align), &rgb(*color), &path),
         }
     }
@@ -319,6 +407,19 @@ pub fn dxf(page: &Page) -> String {
                     put(0, "LINE");
                     put(8, layer(*dash).0);
                     for (c, v) in [(10, w[0].x), (20, w[0].y), (30, 0.0), (11, w[1].x), (21, w[1].y), (31, 0.0)] {
+                        put(c, &num(v));
+                    }
+                }
+            }
+            // (R12 has no pictures: of a drawn one its outlines.)
+            Prim::Picture { at, size, art } => {
+                let Art::Shapes { size: own, shapes } = &**art else { continue };
+                let k = *size / own.max(DVec2::splat(1e-9));
+                for w in shapes.iter().flat_map(|x| &x.paths).flat_map(|p| p.windows(2)) {
+                    put(0, "LINE");
+                    put(8, "VISIBLE");
+                    let (a, b) = (*at + w[0] * k, *at + w[1] * k);
+                    for (c, v) in [(10, a.x), (20, a.y), (30, 0.0), (11, b.x), (21, b.y), (31, 0.0)] {
                         put(c, &num(v));
                     }
                 }
@@ -425,6 +526,16 @@ mod tests {
             assert!(bytes[at..].starts_with(format!("{} 0 obj", i + 1).as_bytes()), "{i}");
         }
         assert!(dxf(&Page { size: v(1.0, 1.0), prims }).contains("%%c12.5"));
+        // A logo on both of two sheets is in the file once, with its mask.
+        let art = Arc::new(Art::Pixels(crate::art::Pixels { px: [2, 1], rgba: vec![255, 0, 0, 255, 0, 0, 0, 0] }));
+        let (drawn, _) = crate::art::svg(br#"<svg width="10" height="10"><circle cx="5" cy="5" r="4" fill="red" opacity="0.4"/></svg>"#).unwrap();
+        let logo = |art: Arc<Art>| Prim::Picture { at: v(10.0, 10.0), size: v(20.0, 10.0), art };
+        let page = Page { size: v(100.0, 100.0), prims: vec![logo(art), logo(Arc::new(drawn))] };
+        let bytes = pdf(&[page.clone(), page.clone()]);
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!((text.matches("/Subtype /Image").count(), text.matches("/SMask").count(), text.matches(" Do Q").count()), (2, 1, 2));
+        assert_eq!((text.matches("/A40 gs").count(), text.matches("/A40 << /ca 0.4").count()), (2, 2));
+        assert!(dxf(&page).matches("LINE\r\n8\r\nVISIBLE").count() > 50);
         assert!(text_width("WW", 3.0) > text_width("W", 3.0));
     }
 }

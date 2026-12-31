@@ -298,7 +298,8 @@ fn format(s: &Source, sheet: &Sheet, out: &mut Laid) {
     border(sheet, out);
     let boxes = out.boxes.len();
     match &sheet.format {
-        Some(f) => f.iter().for_each(|i| item(s, sheet, i, out)),
+        // Pictures first: lines and texts are over them.
+        Some(f) => [true, false].iter().for_each(|first| f.iter().filter(|i| matches!(i.kind, Kind::Picture { .. }) == *first).for_each(|i| item(s, sheet, i, out))),
         None => sheet.standard_format().into_iter().for_each(|(pos, kind)| item(s, sheet, &Item { id: u32::MAX, view: None, pos, kind }, out)),
     }
     // Lines of the block may run close by its texts.
@@ -661,12 +662,21 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
                 leader(&mut p, lo, hi, h, q);
             }
         }
-        Kind::Balloon { text, to } => {
+        Kind::Balloon { text, to, of } => {
+            // It goes with the part it stands for, and when that is gone.
+            let (text, end) = match (of, w) {
+                (Some(of), Some(w)) => match marked(s, w, of) {
+                    Some((n, q)) => (if *text == of.item.to_string() { n.to_string() } else { text.clone() }, at.as_ref().map(|t| t.to(q))),
+                    None => return,
+                },
+                _ => (text.clone(), aim(to)),
+            };
+            let text = &text;
             let r = (th * 1.4).max(text_width(text, th) / 2.0 + 1.2);
             p.circle(place, r);
             p.text(place - v(0.0, th / 2.0), th, text, 0.5);
             p.grab(place - DVec2::splat(r), place + DVec2::splat(r));
-            if let Some(q) = aim(to) {
+            if let Some(q) = end {
                 let d = (q - place).normalize_or(DVec2::X);
                 p.line(place + d * r, q);
                 p.arrow(q, d);
@@ -813,6 +823,14 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             });
             p.path(line.collect(), width, dash);
         }
+        Kind::Picture { image, size } => {
+            let found = s.d.pictures.iter().find(|p| p.id == *image).and_then(|p| super::pictures::read(&p.data));
+            match found {
+                Some(art) => p.out.prims.push((p.owner, Prim::Picture { at: place, size: *size, art })),
+                None => p.rect(place, place + *size, THIN),
+            }
+            p.grab(place, place + *size);
+        }
         Kind::Projection => {
             // A cone from its side and from its end.
             let c = place;
@@ -880,6 +898,43 @@ pub fn bodies(s: &Source) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// The item number of a part in the Bill of Materials, by a body of it.
+fn number_of(s: &Source, body: usize) -> Option<usize> {
+    if let Some(l) = s.out.labels.get(body) {
+        let mut seen = std::collections::HashSet::new();
+        s.out.labels.iter().take_while(|x| x.part != l.part).for_each(|x| { seen.insert(x.part); });
+        return Some(seen.len() + 1);
+    }
+    let v = s.out.bodies.get(body)?.volume;
+    bodies(s).iter().position(|o| (s.out.bodies[o.0].volume - v).abs() < 1e-6 * v.abs().max(1e-9)).map(|n| n + 1)
+}
+
+/// What a balloon for this body stands for.
+pub fn mark(s: &Source, body: usize, item: usize) -> Marked {
+    let b = &s.out.bodies[body];
+    let (id, part) = s.out.labels.get(body).map_or((b.feature.0, 0), |l| (l.comp, l.part));
+    Marked { id, part, at: b.center, item: item as u32 }
+}
+
+/// The number now of what a balloon stands for, and where that is in its
+/// view. None: it is gone.
+pub fn marked(s: &Source, w: &View, m: &Marked) -> Option<(usize, DVec2)> {
+    let all = || s.out.bodies.iter().enumerate().filter(|(_, b)| !b.surface);
+    let own = |i: usize| s.out.labels.get(i).map_or(s.out.bodies[i].feature.0 == m.id, |l| l.comp == m.id && l.part == m.part);
+    let near = |a: f64, b: f64| a.total_cmp(&b);
+    let mut found = all().filter(|(i, _)| own(*i)).min_by(|a, b| near(a.1.center.distance(m.at), b.1.center.distance(m.at))).map(|x| x.0);
+    if found.is_none() && !s.out.labels.is_empty() {
+        // Another one of the same part, in the group the view shows.
+        found = bodies_in(s, w.only.as_deref()).iter().map(|x| x.1).find(|b| s.out.labels[*b].part == m.part);
+        // The component is there with another part: that is what it shows.
+        found = found.or_else(|| all().map(|x| x.0).find(|i| s.out.labels[*i].comp == m.id));
+    }
+    let b = found?;
+    let middle = s.out.bbox.map_or(DVec3::ZERO, |(a, b)| (a + b) / 2.0);
+    let c = s.out.bodies[b].center;
+    Some((number_of(s, b)?, w.flat(c + (c - middle) * w.explode)))
 }
 
 /// The parts one group of the assembly has: the number of each in the Bill

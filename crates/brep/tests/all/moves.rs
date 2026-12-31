@@ -732,6 +732,31 @@ fn a_wall_of_a_channel_with_a_round() {
 
 /// One wall of a groove round a rod that has a flat along it, so that the
 /// groove is open at its ends: the whole groove is filled.
+/// The neck between a knob and a block: each would close without it, but the
+/// body must not come apart. The knob goes with it, or nothing.
+#[test]
+fn a_neck_taken_away() {
+    let v = DVec3::new;
+    let join = |a: &Solid, b: &Solid| -> Solid { boolean::combine(a.body(), b.body(), boolean::Op::Join).unwrap().body.into() };
+    let block = Solid::cube(v(-10.0, -10.0, -20.0), v(10.0, 10.0, 0.0));
+    let neck = Solid::cylinder(3.0, DVec3::Z * 12.0).translate(DVec3::Z * -1.0);
+    let ball = Solid::sphere(5.0).translate(DVec3::Z * 12.0);
+    let end = Solid::cylinder(5.0, DVec3::Z * 6.0).translate(DVec3::Z * 9.0);
+    for knob in [&ball, &end] {
+        let s = join(&join(&block, &neck), knob);
+        let f = s.iter_face().find(|f| matches!(f.surface().map(|s| s.kind), Some(SurfaceKind::Cylinder { .. })) && f.center().z < 8.0).unwrap().id();
+        for made in [s.delete_faces(&[f]), s.heal_faces(&[f])] {
+            if let Ok(m) = made {
+                assert_eq!(m.len(), 1);
+                assert!(m[0].is_valid() && (m[0].volume() - block.volume()).abs() < 1e-6 * block.volume(), "{}", m[0].volume());
+            }
+        }
+        // With all of the knob it is a boss.
+        let all: Vec<u64> = s.iter_face().filter(|f| f.center().z > 1.0).map(|f| f.id()).collect();
+        let m = s.delete_faces(&all).unwrap();
+        assert!(m.len() == 1 && (m[0].volume() - block.volume()).abs() < 1e-6 * block.volume());
+    }
+}
 #[test]
 fn a_wall_of_a_groove_cut_open() {
     let v = DVec3::new;
@@ -759,4 +784,41 @@ fn a_strip_as_wide_as_the_round() {
     let m = one.delete_faces(&[strip.id()]).unwrap();
     let want = s.volume() - 2.0 * (1.0 - std::f64::consts::PI / 4.0) * 9.0 * 40.0;
     assert!(m[0].is_valid() && (m[0].volume() - want).abs() < 1e-6 * want, "{} and not {want}", m[0].volume());
+}
+
+/// The bore of a thin bush moved aside until it breaks through the wall: what
+/// is put on one side and what is taken off the other, whichever way it goes.
+#[test]
+fn a_bore_moved_through_a_thin_wall() {
+    let (big, r, h, d) = (22.0f64, 20.03f64, 36.0, 2.0f64);
+    let bush = (&Solid::cylinder(big, DVec3::Z * h) - &Solid::cylinder(r, DVec3::Z * h)).build().unwrap();
+    let bore = vec![bush.iter_face().find(|f| (f.area() - 2.0 * PI * r * h).abs() < 1e-3).unwrap().id()];
+    // What two circles have in common.
+    let part = |a: f64, b: f64| { let x = (d * d + a * a - b * b) / (2.0 * d); a * a * (x / a).acos() - x * (a * a - x * x).sqrt() };
+    let want = h * (PI * big * big - part(big, r) - part(r, big));
+    let mut bad = vec![];
+    for k in 0..8 {
+        let way = DVec3::new((k as f64 * PI / 4.0).cos(), (k as f64 * PI / 4.0).sin(), 0.0);
+        let s = match one(bush.place_faces(&bore, None, way * d)) {
+            Ok(s) => s,
+            Err(e) => { bad.push(format!("way {k}: {e}")); continue }
+        };
+        if !s.is_valid() || (s.volume() - want).abs() > 1e-6 * want {
+            bad.push(format!("way {k}: volume {} and not {want}", s.volume()));
+        }
+        // (The mesh of the whole body, which divides its edges finer where
+        // they would cross in the sharp ends of the wall.)
+        let m = Solid::mesh([&s], Tessellation { deflection_linear: 0.002, deflection_angular: 0.15, relative_linear: true }).unwrap();
+        let (mut v, mut wrong) = (0.0, 0);
+        for t in m.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| m.vertices[t[i]]);
+            v += a.dot(b.cross(c)) / 6.0;
+            let up = m.normals[t[0]] + m.normals[t[1]] + m.normals[t[2]];
+            if (b - a).cross(c - a).dot(up) < -1e-6 { wrong += 1 }
+        }
+        if wrong > 0 || (v - want).abs() > 0.02 * want {
+            bad.push(format!("way {k}: {wrong} triangles look the wrong way, they hold {v} and not {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

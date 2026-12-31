@@ -325,6 +325,10 @@ pub struct Component {
     /// Made by a plugin, which knows it by a tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<PluginTag>,
+    /// The ports of this one, where they are not those of its part: what is
+    /// connected already is not open any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ports: Option<Vec<crate::plugin::Port>>,
 }
 
 /// "Sector 2" comes before "Sector 10".
@@ -725,7 +729,7 @@ impl Assembly {
         let kin: Vec<u32> = self.parts.iter().filter(|s| s.id == part || path.is_some() && s.path.as_ref() == path).map(|s| s.id).collect();
         let number = 1 + self.comps.iter().filter(|c| kin.contains(&c.part)).map(|c| c.number).max().unwrap_or(0);
         let fixed = self.comps.is_empty();
-        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, group: None, tag: None });
+        self.comps.push(Component { id, part, number, pose, fixed, hidden: false, suppressed: false, made_by: None, flexible: false, flex: vec![], transparent: false, look: None, name: None, group: None, tag: None, ports: None });
         id
     }
 
@@ -901,6 +905,7 @@ impl Assembly {
         if let Some(at) = self.comps.iter().position(|c| c.id == comp).filter(|at| self.comps[*at].part != part) {
             self.comps[at].number = 1 + self.comps.iter().filter(|c| c.part == part).map(|c| c.number).max().unwrap_or(0);
             self.comps[at].part = part;
+            self.comps[at].ports = None;
             self.drop_unused();
         }
     }

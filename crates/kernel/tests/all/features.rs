@@ -942,3 +942,114 @@ fn the_mesh_of_an_extruded_spline_keeps_to_it() {
     let o = build(&d);
     assert!(turned(&o) < 0.25, "{}", turned(&o));
 }
+
+/// Lettering: a body a tenth of a millimetre proud of an arm with a waist.
+/// The triangles of the arm, which cut its hollow short, stay under it.
+#[test]
+fn thin_bodies_show_on_round_ones() {
+    let mut d = Document::new("arm");
+    let (deep, half) = (1878.0f64, 150.0f64);
+    let mid = 34.0 + deep;
+    // Right of the waist, from y0 to y1, `out` from the arm's own line.
+    let at = |y: f64, out: f64| DVec2::new(mid - ((deep - out).powi(2) - (y - half).powi(2)).sqrt(), y);
+    let arc = |s: &mut Sketch, a: DVec2, b: DVec2| -> [PointId; 2] {
+        let (c, a, b) = (s.add_point(DVec2::new(mid, half)), s.add_point(a), s.add_point(b));
+        // (Counterclockwise from its start: down along the left of the circle.)
+        s.add_entity(EntityKind::Arc { center: c, start: b, end: a }, false);
+        [a, b]
+    };
+    let mut s = Sketch::new();
+    let [a, b] = arc(&mut s, at(0.0, 0.0), at(300.0, 0.0));
+    let (o, t) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::new(0.0, 300.0)));
+    s.add_line(o, a, false);
+    s.add_line(b, t, false);
+    s.add_line(t, o, false);
+    let mut turn = |s: Sketch, angle_deg: f64| {
+        let sketch = sketch(&mut d, s, PlaneRef::Std(StdPlane::Front));
+        d.add_feature(FeatureKind::Revolve { sketch, cut: false, angle_deg, axis: None, reverse: false, mid_plane: true, edge_axis: Some(AxisRef::Std(StdAxis::Y)), more: Default::default() });
+    };
+    turn(s, 360.0);
+    let mut s = Sketch::new();
+    let [a, b] = arc(&mut s, at(60.0, 0.02), at(100.0, 0.02));
+    let [e, f] = arc(&mut s, at(60.0, 0.12), at(100.0, 0.12));
+    s.add_line(a, e, false);
+    s.add_line(b, f, false);
+    turn(s, 30.0);
+    let o = build(&d);
+    assert_eq!(o.bodies.len(), 2);
+    // How far out each reaches, seen from the axis.
+    let reach = |body: usize, y: f64, turn: f64| -> f64 {
+        let (from, dir) = (DVec3::new(0.0, y, 0.0), DVec3::new(turn.cos(), 0.0, turn.sin()));
+        let p = |i: u32| DVec3::from(o.mesh.positions[i as usize].map(f64::from));
+        let mut far = 0.0f64;
+        for (t, f) in o.mesh.indices.chunks_exact(3).zip(&o.mesh.tri_face) {
+            if o.faces[*f].solid != body {
+                continue;
+            }
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            let (u, v) = (b - a, c - a);
+            let h = dir.cross(v);
+            let k = u.dot(h);
+            if k.abs() < 1e-12 {
+                continue;
+            }
+            let (s, q) = (from - a, (from - a).cross(u));
+            let (x, y) = (s.dot(h) / k, dir.dot(q) / k);
+            if x >= -1e-9 && y >= -1e-9 && x + y <= 1.0 + 1e-9 {
+                far = far.max(v.dot(q) / k);
+            }
+        }
+        far
+    };
+    let small = usize::from(o.bodies[0].volume > o.bodies[1].volume);
+    let mut least = f64::INFINITY;
+    for i in 1..40 {
+        for j in -6..=6 {
+            let (y, t) = (60.0 + i as f64, j as f64 * 0.035);
+            least = least.min(reach(small, y, t) - reach(1 - small, y, t));
+        }
+    }
+    assert!(least > 0.03, "the arm comes within {least} of the lettering");
+    assert!(o.mesh.indices.len() / 3 < 60_000, "{} triangles", o.mesh.indices.len() / 3);
+    println!("{least} {} triangles", o.mesh.indices.len() / 3);
+}
+
+/// Lengths are those of the curves, not of the points they are drawn with.
+#[test]
+fn edges_know_their_length() {
+    let mut d = Document::new("t");
+    let s = sketch(&mut d, circle(0., 0., 50.), PlaneRef::Std(StdPlane::Front));
+    d.add_feature(FeatureKind::Extrude { sketch: s, cut: false, params: Default::default() });
+    let o = build(&d);
+    let round: Vec<f64> = o.edges.iter().map(|e| e.length()).collect();
+    assert_eq!(round.len(), 2);
+    assert!(round.iter().all(|l| (l - 100. * PI).abs() < 1e-6), "{round:?}");
+    let (b, _) = block();
+    let o = build(&b);
+    let mut l: Vec<f64> = o.edges.iter().map(|e| e.length()).collect();
+    l.sort_by(f64::total_cmp);
+    assert!(l.iter().zip([[10.; 4], [20.; 4], [40.; 4]].concat()).all(|(a, b)| (a - b).abs() < 1e-9), "{l:?}");
+}
+
+/// Another Image Quality: every body is meshed with it, finer or coarser, and
+/// not only the first.
+#[test]
+fn every_body_follows_the_quality() {
+    let mut d = Document::new("t");
+    for x in [0., 100., 200.] {
+        let s = sketch(&mut d, circle(x, 0., 40.), PlaneRef::Std(StdPlane::Front));
+        d.add_feature(FeatureKind::Extrude { sketch: s, params: ExtrudeParams { depth: 10., ..Default::default() }, cut: false });
+    }
+    let mut k = Kernel::new();
+    let mut of = |q: u8| -> Vec<usize> {
+        mendy_kernel::set_image_quality(q);
+        let o = k.rebuild(&d, None);
+        (0..3).map(|b| o.mesh.tri_face.iter().filter(|f| o.faces[**f].solid == b).count()).collect()
+    };
+    let (high, low, medium) = (of(2), of(0), of(1));
+    for b in 0..3 {
+        assert!(low[b] < medium[b] && medium[b] < high[b], "{low:?} {medium:?} {high:?}");
+    }
+    assert_eq!(of(0), low);
+    of(1);
+}

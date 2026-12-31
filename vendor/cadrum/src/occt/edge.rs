@@ -143,6 +143,13 @@ impl EdgeStruct for Edge {
 // 上の `impl EdgeStruct for Edge` に統合済み。エッジ列 (= wire) はイテレータ
 // 慣用句で扱い、専用トレイトは持たない。
 
+impl Edge {
+	/// Its length along the curve (Mendy CAD), to 0.1 micrometre.
+	pub fn length(&self) -> f64 {
+		ffi::edge_length(&self.inner)
+	}
+}
+
 // `Transform` returns `Self`, and an affine transform of a valid edge only throws
 // on a degenerate axis or plane — a caller bug, so it panics with OCCT's message.
 impl Transform for Edge {
