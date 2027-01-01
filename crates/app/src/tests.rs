@@ -1001,6 +1001,28 @@ fn a_part_saved_elsewhere_comes_into_the_assembly() {
     assert_eq!(r.cad().asm.as_ref().unwrap().a.parts.len(), 1);
     assert_eq!(block_depth(&mut r), 8.0);
     assert!((volume(&mut r) - 3200.0).abs() < 1.0, "{}", volume(&mut r));
+    // Issue #75: changed in a tab of its own and not saved yet: Rebuild, or
+    // coming back to the assembly, brings that in, too.
+    crate::commands::part_opened(r.cad(), crate::platform::Opened { pick: crate::platform::Pick::Part, name: "Block.mendy".into(), path: Some(file.clone()), text: std::fs::read_to_string(&file).map_err(|e| e.to_string()), bytes: None });
+    assert!(!r.cad().in_assembly() && r.cad().tabs.len() == 1);
+    for f in &mut r.cad().doc.features {
+        if let FeatureKind::Extrude { params, .. } = &mut f.kind {
+            params.depth = 15.0;
+        }
+    }
+    r.cad().dirty_file = true;
+    crate::tabs::switch(r.cad(), 0);
+    r.frame();
+    assert_eq!(block_depth(&mut r), 15.0);
+    assert!((volume(&mut r) - 6000.0).abs() < 1.0, "{}", volume(&mut r));
+    assert!(!crate::assembly::reload_parts(r.cad()));
+    // Its file is written from that tab, not by the assembly.
+    assert!(!r.cad().asm.as_ref().unwrap().a.parts[0].dirty);
+    // Closed there without saving: as in the file again.
+    r.cad().tabs.clear();
+    assert!(crate::assembly::reload_parts(r.cad()));
+    r.frame();
+    assert_eq!(block_depth(&mut r), 8.0);
     // Changed in the assembly and not saved: that is kept.
     r.cad().asm.as_mut().unwrap().a.parts[0].dirty = true;
     std::fs::write(&file, block_of(3.0)).unwrap();
@@ -1120,6 +1142,34 @@ fn move_component_along_xyz_and_by_delta() {
     r.frame();
     assert!(r.pose(1).distance(DVec3::new(30.0, 20.0, 7.0)) < 0.05, "{}", r.pose(1));
     assert_eq!(r.pose(0), DVec3::ZERO);
+}
+
+/// Tablet mode: while Move Component is open, a finger on a component that
+/// can move drags it; on a fixed one, or without the command, it does not.
+#[test]
+fn a_finger_finds_the_component_to_move() {
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.frame();
+    r.insert_block();
+    r.insert_block();
+    r.at(DVec3::new(40.0, 5.0, 5.0));
+    r.frame();
+    assert!(!crate::assembly::moves_by_hand(r.cad()));
+    crate::assembly::start_move(r.cad(), false);
+    r.frame();
+    r.at(DVec3::new(40.5, 5.0, 5.0));
+    r.frame();
+    assert!(crate::assembly::moves_by_hand(r.cad()) && crate::assembly::movable_under(r.cad()));
+    // The first component is fixed.
+    r.at(DVec3::new(10.0, 5.0, 5.0));
+    r.frame();
+    r.frame();
+    assert!(r.cad().hover.is_some() && !crate::assembly::movable_under(r.cad()));
+    // Only in tablet mode.
+    let p = crate::touch::place(r.cad());
+    assert_eq!((p.parts, p.drags), (crate::tablet::on(), crate::tablet::on()));
 }
 
 /// Component patterns that follow a pattern of a part, the points of a

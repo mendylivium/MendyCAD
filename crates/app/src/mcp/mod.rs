@@ -786,6 +786,38 @@ mod tests {
         assert!(ai.fails("insert_hardware", json!({ "kind": "socket head cap screw", "hole": [0, 8, 18], "size": "M7" })).contains("not made in size M7"));
     }
 
+    /// Issue #77: the file of the document in front, opened again.
+    #[test]
+    fn open_document_reads_the_open_file_again() {
+        let mut ai = Ai::new();
+        let dir = std::env::temp_dir().join(format!("mendy-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Test.mcpart").to_string_lossy().into_owned();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [10, 10, 10] }));
+        ai.ok("save_document", json!({ "path": file }));
+        ai.ok("box", json!({ "corner": [50, 0, 0], "size": [10, 10, 10] }));
+        let tabs = ai.0.tabs.len();
+        ai.fails("open_document", json!({ "path": file }));
+        let s = ai.ok("open_document", json!({ "path": file, "discard_changes": true }));
+        assert_eq!(s["unsaved_changes"], false, "{s}");
+        assert_eq!((ai.0.out.bodies.len(), ai.0.tabs.len(), ai.0.home), (1, tabs, false));
+        assert!((ai.0.out.bodies[0].volume - 1000.0).abs() < 1e-3);
+        // An assembly, too.
+        let asm = dir.join("Two.mcasm").to_string_lossy().into_owned();
+        ai.ok("new_document", json!({ "kind": "assembly", "discard_changes": true }));
+        ai.ok("insert_component", json!({ "path": file }));
+        ai.ok("save_document", json!({ "path": asm }));
+        ai.ok("insert_component", json!({ "path": file }));
+        let s = ai.ok("open_document", json!({ "path": asm, "discard_changes": true }));
+        assert_eq!(s["components"].as_array().unwrap().len(), 1, "{s}");
+        // A file that cannot be read leaves all as it is.
+        std::fs::write(&asm, "no assembly").unwrap();
+        ai.fails("open_document", json!({ "path": asm, "discard_changes": true }));
+        assert!(!ai.0.home && ai.0.asm.as_ref().unwrap().a.comps.len() == 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn hardware_in_holes() {
         let dir = std::env::temp_dir().join(format!("mendy-hw-{}", std::process::id()));

@@ -596,6 +596,7 @@ fn needs_leave(name: &str, args: &Value) -> Option<String> {
         "save_document" if path.is_empty() => Some("Save the document".into()),
         "save_document" => Some(format!("Save the document as {path}")),
         "export" => Some(format!("Write the file {path}")),
+        "open_document" if args["discard_changes"] == true => Some(format!("Open {path}, without saving the changes if it is open already")),
         "open_document" => Some(format!("Open {path}")),
         "insert_component" => Some(format!("Open {path}, and put it into the assembly")),
         "new_document" if args["discard_changes"] == true => Some("Start a new document without saving this one".into()),

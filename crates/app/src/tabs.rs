@@ -150,6 +150,18 @@ fn files_of(c: &Cad) -> Vec<std::path::PathBuf> {
     v.iter().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect()
 }
 
+/// Is this the file of what is in front (Some(true)), or of a part or
+/// assembly in front only together with others (Some(false))?
+pub fn in_front(cad: &Cad, path: &std::path::Path) -> Option<bool> {
+    if cad.home {
+        return None;
+    }
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let files = files_of(cad);
+    // The assembly that all in front was opened from comes last.
+    files.iter().position(|f| *f == path).map(|k| k + 1 == files.len())
+}
+
 /// A file that is open already comes to the front rather than being opened
 /// twice (two copies would each be saved over the other). True when it was.
 pub fn to_open_one(cad: &mut Cad, path: &std::path::Path) -> bool {

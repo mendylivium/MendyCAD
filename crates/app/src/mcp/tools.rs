@@ -503,8 +503,17 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             }
             let content = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // The document in front itself: read again, without its changes.
+            let again = if flag(a, "discard_changes") { crate::tabs::in_front(cad, &path) } else { None };
+            if again == Some(false) {
+                return Err("It is open from its assembly. To go back to what was saved, open that assembly with discard_changes: true.".into());
+            }
+            let again = again.is_some();
+            // (As from the start page: nothing in front is kept.)
+            cad.home |= again;
             commands::part_opened(cad, platform::Opened { pick: platform::Pick::Part, name, path: Some(path), text: Ok(content), bytes: None });
             if cad.status.starts_with("Open failed") {
+                cad.home &= !again;
                 return Err(cad.status.clone());
             }
             commands::rebuild(cad, kernel);

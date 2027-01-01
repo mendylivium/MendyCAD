@@ -28,7 +28,7 @@ use crate::platform;
 use crate::state::{Cad, Sel};
 
 pub use input::assembly_input;
-pub use moving::start_move;
+pub use moving::{movable_under, moves_by_hand, start_move};
 #[cfg(test)]
 pub use moving::{How as MoveHow, set_for_tests as move_for_tests};
 pub use motion::{arrows, set_study, sync, tick};
@@ -2681,7 +2681,7 @@ pub fn inserted(cad: &mut Cad, file: platform::Opened) {
         match file.text.and_then(|s| Assembly::from_json(&s)) {
             Ok(mut a) => {
                 a.name = name.to_string();
-                refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
+                refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0, &OpenDocs::of(cad));
                 if path.as_ref().is_some_and(|p| open.contains(p)) || open.iter().any(|p| a.uses_file(p)) {
                     cad.set_status("An assembly cannot contain itself.");
                 } else {
@@ -2692,7 +2692,9 @@ pub fn inserted(cad: &mut Cad, file: platform::Opened) {
         }
         return;
     }
-    let doc = match file.text.and_then(|s| Document::from_json(&s)) {
+    // As it is in its own tab, when it is changed there and not saved.
+    let open = file.path.as_deref().and_then(|p| OpenDocs::of(cad).part(p).cloned());
+    let doc = match open.map_or_else(|| file.text.and_then(|s| Document::from_json(&s)), Ok) {
         Ok(mut d) => {
             crate::bodies::refresh(&mut d, file.path.as_deref().and_then(Path::parent), 0);
             d.name = mendy_document::files::stem(&file.name).to_string();
@@ -2985,8 +2987,88 @@ pub fn make_from_part(cad: &mut Cad) {
     cad.view_requests.push(ViewRequest::Fit);
 }
 
-/// Read the parts again: their files may have changed. Returns those missing.
-fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String> {
+/// Parts and subassemblies open in other tabs with changes that are not
+/// saved yet: an assembly shows them as they are there, not as their files
+/// still are.
+#[derive(Default)]
+struct OpenDocs {
+    parts: Vec<(PathBuf, Document)>,
+    subs: Vec<(PathBuf, Assembly)>,
+}
+
+fn real_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+impl OpenDocs {
+    fn of(cad: &Cad) -> OpenDocs {
+        let mut all = OpenDocs::default();
+        if platform::WEB {
+            return all;
+        }
+        for t in &cad.tabs {
+            if let Some(p) = t.path.as_deref().filter(|_| t.dirty_file) {
+                match t.asm.as_ref().filter(|a| a.editing.is_none()) {
+                    Some(a) => all.subs.push((real_path(p), a.a.clone())),
+                    None => all.parts.push((real_path(p), t.doc.clone())),
+                }
+            }
+        }
+        // What was changed from within an assembly, after the parts that
+        // have a tab of their own.
+        for t in &cad.tabs {
+            let mut up = t.asm.as_deref();
+            while let Some(a) = up {
+                all.slots(&a.a);
+                up = a.parent.as_deref();
+            }
+        }
+        for a in &mut all.subs {
+            clean(&mut a.1);
+        }
+        all
+    }
+
+    fn slots(&mut self, a: &Assembly) {
+        for s in &a.parts {
+            if let Some(sub) = &s.sub {
+                self.slots(sub);
+            } else if let Some(p) = s.path.as_deref().filter(|_| s.dirty && s.config.is_none() && s.mirror_of.is_none()) {
+                self.parts.push((real_path(p.as_ref()), (*s.doc).clone()));
+            }
+        }
+    }
+
+    fn part(&self, p: &Path) -> Option<&Document> {
+        if self.parts.is_empty() {
+            return None;
+        }
+        let p = real_path(p);
+        self.parts.iter().find(|x| x.0 == p).map(|x| &x.1)
+    }
+
+    fn sub(&self, p: &Path) -> Option<&Assembly> {
+        if self.subs.is_empty() {
+            return None;
+        }
+        let p = real_path(p);
+        self.subs.iter().find(|x| x.0 == p).map(|x| &x.1)
+    }
+}
+
+/// Changed elsewhere, where it is also saved: not from here.
+fn clean(a: &mut Assembly) {
+    for s in &mut a.parts {
+        s.dirty = false;
+        if let Some(sub) = s.sub.as_mut().filter(|a| any_dirty(a)) {
+            clean(Arc::make_mut(sub));
+        }
+    }
+}
+
+/// Read the parts again: their files may have changed, or they are open in
+/// another tab with changes (`open`). Returns those missing.
+fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32, open: &OpenDocs) -> Vec<String> {
     let mut missing = vec![];
     if depth > 16 {
         return missing;
@@ -3002,7 +3084,7 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
         let places = || [p.clone(), near.clone()].into_iter().flatten();
         let stem = |p: &Path| p.file_stem().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         if let Some(old) = &s.sub {
-            let read = |p: &Path| Assembly::from_json(&std::fs::read_to_string(p).ok()?).ok();
+            let read = |p: &Path| open.sub(p).cloned().or_else(|| Assembly::from_json(&std::fs::read_to_string(p).ok()?).ok());
             let found = places().find_map(|p| Some((read(&p)?, p)));
             let (mut sub, at) = match found {
                 Some((mut sub, p)) => {
@@ -3017,7 +3099,7 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
                     ((**old).clone(), None)
                 }
             };
-            missing.extend(refresh_parts(&mut sub, at.as_deref().and_then(Path::parent).or(dir), depth + 1));
+            missing.extend(refresh_parts(&mut sub, at.as_deref().and_then(Path::parent).or(dir), depth + 1, open));
             // The same as before: kept, so that it is not built again.
             if s.sub.as_ref().is_none_or(|old| old.to_json() != sub.to_json()) {
                 s.doc = Arc::new(Document::new(&sub.name));
@@ -3028,7 +3110,7 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
         if p.is_none() {
             continue;
         }
-        let read = |p: &Path| Document::from_json(&std::fs::read_to_string(p).ok()?).ok();
+        let read = |p: &Path| open.part(p).cloned().or_else(|| Document::from_json(&std::fs::read_to_string(p).ok()?).ok());
         match places().find_map(|p| Some((read(&p)?, p))) {
             Some((mut doc, p)) => {
                 crate::bodies::refresh(&mut doc, p.parent(), 0);
@@ -3052,17 +3134,21 @@ fn refresh_parts(a: &mut Assembly, dir: Option<&Path>, depth: u32) -> Vec<String
     missing
 }
 
-/// Parts and subassemblies whose files were saved since they were read
-/// (in another tab, or by another program) come in again, unless they were
-/// changed here. True when one did.
+/// Parts and subassemblies that were changed in another tab, saved or not,
+/// or whose files were written by another program since they were read, come
+/// in again, unless they were changed here. True when one did.
 pub fn reload_parts(cad: &mut Cad) -> bool {
     if platform::WEB {
         return false;
     }
     let dir = cad.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-    let Some(asm) = cad.asm.as_mut().filter(|a| a.editing.is_none() && !a.busy()) else { return false };
+    if cad.asm.as_ref().is_none_or(|a| a.editing.is_some() || a.busy()) {
+        return false;
+    }
+    let open = OpenDocs::of(cad);
+    let Some(asm) = cad.asm.as_mut() else { return false };
     let mut a = asm.a.clone();
-    refresh_parts(&mut a, dir.as_deref(), 0);
+    refresh_parts(&mut a, dir.as_deref(), 0, &open);
     let moved = |s: &Slot| asm.a.slot(s.id).is_some_and(|o| !Arc::ptr_eq(&o.doc, &s.doc) || o.sub.as_ref().zip(s.sub.as_ref()).is_some_and(|(x, y)| !Arc::ptr_eq(x, y)));
     let names: Vec<String> = a.parts.iter().filter(|s| moved(s)).map(|s| s.doc.name.clone()).collect();
     if names.is_empty() {
@@ -3070,7 +3156,7 @@ pub fn reload_parts(cad: &mut Cad) -> bool {
     }
     asm.a = a;
     cad.needs_rebuild = true;
-    cad.set_status(format!("Read again as saved: {}.", names.join(", ")));
+    cad.set_status(format!("Read again: {}.", names.join(", ")));
     true
 }
 
@@ -3082,7 +3168,7 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
             if mendy_document::files::kind(&file.name).is_some() {
                 a.name = mendy_document::files::stem(&file.name).to_string();
             }
-            let missing = refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0);
+            let missing = refresh_parts(&mut a, file.path.as_deref().and_then(Path::parent), 0, &OpenDocs::of(cad));
             install(cad, a, file.path);
             cad.opening = true;
             cad.recent_note = true;
@@ -3106,7 +3192,7 @@ pub fn install_for_drawing(cad: &mut Cad, snapshot: Assembly, path: Option<Strin
         Some((a, p)) => (a, Some(p)),
         None => (snapshot, None),
     };
-    let missing = refresh_parts(&mut a, path.as_deref().and_then(Path::parent).or(dir), 0);
+    let missing = refresh_parts(&mut a, path.as_deref().and_then(Path::parent).or(dir), 0, &OpenDocs::of(cad));
     let lost = path.is_none();
     install(cad, a, path);
     if lost {

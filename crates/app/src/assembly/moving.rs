@@ -65,6 +65,16 @@ pub fn start_move(cad: &mut Cad, rotate: bool) {
     });
 }
 
+/// Is Move or Rotate Component open, so that components are dragged?
+pub fn moves_by_hand(cad: &Cad) -> bool {
+    cad.in_assembly() && cad.asm.as_ref().is_some_and(|a| a.drag.is_some() || drag_rule(a).is_some())
+}
+
+/// Is what is under the cursor of a component that can be moved?
+pub fn movable_under(cad: &Cad) -> bool {
+    cad.asm.as_ref().is_some_and(|a| cad.hover.and_then(|h| a.comp_of(&h)).is_some_and(|c| movable(a, c)))
+}
+
 fn movable(asm: &Asm, c: u32) -> bool {
     asm.a.comp(c).is_some_and(|c| !(c.fixed && !c.flexible) && c.made_by.is_none())
 }

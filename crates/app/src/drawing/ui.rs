@@ -1328,7 +1328,7 @@ fn view_properties(ui: &mut egui::Ui, dwg: &mut Dwg, id: u32, names: &[String], 
             if s != was {
                 *k = s.0 / s.1;
             }
-            ui.add(egui::DragValue::new(k).update_while_editing(false).range(0.001..=100.0).speed(0.01).max_decimals(4));
+            ui.add(egui::DragValue::new(k).update_while_editing(false).range(1e-9..=100.0).speed(0.01).max_decimals(6));
         } else {
             w.scale = None;
         }

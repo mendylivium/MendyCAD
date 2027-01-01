@@ -97,7 +97,9 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         return;
     }
     let pressed = [MouseButton::Left, MouseButton::Right].iter().any(|b| buttons.just_pressed(*b));
-    if !pressed && cad.pick_index.wait(&cad.out, cad.out_version, cur) {
+    // (A finger that is to drag a component must know at once what it is on.)
+    let finger = crate::tablet::on() && drag_rule(asm).is_some();
+    if !pressed && !finger && cad.pick_index.wait(&cad.out, cad.out_version, cur) {
         cad.hover = None;
         return;
     }

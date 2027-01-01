@@ -3,7 +3,8 @@
 //! mode (see `tablet`): while a sketch tool draws, the finger aims (the
 //! cursor follows it, with snaps and a magnifier) and clicks where it is
 //! lifted, and in a sketch a finger put on a point, line or dimension drags
-//! it. The arrows of Extrude, Section View and Flex are dragged in either
+//! it; while Move or Rotate Component is open, a finger put on a component
+//! that can move drags it. The arrows of Extrude, Section View and Flex are dragged in either
 //! mode. A stylus acts as a mouse and never comes here; while it is near the
 //! screen, the palm resting on it is no finger.
 
@@ -60,6 +61,8 @@ pub struct Place {
     pub on_item: bool,
     /// Arrows of a command on the model can be dragged, in tablet mode or not.
     pub handles: bool,
+    /// Components can be dragged (Move or Rotate Component is open).
+    pub parts: bool,
 }
 
 /// What to do in this frame.
@@ -154,8 +157,9 @@ impl Gesture {
                     }
                 } else {
                     act.cursor = Some(self.last);
-                    // An arrow is big enough to be seen beside the finger.
-                    act.lens = !place.handles;
+                    // An arrow or a component is big enough to be seen
+                    // beside the finger.
+                    act.lens = !(place.handles || place.parts);
                 }
             }
             Kind::Orbit => {}
@@ -220,7 +224,11 @@ pub fn place(cad: &Cad) -> Place {
     let section = cad.eval.section.as_ref().filter(|s| s.dialog && model);
     let handles = section.is_some() || model && (cad.extrude_handle().is_some() || !cad.flex_handles().is_empty());
     let on_handle = section.is_some_and(|s| s.hot) || model && (cad.handle_hot && cad.extrude_handle().is_some() || cad.flex_hot.is_some());
-    Place { tablet, aims, drags: selects || handles, on_item: if selects { on_item } else { on_handle }, handles }
+    // Move and Rotate Component, in tablet mode only: elsewhere one finger
+    // turns the view. So it does beside the components, and on a fixed one.
+    let parts = tablet && crate::assembly::moves_by_hand(cad);
+    let on_part = parts && crate::assembly::movable_under(cad);
+    Place { tablet, aims, drags: selects || handles || parts, on_item: if selects { on_item } else { on_handle || on_part }, handles, parts }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -358,7 +366,7 @@ fn steer(cam: &mut CadCamera, cad: &Cad, center: Vec2, before: &[(u64, Vec2)], n
 mod tests {
     use super::*;
 
-    const TABLET: Place = Place { tablet: true, aims: false, drags: false, on_item: false, handles: false };
+    const TABLET: Place = Place { tablet: true, aims: false, drags: false, on_item: false, handles: false, parts: false };
 
     /// Runs frames of fingers (one list a frame) through a gesture that is
     /// in the graphics area; the acts of each frame.
@@ -439,6 +447,17 @@ mod tests {
             let acts = run(place(false), frames, 0.02);
             assert!(acts[2].steer && acts.iter().all(|a| a.press.is_none()));
         }
+    }
+
+    #[test]
+    fn a_finger_on_a_component_drags_it_while_move_component_is_open() {
+        let place = |on: bool| move |i: usize| Place { drags: true, parts: true, on_item: on && i >= 1, ..TABLET };
+        let frames: &[&[(u64, Vec2)]] = &[&[(1, at(10.0, 10.0))], &[(1, at(10.0, 10.0))], &[(1, at(40.0, 10.0))], &[]];
+        let acts = run(place(true), frames, 0.02);
+        assert!(acts[1].press == Some(MouseButton::Left) && acts[2].cursor == Some(at(40.0, 10.0)) && !acts[2].steer && !acts[2].lens && acts[3].release);
+        // Beside it, the view turns.
+        let acts = run(place(false), frames, 0.02);
+        assert!(acts[2].steer && acts.iter().all(|a| a.press.is_none()));
     }
 
     #[test]

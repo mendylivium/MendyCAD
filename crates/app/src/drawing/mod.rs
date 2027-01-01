@@ -414,14 +414,21 @@ pub fn isometric() -> (DVec3, DVec3) {
     (right, n.cross(right))
 }
 
+/// The usual scales, the largest first, and for what is larger than they
+/// are for: 1:20000, 1:50000 and so on.
+fn all_scales() -> impl Iterator<Item = (f64, f64)> {
+    SCALES.into_iter().chain((4..12).flat_map(|n| [2.0, 5.0, 10.0].map(|m| (1.0, m * 10f64.powi(n)))))
+}
+
 /// The largest usual scale at which the standard views fit on paper of this size.
-fn fit_scale(cad: &Cad, size: DVec2) -> f64 {
+fn fit_scale(cad: &Cad, size: DVec2) -> (f64, f64) {
     let (front, _) = extent(cad, DVec3::X, DVec3::Y);
     let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
     let (wide, high) = (front.x + top.y, front.y + top.y);
     let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
     // Room is left between the views for their dimensions.
-    SCALES.iter().map(|s| s.0 / s.1).find(|k| wide * k + 25.0 <= room_x && high * k + 15.0 <= room_y).unwrap_or(1.0 / 500.0)
+    let fits = |s: &(f64, f64)| wide * s.0 / s.1 + 25.0 <= room_x && high * s.0 / s.1 + 15.0 <= room_y;
+    all_scales().find(fits).unwrap_or((1.0, 1e12))
 }
 
 /// Front, top and right views (and an isometric one), at a scale that fits.
@@ -432,12 +439,9 @@ fn standard_views(dwg: &mut Dwg, cad: &Cad, iso: bool) {
     let (top, _) = extent(cad, DVec3::X, -DVec3::Z);
     let (wide, high) = (front.x + top.y, front.y + top.y);
     let (room_x, room_y) = (size.x - 90.0, size.y - 110.0);
-    let k = fit_scale(cad, size);
-    if let Some(s) = SCALES.iter().find(|s| (s.0 / s.1 - k).abs() < 1e-12) {
-        dwg.d.sheet_mut().scale = *s;
-    } else {
-        dwg.d.sheet_mut().scale = (1.0, 500.0);
-    }
+    let scale = fit_scale(cad, size);
+    dwg.d.sheet_mut().scale = scale;
+    let k = scale.0 / scale.1;
     // The gaps between the views take what is left.
     let gap = DVec2::new(((room_x - wide * k) / 3.0).clamp(25.0, 60.0), ((room_y - high * k) / 3.0).clamp(15.0, 50.0));
     let left = 20.0 + gap.x * 0.5;
@@ -636,9 +640,9 @@ fn largest(dwg: &Dwg, cad: &Cad, table: DVec2, balloons: usize) -> Option<((f64,
     let [f, t, s, i] = &views[..] else { return None };
     let size = |w: &View| extent(cad, w.right, w.up).0;
     let (f, t, s, i) = (size(f), size(t), size(s), size(i));
-    SCALES.iter().find_map(|k| {
+    all_scales().find_map(|k| {
         let n = k.0 / k.1;
-        arrange(paper, block, &Sizes { front: f * n, top: t * n, side: s * n, iso: i * n, table, balloons }, third).map(|a| (*k, a))
+        arrange(paper, block, &Sizes { front: f * n, top: t * n, side: s * n, iso: i * n, table, balloons }, third).map(|a| (k, a))
     })
 }
 
@@ -692,7 +696,8 @@ pub fn make(cad: &mut Cad) {
         };
         if let Some(b) = bigger {
             let (front, _) = extent(cad, DVec3::X, DVec3::Y);
-            if front.max_element() * fit_scale(cad, sheet.paper.size()) < 50.0 {
+            let k = fit_scale(cad, sheet.paper.size());
+            if front.max_element() * k.0 / k.1 < 50.0 {
                 sheet.paper = b;
             }
         }
@@ -1001,11 +1006,12 @@ mod arranging {
         }
     }
 
-    /// Issue #70: the isometric view of a long model left the sheet.
+    /// Issue #70: the isometric view of a long model left the sheet. Issue
+    /// #76: models that need a scale smaller than 1:500 did.
     #[test]
     fn the_standard_views_stay_on_the_sheet() {
         let mut bad = vec![];
-        for size in [[900.0, 63.0, 63.0], [3000.0, 63.0, 63.0], [6000.0, 63.0, 63.0], [63.0, 900.0, 63.0], [63.0, 63.0, 900.0], [63.0, 63.0, 6000.0], [63.0, 3000.0, 63.0], [100.0, 60.0, 20.0], [50.0, 50.0, 50.0], [300.0, 300.0, 5.0], [300.0, 5.0, 300.0], [20.0, 200.0, 200.0], [1200.0, 400.0, 100.0]] {
+        for size in [[900.0, 63.0, 63.0], [3000.0, 63.0, 63.0], [6000.0, 63.0, 63.0], [63.0, 900.0, 63.0], [63.0, 63.0, 900.0], [63.0, 63.0, 6000.0], [63.0, 3000.0, 63.0], [100.0, 60.0, 20.0], [50.0, 50.0, 50.0], [300.0, 300.0, 5.0], [300.0, 5.0, 300.0], [20.0, 200.0, 200.0], [1200.0, 400.0, 100.0], [76800.0, 4000.0, 126000.0], [126000.0, 4000.0, 76800.0], [153600.0, 4000.0, 252000.0], [300000.0, 4000.0, 300000.0], [5e7, 2e7, 1e7]] {
             for paper in Paper::ALL {
                 for third in [true, false] {
                     let mut cad = Cad::default();
