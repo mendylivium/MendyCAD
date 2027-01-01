@@ -689,6 +689,9 @@ pub struct Cad {
     /// leaves converted edges that are gone where they are, and rolls back
     /// to the first feature that broke.
     pub after_delete: Option<crate::commands::Deleted>,
+    /// The entities of sketches that lost the edge or plane they follow:
+    /// drawn red.
+    pub lost: std::collections::HashMap<FeatureId, Vec<usize>>,
     /// Edit Sketch Plane: the sketch that gets the plane picked next.
     pub replane: Option<FeatureId>,
     /// Where it was dropped: which of face, body or part is asked.
@@ -1005,6 +1008,7 @@ impl Default for Cad {
             look_drag: None,
             photo: Default::default(),
             after_delete: None,
+            lost: Default::default(),
             replane: None,
             look_drop: None,
             show_display: false,

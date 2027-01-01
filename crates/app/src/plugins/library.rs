@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Plugin, edit, points};
 use crate::commands::KernelRes;
-use crate::state::Cad;
+use crate::state::{Cad, Sel};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Library {
@@ -140,6 +140,25 @@ pub fn onto_at(cad: &Cad, p: &Plugin, i: &Item, at: DVec3) -> Option<Onto> {
         inside.then(|| onto(cad, p, i, &points::on_face(cad, n, at))).flatten()
     };
     (0..cad.out.faces.len()).find_map(on)
+}
+
+/// Why an item that is put there does not go into the feature it is meant
+/// for: another piece of it is at that place (an elbow, a tee).
+pub fn no_room(cad: &Cad, p: &Plugin, i: &Item, at: DVec3) -> Option<String> {
+    let t = i.into.as_ref()?;
+    let asm = cad.asm.as_ref().filter(|_| cad.in_assembly())?;
+    let on = asm.a.comps.iter().find(|c| {
+        let ours = c.tag.as_ref().and_then(|t| super::feature::get(cad, t.feature?)).is_some_and(|f| f.plugin == p.manifest.name && f.command == t.command);
+        if !ours || c.hidden || c.suppressed {
+            return false;
+        }
+        let faces = (0..cad.out.faces.len()).filter(|n| asm.comp_of(&Sel::Face(*n)) == Some(c.id));
+        let points = faces.flat_map(|n| cad.out.faces[n].edges.iter()).filter_map(|e| cad.out.edges.get(*e)).flat_map(|e| e.fine.iter().copied());
+        let (lo, hi) = points.fold((DVec3::MAX, DVec3::MIN), |b, q| (b.0.min(q), b.1.max(q)));
+        at.cmpge(lo - 1e-3).all() && at.cmple(hi + 1e-3).all()
+    })?;
+    let f = super::feature::get(cad, on.tag.as_ref()?.feature?)?;
+    Some(format!("It stands on its own and did not go into {}: {} is at that place. To cut it into a pipe, give a point on a straight piece of the pipe, farther from that.", f.name, asm.a.comp_name(on.id)))
 }
 
 /// The point an item is in the feature it goes into.

@@ -1828,6 +1828,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
     }
     let mut row_rects: Vec<(usize, ERect)> = vec![];
+    let mut drop_rows: Vec<(usize, ERect)> = vec![];
     let mut rollback_drawn = false;
     let mut bar: Option<egui::Response> = None;
     // Folders (Add to New Folder): a row before their first feature, the
@@ -1848,7 +1849,12 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         if let (Some(k), true) = (folder, is_top) {
             if !folders_drawn.contains(&k) {
                 folders_drawn.push(k);
+                let top = ui.cursor().top();
                 folder_row(ui, cad, k, &mut folder_act);
+                // (Closed: what is dragged can go above it.)
+                if cad.doc.folders[k].closed {
+                    drop_rows.push((i, ERect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.min_rect().bottom())));
+                }
             }
         }
         if folder.is_some_and(|k| cad.doc.folders[k].closed) {
@@ -1902,6 +1908,10 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         }
         if is_top {
             row_rects.push((i, r.rect));
+            drop_rows.push((i, r.rect));
+        }
+        if r.drag_started_by(egui::PointerButton::Primary) && can_reorder(ui, cad, sel) {
+            ui.data_mut(|d| d.insert_temp(dragged_row(), f.id));
         }
         let r = if let Some(e) = &err { r.on_hover_text(e.as_str()) } else { r };
         if r.hovered() {
@@ -2002,6 +2012,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
         rollback_drop(ui, cad, &b, &row_rects);
     }
     let _ = n;
+    reorder_drop(ui, cad, &drop_rows, &top_rows);
     match folder_act {
         Some((k, "toggle")) => {
             if let Some(f) = cad.doc.folders.get_mut(k) {
@@ -2558,6 +2569,74 @@ pub(crate) fn rollback_target(rows: &[(usize, ERect)], y: f32, count: usize) -> 
             (rows[k].0, gap)
         }
         None => (count, rows.last().map_or(y, |r| r.1.bottom() + 4.0)),
+    }
+}
+
+fn dragged_row() -> egui::Id {
+    egui::Id::new("tree_dragged_feature")
+}
+
+/// Can a feature be dragged to another place in the tree now? With a finger
+/// only one that is selected, so that a swipe over the tree moves nothing.
+fn can_reorder(ui: &egui::Ui, cad: &Cad, row: Sel) -> bool {
+    let finger = crate::tablet::on() || ui.input(|i| i.any_touches());
+    cad.pm.is_none() && cad.sketch.is_none() && !cad.lent && !cad.needs_rebuild && !cad.awaiting_sketch_plane && !crate::plugins::feature::open() && !crate::sketch3d::active(cad) && (!finger || cad.is_selected(row))
+}
+
+/// A feature dragged in the tree: a line shows where it goes, red where it
+/// cannot (with the reason), and letting go moves it there. Features
+/// selected with it go along.
+fn reorder_drop(ui: &mut egui::Ui, cad: &mut Cad, rows: &[(usize, ERect)], tops: &[FeatureId]) {
+    let Some(id) = ui.data(|d| d.get_temp::<FeatureId>(dragged_row())) else { return };
+    let stop = |ui: &egui::Ui| ui.data_mut(|d| d.remove::<FeatureId>(dragged_row()));
+    let Some(p) = ui.ctx().pointer_latest_pos().filter(|_| cad.doc.get(id).is_some()) else { return stop(ui) };
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return stop(ui);
+    }
+    let (left, right) = (ui.max_rect().left(), ui.max_rect().right());
+    let view = ui.clip_rect();
+    let mut ids: Vec<FeatureId> = vec![id];
+    if cad.is_selected(Sel::Feature(id)) && tops.contains(&id) {
+        ids = tops.iter().copied().filter(|t| cad.is_selected(Sel::Feature(*t))).collect();
+    }
+    let (at, y) = rollback_target(rows, p.y, cad.doc.features.len());
+    // (Right above that row: what is shown under the one before stays clear.)
+    let y = rows.iter().find(|r| r.0 == at).map_or(y, |r| r.1.top() - 1.0);
+    let before = cad.doc.features.get(at).map(|f| f.id);
+    let plan = cad.doc.moved(&ids, before);
+    let inside = p.x > left - 20.0 && p.x < right + 20.0;
+    if !ui.input(|i| i.pointer.primary_down()) {
+        stop(ui);
+        if inside {
+            commands::move_features(cad, &ids, before);
+        }
+        return;
+    }
+    ui.ctx().request_repaint();
+    // Near the top or the bottom, the tree goes on.
+    let edge = 24.0;
+    if p.y < view.top() + edge {
+        ui.scroll_with_delta(vec2(0.0, 6.0));
+    } else if p.y > view.bottom() - edge {
+        ui.scroll_with_delta(vec2(0.0, -6.0));
+    }
+    let tip = match &plan {
+        _ if !inside => None,
+        Ok(_) => {
+            ui.painter().hline(left + 6.0..=right - 6.0, y, egui::Stroke::new(2.0, Color32::from_rgb(0, 90, 220)));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            Some(if ids.len() > 1 { format!("{} features", ids.len()) } else { cad.feature_name(id) })
+        }
+        Err(e) => {
+            ui.painter().hline(left + 6.0..=right - 6.0, y, egui::Stroke::new(2.0, Color32::from_rgb(200, 0, 0)));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            Some(e.clone())
+        }
+    };
+    if let Some(t) = tip {
+        egui::Area::new(dragged_row().with("tip")).fixed_pos(p + vec2(14.0, 12.0)).order(egui::Order::Tooltip).interactable(false).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend)));
+        });
     }
 }
 
@@ -5319,6 +5398,7 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
         let mut unlink = None;
         let mut loose = None;
         group_opt(ui, "Existing Relations", |ui| {
+            let gone = cad.sketch.as_ref().and_then(|s| cad.lost.get(&s.feature)).cloned().unwrap_or_default();
             let mut items: Vec<(String, &'static str, bool)> = mine
                 .iter()
                 .map(|ci| {
@@ -5327,10 +5407,10 @@ pub(crate) fn sketch_pm(ui: &mut egui::Ui, cad: &mut Cad) {
                         Some(v) => format!("{}  {}", k.name(), crate::scene::fmt_dim(k, v)),
                         None => k.name().to_string(),
                     };
-                    (label, k.name(), sk.report.bad_constraints.contains(ci))
+                    (label, k.name(), sk.report.bad_constraints.contains(ci) || crate::scene::on_lost(&sk, &gone, k))
                 })
                 .collect();
-            items.extend(on_edge.iter().map(|e| (if sk.entities[*e].plane.is_some() { "On Plane".to_string() } else { "On Edge".to_string() }, "On Edge", sk.entities[*e].dangling)));
+            items.extend(on_edge.iter().map(|e| (if sk.entities[*e].plane.is_some() { "On Plane".to_string() } else { "On Edge".to_string() }, "On Edge", sk.entities[*e].dangling || gone.contains(e))));
             items.extend(held.iter().map(|h| (h.1.to_string(), h.1, false)));
             match relation_list(ui, &items) {
                 Some(i) if i < mine.len() => del = Some(mine[i]),
@@ -5726,6 +5806,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
         (lum(p.top) + lum(p.bottom)) / 2.0 < 0.45
     };
+    let lost = cad.sketch.as_ref().and_then(|s| cad.lost.get(&s.feature)).cloned();
     for (ci, c) in sk.live_constraints() {
         if !c.kind.is_dimension() {
             continue;
@@ -5740,7 +5821,7 @@ fn draw_overlays(ctx: &egui::Context, painter: &egui::Painter, vp: ERect, cad: &
         let pos = to_s(g.text_pos);
         let hovered = cad.hover == Some(Sel::SkConstraint(ci));
         let selected = cad.is_selected(Sel::SkConstraint(ci));
-        let col = if sk.report.bad_constraints.contains(&ci) {
+        let col = if sk.report.bad_constraints.contains(&ci) || lost.as_ref().is_some_and(|l| crate::scene::on_lost(&sk, l, &c.kind)) {
             Color32::from_rgb(200, 0, 0)
         } else if selected {
             Color32::from_rgb(20, 110, 255)

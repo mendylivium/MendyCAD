@@ -540,7 +540,7 @@ pub(super) fn begin(cad: &mut Cad, plugin: &Plugin, cmd: &PluginCommand, given: 
         }
     }
     for i in cmd.inputs.iter().filter(|i| !i.group()) {
-        values.entry(i.id.clone()).or_insert_with(|| i.first());
+        values.entry(i.id.clone()).or_insert_with(|| if feature.is_some() { i.absent() } else { i.first() });
     }
     if cmd.is_feature() {
         let dirty = cad.dirty_file;

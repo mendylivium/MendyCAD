@@ -1493,6 +1493,95 @@ impl Document {
         }
     }
 
+    /// What the tree shows under these features, used by nothing else: the
+    /// sketches and curves that go along when they are moved.
+    fn with_absorbed(&self, ids: &[FeatureId]) -> Vec<FeatureId> {
+        let mut all: Vec<FeatureId> = ids.to_vec();
+        loop {
+            let more = self.features.iter().filter(|f| !all.contains(&f.id) && (matches!(f.kind, FeatureKind::Sketch { .. }) || f.kind.is_curve())).find(|s| {
+                let mut users = self.features.iter().filter(|f| f.kind.inputs().contains(&s.id)).peekable();
+                users.peek().is_some() && users.all(|f| all.contains(&f.id))
+            });
+            match more {
+                Some(s) => all.push(s.id),
+                None => return all,
+            }
+        }
+    }
+
+    /// The order of the features with `ids` moved to before another (None:
+    /// to the end), and the folder they are in then. What the tree shows
+    /// under them goes along. An error when one would come before what it is
+    /// built on.
+    pub fn moved(&self, ids: &[FeatureId], before: Option<FeatureId>) -> Result<(Vec<FeatureId>, Option<usize>), String> {
+        let order: Vec<FeatureId> = self.features.iter().map(|f| f.id).collect();
+        let block = self.with_absorbed(ids);
+        if before.is_some_and(|b| block.contains(&b)) {
+            return Ok((order, ids.first().and_then(|i| self.folder_of(*i))));
+        }
+        let mut left: Vec<FeatureId> = order.iter().copied().filter(|i| !block.contains(i)).collect();
+        let mut at = before.and_then(|b| left.iter().position(|i| *i == b)).unwrap_or(left.len());
+        // Above the sketches shown under that one, too.
+        if let Some(b) = before {
+            let under = self.with_absorbed(&[b]);
+            while at > 0 && under.contains(&left[at - 1]) {
+                at -= 1;
+            }
+        }
+        // Between two of a folder: in it. At its edge, one of it stays in.
+        let folder = |i: Option<&FeatureId>| i.and_then(|i| self.folder_of(*i));
+        let top = |i: &&FeatureId| self.get(**i).is_some_and(|f| !(matches!(f.kind, FeatureKind::Sketch { .. }) || f.kind.is_curve()) || self.consumer_of(f.id).is_none());
+        let (prev, next) = (folder(left[..at].iter().rev().find(top)), folder(left[at..].iter().find(top)));
+        let was = ids.first().and_then(|i| self.folder_of(*i));
+        let now = if prev == next { prev } else { was.filter(|w| prev == Some(*w) || next == Some(*w)) };
+        let made = |k: Option<usize>| k.and_then(|k| self.folders[k].plugin).is_some();
+        if ids.iter().any(|i| made(self.folder_of(*i))) || made(now) {
+            return Err("The features a plugin made stay together in its folder.".into());
+        }
+        left.splice(at..at, order.iter().copied().filter(|i| block.contains(i)));
+        let place = |list: &[FeatureId], i: FeatureId| list.iter().position(|x| *x == i);
+        for f in &self.features {
+            let seeds = f.kind.seeds().map(|s| s.0.to_vec()).unwrap_or_default();
+            for d in f.kind.depends().into_iter().chain(f.kind.inputs()).chain(seeds) {
+                // (One that was before it already is no fault of this move.)
+                if place(&order, d) < place(&order, f.id) && place(&left, d) > place(&left, f.id) {
+                    let name = |i| self.get(i).map_or(String::new(), |f: &Feature| f.name.clone());
+                    return Err(format!("{} is built on {}: it cannot come before it.", f.name, name(d)));
+                }
+            }
+        }
+        Ok((left, now))
+    }
+
+    /// Moves features in the tree (see `moved`): the first place in the list
+    /// that changed, or None when all stays as it is.
+    pub fn move_features(&mut self, ids: &[FeatureId], before: Option<FeatureId>) -> Result<Option<usize>, String> {
+        let (order, folder) = self.moved(ids, before)?;
+        let first = self.features.iter().zip(&order).position(|(f, i)| f.id != *i);
+        let tops: Vec<FeatureId> = ids.to_vec();
+        if first.is_none() && tops.iter().all(|i| self.folder_of(*i) == folder) {
+            return Ok(None);
+        }
+        // The bar stays above the same feature: what is put right at it is
+        // built.
+        let below = self.rollback.map(|r| self.features.iter().skip(r).find(|f| !self.with_absorbed(ids).contains(&f.id)).map(|f| f.id));
+        let place = |i: FeatureId| order.iter().position(|x| *x == i).unwrap_or(usize::MAX);
+        self.features.sort_by_key(|f| place(f.id));
+        if let Some(b) = below {
+            self.rollback = b.and_then(|b| self.index_of(b));
+        }
+        for (k, f) in self.folders.iter_mut().enumerate() {
+            if Some(k) != folder {
+                f.features.retain(|x| !tops.contains(x));
+            } else {
+                f.features.extend(tops.iter().filter(|x| !f.features.contains(x)).copied().collect::<Vec<_>>());
+            }
+            f.features.sort_by_key(|x| place(*x));
+        }
+        self.folders.retain(|f| !f.features.is_empty());
+        Ok(Some(first.unwrap_or(self.features.len())))
+    }
+
     /// Delete a feature and everything that depends on it.
     pub fn delete(&mut self, id: FeatureId) -> Vec<String> {
         self.delete_opts(&[id], true, true)
@@ -1657,6 +1746,51 @@ mod delete_tests {
 
     fn extrude(sketch: FeatureId) -> FeatureKind {
         FeatureKind::Extrude { sketch, cut: false, params: ExtrudeParams::default() }
+    }
+
+    #[test]
+    fn features_are_moved_in_the_tree() {
+        let mut doc = Document::new("t");
+        let sketch = |plane| FeatureKind::Sketch { plane, sketch: Sketch::new() };
+        let ext = |sketch| FeatureKind::Extrude { sketch, cut: false, params: Default::default() };
+        let s1 = doc.add_feature(sketch(PlaneRef::Std(StdPlane::Top)));
+        let e1 = doc.add_feature(ext(s1));
+        let p = doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 3.0, flip: false });
+        let s2 = doc.add_feature(sketch(PlaneRef::Feature(p)));
+        let e2 = doc.add_feature(ext(s2));
+        let free = doc.add_feature(sketch(PlaneRef::Std(StdPlane::Top)));
+        let order = |d: &Document| d.features.iter().map(|f| f.id).collect::<Vec<_>>();
+        // With its sketch, above the other and its sketch.
+        assert!(doc.clone().move_features(&[e2], Some(e1)).unwrap_err().contains("is built on Plane"));
+        assert_eq!(doc.move_features(&[p], Some(e1)), Ok(Some(0)));
+        assert_eq!(order(&doc), [p, s1, e1, s2, e2, free]);
+        assert_eq!(doc.move_features(&[e2], Some(e1)), Ok(Some(1)));
+        assert_eq!(order(&doc), [p, s2, e2, s1, e1, free]);
+        assert_eq!(doc.move_features(&[free], Some(e1)), Ok(Some(3)));
+        assert_eq!(order(&doc), [p, s2, e2, free, s1, e1]);
+        // To the end, and nowhere.
+        assert_eq!(doc.move_features(&[free], None), Ok(Some(3)));
+        assert_eq!(doc.move_features(&[free], None), Ok(None));
+        assert_eq!(doc.move_features(&[e1], Some(e1)), Ok(None));
+        assert_eq!(order(&doc), [p, s2, e2, s1, e1, free]);
+        // A sketch alone: no farther than what is made of it.
+        assert!(doc.clone().move_features(&[s1], None).unwrap_err().contains("is built on Sketch"));
+        assert_eq!(doc.move_features(&[s1], Some(e2)), Ok(Some(1)));
+        assert_eq!(order(&doc), [p, s1, s2, e2, e1, free]);
+        // The bar stays above the same one.
+        doc.rollback = doc.index_of(e1);
+        assert!(doc.move_features(&[free], Some(e1)).is_ok());
+        assert_eq!((order(&doc), doc.rollback), (vec![p, s1, s2, e2, free, e1], Some(5)));
+        // Into a folder, and out of it.
+        doc.rollback = None;
+        doc.add_folder(&[e2, free]);
+        assert!(doc.move_features(&[e1], Some(free)).is_ok());
+        assert_eq!(doc.folders[0].features, [e2, e1, free]);
+        // (At its end, one of it stays in it.)
+        assert!(doc.move_features(&[e2], None).is_ok());
+        assert_eq!(doc.folders[0].features, [e1, free, e2]);
+        assert!(doc.move_features(&[free], Some(p)).is_ok());
+        assert_eq!((doc.folders[0].features.clone(), order(&doc)[0]), (vec![e1, e2], free));
     }
 
     #[test]

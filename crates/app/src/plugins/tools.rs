@@ -327,6 +327,7 @@ pub(super) fn run(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, plugin: &Plu
         let id = super::feature::named(cad, n).filter(|id| super::feature::get(cad, *id).is_some_and(|f| f.plugin == plugin.manifest.name && f.command == cmd.id));
         let id = id.ok_or_else(|| format!("There is no {} named {n}. See plugin_features in get_state.", cmd.feature))?;
         if let Some(o) = super::feature::get(cad, id).and_then(|f| f.inputs.as_object()) {
+            values.extend(cmd.inputs.iter().filter(|i| !i.before.is_null() && values.contains_key(&i.id)).map(|i| (i.id.clone(), i.absent())).collect::<Vec<_>>());
             values.extend(super::feature::anchored(cad, cmd, id, o).0);
         }
         feature = Some(id);

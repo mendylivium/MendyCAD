@@ -26,6 +26,8 @@ pub struct Tag {
     pub key: DimKey,
     text: String,
     at: At,
+    /// It hangs on an entity that lost its edge: red.
+    lost: bool,
 }
 
 /// The dimension being changed: which, what is typed, where, and whether it
@@ -82,12 +84,13 @@ fn all(cad: &Cad, only: Option<&[FeatureId]>) -> Vec<Tag> {
             let Some(frame) = cad.out.frames.get(&f.id) else { continue };
             for (index, c) in sketch_dims(sk) {
                 let c = &sk.constraints[c];
+                let lost = cad.lost.get(&f.id).is_some_and(|l| crate::scene::on_lost(sk, l, &c.kind));
                 let Some(g) = crate::scene::dim_geometry(sk, &c.kind, c.label) else { continue };
                 let key = DimKey { feature: f.id, index };
                 let w = |p| frame.to_world(p);
                 let text = if c.driven { format!("({})", g.text) } else { sum(key, g.text) };
                 let ways = |p| frame.to_world(p) - frame.to_world(bevy::math::DVec2::ZERO);
-                out.push(Tag { key, text, at: At::Flat { text: w(g.text_pos), lines: g.lines.iter().map(|l| (w(l.0), w(l.1))).collect(), arrows: g.arrows.iter().map(|a| (w(a.0), ways(a.1))).collect() } });
+                out.push(Tag { key, text, at: At::Flat { text: w(g.text_pos), lines: g.lines.iter().map(|l| (w(l.0), w(l.1))).collect(), arrows: g.arrows.iter().map(|a| (w(a.0), ways(a.1))).collect() }, lost });
             }
             continue;
         }
@@ -95,12 +98,12 @@ fn all(cad: &Cad, only: Option<&[FeatureId]>) -> Vec<Tag> {
             let t = shown(d);
             if let (FeatureKind::Extrude { sketch, cut, params }, 1) = (&f.kind, d.key.index) {
                 if let Some((a, b)) = depth(cad, *sketch, *cut, params) {
-                    out.push(Tag { key: d.key, text: sum(d.key, t), at: At::Along(a, b) });
+                    out.push(Tag { key: d.key, text: sum(d.key, t), at: At::Along(a, b), lost: false });
                 }
                 continue;
             }
             if let Some((spot, text)) = crate::drawing::layout::feature_dim(&cad.doc, &cad.out, f, d.key.index, d.value, &t) {
-                out.push(Tag { key: d.key, text: sum(d.key, text), at: At::Leader(spot) });
+                out.push(Tag { key: d.key, text: sum(d.key, text), at: At::Leader(spot), lost: false });
             }
         }
     }
@@ -152,6 +155,7 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
     let k = |x: f32| if dark { x + (1.0 - x) * 0.5 } else { x * 0.8 };
     let plain = { let c = prefs.dims.map(|x| (k(x) * 255.0) as u8); Color32::from_rgb(c[0], c[1], c[2]) };
     let (lit, picked) = (Color32::from_rgb(255, 120, 0), Color32::from_rgb(20, 110, 255));
+    let red = if dark { Color32::from_rgb(255, 110, 100) } else { Color32::from_rgb(200, 0, 0) };
     // Only what is not behind a window or a menu.
     let mouse = ctx.pointer_latest_pos().filter(|p| vp.contains(*p) && !ctx.layer_id_at(*p).is_some_and(crate::ui::is_ui_layer));
     let middle = { let e = cad.out.faces.iter().map(|f| f.center).fold((DVec3::ZERO, 0.0), |a, c| (a.0 + c, a.1 + 1.0)); s(e.0 / f64::max(e.1, 1.0)) };
@@ -217,7 +221,7 @@ pub fn draw(ctx: &egui::Context, painter: &egui::Painter, vp: Rect, cad: &mut Ca
     let hot = mouse.and_then(|m| places.iter().rposition(|p| p.1.contains(m) && stay.as_ref().is_none_or(|s| s.contains(&list[p.0].key.feature))));
     for (n, (i, r, g, lines, arrows)) in places.iter().enumerate() {
         let t = &list[*i];
-        let col = if hot == Some(n) { lit } else if cad.tags.on && cad.is_selected(Sel::Feature(t.key.feature)) { picked } else { plain };
+        let col = if hot == Some(n) { lit } else if cad.tags.on && cad.is_selected(Sel::Feature(t.key.feature)) { picked } else if t.lost { red } else { plain };
         let kp = crate::theme::keep(painter, vp);
         for l in lines {
             kp.line_segment(*l, Stroke::new(1.0, col));

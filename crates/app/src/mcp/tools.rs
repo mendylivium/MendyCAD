@@ -789,6 +789,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 let tool = crate::plugins::tools::name(&p, c);
                 return crate::plugins::tools::call(cad, kernel, &tool, &Value::Object(v)).unwrap_or_else(|| Err("Its command may not be run by the AI.".into()));
             }
+            let note = place.filter(|_| at["port"].is_null()).and_then(|at| library::no_room(cad, &p, &i, at));
             if let Some(c) = p.manifest.commands.iter().find(|c| c.id == i.command) {
                 let mut v = i.inputs.clone();
                 if let (Some(q), Some(at)) = (c.inputs.iter().find(|q| q.kind == "points"), place) {
@@ -796,7 +797,11 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 }
                 v.extend(a["inputs"].as_object().cloned().unwrap_or_default());
                 let tool = crate::plugins::tools::name(&p, c);
-                return crate::plugins::tools::call(cad, kernel, &tool, &Value::Object(v)).unwrap_or_else(|| Err("Its command may not be run by the AI.".into()));
+                let mut said = crate::plugins::tools::call(cad, kernel, &tool, &Value::Object(v)).unwrap_or_else(|| Err("Its command may not be run by the AI.".into()))?;
+                if let (Some(n), Some(list)) = (note, said["content"].as_array_mut()) {
+                    list.push(json!({ "type": "text", "text": json!({ "note": n }).to_string() }));
+                }
+                return Ok(said);
             }
             let s = points::known(cad, place.unwrap_or(DVec3::ZERO));
             let name = library::put(cad, kernel, &p, &i, &s)?;

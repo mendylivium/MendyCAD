@@ -1100,15 +1100,15 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
         let Some(frame) = cad.out.frames.get(&f.id).copied().or_else(|| cad.sketch.as_ref().filter(|_| is_active).map(|s| s.frame)) else { continue };
         // A lit one is drawn on top, so that it is found in the model.
         if !is_active && cad.sketch.is_some() && lit.is_none() {
-            draw_sketch(&cad, sketch, &frame, is_active, lit, &vi, &mut behind, &mut behind_dash, &mut dims);
+            draw_sketch(&cad, f.id, sketch, &frame, is_active, lit, &vi, &mut behind, &mut behind_dash, &mut dims);
         } else {
-            draw_sketch(&cad, sketch, &frame, is_active, lit, &vi, &mut ov, &mut dash, &mut dims);
+            draw_sketch(&cad, f.id, sketch, &frame, is_active, lit, &vi, &mut ov, &mut dash, &mut dims);
         }
     }
     if let Some(s) = &cad.sketch {
         if cad.out.frames.get(&s.feature).is_none() {
             if let Some(sk) = cad.doc.sketch(s.feature) {
-                draw_sketch(&cad, sk, &s.frame, true, None, &vi, &mut ov, &mut dash, &mut dims);
+                draw_sketch(&cad, s.feature, sk, &s.frame, true, None, &vi, &mut ov, &mut dash, &mut dims);
             }
         }
         if let Some(r) = &cad.repair {
@@ -1190,6 +1190,11 @@ fn by_pieces(cad: &Cad) -> bool {
     })
 }
 
+/// Does a dimension or relation hang on an entity that lost its edge?
+pub fn on_lost(sk: &Sketch, lost: &[usize], c: &Constraint) -> bool {
+    lost.iter().filter(|e| sk.entities.get(**e).is_some_and(|x| !x.deleted)).any(|e| c.entities().contains(e) || sk.entity_points(*e).iter().any(|p| c.points().contains(p)))
+}
+
 pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
     if active {
         if cad.is_selected(Sel::SkEntity(e)) {
@@ -1209,7 +1214,7 @@ pub fn entity_color(cad: &Cad, sk: &Sketch, e: usize, active: bool) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch, frame: &Frame, active: bool, lit: Option<Color>, vi: &ViewInfo, ov: &mut Gizmos<A>, dash: &mut Gizmos<B>, dims: &mut Gizmos<Dims>) {
+fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, id: FeatureId, sk: &Sketch, frame: &Frame, active: bool, lit: Option<Color>, vi: &ViewInfo, ov: &mut Gizmos<A>, dash: &mut Gizmos<B>, dims: &mut Gizmos<Dims>) {
     let w = |p: DVec2| frame.to_world(p).as_vec3();
     for (_, t) in sk.live_texts() {
         let p = sk.text_point(t);
@@ -1234,12 +1239,19 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
         }
     }
     let shown = if active && lit.is_none() { effect(cad, sk) } else { None };
+    let lost = cad.lost.get(&id).map_or(&[][..], |l| l.as_slice());
     for (i, e) in sk.live_entities() {
         let mut c = entity_color(cad, sk, i, active);
         if let Some(l) = lit {
             c = l;
         } else if !active && cad.sketch.is_some() {
             c = OTHER;
+        }
+        // What lost its edge is red, unless it is picked or pointed at.
+        let gone = lost.contains(&i);
+        let chosen = active && (cad.is_selected(Sel::SkEntity(i)) || cad.hover == Some(Sel::SkEntity(i)));
+        if gone && !chosen {
+            c = crate::prefs::over();
         }
         // (These are drawn below, piece by piece.)
         if shown.as_ref().is_some_and(|s| s.0.contains(&i) && !s.1.gone.is_empty()) {
@@ -1261,8 +1273,8 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             }
         }
         let pts: Vec<Vec3> = match e.kind {
-            // Model references stay invisible unless pointed at.
-            _ if e.reference.is_some() && !(active && (cad.hover == Some(Sel::SkEntity(i)) || cad.is_selected(Sel::SkEntity(i)))) => continue,
+            // Model references stay invisible unless pointed at, or lost.
+            _ if e.reference.is_some() && !gone && !(active && (cad.hover == Some(Sel::SkEntity(i)) || cad.is_selected(Sel::SkEntity(i)))) => continue,
             EntityKind::Point { .. } => continue,
             EntityKind::Line { a, b } => vec![w(sk.p(a)), w(sk.p(b))],
             EntityKind::Spline { .. } | EntityKind::Ellipse { .. } => sk.spline_samples(i).into_iter().map(w).collect(),
@@ -1306,7 +1318,7 @@ fn draw_sketch<A: GizmoConfigGroup, B: GizmoConfigGroup>(cad: &Cad, sk: &Sketch,
             }
             let col = if cad.is_selected(Sel::SkConstraint(ci)) || cad.hover == Some(Sel::SkConstraint(ci)) {
                 if cad.is_selected(Sel::SkConstraint(ci)) { crate::prefs::select() } else { crate::prefs::hover() }
-            } else if sk.report.bad_constraints.contains(&ci) {
+            } else if sk.report.bad_constraints.contains(&ci) || on_lost(sk, lost, &c.kind) {
                 crate::prefs::over()
             } else if c.driven {
                 Color::srgb(0.5, 0.5, 0.5)

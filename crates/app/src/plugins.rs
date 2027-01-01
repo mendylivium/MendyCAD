@@ -237,6 +237,10 @@ pub struct Input {
     pub kind: String,
     #[serde(default)]
     pub default: serde_json::Value,
+    /// What features have that were made before the plugin had this input,
+    /// when that is not the default: they stay as they were.
+    #[serde(default)]
+    pub before: serde_json::Value,
     pub min: Option<f64>,
     pub max: Option<f64>,
     /// Step of a number's arrows and dragging.
@@ -303,6 +307,11 @@ impl Input {
             "selection" | "points" => serde_json::Value::Array(vec![]),
             _ => self.default.as_f64().unwrap_or(self.min.unwrap_or(0.0)).into(),
         }
+    }
+
+    /// Its value in a feature that was made without it.
+    fn absent(&self) -> serde_json::Value {
+        if self.before.is_null() { self.first() } else { self.before.clone() }
     }
 
     /// Picked in the window, not typed.
@@ -3369,6 +3378,15 @@ mod tests {
         assert!(said.to_string().contains("Valve 2 is made in the size of the pipe, DN50, not in DN80"), "{said}");
         assert_eq!((tagged(&cad, "pipe").len(), inputs(&cad)["valves"].as_array().unwrap().len()), (5, 2));
         assert!(tagged(&cad, "valve1").iter().any(|n| n.contains("Ball valve")) && tagged(&cad, "valve2").iter().any(|n| n.contains("Gate valve")));
+        // Issue #66: in a tee there is no room for it. It stands on its own,
+        // and that is said.
+        let was = (cad.asm.as_ref().unwrap().a.clone(), inputs(&cad));
+        let said = crate::mcp::perform(&mut cad, &mut k.0, "library_items", &json!({"item": "gate-valve-dn50", "at": [3005, 0, 0]}));
+        assert!(said.to_string().contains("did not go into Route1"), "{said}");
+        assert_eq!(inputs(&cad), was.1);
+        cad.asm.as_mut().unwrap().a = was.0;
+        cad.needs_rebuild = true;
+        crate::commands::rebuild(&mut cad, &mut k.0);
         // Deleted, the first tee closes its pipe, and the other keeps its angle.
         let before = (tagged(&cad, ""), inputs(&cad));
         let undo = undos(&cad);
@@ -3409,6 +3427,50 @@ mod tests {
         let f = cad.asm.as_ref().unwrap().a.plugin_features.iter().find(|f| f.command == "fitting").unwrap().inputs.clone();
         let port = free.iter().find(|q| f["at"][0]["on"]["port"] == q.name.as_str()).unwrap_or_else(|| panic!("{f}"));
         assert!(serde_json::from_value::<DVec3>(f["at"][0]["point"].clone()).unwrap().distance(DVec3::from_array(port.at)) < 1e-6);
+    }
+
+    /// Issue #65: a route made before there were joints to choose keeps its
+    /// couplings when something else of it is changed.
+    #[test]
+    #[ignore]
+    #[cfg(unix)]
+    fn routing_from_its_folder_keeps_old_couplings() {
+        use serde_json::json;
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let r = read_folder(Path::new(&dir)).0.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        let c = r.manifest.commands.iter().find(|c| c.id == "route").unwrap().clone();
+        let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, KernelRes(mendy_kernel::Kernel::new(), Default::default()));
+        crate::assembly::start_new(&mut cad);
+        let run = |cad: &mut Cad, k: &mut KernelRes, args: serde_json::Value| {
+            let said = tools::run(cad, &mut k.0, &r, &c, &args).unwrap();
+            assert!(said.get("isError").is_none(), "{said}");
+            crate::commands::rebuild(cad, &mut k.0);
+        };
+        let couplings = |cad: &Cad| { let a = &cad.asm.as_ref().unwrap().a; a.comps.iter().filter(|c| a.comp_name(c.id).starts_with("Coupling")).count() };
+        let line = json!({"points": [[0, 0, 0], [14000, 0, 0]], "standard": "PVC-U, PN10", "glued_size": "d50", "auto": false, "stock": 6000});
+        // A new one has sockets.
+        run(&mut cad, &mut k, line.clone());
+        assert_eq!(couplings(&cad), 0);
+        let mut old = line;
+        old["joints"] = "Coupling".into();
+        old["points"] = json!([[0, 0, 500], [14000, 0, 500]]);
+        run(&mut cad, &mut k, old);
+        assert_eq!(couplings(&cad), 2);
+        let f = &mut cad.asm.as_mut().unwrap().a.plugin_features[1];
+        assert!(f.inputs.as_object_mut().unwrap().remove("joints").is_some());
+        let (id, name) = (f.id, f.name.clone());
+        run(&mut cad, &mut k, json!({"feature": name, "paint": true, "color": "#2f7fd6"}));
+        assert_eq!(couplings(&cad), 2);
+        // By hand, too.
+        cad.asm.as_mut().unwrap().a.plugin_features[1].inputs.as_object_mut().unwrap().remove("joints");
+        feature::ask_edit(id);
+        until(&mut cad, &mut k, |_| feature::open());
+        feature::set_for_tests("color", json!("#a03020"));
+        until(&mut cad, &mut k, |cad| cad.asm.as_ref().unwrap().a.plugin_features[1].inputs["color"] == "#a03020");
+        feature::answer(true);
+        until(&mut cad, &mut k, |_| !feature::open());
+        assert_eq!((couplings(&cad), cad.asm.as_ref().unwrap().a.plugin_features[1].inputs["joints"].as_str()), (2, Some("Coupling")));
     }
 
     /// The program goes on, frame by frame, until this is so.

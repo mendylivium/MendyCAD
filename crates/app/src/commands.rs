@@ -1084,6 +1084,9 @@ pub struct Deleted {
     pub errors: Vec<FeatureId>,
     /// Where the sketches lay before.
     pub frames: std::collections::HashMap<FeatureId, Frame>,
+    /// Nothing went, but features were moved in the tree: what breaks is
+    /// told, and nothing is rolled back.
+    pub moved: bool,
 }
 
 /// Delete features (and what goes with them) as one step. The rebuild after
@@ -1115,10 +1118,30 @@ pub fn delete_features_with(cad: &mut Cad, ids: &[FeatureId], absorbed: bool, ch
     // What is below the first that went: only that can have broken.
     let first = order.iter().position(|id| cad.doc.get(*id).is_none()).unwrap_or(order.len());
     let from = order[first..].iter().find_map(|id| cad.doc.index_of(*id)).unwrap_or(cad.doc.features.len());
-    cad.after_delete = Some(Deleted { from, errors: cad.out.errors.keys().copied().collect(), frames: cad.out.frames.clone() });
+    cad.after_delete = Some(Deleted { from, errors: cad.out.errors.keys().copied().collect(), frames: cad.out.frames.clone(), moved: false });
     cad.selection.clear();
     cad.needs_rebuild = true;
     names
+}
+
+/// Moves features in the tree to before another (None: to the end), as one
+/// step. False when that cannot be, which is told.
+pub fn move_features(cad: &mut Cad, ids: &[FeatureId], before: Option<FeatureId>) -> bool {
+    match cad.doc.clone().move_features(ids, before) {
+        Ok(None) => true,
+        Ok(Some(from)) => {
+            cad.checkpoint();
+            let _ = cad.doc.move_features(ids, before);
+            cad.after_delete = Some(Deleted { from, errors: cad.out.errors.keys().copied().collect(), frames: cad.out.frames.clone(), moved: true });
+            cad.needs_rebuild = true;
+            cad.set_status("");
+            true
+        }
+        Err(e) => {
+            cad.set_status(e);
+            false
+        }
+    }
 }
 
 fn mark_from_sketch(cad: &mut Cad) {
@@ -1903,7 +1926,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
     // it, to be fixed there, and nothing after it is built meanwhile. A sketch
     // that lost its face or edges is not broken: it stays as it was, marked,
     // and so does what is made of it.
-    if let Some(Deleted { from, errors: before, frames }) = deleted.filter(|_| upto.is_none()) {
+    if let Some(Deleted { from, errors: before, frames, moved: only_moved }) = deleted.filter(|_| upto.is_none()) {
         // A sketch on a face that went: its plane is now some other face.
         // It stays where it was instead, with an error (Edit Sketch Plane).
         let moved = |a: &Frame, b: &Frame| a.origin.distance(b.origin) > 1e-6 || a.normal().dot(b.normal()) < 1.0 - 1e-9;
@@ -1924,24 +1947,40 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
             // (What truly fails says why itself.)
             out.errors.extend(problems.iter().cloned());
         }
+        // Moved past what it follows (a line of an earlier sketch, a face):
+        // as with a feature it is made of, that cannot be. It goes back.
+        if let Some((id, _)) = problems.iter().find(|p| only_moved && !before.contains(&p.0)) {
+            let name = cad.feature_name(*id);
+            cad.undo();
+            cad.redo.pop();
+            cad.needs_rebuild = true;
+            cad.set_status(format!("Not moved: {name} would come before the edges or face it is drawn on."));
+            return;
+        }
         let n = cad.doc.active_len();
         if let Some(i) = cad.doc.features[..n].iter().position(|f| out.errors.contains_key(&f.id) && !before.contains(&f.id) && !problems.iter().any(|p| p.0 == f.id)) {
             let name = cad.doc.features[i].name.clone();
+            if only_moved {
+                cad.set_status(format!("{name} cannot be built in this order. Undo (Ctrl+Z) puts it back."));
+            }
             // A sketch shows under the feature made of it: the bar goes under that.
             let id = cad.doc.features[i].id;
             let i = cad.doc.features[i + 1..n].iter().position(|f| f.kind.inputs().contains(&id)).map_or(i, |j| i + 1 + j);
-            if i + 1 < n {
+            if i + 1 < n && !only_moved {
                 cad.doc.rollback = Some(i + 1);
                 out = kernel.rebuild(&cad.doc, None);
                 let on: Vec<FeatureId> = cad.doc.features[..i + 1].iter().map(|f| f.id).collect();
                 out.errors.extend(problems.into_iter().filter(|p| on.contains(&p.0)));
             }
-            cad.set_status(format!("{name} lost what it was built on. Rolled back to it: fix it, then Roll to End."));
+            if !only_moved {
+                cad.set_status(format!("{name} lost what it was built on. Rolled back to it: fix it, then Roll to End."));
+            }
         } else if let Some((id, _)) = problems.iter().find(|p| !before.contains(&p.0)) {
             cad.set_status(format!("{} lost the face or edges it was drawn on. It stays where it was: Edit Sketch Plane gives it another plane.", cad.feature_name(*id)));
         }
     }
     cad.doc.note_split(&out.split);
+    cad.lost = kernel.lost_entities().clone();
     cad.out = out;
     let lines = shown_lines(cad);
     cad.out.edges.extend(lines);

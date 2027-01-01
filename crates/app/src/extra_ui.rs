@@ -2956,9 +2956,10 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
         let mut del = None;
         let mut unlink = None;
         // Converted entities: On Edge, deleted to break the link.
+        let gone = cad.sketch.as_ref().and_then(|s| cad.lost.get(&s.feature)).cloned().unwrap_or_default();
         let edges: Vec<(usize, String, bool)> = cad
             .active_sketch()
-            .map(|sk| sk.live_entities().filter(|(_, e)| e.converted.is_some() || e.plane.is_some()).map(|(i, e)| (i, format!("{}  ({} {})", if e.plane.is_some() { "On Plane" } else { "On Edge" }, entity_word(&e.kind), i + 1), e.dangling)).collect())
+            .map(|sk| sk.live_entities().filter(|(_, e)| e.converted.is_some() || e.plane.is_some()).map(|(i, e)| (i, format!("{}  ({} {})", if e.plane.is_some() { "On Plane" } else { "On Edge" }, entity_word(&e.kind), i + 1), e.dangling || gone.contains(&i))).collect())
             .unwrap_or_default();
         let rows: Vec<(usize, String, bool)> = cad
             .active_sketch()
@@ -2966,7 +2967,7 @@ pub fn dialogs(ctx: &egui::Context, cad: &mut Cad) {
                 sk.live_constraints()
                     .map(|(i, c)| {
                         let value = c.kind.display_value().map(|v| format!("  {}", crate::scene::fmt_dim(&c.kind, v))).unwrap_or_default();
-                        (i, format!("{}{value}{}", c.kind.name(), if c.driven { "  (driven)" } else { "" }), sk.report.bad_constraints.contains(&i))
+                        (i, format!("{}{value}{}", c.kind.name(), if c.driven { "  (driven)" } else { "" }), sk.report.bad_constraints.contains(&i) || crate::scene::on_lost(sk, &gone, &c.kind))
                     })
                     .collect()
             })

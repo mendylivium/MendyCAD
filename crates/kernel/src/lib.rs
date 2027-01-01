@@ -249,6 +249,9 @@ pub struct Kernel {
     /// Sketches whose converted entities were found where they are, by the
     /// hash of everything up to them ([`Kernel::sync_converted`]).
     synced: std::collections::HashSet<u64>,
+    /// The entities of sketches that lost the edge or plane they follow, as
+    /// last looked for.
+    lost: HashMap<FeatureId, Vec<usize>>,
     /// The surfaces of the faces of cached states, by their hash
     /// ([`Kernel::feature_of_face`]).
     sigs: std::cell::RefCell<HashMap<u64, Rc<Vec<Vec<Sig>>>>>,
@@ -707,6 +710,7 @@ impl Kernel {
     /// at again.
     pub fn sync_converted_upto(&mut self, doc: &mut Document, strict_from: Option<usize>, upto: Option<usize>) -> Vec<(FeatureId, String)> {
         let mut problems = vec![];
+        self.lost.clear();
         let mut known = hashes(doc, doc.active_len());
         let n = upto.map_or(doc.active_len(), |u| u.min(doc.active_len()));
         if self.synced.len() > 4096 {
@@ -740,6 +744,7 @@ impl Kernel {
             let reach = if reach > 0.0 { reach } else { others.iter().flat_map(|e| &e.points).fold(0.0f64, |m, p| m.max(p.length() * 2.0)) };
             let sk = doc.sketch_mut(id).unwrap();
             let mut changed = false;
+            let mut lost = vec![];
             for e in 0..sk.entities.len() {
                 if let (Some(plane), EntityKind::Line { a, b }, false) = (sk.entities[e].plane, sk.entities[e].kind, sk.entities[e].deleted) {
                     let pf = match plane {
@@ -753,7 +758,10 @@ impl Kernel {
                             sk.points[a].pos = p;
                             sk.points[b].pos = q;
                         }
-                        None => problems.push((id, "A plane used by a relation no longer crosses the sketch.".to_string())),
+                        None => {
+                            lost.push(e);
+                            problems.push((id, "A plane used by a relation no longer crosses the sketch.".to_string()));
+                        }
                     }
                     continue;
                 }
@@ -798,14 +806,21 @@ impl Kernel {
                     changed |= sk.entities[e].dangling != gone;
                     sk.entities[e].dangling = gone;
                     if gone {
+                        lost.push(e);
                         problems.push((id, "A converted edge no longer exists.".to_string()));
                         continue;
                     }
                 }
                 match res {
                     Ok(c) => changed |= c,
-                    Err(m) => problems.push((id, m)),
+                    Err(m) => {
+                        lost.push(e);
+                        problems.push((id, m));
+                    }
                 }
+            }
+            if !lost.is_empty() {
+                self.lost.insert(id, lost);
             }
             if changed {
                 sk.solve();
@@ -817,6 +832,12 @@ impl Kernel {
         // (A lost face is the first thing to put right: that is what is told.)
         problems.sort_by_key(|p| p.1 == LOST);
         problems
+    }
+
+    /// The entities of each sketch that lost what they follow (an edge that
+    /// is gone, a plane that no longer crosses it).
+    pub fn lost_entities(&self) -> &HashMap<FeatureId, Vec<usize>> {
+        &self.lost
     }
 
     /// The bodies of the last rebuild that OCCT's checker finds broken

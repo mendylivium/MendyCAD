@@ -1864,6 +1864,62 @@ fn letters_part(words: &[(&str, f64, f64)]) -> Document {
 
 /// A feature deleted: what is above stays as it was, what broke below is
 /// not moved elsewhere, and the bar goes right under the first that broke.
+#[test] fn entities_that_lost_their_edge_are_known_and_features_move() {
+    let mut r = Rig::new();
+    r.cad().doc = block_part();
+    r.cad().needs_rebuild = true;
+    r.step();
+    let plane = r.cad().doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 30.0, flip: false });
+    // A line that follows an edge there is none of, with a dimension to it,
+    // and one of its own.
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(0.0, 0.0), (5.0, 0.0), (1.0, 9.0), (6.0, 9.0)].into_iter().map(|(x, y)| s.add_point(DVec2::new(x, y))).collect();
+    let gone = s.add_line(p[0], p[1], false);
+    let own = s.add_line(p[2], p[3], false);
+    s.entities[gone].converted = Some(mendy_document::EdgeRef { mid: DVec3::splat(500.0), a: DVec3::splat(499.0), b: DVec3::splat(501.0) });
+    s.add_constraint(Constraint::PointLineDistance { p: p[2], line: gone, value: 9.0 }, DVec2::new(3.0, 5.0));
+    s.add_constraint(Constraint::Horizontal(own), DVec2::ZERO);
+    let id = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Top), sketch: s });
+    r.cad().needs_rebuild = true;
+    r.step();
+    assert!(r.cad().out.errors.contains_key(&id));
+    assert_eq!(r.cad().lost[&id], [gone]);
+    let sk = r.cad().doc.sketch(id).unwrap().clone();
+    let red: Vec<bool> = sk.live_constraints().map(|(_, c)| crate::scene::on_lost(&sk, &[gone], &c.kind)).collect();
+    assert_eq!(red, [true, false]);
+    // Moved above the plane: one step, which Undo takes back; no rolling back.
+    let order = |r: &mut Rig| r.cad().doc.features.iter().map(|f| f.id).collect::<Vec<_>>();
+    let was = order(&mut r);
+    assert!(crate::commands::move_features(r.cad(), &[id], Some(plane)));
+    r.step();
+    assert_eq!(order(&mut r), [was[0], was[1], id, plane]);
+    assert_eq!(r.cad().doc.rollback, None);
+    assert_eq!(r.cad().lost[&id], [gone]);
+    // A sketch on the top of the block stays after the block.
+    let top = r.cad().out.faces.iter().find(|f| f.planar && f.normal.z > 0.9).unwrap().face_ref();
+    let mut s = Sketch::new();
+    let c = s.add_point(DVec2::new(2.0, 2.0));
+    s.add_entity(EntityKind::Circle { center: c, radius: 1.0 }, false);
+    let on = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Face(top), sketch: s });
+    r.cad().needs_rebuild = true;
+    r.step();
+    let steps = r.cad().undo.len();
+    assert!(crate::commands::move_features(r.cad(), &[on], Some(was[0])));
+    r.step();
+    r.step();
+    assert_eq!((order(&mut r), r.cad().undo.len()), (vec![was[0], was[1], id, plane, on], steps));
+    assert!(r.cad().status.contains("Not moved"), "{}", r.cad().status);
+    assert!(!r.cad().out.errors.contains_key(&on) && !r.cad().needs_rebuild);
+    r.cad().doc.features.pop();
+    // Not above what a feature is made of.
+    assert!(!crate::commands::move_features(r.cad(), &[was[0]], None));
+    assert!(r.cad().status.contains("is built on"));
+    assert_eq!(order(&mut r), [was[0], was[1], id, plane]);
+    r.cad().undo();
+    r.step();
+    assert_eq!(order(&mut r), was);
+}
+
 #[test] fn delete_rolls_back_to_what_broke() {
     let mut r = Rig::new();
     let mut d = block_part();

@@ -37,6 +37,8 @@ pub struct Kernel {
     /// when `own_groups`.
     groups: HashMap<u32, Leaves>,
     own_groups: bool,
+    /// Entities of sketches that lost what they follow, as last looked for.
+    lost: HashMap<FeatureId, Vec<usize>>,
     /// The model is built, but not its faces, edges and mesh.
     pub unseen: bool,
 }
@@ -208,6 +210,7 @@ impl Kernel {
 
     pub fn sync_converted_upto(&mut self, doc: &mut Document, strict_from: Option<usize>, upto: Option<usize>) -> Vec<(FeatureId, String)> {
         self.follow();
+        self.lost.clear();
         let n = upto.unwrap_or_else(|| doc.active_len()).min(doc.features.len());
         if self.may(doc, n) {
             let mut tried = doc.clone();
@@ -218,7 +221,13 @@ impl Kernel {
                 }
             }
         }
-        self.occt.sync_converted_upto(doc, strict_from, upto)
+        let problems = self.occt.sync_converted_upto(doc, strict_from, upto);
+        self.lost = self.occt.lost_entities().clone();
+        problems
+    }
+
+    pub fn lost_entities(&self) -> &HashMap<FeatureId, Vec<usize>> {
+        &self.lost
     }
 
     // ---------- assemblies ----------
