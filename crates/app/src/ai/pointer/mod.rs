@@ -11,13 +11,14 @@
 pub mod draw;
 mod plan;
 mod show;
+mod wave;
 #[cfg(test)]
 mod tests;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::Sender;
 
-use bevy::math::{DVec3, Quat, Vec2, Vec3};
+use bevy::math::{DVec2, DVec3, Quat, Vec2, Vec3};
 use bevy::prelude::{App, IntoScheduleConfigs, Resource, Update};
 use mendy_document::Frame;
 use mendy_kernel::Kernel;
@@ -26,7 +27,7 @@ use serde_json::Value;
 use crate::mcp::{self, tools};
 use crate::state::Cad;
 use crate::view::ViewInfo;
-use plan::Place;
+use plan::{Card, Pick, Place, Step};
 use show::{Show, What};
 
 /// As fast as it gets is 0: nothing is acted out.
@@ -44,6 +45,8 @@ const MOST_ACTING: f32 = 45.0;
 pub const PATIENCE: u64 = 200;
 pub const PAUSED: &str = "The user has paused you, to work on the model themself. Nothing was done. End your turn now, and tell them to say when you should go on; look at the state of the model again before you do.";
 const STOPPED: &str = "Stopped by the user. Nothing was changed by this.";
+/// A letter is typed in so long.
+pub const TYPING: f32 = 0.045;
 /// The pointer goes away when nothing was done for so long.
 const IDLE: f64 = 5.0;
 /// After so long it is another piece of work: followed again.
@@ -86,10 +89,28 @@ fn state_of(cad: &Cad) -> State {
 enum Phase {
     /// A command is to begin.
     Begin,
-    /// On the way to these places; the time left at the one reached.
-    Going { to: VecDeque<Place>, rest: f32 },
+    /// What is done before it: each as often as it was looked for, and the
+    /// time left at the one reached.
+    Going { to: VecDeque<Step>, tries: u8, rest: f32 },
     /// What was made is shown. (The answer, when it was the last command.)
     Showing { left: VecDeque<Show>, answer: Option<Value> },
+}
+
+/// What became of a step.
+enum Did {
+    /// On its way; so long it stays there.
+    Went(f32),
+    /// Not to be seen yet.
+    Wait,
+    Skip,
+}
+
+struct Late {
+    before: show::Before,
+    told: show::Told,
+    card: Option<Card>,
+    chat: Option<Option<u64>>,
+    uid: u64,
 }
 
 struct Glide {
@@ -118,6 +139,21 @@ pub struct Pilot {
     /// What is shown now, and the old picture kept meanwhile.
     show: Option<Show>,
     old: Option<show::Old>,
+    /// A sketch that was drawn stays on the paper until it is used.
+    paper: Option<mendy_document::FeatureId>,
+    /// The tool that is being fetched: which, from where, and is it there?
+    fetch: Option<(usize, Vec2, bool)>,
+    /// The values of the command under way, and what was picked for it.
+    card: Option<Card>,
+    picked: Vec<Pick>,
+    /// There is a window in which the card can be seen.
+    drawn: bool,
+    /// What grew stays until it is accepted.
+    grown: Option<What>,
+    /// The point that was picked last.
+    from: Option<DVec3>,
+    /// A plugin is at work on it: how it was, and how it is shown then.
+    late: Option<Late>,
     /// Between two shows a frame without one.
     gap: bool,
     pub paused: bool,
@@ -156,6 +192,14 @@ impl Default for Pilot {
             busy_at: -1e9,
             show: None,
             old: None,
+            paper: None,
+            fetch: None,
+            card: None,
+            picked: vec![],
+            drawn: false,
+            grown: None,
+            from: None,
+            late: None,
             gap: false,
             paused: false,
             paused_at: 0.0,
@@ -189,8 +233,8 @@ pub fn short(name: &str) -> String {
 }
 
 /// Tools that change what is open rather than the model: nothing to act out.
-fn at_once(name: &str) -> bool {
-    tools::only_reads(name) || matches!(name, "new_document" | "open_document" | "save_document" | "export" | "undo" | "redo" | "set_view" | "back_to_model" | "cam" | "simulate" | "library_items" | "plugin_feature")
+fn at_once(name: &str, a: &Value) -> bool {
+    tools::only_reads(name) || (name == "library_items" && !a["item"].is_string()) || matches!(name, "new_document" | "open_document" | "save_document" | "export" | "undo" | "redo" | "set_view" | "back_to_model" | "cam" | "simulate" | "set_ports")
 }
 
 pub fn plugin(app: &mut App) {
@@ -247,6 +291,16 @@ impl Pilot {
         self.show.as_ref()
     }
 
+    /// A sketch that was drawn, and is not used yet.
+    pub fn paper(&self) -> Option<mendy_document::FeatureId> {
+        self.paper
+    }
+
+    /// What grew, while the pointer goes to accept it.
+    pub fn grown(&self) -> Option<&What> {
+        self.grown.as_ref()
+    }
+
     pub fn old(&self) -> Option<&show::Old> {
         self.old.as_ref()
     }
@@ -287,7 +341,7 @@ impl Pilot {
         let quick = match &batch {
             Some(Ok(b)) => b.len() == 0,
             Some(Err(_)) => true,
-            None => at_once(&name) || !tools::exists(&name) || tools::blocked(cad, &name).is_some(),
+            None => at_once(&name, &inner) || !tools::exists(&name) || tools::blocked(cad, &name).is_some(),
         };
         // A note for the AI goes along with something that is acted out, or
         // with what it asks: both end up in `answered`.
@@ -311,6 +365,8 @@ impl Pilot {
         let dt = dt.min(0.1);
         self.ripples.iter_mut().for_each(|r| r.1 += dt);
         self.ripples.retain(|r| r.1 < 0.55);
+        let typed = if self.paused { 0.0 } else { dt * self.cfg.speed.max(1) as f32 };
+        self.card.iter_mut().flat_map(|c| &mut c.rows).filter_map(|r| r.typed.as_mut()).for_each(|t| *t += typed);
         self.fly(dt, cad, vi);
         if let Some(p) = self.place.as_ref().and_then(|p| p.on_screen(cad, vi)) {
             self.at = Some(p);
@@ -380,18 +436,14 @@ impl Pilot {
                 }
                 let ready = tools::prepared(cad, &name, &params);
                 self.words = plan::words(&name, &ready);
-                let mut to = VecDeque::new();
-                if !quick && !at_once(&name) {
-                    if let Some(b) = plan::button(&name, &ready) {
-                        self.front(cad, &b);
-                        to.push_back(Place::Button(b));
-                    }
-                    to.extend(plan::picks(cad, &name, &ready));
-                }
-                job.phase = Phase::Going { to, rest: 0.0 };
+                let plain = quick || at_once(&name, &ready);
+                (self.card, self.picked) = (if plain { None } else { plan::card(cad, &name, &ready) }, vec![]);
+                let rows = self.card.as_ref().map_or(0, |c| c.rows.len());
+                let to = if plain { vec![] } else { plan::steps(cad, &name, &ready, rows) };
+                job.phase = Phase::Going { to: to.into(), tries: 0, rest: 0.0 };
                 None
             }
-            Phase::Going { to, rest } => {
+            Phase::Going { to, tries, rest } => {
                 if quick {
                     to.clear();
                     self.glide = None;
@@ -404,40 +456,57 @@ impl Pilot {
                     *rest -= dt;
                     return None;
                 }
-                while let Some(p) = to.pop_front() {
-                    // A button may not be there: its tab is not in front.
-                    let Some(s) = p.on_screen(cad, vi) else { continue };
-                    if let Place::Spot(w) = p {
-                        self.look_near(cad, vi, w);
+                while let Some(s) = to.pop_front() {
+                    match self.take_step(&s, *tries, cad, vi) {
+                        Did::Went(r) => {
+                            (*tries, *rest) = (0, r);
+                            return None;
+                        }
+                        Did::Wait => {
+                            *tries += 1;
+                            to.push_front(s);
+                            return None;
+                        }
+                        Did::Skip => *tries = 0,
                     }
-                    self.go(p, s, vi);
-                    *rest = 0.16;
-                    return None;
                 }
-                let (name, _) = job.current()?;
+                let (name, params) = job.current()?;
                 // Something else came between: as at the beginning.
                 if cad.uid != job.uid || tools::blocked(cad, &name).is_some() {
                     job.phase = Phase::Begin;
                     return None;
                 }
                 job.look(cad);
-                let before = (!quick && !at_once(&name)).then(|| show::Before::of(cad, !matches!(name.as_str(), "fillet" | "chamfer" | "hole")));
+                let told = show::Told {
+                    began: plan::sketches(&name),
+                    pressed: !plan::sketches(&name) && plan::button(&name, &tools::prepared(cad, &name, &params)).is_some(),
+                    fetch: self.follows(),
+                    card: self.card.as_ref().map(|c| c.rows.len()),
+                    from: self.from,
+                };
+                let before = (!quick && !at_once(&name, &params)).then(|| show::Before::of(cad, !matches!(name.as_str(), "fillet" | "chamfer")));
                 let asked = cad.view_requests.len();
                 let (answer, failed) = job.run(cad, kernel)?;
+                self.picked.clear();
                 if job.batch.is_some() {
                     job.left = Some(state_of(cad));
                 }
-                let mut left: VecDeque<Show> = before.as_ref().filter(|_| !failed).map_or(vec![], |b| show::shows(cad, b)).into();
+                // A plugin that takes its time: shown when it is done.
+                if answer.is_none() && job.batch.is_none() {
+                    self.late = before.map(|before| Late { before, told, card: self.card.take(), chat: job.chat, uid: job.uid });
+                    job.phase = Phase::Showing { left: VecDeque::new(), answer: None };
+                    return None;
+                }
+                let mut left = match before.filter(|_| !failed) {
+                    Some(b) => self.present(b, told, cad),
+                    None => VecDeque::new(),
+                };
                 // The view is turned for the first body: not when it is
                 // followed, which does that.
                 if name != "set_view" && self.follows() && left.iter().any(|s| s.about.is_some()) {
                     cad.view_requests.truncate(asked);
                 }
                 cad.ai.views = cad.view_requests.len();
-                // The old picture stays until what grows has grown.
-                if left.iter().any(|s| matches!(s.what, What::Grow(_))) {
-                    self.old = before.and_then(|b| b.into_old());
-                }
                 self.begin_show(left.pop_front(), cad, vi);
                 job.phase = Phase::Showing { left, answer };
                 if matches!(job.phase, Phase::Showing { answer: Some(_), .. }) && failed {
@@ -449,6 +518,25 @@ impl Pilot {
                 if std::mem::take(&mut self.gap) {
                     let next = left.pop_front();
                     self.begin_show(next, cad, vi);
+                }
+                // On its way to a button, or to something in the model.
+                if let Some(Show { what: What::Do { step, tries, rest }, .. }) = &self.show {
+                    let (step, tries, rest) = (step.clone(), *tries, *rest);
+                    let now = match rest {
+                        _ if quick => None,
+                        Some(_) if self.glide.is_some() => return None,
+                        Some(r) => (r > dt).then_some((tries, Some(r - dt))),
+                        None => match self.take_step(&step, tries, cad, vi) {
+                            Did::Went(r) => Some((0, Some(r))),
+                            Did::Wait => Some((tries + 1, None)),
+                            Did::Skip => None,
+                        },
+                    };
+                    match (now, &mut self.show) {
+                        (Some((n, r)), Some(Show { what: What::Do { tries, rest, .. }, .. })) => (*tries, *rest) = (n, r),
+                        _ => self.show = None,
+                    }
+                    return None;
                 }
                 let Some(s) = &mut self.show else {
                     if !left.is_empty() {
@@ -465,7 +553,7 @@ impl Pilot {
                 if over {
                     s.t = s.total;
                 }
-                self.perform(cad);
+                self.perform(cad, vi);
                 if over {
                     self.end_show(cad);
                 }
@@ -474,31 +562,105 @@ impl Pilot {
         }
     }
 
+    /// What is to be shown of a command that was run. The old picture stays,
+    /// and what is new is not in the tree, until it is its turn.
+    fn present(&mut self, before: show::Before, told: show::Told, cad: &mut Cad) -> VecDeque<Show> {
+        let left: VecDeque<Show> = show::shows(cad, &before, told).into();
+        if left.front().is_some_and(|s| !matches!(s.what, What::Flash(_) | What::Move(..) | What::Views(_))) {
+            cad.ai.unseen = before.new_features(cad);
+            cad.ai.bodies = Some(before.bodies.clone()).filter(|_| !cad.ai.unseen.is_empty());
+            // (On the new model nothing of the old one is to be seen.)
+            let skin = left.iter().any(|s| matches!(&s.what, What::Spread(w, _) if w.look == wave::Look::Skin));
+            if !skin && left.iter().any(|s| matches!(s.what, What::Flash(_))) {
+                self.old = before.into_old();
+            }
+        }
+        left
+    }
+
+    /// A plugin has answered for a command that is acted out: what it made is
+    /// shown, and then `reply` has the answer.
+    pub fn arrived(&mut self, cad: &mut Cad, reply: Sender<Value>, v: Value, vi: &ViewInfo) {
+        let late = self.late.take().filter(|l| l.uid == cad.uid && v["isError"] != true && !self.paused && self.cfg.speed > 0 && self.job.is_none());
+        let Some(l) = late else {
+            let _ = reply.send(self.answered(v));
+            return;
+        };
+        self.card = l.card;
+        let mut left = self.present(l.before, l.told, cad);
+        self.begin_show(left.pop_front(), cad, vi);
+        self.job = Some(Job { reply, tool: String::new(), args: Value::Null, chat: l.chat, uid: l.uid, batch: None, before: None, left: None, touched: false, acted: 0.0, waited: 0.0, phase: Phase::Showing { left, answer: Some(v) } });
+    }
+
     /// The pointer and the picture at this moment of the show.
-    fn perform(&mut self, cad: &mut Cad) {
+    fn perform(&mut self, cad: &mut Cad, vi: &ViewInfo) {
         let Some(s) = &self.show else { return };
         let e = s.eased();
         let place = match &s.what {
-            What::Sketch { id, lines, dims } => {
-                let (sk, frame) = (cad.doc.sketch(*id), cad.out.frames.get(id));
-                sk.zip(frame).and_then(|(sk, f)| {
-                    let p = match dims.iter().rev().find(|d| d.1 <= s.t) {
-                        Some((d, _)) => sk.constraints.get(*d).map(|c| c.label),
-                        None => show::pen(sk, lines, s.t),
-                    };
-                    p.map(|p| Place::Spot(f.to_world(p)))
-                })
+            What::Sketch { id, lines, dims, tools } => {
+                let (Some(sk), Some(f)) = (cad.doc.sketch(*id), cad.out.frames.get(id)) else { return };
+                let label = |n: usize| sk.constraints.get(dims[n].0).map(|c| c.label);
+                let pen = |t: f32| match dims.iter().rposition(|d| d.1 <= t) {
+                    // From one dimension to the next.
+                    Some(n) => {
+                        let k = if n == 0 { 1.0 } else { ((t - dims[n].1) / 0.2).clamp(0.0, 1.0) as f64 };
+                        label(n).map(|b| label(n.saturating_sub(1)).unwrap_or(b).lerp(b, k))
+                    }
+                    None => show::pen(sk, lines, t),
+                };
+                let tool = tools.iter().rposition(|x| x.0 <= s.t);
+                let fetching = tool.filter(|n| s.t < tools[*n].0 + show::FETCH);
+                self.words = tool.map_or(self.words.clone(), |n| tools[n].1[0].to_string());
+                let on = |p: DVec2| vi.to_screen_d(f.to_world(p));
+                match fetching {
+                    // (The view turns to it still.)
+                    None if s.t < 0.0 => None,
+                    None => {
+                        self.fetch = None;
+                        pen(s.t.max(0.0)).map(|p| Place::Spot(f.to_world(p)))
+                    }
+                    // To the tool, a click, and to where it is used first.
+                    Some(n) => {
+                        let here = self.at.unwrap_or(vi.viewport.center());
+                        let (_, from, there) = *self.fetch.get_or_insert((n, here, false));
+                        let k = ((s.t - tools[n].0) / show::FETCH).clamp(0.0, 1.0);
+                        let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+                        let button = tools[n].1.iter().map(|l| Place::Button(l.to_string())).find_map(|p| p.on_screen(cad, vi).map(|at| (p, at)));
+                        let to = pen(tools[n].0 + show::FETCH + 0.051).map_or(from, on);
+                        match button {
+                            Some((_, b)) if k < 0.42 => Some(Place::Fixed(from.lerp(b, ease(k / 0.42)))),
+                            Some((p, _)) if k < 0.58 => {
+                                if !there {
+                                    self.ripples.push((p.clone(), 0.0));
+                                    self.fetch = Some((n, from, true));
+                                }
+                                Some(p)
+                            }
+                            Some((_, b)) => Some(Place::Fixed(b.lerp(to, ease((k - 0.58) / 0.42)))),
+                            None => Some(Place::Fixed(from.lerp(to, ease(k)))),
+                        }
+                    }
+                }
             }
             What::Grow(g) => Some(Place::Spot(g.tip(e))),
-            What::Flash(_) => None,
-            What::Move(from) => {
+            What::Spread(w, _) => Some(Place::Spot(w.tip(e))),
+            What::Flash(_) | What::Through(_) | What::Do { .. } => None,
+            What::Move(from, begins) => {
+                // Each in its own time; the pointer has the last one begun.
+                let own = (s.total - begins.iter().copied().fold(0.0, f32::max)).max(0.1);
+                let of = |i: usize| {
+                    let x = ((s.t.max(0.0) - begins[i]) / own) as f64;
+                    if x < 0.0 { -1.0 } else { x.min(1.0) * x.min(1.0) * (3.0 - 2.0 * x.min(1.0)) }
+                };
+                let last = (0..from.len()).rev().find(|i| begins[*i] <= s.t.max(0.0)).unwrap_or(0);
+                let e = of(last).max(0.0);
                 let to = cad.asm.as_ref().and_then(|a| {
-                    let (id, was) = from.first()?;
+                    let (id, was) = from.get(last)?;
                     let now = crate::assembly::middle_of(a, *id)?;
                     let pose = a.a.comp(*id)?.pose;
                     Some(Place::Spot(was.point(pose.back(now)).lerp(now, e)))
                 });
-                if !crate::assembly::arrive(cad, from, e) {
+                if !crate::assembly::arrive(cad, from, of) {
                     self.end_show(cad);
                     return;
                 }
@@ -525,33 +687,45 @@ impl Pilot {
     fn begin_show(&mut self, s: Option<Show>, cad: &mut Cad, vi: &ViewInfo) {
         self.show = s;
         let Some(s) = &mut self.show else { return };
-        cad.ai.hide = self.old.is_some();
-        if let What::Sketch { id, .. } = s.what {
-            cad.ai.sketch = Some(id);
+        match s.what {
+            What::Sketch { id, .. } => {
+                (cad.ai.sketch, self.paper, self.fetch) = (Some(id), None, None);
+                self.picked.clear();
+                cad.ai.unseen.retain(|f| *f != id);
+            }
+            What::Grow(ref g) if g.fills() => self.old = None,
+            // It is made: the new model takes the place of the old picture.
+            What::Flash(_) => {
+                (self.old, self.paper, cad.ai.sketch) = (None, None, None);
+                (self.card, self.grown) = (None, None);
+                cad.ai.unseen.clear();
+                cad.ai.bodies = None;
+            }
+            What::Spread(_, ref mut rest) if rest.is_some() => self.old = rest.take(),
+            _ => {}
         }
-        if let What::Move(_) = s.what {
+        cad.ai.hide = self.old.is_some();
+        if let What::Move(..) = s.what {
             cad.ai.moving = false;
         }
         if let (Some((lo, hi)), true) = (s.about, self.cfg.follow && !self.let_go) {
-            // The pen waits until the view is there.
-            let square = s.square_to;
-            if matches!(s.what, What::Sketch { .. }) {
-                s.t = -0.5;
+            let (square, face, waits) = (s.square_to, s.face, !matches!(s.what, What::Flash(_)));
+            let turns = self.look_at(cad, vi, lo, hi, square, face);
+            // Nothing begins before the view is there.
+            if let (true, Some(s)) = (turns && waits, &mut self.show) {
+                s.t = -0.45;
             }
-            self.look_at(cad, vi, lo, hi, square);
         }
-        self.perform(cad);
+        self.perform(cad, vi);
     }
 
     fn end_show(&mut self, cad: &mut Cad) {
         if let Some(s) = self.show.take() {
             match s.what {
-                What::Sketch { .. } => cad.ai.sketch = None,
-                What::Grow(_) => {
-                    self.old = None;
-                    cad.ai.hide = false;
-                }
-                What::Move(_) => {
+                What::Sketch { id, .. } => (self.paper, self.fetch) = (Some(id), None),
+                What::Grow(g) if g.fills() => {}
+                w @ (What::Grow(_) | What::Spread(..) | What::Through(_)) => self.grown = Some(w),
+                What::Move(..) => {
                     if std::mem::take(&mut cad.ai.moving) {
                         cad.moving = None;
                     }
@@ -564,8 +738,108 @@ impl Pilot {
     /// Nothing is held back any more.
     fn clear(&mut self, cad: &mut Cad) {
         self.end_show(cad);
-        (self.old, self.gap) = (None, false);
+        (self.old, self.gap, self.paper, self.fetch) = (None, false, None, None);
+        // (No longer the value it typed last.)
+        if let Some(c) = self.card.take() {
+            self.words = c.title;
+        }
+        (self.picked, self.grown, self.from) = (vec![], None, None);
+        crate::search::want("");
         (cad.ai.hide, cad.ai.sketch) = (false, None);
+        cad.ai.unseen.clear();
+        cad.ai.bodies = None;
+    }
+
+    /// A step of one who works by hand. `tries`: how often it was asked for.
+    fn take_step(&mut self, step: &Step, tries: u8, cad: &mut Cad, vi: &ViewInfo) -> Did {
+        match step {
+            Step::Press(label) => {
+                let p = Place::Button(label.clone());
+                if tries == 0 {
+                    self.words = label.clone();
+                    // Its tab comes to the front, and is drawn then.
+                    if self.front(cad, label) {
+                        return Did::Wait;
+                    }
+                }
+                match p.on_screen(cad, vi) {
+                    Some(s) => {
+                        if self.follows() {
+                            crate::search::want(label);
+                        }
+                        self.go(p, s, vi);
+                        Did::Went(0.18)
+                    }
+                    None if tries > 0 && tries < 4 => Did::Wait,
+                    None => Did::Skip,
+                }
+            }
+            Step::At(p) => {
+                let Some(s) = p.on_screen(cad, vi) else { return Did::Skip };
+                if let Place::Row(n) = p {
+                    self.words = n.clone();
+                }
+                if let Place::Spot(w) = p {
+                    // A face that looks away is turned to the front first.
+                    let on = if self.follows() && !cad.in_drawing { plan::facing(cad, *w) } else { vec![] };
+                    let eye = (self.view.unwrap_or(vi.rot) * Vec3::Z).as_dvec3();
+                    if !on.is_empty() && on.iter().all(|n| n.dot(eye) < 0.15) {
+                        let n: DVec3 = on.iter().sum::<DVec3>();
+                        self.look_at(cad, vi, *w, *w, None, Some(n.normalize_or(on[0])));
+                    } else {
+                        self.look_near(cad, vi, *w);
+                    }
+                }
+                self.go(p.clone(), s, vi);
+                Did::Went(0.2)
+            }
+            Step::Type(n) => {
+                let Some(c) = self.card.as_mut().filter(|_| self.drawn) else { return Did::Skip };
+                c.open = true;
+                let Some(row) = c.rows.get(*n) else { return Did::Skip };
+                let time = TYPING * (row.value.chars().count() as f32 + 3.0);
+                let p = Place::Card(format!("card:{n}"));
+                match p.on_screen(cad, vi) {
+                    Some(s) => {
+                        self.words = format!("{}: {}", row.label, row.value);
+                        self.go(p, s, vi);
+                        Did::Went(time)
+                    }
+                    None if tries < 4 => Did::Wait,
+                    None => Did::Skip,
+                }
+            }
+            Step::Accept => {
+                let Some(c) = self.card.as_mut().filter(|_| self.drawn) else { return Did::Skip };
+                c.open = true;
+                let p = Place::Card("card:ok".into());
+                match p.on_screen(cad, vi) {
+                    Some(s) => {
+                        self.words = c.title.clone();
+                        self.go(p, s, vi);
+                        Did::Went(0.25)
+                    }
+                    None if tries < 4 => Did::Wait,
+                    None => Did::Skip,
+                }
+            }
+            Step::Square(f) => {
+                self.picked.clear();
+                if !self.follows() {
+                    return Did::Skip;
+                }
+                let turns = match cad.out.bbox {
+                    Some((lo, hi)) => self.look_at(cad, vi, lo, hi, Some(*f), None),
+                    None => {
+                        let rot = crate::camera::normal_to(f.normal().as_vec3(), f.y.as_vec3());
+                        (self.view, self.square) = (Some(rot), true);
+                        cad.ai.view = Some((f.origin.as_vec3(), rot, vi.scale));
+                        true
+                    }
+                };
+                if turns { Did::Went(0.4) } else { Did::Skip }
+            }
+        }
     }
 
     /// On its way to a place.
@@ -591,6 +865,7 @@ impl Pilot {
         if k >= 1.0 {
             let to = g.to.clone();
             self.ripples.push((to.clone(), 0.0));
+            self.clicked(&to, cad);
             (self.place, self.glide) = (Some(to), None);
             return;
         }
@@ -600,30 +875,84 @@ impl Pilot {
         self.place = Some(Place::Fixed(g.from.lerp(end, e) + bow));
     }
 
+    /// What a click does to be seen: a card opens, a value is typed, an edge
+    /// lights up.
+    fn clicked(&mut self, on: &Place, cad: &Cad) {
+        if let (Place::Spot(_) | Place::Row(_), Some(c)) = (on, &mut self.card) {
+            c.clicked += 1;
+        }
+        match on {
+            Place::Spot(p) => {
+                self.from = Some(*p);
+                let dot = self.card.as_ref().is_some_and(|c| c.title == "Hole Wizard");
+                self.picked.push(plan::picked(cad, *p, dot));
+            }
+            Place::Row(n) => self.picked.push(Pick::Row(n.clone())),
+            Place::Button(n) => {
+                if let Some(c) = self.card.as_mut().filter(|c| c.title == *n) {
+                    c.open = true;
+                }
+            }
+            Place::Card(n) => {
+                let Some(c) = &mut self.card else { return };
+                c.done |= n == "card:ok";
+                if let Some(r) = n.strip_prefix("card:").and_then(|n| n.parse::<usize>().ok()).and_then(|n| c.rows.get_mut(n)) {
+                    r.typed = Some(0.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Bring the tab of a button to the front, if the view may be changed.
-    fn front(&self, cad: &mut Cad, label: &str) {
-        if !self.follows() || cad.in_drawing || cad.in_assembly() {
-            return;
+    /// Was it behind?
+    fn front(&self, cad: &mut Cad, label: &str) -> bool {
+        if !self.follows() || cad.in_drawing {
+            return false;
         }
         // Some are on more than one tab.
-        let tabs = crate::search::tabs_of(label);
+        let mut tabs = crate::search::tabs_of(label);
+        // Those of a plugin, mostly on a tab of its own.
+        let theirs = if tabs.is_empty() || cad.in_assembly() { crate::plugins::tab_with(cad, label) } else { None };
+        if let Some(t) = theirs.filter(|t| !t.eq_ignore_ascii_case("Assembly")) {
+            let ours = crate::state::CmTab::ALL.into_iter().find(|x| x.name().eq_ignore_ascii_case(&t)).filter(|_| !cad.in_assembly());
+            let there = match ours {
+                Some(x) => cad.plugin_tab.is_none() && cad.cm_tab == x,
+                None => cad.plugin_tab.as_ref() == Some(&t),
+            };
+            match ours {
+                Some(x) => (cad.cm_tab, cad.plugin_tab) = (x, None),
+                None => cad.plugin_tab = Some(t),
+            }
+            return !there;
+        }
+        if cad.in_assembly() {
+            return crate::assembly::front_tab(cad);
+        }
+        // One goes on with the tools of a sketch.
+        if label == "Sketch" {
+            tabs.retain(|t| *t == crate::state::CmTab::Sketch as u8);
+        }
         if cad.plugin_tab.is_none() && tabs.contains(&(cad.cm_tab as u8)) {
-            return;
+            return false;
         }
         let tab = tabs.into_iter().min();
         if let Some(t) = tab.and_then(|t| crate::state::CmTab::ALL.into_iter().find(|x| *x as u8 == t)) {
             (cad.cm_tab, cad.plugin_tab) = (t, None);
+            return true;
         }
+        false
     }
 
-    /// The view so that this box is well in it. Nothing if it is already.
-    fn look_at(&mut self, cad: &mut Cad, vi: &ViewInfo, lo: DVec3, hi: DVec3, square: Option<Frame>) {
+    /// The view so that this box is well in it, and what looks towards `face`
+    /// is seen. Nothing if it is so already. Does it turn?
+    fn look_at(&mut self, cad: &mut Cad, vi: &ViewInfo, lo: DVec3, hi: DVec3, square: Option<Frame>, face: Option<DVec3>) -> bool {
         if !self.follows() || cad.in_drawing {
-            return;
+            return false;
         }
         let size = vi.viewport.size();
         if size.x < 50.0 || size.y < 50.0 {
-            return;
+            return false;
         }
         let now = self.view.unwrap_or(vi.rot);
         let rot = match square {
@@ -633,6 +962,15 @@ impl Pilot {
             // A solid cannot be seen from straight above its sketch.
             None if self.square || [Vec3::X, Vec3::Y, Vec3::Z].iter().any(|a| (now * Vec3::Z).dot(*a).abs() > 0.97) => crate::camera::StdView::Trimetric.rotation(),
             None => now,
+        };
+        let rot = match face {
+            Some(n) if square.is_none() && (rot * Vec3::Z).as_dvec3().dot(n) < 0.15 => {
+                // As little as it takes: from where one is, half way to it.
+                let (n, eye) = (n.as_vec3(), rot * Vec3::Z);
+                let aside = (eye - n * eye.dot(n)).normalize_or((Vec3::new(0.6, 0.5, 0.62) - n * n.dot(Vec3::new(0.6, 0.5, 0.62))).normalize_or(n.any_orthonormal_vector()));
+                crate::camera::from_side(n + aside * 0.9)
+            }
+            _ => rot,
         };
         // With some of what is around it, so that one knows where it is.
         let whole = cad.out.bbox.map_or(0.0, |(a, b)| a.distance(b));
@@ -646,13 +984,11 @@ impl Pilot {
         let reach = corners.fold(Vec2::ZERO, |r, c| r.max(Vec2::new(c.x.abs(), c.y.abs())));
         let close = (2.0 * reach.x / (size.x * 0.56)).max(2.0 * reach.y / (size.y * 0.52)).max(1e-4);
         // The whole model stays in sight, unless the thing would be tiny then.
-        let wide = ((whole * 0.9) as f32 / size.min_element()).min(close * 3.0);
-        let fit = close.max(wide);
-        // Something small is seen in its place on the model, not in the middle.
-        let to = match cad.out.bbox {
-            Some((a, b)) if wide > close && (whole * 0.9) as f32 / size.min_element() <= close * 3.0 => mid.lerp((a + b) / 2.0, 0.8),
-            _ => mid,
-        };
+        // (The model, and what reaches out of it.)
+        let (a, b) = cad.out.bbox.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi)));
+        let wide = (a.distance(b) * 0.9) as f32 / size.min_element();
+        // What is beside its middle is seen in its place, not in the middle.
+        let (fit, to) = if wide <= close * 4.0 { (close.max(wide), mid.lerp((a + b) / 2.0, 0.8)) } else { (close * 4.0, mid) };
         // Is it in sight, and neither tiny nor huge?
         let on = vi.to_screen_d(mid) - vi.viewport.center();
         let fine = now.dot(rot).abs() > 0.9999 && vi.scale > fit * 0.75 && vi.scale < fit * 2.4 && on.x.abs() + reach.x / vi.scale < size.x * 0.46 && on.y.abs() + reach.y / vi.scale < size.y * 0.42;
@@ -660,6 +996,7 @@ impl Pilot {
         if !fine {
             cad.ai.view = Some((to.as_vec3(), rot, fit));
         }
+        !fine
     }
 
     /// A place that is picked comes into sight.
@@ -671,6 +1008,14 @@ impl Pilot {
         let v = vi.viewport;
         let pad = v.size() * 0.07;
         if on.x < v.min.x + pad.x || on.x > v.max.x - pad.x || on.y < v.min.y + pad.y || on.y > v.max.y - pad.y {
+            // In the open beside the model: with it, and what was picked.
+            let open = cad.out.bbox.is_none_or(|(a, b)| p.cmplt(a - 1e-3).any() || p.cmpgt(b + 1e-3).any());
+            let others = self.picked.iter().filter_map(|k| if let Pick::Dot(q) = k { Some(*q) } else { None });
+            let all = show::around(others.chain([p, DVec3::ZERO]).chain(cad.out.bbox.iter().flat_map(|b| [b.0, b.1])));
+            if let (true, Some((lo, hi))) = (open, all) {
+                self.look_at(cad, vi, lo, hi, None, None);
+                return;
+            }
             let t = vi.target.lerp(p.as_vec3(), 0.8);
             cad.ai.view = Some((t, self.view.unwrap_or(vi.rot), vi.scale));
         }

@@ -42,10 +42,31 @@ pub fn seen(ui: &egui::Ui, kind: &str, label: &str, rect: egui::Rect) {
     }
 }
 
+static WANTED: Mutex<String> = Mutex::new(String::new());
+
+/// The AI goes for this button: of those with a dropdown, the one that has
+/// it shows it, as when it was chosen there.
+pub fn want(label: &str) {
+    *WANTED.lock().unwrap_or_else(|e| e.into_inner()) = label.to_string();
+}
+
+pub fn wanted(label: &str) -> bool {
+    WATCHED.load(Ordering::Relaxed) && {
+        let w = WANTED.lock().unwrap_or_else(|e| e.into_inner());
+        !w.is_empty() && label.replace("\n/", "/").replace('\n', " ") == *w
+    }
+}
+
+/// The same for what is painted rather than laid out.
+pub fn painted(name: String, rect: egui::Rect) {
+    PLACES.lock().unwrap_or_else(|e| e.into_inner())[0].push((name, rect));
+}
+
 /// Where that is now.
 pub fn place(name: &str) -> Option<egui::Rect> {
     let p = PLACES.lock().unwrap_or_else(|e| e.into_inner());
-    p.iter().find_map(|l| l.iter().find(|x| x.0 == name)).map(|x| x.1)
+    // (A body may have the name of its feature, which is further down.)
+    p.iter().find_map(|l| l.iter().rfind(|x| x.0 == name)).map(|x| x.1)
 }
 
 /// Once a frame: a choice whose button is not drawn soon is dropped, so that

@@ -318,6 +318,28 @@ pub fn summary(cad: &Cad) -> Value {
     })
 }
 
+/// Paper of another size than that of the sheet in front: a new sheet on it,
+/// with the standard views. Those there are stay as they are. Its name, or
+/// None if the sheet in front is on this paper already.
+pub fn another(cad: &mut Cad, p: &str) -> Result<Option<String>, String> {
+    let p = paper(p).ok_or(format!("No paper {p}: A4, A3, A2, A1, A0, A (ANSI), B (ANSI)."))?;
+    with_dwg(cad, |dwg, cad| {
+        if dwg.d.sheet().paper == p {
+            return Ok(None);
+        }
+        let first = dwg.d.sheets[0].clone();
+        let name = (dwg.d.sheets.len() + 1..).map(|n| format!("Sheet{n}")).find(|n| !dwg.d.sheets.iter().any(|s| s.name == *n)).unwrap_or_default();
+        let mut s = Sheet::new(&name);
+        (s.paper, s.third_angle, s.title, s.format) = (first.paper, first.third_angle, first.title, first.format);
+        s.refit(|s| s.paper = p);
+        dwg.d.sheets.push(s);
+        dwg.d.active = dwg.d.sheets.len() - 1;
+        standard_views(dwg, cad, true);
+        dwg.fit = true;
+        Ok(Some(name))
+    })
+}
+
 /// The standard views again, on paper of another size.
 pub fn restandard(cad: &mut Cad, p: &str) -> Result<(), String> {
     let p = paper(p).ok_or(format!("No paper {p}: A4, A3, A2, A1, A0, A (ANSI), B (ANSI)."))?;

@@ -10,7 +10,7 @@ const INK: Color32 = Color32::from_rgb(30, 32, 36);
 const WEAK: Color32 = Color32::from_rgb(110, 115, 125);
 const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
 const LINE: Color32 = Color32::from_rgb(205, 208, 214);
-const VIOLET: Color32 = Color32::from_rgb(112, 72, 200);
+const ORANGE: Color32 = Color32::from_rgb(198, 97, 63);
 
 /// Two sparkles.
 fn sparkle(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
@@ -30,8 +30,8 @@ pub fn toggle(ui: &mut egui::Ui, cad: &mut Cad) {
         let (fill, line) = if cad.ai_open { (Color32::from_rgb(228, 220, 250), Color32::from_rgb(170, 145, 225)) } else { (Color32::from_rgb(238, 233, 250), Color32::from_rgb(200, 185, 235)) };
         ui.painter().rect(r, 4.0, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
     }
-    sparkle(ui.painter(), pos2(r.left() + 14.0, r.center().y), 7.0, VIOLET);
-    ui.painter().text(pos2(r.left() + 26.0, r.center().y), egui::Align2::LEFT_CENTER, "AI", FontId::proportional(12.5), VIOLET);
+    sparkle(ui.painter(), pos2(r.left() + 14.0, r.center().y), 7.0, ORANGE);
+    ui.painter().text(pos2(r.left() + 26.0, r.center().y), egui::Align2::LEFT_CENTER, "AI", FontId::proportional(12.5), ORANGE);
     if resp.on_hover_text("AI Assistant: say what it should build").clicked() {
         cad.ai_open = !cad.ai_open;
         cad.ai_focus = cad.ai_open;
@@ -97,7 +97,7 @@ pub fn panel(root: &mut egui::Ui, cad: &mut Cad) {
         egui::Frame::new().inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-                sparkle(ui.painter(), r.center(), 8.0, VIOLET);
+                sparkle(ui.painter(), r.center(), 8.0, ORANGE);
                 ui.add(egui::Label::new(RichText::new("AI Assistant").size(14.0).strong()).truncate());
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -180,7 +180,7 @@ fn welcome(ui: &mut egui::Ui, cad: &mut Cad) {
     ui.add_space(30.0);
     ui.vertical_centered(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), egui::Sense::hover());
-        sparkle(ui.painter(), r.center(), 24.0, VIOLET);
+        sparkle(ui.painter(), r.center(), 24.0, ORANGE);
         ui.add_space(6.0);
         ui.label(RichText::new("Tell the AI what to build").size(16.0).strong());
         ui.add_space(4.0);
@@ -262,7 +262,7 @@ fn items(ui: &mut egui::Ui, busy: bool) {
                 for (step, status) in steps {
                     let (mark, color) = match status.as_str() {
                         "completed" => ("[x]", Color32::from_rgb(20, 140, 60)),
-                        "in_progress" => ("[>]", VIOLET),
+                        "in_progress" => ("[>]", ORANGE),
                         _ => ("[  ]", WEAK),
                     };
                     ui.add(egui::Label::new(RichText::new(format!("{mark} {step}")).size(12.0).color(color)).wrap());
@@ -277,7 +277,7 @@ fn items(ui: &mut egui::Ui, busy: bool) {
                     let p = ui.painter();
                     match done {
                         None => {
-                            p.circle_stroke(c, 5.0, Stroke::new(1.5, VIOLET));
+                            p.circle_stroke(c, 5.0, Stroke::new(1.5, ORANGE));
                         }
                         Some(Ok(())) => {
                             let s = Stroke::new(1.8, Color32::from_rgb(20, 140, 60));
@@ -360,7 +360,7 @@ fn dots(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(40.0, 18.0), egui::Sense::hover());
     for i in 0..3 {
         let k = ((t * 4.0 - i as f64 * 0.7).sin() * 0.5 + 0.5) as f32;
-        ui.painter().circle_filled(pos2(r.left() + 6.0 + i as f32 * 10.0, r.center().y), 2.0 + k, VIOLET.gamma_multiply(0.35 + 0.65 * k));
+        ui.painter().circle_filled(pos2(r.left() + 6.0 + i as f32 * 10.0, r.center().y), 2.0 + k, ORANGE.gamma_multiply(0.35 + 0.65 * k));
     }
 }
 

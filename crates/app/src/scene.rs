@@ -53,7 +53,7 @@ pub struct PreviewInside;
 /// Fainter than [`PREVIEW`], over which it lies where nothing hides it.
 const PREVIEW_INSIDE: Color = Color::srgba(1.0, 0.82, 0.1, 0.28);
 /// So many steps of depth that it is before everything there is.
-const BEFORE_ALL: f32 = 2.0e9;
+pub const BEFORE_ALL: f32 = 2.0e9;
 /// How far the light on picked faces is before them, in the smallest steps of
 /// depth (6 µm each, half way through [`crate::camera::BACKOFF`]). The edges are
 /// before it (see `edge_bias`), or it would hide half of each.

@@ -1828,9 +1828,9 @@ fn as_pieces(asm: &Asm, out: &BuildOutput) -> crate::state::Moving {
 
 /// Draw the components on their way from `from` (the others are where they
 /// belong) to where they are; `t`: 0 to 1. False: they cannot be drawn so.
-pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: f64) -> bool {
+pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: impl Fn(usize) -> f64) -> bool {
     let Some(asm) = cad.asm.take() else { return false };
-    let plain = cad.eval.section.is_none() && cad.eval.tri_colors.is_empty() && !cad.see_through.contains(&true) && cad.looks.list.is_empty() && asm.drag.is_none() && asm.spans.iter().all(|s| asm.flexed(s.comp).is_none());
+    let plain = cad.eval.section.is_none() && cad.eval.tri_colors.is_empty() && !cad.see_through.contains(&true) && asm.drag.is_none() && asm.spans.iter().all(|s| asm.flexed(s.comp).is_none());
     if plain && !asm.spans.is_empty() && (cad.moving.is_none() || cad.ai.moving) {
         cad.ai.moving = true;
         if cad.moving.is_none() {
@@ -1838,7 +1838,13 @@ pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: f64) -> bool {
         }
         if let Some(m) = &mut cad.moving {
             for (mc, s) in m.comps.iter_mut().zip(&asm.spans) {
-                let Some((_, a)) = from.iter().find(|f| f.0 == s.comp) else { continue };
+                let Some((i, (_, a))) = from.iter().enumerate().find(|f| f.1.0 == s.comp) else { continue };
+                let t = t(i);
+                // Not its turn yet.
+                if t < 0.0 {
+                    mc.delta = (DQuat::IDENTITY, DVec3::Y * 1e7);
+                    continue;
+                }
                 // Turned about its middle, so that it does not swing out.
                 let mid = asm.middle(s.comp);
                 let (was, is) = (a.point(mid), s.pose.point(mid));
@@ -1851,6 +1857,16 @@ pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: f64) -> bool {
     let done = cad.ai.moving;
     cad.asm = Some(asm);
     done
+}
+
+/// The buttons of the assembly come to the front. Were others there?
+pub fn front_tab(cad: &mut Cad) -> bool {
+    let mut other = cad.plugin_tab.take().is_some();
+    if let Some(a) = &mut cad.asm {
+        other |= a.evaluate || a.render_tools || a.simulation;
+        (a.evaluate, a.render_tools, a.simulation) = (false, false, false);
+    }
+    other
 }
 
 /// The middle of a component, where it is.

@@ -581,6 +581,10 @@ pub struct AiShown {
     pub hide: bool,
     /// This sketch is being drawn, line by line.
     pub sketch: Option<FeatureId>,
+    /// Made already, but not shown yet: not in the tree either.
+    pub unseen: Vec<FeatureId>,
+    /// The bodies as they were, meanwhile: their names, and which are surfaces.
+    pub bodies: Option<Vec<(String, bool)>>,
     /// `Cad::moving` is not a drag: components go where the AI put them.
     pub moving: bool,
     /// Where the view goes next to follow the work.

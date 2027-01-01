@@ -69,6 +69,11 @@ pub fn cut_list_of(doc: &mendy_document::Document, out: &mendy_kernel::BuildOutp
 
 /// The Cut list folder of the FeatureManager.
 pub fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
+    // (Not before the first member the AI makes is shown.)
+    let member = |f: &&mendy_document::Feature| matches!(f.kind, mendy_document::FeatureKind::Extra(mendy_document::extra::Extra::Member { .. }));
+    if cad.ai.bodies.is_some() && cad.doc.features.iter().filter(member).all(|f| cad.ai.unseen.contains(&f.id)) {
+        return;
+    }
     let items = cut_list(cad);
     if items.is_empty() {
         return;

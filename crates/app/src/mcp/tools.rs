@@ -113,7 +113,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "set_ports", about: "Where other parts connect to the open part: all of its ports, each with a name, at [x, y, z], direction out of the part, and size, kind and depth if they matter. Plugins (piping, wiring) route to them, and library parts are put on them.", args: r#"{"ports":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"at":{"type":"array","items":{"type":"number"}},"direction":{"type":"array","items":{"type":"number"}},"size":{"type":"string"},"kind":{"type":"string"},"depth":{"type":"number"}}}}}"#, need: &["ports"], reads: false },
     Tool { name: "plugin_feature", about: "Suppress, unsuppress, rename or delete a feature a plugin made (plugin_features in get_state), with all it made. To change its values, run the plugin's own command with feature: its name.", args: r#"{"name":{"type":"string","description":"As in plugin_features"},"action":{"type":"string","enum":["suppress","unsuppress","rename","delete"]},"new_name":{"type":"string"}}"#, need: &["name", "action"], reads: false },
     Tool { name: "delete_component", about: "Remove a component, and its mates, from the assembly; or a component pattern, and what it made.", args: FEATURE, need: &["name"], reads: false },
-    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in, in all views of the sheet in front. More sheets and views: drawing_sheet, drawing_view.", args: r#"{"dimensions":{"type":"boolean"},"paper":{"type":"string","description":"A new drawing on this paper: A4, A3, A2, A1, A0"},"dimension_views":{"type":"array","items":{"type":"string"},"description":"Only these views get dimensions (names from drawing_view)"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
+    Tool { name: "make_drawing", about: "Make a drawing of the open part or assembly with its standard views, or go back to the one there is. Dimensions of the part are put in, in all views of the sheet in front. More sheets and views: drawing_sheet, drawing_view.", args: r#"{"dimensions":{"type":"boolean"},"paper":{"type":"string","description":"A new drawing on this paper: A4, A3, A2, A1, A0. If there is one on other paper: a new sheet of it, with the standard views"},"dimension_views":{"type":"array","items":{"type":"string"},"description":"Only these views get dimensions (names from drawing_view)"},"bill_of_materials":{"type":"boolean","description":"Assemblies: a Bill of Materials (item, part number, description, quantity) and balloons"}}"#, need: &[], reads: false },
     Tool { name: "drawing_sheet", about: "In the drawing in front: add a sheet (new: true), go to one (name), or change the one in front: paper, scale [paper, model], title block fields, language (of the words the program puts on all sheets: title block, tables, callouts); clear: true takes its views away; format: a saved sheet format (.mcfmt) for its title block, with its logo.", args: r#"{"new":{"type":"boolean"},"name":{"type":"string"},"paper":{"type":"string","enum":["A4","A3","A2","A1","A0","A (ANSI)","B (ANSI)"]},"scale":{"type":"array","items":{"type":"number"}},"language":{"type":"string","enum":["en-US","pt-BR","es-ES","de-DE","fr-FR","zh-CN","ja-JP","ru-RU","it-IT","ko-KR"]},"clear":{"type":"boolean"},"format":{"type":"string","description":"Path of a sheet format saved with File > Save Sheet Format"},"title_block":{"type":"object","description":"title, number, company, revision, drawn, checked, material, finish, notes"}}"#, need: &[], reads: false },
     Tool { name: "drawing_view", about: "Add a view to the sheet in front, its middle at at [x, y] (mm from the lower left corner of the paper). kind: front, top, right, left, back, bottom, isometric, exploded (explode: how far apart, 1 = as much again), section (parent view, through [x, y, z] of the model, cut vertical or horizontal in the parent; it is seen from the side of at; in line with its parent unless aligned: false, Break Alignment), detail (parent view, center [x, y, z], radius in model mm; twice the parent's scale unless scale). scale [paper, model]; style: hidden_removed, hidden_visible, wireframe, shaded_edges, shaded.", args: r#"{"kind":{"type":"string","enum":["front","top","right","left","back","bottom","isometric","exploded","section","detail"]},"at":{"type":"array","items":{"type":"number"}},"parent":{"type":"string"},"through":{"type":"array","items":{"type":"number"}},"cut":{"type":"string","enum":["vertical","horizontal"]},"center":{"type":"array","items":{"type":"number"}},"radius":{"type":"number"},"scale":{"type":"array","items":{"type":"number"}},"explode":{"type":"number"},"style":{"type":"string"},"label":{"type":"string"},"aligned":{"type":"boolean","description":"section: false to place it anywhere"},"right":{"type":"array","items":{"type":"number"},"description":"Model views: the model direction to the right in the view, with up, instead of kind's"},"up":{"type":"array","items":{"type":"number"}},"only":{"type":"string","description":"Assemblies: only the components of this group or route, as \"Sector 1\" or \"Route1\"; \"\" for all"},"plan":{"type":"boolean","description":"Assemblies: draw the DXF plan under it, too"},"labels":{"type":"array","items":{"type":"string","enum":["size","length","slope","flow"]},"description":"Written along each pipe of a route, and following it; flow is an arrow"},"change":{"type":"string","description":"The name of a view on the sheet in front: only, plan, labels and style of it are changed, and no view is added"}}"#, need: &[], reads: false },
     Tool { name: "drawing_group_sheets", about: "In the drawing in front: a sheet for each of these routes or groups of the assembly, for the people who put it together: an isometric view of it alone as large as the sheet takes it, the cut length on each pipe, the fittings numbered, and its own table.", args: r#"{"names":{"type":"array","items":{"type":"string"},"description":"Like Route1 or Sector 1; left out: every route"}}"#, need: &[], reads: false },
@@ -209,6 +209,14 @@ fn list_commands(a: Args) -> Value {
     text(lines.join("\n"))
 }
 
+/// The kinds of features beyond the plain ones.
+pub fn extra_kinds() -> Vec<mendy_document::extra::ExtraKind> {
+    use mendy_document::extra::{ExtraKind as K, SurfOp};
+    let mut all = vec![K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::SheetGusset, K::Unfold, K::Fold, K::ConvertSheet];
+    all.extend(SurfOp::ALL.map(K::Surf));
+    all
+}
+
 /// The features add_feature makes beyond the commands: name, what it does,
 /// and one of them as it is given.
 fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
@@ -290,7 +298,7 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::ConvertSheet => "Sheet metal from a solid with thin flat walls of one thickness, e.g. a shelled box (face: a point on a face of the wall that stays put): sharp corners become bends of radius, k (K-factor), others are ripped gap wide. Flatten works on it.",
         }
     };
-    let kinds = [K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::SheetGusset, K::Unfold, K::Fold, K::ConvertSheet];
+    let kinds = extra_kinds().into_iter().filter(|k| !matches!(k, K::Surf(_)));
     for k in kinds {
         v.push((k.label().replace([' ', '/'], ""), about(k), FeatureKind::Extra(k.draft())));
     }
@@ -1037,13 +1045,19 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             out
         }
         "make_drawing" => {
-            let fresh = cad.drawing.is_none();
+            let mut fresh = cad.drawing.is_none();
+            let mut note = None;
             crate::drawing::make(cad);
             if !cad.in_drawing {
                 return Err("There is no body to draw yet.".into());
             }
-            if let (true, Some(p)) = (fresh, a["paper"].as_str()) {
-                crate::drawing::ai::restandard(cad, p)?;
+            if let Some(p) = a["paper"].as_str() {
+                if fresh {
+                    crate::drawing::ai::restandard(cad, p)?;
+                } else if let Some(name) = crate::drawing::ai::another(cad, p)? {
+                    note = Some(format!("There was a drawing already, on other paper: {name} is a new sheet of it on {p}. The sheets before are as they were; drawing_sheet name goes to one."));
+                    fresh = true;
+                }
             }
             if let Some(list) = a["dimension_views"].as_array() {
                 let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
@@ -1062,7 +1076,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 None
             };
             let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
-            json!({ "ok": true, "dimensions_added": n, "bill_of_materials_on": own, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
+            json!({ "ok": true, "note": note, "dimensions_added": n, "bill_of_materials_on": own, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
         }
         "drawing_sheet" => crate::drawing::ai::sheet(cad, a)?,
         "drawing_view" => crate::drawing::ai::view(cad, a)?,
@@ -1391,7 +1405,7 @@ fn std_plane(v: &Value) -> Option<StdPlane> {
     }
 }
 
-fn plane(cad: &Cad, v: &Value) -> Result<PlaneRef> {
+pub fn plane(cad: &Cad, v: &Value) -> Result<PlaneRef> {
     if let Some(p) = std_plane(v) {
         return Ok(PlaneRef::Std(p));
     }

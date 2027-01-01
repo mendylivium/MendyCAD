@@ -114,7 +114,11 @@ pub fn sync_pieces(
         if let Some((look, all)) = all {
             for (n, (p, k)) in all.iter().zip(&keys).enumerate() {
                 let shared = made.meshes.entry(*k).or_insert_with(|| Shared { mesh: meshes.add(super::non_empty(mesh(&cad, p))), _shape: p.shape.clone() });
-                let at = place(&p.pose);
+                // (Already on its way when its look came.)
+                let at = match cad.moving.as_ref().and_then(|m| m.comps.get(n)) {
+                    Some(c) => place(&mendy_document::assembly::Pose { q: c.delta.0 * p.pose.q, t: c.delta.0 * p.pose.t + c.delta.1 }),
+                    None => place(&p.pose),
+                };
                 let e = match old.next() {
                     Some((was, e)) => {
                         let mut e = commands.entity(e);

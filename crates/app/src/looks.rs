@@ -224,6 +224,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Store>();
     let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(VEIL.id(), Shader::from_wgsl(VEIL_CODE, "veil.wgsl"));
     app.add_systems(Startup, warm_up);
+    app.add_systems(Update, move_looks.after(crate::scene::sync_moving));
     app.add_systems(Update, (update_looks, show_looks, show_decals, crate::picture_ui::show_pictures, show_scene, show_floor, show_veil).chain().after(crate::commands::rebuild_system).before(crate::scene::sync_meshes));
 }
 
@@ -311,10 +312,10 @@ fn uv_of(f: &mendy_kernel::FaceInfo, p: DVec3) -> DVec2 {
 }
 
 /// The triangles of an appearance, with a place on its texture each.
-fn mesh_of(cad: &Cad, n: u16, texture: Option<&Texture>) -> Option<Mesh> {
+fn mesh_of(cad: &Cad, n: u16, texture: Option<&Texture>, tris: std::ops::Range<usize>) -> Option<Mesh> {
     let m = &cad.out.mesh;
     let (mut pos, mut nor, mut uv) = (vec![], vec![], vec![]);
-    for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face) {
+    for (t, f) in m.indices.chunks_exact(3).zip(&m.tri_face).take(tris.end).skip(tris.start) {
         if cad.looks.face.get(*f) != Some(&n) {
             continue;
         }
@@ -353,9 +354,29 @@ fn mesh_of(cad: &Cad, n: u16, texture: Option<&Texture>) -> Option<Mesh> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn show_looks(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(u64, u64, Vec<bool>, bool)>>, old: Query<Entity, With<LookMesh>>, mut store: ResMut<Store>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let key = (cad.looks.stamp, cad.shape_version, cad.hidden.clone(), natural(&cad) && shaded(&cad));
+/// The part of an appearance that is on one component, while the AI moves it.
+#[derive(Component)]
+struct LookPiece(u32);
+
+fn moved(cad: &Cad, comp: u32) -> Transform {
+    let d = cad.moving.as_ref().and_then(|m| m.comps.iter().find(|c| c.comp == comp)).map(|c| c.delta);
+    d.map_or(Transform::IDENTITY, |(q, t)| Transform { translation: t.as_vec3(), rotation: q.as_quat(), ..default() })
+}
+
+fn move_looks(cad: Res<Cad>, mut pieces: Query<(&LookPiece, &mut Transform)>) {
+    for (p, mut t) in &mut pieces {
+        let want = moved(&cad, p.0);
+        if *t != want {
+            *t = want;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn show_looks(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(u64, u64, Vec<bool>, bool, Option<u64>)>>, old: Query<Entity, With<LookMesh>>, mut store: ResMut<Store>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
+    // (A drag by hand is shown the long way where there are appearances.)
+    let moving = cad.moving.as_ref().filter(|_| cad.ai.moving && !cad.looks.list.is_empty());
+    let key = (cad.looks.stamp, cad.shape_version, cad.hidden.clone(), natural(&cad) && shaded(&cad), moving.map(|m| m.id));
     if last.as_ref() == Some(&key) {
         return;
     }
@@ -368,14 +389,28 @@ fn show_looks(cad: Res<Cad>, mut commands: Commands, mut last: Local<Option<(u64
         return;
     }
     for (i, a) in cad.looks.list.iter().enumerate() {
-        let Some(mesh) = mesh_of(&cad, i as u16 + 1, a.texture.as_ref()) else { continue };
+        let n = i as u16 + 1;
         let tex = a.texture.map(|t| {
             store.tiles.entry(t.pattern).or_insert_with(|| {
                 let (data, levels) = tile(t.pattern);
                 images.add(image(SIDE, SIDE, data, levels, true))
             }).clone()
         });
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mats.add(material(a, tex))), Transform::IDENTITY, LookMesh));
+        let look = MeshMaterial3d(mats.add(material(a, tex)));
+        match moving {
+            None => {
+                if let Some(mesh) = mesh_of(&cad, n, a.texture.as_ref(), 0..cad.out.mesh.tri_face.len()) {
+                    commands.spawn((Mesh3d(meshes.add(mesh)), look, Transform::IDENTITY, LookMesh));
+                }
+            }
+            Some(m) => {
+                for c in m.comps.iter().filter(|c| c.faces.clone().any(|f| cad.looks.face.get(f) == Some(&n))) {
+                    if let Some(mesh) = mesh_of(&cad, n, a.texture.as_ref(), c.tris.clone()) {
+                        commands.spawn((Mesh3d(meshes.add(mesh)), look.clone(), moved(&cad, c.comp), LookMesh, LookPiece(c.comp)));
+                    }
+                }
+            }
+        }
     }
 }
 

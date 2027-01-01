@@ -91,7 +91,7 @@ pub fn badge(ui: &mut egui::Ui) {
     }
     let last = server().last.clone().filter(|l| l.1.elapsed().as_secs() < 4);
     let (text, color) = match last {
-        Some((what, _)) => (format!("AI: {what}"), Color32::from_rgb(150, 60, 200)),
+        Some((what, _)) => (format!("AI: {what}"), Color32::from_rgb(198, 97, 63)),
         None => ("AI access on".to_string(), Color32::from_rgb(110, 115, 125)),
     };
     ui.label(egui::RichText::new(text).size(12.0).color(color));

@@ -319,7 +319,7 @@ impl Input {
         matches!(self.kind.as_str(), "selection" | "points")
     }
 
-    fn group(&self) -> bool {
+    pub fn group(&self) -> bool {
         self.kind == "group"
     }
 
@@ -379,6 +379,18 @@ fn builtin_icon(name: &str) -> Option<crate::icons::Icon> {
         "theme" | "paint" => Icon::Appearance,
         _ => return None,
     })
+}
+
+/// The same for a painter of any layer.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn icon_on(p: &egui::Painter, dir: &Path, name: &str, rect: egui::Rect) -> bool {
+    if let Some(i) = builtin_icon(name) {
+        crate::icons::paint(p, rect, i, true);
+        return true;
+    }
+    let Some(t) = Some(name).filter(|n| !n.is_empty()).and_then(|n| picture(p.ctx(), dir, n)) else { return false };
+    p.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    true
 }
 
 /// A plugin's picture or one of Mendy's icons, drawn in `rect`.
@@ -691,6 +703,17 @@ fn ribbon_tab(c: &PluginCommand) -> Option<&str> {
 
 /// Mendy's tabs, in parts and in assemblies.
 const TABS: &[&str] = &["Features", "Sketch", "Surfaces", "Sheet Metal", "Weldments", "Evaluate", "Simulation", "CAM", "Render Tools", "Plugins", "Assembly"];
+
+/// The tab with a plugin's button of this name.
+pub fn tab_with(cad: &Cad, label: &str) -> Option<String> {
+    with_found(|f| {
+        f.plugins.iter().find_map(|p| {
+            let c = p.manifest.commands.iter().find(|c| c.title == label && c.fits(cad)).and_then(ribbon_tab).map(str::to_string);
+            let shelf = || p.manifest.library.as_ref().filter(|_| library::title(p).as_deref() == Some(label)).map(|l| if l.ribbon.trim().is_empty() { "Plugins".to_string() } else { l.ribbon.trim().to_string() });
+            c.or_else(shelf)
+        })
+    })
+}
 
 /// The tabs plugins bring that have something for what is in front.
 pub fn own_tabs(cad: &Cad) -> Vec<String> {

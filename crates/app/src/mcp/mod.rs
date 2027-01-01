@@ -372,7 +372,8 @@ pub fn serve(
         if let Some(r) = answer
             && let Some((reply, tool, before)) = AWAITED.with(|a| a.borrow_mut().take())
         {
-            let _ = reply.send(settle(&mut cad, &mut kernel.0, &tool, before, r));
+            let v = settle(&mut cad, &mut kernel.0, &tool, before, r);
+            pilot.arrived(&mut cad, reply, v, &vi);
         }
         return;
     }
@@ -1168,6 +1169,33 @@ mod tests {
         ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue 80: another paper, with a drawing there already.
+    #[test]
+    fn a_drawing_on_other_paper() {
+        let mut ai = Ai::new();
+        ai.ok("box", json!({ "center": [450, 31.5, 31.5], "size": [900, 63, 63] }));
+        let front = |v: &Value| {
+            let d = &v["drawing"];
+            (d["sheets"].as_array().unwrap().len(), d["paper"].as_str().unwrap().to_string(), d["views"].as_array().unwrap().len(), d["scale"].clone())
+        };
+        let a3 = ai.ok("make_drawing", json!({ "paper": "A3" }));
+        let one = front(&a3);
+        assert!(a3["note"].is_null() && one.0 == 1 && one.1 == "A3" && one.2 > 2, "{a3}");
+        let a1 = ai.ok("make_drawing", json!({ "paper": "A1" }));
+        let two = front(&a1);
+        assert!(two.0 == 2 && two.1 == "A1" && two.2 == one.2 && two.3 != one.3, "{a1}");
+        assert!(a1["note"].as_str().unwrap().contains("Sheet2") && a1["dimensions_added"].as_u64().unwrap() > 0, "{a1}");
+        // The same again, or none: the one there is.
+        for args in [json!({ "paper": "A1" }), json!({})] {
+            let v = ai.ok("make_drawing", args);
+            assert!(front(&v) == two && v["note"].is_null(), "{v}");
+        }
+        // The sheet that was there keeps its views.
+        let old = &ai.0.drawing.as_ref().unwrap().d.sheets[0];
+        assert_eq!((old.paper.label(), old.views.len()), ("A3", one.2));
+        ai.fails("make_drawing", json!({ "paper": "A9" }));
     }
 
     /// Files of versions before 0.17.9 (.mendy, .mendyasm, .mendydrw) open,

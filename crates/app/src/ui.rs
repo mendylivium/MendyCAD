@@ -780,7 +780,7 @@ pub fn sketch_button(cad: &mut Cad) {
         commands::exit_sketch(cad, true);
         return;
     }
-    if cad.pm.is_some() {
+    if cad.pm.is_some() || cad.ai.sketch.is_some() {
         return;
     }
     let sel_sketch = cad.selection.iter().find_map(|s| if let Sel::Feature(id) = s { cad.doc.get(*id).filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id) } else { None });
@@ -900,6 +900,8 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
         }
         CmTab::Sketch if crate::sketch3d::active(cad) => sketch3d_ribbon(ui, cad, big),
         CmTab::Sketch => {
+            // (While the AI draws one, the tools it uses look as they are then.)
+            let in_sketch = in_sketch || cad.ai.sketch.is_some();
             let sk_icon = if in_sketch { Icon::ExitSketch } else { Icon::Sketch };
             if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
                 sketch_button(cad);
@@ -948,7 +950,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "mirror", on, sz, &[(Icon::Badged(&Icon::Mirror, Badge::Sketch), "Mirror\nEntities", Act::Mirror, "Mirrors entities about a line, a model edge or a plane."), (Icon::Badged(&Icon::LinearPattern, Badge::Sketch), "Linear Sketch\nPattern", Act::Xf(Xform::Linear), "Repeats entities in a row."), (Icon::Badged(&Icon::CircularPattern, Badge::Sketch), "Circular Sketch\nPattern", Act::Xf(Xform::Circular), "Repeats entities around a center.")]);
             flyout(ui, cad, "move", on, sz, &[(Icon::Badged(&Icon::Move, Badge::Sketch), "Move\nEntities", Act::Xf(Xform::Move), "Moves entities."), (Icon::Badged(&Icon::CopyBody, Badge::Sketch), "Copy\nEntities", Act::Xf(Xform::Copy), "Copies entities."), (Icon::Rotate, "Rotate\nEntities", Act::Xf(Xform::Rotate), "Rotates entities."), (Icon::Badged(&Icon::Scale, Badge::Sketch), "Scale\nEntities", Act::Xf(Xform::Scale), "Scales entities.")]);
             ui.separator();
-            if icon_button(ui, Icon::Construction, big * 0.8, Some("Construction\nGeometry"), false, in_sketch && !cad.selection.is_empty(), "Toggles selected entities between sketch and construction geometry.").clicked() {
+            if icon_button(ui, Icon::Construction, big * 0.8, Some("Construction\nGeometry"), false, cad.sketch.is_some() && !cad.selection.is_empty(), "Toggles selected entities between sketch and construction geometry.").clicked() {
                 toggle_construction(cad);
             }
             flyout(ui, cad, "relations", on, sz, &[
@@ -1113,6 +1115,10 @@ fn act_active(cad: &Cad, a: Act) -> bool {
 }
 
 fn run_act(cad: &mut Cad, a: Act) {
+    // The sketch tools are on for the AI now, which draws.
+    if cad.sketch.is_none() && cad.ai.sketch.is_some() && !matches!(a, Act::Cmd(_)) {
+        return;
+    }
     match a {
         Act::Tool(t) => set_tool(cad, t),
         Act::Cmd(c) => commands::start_command(cad, c),
@@ -1139,6 +1145,9 @@ fn flyout(ui: &mut egui::Ui, cad: &mut Cad, key: &'static str, enabled: bool, si
 /// A button of the CommandManager with a dropdown of others (the last one
 /// chosen shows): the one clicked, if any. `active` says which are on.
 pub fn flyout_pick(ui: &mut egui::Ui, fly: &mut std::collections::HashMap<&'static str, usize>, key: &'static str, enabled: bool, size: f32, items: &[(Icon, &str, &str)], active: &[bool]) -> Option<usize> {
+    if let Some(i) = items.iter().position(|i| crate::search::wanted(i.1)) {
+        fly.insert(key, i);
+    }
     let idx = fly.get(key).copied().unwrap_or(0).min(items.len() - 1);
     let (icon, label, tip) = items[idx];
     let on = |i: usize| active.get(i).copied().unwrap_or(false);
@@ -1815,8 +1824,12 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
     let n = cad.doc.features.len();
     let mut rows: Vec<(usize, Option<usize>)> = vec![]; // (feature index, parent index)
     for (i, f) in cad.doc.features.iter().enumerate() {
+        // (What the AI made comes into the tree when it is shown.)
+        if cad.ai.unseen.contains(&f.id) {
+            continue;
+        }
         if matches!(f.kind, FeatureKind::Sketch { .. }) || f.kind.is_curve() {
-            if cad.doc.consumer_of(f.id).is_some() {
+            if cad.doc.consumer_of(f.id).is_some_and(|c| !cad.ai.unseen.contains(&c)) {
                 continue;
             }
         }
@@ -2179,6 +2192,18 @@ fn show_hide(cad: &mut Cad, id: FeatureId) {
 
 /// Solid Bodies / Surface Bodies folder: expands to the list of bodies.
 fn body_folder(ui: &mut egui::Ui, cad: &mut Cad, additive: bool, hover: &mut Option<Sel>, surface: bool) {
+    // What the AI has made, but not shown yet, is not here either.
+    if let Some(was) = &cad.ai.bodies {
+        let list: Vec<&String> = was.iter().filter(|b| b.1 == surface).map(|b| &b.0).collect();
+        if !list.is_empty() {
+            let row = tree_row(ui, Icon::Folder, &format!("{}({})", if surface { "Surface Bodies" } else { "Solid Bodies" }, list.len()), 14.0, false, false, false, false);
+            triangle(ui.painter(), pos2(row.rect.left() + 11.0, row.rect.center().y), cad.bodies_open);
+            for n in list.into_iter().filter(|_| cad.bodies_open) {
+                tree_row(ui, Icon::Body, n, 30.0, false, false, false, false);
+            }
+        }
+        return;
+    }
     let list: Vec<usize> = (0..cad.out.bodies.len()).filter(|i| cad.out.bodies[*i].surface == surface).collect();
     if list.is_empty() {
         return;
