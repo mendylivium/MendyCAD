@@ -340,6 +340,7 @@ pub fn touch_input(
 
 fn steer(cam: &mut CadCamera, cad: &Cad, center: Vec2, before: &[(u64, Vec2)], now: &[(u64, Vec2)]) {
     cam.anim = None;
+    cam.hand = cam.hand.wrapping_add(1);
     let (right, up) = (cam.rot * Vec3::X, cam.rot * Vec3::Y);
     match (before, now) {
         ([b], [a]) => {

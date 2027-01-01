@@ -844,6 +844,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     let r = resp.rect;
                     ui.painter().line_segment([r.left_top() + vec2(1.0, 0.5), r.right_top() + vec2(-1.0, 0.5)], Stroke::new(2.0, ACCENT));
                 }
+                crate::search::seen(ui, "tab:", &name, resp.rect);
                 if resp.clicked() {
                     match t {
                         Some(t) => (cad.cm_tab, cad.plugin_tab) = (t, None),
@@ -1150,8 +1151,11 @@ pub fn flyout_pick(ui: &mut egui::Ui, fly: &mut std::collections::HashMap<&'stat
     let main = crate::icons::bare_button(ui, icon, size, Some(label), enabled || any, tip);
     // The others of the dropdown can be found by Search Commands as well.
     for (i, (icon, label, tip)) in items.iter().enumerate() {
-        if i != idx && crate::search::note(Some(label), tip, Some(*icon), enabled) {
-            chosen = Some(i);
+        if i != idx {
+            crate::search::seen(ui, "", label, main.rect);
+            if crate::search::note(Some(label), tip, Some(*icon), enabled) {
+                chosen = Some(i);
+            }
         }
     }
     let mut whole = main.rect;
@@ -1502,6 +1506,7 @@ pub fn tree_row(ui: &mut egui::Ui, icon: Icon, text: &str, indent: f32, selected
     let h = 20.0;
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), egui::Sense::click_and_drag());
+    crate::search::seen(ui, "row:", text, ERect::from_min_size(rect.min, vec2(rect.width().min(150.0), rect.height())));
     let painter = ui.painter_at(rect);
     if selected {
         painter.rect_filled(rect, 0.0, Color32::from_rgb(204, 228, 247));

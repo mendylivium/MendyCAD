@@ -8,6 +8,7 @@ mod agent;
 mod api;
 pub mod attach;
 mod panel;
+pub mod pointer;
 mod settings;
 
 use std::collections::VecDeque;
@@ -573,6 +574,20 @@ fn differences(a: &mendy_document::Document, b: &mendy_document::Document) -> St
     }
     out.truncate(20);
     out.join(", ")
+}
+
+/// What the assistant in use is called, in a word or two.
+pub fn assistant() -> String {
+    let mut c = chat();
+    let s = c.settings();
+    pointer::short(&if s.agent() { agent::KNOWN.iter().find(|k| k.id == s.agent_id).map_or(String::new(), |k| k.name.to_string()) } else { settings::PROVIDERS[s.provider].name.to_string() })
+}
+
+/// Is that call still waited for? (round of a call from the chat's API; None:
+/// one of its coding agent).
+pub fn waited_for(round: Option<u64>) -> bool {
+    let c = chat();
+    c.busy && round.is_none_or(|r| r == c.round)
 }
 
 /// The next tool to run in the window.

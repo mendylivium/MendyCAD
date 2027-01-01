@@ -1666,6 +1666,9 @@ fn canvas(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel) {
         let d = (q - middle) * zoom;
         pos2((center.x + d.x) as f32, (center.y - d.y) as f32)
     };
+    let rect = |r: egui::Rect| bevy::math::Rect::new(r.min.x, r.min.y, r.max.x, r.max.y);
+    cad.ai.sheet = Some((middle, zoom, bevy::math::Vec2::new(c.x, c.y), rect(area)));
+    cad.ai.sheet_views = laid.boxes.iter().filter_map(|(o, a, b)| if let Owner::View(v) = o { Some((*v, rect(egui::Rect::from_two_pos(px(*a), px(*b))))) } else { None }).collect();
     let paper = egui::Rect::from_two_pos(px(DVec2::ZERO), px(size));
     p.rect_filled(paper.translate(vec2(4.0, 4.0)), 0.0, Color32::from_black_alpha(40));
     p.rect_filled(paper, 0.0, Color32::WHITE);

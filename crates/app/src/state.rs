@@ -574,6 +574,26 @@ pub struct MovingComp {
     pub delta: (DQuat, DVec3),
 }
 
+/// What is shown while the AI's pointer acts out a command (`ai::pointer`).
+#[derive(Default)]
+pub struct AiShown {
+    /// The model stays unseen: what is growing is drawn in its place.
+    pub hide: bool,
+    /// This sketch is being drawn, line by line.
+    pub sketch: Option<FeatureId>,
+    /// `Cad::moving` is not a drag: components go where the AI put them.
+    pub moving: bool,
+    /// Where the view goes next to follow the work.
+    pub view: Option<(Vec3, Quat, f32)>,
+    /// So many of `view_requests`, the first ones, were asked for by the AI.
+    pub views: usize,
+    /// The drawing: where its views are on the screen, and how the sheet is
+    /// laid on it (its middle, pixels per mm, the middle and the corners of
+    /// the area).
+    pub sheet: Option<(DVec2, f64, Vec2, Rect)>,
+    pub sheet_views: Vec<(u32, Rect)>,
+}
+
 pub fn next_moving() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -590,6 +610,7 @@ pub struct Cad {
     /// Components dragged in an assembly, drawn moved as pieces until the
     /// drag ends (`out` stays where they were before it).
     pub moving: Option<Moving>,
+    pub ai: AiShown,
     /// Bumped when the bodies shown change (not when only a sketch did), so
     /// the viewport re-uploads meshes, shadows and the like.
     pub shape_version: u64,
@@ -943,6 +964,7 @@ impl Default for Cad {
             pick_index: Default::default(),
             moving: None,
             shape_version: 0,
+            ai: AiShown::default(),
             shape_key: 0,
             needs_rebuild: true,
             preview_tool: None,

@@ -38,10 +38,15 @@ pub use window::{badge, window};
 const MOST: u64 = 16 << 20;
 const ADDRESS: &str = "127.0.0.1";
 
-struct Request {
-    tool: String,
-    args: Value,
-    reply: Sender<Value>,
+pub struct Request {
+    pub tool: String,
+    pub args: Value,
+    pub reply: Sender<Value>,
+    /// From the coding agent of the chat panel, or the name another program
+    /// gave itself.
+    pub chat: bool,
+    pub who: String,
+    pub since: Instant,
 }
 
 #[derive(Default)]
@@ -206,7 +211,7 @@ fn serve_client(stream: TcpStream, round: u64, wake: &Mutex<Option<Wake>>) -> st
             return out.write_all(format!("{}\n", failure("The key is wrong.")).as_bytes());
         }
         let (tx, rx): (Sender<Value>, Receiver<Value>) = channel();
-        server().queue.push_back(Request { tool: v["tool"].as_str().unwrap_or_default().to_string(), args: v["args"].take(), reply: tx });
+        server().queue.push_back(Request { tool: v["tool"].as_str().unwrap_or_default().to_string(), args: v["args"].take(), reply: tx, chat: v["chat"] == true, who: v["who"].as_str().unwrap_or_default().chars().take(60).collect(), since: Instant::now() });
         if let Some(w) = &*wake.lock().unwrap_or_else(|e| e.into_inner()) {
             let _ = w.send_event(WinitUserEvent::WakeUp);
         }
@@ -225,7 +230,7 @@ fn text(s: impl Into<String>) -> Value {
     json!({ "content": [{ "type": "text", "text": s.into() }] })
 }
 
-fn failure(s: impl Into<String>) -> Value {
+pub fn failure(s: impl Into<String>) -> Value {
     let mut v = text(s);
     v["isError"] = true.into();
     v
@@ -324,6 +329,7 @@ fn allow(on: bool, wake: Option<Wake>) {
 }
 
 pub fn plugin(app: &mut App) {
+    app.add_plugins(crate::ai::pointer::plugin);
     app.add_systems(Startup, begin).add_systems(Update, (serve.after(crate::commands::rebuild_system), finish.after(serve)));
 }
 
@@ -336,13 +342,15 @@ fn begin(proxy: Option<Res<EventLoopProxyWrapper>>) {
 }
 
 /// One call per frame, so that the user sees what is done.
-fn serve(
+pub fn serve(
     mut cad: ResMut<Cad>,
     mut kernel: NonSendMut<KernelRes>,
     proxy: Option<Res<EventLoopProxyWrapper>>,
     mut redraw: MessageWriter<bevy::window::RequestRedraw>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut front: Local<bool>,
+    mut pilot: ResMut<crate::ai::pointer::Pilot>,
+    (time, vi): (Res<Time>, Res<crate::view::ViewInfo>),
 ) {
     let focused = window.single().is_ok_and(|w| w.focused);
     if RUNNING.load(Ordering::Relaxed) {
@@ -368,8 +376,20 @@ fn serve(
         }
         return;
     }
+    // What is being acted out goes on, and the others wait for it.
+    pilot.configure(focused);
+    let acting = pilot.tick(time.delta_secs(), &mut cad, &mut kernel.0, &vi);
+    if acting || pilot.showing() {
+        redraw.write(bevy::window::RequestRedraw);
+    }
+    if acting {
+        late(&pilot);
+        return;
+    }
     if let Some(call) = crate::ai::next_call() {
-        serve_one(&mut cad, &mut kernel.0, &call.name, &call.args, call.reply);
+        let (who, chat) = (crate::ai::assistant(), Some(Some(call.round)));
+        let Some((reply, tool, args)) = pilot.take(&cad, who, chat, call.name, call.args, call.reply) else { return };
+        serve_one(&mut cad, &mut kernel.0, &tool, &args, reply);
         redraw.write(bevy::window::RequestRedraw);
         return;
     }
@@ -377,8 +397,37 @@ fn serve(
     let Some(r) = server().queue.pop_front() else { return };
     tell(None, true);
     server().last = Some((r.tool.replace('_', " "), Instant::now()));
-    serve_one(&mut cad, &mut kernel.0, &r.tool, &r.args, r.reply);
     redraw.write(bevy::window::RequestRedraw);
+    let (who, chat) = if r.chat { (crate::ai::assistant(), Some(None)) } else { (crate::ai::pointer::short(&r.who), None) };
+    let Some((reply, tool, args)) = pilot.take(&cad, who, chat, r.tool, r.args, r.reply) else { return };
+    serve_one(&mut cad, &mut kernel.0, &tool, &args, reply);
+    redraw.write(bevy::window::RequestRedraw);
+}
+
+/// While the user has the AI paused, who waits too long is told so, before
+/// it gives up by itself.
+fn late(pilot: &crate::ai::pointer::Pilot) {
+    if !pilot.paused {
+        return;
+    }
+    if pilot.paused_for() > crate::ai::pointer::PATIENCE as f64
+        && let Some(c) = crate::ai::next_call()
+    {
+        let _ = c.reply.send(failure(crate::ai::pointer::PAUSED));
+    }
+    let mut s = server();
+    while s.queue.front().is_some_and(|r| r.since.elapsed() > Duration::from_secs(crate::ai::pointer::PATIENCE)) {
+        if let Some(r) = s.queue.pop_front() {
+            let _ = r.reply.send(failure(crate::ai::pointer::PAUSED));
+        }
+    }
+}
+
+/// Everyone who waits is told that the user stopped it.
+pub fn refuse_waiting(why: &str) {
+    for r in server().queue.drain(..) {
+        let _ = r.reply.send(failure(why));
+    }
 }
 
 thread_local! {
@@ -399,13 +448,47 @@ fn serve_one(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args:
 }
 
 /// The document before a tool, to go back to.
-struct Before {
+pub struct Before {
     doc: mendy_document::Document,
     undo: usize,
     dirty: bool,
     asm: Option<mendy_document::assembly::Assembly>,
     asm_undo: usize,
     name: Option<PathBuf>,
+}
+
+impl Before {
+    pub fn of(cad: &Cad) -> Before {
+        let (asm, asm_undo) = cad.asm.as_ref().map_or((None, 0), |a| (Some(a.a.clone()), a.undo_len()));
+        Before { doc: cad.doc.clone(), undo: cad.undo.len(), dirty: cad.dirty_file, asm, asm_undo, name: cad.path.clone() }
+    }
+}
+
+/// Some put what should be an object or a list into quotes.
+pub fn unquoted(args: &Value) -> Value {
+    let mut args = args.clone();
+    for (k, v) in args.as_object_mut().into_iter().flatten() {
+        let inner = v.as_str().filter(|s| s.trim_start().starts_with(['{', '[']) && !matches!(k.as_str(), "path" | "name" | "new_name"));
+        if let Some(x) = inner.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            *v = x;
+        }
+    }
+    args
+}
+
+/// Run a tool whose answer goes to `reply`; None: a plugin is at work on it,
+/// and answers later.
+pub fn run_held(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value, reply: &Sender<Value>) -> Option<Value> {
+    crate::plugins::tools::may_wait(true);
+    let r = attempt(cad, kernel, tool, args);
+    crate::plugins::tools::may_wait(false);
+    match r {
+        Ok(v) => Some(v),
+        Err(before) => {
+            AWAITED.with(|a| *a.borrow_mut() = Some((reply.clone(), tool.to_string(), before)));
+            None
+        }
+    }
 }
 
 /// Run a tool. If it fails, the document is as it was.
@@ -416,22 +499,13 @@ pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, arg
 /// The same. Err: a plugin is still at work on it (`plugins::tools::later`),
 /// and `settle` ends it.
 fn attempt(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value) -> Result<Value, Before> {
-    // Some put what should be an object or a list into quotes.
-    let mut args = args.clone();
-    for (k, v) in args.as_object_mut().into_iter().flatten() {
-        let inner = v.as_str().filter(|s| s.trim_start().starts_with(['{', '[']) && !matches!(k.as_str(), "path" | "name" | "new_name"));
-        if let Some(x) = inner.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
-            *v = x;
-        }
-    }
+    let args = unquoted(args);
     let args = &args;
     // This must not touch what the user is in the middle of.
     if let Some(e) = tools::blocked(cad, tool) {
         return Ok(failure(e));
     }
-    let (doc, undo, dirty) = (cad.doc.clone(), cad.undo.len(), cad.dirty_file);
-    let (asm, asm_undo) = cad.asm.as_ref().map_or((None, 0), |a| (Some(a.a.clone()), a.undo_len()));
-    let before = Before { doc, undo, dirty, asm, asm_undo, name: cad.path.clone() };
+    let before = Before::of(cad);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tools::call(cad, kernel, tool, args))).unwrap_or_else(|_| Err("This is something Mendy CAD cannot do (internal error). Nothing was changed.".into()));
     if result.as_ref().is_err_and(|e| e == crate::plugins::tools::LATER) {
         return Err(before);
@@ -440,7 +514,7 @@ fn attempt(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &
 }
 
 /// The answer; what failed is undone.
-fn settle(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, before: Before, result: Result<Value, String>) -> Value {
+pub fn settle(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, before: Before, result: Result<Value, String>) -> Value {
     let Before { doc, undo, dirty, asm, asm_undo, name } = before;
     match result {
         Ok(mut v) => {

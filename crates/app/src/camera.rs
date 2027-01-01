@@ -30,6 +30,8 @@ pub struct CadCamera {
     /// The middle button down: where, and how far the mouse went since,
     /// to tell a click from a drag.
     pub mid: Option<(Vec2, f32)>,
+    /// Goes up whenever the user turns, moves or zooms the view.
+    pub hand: u32,
     /// The last view that could be drawn, to go back to.
     pub good: (Vec3, Quat, f32),
 }
@@ -84,6 +86,20 @@ impl CadCamera {
             self.previous.remove(0);
         }
         self.anim = Some(ViewAnim { from: (self.target, self.rot, self.scale), to, t: 0.0 });
+    }
+
+    /// The same, without a place among the views that Previous View goes back to.
+    pub fn glide_to(&mut self, target: Vec3, rot: Quat, scale: f32) {
+        let n = self.previous.len();
+        let first = self.previous.first().copied();
+        self.animate_to(target, rot, scale);
+        if self.previous.len() > n {
+            self.previous.pop();
+        } else if let (Some(f), true) = (first, n > 0) {
+            // (The list was full: the oldest made room.)
+            self.previous.pop();
+            self.previous.insert(0, f);
+        }
     }
 
     /// Back to the last view that could be drawn if this one cannot be.
@@ -191,7 +207,7 @@ pub fn spawn_camera(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mu
             // Colors as they are: no tonemapping, so no dithering to go with it.
             bevy::render::view::DebandDither::Disabled,
             Transform::from_translation(rot * Vec3::Z * BACKOFF).with_rotation(rot),
-            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, good: (Vec3::ZERO, rot, 0.25) },
+            CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, hand: 0, good: (Vec3::ZERO, rot, 0.25) },
         ))
         .id();
     // Headlight that follows the view, like SolidWorks' default lighting.
@@ -298,6 +314,7 @@ pub fn navigate(
     let (mid, delta) = if fingers { (true, scroll.delta) } else { (mid, delta) };
     if mid && delta != Vec2::ZERO {
         cam.anim = None;
+        cam.hand = cam.hand.wrapping_add(1);
         if ctrl {
             // Pan
             let right = cam.rot * Vec3::X;
@@ -330,6 +347,7 @@ pub fn navigate(
     // Wheel zoom about the cursor.
     if over_vp && !fingers && scroll.delta.y != 0.0 {
         cam.anim = None;
+        cam.hand = cam.hand.wrapping_add(1);
         let lines = match scroll.unit {
             MouseScrollUnit::Line => scroll.delta.y,
             MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
@@ -354,6 +372,9 @@ pub fn navigate(
         let toward_eye = base_q * Vec3::Z;
         let pressed = |k| keys.just_pressed(k);
         let (l, rt, u, d) = (pressed(KeyCode::ArrowLeft), pressed(KeyCode::ArrowRight), pressed(KeyCode::ArrowUp), pressed(KeyCode::ArrowDown));
+        if l || rt || u || d {
+            cam.hand = cam.hand.wrapping_add(1);
+        }
         if ctrl && !alt && (l || rt) {
             let fine = 10f32.to_radians();
             let r = Quat::from_axis_angle(up, if l { -fine } else { fine });
@@ -562,7 +583,7 @@ mod tests {
 
     fn cam() -> CadCamera {
         let rot = StdView::Trimetric.rotation();
-        CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, good: (Vec3::ZERO, rot, 0.25) }
+        CadCamera { target: Vec3::ZERO, rot, scale: 0.25, eye: None, anim: None, previous: vec![], pivot: None, mid: None, hand: 0, good: (Vec3::ZERO, rot, 0.25) }
     }
 
     #[test]

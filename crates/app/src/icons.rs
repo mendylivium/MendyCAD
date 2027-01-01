@@ -1568,6 +1568,9 @@ fn bare_button_with(ui: &mut egui::Ui, icon: Icon, size: f32, label: Option<&str
     // Search Commands knows it, and may have chosen it.
     let chosen = crate::search::note(label, tip, Some(icon), enabled);
     crate::search::click_if(&mut resp, chosen);
+    if let Some(l) = label {
+        crate::search::seen(ui, "", l, rect);
+    }
     let painter = ui.painter_at(rect);
     let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 3.0 + size / 2.0), Vec2::splat(size));
     picture(&painter, icon_rect);

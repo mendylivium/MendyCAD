@@ -543,6 +543,14 @@ pub fn apply_view_requests(mut cad: ResMut<Cad>, layout: Res<UiLayout>, mut q: Q
         return;
     }
     let reqs = std::mem::take(&mut cad.view_requests);
+    let asked = std::mem::take(&mut cad.ai.views);
+    // (Fit comes by itself too, as when a file is opened.)
+    if reqs.iter().skip(asked).any(|r| !matches!(r, ViewRequest::Fit | ViewRequest::NormalTo(_))) {
+        cam.hand = cam.hand.wrapping_add(1);
+    }
+    if let Some((t, r, s)) = cad.ai.view.take() {
+        cam.glide_to(t, r, s);
+    }
     for r in reqs {
         match r {
             ViewRequest::NormalTo(f) | ViewRequest::NormalToggle(f) => {

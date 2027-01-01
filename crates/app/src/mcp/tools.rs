@@ -329,33 +329,103 @@ fn brief(v: &Value) -> Value {
 }
 
 fn batch(cad: &mut Cad, kernel: &mut Kernel, a: Args) -> Result<Value> {
-    let steps = a["commands"].as_array().ok_or("Give commands: [{\"command\": name, \"params\": {...}}, ...].")?;
-    let rollback = a["rollback"].as_bool().unwrap_or(true);
-    let mut done = vec![];
-    for (i, s) in steps.iter().enumerate() {
-        let name = s["command"].as_str().unwrap_or_default();
-        let params = if s["params"].is_null() { json!({}) } else { s["params"].clone() };
-        let r = if name == "batch" { Err("A batch cannot hold a batch.".into()) } else { blocked(cad, name).map_or_else(|| call(cad, kernel, name, &params), Err) };
-        match r {
-            Ok(v) => done.push(json!({"step": i, "command": name, "result": brief(&v)})),
-            // Everything is undone by the caller, which restores the document.
-            Err(e) if rollback => return Err(format!("Step {i} ({name}) failed: {e}. All steps were undone, nothing changed. Steps before it: {}", Value::Array(done))),
-            Err(e) => return Ok(json!({"content": [{"type": "text", "text": json!({"failed_step": i, "error": e, "done": done, "note": "The steps before it stay done."}).to_string()}], "isError": true})),
+    let mut b = Batch::new(a)?;
+    while let Some(r) = b.step(cad, kernel) {
+        if let Some(end) = r {
+            return end;
         }
     }
-    let mut reply = json!({"done": done.len(), "steps": done});
-    if let Some(want) = a["expect"]["volume_mm3"].as_f64() {
-        if cad.needs_rebuild {
-            commands::rebuild(cad, kernel);
-        }
-        let got = mass(cad, kernel)["volume_mm3"].as_f64().unwrap_or(0.0);
-        let tol = a["expect"]["tol"].as_f64().unwrap_or(want.abs() * 0.005 + 0.01);
-        reply["volume_mm3"] = json!(round(got));
-        if (got - want).abs() > tol {
-            return Ok(json!({"content": [{"type": "text", "text": format!("The steps ran, but the volume is {} mm³, not the {want} mm³ expected. The model is kept as built: check it. {}", round(got), reply)}], "isError": true}));
-        }
+    b.end(cad, kernel)
+}
+
+/// The commands of a batch, one at a time.
+pub struct Batch {
+    steps: Vec<(String, Value)>,
+    rollback: bool,
+    expect: Value,
+    done: Vec<Value>,
+}
+
+impl Batch {
+    pub fn new(a: Args) -> Result<Batch> {
+        let steps = a["commands"].as_array().ok_or("Give commands: [{\"command\": name, \"params\": {...}}, ...].")?;
+        let steps = steps.iter().map(|s| (s["command"].as_str().unwrap_or_default().to_string(), if s["params"].is_null() { json!({}) } else { s["params"].clone() })).collect();
+        Ok(Batch { steps, rollback: a["rollback"].as_bool().unwrap_or(true), expect: a["expect"].clone(), done: vec![] })
     }
-    Ok(text(reply.to_string()))
+
+    /// The command that is next.
+    pub fn next(&self) -> Option<&(String, Value)> {
+        self.steps.get(self.done.len())
+    }
+
+    pub fn len(&self) -> usize {
+        self.steps.len()
+    }
+
+    /// Run the next one. None: there is none; Some(Some(answer)): it failed,
+    /// and that ends the batch.
+    pub fn step(&mut self, cad: &mut Cad, kernel: &mut Kernel) -> Option<Option<Result<Value>>> {
+        let i = self.done.len();
+        let (name, params) = self.steps.get(i)?;
+        let r = if name == "batch" { Err("A batch cannot hold a batch.".into()) } else { blocked(cad, name).map_or_else(|| call(cad, kernel, name, params), Err) };
+        Some(match r {
+            Ok(v) => {
+                let v = json!({"step": i, "command": name, "result": brief(&v)});
+                self.done.push(v);
+                None
+            }
+            Err(e) => Some(self.failed(e)),
+        })
+    }
+
+    /// The answer when the next step cannot be done.
+    pub fn failed(&self, e: String) -> Result<Value> {
+        let (i, name) = (self.done.len(), self.next().map_or("", |s| &s.0));
+        // Everything is undone by the caller, which restores the document.
+        if self.rollback {
+            return Err(format!("Step {i} ({name}) failed: {e}. All steps were undone, nothing changed. Steps before it: {}", Value::Array(self.done.clone())));
+        }
+        Ok(self.halfway(e))
+    }
+
+    /// The answer when what was done stays done.
+    pub fn halfway(&self, e: String) -> Value {
+        json!({"content": [{"type": "text", "text": json!({"failed_step": self.done.len(), "error": e, "done": self.done, "note": "The steps before it stay done."}).to_string()}], "isError": true})
+    }
+
+    pub fn end(&self, cad: &mut Cad, kernel: &mut Kernel) -> Result<Value> {
+        let mut reply = json!({"done": self.done.len(), "steps": self.done});
+        if let Some(want) = self.expect["volume_mm3"].as_f64() {
+            if cad.needs_rebuild {
+                commands::rebuild(cad, kernel);
+            }
+            let got = mass(cad, kernel)["volume_mm3"].as_f64().unwrap_or(0.0);
+            let tol = self.expect["tol"].as_f64().unwrap_or(want.abs() * 0.005 + 0.01);
+            reply["volume_mm3"] = json!(round(got));
+            if (got - want).abs() > tol {
+                return Ok(json!({"content": [{"type": "text", "text": format!("The steps ran, but the volume is {} mm³, not the {want} mm³ expected. The model is kept as built: check it. {}", round(got), reply)}], "isError": true}));
+            }
+        }
+        Ok(text(reply.to_string()))
+    }
+}
+
+/// The arguments of a command as it will take them: names, points and
+/// expressions put right; as they are if that cannot be done.
+pub fn prepared(cad: &Cad, tool: &str, a: Args) -> Value {
+    TOOLS.iter().find(|t| t.name == tool).and_then(|t| super::args::prepare(cad, tool, t.args, a).ok()).map_or_else(|| a.clone(), |p| p.args)
+}
+
+/// The plane an argument names, if it is there.
+pub fn plane_of(cad: &Cad, v: &Value) -> Option<mendy_document::Frame> {
+    if v.is_null() {
+        return None;
+    }
+    match plane(cad, v).ok()? {
+        PlaneRef::Std(p) => Some(p.frame()),
+        PlaneRef::Face(r) => crate::scene::find_face(cad, &r).map(|f| cad.out.faces[f].frame()),
+        PlaneRef::Feature(id) => cad.out.frames.get(&id).copied(),
+    }
 }
 
 /// Is the user in the middle of something this would disturb?

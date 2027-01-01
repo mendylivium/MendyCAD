@@ -15,6 +15,9 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 /// the tools are the compact few.
 static FOR_CHAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What the program that asks calls itself.
+static WHO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 fn for_chat() -> bool {
     FOR_CHAT.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -147,7 +150,7 @@ fn reach() -> Result<Link, String> {
 }
 
 fn ask(link: &mut Link, tool: &str, args: &Value) -> Option<Value> {
-    let line = format!("{}\n", json!({ "token": link.token, "tool": tool, "args": args }));
+    let line = format!("{}\n", json!({ "token": link.token, "tool": tool, "args": args, "chat": for_chat(), "who": *WHO.lock().unwrap_or_else(|e| e.into_inner()) }));
     link.out.write_all(line.as_bytes()).ok()?;
     let mut line = String::new();
     link.input.read_line(&mut line).ok().filter(|n| *n > 0)?;
@@ -187,6 +190,8 @@ fn answer(m: &Value, mut run: impl FnMut(&str, &Value) -> Value) -> Option<Value
     let method = m["method"].as_str()?;
     let result = match method {
         "initialize" => {
+            let who = &m["params"]["clientInfo"];
+            *WHO.lock().unwrap_or_else(|e| e.into_inner()) = who["title"].as_str().or(who["name"].as_str()).unwrap_or_default().into();
             let asked = m["params"]["protocolVersion"].as_str().unwrap_or_default();
             let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
             json!({

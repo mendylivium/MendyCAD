@@ -29,9 +29,33 @@ pub struct Entry {
 static FOUND: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 static PENDING: Mutex<Option<(u64, u8)>> = Mutex::new(None);
 
+/// Is the AI's pointer out, which has to know where the buttons are?
+pub static WATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Where buttons ("Extruded Cut"), tabs ("tab:Sketch") and rows of the tree
+/// ("row:Sketch1") were drawn in this frame, and in the one before it.
+static PLACES: Mutex<[Vec<(String, egui::Rect)>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+
+/// Note where something is drawn, if it is seen.
+pub fn seen(ui: &egui::Ui, kind: &str, label: &str, rect: egui::Rect) {
+    if WATCHED.load(Ordering::Relaxed) && ui.is_visible() && ui.clip_rect().contains(rect.center()) {
+        PLACES.lock().unwrap_or_else(|e| e.into_inner())[0].push((format!("{kind}{}", label.replace("\n/", "/").replace('\n', " ")), rect));
+    }
+}
+
+/// Where that is now.
+pub fn place(name: &str) -> Option<egui::Rect> {
+    let p = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+    p.iter().find_map(|l| l.iter().find(|x| x.0 == name)).map(|x| x.1)
+}
+
 /// Once a frame: a choice whose button is not drawn soon is dropped, so that
 /// it cannot run later, when nobody expects it.
 pub fn frame() {
+    {
+        let mut p = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+        p.swap(0, 1);
+        p[0].clear();
+    }
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, left)) = p.as_mut() {
         if *left == 0 {
@@ -130,6 +154,13 @@ pub fn find(query: &str, most: usize) -> Vec<Entry> {
 pub fn named(label: &str) -> Option<Entry> {
     let mode = MODE.load(Ordering::Relaxed);
     FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|e| e.mode == mode && e.label == label).max_by_key(|e| e.enabled).cloned()
+}
+
+/// The ribbon tabs with a command of this name.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn tabs_of(label: &str) -> Vec<u8> {
+    let mode = MODE.load(Ordering::Relaxed);
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|e| e.mode == mode && e.label == label).filter_map(|e| e.tab).collect()
 }
 
 /// Every button drawn so far, each name once.

@@ -60,6 +60,12 @@ pub struct Settings {
     pub active: Option<usize>,
     /// If the one in use fails before it answers, the next takes over.
     pub fallback: bool,
+    /// The AI's pointer: for the chat, for other programs, how fast
+    /// (1 to 5; 0: at once, without a show), and whether the view follows.
+    pub pointer: bool,
+    pub pointer_outside: bool,
+    pub pointer_speed: u8,
+    pub follow: bool,
 }
 
 /// An assistant to choose: a provider and its model, or a coding agent.
@@ -90,6 +96,10 @@ impl Default for Settings {
             profiles: vec![],
             active: None,
             fallback: true,
+            pointer: true,
+            pointer_outside: false,
+            pointer_speed: 2,
+            follow: true,
         }
     }
 }
@@ -151,12 +161,16 @@ impl Settings {
         s.profiles = v["profiles"].as_array().into_iter().flatten().filter_map(|p| Some(Profile { provider: p["provider"].as_str().filter(|id| PROVIDERS.iter().any(|x| x.id == *id))?.into(), model: p["model"].as_str().unwrap_or_default().into(), agent: p["agent"].as_str().unwrap_or("claude").into() })).collect();
         s.active = v["active"].as_u64().map(|n| n as usize).filter(|n| *n < s.profiles.len());
         s.fallback = v["fallback"].as_bool().unwrap_or(true);
+        s.pointer = v["pointer"].as_bool().unwrap_or(true);
+        s.pointer_outside = v["pointer_outside"].as_bool().unwrap_or(false);
+        s.pointer_speed = v["pointer_speed"].as_u64().filter(|n| *n <= 5).unwrap_or(2) as u8;
+        s.follow = v["follow"].as_bool().unwrap_or(true);
         s
     }
 
     pub(super) fn write(&self) -> Value {
         let map = |l: &[String]| -> Value { PROVIDERS.iter().zip(l).filter(|x| !x.1.is_empty()).map(|(p, t)| (p.id.to_string(), json!(t))).collect::<serde_json::Map<_, _>>().into() };
-        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures, "light": self.light, "agent_cmd": self.agent_cmd, "agent_id": self.agent_id, "agent_models": self.agent_models, "agent_efforts": self.agent_efforts, "approvals": self.approvals, "always": self.always, "profiles": self.profiles.iter().map(|p| json!({ "provider": p.provider, "model": p.model, "agent": p.agent })).collect::<Vec<_>>(), "active": self.active, "fallback": self.fallback })
+        json!({ "provider": PROVIDERS[self.provider].id, "keys": map(&self.keys), "models": map(&self.models), "url": self.url, "effort": self.effort, "ask_first": self.ask_first, "pictures": self.pictures, "light": self.light, "agent_cmd": self.agent_cmd, "agent_id": self.agent_id, "agent_models": self.agent_models, "agent_efforts": self.agent_efforts, "approvals": self.approvals, "always": self.always, "profiles": self.profiles.iter().map(|p| json!({ "provider": p.provider, "model": p.model, "agent": p.agent })).collect::<Vec<_>>(), "active": self.active, "fallback": self.fallback, "pointer": self.pointer, "pointer_outside": self.pointer_outside, "pointer_speed": self.pointer_speed, "follow": self.follow })
     }
 
     pub(super) fn save(&self) -> Result<(), String> {
@@ -518,6 +532,18 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             ui.separator();
             ui.checkbox(&mut s.fallback, "If the one in use fails, use the next one (fallback)");
             ui.checkbox(&mut s.light, "Compact tools for API assistants: fewer tokens").on_hover_text("A few tools are sent whole; the others are commands the AI looks up when it needs them, and runs several at once with batch. Each request is much smaller.");
+            ui.checkbox(&mut s.pointer, "Show the AI's own pointer while it works").on_hover_text("It goes to the commands and the places the AI uses, and sketches are drawn line by line. It never moves your mouse.");
+            ui.add_enabled_ui(s.pointer, |ui| {
+                ui.checkbox(&mut s.pointer_outside, "Also for other AI programs");
+                ui.horizontal(|ui| {
+                    ui.label("Speed of the pointer:");
+                    egui::ComboBox::from_id_salt("ai_pointer_speed").width(90.0).selected_text(super::pointer::speed_name(s.pointer_speed)).show_ui(ui, |ui| {
+                        for n in super::pointer::SPEEDS {
+                            ui.selectable_value(&mut s.pointer_speed, n, super::pointer::speed_name(n));
+                        }
+                    });
+                });
+            });
             ui.add(egui::Label::new(egui::RichText::new("What you write, and data and pictures of the open document, go to the assistant in use. API keys are kept on this computer, in a file only your account can read.").weak()).wrap());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -562,9 +588,8 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             } else {
                 // What the dialog set for the providers and agents, kept.
                 let first = s.profiles.is_empty();
-                let keep = (s.profiles.clone(), s.active, s.fallback, s.light);
-                s = e.d.s.clone();
-                (s.profiles, s.active, s.fallback, s.light) = keep;
+                let keep = s.clone();
+                s = Settings { profiles: keep.profiles, active: keep.active, fallback: keep.fallback, light: keep.light, pointer: keep.pointer, pointer_outside: keep.pointer_outside, pointer_speed: keep.pointer_speed, follow: keep.follow, ..e.d.s.clone() };
                 let at = match e.at {
                     Some(i) => {
                         s.profiles[i] = this;

@@ -124,6 +124,10 @@ fn parts(t: &str, l: usize) -> Option<String> {
     if let Some(name) = t.strip_prefix("Editing ") {
         return word("Editing", l).map(|w| format!("{w}: {name}"));
     }
+    // "Follow Claude": the name stays. ("Follow Path" is a word of its own.)
+    if let Some(name) = t.strip_prefix("Follow ").filter(|n| !n.contains(' ')) {
+        return word("Follow", l).map(|w| format!("{w}: {name}"));
+    }
     // "System Options - General", "Mass: 12 g"
     for sep in [" - ", ": "] {
         if let Some((a, b)) = t.split_once(sep) {

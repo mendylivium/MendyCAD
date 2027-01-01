@@ -1804,6 +1804,60 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     asm.spans = spans;
 }
 
+/// The components as they are in the picture, to be drawn one by one.
+fn as_pieces(asm: &Asm, out: &BuildOutput) -> crate::state::Moving {
+    let (v, t, e, f) = (out.mesh.positions.len(), out.mesh.tri_face.len(), out.edges.len(), out.faces.len());
+    let ends = |i: usize, f: fn(&Span) -> usize, total: usize| asm.spans.get(i + 1).map_or(total, f);
+    crate::state::Moving {
+        id: crate::state::next_moving(),
+        comps: asm
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, s)| crate::state::MovingComp {
+                comp: s.comp,
+                verts: s.vert..ends(i, |x| x.vert, v),
+                tris: s.tri..ends(i, |x| x.tri, t),
+                edges: s.edge..ends(i, |x| x.edge, e),
+                faces: s.face..ends(i, |x| x.face, f),
+                delta: (DQuat::IDENTITY, DVec3::ZERO),
+            })
+            .collect(),
+    }
+}
+
+/// Draw the components on their way from `from` (the others are where they
+/// belong) to where they are; `t`: 0 to 1. False: they cannot be drawn so.
+pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: f64) -> bool {
+    let Some(asm) = cad.asm.take() else { return false };
+    let plain = cad.eval.section.is_none() && cad.eval.tri_colors.is_empty() && !cad.see_through.contains(&true) && cad.looks.list.is_empty() && asm.drag.is_none() && asm.spans.iter().all(|s| asm.flexed(s.comp).is_none());
+    if plain && !asm.spans.is_empty() && (cad.moving.is_none() || cad.ai.moving) {
+        cad.ai.moving = true;
+        if cad.moving.is_none() {
+            cad.moving = Some(as_pieces(&asm, &cad.out));
+        }
+        if let Some(m) = &mut cad.moving {
+            for (mc, s) in m.comps.iter_mut().zip(&asm.spans) {
+                let Some((_, a)) = from.iter().find(|f| f.0 == s.comp) else { continue };
+                // Turned about its middle, so that it does not swing out.
+                let mid = asm.middle(s.comp);
+                let (was, is) = (a.point(mid), s.pose.point(mid));
+                let q = a.q.slerp(s.pose.q, t);
+                let turn = (q * s.pose.q.conjugate()).normalize();
+                mc.delta = (turn, was.lerp(is, t) - turn * is);
+            }
+        }
+    }
+    let done = cad.ai.moving;
+    cad.asm = Some(asm);
+    done
+}
+
+/// The middle of a component, where it is.
+pub fn middle_of(asm: &Asm, comp: u32) -> Option<DVec3> {
+    Some(asm.a.comp(comp)?.pose.point(asm.middle(comp)))
+}
+
 /// While components are dragged: each where it is now, by moving what was
 /// shown of it as a whole (see [`crate::state::Moving`]) instead of putting
 /// the whole assembly together again at every move of the mouse. The drag's
@@ -1835,26 +1889,7 @@ fn show_moved(asm: &mut Asm, cad: &mut Cad) {
             (q, now.t - q * s.pose.t)
         })
         .collect();
-    let (v, t, e, f) = (cad.out.mesh.positions.len(), cad.out.mesh.tri_face.len(), cad.out.edges.len(), cad.out.faces.len());
-    let m = cad.moving.get_or_insert_with(|| {
-        let ends = |i: usize, f: fn(&Span) -> usize, total: usize| asm.spans.get(i + 1).map_or(total, f);
-        crate::state::Moving {
-            id: crate::state::next_moving(),
-            comps: asm
-                .spans
-                .iter()
-                .enumerate()
-                .map(|(i, s)| crate::state::MovingComp {
-                    comp: s.comp,
-                    verts: s.vert..ends(i, |x| x.vert, v),
-                    tris: s.tri..ends(i, |x| x.tri, t),
-                    edges: s.edge..ends(i, |x| x.edge, e),
-                    faces: s.face..ends(i, |x| x.face, f),
-                    delta: (DQuat::IDENTITY, DVec3::ZERO),
-                })
-                .collect(),
-        }
-    });
+    let m = cad.moving.get_or_insert_with(|| as_pieces(asm, &cad.out));
     for (mc, d) in m.comps.iter_mut().zip(deltas) {
         mc.delta = d;
     }

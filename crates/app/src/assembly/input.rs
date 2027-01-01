@@ -12,7 +12,7 @@ use crate::view::{ViewInfo, pick_part, seg_dist};
 pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<ButtonInput<MouseButton>>, keys: Res<ButtonInput<KeyCode>>) {
     // Drawn moved as pieces, but no longer dragged (the drag ended some
     // other way): shown whole again.
-    if cad.moving.is_some() {
+    if cad.moving.is_some() && !cad.ai.moving {
         match cad.asm.as_ref().map(|a| matches!(a.drag, Some(Drag::Move { .. }))) {
             Some(true) => {}
             Some(false) => {

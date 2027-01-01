@@ -206,7 +206,7 @@ fn like_edges(g: &mut Mut<Gizmo>, store: &GizmoConfigStore) {
 pub fn sync_edges(cad: Res<Cad>, store: Res<GizmoConfigStore>, mut lines: ResMut<Assets<GizmoAsset>>, mut q: Query<&mut Gizmo, With<EdgeLines>>, mut key: Local<u64>) {
     let Ok(mut g) = q.single_mut() else { return };
     like_edges(&mut g, &store);
-    let kept = kept_edges(&cad);
+    let kept = kept_edges(&cad) && !cad.ai.hide;
     let col = crate::prefs::edge();
     let (hatch, dark) = (crate::prefs::get().section_hatch, crate::looks::dark_view(&cad));
     // On a dark background dark lines so faint would not be seen.
@@ -378,7 +378,7 @@ pub fn non_empty(mut m: Mesh) -> Mesh {
     m
 }
 
-fn to_bevy_mesh(m: &RenderMesh, tris: Option<&[usize]>, color: Option<[f32; 4]>) -> Mesh {
+pub(crate) fn to_bevy_mesh(m: &RenderMesh, tris: Option<&[usize]>, color: Option<[f32; 4]>) -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     match tris {
         None => {
@@ -442,7 +442,7 @@ pub(crate) fn indexed_colored(m: &RenderMesh, tris: Option<&[usize]>, colors: &[
 }
 
 /// A mesh with a color for each triangle, or none of its own.
-fn colored(m: &RenderMesh, colors: &[[f32; 4]]) -> Mesh {
+pub(crate) fn colored(m: &RenderMesh, colors: &[[f32; 4]]) -> Mesh {
     if colors.is_empty() || colors.len() != m.tri_face.len() {
         return to_bevy_mesh(m, None, None);
     }
@@ -545,7 +545,7 @@ pub fn sync_meshes(
         }
         let shown = matches!(cad.display, DisplayStyle::ShadedEdges | DisplayStyle::Shaded) || !cad.eval.tri_colors.is_empty() || cad.eval.section.is_some() || cad.sim.showing() || cad.cam.showing();
         // Components being dragged are drawn as pieces (`sync_moving`).
-        let want = if shown && cad.moving.is_none() && !cache.pieces { Visibility::Inherited } else { Visibility::Hidden };
+        let want = if shown && cad.moving.is_none() && !cache.pieces && !cad.ai.hide { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
@@ -1083,6 +1083,10 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     let active = cad.sketch.as_ref().map(|s| s.feature);
     for f in &cad.doc.features[..cad.doc.active_len()] {
         let FeatureKind::Sketch { sketch, .. } = &f.kind else { continue };
+        // (Drawn by `ai::pointer`, as far as it is.)
+        if cad.ai.sketch == Some(f.id) {
+            continue;
+        }
         let is_active = Some(f.id) == active;
         // Pointed at or picked (in the tree, or on the model): shown, even
         // one that a feature has used up and hidden.

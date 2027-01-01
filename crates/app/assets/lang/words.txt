@@ -930,3 +930,15 @@ Use This Title Block|Usar este bloco de título|Usar este cajetín|Dieses Schrif
 On all sheets|Em todas as folhas|En todas las hojas|Auf allen Blättern|Sur toutes les feuilles|用于所有图纸|すべてのシートに|На всех листах|Su tutti i fogli|모든 시트에
 For new drawings|Para novos desenhos|Para dibujos nuevos|Für neue Zeichnungen|Pour les nouvelles mises en plan|用于新工程图|新しい図面に|Для новых чертежей|Per i nuovi disegni|새 도면에
 New drawings: the standard one|Novos desenhos: o padrão|Dibujos nuevos: el estándar|Neue Zeichnungen: das normale|Nouvelles mises en plan : le standard|新工程图：标准标题栏|新しい図面: 標準|Новые чертежи: стандартная|Nuovi disegni: quello standard|새 도면: 표준
+Follow|Seguir|Seguir|Folgen|Suivre|追随|追う|Следовать|Segui|따라가기
+Continue|Continuar|Continuar|Fortsetzen|Continuer|开始|続行|Продолжить|Continua|계속
+Thinking|Pensando|Pensando|Denkt nach|Réflexion|计算中|処理中|Думает|Sta pensando|생각 중
+Done|Concluído|Hecho|Fertig|Terminé|完成|完了|Готово|Fatto|완료
+Waiting for you|Aguardando você|Esperándole|Wartet auf Sie|En attente de vous|由用户操作|ユーザーの操作中|Ожидает вас|In attesa di te|사용자를 기다리는 중
+Paused: the model is yours|Em pausa: o modelo é seu|En pausa: el modelo es suyo|Pausiert: Sie sind dran|En pause : à vous|已暂停：由用户操作|一時停止：操作できます|Пауза: модель ваша|In pausa: il modello è tuo|일시 정지: 직접 작업하세요
+Looking at the model|Olhando o modelo|Mirando el modelo|Sieht das Modell an|Regarde le modèle|检查模型|モデルを確認中|Смотрит модель|Guarda il modello|모델 확인 중
+Measuring|Medindo|Midiendo|Misst|Mesure en cours|测量中|測定中|Измеряет|Sta misurando|측정 중
+Instant|Instantâneo|Instantáneo|Sofort|Instantané|最快|最速|Мгновенно|Istantaneo|바로
+Speed of the pointer|Velocidade do ponteiro|Velocidad del puntero|Geschwindigkeit des Zeigers|Vitesse du pointeur|指针速度|ポインタの速度|Скорость указателя|Velocità del puntatore|포인터 속도
+Show the AI's own pointer while it works|Mostrar o ponteiro da IA enquanto ela trabalha|Mostrar el puntero de la IA mientras trabaja|Eigenen Zeiger der KI bei der Arbeit zeigen|Afficher le pointeur de l’IA pendant qu’elle travaille|AI 工作时显示其指针|動作中に AI のポインタを表示|Показывать указатель ИИ во время работы|Mostra il puntatore dell’IA mentre lavora|AI 작업 중에 포인터 표시
+Also for other AI programs|Também para outros programas de IA|También para otros programas de IA|Auch für andere KI-Programme|Aussi pour d’autres programmes d’IA|其他 AI 程序|他の AI プログラム|Также для других программ ИИ|Anche per altri programmi IA|다른 AI 도구
