@@ -90,6 +90,10 @@ pub fn asks(m: &Manifest) -> Vec<Ask> {
     if !edits.is_empty() {
         ask("Changes the open assembly", format!("{}: places, makes, mates and removes components, one step to undo.", edits.join(", ")));
     }
+    let draws: Vec<&str> = m.commands.iter().filter(|c| c.draws).map(|c| c.title.as_str()).collect();
+    if !draws.is_empty() {
+        ask("Makes drawings", format!("{}: sheets of its own in the drawing of the model, one step to undo.", draws.join(", ")));
+    }
     let follows: Vec<&str> = m.commands.iter().filter(|c| c.follows || c.is_feature() && c.edits.assembly).map(|c| c.title.as_str()).collect();
     if !follows.is_empty() {
         ask("Runs by itself", format!("{}: when you change an assembly it was used in.", follows.join(", ")));

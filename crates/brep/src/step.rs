@@ -1056,6 +1056,9 @@ impl In {
             }
             loops.push(one);
         }
+        // (A whole ring has its two seams for edges, each once each way.)
+        let seams: HashSet<_> = loops.iter().flatten().filter(|c| c.e.closed()).map(|c| Arc::as_ptr(&c.e)).collect();
+        let ring = seams.len() > 1 && self.kind(s).ends_with("TOROIDAL_SURFACE");
         // An edge gone along both ways is no edge here.
         let mut i = 0;
         while i < loops.len() {
@@ -1084,7 +1087,7 @@ impl In {
         // (A sliver, all of whose edges are gone along both ways: nothing.)
         let some = !loops.is_empty();
         loops.retain(|l| !l.is_empty());
-        if some && loops.is_empty() {
+        if some && loops.is_empty() && !ring {
             return Ok(None);
         }
         let mut reach = loops.iter().flatten().fold(Bbox::EMPTY, |b, c| b.join(c.e.bbox()));

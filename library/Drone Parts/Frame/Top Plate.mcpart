@@ -1,0 +1,1418 @@
+{
+  "preview": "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",
+  "name": "Top Plate",
+  "features": [
+    {
+      "id": 1,
+      "name": "Plate sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Top"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -26.0,
+                  -50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  -62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  -62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  26.0,
+                  -50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  26.0,
+                  50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -26.0,
+                  50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 8,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 2,
+      "name": "Plate",
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "cut": false,
+          "params": {
+            "end": "Blind",
+            "depth": 2.0,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 3,
+      "name": "Corners",
+      "kind": {
+        "Fillet": {
+          "radius": 4.0,
+          "edges": [
+            {
+              "mid": [
+                -26.0,
+                1.0,
+                50.0
+              ],
+              "a": [
+                -26.0,
+                0.0,
+                50.0
+              ],
+              "b": [
+                -26.0,
+                2.0,
+                50.0
+              ]
+            },
+            {
+              "mid": [
+                -18.0,
+                1.0,
+                62.0
+              ],
+              "a": [
+                -18.0,
+                0.0,
+                62.0
+              ],
+              "b": [
+                -18.0,
+                2.0,
+                62.0
+              ]
+            },
+            {
+              "mid": [
+                18.0,
+                1.0,
+                62.0
+              ],
+              "a": [
+                18.0,
+                0.0,
+                62.0
+              ],
+              "b": [
+                18.0,
+                2.0,
+                62.0
+              ]
+            },
+            {
+              "mid": [
+                26.0,
+                1.0,
+                50.0
+              ],
+              "a": [
+                26.0,
+                0.0,
+                50.0
+              ],
+              "b": [
+                26.0,
+                2.0,
+                50.0
+              ]
+            },
+            {
+              "mid": [
+                26.0,
+                1.0,
+                -50.0
+              ],
+              "a": [
+                26.0,
+                0.0,
+                -50.0
+              ],
+              "b": [
+                26.0,
+                2.0,
+                -50.0
+              ]
+            },
+            {
+              "mid": [
+                18.0,
+                1.0,
+                -62.0
+              ],
+              "a": [
+                18.0,
+                0.0,
+                -62.0
+              ],
+              "b": [
+                18.0,
+                2.0,
+                -62.0
+              ]
+            },
+            {
+              "mid": [
+                -18.0,
+                1.0,
+                -62.0
+              ],
+              "a": [
+                -18.0,
+                0.0,
+                -62.0
+              ],
+              "b": [
+                -18.0,
+                2.0,
+                -62.0
+              ]
+            },
+            {
+              "mid": [
+                -26.0,
+                1.0,
+                -50.0
+              ],
+              "a": [
+                -26.0,
+                0.0,
+                -50.0
+              ],
+              "b": [
+                -26.0,
+                2.0,
+                -50.0
+              ]
+            }
+          ],
+          "faces": []
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 4,
+      "name": "Holes plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Top"
+          },
+          "offset": -1.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 5,
+      "name": "Holes sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 4
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  -55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  -55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -17.25,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -17.25,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -20.75,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -20.75,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -19.0,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -19.0,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  20.75,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  20.75,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  17.25,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  17.25,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  19.0,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  19.0,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  -34.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  -34.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  -25.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  -25.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  -30.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  -30.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  25.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  25.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  34.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  34.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  30.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -7.0,
+                  30.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 1,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 2,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 3,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 4,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 9,
+                    "start": 6,
+                    "end": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 10,
+                    "start": 8,
+                    "end": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 11,
+                    "b": 12
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 13,
+                    "b": 14
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 15,
+                    "start": 12,
+                    "end": 13
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 16,
+                    "start": 14,
+                    "end": 11
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 17,
+                    "b": 18
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 19,
+                    "b": 20
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 21,
+                    "start": 18,
+                    "end": 19
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 22,
+                    "start": 20,
+                    "end": 17
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 23,
+                    "b": 24
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 25,
+                    "b": 26
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 27,
+                    "start": 24,
+                    "end": 25
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 28,
+                    "start": 26,
+                    "end": 23
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 0,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  20.723156980446973,
+                  45.79432696323387
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 1,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -8.56062299095119,
+                  53.25123995898788
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 2,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  23.840172619509644,
+                  -47.38078850704813
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 3,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -22.14121771171796,
+                  -46.33915039593958
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    4,
+                    6
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    5,
+                    6
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    5,
+                    7
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    4,
+                    7
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 10,
+                    "b": 9,
+                    "value": 20.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  -9.25,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 6,
+                    "value": 1.75
+                  }
+                },
+                "label": [
+                  -25.894291116568837,
+                  16.894291116568837
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    8,
+                    10
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    9,
+                    10
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    9,
+                    11
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    8,
+                    11
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 16,
+                    "b": 15,
+                    "value": 20.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  28.75,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 10,
+                    "value": 1.75
+                  }
+                },
+                "label": [
+                  12.105708883431163,
+                  16.894291116568837
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    12,
+                    14
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    13,
+                    14
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    13,
+                    15
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    12,
+                    15
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 22,
+                    "b": 21,
+                    "value": 14.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  -42.5
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 14,
+                    "value": 4.5
+                  }
+                },
+                "label": [
+                  15.838834764831843,
+                  -21.161165235168156
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    16,
+                    18
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    17,
+                    18
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    17,
+                    19
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    16,
+                    19
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 28,
+                    "b": 27,
+                    "value": 14.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  17.5
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 18,
+                    "value": 4.5
+                  }
+                },
+                "label": [
+                  15.838834764831843,
+                  38.838834764831844
+                ],
+                "deleted": false,
+                "driven": false
+              }
+            ],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 6,
+      "name": "Holes",
+      "kind": {
+        "Extrude": {
+          "sketch": 5,
+          "cut": true,
+          "params": {
+            "end": "Blind",
+            "depth": 6.0,
+            "reverse": true,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 7,
+      "name": "Name sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Face": {
+              "point": [
+                4.456844470053498e-15,
+                2.0,
+                -6.938893903907228e-16
+              ],
+              "normal": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "radius": 0.0
+            }
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Point": {
+                    "p": 1
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [
+              {
+                "anchor": 0,
+                "text": "MENDY",
+                "resolved": "MENDY",
+                "font": "Default",
+                "height": 6.0,
+                "align": "Center",
+                "angle_deg": 0.0,
+                "width_pct": 100.0,
+                "spacing_pct": 100.0,
+                "mirrored": false
+              }
+            ],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 8,
+      "name": "Name",
+      "kind": {
+        "Extrude": {
+          "sketch": 7,
+          "cut": true,
+          "params": {
+            "end": "Blind",
+            "depth": 0.4,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    }
+  ],
+  "next_id": 9,
+  "rollback": null,
+  "counters": {
+    "Sketch": 3,
+    "Boss-Extrude": 1,
+    "Fillet": 1,
+    "Cut-Extrude": 2,
+    "Plane": 1
+  },
+  "color": [
+    0.16,
+    0.16,
+    0.17
+  ],
+  "globals": [],
+  "links": [],
+  "suppress": [],
+  "material": "Carbon Fiber Composite",
+  "hidden": [],
+  "shown": [
+    [
+      4,
+      false
+    ]
+  ],
+  "units": {
+    "length": "Millimeter",
+    "mass": "Gram",
+    "decimals": 2,
+    "angle_decimals": 2
+  },
+  "look": {
+    "name": "carbon fiber",
+    "color": [
+      0.16,
+      0.16,
+      0.17
+    ],
+    "metallic": 0.2,
+    "roughness": 0.2,
+    "transparency": 0.0,
+    "glow": 0.0,
+    "texture": {
+      "pattern": "Carbon",
+      "size": 12.0,
+      "angle": 0.0
+    }
+  },
+  "props": [
+    {
+      "name": "Description",
+      "value": "Top plate, 2 mm carbon"
+    },
+    {
+      "name": "PartNo",
+      "value": "FQ-103"
+    }
+  ],
+  "recent": [
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1
+  ]
+}

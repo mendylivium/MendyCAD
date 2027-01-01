@@ -930,7 +930,7 @@ pub struct Cad {
     pub mcp_open: bool,
     /// The assistant's chat, what is being written in it, and its settings.
     pub ai_open: bool,
-    /// The Hardware pane (Toolbox) and what it is doing.
+    /// The hardware of the Design Library and what it is doing.
     pub hw: crate::hardware::State,
     pub ai_focus: bool,
     pub ai_text: String,

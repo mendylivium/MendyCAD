@@ -306,8 +306,8 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     if b(ui, Icon::Part, "New\nPart", false, "Makes a part that is kept in the assembly, and opens it.") {
                         new_part(cad);
                     }
-                    if b(ui, Icon::Badged(&Icon::Thread, Badge::Plus), "Hardware", cad.hw.open, "Standard screws, nuts, washers, pins and bearings (ISO): drag them onto holes.") {
-                        if cad.hw.open { cad.hw.open = false } else { crate::hardware::open(cad, false) }
+                    if b(ui, crate::plugins::shelf::ICON, "Design\nLibrary", crate::plugins::library::any_open(), "Standard hardware, folders of your own parts, and the parts of plugins: drag them into the assembly.") {
+                        crate::plugins::shelf::toggle();
                     }
                     if b(ui, Icon::Badged(&Icon::Hole, Badge::Auto), "Smart\nFasteners", false, "Puts screws, washers and nuts in the holes of the assembly, sized and mated.") {
                         crate::hardware::open(cad, true);

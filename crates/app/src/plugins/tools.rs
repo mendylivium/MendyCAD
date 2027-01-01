@@ -453,6 +453,15 @@ fn finish(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, rest: Rest, done: Re
         crate::commands::rebuild(cad, kernel);
         reply["opened"] = format!("the new part {name}, in front").into();
     }
+    if let Some(d) = &done.drawing {
+        if !cmd.draws {
+            return Err(format!("{}: {}", cmd.title, super::draw::NOT_ALLOWED));
+        }
+        if cad.needs_rebuild {
+            crate::commands::rebuild(cad, kernel);
+        }
+        reply["drawn"] = super::draw::apply(cad, kernel, &plugin.manifest.name, &cmd.id, d)?.into();
+    }
     if !done.files.is_empty() {
         reply["files"] = done.files.iter().map(|f| f.to_string_lossy().to_string()).collect::<Vec<_>>().into();
     }

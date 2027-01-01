@@ -33,6 +33,7 @@
 //! it is run again when the user changes the assembly (`follows`). With
 //! `"asks": true` it may ask about the model while it runs. An input of kind
 //! "points" asks for points in space (`points`).
+//! One with `"draws": true` may answer `"drawing"`: sheets of its own (`draw`).
 //! An input of kind "selection" asks for faces, edges, bodies, features or
 //! planes picked in the window. Commands are tools of the AI too (`tools`),
 //! buttons in the CommandManager (`"ribbon"`), and a plugin may bring color
@@ -53,6 +54,7 @@ use serde::Deserialize;
 use crate::commands::{Format, KernelRes};
 pub use edit::Edits;
 
+pub mod draw;
 pub mod edit;
 pub mod feature;
 pub(crate) mod follows;
@@ -62,6 +64,7 @@ pub mod grants;
 pub mod panels;
 pub mod points;
 mod preview;
+pub mod shelf;
 pub mod themes;
 pub mod tools;
 
@@ -198,6 +201,9 @@ pub struct PluginCommand {
     /// may answer `"edit": {"steps": [...]}`.
     #[serde(default)]
     pub edits: Edits,
+    /// It may answer with sheets for the drawing of the model.
+    #[serde(default)]
+    pub draws: bool,
     /// It is run again when the user changes an assembly it keeps data in.
     #[serde(default)]
     pub follows: bool,
@@ -816,7 +822,7 @@ pub fn ribbon(ui: &mut egui::Ui, cad: &mut Cad, tab: &str, size: f32) {
             let icon = if l.icon.is_empty() { &plugin.manifest.icon } else { &l.icon };
             let on = library::is_open(&plugin.manifest.name);
             if ribbon_button(ui, plugin, icon, &name, size, on, true, "Shows or hides its parts, to drag into the assembly.").clicked() {
-                library::toggle(cad, &plugin.manifest.name);
+                library::toggle(&plugin.manifest.name);
             }
         }
         for d in panels {
@@ -881,6 +887,8 @@ pub struct Done {
     pub edit: Option<serde_json::Value>,
     /// What a panel shows now.
     pub panel: Option<serde_json::Value>,
+    /// Sheets for the drawing of the model: {"name", "steps": [...]}.
+    pub drawing: Option<serde_json::Value>,
 }
 
 impl Said {
@@ -918,7 +926,7 @@ impl Said {
             let part = o.get("part").filter(|p| p.is_object()).cloned();
             let edit = o.get("edit").filter(|p| p.is_object()).cloned();
             let panel = o.get("panel").filter(|p| p.is_object()).cloned();
-            self.done = Some(Ok(Done { message: self.message.clone(), files, part, edit, panel }));
+            self.done = Some(Ok(Done { message: self.message.clone(), files, part, edit, panel, drawing: o.get("drawing").filter(|d| d.is_object()).cloned() }));
         }
     }
 
@@ -1117,6 +1125,9 @@ struct Job {
     plugin: (String, PathBuf),
     edits: Edits,
     edited: Option<Result<String, String>>,
+    /// The command, if it may draw, and what became of its drawing.
+    draws: Option<String>,
+    drawn: Option<Result<String, String>>,
     kind: JobKind,
 }
 
@@ -1457,6 +1468,7 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     });
     make_part(&mut cad, &mut kernel);
     make_edit(&mut cad, &mut kernel);
+    make_drawing(&mut cad, &mut kernel);
     formats::system(&mut cad, &kernel);
     panels::system(&mut cad, &mut kernel);
     if DIALOG.with(|d| d.borrow().is_none()) && !feature::open() {
@@ -1523,6 +1535,28 @@ pub fn system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>) {
     if let Err(e) = run(&mut cad, &kernel, &plugin, &cmd, inputs) {
         cad.notice = Some(crate::import_ui::Notice { title: cmd.title.clone(), text: e, convert: None });
     }
+}
+
+/// The sheets a plugin answered, drawn once the model is as it left it.
+fn make_drawing(cad: &mut Cad, kernel: &mut KernelRes) {
+    if cad.lent || cad.loading.is_some() || cad.needs_rebuild {
+        return;
+    }
+    let pending = JOB.with(|j| {
+        let j = j.borrow();
+        let job = j.as_ref().filter(|j| j.drawn.is_none())?;
+        let Some(Ok(done)) = &job.run.said().done else { return None };
+        // After its changes, and after its part was opened.
+        let waits = done.edit.is_some() && !matches!(job.edited, Some(Ok(_))) || done.part.is_some() && !job.making.as_ref().is_some_and(|m| matches!(m.end, Some(Ok(()))));
+        done.drawing.clone().filter(|_| !waits).map(|d| (job.plugin.0.clone(), job.draws.clone(), d))
+    });
+    let Some((plugin, command, d)) = pending else { return };
+    let r = command.ok_or_else(|| draw::NOT_ALLOWED.to_string()).and_then(|c| draw::apply(cad, &mut kernel.0, &plugin, &c, &d));
+    JOB.with(|j| {
+        if let Some(job) = j.borrow_mut().as_mut() {
+            job.drawn = Some(r);
+        }
+    });
 }
 
 /// The values given to a command, kept for its next use; not what was picked.
@@ -1697,7 +1731,7 @@ fn run(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, cmd: &PluginCommand, 
         request["batch"] = serde_json::Value::Array(batch.into_iter().map(serde_json::Value::Object).collect());
     }
     let run = start_asking(plugin, &request, &work, cmd.asks)?;
-    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: cmd.edits, edited: None, kind: JobKind::Command }));
+    JOB.with(|j| *j.borrow_mut() = Some(Job { title: cmd.title.clone(), run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: cmd.edits, edited: None, draws: cmd.draws.then(|| cmd.id.clone()), drawn: None, kind: JobKind::Command }));
     cad.set_status(format!("{}: running {}...", cmd.title, plugin.manifest.name));
     Ok(())
 }
@@ -1725,8 +1759,25 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             }
         }
     }
+    // So are its sheets.
+    let drawn = JOB.with(|j| j.borrow().as_ref().and_then(|j| j.drawn.clone()));
+    let opened = |d: &Done| d.part.is_none() || making.as_ref().is_some_and(|m| matches!(m.2, Some(Ok(()))));
+    if said.done.as_ref().is_some_and(|d| d.as_ref().is_ok_and(|d| d.drawing.is_some() && opened(d))) {
+        match &drawn {
+            None => {
+                said.done = None;
+                said.message = "Making the drawing…".into();
+            }
+            Some(Err(e)) => said.done = Some(Err(e.clone())),
+            Some(Ok(what)) => {
+                if let Some(Ok(d)) = &mut said.done {
+                    d.message = if d.message.is_empty() || d.message == "Done." { what.clone() } else { format!("{}\n{what}", d.message) };
+                }
+            }
+        }
+    }
     // The change is seen in the model: no window to close.
-    if let (Some(Ok(_)), Some(Ok(d))) = (&edited, &said.done) {
+    if let (true, Some(Ok(d))) = (matches!(edited, Some(Ok(_))) || matches!(drawn, Some(Ok(_))), &said.done) {
         if d.files.is_empty() && d.part.is_none() {
             JOB.with(|j| *j.borrow_mut() = None);
             let _ = std::fs::remove_dir_all(&work);

@@ -1,4 +1,4 @@
-//! The Hardware pane, as SolidWorks' Toolbox: standard screws, nuts,
+//! Hardware in the Design Library: standard screws, nuts,
 //! washers, pins and bearings, of ISO, ANSI (inch and metric), AS, BSI, DIN,
 //! GB, IS, JIS and KS. Dragged onto a hole of an
 //! assembly, a piece is sized for it, put in and mated; Smart Fasteners fills
@@ -13,13 +13,14 @@ use crate::assembly::fasten::{self, Stack};
 use crate::icons::Icon;
 use crate::state::{Cad, Sel};
 
-const LINE: Color32 = Color32::from_rgb(205, 208, 214);
 const ACCENT: Color32 = Color32::from_rgb(0, 102, 204);
 const INK: Color32 = Color32::from_rgb(25, 28, 34);
 
+/// Its place in the Design Library.
+pub const HERE: &str = " hardware";
+
 /// What the pane holds between frames.
 pub struct State {
-    pub open: bool,
     /// The standard (ISO, ANSI Inch, DIN...); `standard_set` once chosen by hand.
     pub standard: Standard,
     pub standard_set: bool,
@@ -45,7 +46,6 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         State {
-            open: false,
             standard: Standard::Iso,
             standard_set: false,
             kind: Kind::SocketHeadCapScrew,
@@ -71,7 +71,7 @@ pub enum Job {
     Edit { comp: u32, spec: Spec },
 }
 
-/// Opens the pane (Smart Fasteners: on its part of it).
+/// Opens the Design Library at the hardware (or at its Smart Fasteners).
 pub fn open(cad: &mut Cad, smart: bool) {
     // Inch hardware in an inch document, until chosen by hand.
     if !cad.hw.standard_set {
@@ -79,8 +79,8 @@ pub fn open(cad: &mut Cad, smart: bool) {
         let inch = matches!(units.length, mendy_document::units::Length::Inch | mendy_document::units::Length::Foot);
         set_standard(cad, if inch { Standard::Ansi } else { Standard::Iso });
     }
-    cad.hw.open = true;
     cad.hw.smart_open |= smart;
+    crate::plugins::library::show(HERE);
 }
 
 fn set_standard(cad: &mut Cad, st: Standard) {
@@ -122,47 +122,59 @@ fn chosen(st: &State) -> Spec {
     s
 }
 
-pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
-    if !cad.hw.open || cad.in_drawing || cad.home {
-        return;
-    }
-    egui::Panel::right("hardware_pane").resizable(true).default_size(290.0).min_size(240.0).max_size(520.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 252)).stroke(Stroke::new(1.0, LINE))).show(root, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                crate::icons::paint(ui.painter(), r, Icon::Thread, true);
-                ui.label(RichText::new("Hardware").strong().size(14.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("x").on_hover_text("Close").clicked() {
-                        cad.hw.open = false;
-                        cad.hw.drag = None;
-                    }
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for st in Standard::ALL {
-                    if ui.selectable_label(cad.hw.standard == st, st.label()).on_hover_text(st.about()).clicked() {
-                        set_standard(cad, st);
-                        cad.hw.standard_set = true;
-                    }
-                }
-            });
-            ui.label(RichText::new("Drag a piece onto a hole: it is sized for the hole and mated. Drop it in open space to place it and mate it yourself.").weak().small());
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            edit_panel(ui, cad);
-            library(ui, cad);
-            ui.add_space(6.0);
-            options(ui, cad);
-            if cad.in_assembly() {
-                ui.add_space(8.0);
-                smart_panel(ui, cad);
+/// Its part of the Design Library: the standards, the kinds to drag, and
+/// what goes with the one chosen.
+pub fn section(ui: &mut egui::Ui, cad: &mut Cad) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for st in Standard::ALL {
+            if ui.selectable_label(cad.hw.standard == st, st.label()).on_hover_text(st.about()).clicked() {
+                set_standard(cad, st);
+                cad.hw.standard_set = true;
             }
-        });
+        }
     });
+    library(ui, cad);
+    ui.add_space(6.0);
+    options(ui, cad);
+    if cad.in_assembly() {
+        ui.add_space(4.0);
+        smart_panel(ui, cad);
+    }
+    ui.add_space(4.0);
+}
+
+/// The kinds of the standard a search finds ("m8 hex", "bearing"), and the
+/// size that was named in it.
+fn hits(search: &str, st: Standard) -> Vec<(Kind, Option<String>)> {
+    let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
+    let of = |k: Kind| {
+        let text = format!("{} {} {}", k.label(), k.standard_in(st), k.category().label()).to_lowercase();
+        let sizes = k.sizes_in(st);
+        let mut size = None;
+        for w in &words {
+            if text.contains(w.as_str()) {
+                continue;
+            }
+            size = Some(sizes.iter().find(|s| s.to_lowercase() == *w)?.to_string());
+        }
+        Some((k, size))
+    };
+    if words.is_empty() { vec![] } else { Kind::ALL.into_iter().filter(|k| k.made_in(st)).filter_map(of).collect() }
+}
+
+/// The hardware a search finds, and the options of the one chosen of it.
+/// Whether there was any.
+pub fn found(ui: &mut egui::Ui, cad: &mut Cad, search: &str) -> bool {
+    let hits = hits(search, cad.hw.standard);
+    for (kind, size) in &hits {
+        row(ui, cad, *kind, size.as_deref());
+    }
+    if hits.iter().any(|h| h.0 == cad.hw.kind) {
+        ui.add_space(4.0);
+        options(ui, cad);
+    }
+    !hits.is_empty()
 }
 
 /// The kinds, by category, to choose and drag.
@@ -176,32 +188,42 @@ fn library(ui: &mut egui::Ui, cad: &mut Cad) {
             })
             .body(|ui| {
                 for kind in Kind::ALL.into_iter().filter(|k| k.category() == cat && k.made_in(st)) {
-                    let on = cad.hw.kind == kind;
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
-                    if on {
-                        ui.painter().rect_filled(r, 2.0, Color32::from_rgb(214, 230, 248));
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 2.0, Color32::from_rgb(232, 241, 251));
-                    }
-                    glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(26.0, 26.0)), kind);
-                    ui.painter().text(pos2(r.left() + 40.0, r.center().y - 7.0), Align2::LEFT_CENTER, kind.label(), FontId::proportional(12.5), INK);
-                    ui.painter().text(pos2(r.left() + 40.0, r.center().y + 8.0), Align2::LEFT_CENTER, kind.standard_in(cad.hw.standard), FontId::proportional(10.5), Color32::from_rgb(110, 116, 128));
-                    let resp = resp.on_hover_text(if cad.in_assembly() { "Drag onto a hole: it is sized and mated. Drop it on a face or in open space to mate it yourself." } else { "Choose it, then Open as Part. Hardware is dragged into assemblies." });
-                    if resp.clicked() || resp.drag_started() {
-                        if cad.hw.kind != kind {
-                            cad.hw.kind = kind;
-                            cad.hw.size = None;
-                            cad.hw.length = None;
-                        }
-                    }
-                    if resp.drag_started() {
-                        cad.hw.drag = Some(kind);
-                    }
-                    if resp.double_clicked() && !cad.in_assembly() {
-                        open_as_part(cad);
-                    }
+                    row(ui, cad, kind, None);
                 }
             });
+    }
+}
+
+/// A kind, to choose and drag; with the size a search named.
+fn row(ui: &mut egui::Ui, cad: &mut Cad, kind: Kind, size: Option<&str>) {
+    let on = cad.hw.kind == kind;
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
+    if on {
+        ui.painter().rect_filled(r, 2.0, Color32::from_rgb(214, 230, 248));
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r, 2.0, Color32::from_rgb(232, 241, 251));
+    }
+    glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(26.0, 26.0)), kind);
+    let label = size.map_or(kind.label().to_string(), |s| format!("{} {s}", kind.label()));
+    let text = ui.painter_at(r);
+    text.text(pos2(r.left() + 40.0, r.center().y - 7.0), Align2::LEFT_CENTER, label, FontId::proportional(12.5), INK);
+    text.text(pos2(r.left() + 40.0, r.center().y + 8.0), Align2::LEFT_CENTER, kind.standard_in(cad.hw.standard), FontId::proportional(10.5), Color32::from_rgb(110, 116, 128));
+    let resp = resp.on_hover_text(if cad.in_assembly() { "Drag onto a hole: it is sized and mated. Drop it on a face or in open space to mate it yourself." } else { "Choose it, then Open as Part. Hardware is dragged into assemblies." });
+    if resp.clicked() || resp.drag_started() {
+        if cad.hw.kind != kind {
+            cad.hw.kind = kind;
+            cad.hw.size = None;
+            cad.hw.length = None;
+        }
+        if let Some(s) = size {
+            cad.hw.size = Some(s.to_string());
+        }
+    }
+    if resp.drag_started() {
+        cad.hw.drag = Some(kind);
+    }
+    if resp.double_clicked() && !cad.in_assembly() {
+        open_as_part(cad);
     }
 }
 
@@ -292,7 +314,7 @@ fn open_as_part(cad: &mut Cad) {
 }
 
 /// Edit Hardware: the selected piece, another size or length.
-fn edit_panel(ui: &mut egui::Ui, cad: &mut Cad) {
+pub fn edit_panel(ui: &mut egui::Ui, cad: &mut Cad) {
     let one = match cad.selection.as_slice() {
         [Sel::Comp(c)] => Some(*c),
         [s] => cad.asm.as_ref().and_then(|a| a.comp_of(s)),
@@ -352,10 +374,12 @@ fn edit_panel(ui: &mut egui::Ui, cad: &mut Cad) {
 fn smart_panel(ui: &mut egui::Ui, cad: &mut Cad) {
     let id = ui.make_persistent_id("hw_smart");
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    if std::mem::take(&mut cad.hw.smart_open) {
+    let asked = cad.hw.smart_open;
+    if asked {
         state.set_open(true);
+        cad.hw.smart_open = crate::plugins::library::coming();
     }
-    state
+    let all = state
         .show_header(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
             crate::icons::paint(ui.painter(), r, Icon::Hole, true);
@@ -392,6 +416,9 @@ fn smart_panel(ui: &mut egui::Ui, cad: &mut Cad) {
                 cad.needs_rebuild = true;
             }
         });
+    if asked {
+        all.1.response.scroll_to_me(Some(egui::Align::TOP));
+    }
 }
 
 /// Follows a piece dragged from the pane; dropped on the model, it goes in.
@@ -585,4 +612,19 @@ pub fn glyph(p: &egui::Painter, r: Rect, kind: Kind) {
         }
     }
     let _ = ACCENT;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_names_the_size() {
+        let h = hits("M8 hex nut", Standard::Iso);
+        assert!(h.contains(&(Kind::HexNut, Some("M8".into()))), "{h:?}");
+        assert!(h.iter().all(|x| x.1.as_deref() == Some("M8")));
+        assert!(hits("bearing", Standard::Iso).iter().any(|x| *x == (Kind::BallBearing, None)));
+        assert!(hits("m8", Standard::Iso).iter().any(|x| x.0 == Kind::SocketHeadCapScrew));
+        assert!(hits("propeller", Standard::Iso).is_empty());
+    }
 }

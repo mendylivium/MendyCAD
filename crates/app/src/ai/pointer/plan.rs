@@ -519,7 +519,7 @@ pub fn button(name: &str, a: &Value) -> Option<String> {
             "mirror" => "Mirror",
             "reference_plane" => "Plane",
             "insert_component" => "Insert Components",
-            "insert_hardware" => "Hardware",
+            "insert_hardware" => "Design Library",
             "smart_fasteners" => "Smart Fasteners",
             "add_mate" => "Mate",
             "move_component" => "Move Component",
@@ -535,6 +535,7 @@ pub fn button(name: &str, a: &Value) -> Option<String> {
                 _ => "Model View",
             },
             "drawing_note" => "Note",
+            "drawing_line" => "Line",
             "add_feature" => return feature_button(a),
             // The shelf with the parts of a plugin.
             "library_items" => return shelf(a).and_then(|(p, _)| crate::plugins::library::title(&p)),

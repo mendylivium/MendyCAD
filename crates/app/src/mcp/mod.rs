@@ -612,6 +612,9 @@ mod pump_housing;
 #[path = "../../showcases/ebike_hub.rs"]
 mod ebike_hub;
 #[cfg(test)]
+#[path = "../../showcases/drone_parts.rs"]
+mod drone_parts;
+#[cfg(test)]
 #[path = "../../showcases/suspension.rs"]
 mod suspension;
 #[cfg(test)]
@@ -1169,6 +1172,38 @@ mod tests {
         ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A fillet takes material away: the box stays as it was (issue 81).
+    #[test]
+    fn a_fillet_keeps_the_box() {
+        let mut ai = Ai::new();
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 20, "height": 30 }));
+        let r = ai.ok("fillet", json!({ "edges": [[10, 0, 30]], "radius": 4 }));
+        assert_eq!(r["bounding_box"], json!([[-10.0, -10.0, 0.0], [10.0, 10.0, 30.0]]), "{r}");
+        let r = ai.ok("mass_properties", json!({}));
+        assert_eq!(r["bounding_box"], json!([[-10.0, -10.0, 0.0], [10.0, 10.0, 30.0]]), "{r}");
+    }
+
+    /// The picture in a file shows what was painted just before it was
+    /// saved, and so does one made for a file without any.
+    #[test]
+    fn a_saved_picture_is_painted() {
+        let red = |p: &str| {
+            let raw = crate::plugins::shelf::pixels_for_tests(p).unwrap();
+            raw.chunks_exact(4).filter(|c| c[0] > 120 && c[1] < 80 && c[2] < 80).count() * 400 / raw.len()
+        };
+        let mut ai = Ai::new();
+        ai.ok("box", json!({ "center": [0, 0, 0], "size": [20, 20, 20] }));
+        ai.ok("set_appearance", json!({ "faces": [[10, 0, 0], [0, 10, 0], [0, 0, 10]], "appearance": "red high gloss plastic" }));
+        let path = std::env::temp_dir().join(format!("mendy-painted-{}.mcpart", std::process::id()));
+        ai.ok("save_document", json!({ "path": path, "overwrite": true }));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept = text.lines().nth(1).unwrap().split('"').nth(3).unwrap().to_string();
+        assert!(red(&kept) > 10, "the picture kept in the file");
+        let made = crate::preview::of_file(&path).unwrap();
+        assert!(red(&made) > 10, "the picture made from the file");
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// Issue 80: another paper, with a drawing there already.

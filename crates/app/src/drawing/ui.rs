@@ -1511,7 +1511,7 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Picture { .. } => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Table { .. } | Kind::Picture { .. } => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -2091,7 +2091,7 @@ fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
 }
 
 fn is_table(k: &Kind) -> bool {
-    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList)
+    matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Table { .. })
 }
 
 /// Moves something, and the annotations that were chosen with it.

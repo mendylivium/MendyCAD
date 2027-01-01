@@ -355,3 +355,190 @@ pub fn restandard(cad: &mut Cad, p: &str) -> Result<(), String> {
         Ok(())
     })
 }
+
+/// A table with these rows on the sheet in front, its upper left corner at a
+/// place; the first row is its head.
+pub fn rows(cad: &mut Cad, a: &Value) -> Result<Value, String> {
+    let at = point2(&a["at"]).ok_or("Give at: [x, y], the upper left corner, in mm from the lower left corner of the sheet.")?;
+    let cell = |c: &Value| match c {
+        Value::String(s) => s.replace('\n', " "),
+        Value::Null => String::new(),
+        c => c.to_string(),
+    };
+    let rows: Vec<Vec<String>> = a["rows"].as_array().into_iter().flatten().filter_map(Value::as_array).map(|r| r.iter().map(cell).collect()).collect();
+    if rows.iter().all(Vec::is_empty) {
+        return Err("Give rows: a list of rows, each a list of cells.".into());
+    }
+    if rows.len() > 1000 || rows.iter().any(|r| r.len() > 50) {
+        return Err("A table has up to 1000 rows of 50 cells.".into());
+    }
+    with_dwg(cad, |dwg, _| {
+        let size = a["size"].as_f64().filter(|s| *s > 0.0).unwrap_or(dwg.d.text * 0.85);
+        let wide = super::layout::table_extent(&rows, size);
+        let id = dwg.d.new_id();
+        dwg.d.sheet_mut().items.push(Item { id, view: None, pos: at, kind: Kind::Table { rows, size } });
+        Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name, "size_mm": [(wide.x * 10.0).round() / 10.0, (wide.y * 10.0).round() / 10.0] }))
+    })
+}
+
+/// A line through points of the sheet in front.
+pub fn line(cad: &mut Cad, a: &Value) -> Result<Value, String> {
+    let pts: Option<Vec<DVec2>> = a["points"].as_array().map(|p| p.iter().map(point2).collect()).unwrap_or_default();
+    let mut pts = pts.filter(|p| p.len() > 1).ok_or("Give points: two or more [x, y] on the sheet, in mm from its lower left corner.")?;
+    let style = match a["style"].as_str().unwrap_or("thin") {
+        "thin" => LineStyle::Thin,
+        "thick" => LineStyle::Thick,
+        "hidden" | "dashed" => LineStyle::Hidden,
+        "center" => LineStyle::Center,
+        "phantom" => LineStyle::Phantom,
+        s => return Err(format!("style {s}: thin, thick, hidden, center or phantom.")),
+    };
+    if a["closed"] == true {
+        pts.push(pts[0]);
+    }
+    let pos = pts[0];
+    pts.iter_mut().for_each(|p| *p -= pos);
+    with_dwg(cad, |dwg, _| {
+        let id = dwg.d.new_id();
+        dwg.d.sheet_mut().items.push(Item { id, view: None, pos, kind: Kind::Line { pts, style } });
+        Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name }))
+    })
+}
+
+/// The drawing while a plugin makes its sheets, which are alone in it.
+pub struct Sheets {
+    by: String,
+    before: Drawing,
+    undo: Vec<Drawing>,
+    dirty: bool,
+    /// There was no drawing before, and what was in front.
+    fresh: bool,
+    in_drawing: bool,
+    title: Title,
+}
+
+pub fn begin_sheets(cad: &mut Cad, by: &str) -> Result<Sheets, String> {
+    let (fresh, in_drawing) = (cad.drawing.is_none(), cad.in_drawing);
+    super::make(cad);
+    let dwg = cad.drawing.as_mut().filter(|_| cad.in_drawing).ok_or("There is no body to draw yet.")?;
+    let before = dwg.d.clone();
+    let first = &before.sheets[0];
+    let mut s = Sheet::new("Sheet1");
+    (s.paper, s.third_angle, s.title, s.format, s.scale) = (first.paper, first.third_angle, first.title.clone(), first.format.clone(), first.scale);
+    let title = s.title.clone();
+    dwg.d.sheets = vec![s];
+    dwg.d.active = 0;
+    dwg.laid = None;
+    Ok(Sheets { by: by.into(), undo: std::mem::take(&mut dwg.undo), dirty: dwg.dirty, before, fresh, in_drawing, title })
+}
+
+/// Its sheets among those there were; or, if it went wrong, those alone. How
+/// many it made.
+pub fn end_sheets(cad: &mut Cad, o: Sheets, ok: bool, name: Option<&str>) -> usize {
+    if !ok && o.fresh {
+        cad.drawing = None;
+        cad.in_drawing = o.in_drawing;
+        return 0;
+    }
+    let Some(dwg) = cad.drawing.as_mut() else { return 0 };
+    dwg.undo = o.undo;
+    dwg.sel.clear();
+    dwg.laid = None;
+    if !ok {
+        dwg.d = o.before;
+        dwg.dirty = o.dirty;
+        cad.in_drawing = o.in_drawing;
+        return 0;
+    }
+    let made = std::mem::take(&mut dwg.d.sheets);
+    let n = made.len();
+    let mut all = if o.fresh { vec![] } else { o.before.sheets.clone() };
+    let ours = |s: &Sheet| s.made.as_ref().is_some_and(|m| m.by == o.by);
+    // Those it makes no more go; the others are made anew where they are.
+    all.retain(|s| !ours(s) || made.iter().any(|m| m.name == s.name));
+    let mut front = None;
+    for mut s in made {
+        s.made = Some(Made { by: o.by.clone(), views: s.views.iter().map(|v| v.id).collect(), items: s.items.iter().map(|i| i.id).collect() });
+        let at = match all.iter().position(|x| ours(x) && x.name == s.name) {
+            Some(i) => {
+                let old = std::mem::replace(&mut all[i], s);
+                again(&mut all[i], old, &o.title);
+                i
+            }
+            None => {
+                let base = s.name.clone();
+                s.name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} ({n})"))).find(|n| !all.iter().any(|x| x.name == *n)).unwrap_or(base);
+                let i = all.iter().rposition(ours).map_or(all.len(), |i| i + 1);
+                all.insert(i, s);
+                i
+            }
+        };
+        front = front.or(Some(at));
+    }
+    dwg.d.sheets = all;
+    dwg.d.active = front.unwrap_or(0);
+    if let Some(n) = name.filter(|n| o.fresh && !n.trim().is_empty()) {
+        dwg.d.name = n.trim().into();
+    }
+    if !o.fresh && dwg.d != o.before {
+        dwg.undo.push(o.before);
+    }
+    dwg.redo.clear();
+    (dwg.dirty, dwg.fit) = (true, true);
+    n
+}
+
+/// What the user did to a sheet, on the one made anew in its place. `title`:
+/// what its title block said before the plugin wrote in it.
+fn again(s: &mut Sheet, old: Sheet, title: &Title) {
+    let was = old.made.unwrap_or_default();
+    // Its views are those they were, one after another: what is on them
+    // stays on them.
+    let before: Vec<&View> = was.views.iter().filter_map(|id| old.views.iter().find(|v| v.id == *id)).collect();
+    let same = |a: &ViewKind, b: &ViewKind| std::mem::discriminant(a) == std::mem::discriminant(b);
+    let map: Vec<(u32, u32)> = s.views.iter().zip(before).filter(|(a, b)| same(&a.kind, &b.kind)).map(|(a, b)| (a.id, b.id)).collect();
+    let to = |id: u32| map.iter().find(|m| m.0 == id).map_or(id, |m| m.1);
+    for v in &mut s.views {
+        v.id = to(v.id);
+        v.parent = v.parent.map(to);
+    }
+    for i in &mut s.items {
+        i.view = i.view.map(to);
+    }
+    if let Some(m) = &mut s.made {
+        m.views.iter_mut().for_each(|v| *v = to(*v));
+    }
+    for v in old.views.into_iter().filter(|v| !was.views.contains(&v.id)) {
+        if v.parent.is_none_or(|p| s.view(p).is_some()) {
+            s.views.push(v);
+        }
+    }
+    for i in old.items.into_iter().filter(|i| !was.items.contains(&i.id)) {
+        if i.view.is_none_or(|v| s.view(v).is_some()) {
+            s.items.push(i);
+        }
+    }
+    s.revisions = old.revisions;
+    s.settle();
+    // What the plugin did not write is the user's.
+    let t = &mut s.title;
+    let o = old.title;
+    for (now, had, first) in [
+        (&mut t.company, o.company, &title.company),
+        (&mut t.title, o.title, &title.title),
+        (&mut t.number, o.number, &title.number),
+        (&mut t.revision, o.revision, &title.revision),
+        (&mut t.drawn, o.drawn, &title.drawn),
+        (&mut t.checked, o.checked, &title.checked),
+        (&mut t.approved, o.approved, &title.approved),
+        (&mut t.date, o.date, &title.date),
+        (&mut t.material, o.material, &title.material),
+        (&mut t.finish, o.finish, &title.finish),
+        (&mut t.tolerances, o.tolerances, &title.tolerances),
+        (&mut t.notes, o.notes, &title.notes),
+    ] {
+        if now == first {
+            *now = had;
+        }
+    }
+}

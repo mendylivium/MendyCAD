@@ -1,0 +1,2086 @@
+{
+  "preview": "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",
+  "name": "VTX Antenna",
+  "features": [
+    {
+      "id": 1,
+      "name": "Nut sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Top"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  4.0,
+                  0.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.0000000000000004,
+                  3.4641016151377544
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.9999999999999991,
+                  3.464101615137755
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.0,
+                  4.898587196589413e-16
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.0000000000000018,
+                  -3.4641016151377535
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.0000000000000004,
+                  -3.4641016151377544
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 0,
+                    "radius": 2.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 6,
+                    "value": 5.2
+                  }
+                },
+                "label": [
+                  6.448523934041898,
+                  8.412879356801023
+                ],
+                "deleted": false,
+                "driven": false
+              }
+            ],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 2,
+      "name": "Nut",
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "cut": false,
+          "params": {
+            "end": "Blind",
+            "depth": 5.0,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": false,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false,
+      "scope": {
+        "all": true,
+        "auto": true,
+        "bodies": [],
+        "separate": true
+      }
+    },
+    {
+      "id": 3,
+      "name": "Ferrule sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  1.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.5,
+                  1.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.5,
+                  5.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.4,
+                  5.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.4,
+                  6.4
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.6,
+                  7.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.6,
+                  9.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  9.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 8,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 9,
+                    "b": 10
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 4,
+      "name": "Ferrule",
+      "kind": {
+        "Revolve": {
+          "sketch": 3,
+          "cut": false,
+          "angle_deg": 360.0,
+          "axis": null,
+          "reverse": false,
+          "mid_plane": false,
+          "edge_axis": null
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 5,
+      "name": "Sleeve sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.3,
+                  8.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.75,
+                  8.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.75,
+                  16.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.3,
+                  17.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.3,
+                  17.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 6,
+      "name": "Sleeve",
+      "kind": {
+        "Revolve": {
+          "sketch": 5,
+          "cut": false,
+          "angle_deg": 360.0,
+          "axis": null,
+          "reverse": false,
+          "mid_plane": false,
+          "edge_axis": null
+        }
+      },
+      "suppressed": false,
+      "scope": {
+        "all": true,
+        "auto": true,
+        "bodies": [],
+        "separate": true
+      }
+    },
+    {
+      "id": 7,
+      "name": "Coax sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  9.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.3,
+                  9.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.3,
+                  46.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  46.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 8,
+      "name": "Coax",
+      "kind": {
+        "Revolve": {
+          "sketch": 7,
+          "cut": false,
+          "angle_deg": 360.0,
+          "axis": null,
+          "reverse": false,
+          "mid_plane": false,
+          "edge_axis": null
+        }
+      },
+      "suppressed": false,
+      "scope": {
+        "all": true,
+        "auto": true,
+        "bodies": [],
+        "separate": true
+      }
+    },
+    {
+      "id": 9,
+      "name": "Cap sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.4,
+                  45.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.4,
+                  45.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.8,
+                  48.5
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.2,
+                  50.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.6,
+                  50.4
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.6,
+                  57.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.0,
+                  58.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  5.0,
+                  59.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  46.1
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.4,
+                  46.1
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 8,
+                    "b": 9
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 9,
+                    "b": 10
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 10,
+                    "b": 11
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 11,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 12,
+                    "b": 13
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 10,
+      "name": "Cap",
+      "kind": {
+        "Revolve": {
+          "sketch": 9,
+          "cut": false,
+          "angle_deg": 360.0,
+          "axis": null,
+          "reverse": false,
+          "mid_plane": false,
+          "edge_axis": null
+        }
+      },
+      "suppressed": false,
+      "scope": {
+        "all": true,
+        "auto": true,
+        "bodies": [],
+        "separate": true
+      }
+    }
+  ],
+  "next_id": 11,
+  "rollback": null,
+  "counters": {
+    "Boss-Extrude": 1,
+    "Revolve": 4,
+    "Sketch": 5
+  },
+  "color": [
+    0.75,
+    0.05,
+    0.05
+  ],
+  "globals": [],
+  "links": [],
+  "suppress": [],
+  "material": "ABS",
+  "hidden": [],
+  "shown": [],
+  "units": {
+    "length": "Millimeter",
+    "mass": "Gram",
+    "decimals": 2,
+    "angle_decimals": 2
+  },
+  "look": {
+    "name": "red high gloss plastic",
+    "color": [
+      0.75,
+      0.05,
+      0.05
+    ],
+    "metallic": 0.0,
+    "roughness": 0.14,
+    "transparency": 0.0,
+    "glow": 0.0,
+    "texture": null
+  },
+  "paints": [
+    {
+      "on": {
+        "Face": {
+          "point": [
+            6.591949208711868e-16,
+            2.5,
+            -3.4641016151377544
+          ],
+          "normal": [
+            1.1102230246251568e-16,
+            -0.0,
+            -1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            3.0000000000000004,
+            2.5,
+            -1.732050807568877
+          ],
+          "normal": [
+            0.8660254037844387,
+            -0.0,
+            -0.49999999999999994
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -2.9999999999999996,
+            2.5,
+            -1.7320508075688779
+          ],
+          "normal": [
+            -0.8660254037844386,
+            -0.0,
+            -0.5000000000000002
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            0.0,
+            2.6
+          ],
+          "normal": [
+            -0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            3.4,
+            5.0,
+            0.0
+          ],
+          "normal": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            3.0,
+            2.5,
+            1.732050807568877
+          ],
+          "normal": [
+            0.8660254037844387,
+            -0.0,
+            0.49999999999999994
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -3.000000000000001,
+            2.5,
+            1.7320508075688767
+          ],
+          "normal": [
+            -0.8660254037844388,
+            -0.0,
+            0.4999999999999998
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.569533971325428e-16,
+            2.5,
+            3.464101615137754
+          ],
+          "normal": [
+            -2.220446049250312e-16,
+            -0.0,
+            1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -4.637049291553388e-17,
+            2.5,
+            4.440892098500626e-16
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.6
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -4.440892098500626e-16,
+            5.7,
+            3.750063984832215e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 3.4
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            2.5,
+            5.0,
+            0.0
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            4.440892098500626e-16,
+            6.686666666666672,
+            -1.647987302177967e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 3.4
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            1.3322676295501878e-15,
+            3.2499999999999996,
+            5.793976409762534e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.5
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            8.0,
+            4.637049291553388e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.6
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -4.440892098500626e-16,
+            1.5,
+            3.9079850466805505e-16
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -4.440892098500626e-16,
+            9.0,
+            1.2625502221606348e-16
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "gold",
+        "color": [
+          1.0,
+          0.8,
+          0.34
+        ],
+        "metallic": 1.0,
+        "roughness": 0.12,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            12.25,
+            2.0658979577541978e-16
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.75
+        }
+      },
+      "look": {
+        "name": "matte rubber",
+        "color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            4.440892098500626e-16,
+            16.985148514851485,
+            -8.415985180481538e-18
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.75
+        }
+      },
+      "look": {
+        "name": "matte rubber",
+        "color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            1.3,
+            17.5,
+            0.0
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "matte rubber",
+        "color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            12.75,
+            2.318524645776694e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 1.3
+        }
+      },
+      "look": {
+        "name": "matte rubber",
+        "color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            1.3,
+            8.0,
+            0.0
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "matte rubber",
+        "color": [
+          0.05,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.92,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -2.220446049250313e-16,
+            27.500000000000004,
+            2.3185246457766943e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 1.3
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -2.220446049250313e-16,
+            46.0,
+            6.312751110803174e-17
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            2.220446049250313e-16,
+            9.0,
+            1.313873401923262e-16
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            46.7948717948718,
+            2.8022456150394575e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.4
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.881784197001252e-16,
+            49.36,
+            6.977925182116708e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.8
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            50.2018018018018,
+            -1.640954639437521e-18
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 7.2
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            53.7,
+            -1.4608197692436276e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 7.6
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            8.881784197001252e-16,
+            57.78904109589041,
+            8.079533997700198e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 7.6
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.881784197001252e-16,
+            59.072222222222244,
+            -5.1463463120645267e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 7.0
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.881784197001252e-16,
+            59.733333333333356,
+            8.368764928211297e-18
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 5.0
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -2.220446049250313e-16,
+            46.099999999999994,
+            1.1328806373726087e-16
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            0.0,
+            45.54999999999999,
+            -2.857647154622508e-17
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 1.4
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            1.4,
+            45.0,
+            0.0
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "red high gloss plastic",
+        "color": [
+          0.75,
+          0.05,
+          0.05
+        ],
+        "metallic": 0.0,
+        "roughness": 0.14,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    }
+  ],
+  "props": [
+    {
+      "name": "Description",
+      "value": "Antenna 5.8 GHz, circular"
+    },
+    {
+      "name": "PartNo",
+      "value": "FQ-701"
+    }
+  ],
+  "recent": [
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1
+  ]
+}

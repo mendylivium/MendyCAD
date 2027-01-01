@@ -1,0 +1,1651 @@
+{
+  "preview": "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",
+  "name": "Battery Strap",
+  "features": [
+    {
+      "id": 1,
+      "name": "Band sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -19.8,
+                  37.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  19.8,
+                  37.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  19.8,
+                  76.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.628427124746192,
+                  79.42842712474618
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  15.8,
+                  80.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -15.8,
+                  80.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.628427124746192,
+                  79.42842712474618
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -19.8,
+                  76.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.5,
+                  38.9
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.5,
+                  38.9
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.5,
+                  76.1
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  17.562741699796952,
+                  78.36274169979696
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  15.3,
+                  79.3
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -15.3,
+                  79.3
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -17.562741699796952,
+                  78.36274169979696
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.5,
+                  76.1
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 8,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 9,
+                    "b": 10
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 10,
+                    "b": 11
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 11,
+                    "b": 12
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 12,
+                    "b": 13
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 13,
+                    "b": 14
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 14,
+                    "b": 15
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 15,
+                    "b": 16
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 16,
+                    "b": 9
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 2,
+      "name": "Band",
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "cut": false,
+          "params": {
+            "end": "MidPlane",
+            "depth": 20.0,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 3,
+      "name": "Sketch2",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  80.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  80.6
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  82.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  82.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  81.3
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 3
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Point": {
+                    "p": 5
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [
+              {
+                "kind": {
+                  "Horizontal": 0
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Vertical": 1
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Horizontal": 2
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Vertical": 3
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 1,
+                    "b": 2,
+                    "value": 18.0,
+                    "orient": "Horizontal"
+                  }
+                },
+                "label": [
+                  0.0,
+                  78.44
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 2,
+                    "b": 3,
+                    "value": 1.4000000000000057,
+                    "orient": "Vertical"
+                  }
+                },
+                "label": [
+                  11.16,
+                  81.3
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Midpoint": [
+                    5,
+                    4
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              }
+            ],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 4,
+      "name": "Buckle",
+      "kind": {
+        "Extrude": {
+          "sketch": 3,
+          "cut": false,
+          "params": {
+            "end": "Blind",
+            "depth": 24.0,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": false,
+            "start_offset": -12.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false,
+      "scope": {
+        "all": true,
+        "auto": true,
+        "bodies": [],
+        "separate": true
+      }
+    },
+    {
+      "id": 5,
+      "name": "Buckle Corners",
+      "kind": {
+        "Fillet": {
+          "radius": 2.0,
+          "edges": [
+            {
+              "mid": [
+                9.0,
+                81.3,
+                12.0
+              ],
+              "a": [
+                9.0,
+                80.6,
+                12.0
+              ],
+              "b": [
+                9.0,
+                82.0,
+                12.0
+              ]
+            },
+            {
+              "mid": [
+                -9.0,
+                81.3,
+                12.0
+              ],
+              "a": [
+                -9.0,
+                82.0,
+                12.0
+              ],
+              "b": [
+                -9.0,
+                80.6,
+                12.0
+              ]
+            },
+            {
+              "mid": [
+                9.0,
+                81.3,
+                -12.0
+              ],
+              "a": [
+                9.0,
+                80.6,
+                -12.0
+              ],
+              "b": [
+                9.0,
+                82.0,
+                -12.0
+              ]
+            },
+            {
+              "mid": [
+                -9.0,
+                81.3,
+                -12.0
+              ],
+              "a": [
+                -9.0,
+                82.0,
+                -12.0
+              ],
+              "b": [
+                -9.0,
+                80.6,
+                -12.0
+              ]
+            }
+          ],
+          "faces": []
+        }
+      },
+      "suppressed": false
+    }
+  ],
+  "next_id": 6,
+  "rollback": null,
+  "counters": {
+    "Fillet": 1,
+    "Sketch": 2,
+    "Boss-Extrude": 2
+  },
+  "color": [
+    0.2,
+    0.3,
+    0.55
+  ],
+  "globals": [],
+  "links": [],
+  "suppress": [],
+  "material": "Nylon",
+  "hidden": [],
+  "shown": [],
+  "units": {
+    "length": "Millimeter",
+    "mass": "Gram",
+    "decimals": 2,
+    "angle_decimals": 2
+  },
+  "look": {
+    "name": "blue cotton",
+    "color": [
+      0.2,
+      0.3,
+      0.55
+    ],
+    "metallic": 0.0,
+    "roughness": 0.95,
+    "transparency": 0.0,
+    "glow": 0.0,
+    "texture": {
+      "pattern": "Fabric",
+      "size": 8.0,
+      "angle": 0.0
+    }
+  },
+  "paints": [
+    {
+      "on": {
+        "Face": {
+          "point": [
+            19.8,
+            57.1,
+            2.732856676000386e-16
+          ],
+          "normal": [
+            1.0,
+            -0.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            19.214213562373097,
+            78.01421356237309,
+            0.0
+          ],
+          "normal": [
+            0.9238795325112867,
+            0.38268343236509006,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            17.214213562373097,
+            80.01421356237309,
+            3.6264407168206535e-16
+          ],
+          "normal": [
+            0.3826834323650911,
+            0.9238795325112862,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            8.326672684688674e-17,
+            80.6,
+            2.24855296126614e-16
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -17.214213562373097,
+            80.01421356237309,
+            3.6264407168206535e-16
+          ],
+          "normal": [
+            -0.3826834323650911,
+            0.9238795325112862,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -19.214213562373097,
+            78.01421356237309,
+            0.0
+          ],
+          "normal": [
+            -0.9238795325112867,
+            0.38268343236509006,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -19.8,
+            57.1,
+            2.732856676000386e-16
+          ],
+          "normal": [
+            -1.0,
+            -0.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            4.579669976578772e-16,
+            37.6,
+            -2.2428747972225386e-16
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            18.5,
+            57.5,
+            4.2976375146780264e-16
+          ],
+          "normal": [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            18.03137084989848,
+            77.23137084989847,
+            2.266525448012902e-16
+          ],
+          "normal": [
+            -0.9238795325112874,
+            -0.38268343236508845,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            16.431370849898475,
+            78.83137084989848,
+            3.626440716820663e-16
+          ],
+          "normal": [
+            -0.3826834323650875,
+            -0.9238795325112877,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -5.967448757360217e-16,
+            79.3,
+            -5.805087710458335e-17
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -16.431370849898478,
+            78.83137084989848,
+            3.626440716820663e-16
+          ],
+          "normal": [
+            0.3826834323650875,
+            -0.9238795325112877,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -18.031370849898472,
+            77.23137084989848,
+            2.266525448012902e-16
+          ],
+          "normal": [
+            0.9238795325112874,
+            -0.38268343236508845,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -18.5,
+            57.5,
+            4.2976375146780264e-16
+          ],
+          "normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            2.498001805406602e-16,
+            38.9,
+            -3.3606751015680416e-16
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            18.5,
+            58.73100276731336,
+            -10.0
+          ],
+          "normal": [
+            -0.0,
+            -0.0,
+            -1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            18.5,
+            58.73100276731336,
+            10.0
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "blue cotton",
+        "color": [
+          0.2,
+          0.3,
+          0.55
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": {
+          "pattern": "Fabric",
+          "size": 8.0,
+          "angle": 0.0
+        }
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            9.0,
+            81.3,
+            1.1895246692412342e-16
+          ],
+          "normal": [
+            1.0,
+            -0.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -3.4972438016902664e-17,
+            80.6,
+            1.243464462823206e-16
+          ],
+          "normal": [
+            0.0,
+            -1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            8.273239544735162,
+            81.3,
+            -11.273239544735162
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            8.273239544735162,
+            81.3,
+            11.273239544735162
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            2.461023416004262e-17,
+            82.0,
+            -1.4092597245329666e-16
+          ],
+          "normal": [
+            -0.0,
+            1.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -9.0,
+            81.3,
+            1.1895246692412342e-16
+          ],
+          "normal": [
+            -1.0,
+            -0.0,
+            -0.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.273239544735162,
+            81.3,
+            -11.273239544735162
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -8.273239544735162,
+            81.3,
+            11.273239544735162
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "radius": 2.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -5.898059818321145e-17,
+            81.3,
+            -12.0
+          ],
+          "normal": [
+            -0.0,
+            -0.0,
+            -1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    },
+    {
+      "on": {
+        "Face": {
+          "point": [
+            -5.898059818321145e-17,
+            81.3,
+            12.0
+          ],
+          "normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "radius": 0.0
+        }
+      },
+      "look": {
+        "name": "black low gloss plastic",
+        "color": [
+          0.06,
+          0.06,
+          0.065
+        ],
+        "metallic": 0.0,
+        "roughness": 0.75,
+        "transparency": 0.0,
+        "glow": 0.0,
+        "texture": null
+      }
+    }
+  ],
+  "props": [
+    {
+      "name": "Description",
+      "value": "Battery strap, 20 mm"
+    },
+    {
+      "name": "PartNo",
+      "value": "FQ-602"
+    }
+  ],
+  "recent": [
+    5,
+    4,
+    3,
+    2,
+    1
+  ]
+}

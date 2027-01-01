@@ -49,10 +49,13 @@ pub fn up_to_date(cad: &Cad) -> bool {
 }
 
 /// The part or assembly in front.
-pub fn model(cad: &Cad) -> Shot {
+pub fn model(cad: &mut Cad) -> Shot {
     if !up_to_date(cad) {
         return Shot::Later;
     }
+    // (Painted since the last frame, or there is no window: the appearances
+    // of its faces are still to be found.)
+    crate::looks::resolve(cad);
     let seen = !cad.out.mesh.indices.is_empty();
     Shot::Now(seen.then(|| png(&crate::recent::model(cad, crate::camera::StdView::Trimetric.rotation(), SIZE, SIZE))))
 }
@@ -170,6 +173,16 @@ pub fn add_from_command_line(places: Vec<PathBuf>) {
     println!("{done} of {n} files have their picture now.");
 }
 
+/// The picture of a file as base64, for a program that shows it: one that
+/// has none of its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn of_file(path: &Path) -> Option<String> {
+    match picture_of(path, &mut mendy_kernel::Kernel::new())? {
+        Shot::Now(p) => p,
+        Shot::Later => None,
+    }
+}
+
 /// The picture of a file, opened for that alone.
 #[cfg(not(target_arch = "wasm32"))]
 fn picture_of(path: &Path, kernel: &mut mendy_kernel::Kernel) -> Option<Shot> {
@@ -185,7 +198,7 @@ fn picture_of(path: &Path, kernel: &mut mendy_kernel::Kernel) -> Option<Shot> {
     if !up_to_date(&cad) {
         return None;
     }
-    if cad.in_drawing { crate::drawing::front_page(&mut cad, kernel).map(|p| sheet(&p)) } else { Some(model(&cad)) }
+    if cad.in_drawing { crate::drawing::front_page(&mut cad, kernel).map(|p| sheet(&p)) } else { Some(model(&mut cad)) }
 }
 
 impl Waiting {

@@ -12,6 +12,8 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$HOME/.local/bin/mendy-cad
 # The plugins that come with it (Gear Generator), where it looks for them.
 plugins=$HOME/.local/lib/mendy-cad/plugins
+# The parts of the Design Library that come with it.
+library=$HOME/.local/lib/mendy-cad/library
 entry=$data/applications/mendy-cad.desktop
 types=$data/mime/packages/mendy-cad.xml
 thumbnails=$data/thumbnailers/mendy-cad.thumbnailer
@@ -25,7 +27,7 @@ refresh() {
 
 if [ "${1:-}" = "--remove" ]; then
     rm -f "$bin" "$entry" "$types" "$thumbnails"
-    rm -rf "$plugins"
+    rm -rf "$plugins" "$library"
     for s in $sizes; do rm -f "$data/icons/hicolor/${s}x${s}/apps/mendy-cad.png"; done
     refresh
     echo "Mendy CAD was removed."
@@ -44,6 +46,10 @@ else
         rm -rf "$plugins"
         mkdir -p "$plugins"
         cp -R "$here/plugins/." "$plugins/"
+    fi
+    if [ -d "$here/library" ]; then
+        mkdir -p "$library"
+        cp -R "$here/library/." "$library/"
     fi
 fi
 

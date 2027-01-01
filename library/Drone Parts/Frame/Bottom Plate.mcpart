@@ -1,0 +1,2112 @@
+{
+  "preview": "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",
+  "name": "Bottom Plate",
+  "features": [
+    {
+      "id": 1,
+      "name": "Plate sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Top"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -40.0,
+                  -60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -24.0,
+                  -72.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  24.0,
+                  -72.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  40.0,
+                  -60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  40.0,
+                  -34.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  33.0,
+                  -24.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  33.0,
+                  24.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  40.0,
+                  34.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  40.0,
+                  60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  24.0,
+                  72.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -24.0,
+                  72.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -40.0,
+                  60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -40.0,
+                  34.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -33.0,
+                  24.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -33.0,
+                  -24.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -40.0,
+                  -34.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 7
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 8,
+                    "b": 9
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 9,
+                    "b": 10
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 10,
+                    "b": 11
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 11,
+                    "b": 12
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 12,
+                    "b": 13
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 13,
+                    "b": 14
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 14,
+                    "b": 15
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 15,
+                    "b": 16
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 16,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 2,
+      "name": "Plate",
+      "kind": {
+        "Extrude": {
+          "sketch": 1,
+          "cut": false,
+          "params": {
+            "end": "Blind",
+            "depth": 3.0,
+            "reverse": false,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 3,
+      "name": "Corners",
+      "kind": {
+        "Fillet": {
+          "radius": 5.0,
+          "edges": [
+            {
+              "mid": [
+                -40.0,
+                1.5,
+                60.0
+              ],
+              "a": [
+                -40.0,
+                0.0,
+                60.0
+              ],
+              "b": [
+                -40.0,
+                3.0,
+                60.0
+              ]
+            },
+            {
+              "mid": [
+                -24.0,
+                1.5,
+                72.0
+              ],
+              "a": [
+                -24.0,
+                0.0,
+                72.0
+              ],
+              "b": [
+                -24.0,
+                3.0,
+                72.0
+              ]
+            },
+            {
+              "mid": [
+                24.0,
+                1.5,
+                72.0
+              ],
+              "a": [
+                24.0,
+                0.0,
+                72.0
+              ],
+              "b": [
+                24.0,
+                3.0,
+                72.0
+              ]
+            },
+            {
+              "mid": [
+                40.0,
+                1.5,
+                60.0
+              ],
+              "a": [
+                40.0,
+                0.0,
+                60.0
+              ],
+              "b": [
+                40.0,
+                3.0,
+                60.0
+              ]
+            },
+            {
+              "mid": [
+                40.0,
+                1.5,
+                34.0
+              ],
+              "a": [
+                40.0,
+                0.0,
+                34.0
+              ],
+              "b": [
+                40.0,
+                3.0,
+                34.0
+              ]
+            },
+            {
+              "mid": [
+                33.0,
+                1.5,
+                24.0
+              ],
+              "a": [
+                33.0,
+                0.0,
+                24.0
+              ],
+              "b": [
+                33.0,
+                3.0,
+                24.0
+              ]
+            },
+            {
+              "mid": [
+                33.0,
+                1.5,
+                -24.0
+              ],
+              "a": [
+                33.0,
+                0.0,
+                -24.0
+              ],
+              "b": [
+                33.0,
+                3.0,
+                -24.0
+              ]
+            },
+            {
+              "mid": [
+                40.0,
+                1.5,
+                -34.0
+              ],
+              "a": [
+                40.0,
+                0.0,
+                -34.0
+              ],
+              "b": [
+                40.0,
+                3.0,
+                -34.0
+              ]
+            },
+            {
+              "mid": [
+                40.0,
+                1.5,
+                -60.0
+              ],
+              "a": [
+                40.0,
+                0.0,
+                -60.0
+              ],
+              "b": [
+                40.0,
+                3.0,
+                -60.0
+              ]
+            },
+            {
+              "mid": [
+                24.0,
+                1.5,
+                -72.0
+              ],
+              "a": [
+                24.0,
+                0.0,
+                -72.0
+              ],
+              "b": [
+                24.0,
+                3.0,
+                -72.0
+              ]
+            },
+            {
+              "mid": [
+                -24.0,
+                1.5,
+                -72.0
+              ],
+              "a": [
+                -24.0,
+                0.0,
+                -72.0
+              ],
+              "b": [
+                -24.0,
+                3.0,
+                -72.0
+              ]
+            },
+            {
+              "mid": [
+                -40.0,
+                1.5,
+                -60.0
+              ],
+              "a": [
+                -40.0,
+                0.0,
+                -60.0
+              ],
+              "b": [
+                -40.0,
+                3.0,
+                -60.0
+              ]
+            },
+            {
+              "mid": [
+                -40.0,
+                1.5,
+                -34.0
+              ],
+              "a": [
+                -40.0,
+                0.0,
+                -34.0
+              ],
+              "b": [
+                -40.0,
+                3.0,
+                -34.0
+              ]
+            },
+            {
+              "mid": [
+                -33.0,
+                1.5,
+                -24.0
+              ],
+              "a": [
+                -33.0,
+                0.0,
+                -24.0
+              ],
+              "b": [
+                -33.0,
+                3.0,
+                -24.0
+              ]
+            },
+            {
+              "mid": [
+                -33.0,
+                1.5,
+                24.0
+              ],
+              "a": [
+                -33.0,
+                0.0,
+                24.0
+              ],
+              "b": [
+                -33.0,
+                3.0,
+                24.0
+              ]
+            },
+            {
+              "mid": [
+                -40.0,
+                1.5,
+                34.0
+              ],
+              "a": [
+                -40.0,
+                0.0,
+                34.0
+              ],
+              "b": [
+                -40.0,
+                3.0,
+                34.0
+              ]
+            }
+          ],
+          "faces": []
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 4,
+      "name": "Holes plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Top"
+          },
+          "offset": -1.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 5,
+      "name": "Holes sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 4
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  15.25,
+                  15.25
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  10.0,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  26.870057685088803,
+                  26.870057685088803
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  35.35533905932737,
+                  35.35533905932737
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -15.25,
+                  15.25
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -10.0,
+                  10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -26.870057685088803,
+                  26.870057685088803
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -35.35533905932737,
+                  35.35533905932737
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  15.25,
+                  -15.25
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  10.0,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  26.870057685088803,
+                  -26.870057685088803
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  35.35533905932737,
+                  -35.35533905932737
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -15.25,
+                  -15.25
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -10.0,
+                  -10.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -26.870057685088803,
+                  -26.870057685088803
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -35.35533905932737,
+                  -35.35533905932737
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  18.0,
+                  -55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -18.0,
+                  -55.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  -48.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  -48.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  -40.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  -40.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  -44.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  -44.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  40.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  40.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  48.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  48.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  9.0,
+                  44.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -9.0,
+                  44.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  -64.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  -64.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  -60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  -60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  -62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  -62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  60.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  64.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  64.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  8.0,
+                  62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -8.0,
+                  62.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 1,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 2,
+                    "radius": 1.1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 3,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 4,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 5,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 6,
+                    "radius": 1.1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 7,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 8,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 9,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 10,
+                    "radius": 1.1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 11,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 12,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 13,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 14,
+                    "radius": 1.1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 15,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 16,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 17,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 18,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 19,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Circle": {
+                    "center": 20,
+                    "radius": 1.6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 21,
+                    "b": 22
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 23,
+                    "b": 24
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 25,
+                    "start": 22,
+                    "end": 23
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 26,
+                    "start": 24,
+                    "end": 21
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 27,
+                    "b": 28
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 29,
+                    "b": 30
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 31,
+                    "start": 28,
+                    "end": 29
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 32,
+                    "start": 30,
+                    "end": 27
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 33,
+                    "b": 34
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 35,
+                    "b": 36
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 37,
+                    "start": 34,
+                    "end": 35
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 38,
+                    "start": 36,
+                    "end": 33
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 39,
+                    "b": 40
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 41,
+                    "b": 42
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 43,
+                    "start": 40,
+                    "end": 41
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Arc": {
+                    "center": 44,
+                    "start": 42,
+                    "end": 39
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 0,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  17.973156980446973,
+                  6.044326963233871
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 1,
+                    "value": 2.2
+                  }
+                },
+                "label": [
+                  18.94774278982752,
+                  8.342321211123927
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 2,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  32.71023030459845,
+                  34.48926917804067
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 3,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  31.21412134760941,
+                  44.01618866338779
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 4,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -24.847053203537982,
+                  15.487844084352234
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 5,
+                    "value": 2.2
+                  }
+                },
+                "label": [
+                  -14.327386044763532,
+                  1.9947685842578036
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 6,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -21.414477239316255,
+                  18.970903173389196
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 7,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -25.840924289910543,
+                  36.63436665695883
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 8,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  18.42582282831085,
+                  -6.190521573336595
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 9,
+                    "value": 2.2
+                  }
+                },
+                "label": [
+                  3.7121531554559555,
+                  -3.4217797194410187
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 10,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  17.67652667398432,
+                  -29.633929525073462
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 11,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  33.64837197654546,
+                  -44.802363108111145
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 12,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -7.605016285197517,
+                  -21.0563950951003
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 13,
+                    "value": 2.2
+                  }
+                },
+                "label": [
+                  -1.8076899217995432,
+                  -6.038175220606643
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 14,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -26.67468958910468,
+                  -17.272045843719177
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 15,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -43.820539643724096,
+                  -30.827604629623117
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 16,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  10.125067599672105,
+                  49.509513710948184
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 17,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -16.678877002157957,
+                  45.4913389993873
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 18,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  27.073444935822454,
+                  -58.1356972106053
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Diameter": {
+                    "e": 19,
+                    "value": 3.2
+                  }
+                },
+                "label": [
+                  -11.089764136126817,
+                  -48.33601918477845
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    20,
+                    22
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    21,
+                    22
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    21,
+                    23
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    20,
+                    23
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 26,
+                    "b": 25,
+                    "value": 18.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  -56.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 22,
+                    "value": 4.0
+                  }
+                },
+                "label": [
+                  17.485281374238568,
+                  -35.51471862576143
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    24,
+                    26
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    25,
+                    26
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    25,
+                    27
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    24,
+                    27
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 32,
+                    "b": 31,
+                    "value": 18.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  32.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 26,
+                    "value": 4.0
+                  }
+                },
+                "label": [
+                  17.485281374238568,
+                  52.48528137423857
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    28,
+                    30
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    29,
+                    30
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    29,
+                    31
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    28,
+                    31
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 38,
+                    "b": 37,
+                    "value": 16.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  -72.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 30,
+                    "value": 2.0
+                  }
+                },
+                "label": [
+                  15.071067811865476,
+                  -54.928932188134524
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    32,
+                    34
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    33,
+                    34
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    33,
+                    35
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Tangent": [
+                    32,
+                    35
+                  ]
+                },
+                "label": [
+                  0.0,
+                  0.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Distance": {
+                    "a": 44,
+                    "b": 43,
+                    "value": 16.0,
+                    "orient": "Aligned"
+                  }
+                },
+                "label": [
+                  0.0,
+                  52.0
+                ],
+                "deleted": false,
+                "driven": false
+              },
+              {
+                "kind": {
+                  "Radius": {
+                    "e": 34,
+                    "value": 2.0
+                  }
+                },
+                "label": [
+                  15.071067811865476,
+                  69.07106781186548
+                ],
+                "deleted": false,
+                "driven": false
+              }
+            ],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 6,
+      "name": "Holes",
+      "kind": {
+        "Extrude": {
+          "sketch": 5,
+          "cut": true,
+          "params": {
+            "end": "Blind",
+            "depth": 6.0,
+            "reverse": true,
+            "dir2": null,
+            "flip_side": false,
+            "merge": true,
+            "start_offset": 0.0,
+            "up_to": null,
+            "draft_deg": 0.0,
+            "draft_outward": false,
+            "thin": null,
+            "up_to_offset": 0.0
+          }
+        }
+      },
+      "suppressed": false
+    }
+  ],
+  "next_id": 7,
+  "rollback": null,
+  "counters": {
+    "Boss-Extrude": 1,
+    "Sketch": 2,
+    "Plane": 1,
+    "Fillet": 1,
+    "Cut-Extrude": 1
+  },
+  "color": [
+    0.16,
+    0.16,
+    0.17
+  ],
+  "globals": [],
+  "links": [],
+  "suppress": [],
+  "material": "Carbon Fiber Composite",
+  "hidden": [],
+  "shown": [
+    [
+      4,
+      false
+    ]
+  ],
+  "units": {
+    "length": "Millimeter",
+    "mass": "Gram",
+    "decimals": 2,
+    "angle_decimals": 2
+  },
+  "look": {
+    "name": "carbon fiber",
+    "color": [
+      0.16,
+      0.16,
+      0.17
+    ],
+    "metallic": 0.2,
+    "roughness": 0.2,
+    "transparency": 0.0,
+    "glow": 0.0,
+    "texture": {
+      "pattern": "Carbon",
+      "size": 12.0,
+      "angle": 0.0
+    }
+  },
+  "props": [
+    {
+      "name": "Description",
+      "value": "Bottom plate, 3 mm carbon"
+    },
+    {
+      "name": "PartNo",
+      "value": "FQ-102"
+    }
+  ],
+  "recent": [
+    6,
+    5,
+    4,
+    3,
+    2,
+    1
+  ]
+}

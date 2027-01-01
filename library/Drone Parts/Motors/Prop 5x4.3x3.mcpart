@@ -1,0 +1,1484 @@
+{
+  "preview": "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",
+  "name": "Prop 5x4.3x3",
+  "features": [
+    {
+      "id": 1,
+      "name": "Hub sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Std": "Front"
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.52,
+                  0.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  6.2,
+                  0.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  6.6,
+                  0.4
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  6.6,
+                  6.2
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  5.8,
+                  7.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.52,
+                  7.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  -200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.0,
+                  200.0
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Line": {
+                    "a": 1,
+                    "b": 2
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 2,
+                    "b": 3
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 3,
+                    "b": 4
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 4,
+                    "b": 5
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 5,
+                    "b": 6
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 6,
+                    "b": 1
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              },
+              {
+                "kind": {
+                  "Line": {
+                    "a": 7,
+                    "b": 8
+                  }
+                },
+                "construction": true,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": []
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 2,
+      "name": "Hub",
+      "kind": {
+        "Revolve": {
+          "sketch": 1,
+          "cut": false,
+          "angle_deg": 360.0,
+          "axis": null,
+          "reverse": false,
+          "mid_plane": false,
+          "edge_axis": null
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 3,
+      "name": "Section 1 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 5.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 4,
+      "name": "Section 1 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 3
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.6706807402548076,
+                  0.610491615059086
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.7177041285190655,
+                  2.3392545991830334
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.059181548829124,
+                  3.5167846597045966
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.229139173475765,
+                  4.560308769212962
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.2823009270501793,
+                  5.512581943417265
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.7794619812050942,
+                  6.375066131202888
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.2546110623504587,
+                  6.914577643912862
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.720582094935796,
+                  5.639782513528724
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.8654692001129033,
+                  4.615845640530961
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.03467247315869575,
+                  3.572910895085671
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.7762947340888521,
+                  2.514483630913036
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.5629457734677152,
+                  1.4370584942928728
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 5,
+      "name": "Section 2 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 11.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 6,
+      "name": "Section 2 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 5
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.3905622525590364,
+                  0.4501028353232037
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.050854416309089,
+                  2.5112273799491502
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.069741154646233,
+                  4.071231084936565
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.9327008060166343,
+                  5.5094111980938
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.31051760722407984,
+                  6.864635915520069
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.6582129857645103,
+                  8.13823428165663
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.381713976023205,
+                  9.118221124997145
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.5137767255196937,
+                  7.4697946292255715
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.3539449955541547,
+                  6.049421094714339
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.21621887274196636,
+                  4.61177676706899
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.9034804139732588,
+                  3.160048331489692
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.0010740935351343,
+                  1.6910491027762768
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 7,
+      "name": "Section 3 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 20.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 8,
+      "name": "Section 3 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 7
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -5.039779825021422,
+                  1.0899835383167806
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.736334213852964,
+                  3.3504697852725767
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.9790284771570898,
+                  5.088764625484455
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.11138833345445753,
+                  6.70011357209054
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.8313836813289903,
+                  8.225019107512612
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.8480838649537414,
+                  9.664866158362196
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  6.130705064133602,
+                  10.798756238362824
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  4.453482963459991,
+                  8.96832070501771
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.5697155798179496,
+                  7.375527048108136
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.7015901805433167,
+                  5.764736415122309
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.153779383233725,
+                  4.139269481426122
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.993506962643359,
+                  2.4958055716536807
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 9,
+      "name": "Section 4 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 35.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 10,
+      "name": "Section 4 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 9
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -5.896275457345757,
+                  2.4591680585811027
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.9689822919635356,
+                  4.198931879746609
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.7882475839852408,
+                  5.428398079749326
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.45409932726982444,
+                  6.533809791901788
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.738400876603578,
+                  7.554746986621161
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  5.063984900643984,
+                  8.49256304649134
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  7.538062763645637,
+                  9.131390818951875
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  5.402047825280501,
+                  7.811882584723882
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.1506952483188235,
+                  6.7246035344073505
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.9080773638854518,
+                  5.619737419345534
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.3274174920116413,
+                  4.500529280950426
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.55417765538043,
+                  3.3637340778100335
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 11,
+      "name": "Section 5 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 50.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 12,
+      "name": "Section 5 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 11
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -6.088440638708244,
+                  2.923054227115487
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.380184892480274,
+                  4.099967998219777
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.5249219475470412,
+                  4.854031800932504
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.6339212253062715,
+                  5.505299834880364
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.2814150251729408,
+                  6.086569409997314
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.2206969196854125,
+                  6.598961985132246
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  5.246111746735606,
+                  6.8636026942237285
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  3.416788227479137,
+                  6.034926998868211
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  1.5205638245645354,
+                  5.398684305361302
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.37059407399176325,
+                  4.7478683717230785
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.2576203039167475,
+                  4.085168149658554
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.13958002948343,
+                  3.4078946874627163
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 13,
+      "name": "Section 6 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 59.0,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 14,
+      "name": "Section 6 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 13
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -6.073693633333384,
+                  3.1231250349517676
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.826129261512766,
+                  3.960405652551547
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.475048851272533,
+                  4.446338379218552
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.0988034616205384,
+                  4.846857651345801
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.7054220575537479,
+                  5.189214897418433
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.7048208215262427,
+                  5.474341942506279
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  2.175714743768038,
+                  5.55361087687903
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  0.8428997423553146,
+                  5.005682801795038
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.5370239347144835,
+                  4.617648150855193
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.913380001052111,
+                  4.217504530855541
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.2868267270816243,
+                  3.8074862035461057
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.656705842378967,
+                  3.3853589071768626
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 15,
+      "name": "Section 7 plane",
+      "kind": {
+        "RefPlane": {
+          "base": {
+            "Std": "Right"
+          },
+          "offset": 62.6,
+          "flip": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 16,
+      "name": "Section 7 sketch",
+      "kind": {
+        "Sketch": {
+          "plane": {
+            "Feature": 15
+          },
+          "sketch": {
+            "points": [
+              {
+                "pos": [
+                  0.0,
+                  0.0
+                ],
+                "fixed": true,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -5.707370729038127,
+                  3.302343376698513
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.998182893124761,
+                  3.862973676029828
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.212771888443554,
+                  4.1491060737982
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.408830861728793,
+                  4.3685074205442955
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.5922718741773485,
+                  4.542468465769707
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.7632970805805064,
+                  4.6717172173347175
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -0.8896623988209447,
+                  4.640135006570661
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -1.6616238225393507,
+                  4.305567443866625
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -2.468273325417849,
+                  4.095919969012724
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -3.2722958479840414,
+                  3.8768121083623304
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.074176102156909,
+                  3.6499894257220076
+                ],
+                "fixed": false,
+                "deleted": false
+              },
+              {
+                "pos": [
+                  -4.873429376017472,
+                  3.4137063572851924
+                ],
+                "fixed": false,
+                "deleted": false
+              }
+            ],
+            "entities": [
+              {
+                "kind": {
+                  "Spline": {
+                    "id": 0
+                  }
+                },
+                "construction": false,
+                "deleted": false
+              }
+            ],
+            "constraints": [],
+            "texts": [],
+            "splines": [
+              {
+                "points": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8,
+                  9,
+                  10,
+                  11,
+                  12
+                ],
+                "closed": true
+              }
+            ]
+          }
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 17,
+      "name": "Blade",
+      "kind": {
+        "Loft": {
+          "sketches": [
+            4,
+            6,
+            8,
+            10,
+            12,
+            14,
+            16
+          ],
+          "cut": false,
+          "ruled": false
+        }
+      },
+      "suppressed": false
+    },
+    {
+      "id": 18,
+      "name": "Blades",
+      "kind": {
+        "CircularPattern": {
+          "features": [
+            17
+          ],
+          "axis": {
+            "Std": "Y"
+          },
+          "reverse": false,
+          "angle_deg": 360.0,
+          "count": 3,
+          "equal_spacing": true
+        }
+      },
+      "suppressed": false
+    }
+  ],
+  "next_id": 19,
+  "rollback": null,
+  "counters": {
+    "Sketch": 8,
+    "CirPattern": 1,
+    "Plane": 7,
+    "Loft": 1,
+    "Revolve": 1
+  },
+  "color": [
+    0.85,
+    0.05,
+    0.05
+  ],
+  "globals": [],
+  "links": [],
+  "suppress": [],
+  "material": "Polycarbonate",
+  "hidden": [],
+  "shown": [
+    [
+      3,
+      false
+    ],
+    [
+      5,
+      false
+    ],
+    [
+      7,
+      false
+    ],
+    [
+      9,
+      false
+    ],
+    [
+      11,
+      false
+    ],
+    [
+      13,
+      false
+    ],
+    [
+      15,
+      false
+    ]
+  ],
+  "units": {
+    "length": "Millimeter",
+    "mass": "Gram",
+    "decimals": 2,
+    "angle_decimals": 2
+  },
+  "look": {
+    "name": "translucent red plastic",
+    "color": [
+      0.85,
+      0.05,
+      0.05
+    ],
+    "metallic": 0.0,
+    "roughness": 0.1,
+    "transparency": 0.5,
+    "glow": 0.0,
+    "texture": null
+  },
+  "props": [
+    {
+      "name": "Description",
+      "value": "Propeller 5 x 4.3, 3 blades"
+    },
+    {
+      "name": "PartNo",
+      "value": "FQ-302"
+    }
+  ],
+  "recent": [
+    18,
+    17,
+    16,
+    15,
+    14,
+    13,
+    12,
+    11,
+    10,
+    9,
+    8,
+    7,
+    6,
+    5,
+    4,
+    3,
+    2,
+    1
+  ]
+}

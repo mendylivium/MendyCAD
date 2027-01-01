@@ -586,6 +586,9 @@ pub enum Kind {
     GroupTable { group: String },
     /// Weldments: the members grouped by profile and length.
     CutList,
+    /// A table of any rows, the first its head; `size` is the height of the
+    /// letters.
+    Table { rows: Vec<Vec<String>>, size: f64 },
     /// A line sketched on the sheet, measured from the item's place.
     Line { pts: Vec<DVec2>, style: LineStyle },
     /// The symbol of first or third angle projection.
@@ -707,11 +710,23 @@ pub struct Sheet {
     /// the standard ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Vec<Item>>,
+    /// A plugin made it, and makes it anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+}
+
+/// What a plugin made of a sheet; all else on it is the user's.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Made {
+    /// The plugin and its command.
+    pub by: String,
+    pub views: Vec<u32>,
+    pub items: Vec<u32>,
 }
 
 impl Sheet {
     pub fn new(name: &str) -> Sheet {
-        Sheet { name: name.into(), paper: Paper::A4, scale: (1.0, 1.0), third_angle: true, views: vec![], items: vec![], title: Title::default(), revisions: vec![], format: None }
+        Sheet { name: name.into(), paper: Paper::A4, scale: (1.0, 1.0), third_angle: true, views: vec![], items: vec![], title: Title::default(), revisions: vec![], format: None, made: None }
     }
 
     pub fn view(&self, id: u32) -> Option<&View> {

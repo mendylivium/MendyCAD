@@ -108,6 +108,8 @@ files. Only allow plugins you trust. What you allowed is kept in
   own, shown where its commands can be used.
 - `edits`: `"part"` (or `true`), `"assembly"` or `["part", "assembly"]`: what it
   may change (see below).
+- `draws`: `true` lets it answer with sheets for the drawing of the model (see
+  [Making drawings](#making-drawings)).
 - `follows`: `true` runs it again when the user changes an assembly it keeps
   data in (see [Following what the user moves](#following-what-the-user-moves)).
 - `asks`: `true` lets it ask about the model while it runs (see
@@ -290,6 +292,36 @@ A pipe, a cable or a duct has a `run`: `[[0, 0, 0], [0, 0, 500]]`, from where to
 goes in its own axes, the way of the flow. With `"properties": {"Size": "d110 PN10",
 "Length": "500"}` a drawing can write the size, the length, the slope and an arrow
 beside it.
+
+## Making drawings
+
+A command with `"draws": true` may answer with sheets for the drawing of the
+document in front, made with the tools the AI draws with:
+
+```json
+{ "ok": true, "message": "Plans made",
+  "drawing": { "name": "Plans", "steps": [
+    { "tool": "drawing_sheet", "args": { "name": "General", "paper": "A3", "scale": [1, 250], "title_block": { "title": "General plan" } } },
+    { "tool": "drawing_view",  "args": { "kind": "top", "at": [208, 175], "right": [0, 0, -1], "up": [-1, 0, 0] } },
+    { "tool": "drawing_sheet", "args": { "new": true, "name": "Zone 1", "scale": [1, 100] } },
+    { "tool": "drawing_view",  "args": { "kind": "top", "at": [208, 175], "only": "Zone 1" } },
+    { "tool": "drawing_table", "args": { "at": [20, 280], "rows": [["Mark", "Qty"], ["B1", 4]] } }
+  ] } }
+```
+
+- The tools are `drawing_sheet`, `drawing_view`, `drawing_note`,
+  `drawing_table` (rows of your own, its upper left corner at `at`),
+  `drawing_line` (`points`, `style`, `closed`) and `drawing_group_sheets`.
+  Places are in mm of paper from the lower left corner of the sheet.
+- The first step is on an empty sheet already; `"new": true` begins each one
+  after it. `"scale"` is `[paper, model]`, for the sheet or for one view.
+- The sheets are the plugin's own, beside those the user has. Run again, the
+  command makes a sheet of the same name anew in its place. What the user put
+  on it (dimensions, notes, views, fields of the title block you leave alone)
+  stays, and a sheet the command makes no more goes.
+- All of it is one step to undo. If a step fails, nothing is changed.
+- With `"edit"` or `"part"` in the same answer, that is done first, and the
+  sheets show the model as it is then.
 
 ## Features
 

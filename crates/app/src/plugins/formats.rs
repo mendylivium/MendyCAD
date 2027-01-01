@@ -208,7 +208,7 @@ fn start(cad: &mut Cad, kernel: &KernelRes, plugin: &Plugin, format: &FileFormat
         }
     };
     let run = super::start(plugin, &request, &work)?;
-    super::JOB.with(|j| *j.borrow_mut() = Some(Job { title, run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: super::Edits::default(), edited: None, kind }));
+    super::JOB.with(|j| *j.borrow_mut() = Some(Job { title, run, work, making: None, plugin: (plugin.manifest.name.clone(), plugin.dir.clone()), edits: super::Edits::default(), edited: None, draws: None, drawn: None, kind }));
     cad.set_status(format!("{}: running {}...", format.name, plugin.manifest.name));
     Ok(())
 }

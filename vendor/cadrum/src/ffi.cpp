@@ -819,13 +819,59 @@ bool shape_contains_point(const TopoDS_Solid& shape, double x, double y, double 
     });
 }
 
+// Mendy CAD: the least and the most of a*cos(t) + b*sin(t) from t0 to t1.
+static std::pair<double, double> wave_range(double a, double b, double t0, double t1) {
+    const auto f = [&](double t) { return a * std::cos(t) + b * std::sin(t); };
+    double lo = std::min(f(t0), f(t1)), hi = std::max(f(t0), f(t1));
+    const double top = std::atan2(b, a), most = std::hypot(a, b);
+    const auto within = [&](double t) { return t + std::ceil((t0 - t) / (2.0 * M_PI)) * 2.0 * M_PI <= t1; };
+    if (within(top)) hi = most;
+    if (within(top + M_PI)) lo = -most;
+    return {lo, hi};
+}
+
+// Mendy CAD: BndLib makes the box of a torus from the poles of a surface
+// around it, which is too large (issue 81). Here it is that of the piece of
+// the torus between the parameters of the face.
+static bool torus_box(const TopoDS_Face& face, Bnd_Box& box) {
+    const BRepAdaptor_Surface surf(face);
+    if (surf.GetType() != GeomAbs_Torus) return false;
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    if (!(u1 > u0 && v1 > v0)) return false;
+    const gp_Torus t = surf.Torus();
+    const gp_Ax3& at = t.Position();
+    const double R = t.MajorRadius(), r = t.MinorRadius();
+    double lo[3], hi[3];
+    for (int k = 0; k < 3; k++) {
+        const int i = k + 1;
+        const double c = at.Location().Coord(i), up = at.Direction().Coord(i);
+        const auto g = wave_range(at.XDirection().Coord(i), at.YDirection().Coord(i), u0, u1);
+        // For each v it is linear in g: its ends are at the ends of g.
+        const auto x = wave_range(r * g.first, r * up, v0, v1), y = wave_range(r * g.second, r * up, v0, v1);
+        lo[k] = c + std::min(R * g.first + x.first, R * g.second + y.first);
+        hi[k] = c + std::max(R * g.first + x.second, R * g.second + y.second);
+    }
+    box.Update(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
+    box.Enlarge(BRep_Tool::Tolerance(face));
+    return true;
+}
+
 void shape_bounding_box(const TopoDS_Solid& shape,
     double& xmin, double& ymin, double& zmin,
     double& xmax, double& ymax, double& zmax)
 {
     guarded_void([&] {
     Bnd_Box box;
-    BRepBndLib::Add(shape, box, false);
+    std::vector<TopoDS_Face> rest;
+    bool rings = false;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face face = TopoDS::Face(x.Current());
+        if (torus_box(face, box)) rings = true;
+        else rest.push_back(face);
+    }
+    if (!rings) BRepBndLib::Add(shape, box, false);
+    else for (const TopoDS_Face& face : rest) BRepBndLib::Add(face, box, false);
     box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
     });
 }
@@ -895,6 +941,81 @@ static bool strays(const TopoDS_Face& face, double angular) {
     return false;
 }
 
+// Mendy CAD: a whole torus is a grid, with no need to look for the points
+// inside one by one, which takes BRepMesh a tenth of a second and more for
+// each (issue 82). As fine as that makes it. False: it is not one, or not
+// bounded by its own two seams alone.
+static bool ring_mesh(const TopoDS_Face& face, double linear, double angular, bool relative) {
+    TopLoc_Location at;
+    const GeomAdaptor_Surface surf(BRep_Tool::Surface(face, at));
+    if (surf.GetType() != GeomAbs_Torus || wires_of(face) != 1) return false;
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+    TopExp::MapShapes(face, TopAbs_EDGE, edges);
+    if (edges.Extent() != 2) return false;
+    for (int i = 1; i <= 2; i++) {
+        if (!BRep_Tool::IsClosed(TopoDS::Edge(edges(i)), face)) return false;
+    }
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    const double round = 2.0 * M_PI;
+    if (std::abs(u1 - u0 - round) > 1e-6 || std::abs(v1 - v0 - round) > 1e-6) return false;
+    const double R = surf.Torus().MajorRadius(), r = surf.Torus().MinorRadius();
+    if (r <= 0.0 || R <= r) return false;
+    // How far a chord may be from its arc.
+    const double off = relative ? linear * 2.0 * (R + r) : linear;
+    const auto steps = [&](double radius) {
+        double step = angular / 2.0;
+        if (off < radius) step = std::min(step, 2.0 * std::acos(1.0 - off / radius));
+        return static_cast<int>(std::ceil(round / std::clamp(step, round / 2000.0, round / 8.0)));
+    };
+    const int nu = steps(R + r), nv = steps(r), row = nu + 1;
+    Handle(Poly_Triangulation) t = new Poly_Triangulation(row * (nv + 1), 2 * nu * nv, true);
+    const auto node = [&](int i, int j) { return j * row + i + 1; };
+    for (int j = 0; j <= nv; j++) {
+        for (int i = 0; i <= nu; i++) {
+            const double u = u0 + round * i / nu, v = v0 + round * j / nv;
+            // The two sides of a seam are the very same points.
+            t->SetNode(node(i, j), surf.Value(u0 + round * (i % nu) / nu, v0 + round * (j % nv) / nv));
+            t->SetUVNode(node(i, j), gp_Pnt2d(u, v));
+        }
+    }
+    int k = 1;
+    for (int j = 0; j < nv; j++) {
+        for (int i = 0; i < nu; i++) {
+            t->SetTriangle(k++, Poly_Triangle(node(i, j), node(i + 1, j), node(i + 1, j + 1)));
+            t->SetTriangle(k++, Poly_Triangle(node(i, j), node(i + 1, j + 1), node(i, j + 1)));
+        }
+    }
+    t->Deflection(off);
+    // The seams, on the grid: each has two sides.
+    Handle(Poly_PolygonOnTriangulation) sides[2][2];
+    for (int e = 0; e < 2; e++) {
+        for (int side = 0; side < 2; side++) {
+            const TopoDS_Edge edge = TopoDS::Edge(edges(e + 1).Oriented(side == 0 ? TopAbs_FORWARD : TopAbs_REVERSED));
+            double a, b;
+            const Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(edge, TopoDS::Face(face.Oriented(TopAbs_FORWARD)), a, b);
+            if (c.IsNull()) return false;
+            const int n = std::abs(c->Value(b).X() - c->Value(a).X()) > 1.0 ? nu : nv;
+            Handle(Poly_PolygonOnTriangulation) line = new Poly_PolygonOnTriangulation(n + 1, true);
+            for (int i = 0; i <= n; i++) {
+                const double x = a + (b - a) * i / n;
+                const gp_Pnt2d q = c->Value(x);
+                const double gu = (q.X() - u0) / round * nu, gv = (q.Y() - v0) / round * nv;
+                const int iu = static_cast<int>(std::lround(gu)), iv = static_cast<int>(std::lround(gv));
+                if (std::abs(gu - iu) > 1e-3 || std::abs(gv - iv) > 1e-3 || iu < 0 || iu > nu || iv < 0 || iv > nv) return false;
+                line->SetNode(i + 1, node(iu, iv));
+                line->SetParameter(i + 1, x);
+            }
+            line->Deflection(off);
+            sides[e][side] = line;
+        }
+    }
+    BRep_Builder builder;
+    builder.UpdateFace(face, t);
+    for (int e = 0; e < 2; e++) builder.UpdateEdge(TopoDS::Edge(edges(e + 1)), sides[e][0], sides[e][1], t, at);
+    return true;
+}
+
 // Extruded faces are straight one way, so that their edges give the triangles
 // (LadderRange). Looking for places inside that are off takes seconds where
 // splines are extruded: that is done for the other faces, which are meshed
@@ -908,7 +1029,8 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
     builder.MakeCompound(others);
     builder.MakeCompound(straight);
     builder.MakeCompound(holed);
-    bool any = false, rest = false, holes = false;
+    bool any = false, rest = false, holes = false, rings = false;
+    TopLoc_Location kept;
     for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
         const TopoDS_Face& face = TopoDS::Face(x.Current());
         const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, false).GetType();
@@ -918,6 +1040,8 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
         } else if (type == GeomAbs_Plane && wires_of(face) > many) {
             builder.Add(holed, face);
             holes = true;
+        } else if (type == GeomAbs_Torus && (!BRep_Tool::Triangulation(face, kept).IsNull() || ring_mesh(face, linear, angular, relative))) {
+            rings = true;
         } else {
             builder.Add(others, face);
             rest = true;
@@ -928,7 +1052,7 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
     p.Angle = angular;
     p.Relative = relative;
     p.InParallel = parallel;
-    if (!any && !holes) return BRepMesh_IncrementalMesh(shape, p).IsDone();
+    if (!any && !holes && !rings) return BRepMesh_IncrementalMesh(shape, p).IsDone();
     if (rest && !BRepMesh_IncrementalMesh(others, p).IsDone()) return false;
     if (any) {
         IMeshTools_Parameters q = p;

@@ -174,23 +174,49 @@ struct Hand {
     dragged: bool,
 }
 
+const COMES: u8 = 20;
+
 thread_local! {
+    /// The place the Design Library was opened at, while it is open.
     static OPEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The frames left to bring that in sight: what unfolds takes a while.
+    static COMING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// What is searched for.
+    static SEARCH: RefCell<String> = const { RefCell::new(String::new()) };
     static HAND: RefCell<Option<Hand>> = const { RefCell::new(None) };
     static DROP: RefCell<Option<(Plugin, Item, points::Spot)>> = const { RefCell::new(None) };
 }
 
 pub(super) const OWNER: &str = " library";
 
-pub fn is_open(plugin: &str) -> bool {
-    OPEN.with(|o| o.borrow().as_deref() == Some(plugin))
+/// Is the Design Library open at this (a plugin by its name)?
+pub fn is_open(place: &str) -> bool {
+    OPEN.with(|o| o.borrow().as_deref() == Some(place))
 }
 
-pub fn toggle(cad: &mut Cad, plugin: &str) {
-    let on = is_open(plugin);
-    OPEN.with(|o| *o.borrow_mut() = (!on).then(|| plugin.to_string()));
-    // One pane of parts at a time.
-    cad.hw.open &= on;
+/// Is it open at all?
+pub fn any_open() -> bool {
+    OPEN.with(|o| o.borrow().is_some())
+}
+
+/// Opens it at one of its places: that is unfolded, and brought in sight.
+pub fn show(place: &str) {
+    OPEN.with(|o| *o.borrow_mut() = Some(place.to_string()));
+    SEARCH.with(|s| s.borrow_mut().clear());
+    COMING.with(|c| c.set(COMES));
+}
+
+pub fn close() {
+    OPEN.with(|o| *o.borrow_mut() = None);
+}
+
+pub fn toggle(place: &str) {
+    if is_open(place) { close() } else { show(place) }
+}
+
+/// Is what it was opened at still on its way into sight?
+pub fn coming() -> bool {
+    COMING.with(|c| c.get() > 1)
 }
 
 pub fn title(p: &Plugin) -> Option<String> {
@@ -205,51 +231,127 @@ fn icon<'a>(p: &'a Plugin, i: &'a Item) -> &'a str {
     p.manifest.commands.iter().find(|c| c.id == i.command && !c.icon.is_empty()).map_or(&p.manifest.icon, |c| &c.icon)
 }
 
+/// A place in the Design Library, with its title to fold it: the hardware,
+/// a folder, a plugin.
+pub(super) fn place(ui: &mut egui::Ui, name: &str, open: bool, icon: impl FnOnce(&egui::Ui, Rect), title: &str, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let id = egui::Id::new(("design library", name));
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+    let here = is_open(name) && COMING.with(|c| c.get()) > 0;
+    if here {
+        state.set_open(true);
+    }
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    ui.painter().rect_filled(r, 0.0, if resp.hovered() { Color32::from_rgb(224, 232, 243) } else { Color32::from_rgb(236, 239, 244) });
+    let arrow = Rect::from_center_size(pos2(r.left() + 11.0, r.center().y), vec2(12.0, 12.0));
+    egui::collapsing_header::paint_default_icon(ui, state.openness(ui.ctx()), &resp.clone().with_new_rect(arrow));
+    icon(ui, Rect::from_center_size(pos2(r.left() + 29.0, r.center().y), vec2(17.0, 17.0)));
+    ui.painter_at(r).text(pos2(r.left() + 43.0, r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(13.0), Color32::from_rgb(30, 34, 42));
+    if resp.clicked() {
+        state.toggle(ui);
+    }
+    if here {
+        resp.scroll_to_me(Some(egui::Align::TOP));
+    }
+    state.show_body_unindented(ui, body);
+    state.store(ui.ctx());
+    resp
+}
+
+/// The Design Library: the hardware, the folders of the user, and the parts
+/// of the plugins, in one pane with one search.
 pub fn pane(root: &mut egui::Ui, cad: &mut Cad) {
-    if cad.home || cad.in_drawing || cad.hw.open {
+    if cad.home || cad.in_drawing || !any_open() {
         return;
     }
-    let Some(p) = OPEN.with(|o| o.borrow().clone()).and_then(|n| super::with_found(|f| f.plugins.iter().find(|p| p.manifest.name == n).cloned())) else { return };
-    let (Some(l), Some(name)) = (p.manifest.library.clone(), title(&p)) else { return };
-    if !fits(cad, &p, &l) {
-        return;
-    }
-    let mut close = false;
-    egui::Panel::right("plugin_library").resizable(true).default_size(270.0).min_size(210.0).max_size(520.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 252)).stroke(egui::Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(root, |ui| {
+    let libraries: Vec<Plugin> = super::with_found(|f| f.plugins.iter().filter(|p| p.manifest.library.as_ref().is_some_and(|l| fits(cad, p, l))).cloned().collect());
+    // (The browser has no folders, and a part takes no components.)
+    let folders = !crate::platform::WEB && cad.in_assembly();
+    let mut shut = false;
+    egui::Panel::right("design_library").resizable(true).default_size(290.0).min_size(240.0).max_size(520.0).frame(egui::Frame::new().fill(Color32::from_rgb(250, 250, 252)).stroke(egui::Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(root, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                super::draw_icon(ui, &p.dir, if l.icon.is_empty() { &p.manifest.icon } else { &l.icon }, r);
-                ui.label(egui::RichText::new(&name).strong().size(14.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("x").on_hover_text("Close").clicked());
+                crate::icons::paint(ui.painter(), r, super::shelf::ICON, true);
+                ui.label(egui::RichText::new(super::shelf::TITLE).strong().size(14.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    shut = ui.small_button("x").on_hover_text("Close").clicked();
+                    if folders {
+                        super::shelf::buttons(ui, cad);
+                    }
+                });
             });
-            let help = if l.about.is_empty() { "Drag a part onto a port, a round edge or a face; or click it, then click where it goes." } else { &l.about };
+            SEARCH.with(|s| super::shelf::search_box(ui, &mut s.borrow_mut()));
+            let help = if cad.in_assembly() { "Drag a part onto a hole, a port or a face: it is sized and mated where it can be." } else { "Choose a piece, then Open as Part." };
             ui.label(egui::RichText::new(help).weak().small());
         });
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let mut groups: Vec<&str> = vec![];
-            for i in &l.items {
-                if !groups.contains(&i.group.as_str()) {
-                    groups.push(&i.group);
+            crate::hardware::edit_panel(ui, cad);
+            let search = SEARCH.with(|s| s.borrow().trim().to_string());
+            if !search.is_empty() {
+                let mut any = crate::hardware::found(ui, cad, &search);
+                if folders {
+                    any |= super::shelf::hits(ui, cad, &search);
                 }
+                for p in &libraries {
+                    let items = p.manifest.library.iter().flat_map(|l| l.items.iter());
+                    for i in items.filter(|i| super::shelf::found(&search, &[&i.label, &i.group, &i.about])) {
+                        any = true;
+                        row(ui, cad, p, i);
+                    }
+                }
+                if !any {
+                    ui.label(egui::RichText::new("   Nothing found").weak());
+                }
+                return;
             }
-            for (n, g) in groups.iter().enumerate() {
-                let items: Vec<&Item> = l.items.iter().filter(|i| i.group == *g).collect();
-                if g.is_empty() {
-                    items.iter().for_each(|i| row(ui, cad, &p, i));
-                    continue;
+            // (Folded at first where there are folders, which are to be seen.)
+            place(ui, crate::hardware::HERE, !folders || !super::shelf::any(), |ui, r| crate::icons::paint(ui.painter(), r, crate::icons::Icon::Thread, true), "Hardware", |ui| crate::hardware::section(ui, cad)).on_hover_text("Standard screws, nuts, washers, pins and bearings.");
+            if folders {
+                super::shelf::places(ui, cad);
+            }
+            for p in &libraries {
+                if let (Some(l), Some(name)) = (&p.manifest.library, title(p)) {
+                    let icon = if l.icon.is_empty() { &p.manifest.icon } else { &l.icon };
+                    let resp = place(ui, &p.manifest.name, false, |ui, r| { super::draw_icon(ui, &p.dir, icon, r); }, &name, |ui| groups(ui, cad, p, l));
+                    if !l.about.is_empty() {
+                        resp.on_hover_text(&l.about);
+                    }
                 }
-                let id = ui.make_persistent_id(("plugin_library", &p.manifest.name, *g));
-                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, n == 0)
-                    .show_header(ui, |ui| ui.label(egui::RichText::new(*g).strong()))
-                    .body(|ui| items.iter().for_each(|i| row(ui, cad, &p, i)));
             }
         });
     });
-    if close {
-        OPEN.with(|o| *o.borrow_mut() = None);
+    COMING.with(|c| {
+        if c.get() > 0 {
+            c.set(c.get() - 1);
+            root.ctx().request_repaint();
+        }
+    });
+    if shut {
+        close();
+        cad.hw.drag = None;
+    }
+}
+
+/// What a plugin brings, by its groups.
+fn groups(ui: &mut egui::Ui, cad: &mut Cad, p: &Plugin, l: &Library) {
+    let mut groups: Vec<&str> = vec![];
+    for i in &l.items {
+        if !groups.contains(&i.group.as_str()) {
+            groups.push(&i.group);
+        }
+    }
+    for (n, g) in groups.iter().enumerate() {
+        let items: Vec<&Item> = l.items.iter().filter(|i| i.group == *g).collect();
+        if g.is_empty() {
+            items.iter().for_each(|i| row(ui, cad, p, i));
+            continue;
+        }
+        let id = ui.make_persistent_id(("plugin_library", &p.manifest.name, *g));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, n == 0)
+            .show_header(ui, |ui| ui.label(egui::RichText::new(*g).strong()))
+            .body(|ui| items.iter().for_each(|i| row(ui, cad, p, i)));
     }
 }
 
@@ -270,7 +372,7 @@ fn row(ui: &mut egui::Ui, cad: &mut Cad, p: &Plugin, i: &Item) {
     if !dragged && !clicked {
         return;
     }
-    if super::feature::open() || super::busy() || cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && a.busy()) {
+    if engaged(cad) {
         cad.set_status("Finish the command first.");
         return;
     }
@@ -288,6 +390,35 @@ fn row(ui: &mut egui::Ui, cad: &mut Cad, p: &Plugin, i: &Item) {
     }
     cad.points = Some(Box::new(points::Picking::new(OWNER, vec![], false, Some(1))));
     HAND.with(|h| *h.borrow_mut() = Some(Hand { plugin: p.clone(), item: i.clone(), dragged }));
+}
+
+/// Is another command open, that what is taken from a library waits for?
+fn engaged(cad: &Cad) -> bool {
+    super::feature::open() || super::busy() || cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| cad.in_assembly() && a.busy())
+}
+
+/// A file of the Design Library, to be put down as a plugin's part is.
+pub(super) fn take_file(cad: &mut Cad, path: &std::path::Path, name: &str, dragged: bool) {
+    if engaged(cad) {
+        cad.set_status("Finish the command first.");
+        return;
+    }
+    let plugin = Plugin { dir: std::path::PathBuf::new(), manifest: super::Manifest { name: super::shelf::OWN.into(), ..Default::default() } };
+    let item = Item { id: path.to_string_lossy().into_owned(), label: name.into(), part: path.to_string_lossy().into_owned(), ..Default::default() };
+    cad.points = Some(Box::new(points::Picking::new(OWNER, vec![], false, Some(1))));
+    HAND.with(|h| *h.borrow_mut() = Some(Hand { plugin, item, dragged }));
+}
+
+/// Is this file the one being put down?
+pub(super) fn holds(path: &std::path::Path) -> bool {
+    HAND.with(|h| h.borrow().as_ref().is_some_and(|h| h.plugin.manifest.name == super::shelf::OWN && std::path::Path::new(&h.item.part) == path))
+}
+
+/// How the part in this text stands on a spot: where, and turned how.
+pub(super) fn stand(text: &str, s: &points::Spot, up: DVec3) -> (DVec3, DQuat, bool) {
+    let port = mendy_document::Document::from_json(text).ok().and_then(|d| d.ports.first().map(|p| (p.at, p.direction)));
+    let (at, q) = super::shelf::turned(port, s, up);
+    (at, q, port.is_some())
 }
 
 /// An item let go at a place in the window.
@@ -317,7 +448,11 @@ pub fn drag_drop(ctx: &egui::Context, cad: &mut Cad, vi: &crate::view::ViewInfo)
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    super::draw_icon(ui, &p.dir, icon(&p, &i), r);
+                    if p.manifest.name == super::shelf::OWN {
+                        super::shelf::draw_path(ui, &i.part, r);
+                    } else {
+                        super::draw_icon(ui, &p.dir, icon(&p, &i), r);
+                    }
                     ui.label(&i.label);
                     if let Some(o) = into.as_ref().filter(|_| inside) {
                         ui.label(egui::RichText::new(format!("> {}", o.name)).strong());
@@ -361,7 +496,11 @@ pub(super) fn system(cad: &mut Cad, kernel: &mut KernelRes) {
     if cad.lent || cad.loading.is_some() || cad.needs_rebuild {
         return;
     }
+    super::shelf::system(cad, &mut kernel.0);
     let Some((p, i, s)) = DROP.with(|d| d.borrow_mut().take()) else { return };
+    if p.manifest.name == super::shelf::OWN {
+        return super::shelf::dropped(cad, &mut kernel.0, std::path::Path::new(&i.part), s);
+    }
     if let (Some(o), Some(t)) = (onto(cad, &p, &i, &s), &i.into) {
         if super::grants::ensure(&p, super::grants::Then::Edit { id: o.feature }) {
             super::feature::ask_more(o.feature, &t.input, point(&i, &o));
@@ -389,15 +528,7 @@ pub(super) fn system(cad: &mut Cad, kernel: &mut KernelRes) {
 /// spot. The component made.
 pub fn put(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, p: &Plugin, i: &Item, s: &points::Spot) -> Result<String, String> {
     let file = p.dir.join(&i.part);
-    let port = std::fs::read_to_string(&file).ok().and_then(|t| mendy_document::Document::from_json(&t).ok()).and_then(|d| d.ports.first().cloned());
-    let out = s.direction.unwrap_or(DVec3::Z);
-    // Ports face each other; an origin stands on what it is dropped on.
-    let (from, to) = match &port {
-        Some(q) => (DVec3::from_array(q.direction).normalize_or(DVec3::Z), -out),
-        None => (DVec3::Z, out),
-    };
-    let q = DQuat::from_rotation_arc(from, to);
-    let at = s.at - q * port.map_or(DVec3::ZERO, |q| DVec3::from_array(q.at));
+    let (at, q, _) = stand(&std::fs::read_to_string(&file).unwrap_or_default(), s, DVec3::Z);
     let args = json!({"path": i.part, "position": points::xyz(at), "x_axis": points::xyz(q * DVec3::X), "z_axis": points::xyz(q * DVec3::Z)});
     let by = edit::By::new(&p.manifest.name, &p.dir, super::Edits { part: false, assembly: true });
     edit::apply(cad, kernel, &by, &json!({"steps": [{"tool": "insert_component", "args": args}]}), false)?;

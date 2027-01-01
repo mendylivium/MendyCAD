@@ -439,7 +439,7 @@ fn debug_automation(mut commands: Commands, mut frame: Local<u32>, mut shot: Loc
             cad.ai_open = true;
             cad.ai_settings = a == "settings";
         }
-        // The Hardware pane: MENDY_HW=1, or =smart for Smart Fasteners.
+        // The Design Library: MENDY_HW=1, or =smart for Smart Fasteners.
         if let Ok(h) = std::env::var("MENDY_HW") {
             crate::hardware::open(&mut cad, h == "smart");
         }

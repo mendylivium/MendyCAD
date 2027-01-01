@@ -221,7 +221,7 @@ pub fn update(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
         let shot = match (&page, drawing.is_some()) {
             (Some(p), true) => crate::preview::sheet(p),
             (None, true) => crate::preview::Shot::Later,
-            _ => crate::preview::model(&cad),
+            _ => crate::preview::model(&mut cad),
         };
         crate::preview::finish(waits, &shot);
     } else if !cad.dirty_file && crate::preview::missing(&path) {
@@ -229,9 +229,10 @@ pub fn update(mut cad: ResMut<Cad>, kernel: NonSend<KernelRes>) {
         match (&page, drawing.is_some()) {
             (Some(p), true) => crate::preview::add(&path, &crate::preview::sheet(p)),
             (None, true) => false,
-            _ => crate::preview::add(&path, &crate::preview::model(&cad)),
+            _ => crate::preview::add(&path, &crate::preview::model(&mut cad)),
         };
     }
+    crate::looks::resolve(&mut cad);
     let pixels = if drawing.is_some() { page.map(|p| sheet(&p, W, H)) } else { Some(model(&cad, crate::camera::StdView::Trimetric.rotation(), W, H)) };
     if let (Some(px), Some(f)) = (pixels, picture_file(&path)) {
         if let Some(d) = f.parent() {

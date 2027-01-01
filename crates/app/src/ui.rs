@@ -209,7 +209,6 @@ pub fn ui_system(
         crate::ai::panel(&mut root, &mut cad);
     }
     if !compact {
-        crate::hardware::pane(&mut root, &mut cad);
         crate::plugins::library::pane(&mut root, &mut cad);
         crate::plugins::panels::dock(&mut root, &mut cad);
     }
@@ -6212,6 +6211,7 @@ fn popups(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
     crate::looks_ui::drag_drop(ctx, cad, vi);
     crate::hardware::drag_drop(ctx, cad, vi);
     crate::plugins::library::drag_drop(ctx, cad, vi);
+    crate::plugins::shelf::window(ctx, cad);
     crate::photo::window(ctx, cad, vi);
     #[cfg(not(target_arch = "wasm32"))]
     {

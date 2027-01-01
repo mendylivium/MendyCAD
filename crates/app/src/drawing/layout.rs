@@ -808,6 +808,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows));
         }
         Kind::GroupTable { group } => table(&mut p, i.pos, th * 0.85, &group_rows(s, group)),
+        Kind::Table { rows, size } => table(&mut p, i.pos, *size, rows),
         Kind::BodyTable => table(&mut p, i.pos, th * 0.85, &body_rows(s)),
         Kind::Line { pts, style } => {
             let (width, dash) = match style {

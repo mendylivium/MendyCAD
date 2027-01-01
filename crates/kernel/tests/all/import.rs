@@ -207,3 +207,85 @@ fn a_large_step_file() {
     assert_eq!(with(0, "automatic again"), shown);
     assert!(coarse < shown && shown < fine, "{coarse} {shown} {fine}");
 }
+
+/// A STEP file with `n` whole rings, one face each (issue 82).
+fn rings(n: usize, big: f64, small: f64) -> Vec<u8> {
+    let head = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('torus'),'2;1');\nFILE_NAME('torus.step','',(''),(''),'','','');\nFILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));\nENDSEC;\nDATA;\n#1=APPLICATION_CONTEXT('managed model based 3d engineering');\n#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');\n#5=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#6=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n#7=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());\n#8=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.0E-5),#5,'distance_accuracy_value','');\n#9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8))GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7))REPRESENTATION_CONTEXT('',''));\n#10=CARTESIAN_POINT('',(0.,0.,0.));\n#11=DIRECTION('',(1.,0.,0.));\n#12=DIRECTION('',(0.,0.,1.));\n#13=AXIS2_PLACEMENT_3D('',#10,#12,#11);\n#14=PRODUCT('torus','torus','',(#3));\n#15=PRODUCT_DEFINITION_FORMATION('','',#14);\n#16=PRODUCT_DEFINITION('design','',#15,#4);\n#17=PRODUCT_DEFINITION_SHAPE('','',#16);\n#19=DIRECTION('',(0.,-1.,0.));\n";
+    let mut s = head.to_string();
+    let mut all = vec![];
+    for k in 0..n {
+        let (b, z) = (100 + 20 * k, k as f64 * small * 3.0);
+        let p = |i: usize| b + i;
+        let out = big + small;
+        s += &format!("#{}=CARTESIAN_POINT('',(0.,0.,{z:?}));\n#{}=AXIS2_PLACEMENT_3D('',#{},#12,#11);\n#{}=TOROIDAL_SURFACE('',#{},{big:?},{small:?});\n", p(0), p(1), p(0), p(2), p(1));
+        s += &format!("#{}=CARTESIAN_POINT('',({out:?},0.,{z:?}));\n#{}=VERTEX_POINT('',#{});\n#{}=CARTESIAN_POINT('',({big:?},0.,{z:?}));\n#{}=AXIS2_PLACEMENT_3D('',#{},#19,#11);\n", p(3), p(4), p(3), p(5), p(6), p(5));
+        s += &format!("#{}=CIRCLE('',#{},{small:?});\n#{}=EDGE_CURVE('',#{},#{},#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.F.);\n", p(7), p(6), p(8), p(4), p(4), p(7), p(9), p(8));
+        s += &format!("#{}=CIRCLE('',#{},{out:?});\n#{}=EDGE_CURVE('',#{},#{},#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n", p(10), p(1), p(11), p(4), p(4), p(10), p(12), p(11));
+        s += &format!("#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n#{}=ORIENTED_EDGE('',*,*,#{},.F.);\n#{}=EDGE_LOOP('',(#{},#{},#{},#{}));\n", p(13), p(8), p(14), p(11), p(15), p(9), p(12), p(13), p(14));
+        s += &format!("#{}=FACE_OUTER_BOUND('',#{},.T.);\n#{}=ADVANCED_FACE('',(#{}),#{},.T.);\n#{}=CLOSED_SHELL('',(#{}));\n#{}=MANIFOLD_SOLID_BREP('Ring',#{});\n", p(16), p(15), p(17), p(16), p(2), p(18), p(17), p(19), p(18));
+        all.push(format!("#{}", p(19)));
+    }
+    s += &format!("#90=ADVANCED_BREP_SHAPE_REPRESENTATION('torus',({},#13),#9);\n#91=SHAPE_DEFINITION_REPRESENTATION(#17,#90);\nENDSEC;\nEND-ISO-10303-21;\n", all.join(","));
+    s.into_bytes()
+}
+
+/// Its triangles are a grid: closed, out of it, and as near as they were.
+#[test]
+fn the_triangles_of_a_ring() {
+    for (big, small) in [(50.0, 20.0), (5000.0, 20.0)] {
+        let d = part(import::read("step", &rings(1, big, small)).unwrap().data);
+        let mut k = Kernel::new();
+        let m = k.rebuild(&d, None).mesh;
+        assert!(!m.indices.is_empty(), "there is nothing to see");
+        let at = |i: u32| m.positions[i as usize].map(f64::from);
+        let mut sides = std::collections::HashMap::new();
+        let mut six = 0.0;
+        for t in m.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| DVec3::from_array(at(t[i])));
+            six += a.dot(b.cross(c));
+            let n = DVec3::from_array(m.normals[t[0] as usize].map(f64::from));
+            assert!((b - a).cross(c - a).dot(n) > 0.0, "a triangle faces inwards");
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let key = |i: usize| m.positions[t[i] as usize].map(f32::to_bits);
+                *sides.entry((key(i), key(j))).or_insert(0) += 1;
+                *sides.entry((key(j), key(i))).or_insert(0) -= 1;
+            }
+        }
+        assert!(sides.values().all(|n| *n == 0), "it is not closed");
+        let whole = 2.0 * (std::f64::consts::PI * small).powi(2) * big;
+        // (Our own kernel has it as fine as any other round face.)
+        let fine = if cfg!(feature = "own") { 12e-3 } else { 4e-3 };
+        assert!((six / 6.0 / whole - 1.0).abs() < fine, "{} of {whole}", six / 6.0);
+        // What comes after in the part is made of it still.
+        let solids = k.rebuild(&d, None);
+        assert_eq!(solids.errors.len(), 0);
+    }
+}
+
+/// Where the time goes: a measurement, not a check.
+#[test]
+#[ignore]
+fn a_ring_takes() {
+    for (n, big) in [(1, 50.0), (1, 5000.0), (10, 50.0), (10, 5000.0)] {
+        let b = rings(n, big, 20.0);
+        let t = std::time::Instant::now();
+        let r = import::read("step", &b).unwrap();
+        let read = t.elapsed();
+        let t = std::time::Instant::now();
+        let out = Kernel::new().rebuild(&part(r.data), None);
+        println!("{n} x R{big}: read {read:?}, build {:?}, {} triangles, {} bodies", t.elapsed(), out.mesh.indices.len() / 3, out.bodies.len());
+        print!("{}", mendy_kernel::profile_report());
+    }
+}
+
+/// A ring, and a fillet round a cylinder: as large as they are (issue 81).
+#[test]
+fn the_box_of_a_ring() {
+    for (big, small) in [(5.0, 2.0), (5000.0, 20.0)] {
+        let out = Kernel::new().rebuild(&part(import::read("step", &rings(1, big, small)).unwrap().data), None);
+        assert!(out.errors.is_empty() && out.solid_count == 1, "{} bodies, {:?}", out.solid_count, out.errors);
+        let (lo, hi) = out.bbox.unwrap();
+        let (w, h) = (big + small, small);
+        assert!((hi - DVec3::new(w, w, h)).length() < 1e-4 * w && (lo + DVec3::new(w, w, h)).length() < 1e-4 * w, "{lo} {hi}");
+    }
+}

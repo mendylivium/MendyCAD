@@ -670,7 +670,7 @@ impl Asm {
         self.shapes.clear();
     }
 
-    fn shape(&self, part: u32) -> Option<&Arc<BuildOutput>> {
+    pub(crate) fn shape(&self, part: u32) -> Option<&Arc<BuildOutput>> {
         self.shapes.get(&part).map(|s| &s.out)
     }
 
