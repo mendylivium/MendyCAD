@@ -799,6 +799,9 @@ mod tests {
         ai.ok("box", json!({ "corner": [50, 0, 0], "size": [10, 10, 10] }));
         let tabs = ai.0.tabs.len();
         ai.fails("open_document", json!({ "path": file }));
+        // A kind nothing here reads: a plugin may.
+        let told = ai.fails("open_document", json!({ "path": "/a/Bracket.sldprt", "discard_changes": true }));
+        assert!(told.contains("A plugin can open"), "{told}");
         let s = ai.ok("open_document", json!({ "path": file, "discard_changes": true }));
         assert_eq!(s["unsaved_changes"], false, "{s}");
         assert_eq!((ai.0.out.bodies.len(), ai.0.tabs.len(), ai.0.home), (1, tabs, false));

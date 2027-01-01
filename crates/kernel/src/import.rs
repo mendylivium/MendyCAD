@@ -33,7 +33,16 @@ impl Watch {
 
 /// Faces a file may have, so that it can still be worked with: a browser has
 /// much less memory to give.
-pub const MOST: usize = if cfg!(target_arch = "wasm32") { 30_000 } else { 200_000 };
+pub const MOST: usize = if cfg!(target_arch = "wasm32") { 30_000 } else { MOST_DESKTOP };
+const MOST_DESKTOP: usize = 200_000;
+
+/// Why a model with so many faces is not opened.
+fn too_many(faces: usize, most: usize) -> String {
+    if most < MOST_DESKTOP && faces <= MOST_DESKTOP {
+        return format!("This model has {faces} faces; the browser version opens up to {most}, as a browser has less memory. The desktop version opens it (up to {MOST_DESKTOP} faces).");
+    }
+    format!("This model has {faces} faces; up to {most} can be opened. Reduce it in the program it is from.")
+}
 
 /// Triangles a mesh may have: each becomes a face with edges of its own.
 const MOST_TRIANGLES: usize = 120_000;
@@ -126,7 +135,7 @@ fn pack(solids: Vec<Solid>) -> Result<Imported, String> {
     }
     let faces: usize = solids.iter().map(|s| s.iter_face().count()).sum();
     if faces > MOST {
-        return Err(format!("This model has {faces} faces; up to {MOST} can be opened. Reduce it in the program it is from."));
+        return Err(too_many(faces, MOST));
     }
     // The color most of it has: the part's. (Each face keeps its own.) With
     // some that have none, the part stays as new parts are.
@@ -375,5 +384,15 @@ mod kept_by_ours {
             assert!((s[0].volume() - 90.0 * std::f64::consts::PI).abs() < 1e-6, "{}", s[0].volume());
         }
         assert_eq!(read("brep", &b).unwrap().faces, 3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_model_too_large_for_the_browser_is_sent_to_the_desktop() {
+        assert!(super::too_many(100_161, 30_000).contains("desktop version opens it"));
+        assert!(!super::too_many(300_000, 30_000).contains("desktop"));
+        assert!(!super::too_many(300_000, 200_000).contains("browser"));
     }
 }

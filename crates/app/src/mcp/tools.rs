@@ -493,7 +493,12 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
             if given.is_absolute() && let Some(r) = crate::plugins::tools::open(cad, kernel, &given, flag(a, "discard_changes")) {
                 return r;
             }
-            let path = path(a, &["mcpart", "mcasm", "mcdrw", "mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"])?;
+            let path = path(a, &["mcpart", "mcasm", "mcdrw", "mendy", "mendyasm", "mendydrw", "step", "stp", "brep", "stl", "obj", "3mf", "dxf", "dwg"]).map_err(|e| {
+                if !e.starts_with("The file must end") {
+                    return e;
+                }
+                format!("{e} A plugin can open other kinds as well, with a program of the user's that reads them, but none that is on here opens this one: Tools > Options > Plugins. Or save the file as STEP in the program it is from, and open that.")
+            })?;
             if import::foreign(&path.to_string_lossy()) {
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -2336,6 +2336,42 @@ pub(crate) fn draw(cad: &mut Cad, f: fn(&mut bevy_egui::egui::Ui, &mut Cad)) -> 
     words
 }
 
+/// Enter is OK in a PropertyManager, but not the Enter that opened it or the
+/// one that ends typing a value.
+#[test] fn enter_is_ok_in_a_property_manager() {
+    use bevy_egui::egui;
+    let mut r = Rig::new();
+    r.cad().doc = block_part();
+    r.cad().needs_rebuild = true;
+    r.step();
+    let id = r.cad().doc.features[1].id;
+    crate::commands::edit_feature(r.cad(), id);
+    r.step();
+    r.step();
+    assert!(r.cad().pm.is_some());
+    let ctx = egui::Context::default();
+    let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    let mut frame = |r: &mut Rig, events: Vec<egui::Event>, typing: bool| {
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let id = egui::Id::new("a field");
+            ui.memory_mut(|m| if typing { m.request_focus(id) } else { m.surrender_focus(id) });
+            if r.cad().pm.is_some() {
+                crate::ui::property_manager(ui, r.cad());
+            }
+        });
+        out.textures_delta.clear();
+        r.cad().pm.is_none() || r.cad().pm_ok_pending.is_some()
+    };
+    assert!(!frame(&mut r, vec![enter(true), enter(false)], false), "the Enter that opened it");
+    assert!(!frame(&mut r, vec![], true));
+    assert!(!frame(&mut r, vec![enter(true), enter(false)], false), "the Enter that ended typing");
+    assert!(frame(&mut r, vec![enter(true), enter(false)], false));
+    for _ in 0..3 {
+        r.step();
+    }
+    assert!(r.cad().pm.is_none(), "{}", r.cad().status);
+}
+
 /// The parameters added after comparing with SolidCraft and SolidWorks: each
 /// PropertyManager shows them, and what is set there builds.
 #[test] fn new_feature_parameters_in_their_property_managers() {

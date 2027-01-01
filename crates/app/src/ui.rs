@@ -3476,6 +3476,25 @@ fn first_focus(k: &FeatureKind) -> PmFocus {
     }
 }
 
+/// Enter pressed for OK in a PropertyManager: not the Enter that ends typing
+/// a value, chooses in a list or answers a question, nor the one that opened
+/// the panel.
+fn enter_is_ok(ui: &egui::Ui) -> bool {
+    let id = egui::Id::new("pm_typing");
+    let ctx = ui.ctx();
+    // (A field lets go of the keyboard with that very Enter: what had it in
+    // the frame before counts.)
+    let now = ctx.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx);
+    let frame = ctx.cumulative_pass_nr();
+    let was = ctx.data_mut(|d| {
+        let was = d.get_temp::<(u64, bool)>(id);
+        d.insert_temp(id, (frame, now));
+        was
+    });
+    let pressed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. })));
+    pressed && !now && was.is_some_and(|(f, typing)| !typing && f + 2 >= frame)
+}
+
 pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let mut pm = cad.pm.clone().unwrap();
     let before = (pm.draft.clone(), pm.scope.clone());
@@ -3507,7 +3526,8 @@ pub(crate) fn property_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         Some(id) => cad.feature_name(id),
         None => pm.cmd.title().to_string(),
     };
-    let (ok, cancel) = pm_header(ui, &title, icon);
+    let (mut ok, cancel) = pm_header(ui, &title, icon);
+    ok |= enter_is_ok(ui);
     // The preview being worked out on another thread: the panel says so,
     // beside OK and Cancel where there is room. (In a row of its own it would
     // move the fields away from under the cursor.)
