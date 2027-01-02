@@ -547,9 +547,12 @@ pub fn sketch_input(
         // A model edge first (the outer silhouette goes around faces and
         // text only); then, while they may be picked, text and faces.
         let edge = cursor.filter(|_| !cad.offset_silhouette).and_then(|c| crate::view::pick_part(&cad, &vi, c, false)).filter(|h| matches!(h, Sel::Edge(_)));
+        // Inside a closed contour it is the contour that is meant, not the
+        // face behind it.
+        let inside = !cad.offset_silhouette && sess.ts.offset_shapes.is_empty() && q.is_some_and(|q| crate::contours::areas(&mut cad, sess.feature).is_some_and(|a| a.at(q).is_some()));
         let shapes = offset_takes_shapes(&cad, &sess.ts).then(|| {
             let text = q.and_then(|q| sk.text_at(q)).map(Sel::SkPoint);
-            text.or_else(|| cursor.and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|f| Sel::Face(f.0)))
+            text.or_else(|| cursor.filter(|_| !inside).and_then(|c| crate::view::pick_face(&cad, &vi, c)).map(|f| Sel::Face(f.0)))
         });
         edge.or(match shapes {
             Some(s) => s,
@@ -879,8 +882,9 @@ pub fn sketch_input(
         _ => hover,
     };
 
-    // Ctrl+click a planar face: refer to its plane.
-    if sess.tool == SketchTool::Select && pressed && ctrl && hover.is_none() {
+    // Ctrl+click a planar face: refer to its plane. (Inside a closed contour
+    // it adds the contour to what is selected.)
+    if sess.tool == SketchTool::Select && pressed && ctrl && hover.is_none() && contour_at(sk, qraw, px).is_empty() {
         let face = crate::view::pick_face(&cad, &vi, cur).and_then(|f| cad.out.faces.get(f.0)).filter(|f| f.planar).map(|f| f.face_ref());
         if let Some(f) = face {
             pick_plane_reference(&mut cad, PlaneRef::Face(f), true);
@@ -983,7 +987,24 @@ pub fn sketch_input(
                         return;
                     }
                 },
-                _ => return,
+                // Inside a closed contour: all of its corners, or none of them.
+                _ => {
+                    let all = corners_of(sk, &own_contour_at(sk, qraw, px));
+                    if !all.is_empty() {
+                        let ts = &mut cad.sketch.as_mut().unwrap().ts;
+                        ts.dim_picks.clear();
+                        let has = |list: &[(usize, usize)], c: &(usize, usize)| list.contains(c) || list.contains(&(c.1, c.0));
+                        if all.iter().all(|c| has(&ts.corners, c)) {
+                            ts.corners.retain(|c| !has(&all, c));
+                        } else {
+                            let new: Vec<_> = all.into_iter().filter(|c| !has(&ts.corners, c)).collect();
+                            ts.corners.extend(new);
+                        }
+                        cad.set_status("");
+                        show_picks(&mut cad);
+                    }
+                    return;
+                }
             };
             cad.sketch.as_mut().unwrap().ts.dim_picks.clear();
             match pair {
@@ -1022,8 +1043,14 @@ pub fn sketch_input(
                         show_picks(&mut cad);
                         return;
                     }
+                    // A click inside a closed contour: all of it, when it is the
+                    // first or Ctrl is held. (Else it is the side, below.)
+                    let first = sess.ts.offset_picks.is_empty() && sess.ts.offset_shapes.is_empty() && sess.ts.offset_edges.is_empty();
+                    let around = if start.distance(cur) < 5.0 && shape.is_none() && !cad.offset_silhouette && (first || ctrl) { own_contour_at(sk, qraw, px) } else { vec![] };
                     let ts = &mut cad.sketch.as_mut().unwrap().ts;
-                    if let (true, Some(h)) = (start.distance(cur) < 5.0, shape) {
+                    if !around.is_empty() {
+                        toggle_all(&mut ts.offset_picks, &around);
+                    } else if let (true, Some(h)) = (start.distance(cur) < 5.0, shape) {
                         match ts.offset_shapes.iter().position(|x| *x == h) {
                             Some(i) => {
                                 ts.offset_shapes.remove(i);
@@ -1261,10 +1288,16 @@ pub fn sketch_input(
         SketchTool::Mirror | SketchTool::Xform(_) => {
             if buttons.just_released(MouseButton::Left) {
                 if let Some(DragState::Box { start }) = sess.drag {
-                    let found = box_pick(sk, &sess.frame, &vi, start, cur);
+                    // A click inside a closed contour: all of it.
+                    let clicked = start.distance(cur) < 5.0;
+                    let found = if clicked { own_contour_at(sk, qraw, px) } else { box_pick(sk, &sess.frame, &vi, start, cur) };
                     let s = cad.sketch.as_mut().unwrap();
                     s.drag = None;
-                    for e in found {
+                    if clicked {
+                        let around: Vec<usize> = found.iter().copied().filter(|e| s.ts.mirror_axis != Some(*e)).collect();
+                        toggle_all(&mut s.ts.mirror_list, &around);
+                    }
+                    for e in found.into_iter().filter(|_| !clicked) {
                         if !s.ts.mirror_list.contains(&e) && s.ts.mirror_axis != Some(e) {
                             s.ts.mirror_list.push(e);
                         }
@@ -1296,11 +1329,16 @@ pub fn sketch_input(
                     }
                     _ => None,
                 };
+                // Away from any line, inside a closed contour: more to mirror.
+                let around = if axis.is_none() { own_contour_at(sk, qraw, px) } else { vec![] };
                 let is_line = axis.is_some_and(|a| cad.active_sketch().is_some_and(|s| s.line_points(a).is_some()));
                 if let (Some(a), true) = (axis, is_line) {
                     let t = &mut cad.sketch.as_mut().unwrap().ts;
                     t.mirror_axis = Some(a);
                     t.mirror_list.retain(|e| *e != a);
+                    cad.set_status("");
+                } else if !around.is_empty() {
+                    toggle_all(&mut cad.sketch.as_mut().unwrap().ts.mirror_list, &around);
                     cad.set_status("");
                 } else {
                     cad.set_status("Mirror about: click a centerline, a line or a straight model edge.");
@@ -1631,6 +1669,19 @@ pub fn show_picks(cad: &mut Cad) {
     cad.selection = new;
 }
 
+/// The corners where two of these lines meet.
+fn corners_of(sk: &Sketch, ents: &[usize]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = vec![];
+    for p in ents.iter().flat_map(|e| sk.entity_points(*e)) {
+        if let Some((a, b)) = sketch_ops::corner_lines(sk, p).filter(|c| ents.contains(&c.0) && ents.contains(&c.1)) {
+            if !out.contains(&(a, b)) && !out.contains(&(b, a)) {
+                out.push((a, b));
+            }
+        }
+    }
+    out
+}
+
 fn toggle_corner(cad: &mut Cad, (a, b): (usize, usize)) {
     let Some(s) = &mut cad.sketch else { return };
     let n = s.ts.corners.len();
@@ -1651,6 +1702,8 @@ pub fn take_selection(cad: &mut Cad, picked: &[Sel]) {
         [a, b] if lines(&a) && lines(&b) => Some((a, b)),
         _ => None,
     };
+    // A whole contour, or more lines: where they meet.
+    let met = if ents.len() > 2 { corners_of(sk, &ents) } else { vec![] };
     let normal = cad.sketch.as_ref().map_or(DVec3::Z, |s| s.frame.normal());
     let flat = |f: &usize| cad.out.faces.get(*f).is_some_and(|f| f.planar && f.normal.dot(normal).abs() > 0.01);
     let faces: Vec<Sel> = picked.iter().copied().filter(|s| matches!(s, Sel::Face(f) if flat(f))).collect();
@@ -1681,7 +1734,14 @@ pub fn take_selection(cad: &mut Cad, picked: &[Sel]) {
             apply_convert(cad);
             return;
         }
-        SketchTool::Fillet | SketchTool::Chamfer => s.ts.corners = corners.into_iter().chain(pair).collect(),
+        SketchTool::Fillet | SketchTool::Chamfer => {
+            s.ts.corners.clear();
+            for c in corners.into_iter().chain(pair).chain(met) {
+                if !s.ts.corners.contains(&c) && !s.ts.corners.contains(&(c.1, c.0)) {
+                    s.ts.corners.push(c);
+                }
+            }
+        }
         _ => return,
     }
     show_picks(cad);
@@ -2715,12 +2775,7 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
                         cad.toggle_select(Sel::Face(f), additive);
                     }
                 }
-                for e in around {
-                    let e = Sel::SkEntity(e);
-                    if !cad.selection.contains(&e) {
-                        cad.selection.push(e);
-                    }
-                }
+                toggle_all(&mut cad.selection, &around.into_iter().map(Sel::SkEntity).collect::<Vec<_>>());
             }
         }
         let snap = cad.drag_snap.take();
@@ -2735,6 +2790,25 @@ fn select_tool(cad: &mut Cad, hover: Option<Sel>, q: DVec2, cur: Vec2, pressed: 
         s.ts.press_screen = None;
         s.ts.chain_start = None;
     }
+}
+
+/// A whole contour clicked: into the list, or out of it if it is in already.
+fn toggle_all<T: PartialEq + Copy>(list: &mut Vec<T>, all: &[T]) {
+    if all.iter().all(|e| list.contains(e)) {
+        list.retain(|e| !all.contains(e));
+    } else {
+        for e in all {
+            if !list.contains(e) {
+                list.push(*e);
+            }
+        }
+    }
+}
+
+/// A click inside a closed contour, for a tool that gathers entities: those
+/// around it, but for references to the model.
+fn own_contour_at(sk: &Sketch, q: DVec2, px: f64) -> Vec<usize> {
+    contour_at(sk, q, px).into_iter().filter(|e| sk.entities[*e].reference.is_none()).collect()
 }
 
 /// The entities around the closed area `q` lies in (its outer boundary).

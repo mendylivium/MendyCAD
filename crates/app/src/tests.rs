@@ -800,6 +800,115 @@ impl Rig {
     assert!(r.cad().selection.is_empty());
 }
 
+/// More contours with Ctrl, also on a face of the model; and the tools that
+/// gather entities take whole contours too.
+#[test] fn contours_are_gathered_by_clicks_inside() {
+    let mut r = Rig::new();
+    r.block();
+    r.sketch_on_top_face();
+    let z = 10.;
+    r.tool(SketchTool::CornerRect);
+    r.click(-18., -7., z);
+    r.click(-6., 7., z);
+    r.tool(SketchTool::Circle);
+    r.click(3., 0., z);
+    r.click(7., 0., z);
+    r.tool(SketchTool::Select);
+    let of = |r: &mut Rig, round: bool| -> Vec<usize> { r.sk().live_entities().filter(|(_, e)| !e.construction && e.reference.is_none() && matches!(e.kind, EntityKind::Circle { .. }) == round && !matches!(e.kind, EntityKind::Point { .. })).map(|(i, _)| i).collect() };
+    let (rect, circle) = (of(&mut r, false), of(&mut r, true));
+    assert_eq!((rect.len(), circle.len()), (4, 1));
+    let both: Vec<usize> = { let mut v = [rect.clone(), circle.clone()].concat(); v.sort(); v };
+    let picked = |r: &mut Rig| { let mut v: Vec<usize> = r.cad().selection.iter().map(|s| if let Sel::SkEntity(e) = s { *e } else { panic!("{s:?}") }).collect(); v.sort(); v };
+    let ctrl = |r: &mut Rig, down: bool| { let mut k = r.0.resource_mut::<ButtonInput<KeyCode>>(); if down { k.press(KeyCode::ControlLeft) } else { k.release(KeyCode::ControlLeft) } };
+    r.click(-9., 3., z);
+    assert_eq!(picked(&mut r), rect);
+    ctrl(&mut r, true);
+    r.click(4.5, 1.5, z);
+    assert_eq!(picked(&mut r), both);
+    // Again with Ctrl: out. Without, it alone.
+    r.click(-9., 3., z);
+    assert_eq!(picked(&mut r), circle);
+    ctrl(&mut r, false);
+    r.click(-9., 3., z);
+    assert_eq!(picked(&mut r), rect);
+
+    // Mirror with that selected asks for the line: the circle is added still.
+    let list = |r: &mut Rig| { let mut v = r.cad().sketch.as_ref().unwrap().ts.mirror_list.clone(); v.sort(); v };
+    sketch_mode::mirror_selected(r.cad());
+    assert!(r.cad().sketch.as_ref().unwrap().ts.mirror_pick_axis);
+    r.click(4.5, 1.5, z);
+    assert_eq!(list(&mut r), both);
+    // With nothing selected before, one contour after another, and out again.
+    r.cad().selection.clear();
+    sketch_mode::mirror_selected(r.cad());
+    r.click(-9., 3., z);
+    r.click(4.5, 1.5, z);
+    assert_eq!(list(&mut r), both);
+    r.click(-9., 3., z);
+    assert_eq!(list(&mut r), circle);
+    for kind in [Xform::Move, Xform::Copy, Xform::Rotate, Xform::Scale, Xform::Linear, Xform::Circular] {
+        r.cad().selection.clear();
+        sketch_mode::start_xform(r.cad(), kind);
+        r.click(-9., 3., z);
+        r.click(4.5, 1.5, z);
+        assert_eq!(list(&mut r), both, "{kind:?}");
+    }
+
+    // Offset: the first click inside takes the contour, not the face; the
+    // next says the side; with Ctrl another contour.
+    r.cad().selection.clear();
+    r.tool(SketchTool::Offset);
+    let picks = |r: &mut Rig| { let t = &r.cad().sketch.as_ref().unwrap().ts; let mut v = t.offset_picks.clone(); v.sort(); (v, t.offset_shapes.len(), t.offset_side.is_some()) };
+    r.click(-9., 3., z);
+    assert_eq!(picks(&mut r), (rect.clone(), 0, false));
+    r.click(4.5, 1.5, z);
+    assert_eq!(picks(&mut r), (rect.clone(), 0, true));
+    ctrl(&mut r, true);
+    r.click(4.5, 1.5, z);
+    ctrl(&mut r, false);
+    assert_eq!(picks(&mut r).0, both);
+}
+
+/// Sketch Fillet and Chamfer: a click inside takes all corners of a contour.
+#[test] fn all_corners_of_a_contour_are_rounded() {
+    for (tool, round) in [(SketchTool::Fillet, true), (SketchTool::Chamfer, false)] {
+        let mut r = Rig::new();
+        r.block();
+        r.sketch_on_top_face();
+        r.tool(SketchTool::CornerRect);
+        r.click(-18., -7., 10.);
+        r.click(-4., 7., 10.);
+        r.click(4., -7., 10.);
+        r.click(18., 7., 10.);
+        let corners = |r: &mut Rig| r.cad().sketch.as_ref().unwrap().ts.corners.len();
+        r.cad().selection.clear();
+        r.tool(tool);
+        r.click(-9., 3., 10.);
+        assert_eq!(corners(&mut r), 4);
+        r.click(9., 3., 10.);
+        assert_eq!(corners(&mut r), 8);
+        // Again: out. One corner clicked is left out of the others.
+        r.click(9., 3., 10.);
+        assert_eq!(corners(&mut r), 4);
+        r.click(-18., -7., 10.);
+        assert_eq!(corners(&mut r), 3);
+        r.click(-9., 3., 10.);
+        assert_eq!(corners(&mut r), 4);
+        let count = |r: &mut Rig| r.sk().live_entities().filter(|(_, e)| !e.construction && matches!((&e.kind, round), (EntityKind::Arc { .. }, true) | (EntityKind::Line { .. }, false))).count();
+        let before = count(&mut r);
+        r.key(KeyCode::Enter);
+        assert_eq!(count(&mut r), before + 4, "{tool:?}");
+        // The contour selected before the tool: the same.
+        r.tool(SketchTool::Select);
+        r.click(9., 3., 10.);
+        let picked = r.cad().selection.clone();
+        assert_eq!(picked.len(), 4);
+        r.cad().sketch.as_mut().unwrap().tool = tool;
+        sketch_mode::take_selection(r.cad(), &picked);
+        assert_eq!(corners(&mut r), 4);
+    }
+}
+
 #[test] fn dropping_a_line_on_a_model_edge_adds_a_relation() {
     let mut r = Rig::new();
     r.block();
