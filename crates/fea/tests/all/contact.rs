@@ -38,6 +38,17 @@ fn top(a: &Answer) -> f64 {
     assert!(e.contains("Body 2 comes loose") || e.contains("not settle"));
 }
 
+/// The user's part: the body whose name is told is the one that is loose.
+#[test] fn the_loose_body_is_named() {
+    let mut m = two(0.2);
+    m.holds[0].faces = vec![(1, 5)];
+    m.names = vec!["Cut-Extrude3".into(), "Cut-Extrude6".into()];
+    let e = steady(&m, &|_, _| false).err().unwrap();
+    assert!(e.starts_with("Cut-Extrude3 is not held anywhere") && e.contains("not joined"), "{e}");
+    let e = lighten(&m, &Lighten { keep: 0.5, still: vec![], thick: 0., alike: vec![], turns: 4 }, &|_, _| false).err().unwrap();
+    assert!(e.starts_with("Cut-Extrude3 is not held anywhere"), "{e}");
+}
+
 #[test] fn rubbing_holds_until_it_slides() {
     for (part, holds) in [(0.2, true), (0.4, false)] {
         let mut m = two(0.);

@@ -166,7 +166,7 @@ pub(crate) fn find(m: &Model, j: &Joined, k: &Matrix, free: &Free, push: &[DVec3
                 let of = j.first[b] as usize..j.first[b + 1] as usize;
                 let far = of.clone().map(|i| DVec3::from_slice(&u[3 * i..])).sum::<DVec3>().length() / of.len().max(1) as f64;
                 if far > 0.1 * m.bodies[b].0.volume().max(0.0).cbrt() {
-                    return Err(format!("Body {} slides away: friction alone does not hold it against the loads. Add a fixture or a bolt, or bond it.", b + 1));
+                    return Err(format!("{} slides away: friction alone does not hold it against the loads. Add a fixture or a bolt, or bond it.", m.name(b)));
                 }
             }
         }

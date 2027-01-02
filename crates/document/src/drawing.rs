@@ -630,6 +630,33 @@ pub struct Item {
     /// always on the sheet.
     pub pos: DVec2,
     pub kind: Kind,
+    /// Split Table: which of its rows this piece has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<Part>,
+}
+
+/// A piece of a table that is split. It ends where the next one of the same
+/// table begins, on whatever sheet that is.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Part {
+    /// The same number for all pieces of one table.
+    pub of: u32,
+    /// Its first row, counted without the head.
+    pub from: u32,
+    /// With more rows than this it goes on in another column beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<u32>,
+    #[serde(default)]
+    pub way: Way,
+}
+
+/// Where the next piece of a table goes.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Way {
+    #[default]
+    Right,
+    Left,
+    Below,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -1264,7 +1291,7 @@ mod tests {
         let old = format_from_json(&format_to_json(&d)).unwrap();
         assert!((old.paper, &old.title, old.items.is_none()) == (d.sheet().paper, &d.sheet().title, true));
         let s = d.sheet_mut();
-        s.format = Some(s.standard_format().into_iter().enumerate().map(|(i, (pos, kind))| Item { id: i as u32 + 9, view: None, pos, kind }).collect());
+        s.format = Some(s.standard_format().into_iter().enumerate().map(|(i, (pos, kind))| Item { part: None, id: i as u32 + 9, view: None, pos, kind }).collect());
         assert!(format_from_json(&format_to_json(&d)).unwrap().items == d.sheet().format);
         // With a logo, on another drawing that has pictures of its own.
         d.next_id = 100;
@@ -1272,7 +1299,7 @@ mod tests {
         assert_eq!(d.add_picture("again.png", crate::import::Blob::pack(b"logo")), logo);
         d.add_picture("unused.png", crate::import::Blob::pack(b"unused"));
         let at = d.sheet().paper.size() - DVec2::splat(40.0);
-        d.sheet_mut().format.as_mut().unwrap().push(Item { id: 99, view: None, pos: at, kind: Kind::Picture { image: logo, size: DVec2::splat(20.0) } });
+        d.sheet_mut().format.as_mut().unwrap().push(Item { part: None, id: 99, view: None, pos: at, kind: Kind::Picture { image: logo, size: DVec2::splat(20.0) } });
         (d.sheet_mut().title.company, d.sheet_mut().title.title) = ("ACME".into(), "PLATE".into());
         let file = format_from_json(&format_to_json(&d)).unwrap();
         assert_eq!(file.pictures.len(), 1);

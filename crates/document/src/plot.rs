@@ -104,6 +104,51 @@ pub fn clip_half(pts: &[DVec2], upright: bool, at: f64, below: bool) -> Vec<Vec<
     joined(pts, &ranges)
 }
 
+/// The part of a convex polygon where `side` is not above zero (it is linear).
+fn cut_convex(pts: &[DVec2], side: impl Fn(DVec2) -> f64) -> Vec<DVec2> {
+    let mut out = Vec::with_capacity(pts.len() + 1);
+    for (i, b) in pts.iter().enumerate() {
+        let a = pts[(i + pts.len() - 1) % pts.len()];
+        let (x, y) = (side(a), side(*b));
+        if (x <= 0.0) != (y <= 0.0) {
+            out.push(a + (*b - a) * (x / (x - y)));
+        }
+        if y <= 0.0 {
+            out.push(*b);
+        }
+    }
+    if out.len() < 3 { vec![] } else { out }
+}
+
+/// The part of a filled convex polygon inside a circle.
+pub fn fill_in_circle(pts: &[DVec2], c: DVec2, r: f64) -> Vec<DVec2> {
+    if pts.iter().all(|q| q.distance(c) <= r) {
+        return pts.to_vec();
+    }
+    let (lo, hi) = pts.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |b, q| (b.0.min(*q), b.1.max(*q)));
+    if c.clamp(lo, hi).distance(c) >= r {
+        return vec![];
+    }
+    // The circle as a polygon, which lies within a thousandth of it.
+    const N: usize = 96;
+    let mut out = pts.to_vec();
+    let flat = r * (std::f64::consts::PI / N as f64).cos();
+    for i in 0..N {
+        let d = DVec2::from_angle(i as f64 * std::f64::consts::TAU / N as f64);
+        out = cut_convex(&out, |q| (q - c).dot(d) - flat);
+        if out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// The part of a filled convex polygon where a coordinate is at most (or at
+/// least) a value.
+pub fn fill_in_half(pts: &[DVec2], upright: bool, at: f64, below: bool) -> Vec<DVec2> {
+    cut_convex(pts, |q| (if upright { q.x } else { q.y } - at) * if below { 1.0 } else { -1.0 })
+}
+
 /// The polylines made of the given stretches of each segment.
 fn joined(pts: &[DVec2], ranges: &[Vec<(f64, f64)>]) -> Vec<Vec<DVec2>> {
     let mut out: Vec<Vec<DVec2>> = vec![];

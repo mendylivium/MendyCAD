@@ -78,6 +78,8 @@ pub struct Model {
     pub bolts: Vec<crate::contact::Bolt>,
     /// How much of its stiffness each piece has; empty: all of it.
     pub part: Vec<f64>,
+    /// What the bodies are called, for what is told about them.
+    pub names: Vec<String>,
 }
 
 /// All bodies in one row of nodes.
@@ -544,6 +546,24 @@ impl Model {
         (pairs, out)
     }
 
+    /// What a body is called.
+    pub fn name(&self, b: usize) -> String {
+        match self.names.get(b).filter(|n| !n.is_empty()) {
+            Some(n) => n.clone(),
+            None if self.bodies.len() == 1 => "The part".into(),
+            None => format!("Body {}", b + 1),
+        }
+    }
+
+    /// What is wrong, and what to do, if something can move off as a whole.
+    pub fn firmly(&self, j: &Joined, held: &[(u32, DVec3, f64, usize)]) -> Result<(), String> {
+        self.firm(j, held).map_err(|(b, how)| match self.bodies.len() {
+            1 => format!("{} {how}. Add a fixture.", self.name(b)),
+            _ if how.ends_with("held anywhere") => format!("{} {how}, and it is not joined to a body that is. Add a fixture or a connection.", self.name(b)),
+            _ => format!("{} {how}. Add a fixture or a connection.", self.name(b)),
+        })
+    }
+
     /// Whether nothing can move off as a whole: else what can, in words.
     pub fn firm(&self, j: &Joined, held: &[(u32, DVec3, f64, usize)]) -> Result<(), (usize, String)> {
         // Bodies that are tied together count as one.
@@ -802,7 +822,7 @@ pub fn steady(m: &Model, tell: &dyn Fn(&str, f64) -> bool) -> Result<Answer, Str
 fn settle(m: &Model, tell: &dyn Fn(&str, f64) -> bool) -> Result<Answer, String> {
     let j = m.joined();
     let held = m.held();
-    m.firm(&j, &held).map_err(|(b, how)| if m.bodies.len() == 1 { format!("The part {how}. Add a fixture.") } else { format!("Body {} {how}. Add a fixture or a connection.", b + 1) })?;
+    m.firmly(&j, &held)?;
     if tell("Assembling", 0.0) {
         return Err("Stopped.".into());
     }
@@ -850,7 +870,7 @@ fn settle(m: &Model, tell: &dyn Fn(&str, f64) -> bool) -> Result<Answer, String>
         for (b, s) in soft.iter().enumerate() {
             let kept: DVec3 = (j.first[b] as usize..j.first[b + 1] as usize).map(|i| DVec3::from_slice(&u[3 * i..]) * *s).sum();
             if kept.length() > 0.02 * all {
-                return Err(format!("Body {} comes loose: nothing holds it against the loads. Add a fixture, a bolt or friction, or bond it.", b + 1));
+                return Err(format!("{} comes loose: nothing holds it against the loads. Add a fixture, a bolt or friction, or bond it.", m.name(b)));
             }
         }
         for (t, f) in m.touches.iter().zip(&force) {

@@ -1645,7 +1645,7 @@ pub fn menu_icon(text: &str) -> Option<Icon> {
         _ if has("snap hook") => Icon::SnapHook,
         _ if t.starts_with("vent") => Icon::Vent,
         _ if has("lip/groove") || has("fastening") => Icon::Lip,
-        _ if has("cut list") => Icon::Table,
+        _ if has("cut list") || has("auto split") => Icon::Table,
         _ if has("structural member") => Icon::Member,
         _ if has("sheet metal gusset") => Icon::SheetGusset,
         _ if has("gusset") => Icon::Gusset,

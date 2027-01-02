@@ -89,7 +89,7 @@ pub fn lighten(m: &Model, how: &Lighten, tell: &dyn Fn(&str, f64) -> bool) -> Re
     let mut m = Model { bolts: vec![], touches: vec![], ..m.clone() };
     let j = m.joined();
     let held = m.held();
-    m.firm(&j, &held).map_err(|(b, why)| format!("Body {} {why}. Add a fixture.", b + 1))?;
+    m.firmly(&j, &held)?;
     let free = Free::new(j.nodes.len(), &held);
     let mut f = flat(&m.pushes(&j)?);
     free.clean(&mut f);

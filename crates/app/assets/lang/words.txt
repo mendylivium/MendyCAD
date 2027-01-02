@@ -1014,3 +1014,21 @@ Checked|Verificado|Verificado|Geprüft|Vérifié|检查|確認|Проверил|
 Approved|Aprovado|Aprobado|Genehmigt|Approuvé|批准|承認|Утвердил|Approvato|승인
 Finish|Acabamento|Acabado|Oberfläche|Finition|表面处理|仕上げ|Отделка|Finitura|마감
 Empty fields show what the part says.|Campos vazios mostram o que a peça informa.|Los campos vacíos muestran lo que dice la pieza.|Leere Felder zeigen die Angaben des Teils.|Les champs vides affichent ce que dit la pièce.|空字段显示零件中的信息。|空の欄には部品の情報が表示されます。|Пустые поля показывают данные детали.|I campi vuoti mostrano ciò che dice la parte.|빈 칸에는 파트의 정보가 표시됩니다.
+Table|Tabela|Tabla|Tabelle|Table|表格|テーブル|Таблица|Tabella|테이블
+Split Table|Dividir tabela|Partir tabla|Tabelle aufteilen|Fractionner la table|分割表格|テーブルを分割|Разделить таблицу|Dividi tabella|테이블 분할
+Merge Table|Mesclar tabela|Fusionar tabla|Tabelle zusammenführen|Fusionner la table|合并表格|テーブルをマージ|Объединить таблицу|Unisci tabella|테이블 합치기
+Merge with Next|Mesclar com a próxima|Fusionar con la siguiente|Mit nächster zusammenführen|Fusionner avec la suivante|与下一个合并|次とマージ|Объединить со следующей|Unisci alla successiva|다음과 합치기
+Merge All|Mesclar tudo|Fusionar todo|Alle zusammenführen|Tout fusionner|全部合并|すべてマージ|Объединить все|Unisci tutto|모두 합치기
+Horizontally Above|Horizontalmente acima|Horizontalmente encima|Horizontal oberhalb|Horizontalement au-dessus|横向上方|水平に上で|По горизонтали выше|Orizzontalmente sopra|수평으로 위
+Horizontally Below|Horizontalmente abaixo|Horizontalmente debajo|Horizontal unterhalb|Horizontalement au-dessous|横向下方|水平に下で|По горизонтали ниже|Orizzontalmente sotto|수평으로 아래
+Horizontal Auto Split|Divisão horizontal automática|Partición horizontal automática|Automatische horizontale Aufteilung|Fractionnement horizontal automatique|横向自动分割|水平自動分割|Автоматическое разделение|Divisione orizzontale automatica|수평 자동 분할
+Maximum number of rows|Número máximo de linhas|Número máximo de filas|Maximale Zeilenzahl|Nombre maximal de lignes|最大行数|最大行数|Максимальное число строк|Numero massimo di righe|최대 행 수
+Number of pieces|Número de partes|Número de partes|Anzahl der Teile|Nombre de parties|分割数|分割数|Число частей|Numero di parti|조각 수
+This time only|Somente desta vez|Solo esta vez|Nur dieses Mal|Cette fois seulement|仅这一次|今回のみ|Только в этот раз|Solo questa volta|이번만
+Continuously|Continuamente|Continuamente|Fortlaufend|En continu|连续|連続的に|Постоянно|Continuamente|계속
+Place new split table|Posição da nova tabela|Posición de la nueva tabla|Neue Tabelle platzieren|Position de la nouvelle table|新表格位置|新しいテーブルの位置|Место новой таблицы|Posizione della nuova tabella|새 테이블 위치
+To the Right|À direita|A la derecha|Rechts daneben|À droite|在右边|右に|Справа от неё|A destra|오른쪽에
+To the Left|À esquerda|A la izquierda|Links daneben|À gauche|在左边|左に|Слева от неё|A sinistra|왼쪽에
+Below|Abaixo|Debajo|Darunter|En dessous|在下方|下に|Снизу|Sotto|아래에
+Move to Sheet|Mover para folha|Mover a hoja|Auf Blatt verschieben|Déplacer vers la feuille|移到图纸|シートへ移動|Переместить на лист|Sposta nel foglio|시트로 이동
+New Sheet|Nova folha|Nueva hoja|Neues Blatt|Nouvelle feuille|新图纸|新しいシート|Новый лист|Nuovo foglio|새 시트

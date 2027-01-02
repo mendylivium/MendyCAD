@@ -320,13 +320,10 @@ fn one(dwg: &mut Dwg, cad: &mut Cad, kernel: &mendy_kernel::Kernel, name: &str) 
     dwg.d.sheets.push(s);
     dwg.d.active = dwg.d.sheets.len() - 1;
     let table = Kind::GroupTable { group: name.to_string() };
-    let extent_of_table = {
-        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: super::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
-        layout::table_extent(&layout::group_rows(&src, name), dwg.d.text * 0.85)
-    };
     let sheet = dwg.d.sheet();
     let (paper, m) = (sheet.paper.size(), sheet.margin() + 4.0);
     ui::add(dwg, None, DVec2::new(m, paper.y - m), table);
+    let extent_of_table = super::split::chosen(dwg).map_or(DVec2::ZERO, |id| super::split::beside_itself(dwg, cad, id));
     let (right, up) = isometric();
     let (size, middle) = extent(cad, right, up, Some(name));
     // Beside the table or under it, whichever leaves the larger view, and

@@ -705,7 +705,7 @@ fn answer(mut a: Ask, tell: &dyn Fn(&str, f64) -> bool) -> Result<Outcome, Strin
         return done(Found::Mesh, vec![format!("{tets} elements, {nodes} nodes")], notes);
     }
     let mats: Vec<Material> = a.mats.iter().zip(&a.dens).map(|(m, d)| Material { e: m.elastic * 1e3, nu: m.poisson, density: d * 1e-12, expansion: m.expansion * 1e-6, conductivity: m.conductivity, heat: m.heat }).collect();
-    let mut m = Model { bodies: meshes.iter().zip(&mats).map(|((_, x), k)| (x.clone(), Some(*k))).collect(), ..Default::default() };
+    let mut m = Model { bodies: meshes.iter().zip(&mats).map(|((_, x), k)| (x.clone(), Some(*k))).collect(), names: a.names.clone(), ..Default::default() };
     if a.study.touching == Touching::Bonded && meshes.len() > 1 {
         let size = m.bodies.iter().flat_map(|b| &b.0.nodes).fold((DVec3::MAX, DVec3::MIN), |s, p| (s.0.min(*p), s.1.max(*p)));
         let pairs = m.bond((size.1 - size.0).length() * 1e-4);

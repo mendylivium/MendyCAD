@@ -96,7 +96,7 @@ mod tests {
         let view = d.sheets[0].views[0].id;
         // The user's: a note on the view, and a sheet.
         let note = d.new_id();
-        d.sheets[0].items.push(Item { id: note, view: Some(view), pos: DVec2::ZERO, kind: Kind::Note { text: "Mine".into(), size: 3.0, to: None, look: Look::default() } });
+        d.sheets[0].items.push(Item { part: None, id: note, view: Some(view), pos: DVec2::ZERO, kind: Kind::Note { text: "Mine".into(), size: 3.0, to: None, look: Look::default() } });
         d.sheets[0].title.checked = "Me".into();
         d.sheets.push(mendy_document::drawing::Sheet::new("Own"));
         let before = d.clone();
@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(names(&cad), ["A", "A (2)"]);
         let d = &mut cad.drawing.as_mut().unwrap().d;
         let note = d.new_id();
-        d.sheets[1].items.push(Item { id: note, view: None, pos: DVec2::ZERO, kind: Kind::Note { text: "Mine".into(), size: 3.0, to: None, look: Look::default() } });
+        d.sheets[1].items.push(Item { part: None, id: note, view: None, pos: DVec2::ZERO, kind: Kind::Note { text: "Mine".into(), size: 3.0, to: None, look: Look::default() } });
         apply(&mut cad, &mut k, "Steel", "plans", &plans(&["A", "A"], 220.0)).unwrap();
         assert_eq!(names(&cad), ["A", "A (2)"]);
         // Beside a sheet of the user's with the name, too.

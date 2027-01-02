@@ -305,7 +305,7 @@ fn format(s: &Source, sheet: &Sheet, out: &mut Laid) {
     match &sheet.format {
         // Pictures first: lines and texts are over them.
         Some(f) => [true, false].iter().for_each(|first| f.iter().filter(|i| matches!(i.kind, Kind::Picture { .. }) == *first).for_each(|i| item(s, sheet, i, out))),
-        None => sheet.standard_format().into_iter().for_each(|(pos, kind)| item(s, sheet, &Item { id: u32::MAX, view: None, pos, kind }, out)),
+        None => sheet.standard_format().into_iter().for_each(|(pos, kind)| item(s, sheet, &Item { part: None, id: u32::MAX, view: None, pos, kind }, out)),
     }
     // Lines of the block may run close by its texts.
     out.prims.retain(|p| !matches!(p.1, Prim::Fill { color: WHITE, .. }));
@@ -390,6 +390,19 @@ fn clipped(pts: &[DVec2], w: &View) -> Vec<Vec<DVec2>> {
     list
 }
 
+/// The same of a filled triangle.
+fn filled(t: &[DVec2], w: &View) -> Vec<Vec<DVec2>> {
+    let mut list = vec![match window(w) {
+        Some(r) => plot::fill_in_circle(t, r.center, r.radius),
+        None => t.to_vec(),
+    }];
+    for b in &w.breaks {
+        list = list.iter().flat_map(|l| [plot::fill_in_half(l, b.upright, b.from, true), plot::fill_in_half(l, b.upright, b.to, false)]).collect();
+    }
+    list.retain(|l| !l.is_empty());
+    list
+}
+
 fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
     let s = &s.of(w);
     let k = sheet.scale_of(w);
@@ -398,12 +411,9 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
     let shaded = matches!(w.style, Display::Shaded | Display::ShadedEdges);
     if shaded {
         for (t, bright) in &shown.p.tris {
-            // Triangles are not cut: those that reach out of the view go.
-            let c = (t[0] + t[1] + t[2]) / 3.0;
-            let inside = window(w).is_none_or(|r| c.distance(r.center) < r.radius) && w.breaks.iter().all(|b| { let x = if b.upright { c.x } else { c.y }; x < b.from || x > b.to });
-            if inside {
-                let base = s.doc.color.map(|c| (c * (0.35 + 0.65 * bright) * 255.0).clamp(0.0, 255.0) as u8);
-                p.out.prims.push((p.owner, Prim::Fill { polys: vec![t.iter().map(|q| to(*q)).collect()], color: base }));
+            let base = s.doc.color.map(|c| (c * (0.35 + 0.65 * bright) * 255.0).clamp(0.0, 255.0) as u8);
+            for l in filled(t, w) {
+                p.out.prims.push((p.owner, Prim::Fill { polys: vec![l.into_iter().map(to).collect()], color: base }));
             }
         }
     }
@@ -805,16 +815,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             p.grab(a.min(b) - v(0.0, th * 2.0), a.max(b) + v(0.0, th * 2.0));
         }
         Kind::HoleTable { origin } => hole_table(s, sheet, i, origin, &mut p),
-        Kind::CutList => {
-            let mut rows = vec![["ITEM NO.", "QTY.", "DESCRIPTION", "LENGTH"].map(String::from).to_vec()];
-            for (n, it) in crate::weld_ui::cut_list_of(s.doc, s.out).iter().enumerate() {
-                rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), s.num(&it.length_text())]);
-            }
-            table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows));
-        }
-        Kind::GroupTable { group } => table(&mut p, i.pos, th * 0.85, &group_rows(s, group)),
-        Kind::Table { rows, size } => table(&mut p, i.pos, *size, rows),
-        Kind::BodyTable => table(&mut p, i.pos, th * 0.85, &body_rows(s)),
+        Kind::CutList | Kind::GroupTable { .. } | Kind::Table { .. } | Kind::BodyTable | Kind::RevisionTable => pieces(s, sheet, i).iter().for_each(|t| table(&mut p, t)),
         Kind::Line { pts, style } => {
             let (width, dash) = match style {
                 LineStyle::Thin => (THIN, Dash::Solid),
@@ -848,11 +849,6 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             p.path(vec![cone + v(-3.5, -a), cone + v(3.5, -b), cone + v(3.5, b), cone + v(-3.5, a), cone + v(-3.5, -a)], THIN, Dash::Solid);
             p.path(vec![c + v(-4.5, 0.0), c + v(16.0, 0.0)], 0.1, Dash::Center);
             p.grab(c - v(4.5, 3.5), c + v(16.0, 3.5));
-        }
-        Kind::RevisionTable => {
-            let mut rows = vec![["REV".to_string(), "DESCRIPTION".into(), "DATE".into(), "BY".into()]];
-            rows.extend(sheet.revisions.iter().map(|r| [r.rev.clone(), r.text.clone(), r.date.clone(), r.by.clone()]));
-            table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows.iter().map(|r| r.to_vec()).collect()));
         }
     }
 }
@@ -2067,20 +2063,16 @@ fn circles(a: &At) -> Vec<(DVec2, f64)> {
     out
 }
 
-fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen) {
-    let Some(w) = i.view.and_then(|id| sheet.view(id)) else { return };
-    let Some(shown) = s.views.get(&w.id) else { return };
-    let a = At { w, k: sheet.scale_of(w), p: &shown.p };
-    let o = point_of(w, &shown.p, origin).unwrap_or_default();
-    let mut list = circles(&a);
+/// The holes of the view of a Hole Table, by size and place: middle, radius
+/// and tag.
+fn holes_of(a: &At) -> Vec<(DVec2, f64, String)> {
+    let mut list = circles(a);
     // Of concentric circles the smallest is the hole.
     let all = list.clone();
     list.retain(|c| !all.iter().any(|d| d.0.distance(c.0) < 1e-4 && d.1 < c.1 - 1e-4));
     list.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.x.total_cmp(&y.0.x)).then(x.0.y.total_cmp(&y.0.y)));
-    let mut rows = vec![vec!["TAG".to_string(), "X LOC".into(), "Y LOC".into(), "HOLE SIZE".into()]];
     let (mut letter, mut n, mut last) = (0u8, 0, f64::NAN);
-    let th = s.d.text;
-    for (c, r) in &list {
+    list.iter().map(|(c, r)| {
         if (r - last).abs() < 1e-4 {
             n += 1;
         } else {
@@ -2088,25 +2080,147 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
             n = 1;
             last = *r;
         }
-        let tag = format!("{}{n}", char::from(b'A' + letter % 26));
-        p.text(a.to(*c + DVec2::splat(r * 0.75)) + v(0.5, 0.5), th * 0.8, &tag, 0.0);
-        let len = |x: f64| s.num(&fmt_len(x, s.d.decimals));
-        rows.push(vec![tag, len(c.x - o.x), len(c.y - o.y), format!("Ø{}", len(2.0 * r))]);
-    }
-    let q = a.to(o);
-    for (d, t) in [(DVec2::X, "X"), (DVec2::Y, "Y")] {
-        p.line(q, q + d * 10.0);
-        p.arrow(q + d * 10.0, d);
-        p.text(q + d * 12.0 - v(0.0, th * 0.4), th * 0.8, t, 0.5);
-    }
+        (*c, *r, format!("{}{n}", char::from(b'A' + letter % 26)))
+    }).collect()
+}
+
+fn hole_rows(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor) -> Option<Vec<Vec<String>>> {
+    let w = sheet.view(i.view?)?;
+    let shown = s.views.get(&w.id)?;
+    let a = At { w, k: sheet.scale_of(w), p: &shown.p };
+    let o = point_of(w, &shown.p, origin).unwrap_or_default();
+    let len = |x: f64| s.num(&fmt_len(x, s.d.decimals));
+    let mut rows = vec![vec!["TAG".to_string(), "X LOC".into(), "Y LOC".into(), "HOLE SIZE".into()]];
+    rows.extend(holes_of(&a).into_iter().map(|(c, r, tag)| vec![tag, len(c.x - o.x), len(c.y - o.y), format!("Ø{}", len(2.0 * r))]));
     let mut rows = words::head(&s.d.language, rows);
     if rows[0][3] == "HOLE SIZE" {
         rows[0][3] = "SIZE".into();
     }
-    table(p, i.pos, th * 0.85, &rows);
+    Some(rows)
 }
 
-/// `at`: the upper left corner.
+fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen) {
+    let Some(w) = i.view.and_then(|id| sheet.view(id)) else { return };
+    let Some(shown) = s.views.get(&w.id) else { return };
+    let pieces = pieces(s, sheet, i);
+    // The tags in the view, once if the table is split.
+    if i.part.is_none() || pieces.first().is_some_and(|x| x.first == 0) {
+        let a = At { w, k: sheet.scale_of(w), p: &shown.p };
+        let th = s.d.text;
+        for (c, r, tag) in holes_of(&a) {
+            p.text(a.to(c + DVec2::splat(r * 0.75)) + v(0.5, 0.5), th * 0.8, &tag, 0.0);
+        }
+        let q = a.to(point_of(w, &shown.p, origin).unwrap_or_default());
+        for (d, t) in [(DVec2::X, "X"), (DVec2::Y, "Y")] {
+            p.line(q, q + d * 10.0);
+            p.arrow(q + d * 10.0, d);
+            p.text(q + d * 12.0 - v(0.0, th * 0.4), th * 0.8, t, 0.5);
+        }
+    }
+    pieces.iter().for_each(|t| table(p, t));
+}
+
+/// All rows of a table, the head first, and the height of its letters.
+fn table_rows(s: &Source, sheet: &Sheet, i: &Item) -> Option<(Vec<Vec<String>>, f64)> {
+    let h = s.d.text * 0.85;
+    Some(match &i.kind {
+        Kind::HoleTable { origin } => (hole_rows(s, sheet, i, origin)?, h),
+        Kind::CutList => {
+            let mut rows = vec![["ITEM NO.", "QTY.", "DESCRIPTION", "LENGTH"].map(String::from).to_vec()];
+            for (n, it) in crate::weld_ui::cut_list_of(s.doc, s.out).iter().enumerate() {
+                rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), s.num(&it.length_text())]);
+            }
+            (words::head(&s.d.language, rows), h)
+        }
+        Kind::GroupTable { group } => (group_rows(s, group), h),
+        Kind::Table { rows, size } => (rows.clone(), *size),
+        Kind::BodyTable => (body_rows(s), h),
+        Kind::RevisionTable => {
+            let mut rows = vec![["REV", "DESCRIPTION", "DATE", "BY"].map(String::from).to_vec()];
+            rows.extend(sheet.revisions.iter().map(|r| [&r.rev, &r.text, &r.date, &r.by].map(String::clone).to_vec()));
+            (words::head(&s.d.language, rows), h)
+        }
+        _ => return None,
+    })
+}
+
+/// Between the pieces of a table.
+pub const GAP: f64 = 4.0;
+
+/// A table as it is drawn, or a piece of one that is split.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    /// The upper left corner.
+    pub at: DVec2,
+    /// The height of its letters; a row is twice as high.
+    pub h: f64,
+    /// Which row under the head its first one is, in the whole table.
+    pub first: usize,
+    /// With the head.
+    pub rows: Vec<Vec<String>>,
+    wide: Vec<f64>,
+}
+
+impl Piece {
+    pub fn size(&self) -> DVec2 {
+        v(self.wide.iter().sum(), self.h * 2.0 * self.rows.len() as f64)
+    }
+
+    /// Where the next one goes.
+    pub fn next(&self, way: Way) -> DVec2 {
+        self.at + match way {
+            Way::Right => v(self.size().x + GAP, 0.0),
+            Way::Left => v(-self.size().x - GAP, 0.0),
+            Way::Below => v(0.0, -self.size().y - GAP),
+        }
+    }
+
+    /// The row of the whole table that is here.
+    pub fn row(&self, q: DVec2) -> Option<usize> {
+        let (x, y) = (q.x - self.at.x, self.at.y - q.y);
+        let r = (y / (self.h * 2.0)).floor();
+        (x >= 0.0 && x <= self.size().x && r >= 1.0 && (r as usize) < self.rows.len()).then(|| self.first + r as usize - 1)
+    }
+}
+
+/// What is drawn of a table: itself, or its rows if it is split, with as many
+/// columns as they take. All have the widths of the whole table.
+pub fn pieces(s: &Source, sheet: &Sheet, i: &Item) -> Vec<Piece> {
+    let Some((mut rows, h)) = table_rows(s, sheet, i) else { return vec![] };
+    let wide = widths(&rows, h);
+    let Some(part) = i.part else { return vec![Piece { at: i.pos, h, first: 0, rows, wide }] };
+    if rows.is_empty() {
+        return vec![];
+    }
+    let head = rows.remove(0);
+    // Up to where the next one begins; the first has what is before it.
+    let others = || s.d.sheets.iter().flat_map(|x| &x.items).filter(|x| x.id != i.id).filter_map(|x| x.part.filter(|p| p.of == part.of).map(|p| (p.from, x.id)));
+    let me = (part.from, i.id);
+    let first = !others().any(|x| x < me);
+    let from = if first { 0 } else { (part.from as usize).min(rows.len()) };
+    let to = others().filter(|x| *x > me).map(|x| x.0 as usize).min().unwrap_or(rows.len()).clamp(from, rows.len());
+    if from == to && !first {
+        return vec![];
+    }
+    let most = part.most.map_or(usize::MAX, |m| m.max(1) as usize);
+    let (mut out, mut at, mut k): (Vec<Piece>, _, _) = (vec![], i.pos, from);
+    loop {
+        let end = to.min(k.saturating_add(most));
+        let p = Piece { at, h, first: k, rows: std::iter::once(&head).chain(&rows[k..end]).cloned().collect(), wide: wide.clone() };
+        at = p.next(part.way);
+        out.push(p);
+        k = end;
+        if k >= to {
+            return out;
+        }
+    }
+}
+
+/// The boxes of the tables of a sheet.
+pub fn table_boxes(s: &Source, sheet: &Sheet) -> Vec<(DVec2, DVec2)> {
+    sheet.items.iter().flat_map(|i| pieces(s, sheet, i)).map(|p| (v(p.at.x, p.at.y - p.size().y), v(p.at.x + p.size().x, p.at.y))).collect()
+}
+
 /// The rows of the Bill of Materials (an assembly) or of the bodies (a
 /// part), in the language of the drawing.
 pub fn body_rows(s: &Source) -> Vec<Vec<String>> {
@@ -2160,23 +2274,23 @@ fn english_rows(s: &Source) -> Vec<Vec<String>> {
     }
 }
 
-/// How large a table of these rows is, with text `h` high: width and height.
-pub fn table_extent(rows: &[Vec<String>], h: f64) -> DVec2 {
+fn widths(rows: &[Vec<String>], h: f64) -> Vec<f64> {
     let n = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    let wide: f64 = (0..n).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| text_width(t, h)).fold(h * 3.0, f64::max) + h * 1.4).sum();
-    v(wide, h * 2.0 * rows.len() as f64)
+    (0..n).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| text_width(t, h)).fold(h * 3.0, f64::max) + h * 1.4).collect()
 }
 
-fn table(p: &mut Pen, at: DVec2, h: f64, rows: &[Vec<String>]) {
-    let n = rows.iter().map(|r| r.len()).max().unwrap_or(0);
-    let wide: Vec<f64> = (0..n).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| text_width(t, h)).fold(h * 3.0, f64::max) + h * 1.4).collect();
-    let (total, row) = (wide.iter().sum::<f64>(), h * 2.0);
-    let hi = v(at.x + total, at.y);
-    let lo = v(at.x, at.y - row * rows.len() as f64);
+/// How large a table of these rows is, with text `h` high: width and height.
+pub fn table_extent(rows: &[Vec<String>], h: f64) -> DVec2 {
+    v(widths(rows, h).iter().sum(), h * 2.0 * rows.len() as f64)
+}
+
+fn table(p: &mut Pen, t: &Piece) {
+    let (at, h, rows, row) = (t.at, t.h, &t.rows, t.h * 2.0);
+    let (lo, hi) = (v(at.x, at.y - t.size().y), v(at.x + t.size().x, at.y));
     p.clear(lo, hi);
     p.rect(lo, hi, THICK);
     let mut x = at.x;
-    for (c, w) in wide.iter().enumerate() {
+    for (c, w) in t.wide.iter().enumerate() {
         for (r, cells) in rows.iter().enumerate() {
             let y = at.y - row * (r + 1) as f64;
             if let Some(t) = cells.get(c) {

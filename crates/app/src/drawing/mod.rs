@@ -7,6 +7,7 @@ pub mod layout;
 pub mod models;
 pub mod palette;
 pub mod pictures;
+pub mod split;
 pub mod ui;
 pub mod words;
 
@@ -126,6 +127,8 @@ pub struct Dwg {
     pub(crate) format: bool,
     /// Group Sheets is open: the ones ticked.
     group_sheets: Option<Vec<String>>,
+    /// Split Table is open.
+    split: Option<split::Ask>,
     /// The text of the chosen note wants the keyboard.
     focus: bool,
     /// The Task Pane's View Palette.
@@ -174,7 +177,7 @@ impl Dwg {
         self.drag = None;
         if on && self.d.sheet().format.is_none() {
             let list = self.d.sheet().standard_format();
-            let list = list.into_iter().map(|(pos, kind)| Item { id: self.d.new_id(), view: None, pos, kind }).collect();
+            let list = list.into_iter().map(|(pos, kind)| Item { part: None, id: self.d.new_id(), view: None, pos, kind }).collect();
             self.d.sheet_mut().format = Some(list);
         }
         if on {
@@ -185,7 +188,7 @@ impl Dwg {
     }
 
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), drawn: None, laid: None, mass: None, typing: None, format: false, group_sheets: None, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), drawn: None, laid: None, mass: None, typing: None, format: false, group_sheets: None, split: None, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
     }
 
     fn set_tool(&mut self, t: Tool) {
@@ -214,7 +217,7 @@ impl Dwg {
     }
 
     /// Work out the geometry of the views that changed.
-    fn refresh(&mut self, cad: &Cad, kernel: &Kernel) {
+    pub(crate) fn refresh(&mut self, cad: &Cad, kernel: &Kernel) {
         self.refresh_for(cad, kernel, None);
     }
 
@@ -344,7 +347,7 @@ impl Dwg {
         self.mass.map_or(0.0, |m| m.1)
     }
 
-    fn laid(&mut self, cad: &Cad, kernel: &Kernel) -> Arc<Laid> {
+    pub(crate) fn laid(&mut self, cad: &Cad, kernel: &Kernel) -> Arc<Laid> {
         let mass = self.mass(cad, kernel);
         match &self.laid {
             Some((d, v, l)) if *d == self.d && *v == cad.out_version => l.clone(),
@@ -880,6 +883,11 @@ pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool,
         dwg.d.sheets.push(s);
         dwg.d.active = dwg.d.sheets.len() - 1;
         ui::put_table(&mut dwg, DVec2::new(14.0, paper.y - 14.0));
+        // A long one is split, and goes on on further sheets.
+        if let [layout::Owner::Item(id)] = dwg.sel[..] {
+            let more = split::over_sheets(&mut dwg, cad, id);
+            own = own.map(|n: String| std::iter::once(n).chain(more).collect::<Vec<_>>().join(", "));
+        }
         dwg.d.active = front;
     }
     if balloons > 0 {

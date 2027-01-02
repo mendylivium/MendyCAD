@@ -1234,6 +1234,42 @@ mod tests {
         assert!(v["content"][0]["text"].as_str().unwrap().contains("\"overlaps\":[]"), "{v}");
     }
 
+    /// Issue #102: the shading of a detail went on past its circle.
+    #[test]
+    fn a_shaded_detail_keeps_to_its_circle() {
+        use crate::drawing::layout::Owner;
+        use mendy_document::drawing::ViewKind;
+        use mendy_document::plot::Prim;
+        let mut ai = Ai::new();
+        ai.ok("box", json!({ "center": [0, 0, 0], "size": [1000, 500, 20] }));
+        ai.ok("make_drawing", json!({ "paper": "A3" }));
+        ai.ok("drawing_view", json!({ "kind": "front", "at": [90, 200], "scale": [1, 20], "style": "shaded_edges", "label": "P" }));
+        let parent = ai.0.drawing.as_ref().unwrap().d.sheet().views.last().unwrap().name.clone();
+        ai.ok("drawing_view", json!({ "kind": "detail", "parent": parent, "at": [280, 200], "center": [0, 0, 0], "radius": 200, "scale": [1, 5], "style": "shaded_edges" }));
+        let Ai(cad, kernel, ..) = &mut ai;
+        let mut dwg = cad.drawing.take().unwrap();
+        dwg.refresh(cad, kernel);
+        let laid = dwg.laid(cad, kernel);
+        let sheet = dwg.d.sheet();
+        let w = sheet.views.last().unwrap();
+        let ViewKind::Detail { region, .. } = &w.kind else { panic!() };
+        let (k, mid) = (sheet.scale_of(w), w.to_sheet(region.center, sheet.scale_of(w)));
+        let mut area = 0.0;
+        for (o, p) in &laid.prims {
+            if let (Owner::View(id), Prim::Fill { polys, .. }) = (*o, p) {
+                if id == w.id {
+                    for l in polys {
+                        assert!(l.iter().all(|q| q.distance(mid) < region.radius * k + 1e-6), "{l:?}");
+                        area += (0..l.len()).map(|i| l[i].perp_dot(l[(i + 1) % l.len()])).sum::<f64>().abs() / 2.0;
+                    }
+                }
+            }
+        }
+        // And it fills all of it.
+        let whole = std::f64::consts::PI * (region.radius * k).powi(2);
+        assert!((area / whole - 1.0).abs() < 0.01, "{area} of {whole}");
+    }
+
     /// Issue #59: numbers, projection and the column of a name, by language.
     #[test]
     fn a_sheet_in_french() {

@@ -300,7 +300,7 @@ pub fn note(cad: &mut Cad, a: &Value) -> Result<Value, String> {
     with_dwg(cad, |dwg, _| {
         let size = a["size"].as_f64().unwrap_or(dwg.d.text);
         let id = dwg.d.new_id();
-        dwg.d.sheet_mut().items.push(Item { id, view: None, pos: at, kind: Kind::Note { text, size, to: None, look: Look::default() } });
+        dwg.d.sheet_mut().items.push(Item { part: None, id, view: None, pos: at, kind: Kind::Note { text, size, to: None, look: Look::default() } });
         Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name }))
     })
 }
@@ -364,6 +364,15 @@ pub fn restandard(cad: &mut Cad, p: &str) -> Result<(), String> {
 /// A table with these rows on the sheet in front, its upper left corner at a
 /// place; the first row is its head.
 pub fn rows(cad: &mut Cad, a: &Value) -> Result<Value, String> {
+    let most = a["max_rows"].as_u64().filter(|n| *n > 0).map(|n| n.min(1000) as u32);
+    if let (Some(most), true) = (most, a["rows"].is_null()) {
+        return with_dwg(cad, |dwg, cad| {
+            let made = |k: &Kind| matches!(k, Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList);
+            let id = dwg.d.sheet().items.iter().find(|i| made(&i.kind)).map(|i| i.id).ok_or("There is no Bill of Materials on the sheet in front. Give rows for a table of your own.")?;
+            let n = super::split::auto(dwg, cad, id, most as usize, true, Default::default()).len();
+            Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name, "pieces": n }))
+        });
+    }
     let at = point2(&a["at"]).ok_or("Give at: [x, y], the upper left corner, in mm from the lower left corner of the sheet.")?;
     let cell = |c: &Value| match c {
         Value::String(s) => s.replace('\n', " "),
@@ -381,7 +390,7 @@ pub fn rows(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         let size = a["size"].as_f64().filter(|s| *s > 0.0).unwrap_or(dwg.d.text * 0.85);
         let wide = super::layout::table_extent(&rows, size);
         let id = dwg.d.new_id();
-        dwg.d.sheet_mut().items.push(Item { id, view: None, pos: at, kind: Kind::Table { rows, size } });
+        dwg.d.sheet_mut().items.push(Item { part: most.map(|m| Part { of: id, from: 0, most: Some(m), way: Way::Right }), id, view: None, pos: at, kind: Kind::Table { rows, size } });
         Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name, "size_mm": [(wide.x * 10.0).round() / 10.0, (wide.y * 10.0).round() / 10.0] }))
     })
 }
@@ -405,7 +414,7 @@ pub fn line(cad: &mut Cad, a: &Value) -> Result<Value, String> {
     pts.iter_mut().for_each(|p| *p -= pos);
     with_dwg(cad, |dwg, _| {
         let id = dwg.d.new_id();
-        dwg.d.sheet_mut().items.push(Item { id, view: None, pos, kind: Kind::Line { pts, style } });
+        dwg.d.sheet_mut().items.push(Item { part: None, id, view: None, pos, kind: Kind::Line { pts, style } });
         Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name }))
     })
 }
@@ -525,7 +534,8 @@ fn again(s: &mut Sheet, old: Sheet, title: &Title) {
             s.views.push(v);
         }
     }
-    for i in old.items.into_iter().filter(|i| !was.items.contains(&i.id)) {
+    // (A piece of a table made anew goes back to it.)
+    for i in old.items.into_iter().filter(|i| !was.items.contains(&i.id) && i.part.is_none_or(|p| !was.items.contains(&p.of))) {
         if i.view.is_none_or(|v| s.view(v).is_some()) {
             s.items.push(i);
         }

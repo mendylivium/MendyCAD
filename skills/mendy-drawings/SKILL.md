@@ -36,7 +36,7 @@ A drawing tells someone else how to make the part. Choose views that show every 
 - **Pipes and groups (assemblies):** `only` "Drain" or "Route1" shows one group or route alone; `labels` ["size", "length", "slope", "flow"] writes along each pipe, and follows it; `plan: true` draws the DXF plan of the assembly under it. `{"change": "Drawing View1", "labels": [...]}` changes a view that is there.
 - `drawing_group_sheets {"names": ["Route1", "Drain"]}` makes a sheet for each, for those who put it together: an isometric view, the cut length on each pipe, the fittings numbered, and their own table. Without `names`: every route.
 - `drawing_note {"text": ..., "at": [x, y], "size": 3.5}` for notes: material, finish, general tolerances, "break sharp edges".
-- `drawing_table {"rows": [["Mark", "Qty"], ["B1", 4]], "at": [x, y]}` for a table of your own rows (a schedule, a list of cuts), its upper left corner at `at`; `drawing_line {"points": [[x, y], ...], "style": "thin"}` for plain lines, as of a diagram.
+- `drawing_table {"rows": [["Mark", "Qty"], ["B1", 4]], "at": [x, y]}` for a table of your own rows (a schedule, a list of cuts), its upper left corner at `at`; with `max_rows` a longer table goes on in further columns beside it, and `drawing_table {"max_rows": 40}` alone splits the Bill of Materials of the sheet in front so; `drawing_line {"points": [[x, y], ...], "style": "thin"}` for plain lines, as of a diagram.
 
 ## Good drawings
 

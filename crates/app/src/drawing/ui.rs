@@ -162,6 +162,7 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
         side_panel(root, &mut dwg, cad, &kernel.0);
     }
     super::groups::window(root.ctx(), &mut dwg, cad, &kernel.0);
+    super::split::window(root.ctx(), &mut dwg, cad, &kernel.0);
     super::palette::panel(root, &mut dwg, cad);
     crate::side::handle(&root.ctx().clone(), root.available_rect_before_wrap(), cad);
     canvas(root, &mut dwg, cad, &kernel.0);
@@ -777,7 +778,7 @@ fn add_revisions(dwg: &mut Dwg) {
     if s.revisions.is_empty() {
         s.revisions.push(Revision { rev: "A".into(), text: "FIRST ISSUE".into(), date: platform::today(), by: String::new() });
     }
-    s.items.push(Item { id, view: None, pos: size - DVec2::new(95.0, 10.0), kind: Kind::RevisionTable });
+    s.items.push(Item { part: None, id, view: None, pos: size - DVec2::new(95.0, 10.0), kind: Kind::RevisionTable });
     dwg.sel = vec![Owner::Item(id)];
 }
 
@@ -796,7 +797,6 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool, balloon
     let labeled = |b: usize| one.is_some_and(|w| w.labels.length) && src.out.labels.get(b).and_then(|l| src.asm?.slot(l.part)).is_some_and(|x| x.doc.run.is_some());
     list = layout::bodies_in(&src, one.and_then(|w| w.only.as_deref())).into_iter().filter(|x| !labeled(x.1)).map(|x| (x.0 - 1, x.1)).collect();
     let table = layout::table_extent(&layout::body_rows(&src), dwg.d.text * 0.85);
-    let mut tables: Vec<(DVec2, DVec2)> = sheet.items.iter().filter_map(|i| if let Kind::GroupTable { group } = &i.kind { Some((i.pos, layout::table_extent(&layout::group_rows(&src, group), dwg.d.text * 0.85))) } else { None }).map(|(p, t)| (DVec2::new(p.x, p.y - t.y), DVec2::new(p.x + t.x, p.y))).collect();
     if with_table && !sheet.items.iter().any(|i| i.kind == Kind::BodyTable) {
         let at = table_place(dwg, &sheet, table);
         add(dwg, None, at, Kind::BodyTable);
@@ -807,8 +807,10 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool, balloon
     }
     let mut without = 0;
     // Balloons keep off the table and the title block.
-    let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
-    keep_off.append(&mut tables);
+    let mut keep_off = {
+        let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
+        layout::table_boxes(&src, dwg.d.sheet())
+    };
     keep_off.extend(block_box(&sheet));
     keep_off.extend(sheet.format.iter().flatten().filter(|_| sheet.title.shown).filter_map(|i| if let Kind::Picture { size, .. } = &i.kind { Some((i.pos, i.pos + *size)) } else { None }));
     // And off the other views.
@@ -1014,6 +1016,8 @@ fn balloon_button(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     let without = add_bodies(dwg, cad, with_table, true, false);
     if without > 0 {
         cad.set_status(format!("{without} balloons have no room: use a larger sheet or a larger view."));
+    } else if let Some(t) = super::split::too_long(dwg, cad).filter(|_| with_table) {
+        cad.set_status(t);
     }
 }
 
@@ -1101,7 +1105,7 @@ pub(super) fn add_model_items(dwg: &mut Dwg, cad: &mut Cad) {
             }
         }
         for (view, pos, kind) in &new[before..] {
-            sheet.items.push(Item { id: 0, view: Some(*view), pos: *pos, kind: kind.clone() });
+            sheet.items.push(Item { part: None, id: 0, view: Some(*view), pos: *pos, kind: kind.clone() });
         }
     }
     cad.set_status(format!("{} dimension(s) added.", new.len()));
@@ -1116,8 +1120,8 @@ pub(super) fn add(dwg: &mut Dwg, view: Option<u32>, pos: DVec2, kind: Kind) {
     let format = dwg.format;
     let s = dwg.d.sheet_mut();
     match &mut s.format {
-        Some(f) if format => f.push(Item { id, view: None, pos, kind }),
-        _ => s.items.push(Item { id, view, pos, kind }),
+        Some(f) if format => f.push(Item { part: None, id, view: None, pos, kind }),
+        _ => s.items.push(Item { part: None, id, view, pos, kind }),
     }
     dwg.sel = vec![Owner::Item(id)];
 }
@@ -1468,6 +1472,12 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
     }
     if i.kind == Kind::RevisionTable {
         revisions(ui, dwg.d.sheet_mut());
+    }
+    if is_table(&i.kind) {
+        super::split::properties(ui, dwg, cad, id);
+        if dwg.d.sheet().item(id).is_some() && ui.button("Delete").clicked() {
+            delete(dwg);
+        }
         return;
     }
     let Some(i) = dwg.d.sheet_mut().item_mut(id) else { return };
@@ -1578,15 +1588,12 @@ fn item_properties(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, id: u32) {
             ui.checkbox(around, "All around");
             ui.checkbox(field, "Field weld");
         }),
-        Kind::HoleTable { .. } => {
-            ui.label("Hole Table");
-        }
         Kind::Line { style, .. } => group_opt(ui, "Line", |ui| {
             for s in LineStyle::ALL {
                 ui.radio_value(style, s, s.label());
             }
         }),
-        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Table { .. } | Kind::Picture { .. } => {}
+        Kind::Projection | Kind::CenterMark { .. } | Kind::Centerline { .. } | Kind::ModelDim { .. } | Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Table { .. } | Kind::Picture { .. } => {}
     }
     ui.add_space(4.0);
     if ui.button("Delete").clicked() {
@@ -2047,8 +2054,17 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
         let id = egui::Id::new("dwg_comment_at");
         if let (true, Some(q), Some(p)) = (resp.secondary_clicked(), at, ui.ctx().pointer_latest_pos()) {
             ui.ctx().data_mut(|d| d.insert_temp(id, (q, p)));
+            // A table is chosen by it, for its own commands.
+            let laid = dwg.laid(cad, kernel);
+            if let Some(o @ Owner::Item(t)) = hit(&laid, q, 6.0 / dwg.zoom).filter(|o| !dwg.sel.contains(o)) {
+                if dwg.d.sheet().item(t).is_some_and(|i| is_table(&i.kind)) {
+                    dwg.sel = vec![o];
+                }
+            }
         }
         resp.context_menu(|ui| {
+            let q = ui.ctx().data(|d| d.get_temp::<(DVec2, Pos2)>(id)).map(|x| x.0);
+            super::split::menu(ui, dwg, cad, q);
             super::format::menu_item(ui, dwg);
             if crate::ui::can_comment() && crate::icons::menu_item(ui, "Add Comment for AI...").clicked() {
                 if let Some((q, p)) = ui.ctx().data(|d| d.get_temp::<(DVec2, Pos2)>(id)) {
@@ -2172,7 +2188,7 @@ fn item_place(dwg: &Dwg, id: u32) -> Option<DVec2> {
     })
 }
 
-fn is_table(k: &Kind) -> bool {
+pub(super) fn is_table(k: &Kind) -> bool {
     matches!(k, Kind::HoleTable { .. } | Kind::RevisionTable | Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList | Kind::Table { .. })
 }
 
@@ -2779,7 +2795,7 @@ fn preview(p: &egui::Painter, dwg: &Dwg, cad: &Cad, at: Option<DVec2>, px: &dyn 
     if let Some((view, pos, kind)) = coming {
         let mut laid = layout::Laid::default();
         let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
-        layout::item(&src, sheet, &Item { id: u32::MAX, view: Some(view), pos, kind }, &mut laid);
+        layout::item(&src, sheet, &Item { part: None, id: u32::MAX, view: Some(view), pos, kind }, &mut laid);
         for (_, prim) in &laid.prims {
             draw(p, prim, px, dwg.zoom, Some(blue.color));
         }
