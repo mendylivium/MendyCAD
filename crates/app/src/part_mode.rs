@@ -475,6 +475,10 @@ pub fn shortcuts(mut cad: ResMut<Cad>, keys: Res<ButtonInput<KeyCode>>, layout: 
         crate::view_selector::close(&mut cad);
         return;
     }
+    if keys.just_pressed(KeyCode::Escape) && crate::assembly::showing_hidden(&cad) {
+        crate::assembly::exit_show_hidden(&mut cad);
+        return;
+    }
     // An open assembly command sees to its own.
     // The 3D sketch: Esc ends a chain or picks Select; Exit Sketch closes it.
     if keys.just_pressed(KeyCode::Escape) && !cad.asm.as_ref().is_some_and(|a| a.busy()) && cad.sketch.is_none() && !crate::sketch3d::active(&cad) {

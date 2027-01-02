@@ -1613,6 +1613,16 @@ mod tests {
         let ports = |ai: &Ai| ai.0.doc.ports.iter().map(|p| (p.name.clone(), p.at.map(|x| x.round() as i32), p.direction[2].round(), p.size.clone(), p.kind.clone(), p.depth)).collect::<Vec<_>>();
         let one = |name: &str, z: i32, out: f64| (name.to_string(), [0, 0, z], out, "d63".to_string(), "socket".to_string(), 30.0);
         assert_eq!(ports(&ai), [one("Inlet", 100, 1.0), one("Inlet 2", 0, -1.0)]);
+        // The same by the edge of its mouth, and by that of the other one.
+        for (z, out) in [(100, 1.0), (0, -1.0)] {
+            ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Edge": [31.6, 0, z] } } } }, "name": "Mouth" }));
+            assert_eq!(ports(&ai)[2..], [one("Mouth", z, out)]);
+            ai.ok("undo", json!({}));
+        }
+        // Its outside is no socket, and what goes right through is a pipe's.
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Edge": [40, 0, 100] } } } }, "name": "Outside" }));
+        assert_eq!(ports(&ai)[2].4, "pipe");
+        ai.ok("undo", json!({}));
         // A name of its own, and it goes with the feature.
         ai.ok("rename_feature", json!({ "name": "Inlet", "new_name": "A" }));
         assert_eq!(ports(&ai), [one("A", 100, 1.0), one("A 2", 0, -1.0)]);
@@ -1624,6 +1634,30 @@ mod tests {
         assert_eq!(ai.0.doc.ports.len(), 3);
         ai.ok("delete_feature", json!({ "name": "A" }));
         assert_eq!(ai.0.doc.ports.len(), 1);
+
+        // A cap, a stepped rod, and a tube: one of them takes a pipe.
+        for (cuts, edge, kind) in [
+            (&[(32.2, 20, 40)][..], [16.1, 0.0, 40.0], "socket"),
+            (&[(32.2, 20, 40), (28.0, 5, 15)][..], [16.1, 0.0, 40.0], "socket"),
+            (&[(32.2, 0, 40)][..], [16.1, 0.0, 40.0], "pipe"),
+            (&[][..], [20.0, 0.0, 40.0], "pipe"),
+            (&[][..], [10.0, 0.0, 60.0], "pipe"),
+        ] {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 40, "height": 40 }));
+            if cuts.is_empty() {
+                ai.ok("cylinder", json!({ "base": [0, 0, 40], "diameter": 20, "height": 20 }));
+            }
+            for (d, z, h) in cuts {
+                ai.ok("cylinder", json!({ "base": [0, 0, z], "diameter": d, "height": h, "cut": true }));
+            }
+            ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Edge": edge } } } } }));
+            let p = &ai.0.doc.ports[0];
+            assert_eq!(p.kind, kind, "{cuts:?} {edge:?}");
+            if kind == "socket" {
+                assert_eq!((p.size.as_str(), p.depth, p.direction[2].round()), ("d32", 20.0, 1.0), "{cuts:?}");
+            }
+        }
 
         // The end of a pipe: its edge moves when the pipe is made longer.
         ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));

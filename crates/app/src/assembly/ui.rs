@@ -22,7 +22,7 @@ fn insert(cad: &mut Cad) {
     platform::open(platform::Pick::Component);
 }
 
-fn show_hidden(cad: &mut Cad) {
+fn show_all(cad: &mut Cad) {
     if cad.asm.as_ref().is_some_and(|a| a.a.comps.iter().any(|c| c.hidden)) {
         act(cad, 0, Do::ShowAll);
     }
@@ -135,6 +135,9 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     ui.separator();
                     if item(ui, "Show Hidden Components") {
                         show_hidden(cad);
+                    }
+                    if item(ui, "Show All Components") {
+                        show_all(cad);
                     }
                     if item(ui, "Exploded View") {
                         toggle_explode(cad);
@@ -337,7 +340,8 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                         if on[i] { cancel(cad) } else { super::start_move(cad, i == 1) }
                     }
                     ui.separator();
-                    if b(ui, Icon::Eye, "Show\nHidden", false, "Shows all hidden components.") {
+                    let unhiding = super::showing_hidden(cad);
+                    if b(ui, Icon::Eye, "Show\nHidden", unhiding, "Shows only the hidden components: click those to show again.") {
                         show_hidden(cad);
                     }
                     if b(ui, Icon::Explode, "Exploded\nView", exploded, "Moves the components apart to look at them.") {
@@ -1890,6 +1894,10 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
             if crate::icons::menu_item(ui, "Show Hidden Components").clicked() {
                 close = true;
                 show_hidden(cad);
+            }
+            if crate::icons::menu_item(ui, "Show All Components").clicked() {
+                close = true;
+                show_all(cad);
             }
             if crate::icons::menu_item(ui, "Zoom to Fit").clicked() {
                 close = true;

@@ -480,6 +480,9 @@ pub struct Asm {
     /// As it was, and whether it was saved, while a plugin's feature is
     /// open to be made or edited.
     pub outside: Option<(Held, bool)>,
+    /// Show Hidden Components: only the hidden ones are in the picture, and
+    /// a click on one shows it.
+    unhiding: bool,
 }
 
 /// An assembly and its history, while a plugin changes it.
@@ -529,7 +532,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), layout: None, sketch_tab: false, menu_sketch: None, naming_sketch: None, turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, new_group: None, replace: None, pack: None, outside: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), layout: None, sketch_tab: false, menu_sketch: None, naming_sketch: None, turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, new_group: None, replace: None, pack: None, outside: None, unhiding: false }
     }
 
     /// The mates that hold a component to another, or to the assembly.
@@ -1815,7 +1818,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         body += out.bodies.len();
         cad.tint.extend(shape.tints(asm.motion.looks.get(&c.id)));
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
-        cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
+        cad.hidden.extend(std::iter::repeat_n(c.hidden != asm.unhiding, out.bodies.len()));
         cad.see_through.extend(std::iter::repeat_n(c.transparent, out.bodies.len()));
         let label = Label { part: c.part, comp: c.id, name: asm.a.comp_name(c.id), material: None };
         match asm.flexed(c.id) {
@@ -2420,6 +2423,53 @@ pub fn isolate(cad: &mut Cad, comps: &[u32]) {
             asm.a.isolated.get_or_insert(before);
         }
     });
+}
+
+/// Show Hidden Components: the hidden ones are shown instead of the others,
+/// to click those that are to be shown again, until [`exit_show_hidden`].
+pub fn show_hidden(cad: &mut Cad) {
+    if cad.asm.as_ref().is_some_and(|a| a.unhiding) {
+        exit_show_hidden(cad);
+        return;
+    }
+    if !cad.asm.as_ref().is_some_and(|a| a.a.comps.iter().any(|c| c.hidden && !c.suppressed)) {
+        cad.set_status("There are no hidden components.");
+        return;
+    }
+    cancel(cad);
+    with(cad, |asm, cad| {
+        motion::stop(asm);
+        asm.unhiding = true;
+        cad.hover = None;
+        cad.eval.measure = false;
+        cad.set_status("Click the components to show. Then Exit Show-Hidden, or Esc.");
+    });
+}
+
+/// Is that going on?
+pub fn showing_hidden(cad: &Cad) -> bool {
+    cad.in_assembly() && cad.asm.as_ref().is_some_and(|a| a.unhiding)
+}
+
+/// Back to the components that are shown, with those clicked meanwhile.
+pub fn exit_show_hidden(cad: &mut Cad) {
+    if let Some(asm) = cad.asm.as_mut().filter(|a| a.unhiding) {
+        asm.unhiding = false;
+        cad.hover = None;
+        cad.needs_rebuild = true;
+        cad.set_status("");
+    }
+}
+
+/// It ends by itself when something else begins, or none is hidden any more.
+fn end_show_hidden(cad: &mut Cad) {
+    let Some(asm) = cad.asm.as_ref().filter(|a| a.unhiding) else { return };
+    let none = !asm.a.comps.iter().any(|c| c.hidden && !c.suppressed);
+    if none || asm.busy() || asm.in_motion() || asm.editing.is_some() || cad.in_drawing || cad.eval.measure || cad.sketch.is_some() || cad.pm.is_some() {
+        let said = cad.status.clone();
+        exit_show_hidden(cad);
+        cad.set_status(if none { "All components are shown.".into() } else { said });
+    }
 }
 
 /// Exit Isolate: what was shown before is shown again.

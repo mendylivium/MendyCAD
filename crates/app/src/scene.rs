@@ -1644,9 +1644,10 @@ fn draw_rubber_band(cad: &Cad, s: &crate::state::SketchSession, vi: &ViewInfo, o
     if let (SketchTool::Fillet | SketchTool::Chamfer, Some(sk)) = (s.tool, cad.doc.sketch(s.feature)) {
         let mut copy = sk.clone();
         let n = copy.entities.len();
-        for (a, b) in &s.ts.corners {
+        let mut first = None;
+        for c in &s.ts.corners {
             let before = copy.clone();
-            if crate::sketch_mode::corner(cad, &mut copy, s.tool, *a, *b).is_err() {
+            if crate::sketch_mode::corner(cad, &mut copy, s.tool, *c, &mut first).is_err() {
                 copy = before;
             }
         }

@@ -15,7 +15,7 @@ const mac = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 
         <p class="mt-5 max-w-[46ch] text-lg leading-relaxed">
           Mendy CAD is a parametric 3D CAD program for Windows, Linux, macOS and the browser. Parts, assemblies, drawings, motion studies and renders stay tied to their dimensions, so any of them can change later.
         </p>
-        <div class="mt-7 flex flex-wrap gap-3">
+        <div class="mt-7 grid gap-3 sm:max-w-[30rem] sm:grid-cols-2 lg:max-w-[22rem] lg:grid-cols-1 xl:max-w-[30rem] xl:grid-cols-2">
           <a :href="WINDOWS" class="btn btn-lg" :class="linux || mac ? 'btn-outline' : 'btn-primary order-first'">Download for Windows</a>
           <a :href="LINUX" class="btn btn-lg" :class="linux ? 'btn-primary order-first' : 'btn-outline'">Download for Linux</a>
           <a :href="MAC" class="btn btn-lg" :class="mac ? 'btn-primary order-first' : 'btn-outline'">Download for macOS</a>

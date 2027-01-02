@@ -78,5 +78,5 @@ import SiteHeader from './components/SiteHeader.vue'
       </div>
     </section>
   </main>
-  <SiteFooter />
+  <SiteFooter :home="false" />
 </template>

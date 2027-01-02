@@ -8,6 +8,7 @@ export const MAC = `${LATEST}/download/mendy-cad-macos.dmg`
 export const WEB_APP = '/app/'
 export const DISCORD = 'https://discord.gg/XekzHcygUK'
 export const KOFI = 'https://ko-fi.com/mendyliv'
+export const EMAIL = 'contact@mendyfi.site'
 export const VERSION = __VERSION__
 
 export const PLUGINS = 'https://github.com/mendylivium/mendycad-plugins'

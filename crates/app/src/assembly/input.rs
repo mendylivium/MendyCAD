@@ -21,6 +21,7 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
             None => cad.moving = None,
         }
     }
+    super::end_show_hidden(&mut cad);
     // Measuring selects as in a part (see `part_input`).
     if !cad.in_assembly() || cad.eval.measure || cad.in_drawing || cad.home {
         return;
@@ -40,7 +41,29 @@ pub fn assembly_input(mut cad: ResMut<Cad>, vi: Res<ViewInfo>, buttons: Res<Butt
     }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let additive = ctrl || keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if super::showing_hidden(&cad) {
+        if let Some(c) = with(&mut cad, |asm, cad| unhide(asm, cad, &vi, &buttons, cur)).flatten() {
+            super::change(&mut cad, |asm| asm.a.comps.iter_mut().filter(|x| x.id == c).for_each(|x| x.hidden = false));
+        }
+        return;
+    }
     with(&mut cad, |asm, cad| step(asm, cad, &vi, &buttons, cur, ctrl, additive));
+}
+
+/// While only the hidden components are shown: the one clicked is shown
+/// again, and so leaves the picture.
+fn unhide(asm: &Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<MouseButton>, cur: Vec2) -> Option<u32> {
+    cad.hover = None;
+    if !vi.over_viewport || cad.needs_rebuild || buttons.pressed(MouseButton::Middle) {
+        return None;
+    }
+    let click = buttons.just_pressed(MouseButton::Left);
+    if !click && cad.pick_index.wait(&cad.out, cad.out_version, cur) {
+        return None;
+    }
+    let comp = asm.comp_of(&Sel::Face(crate::view::pick_face(cad, vi, cur)?.0))?;
+    cad.hover = Some(Sel::Comp(comp));
+    click.then_some(comp)
 }
 
 fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<MouseButton>, cur: Vec2, ctrl: bool, additive: bool) {

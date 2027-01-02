@@ -401,6 +401,17 @@ impl Rig {
     r.key(KeyCode::Enter);
     assert_eq!(r.sk().live_entities().filter(|e| matches!(e.1.kind, EntityKind::Arc { .. })).count(), 2);
     assert_eq!(r.cad().sketch.as_ref().unwrap().tool, SketchTool::Select);
+    // One radius for both, which they follow.
+    let radii: Vec<usize> = r.sk().live_constraints().filter(|c| matches!(c.1.kind, Constraint::Radius { .. })).map(|c| c.0).collect();
+    assert_eq!(radii.len(), 1);
+    assert_eq!(r.sk().live_constraints().filter(|c| matches!(c.1.kind, Constraint::Equal(..))).count(), 1);
+    let mut s = r.sk().clone();
+    s.constraints[radii[0]].kind.set_display_value(3.);
+    s.solve();
+    assert!(s.report.bad_constraints.is_empty() && s.report.repeated.is_empty());
+    for (e, k) in s.live_entities() {
+        assert!(!matches!(k.kind, EntityKind::Arc { .. }) || (s.radius(e).unwrap() - 3.).abs() < 1e-6);
+    }
     r.extrude();
     r.vol(10. * (600. - 2. * (4. - PI) * 4.));
 }
@@ -898,6 +909,10 @@ impl Rig {
         let before = count(&mut r);
         r.key(KeyCode::Enter);
         assert_eq!(count(&mut r), before + 4, "{tool:?}");
+        if round {
+            let radii = r.sk().live_constraints().filter(|c| matches!(c.1.kind, Constraint::Radius { .. })).count();
+            assert_eq!(radii, 1, "one dimension for the four");
+        }
         // The contour selected before the tool: the same.
         r.tool(SketchTool::Select);
         r.click(9., 3., 10.);
@@ -3989,6 +4004,76 @@ fn isolate_components_and_exit() {
     assert!(r.cad().is_isolated());
     crate::assembly::place(r.cad(), ids[0], None, None, None, Some(false), None);
     assert!(!r.cad().is_isolated());
+}
+
+/// Issue #96: of the hidden components, those that are clicked are shown.
+#[test]
+fn show_hidden_components_one_by_one() {
+    use crate::assembly::{exit_show_hidden, place, show_hidden, showing_hidden};
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    for _ in 0..3 {
+        r.insert_block();
+    }
+    let ids: Vec<u32> = r.cad().asm.as_ref().unwrap().a.comps.iter().map(|c| c.id).collect();
+    for (k, id) in ids.iter().enumerate() {
+        place(r.cad(), *id, Some(DVec3::new(100.0 * k as f64, 0.0, 0.0)), None, None, None, None);
+    }
+    r.frame();
+    let hidden = |r: &mut Rig| r.cad().asm.as_ref().unwrap().a.comps.iter().map(|c| c.hidden).collect::<Vec<_>>();
+    let on = |r: &mut Rig, k: usize| {
+        let b = r.cad().out.bodies[k].center;
+        r.at(b);
+        r.0.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        r.frame();
+        r.0.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        r.frame();
+    };
+    // None is hidden: it does not begin.
+    show_hidden(r.cad());
+    assert!(!showing_hidden(r.cad()));
+    for id in &ids[1..] {
+        place(r.cad(), *id, None, None, None, Some(true), None);
+    }
+    r.frame();
+    assert_eq!(r.cad().hidden, [false, true, true]);
+    let undos = r.cad().asm.as_ref().unwrap().undo_len();
+    show_hidden(r.cad());
+    r.frame();
+    // The other way round in the picture; the assembly is as it was.
+    assert_eq!((r.cad().hidden.clone(), hidden(&mut r)), (vec![true, false, false], vec![false, true, true]));
+    // A click on what is not in the picture does nothing.
+    on(&mut r, 0);
+    assert_eq!(hidden(&mut r), [false, true, true]);
+    on(&mut r, 1);
+    assert_eq!(hidden(&mut r), [false, false, true]);
+    assert!(showing_hidden(r.cad()) && r.cad().hidden == [true, true, false] && r.cad().selection.is_empty());
+    assert_eq!(r.cad().asm.as_ref().unwrap().undo_len(), undos + 1);
+    exit_show_hidden(r.cad());
+    r.frame();
+    assert!(!showing_hidden(r.cad()) && r.cad().hidden == [false, false, true]);
+    r.cad().undo();
+    r.frame();
+    assert_eq!(r.cad().hidden, [false, true, true]);
+    // The last one shown: over. Another command: over, too.
+    show_hidden(r.cad());
+    r.frame();
+    on(&mut r, 1);
+    on(&mut r, 2);
+    r.frame();
+    assert!(!showing_hidden(r.cad()) && r.cad().hidden == [false, false, false]);
+    place(r.cad(), ids[2], None, None, None, Some(true), None);
+    show_hidden(r.cad());
+    r.frame();
+    r.cad().in_drawing = true;
+    r.frame();
+    assert!(!showing_hidden(r.cad()));
+    r.cad().in_drawing = false;
+    show_hidden(r.cad());
+    exit_show_hidden(r.cad());
+    r.frame();
+    assert!(r.cad().hidden == [false, false, true]);
 }
 
 /// The side panel folded away comes back for a command, and only for it.

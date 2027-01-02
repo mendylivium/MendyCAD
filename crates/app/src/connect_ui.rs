@@ -52,6 +52,42 @@ pub fn at(cad: &Cad, s: &Sel) -> Option<ConnectAt> {
     picked(cad, &at).map(|_| at)
 }
 
+/// Is this round edge where a pipe goes in? It is the mouth of a hole that
+/// has a step or a bottom further in, which the pipe comes against. The bore
+/// of a pipe goes right through, or on into a bend.
+fn mouth(cad: &Cad, p: &Place) -> bool {
+    let Some(long) = p.length else { return false };
+    let inner = p.at - p.out * long;
+    let edges = |f: &mendy_kernel::FaceInfo| f.edges.iter().filter_map(|e| cad.out.edges.get(*e)).collect::<Vec<_>>();
+    // How far a point is from the axis, and how deep behind that end.
+    let off = |q: DVec3| (q - inner).cross(p.out).length();
+    let deep = |q: DVec3| (inner - q).dot(p.out);
+    let near = 2e-3 * p.radius.max(1.0);
+    cad.out.faces.iter().any(|f| {
+        // What it comes against looks to the mouth. (The far end of a solid
+        // rod looks away, and a shoulder round one is wider than it.)
+        if !(f.planar && f.normal.dot(p.out) > 0.999 || f.cone) {
+            return false;
+        }
+        let all = edges(f);
+        let rim = all.iter().any(|e| e.fine.iter().all(|q| (off(*q) - p.radius).abs() < near && deep(*q).abs() < near));
+        if !rim || all.iter().flat_map(|e| &e.fine).any(|q| off(*q) > p.radius + near) {
+            return false;
+        }
+        if f.planar {
+            return true;
+        }
+        // Beveled, as a drill leaves it: as steep as that at least (reducers
+        // that are welded on are not), and in a face that is open there.
+        let (r, d) = all.iter().flat_map(|e| &e.fine).map(|q| (off(*q), deep(*q))).fold((p.radius, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+        let steep = if d > near { p.radius - r >= 0.9 * d } else { false };
+        steep && cad.out.faces.iter().any(|m| m.planar && m.normal.dot(p.out) > 0.999 && (m.center - p.at).dot(p.out).abs() < near && {
+            let all = edges(m);
+            all.iter().any(|e| e.fine.iter().all(|q| (off(*q) - p.radius).abs() < near)) && all.iter().flat_map(|e| &e.fine).any(|q| off(*q) > p.radius + near)
+        })
+    })
+}
+
 /// Propose what it is, its size and its depth, from the model round it.
 pub fn suggest(cad: &Cad, c: &mut Connect, kind: bool, size: bool, depth: bool) {
     let Some(pick) = c.at.as_ref().and_then(|a| picked(cad, a)) else { return };
@@ -62,6 +98,7 @@ pub fn suggest(cad: &Cad, c: &mut Connect, kind: bool, size: bool, depth: bool) 
         c.kind = match pick {
             _ if bolts.is_some() => ConnectKind::Flange,
             Pick::Round { .. } => ConnectKind::Socket,
+            Pick::Ring(_) if mouth(cad, &p) => ConnectKind::Socket,
             _ => ConnectKind::Pipe,
         };
     }

@@ -6204,11 +6204,12 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     });
 }
 
-/// While something is isolated: the way out, at the upper right of the view
+/// While something is isolated, or the hidden components are shown: the way out, at the upper right of the view
 /// (under the confirmation corner when that is there).
 fn isolate_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     let busy = cad.in_assembly() && cad.asm.as_ref().is_some_and(|a| a.busy());
-    if cad.home || cad.in_drawing || busy || !cad.is_isolated() {
+    let hidden = crate::assembly::showing_hidden(cad);
+    if cad.home || cad.in_drawing || busy || !(hidden || cad.is_isolated()) {
         return;
     }
     let corner = cad.sketch.is_some() || cad.pm.is_some() || cad.asm.as_ref().is_some_and(|a| a.way_back().is_some());
@@ -6216,10 +6217,11 @@ fn isolate_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
     let low = corner || vp.width() < 620.0;
     let at = pos2(vp.right() - 8.0, vp.top() + if low { 46.0 } else { 6.0 });
     egui::Area::new("exit_isolate".into()).pivot(Align2::RIGHT_TOP).fixed_pos(at).order(egui::Order::Background).show(ctx, |ui| {
-        let text = egui::RichText::new("Exit Isolate").color(Color32::from_rgb(40, 44, 52));
+        let (name, tip) = if hidden { ("Exit Show-Hidden", "Back to the components that are shown, with those you clicked") } else { ("Exit Isolate", "Show again what was shown before Isolate") };
+        let text = egui::RichText::new(name).color(Color32::from_rgb(40, 44, 52));
         let b = egui::Button::new(text).fill(Color32::from_rgba_unmultiplied(250, 250, 252, 235)).stroke(Stroke::new(1.0, Color32::from_rgb(200, 204, 210))).corner_radius(4).min_size(vec2(0.0, 28.0));
-        if ui.add(b).on_hover_text("Show again what was shown before Isolate").clicked() {
-            cad.exit_isolate();
+        if ui.add(b).on_hover_text(tip).clicked() {
+            if hidden { crate::assembly::exit_show_hidden(cad) } else { cad.exit_isolate() }
         }
     });
 }

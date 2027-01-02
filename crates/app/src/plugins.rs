@@ -3555,6 +3555,52 @@ mod tests {
         assert!(serde_json::from_value::<DVec3>(f["at"][0]["point"].clone()).unwrap().distance(DVec3::from_array(port.at)) < 1e-6);
     }
 
+    /// Issue #89: bolts, nuts and washers each as a part, in every size, and
+    /// those of the user's choice.
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn routing_from_its_folder_with_bolts() {
+        use serde_json::json;
+        let Ok(dir) = std::env::var("MENDY_ROUTING") else { return };
+        let r = read_folder(Path::new(&dir)).0.into_iter().find(|p| p.manifest.name == "Routing").unwrap();
+        have(&r);
+        let c = r.manifest.commands.iter().find(|c| c.id == "route").unwrap().clone();
+        let pvc = |d: &str| json!({"standard": "PVC-U, PN16", "glued_size": d});
+        for (size, bolts, d, n) in [
+            (json!({"size": "DN15 (1/2 in)"}), "Bolts M12 x 55, 4 pcs, A2-70", 12.0, 4),
+            (json!({"size": "DN50 (2 in)"}), "Bolts M16 x 65, 4 pcs, A2-70", 16.0, 4),
+            (json!({"size": "DN50 (2 in)", "flanged_type": "Slip-on", "bolt_size": "M12", "bolt_length": "80 mm"}), "Bolts M12 x 80, 4 pcs, A2-70", 12.0, 4),
+            (json!({"size": "DN200 (8 in)"}), "Bolts M20 x 90, 12 pcs, A2-70", 20.0, 12),
+            (json!({"size": "DN50 (2 in)", "standard": "ASME Sch 40"}), "Bolts 5/8 in x 2 3/4 in, 4 pcs, A2-70", 15.875, 4),
+            (pvc("d32"), "", 12.0, 4),
+            (pvc("d63"), "Bolts M16 x 90, 4 pcs, A2-70", 16.0, 4),
+            (pvc("d110"), "", 16.0, 8),
+        ] {
+            let (mut cad, mut k) = (Cad { home: false, ..Cad::default() }, KernelRes(mendy_kernel::Kernel::new(), Default::default()));
+            crate::assembly::start_new(&mut cad);
+            let mut args = json!({"points": [[0, 0, 0], [2000, 0, 0]], "auto": false, "flanged": [[1000, 0, 0]], "bolt_rows": "Bolts, nuts and washers", "bolt_material": "Stainless steel A2-70"});
+            args.as_object_mut().unwrap().extend(size.as_object().unwrap().clone());
+            let said = tools::run(&mut cad, &mut k.0, &r, &c, &args).unwrap_or_else(|e| panic!("{size}: {e}"));
+            assert!(said.get("isError").is_none(), "{size}: {said}");
+            let built = |start: &str| {
+                let p = cad.asm.as_ref().unwrap().a.parts.iter().find(|p| p.doc.name.starts_with(start)).unwrap_or_else(|| panic!("{size} {start}"));
+                let out = mendy_kernel::Kernel::new().rebuild(&p.doc, None);
+                assert!(out.errors.is_empty(), "{size} {start}: {:?}", out.errors);
+                (p.doc.name.clone(), out.solid_count, out.volume)
+            };
+            let (name, count, _) = built("Bolts ");
+            assert!((bolts.is_empty() || name == bolts) && count == n, "{name} {count}");
+            // Each has its hole.
+            let one = (0.75f64.sqrt() * (1.5f64 * d).powi(2) - std::f64::consts::PI * d * d / 4.0) * 0.9 * d;
+            let (name, count, volume) = built("Nuts ");
+            assert!(count == n && (volume / n as f64 - one).abs() < 0.01 * one, "{name}: {count}, {volume} for {one}");
+            let (name, count, volume) = built("Washers ");
+            let one = std::f64::consts::PI / 4.0 * d * d * (1.85f64.powi(2) - 1.0) * if d < 12.5 { 2.5 } else { 3.0 };
+            assert!(count == 2 * n && (volume / (2 * n) as f64 - one).abs() < 0.01 * one, "{name}: {count}, {volume} for {one}");
+        }
+    }
+
     /// Issue #65: a route made before there were joints to choose keeps its
     /// couplings when something else of it is changed.
     #[test]

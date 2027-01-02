@@ -667,6 +667,12 @@ pub fn corner_lines(s: &Sketch, p: PointId) -> Option<(EntityId, EntityId)> {
 
 /// Round the corner of two lines (meeting, or extended/trimmed to meet).
 pub fn fillet(s: &mut Sketch, l1: EntityId, l2: EntityId, r: f64) -> Result<EntityId, String> {
+    fillet_like(s, l1, l2, r, None)
+}
+
+/// The same, as large as the arc `like`: it has the radius dimension of
+/// them all, as the corners of one Sketch Fillet belong together.
+pub fn fillet_like(s: &mut Sketch, l1: EntityId, l2: EntityId, r: f64, like: Option<EntityId>) -> Result<EntityId, String> {
     let (Some((a1, b1)), Some((a2, b2))) = (s.line_points(l1), s.line_points(l2)) else { return Err("Select two lines or their corner.".into()) };
     if l1 == l2 || s.entities[l1].converted.is_some() || s.entities[l2].converted.is_some() {
         return Err("Converted entities cannot be filleted.".into());
@@ -702,7 +708,10 @@ pub fn fillet(s: &mut Sketch, l1: EntityId, l2: EntityId, r: f64) -> Result<Enti
     s.add_constraint(Constraint::Tangent(l1, e), DVec2::ZERO);
     s.add_constraint(Constraint::Tangent(l2, e), DVec2::ZERO);
     let mid = x - (d1 + d2).normalize() * r * 0.6;
-    s.add_constraint(Constraint::Radius { e, value: r }, mid);
+    match like {
+        Some(first) => s.add_constraint(Constraint::Equal(first, e), DVec2::ZERO),
+        None => s.add_constraint(Constraint::Radius { e, value: r }, mid),
+    };
     // Keep a virtual sharp when relations, dimensions or other geometry still
     // refer to the corner.
     for (l, p) in [(l1, near1), (l2, near2)] {

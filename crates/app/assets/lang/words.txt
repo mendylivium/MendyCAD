@@ -315,6 +315,8 @@ Mate|Posicionar|Relación de posición|Verknüpfung|Contrainte|配合|合致|У�
 Move Component|Mover componente|Mover componente|Komponente verschieben|Déplacer le composant|移动零部件|構成部品移動|Переместить компонент|Sposta componente|부품 이동
 Rotate Component|Girar componente|Girar componente|Komponente drehen|Faire pivoter le composant|旋转零部件|構成部品回転|Вращать компонент|Ruota componente|부품 회전
 Show Hidden|Mostrar ocultos|Mostrar ocultos|Verborgene anzeigen|Montrer les éléments cachés|显示隐藏|非表示を表示|Показать скрытые|Mostra nascosti|숨은 부품 표시
+Show All Components|Mostrar todos os componentes|Mostrar todos los componentes|Alle Komponenten einblenden|Montrer tous les composants|显示所有零部件|全ての構成部品を表示|Показать все компоненты|Mostra tutti i componenti|모든 부품 표시
+Exit Show-Hidden|Sair de Mostrar ocultos|Salir de Mostrar ocultos|Verborgene anzeigen beenden|Quitter les éléments cachés|退出显示隐藏|非表示の表示を終了|Выйти из показа скрытых|Esci da Mostra nascosti|숨은 부품 표시 종료
 Show Hidden Components|Mostrar componentes ocultos|Mostrar componentes ocultos|Verborgene Komponenten anzeigen|Montrer les composants cachés|显示隐藏的零部件|非表示構成部品を表示|Показать скрытые компоненты|Mostra componenti nascosti|숨은 부품 표시
 Linear Component Pattern|Padrão linear de componentes|Matriz lineal de componentes|Lineares Komponentenmuster|Répétition linéaire de composants|线性零部件阵列|構成部品直線パターン|Линейный массив компонентов|Ripetizione lineare componenti|선형 부품 패턴
 Circular Component Pattern|Padrão circular de componentes|Matriz circular de componentes|Kreisförmiges Komponentenmuster|Répétition circulaire de composants|圆周零部件阵列|構成部品円形パターン|Круговой массив компонентов|Ripetizione circolare componenti|원형 부품 패턴

@@ -1981,10 +1981,11 @@ pub fn apply_offset(cad: &mut Cad) {
     });
 }
 
-/// Round or bevel one corner.
-pub fn corner(cad: &Cad, s: &mut Sketch, tool: SketchTool, a: usize, b: usize) -> Result<(), String> {
+/// Round or bevel one corner. `first` is the arc of the first one that was
+/// rounded by the same command: it has the dimension, the others equal it.
+pub fn corner(cad: &Cad, s: &mut Sketch, tool: SketchTool, (a, b): (usize, usize), first: &mut Option<usize>) -> Result<(), String> {
     match (tool, cad.chamfer_kind) {
-        (SketchTool::Fillet, _) => sketch_ops::fillet(s, a, b, cad.fillet_radius),
+        (SketchTool::Fillet, _) => sketch_ops::fillet_like(s, a, b, cad.fillet_radius, *first).inspect(|e| *first = first.or(Some(*e))),
         (_, 1) => sketch_ops::chamfer_angle(s, a, b, cad.chamfer_dist, cad.chamfer_angle),
         (_, 2) => sketch_ops::chamfer_with(s, a, b, cad.chamfer_dist, cad.chamfer_dist2),
         _ => sketch_ops::chamfer(s, a, b, cad.chamfer_dist),
@@ -2000,8 +2001,9 @@ fn apply_corners(cad: &mut Cad) {
         return;
     }
     let Some(mut next) = cad.active_sketch().cloned() else { return };
-    for (a, b) in &list {
-        if let Err(e) = corner(cad, &mut next, tool, *a, *b) {
+    let mut first = None;
+    for c in &list {
+        if let Err(e) = corner(cad, &mut next, tool, *c, &mut first) {
             cad.set_status(e);
             return;
         }
