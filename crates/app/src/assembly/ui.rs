@@ -144,6 +144,9 @@ pub fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut 
                     if item(ui, "Mate...") {
                         start_mate(cad, None);
                     }
+                    if item(ui, "Sketch") {
+                        super::layout::sketch(cad);
+                    }
                     if item(ui, "Hardware...") {
                         crate::hardware::open(cad, false);
                     }
@@ -264,6 +267,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
     let evaluate = cad.asm.as_ref().is_some_and(|a| a.evaluate);
     let render = cad.asm.as_ref().is_some_and(|a| a.render_tools);
     let studies = cad.asm.as_ref().is_some_and(|a| a.simulation);
+    let sketch = cad.asm.as_ref().is_some_and(|a| a.sketch_tab);
     let (mate, exploded) = cad.asm.as_ref().map_or((false, false), |a| (matches!(&a.pm, Some(Pm { draft: Draft::Mate(_), .. })), a.explode_open));
     let open_pattern = cad.asm.as_ref().and_then(|a| match &a.pm {
         Some(Pm { draft: Draft::Pattern(d), .. }) => Some(Repeat::of(&d.p)),
@@ -292,6 +296,9 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                     return;
                 } else if render {
                     crate::photo::ribbon(ui, cad, 30.0);
+                    return;
+                } else if sketch {
+                    crate::ui::ribbon_tab(ui, cad, crate::state::CmTab::Sketch);
                     return;
                 }
                 if let Some(t) = &plugin_tab {
@@ -379,7 +386,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let ours = plugin_tab.is_none();
-            let tabs = [("Assembly", !evaluate && !render && !studies), ("Evaluate", evaluate && !render && !studies), ("Simulation", studies), ("Render Tools", render)];
+            let tabs = [("Assembly", !evaluate && !render && !studies && !sketch), ("Sketch", sketch), ("Evaluate", evaluate && !render && !studies && !sketch), ("Simulation", studies), ("Render Tools", render)];
             let all = tabs.map(|(n, on)| (n, on && ours, true)).into_iter().chain(own.iter().map(|n| (n.as_str(), plugin_tab.as_ref() == Some(n), false)));
             for (name, on, built_in) in all {
                 let text = egui::RichText::new(name).size(12.5).color(if on { ACCENT } else { Color32::from_rgb(60, 60, 60) });
@@ -389,6 +396,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
                 } else if r.clicked() {
                     cad.plugin_tab = None;
                     if let Some(a) = &mut cad.asm {
+                        a.sketch_tab = name == "Sketch";
                         a.evaluate = name == "Evaluate";
                         a.render_tools = name == "Render Tools";
                         a.simulation = name == "Simulation";
@@ -475,13 +483,22 @@ enum Row {
     /// A plugin's feature: what the click on its row, or its menu, asks for.
     Plugin(u32, &'static str),
     RenamePlugin(u32, String),
+    /// A sketch of the assembly itself.
+    EditSketch(FeatureId),
+    ShowSketch(FeatureId),
+    RenameSketch(FeatureId, String),
 }
 
-fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
+pub fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
+    // How far each of its own sketches is defined.
+    let sketches: Vec<_> = cad.doc.features.iter().filter(|f| cad.doc.sketch(f.id).is_some()).map(|f| f.id).collect::<Vec<_>>().into_iter().map(|id| (id, crate::ui::definition(cad, id))).collect();
+    let drawing = super::layout::active(cad);
     let Some(mut asm) = cad.asm.take() else { return };
     // F2: a virtual component names its part, others get a name of their own.
     if asm.renaming.is_none() && crate::shortcuts::hit_ui(ui.ctx(), crate::shortcuts::Do::Rename) && let [Sel::Comp(c)] = cad.selection[..] {
         asm.renaming = super::base_name(&asm, c).map(|n| (c, n));
+    } else if !drawing && asm.naming_sketch.is_none() && crate::shortcuts::hit_ui(ui.ctx(), crate::shortcuts::Do::Rename) && let [Sel::Feature(f)] = cad.selection[..] {
+        asm.naming_sketch = cad.doc.get(f).map(|x| (f, x.name.clone()));
     }
     let renaming = asm.renaming.clone();
     let mut renamed: Option<Option<(u32, String)>> = None;
@@ -505,6 +522,45 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
         todo = Some(Row::Pick(Sel::Origin));
     }
     r.context_menu(crate::prefs::origin_menu);
+    // Its own sketches, which lay out where the components go.
+    for (id, state) in sketches {
+        let Some(f) = cad.doc.get(id) else { continue };
+        if let Some((_, text)) = asm.naming_sketch.as_ref().filter(|n| n.0 == id) {
+            let mut text = text.clone();
+            let resp = ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 8.0))
+            });
+            asm.naming_sketch = match crate::ui::rename_field(ui, &resp.inner, &text, u64::from(id.0) | 5 << 40) {
+                Some(true) => {
+                    todo = Some(Row::RenameSketch(id, text));
+                    None
+                }
+                Some(false) => None,
+                None => Some((id, text)),
+            };
+            continue;
+        }
+        let (s, shown) = (Sel::Feature(id), cad.doc.visible(id));
+        let label = state.map_or(f.name.clone(), |m| format!("{m} {}", f.name));
+        let r = row(ui, Icon::Sketch, &label, 14.0, s, !shown, cad.out.errors.contains_key(&id), &mut hover);
+        if r.clicked() {
+            todo = Some(Row::Pick(s));
+        }
+        if r.double_clicked() {
+            todo = Some(Row::EditSketch(id));
+        }
+        if drawing {
+            continue;
+        }
+        r.context_menu(|ui| match sketch_menu(ui, shown) {
+            Some("rename") => asm.naming_sketch = Some((id, f.name.clone())),
+            Some("edit") => todo = Some(Row::EditSketch(id)),
+            Some("show") => todo = Some(Row::ShowSketch(id)),
+            Some(_) => todo = Some(Row::Delete(s)),
+            None => {}
+        });
+    }
     // The components, then the plugins' features with what each made.
     let features: Vec<_> = asm.a.plugin_features.iter().map(|f| (f, asm.a.comps.iter().filter(|c| asm.a.feature_of(c) == Some(f.id)).collect::<Vec<_>>())).collect();
     let loose = asm.a.comps.iter().filter(|c| asm.a.feature_of(c).is_none()).map(|c| (None, Some((c, 22.0))));
@@ -675,16 +731,26 @@ fn tree(ui: &mut egui::Ui, cad: &mut Cad) {
     }
     let busy = asm.pm.is_some();
     cad.asm = Some(asm);
-    if let Some(n) = root {
+    if let Some(n) = root.filter(|_| !drawing) {
         commands::rename_document(cad, &n);
     }
     // The tree points at things in the view; leaving it, it stops.
-    if hover.is_some() || matches!(cad.hover, Some(Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::CompFeature(..) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
+    if hover.is_some() || matches!(cad.hover, Some(Sel::Feature(_) | Sel::Comp(_) | Sel::CompPlane(..) | Sel::CompOrigin(_) | Sel::CompFeature(..) | Sel::Mate(_) | Sel::CompPattern(_) | Sel::Plane(_))) {
         cad.hover = hover;
     }
     if let Some(r) = todo {
         do_row(ui.ctx(), cad, r, busy);
     }
+}
+
+/// The menu of a sketch of the assembly: what is asked for.
+fn sketch_menu(ui: &mut egui::Ui, shown: bool) -> Option<&'static str> {
+    let items = [("Edit Sketch", "edit"), (if shown { "Hide" } else { "Show" }, "show"), ("Rename", "rename"), ("Delete...", "delete")];
+    let hit = items.into_iter().filter(|i| crate::icons::menu_item(ui, i.0).clicked()).map(|i| i.1).last();
+    if hit.is_some() {
+        ui.close();
+    }
+    hit
 }
 
 /// A plugin's feature in the tree, with the plugin's picture.
@@ -761,7 +827,16 @@ fn mate_row(ui: &mut egui::Ui, cad: &Cad, asm: &Asm, m: &mendy_document::assembl
 
 fn do_row(ctx: &egui::Context, cad: &mut Cad, row: Row, busy: bool) {
     let additive = ctx.input(|i| i.modifiers.command || i.modifiers.shift);
+    // While one of its sketches is drawn, the tree is there for its planes.
+    if super::layout::active(cad) {
+        match row {
+            Row::Pick(s @ (Sel::Plane(_) | Sel::Origin)) => crate::ui::tree_click(cad, s, additive),
+            Row::Toggle(_) => {}
+            _ => return,
+        }
+    }
     match row {
+        Row::Pick(Sel::Plane(_) | Sel::Origin) if super::layout::active(cad) => {}
         Row::Pick(s) if busy => {
             with(cad, |asm, cad| pm_pick(asm, cad, s, None));
         }
@@ -788,6 +863,19 @@ fn do_row(ctx: &egui::Context, cad: &mut Cad, row: Row, busy: bool) {
             }
         }),
         Row::Delete(s) => delete(cad, vec![s]),
+        Row::EditSketch(f) => super::layout::edit(cad, f),
+        Row::ShowSketch(f) => super::layout::change_doc(cad, |d| {
+            let shown = d.visible(f);
+            d.set_visible(f, !shown);
+        }),
+        Row::RenameSketch(f, text) => {
+            let text = text.trim().to_string();
+            if !text.is_empty() && cad.doc.features.iter().all(|x| x.name != text) {
+                super::layout::change_doc(cad, |d| {
+                    d.rename_feature(f, &text);
+                });
+            }
+        }
         Row::Rename(c, text) => super::rename(cad, c, &text),
         Row::Plugin(id, what) => match what {
             "toggle" => {
@@ -833,6 +921,9 @@ fn repeat_kind_icon(r: Repeat) -> Icon {
 }
 
 fn short(asm: &Asm, r: &MateRef) -> String {
+    if r.geo.sketch().is_some() {
+        return asm.layout_name(&r.geo);
+    }
     r.comp.map_or("Assembly".into(), |c| asm.a.comp_name(c))
 }
 
@@ -1705,7 +1796,7 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     mates_window(ctx, vp, cad);
     let Some(asm) = &cad.asm else { return };
     let (busy, menu, explode_open) = (asm.busy() || crate::plugins::feature::open(), asm.menu, asm.explode_open);
-    let empty = asm.a.comps.is_empty();
+    let empty = asm.a.comps.is_empty() && asm.a.sketches.is_none();
     if busy {
         let mut choice = None;
         egui::Area::new("asm_confirm".into()).fixed_pos(pos2(vp.right() - 80.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
@@ -1749,6 +1840,8 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     let Some((at, comp)) = menu else { return };
     let mut todo: Option<Do> = None;
     let mut close = false;
+    let own = cad.asm.as_ref().and_then(|a| a.menu_sketch).filter(|f| !busy && cad.doc.sketch(*f).is_some());
+    let mut ask = None;
     let c = comp.and_then(|id| cad.asm.as_ref()?.a.comp(id).cloned());
     let r = egui::Area::new("asm_menu".into()).fixed_pos(pos2(at.x, at.y)).order(egui::Order::Foreground).constrain(true).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -1759,6 +1852,12 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
                 close = true;
                 let on = comp.map(Sel::Comp).into_iter().collect();
                 cad.ai_comment = Some(crate::state::AiComment { on, point: None, sheet: None, text: String::new(), pick: true, at, fresh: true });
+            }
+            if let Some(f) = own {
+                ui.label(egui::RichText::new(cad.feature_name(f)).weak());
+                ask = sketch_menu(ui, cad.doc.visible(f)).map(|w| (f, w));
+                close |= ask.is_some();
+                ui.separator();
             }
             if let Some(c) = &c {
                 ui.label(egui::RichText::new(cad.asm.as_ref().map_or(String::new(), |a| a.a.comp_name(c.id))).weak());
@@ -1808,5 +1907,22 @@ pub fn overlays(ctx: &egui::Context, vp: egui::Rect, cad: &mut Cad) {
     }
     if let (Some(d), Some(c)) = (todo, c) {
         act(cad, c.id, d);
+    }
+    match ask {
+        Some((f, "rename")) => {
+            let name = cad.feature_name(f);
+            if let Some(a) = &mut cad.asm {
+                a.naming_sketch = Some((f, name));
+            }
+        }
+        Some((f, w)) => {
+            let row = match w {
+                "edit" => Row::EditSketch(f),
+                "show" => Row::ShowSketch(f),
+                _ => Row::Delete(Sel::Feature(f)),
+            };
+            do_row(ctx, cad, row, false);
+        }
+        None => {}
     }
 }

@@ -949,6 +949,9 @@ pub struct Cad {
     pub preview_waits: Option<crate::preview::Waiting>,
     /// What is around the part that is edited in its assembly.
     pub ghost: Option<std::sync::Arc<BuildOutput>>,
+    /// The color of each of its triangles, if it is shown as it looks
+    /// (around a sketch of the assembly itself); else it is seen through.
+    pub ghost_tint: std::sync::Arc<Vec<[f32; 4]>>,
     pub ghost_index: crate::view::PickCache,
     /// Edges of `ghost` that a click would take now: lit.
     pub ghost_hot: Vec<usize>,
@@ -1182,6 +1185,7 @@ impl Default for Cad {
             ghost: None,
             ghost_index: Default::default(),
             ghost_hot: vec![],
+            ghost_tint: Default::default(),
             ghost_face: None,
             context_ghost: None,
             save_bodies: None,

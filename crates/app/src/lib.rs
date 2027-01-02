@@ -268,7 +268,7 @@ fn body_color(cad: Res<state::Cad>, q: Query<&MeshMaterial3d<StandardMaterial>, 
     // Analysis colors must not be tinted.
     let plain = !cad.sim.showing() && !cad.cam.showing() && match &cad.eval.section {
         Some(s) => s.colors.is_empty(),
-        None => cad.eval.tri_colors.is_empty() && cad.tint.is_empty(),
+        None => cad.eval.tri_colors.is_empty() && cad.tint.is_empty() && cad.ghost_tint.is_empty(),
     };
     let [r, g, b] = if plain { cad.doc.color } else { [1.0; 3] };
     if let Some(mut m) = mats.get_mut(&h.0) {

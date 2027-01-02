@@ -237,6 +237,10 @@ fn selected_tool_features(cad: &Cad) -> Vec<FeatureId> {
 
 pub fn start_command(cad: &mut Cad, cmd: CadCmd) {
     crate::plugins::feature::leave(cad);
+    if crate::assembly::layout::active(cad) {
+        cad.set_status("This is a sketch of the assembly: features are made in its parts.");
+        return;
+    }
     // One command for every plane; the old offset planes are still edited
     // as they were made.
     let cmd = if cmd == CadCmd::RefPlane { CadCmd::Extra(mendy_document::extra::ExtraKind::PlaneThrough) } else { cmd };
@@ -1028,22 +1032,37 @@ fn follow_drawing(c: &mut Cad, from: &std::path::Path, to: &std::path::Path, nam
     }
 }
 
+/// How such a plane lies.
+pub fn frame_at(center: DVec3, normal: DVec3) -> Frame {
+    let n = normal.normalize();
+    let x = Frame::from_normal(center, n).x;
+    Frame { origin: center, x, y: n.cross(x) }
+}
+
+/// A plane at a place in space, facing the way of `normal`.
+pub fn plane_at(cad: &mut Cad, center: DVec3, normal: DVec3) -> FeatureId {
+    use mendy_document::extra::{Extra, GeoRef, PointRef};
+    let Frame { x, y, .. } = frame_at(center, normal);
+    // Through three points, in this order, the plane faces the way the face does.
+    let refs = [center, center + x * 10.0, center + y * 10.0].map(|p| GeoRef::Point(PointRef::At(p))).to_vec();
+    let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
+    // As the build will make it, for a sketch to start on now.
+    cad.out.frames.insert(id, frame_at(center, normal));
+    // An assembly keeps it for its sketch only: it is in nobody's way.
+    if crate::assembly::layout::active(cad) {
+        cad.doc.set_visible(id, false);
+    }
+    id
+}
+
 /// A sketch on the flat face of another component of the assembly the part
 /// is edited in: on a plane where that face is now (it does not follow the
 /// component when it moves).
 pub fn sketch_on_other(cad: &mut Cad, center: DVec3, normal: DVec3, after: AfterSketch) {
-    use mendy_document::extra::{Extra, GeoRef, PointRef};
-    let n = normal.normalize();
-    let x = Frame::from_normal(center, n).x;
-    let y = n.cross(x);
-    // Through three points, in this order, the plane faces the way the face does.
-    let refs = [center, center + x * 10.0, center + y * 10.0].map(|p| GeoRef::Point(PointRef::At(p))).to_vec();
     cad.awaiting_sketch_plane = false;
     let before = cad.doc.clone();
     cad.checkpoint();
-    let id = cad.doc.add_feature(FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false }));
-    // As the build will make it, for the sketch to start on now.
-    cad.out.frames.insert(id, Frame { origin: center, x, y });
+    let id = plane_at(cad, center, normal);
     cad.ghost_face = None;
     start_sketch(cad, PlaneRef::Feature(id), after);
     // One step to undo: the plane and the sketch; given up, neither stays.
@@ -1299,6 +1318,10 @@ impl PreviewWait {
 }
 
 pub fn rebuild_system(mut cad: ResMut<Cad>, mut kernel: NonSendMut<KernelRes>, mut wait: Local<PreviewWait>) {
+    // The sketch of an assembly is done: the assembly comes back.
+    if crate::assembly::layout::active(cad.bypass_change_detection()) {
+        crate::assembly::layout::settle(&mut cad);
+    }
     // A tab was clicked: that document comes to the front, with its kernel.
     if let Some(j) = cad.tab_req.take() {
         if cad.home || crate::tabs::keepable(&cad) {
@@ -2138,6 +2161,7 @@ pub fn part_opened(cad: &mut Cad, file: platform::Opened) {
 
 pub fn save_doc(cad: &mut Cad, save_as: bool) {
     crate::plugins::feature::leave(cad);
+    crate::assembly::layout::close(cad);
     if cad.in_assembly() {
         crate::assembly::save(cad, save_as);
         return;

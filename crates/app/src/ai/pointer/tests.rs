@@ -535,6 +535,39 @@ fn names_are_short() {
     assert_eq!(speed_name(0), "Instant");
 }
 
+/// A sketch of the assembly itself is drawn as those of parts are.
+#[test]
+fn a_layout_is_drawn_by_hand() {
+    let mut r = Rig::new();
+    r.ok("box", json!({ "center": [0, 0, 5], "size": [20, 20, 10] }));
+    let dir = std::env::temp_dir().join(format!("mendy_pointer_lay_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Block.mcpart");
+    let v = mcp::perform(&mut r.cad, &mut r.kernel, "save_document", &json!({ "path": path }));
+    assert!(v.get("isError").is_none(), "{v}");
+    mcp::perform(&mut r.cad, &mut r.kernel, "new_document", &json!({ "kind": "assembly" }));
+    r.ok("insert_component", json!({ "path": path, "position": [0, 0, 0] }));
+    for plane in [json!("front"), json!({ "component": "Block<1>", "plane": "top" }), json!({ "face": [0, 0, 10] })] {
+        let on = plan::steps(&r.cad, "create_sketch", &json!({ "plane": plane }), 0);
+        assert!(matches!(on[..], [Step::At(_), Step::Press(_), Step::Square(_)]), "{plane}: {}", on.len());
+        let rx = r.begin("create_sketch", json!({ "plane": plane, "entities": [{ "type": "circle", "center": [0, 0], "diameter": 12 }] }));
+        let (mut n, mut drawn) = (0, 0);
+        while rx.try_recv().is_err() {
+            r.frame();
+            n += 1;
+            drawn += r.cad.ai.sketch.is_some() as u32;
+            assert!(n < 2000);
+        }
+        assert!(drawn > 10, "{plane}: {drawn} of {n}");
+        assert!(r.cad.in_assembly() && r.cad.asm.as_ref().unwrap().sketch_tab);
+        r.clean();
+    }
+    // The next command is on the first tab again.
+    r.ok("insert_component", json!({ "path": path, "position": [60, 0, 0] }));
+    assert!(!r.cad.asm.as_ref().unwrap().sketch_tab);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn components_come_to_their_places() {
     let mut r = Rig::new();

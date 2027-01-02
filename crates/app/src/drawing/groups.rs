@@ -149,14 +149,14 @@ pub fn labels(s: &Source, sheet: &Sheet, w: &View, th: f64) -> Vec<Along> {
         let (p, q) = lines[i];
         let mut said: Vec<String> = vec![];
         if w.labels.size {
-            said.extend(size.clone());
+            said.extend(size.as_ref().map(|t| s.num(t)));
         }
         if w.labels.length {
-            said.push(length.clone().unwrap_or_else(|| layout::fmt_len(a.distance(*b), 0)));
+            said.push(s.num(&length.clone().unwrap_or_else(|| layout::fmt_len(a.distance(*b), 0))));
         }
         let slope = fall(*a, *b).filter(|x| x.abs() > 0.005);
         if let (true, Some(x)) = (w.labels.slope, slope) {
-            said.push(percent(x));
+            said.push(s.num(&percent(x)));
         }
         let text = said.join(" - ");
         let long = p.distance(q);

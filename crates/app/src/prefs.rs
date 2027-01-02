@@ -109,7 +109,8 @@ pub struct Prefs {
     pub center_lines: u8,
     // ---- new documents ----
     pub units: Units,
-    pub third_angle: bool,
+    /// 0 as is usual for the language, 1 first angle, 2 third angle.
+    pub projection: u8,
     pub paper: u8,
     pub text: f64,
     pub recent: u8,
@@ -174,7 +175,7 @@ pub const DEFAULT: Prefs = Prefs {
     numeric_dims: true,
     center_lines: 0,
     units: mendy_document::units::SYSTEMS[0].2,
-    third_angle: true,
+    projection: 0,
     paper: 0,
     text: 3.0,
     recent: 24,
@@ -290,6 +291,10 @@ pub fn read(text: &str) -> Prefs {
     let custom = !given.contains_key("profile") && (given.get("antialias").is_some_and(|v| v.as_bool() != Some(DEFAULT.antialias)) || given.get("quality").is_some_and(|v| v.as_u64() != Some(DEFAULT.quality as u64)));
     if custom {
         all["profile"] = serde_json::json!(crate::perf::CUSTOM);
+    }
+    // First angle was chosen, when it was not by language yet.
+    if given.get("third_angle").and_then(|v| v.as_bool()) == Some(false) && !given.contains_key("projection") {
+        all["projection"] = serde_json::json!(1);
     }
     for (k, v) in given {
         let old = all[&k].clone();
@@ -494,5 +499,7 @@ mod tests {
         let r = read(r#"{"zoom_speed": 3, "back": "Nonsense", "top": [1], "new": 5, "perspective": true, "edge_width": 900}"#);
         assert!((r.zoom_speed, r.back, r.top, r.perspective, r.edge_width) == (3.0, Back::Gradient, DEFAULT.top, true, 5.0), "{r:?}");
         assert_eq!(read("garbage"), DEFAULT);
+        // First angle chosen before there was "by language".
+        assert_eq!([r#"{"third_angle": false}"#, r#"{"third_angle": true}"#, r#"{"third_angle": false, "projection": 2}"#].map(|t| read(t).projection), [1, 0, 2]);
     }
 }

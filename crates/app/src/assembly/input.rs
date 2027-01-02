@@ -75,6 +75,7 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
                 if right {
                     cad.menu_faces = crate::view::faces_under(cad, vi, cur);
                     asm.menu = Some((cur, hit.and_then(|h| asm.comp_of(&h))));
+                    asm.menu_sketch = hit.and_then(|h| if let Sel::Feature(f) = h { cad.doc.sketch(f).map(|_| f) } else { None });
                 } else {
                     click(asm, cad, vi, cur, hit, additive);
                 }
@@ -103,7 +104,7 @@ fn step(asm: &mut Asm, cad: &mut Cad, vi: &ViewInfo, buttons: &ButtonInput<Mouse
         cad.hover = None;
         return;
     }
-    let hit = system_at(asm, cad, vi, cur).or_else(|| pick_part(cad, vi, cur, false));
+    let hit = asm.layout_at(cad, vi, cur).or_else(|| system_at(asm, cad, vi, cur)).or_else(|| pick_part(cad, vi, cur, false));
     cad.hover = hit;
     for (b, right) in [(MouseButton::Left, false), (MouseButton::Right, true)] {
         if buttons.just_pressed(b) {

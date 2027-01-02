@@ -14,7 +14,7 @@ use crate::state::Cad;
 const WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// This long the window waits with it; then it goes on drawing, and looks
 /// again in each frame (`later`).
-const SOON: std::time::Duration = std::time::Duration::from_millis(250);
+pub const SOON: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Instead of an answer, where `may_wait` allows it: ask `later` for it.
 pub const LATER: &str = "(later)";
@@ -56,6 +56,11 @@ thread_local! {
 /// batch, whose next steps build on it.
 pub fn may_wait(yes: bool) {
     MAY.set(yes);
+}
+
+/// May the answer come `LATER`?
+pub fn waits() -> bool {
+    MAY.get()
 }
 
 /// The answer of the plugin that is waited for, when it is there.

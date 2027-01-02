@@ -639,7 +639,7 @@ pub fn visible_planes(cad: &Cad, waiting_for_plane: bool) -> Vec<(Sel, Frame, f3
     for f in &cad.doc.features[..cad.doc.active_len()] {
         if f.kind.is_plane() {
             let sel = Sel::Feature(f.id);
-            let seen = waiting_for_plane || cad.show_ref_planes && cad.doc.visible(f.id) || cad.is_selected(sel) || cad.hover == Some(sel);
+            let seen = waiting_for_plane && (cad.doc.visible(f.id) || !crate::assembly::layout::active(cad)) || cad.show_ref_planes && cad.doc.visible(f.id) || cad.is_selected(sel) || cad.hover == Some(sel);
             if let Some(fr) = cad.out.frames.get(&f.id).filter(|_| seen) {
                 v.push((Sel::Feature(f.id), *fr, ext));
             }
@@ -823,24 +823,33 @@ pub fn sketch_spots(e: &mendy_kernel::EdgeInfo, f: &Frame) -> Vec<(EdgeSpot, DVe
     v
 }
 
+/// Can a place on what is around be picked at the cursor? Components that are
+/// not seen through (around a sketch of the assembly) hide what is behind.
+fn ghost_seen<'a>(cad: &'a Cad, vi: &'a ViewInfo, s: Vec2) -> impl Fn(DVec3) -> bool + 'a {
+    let front = if cad.ghost_tint.is_empty() || cad.display == crate::state::DisplayStyle::Wireframe { None } else { pick_ghost_face_any(cad, vi, s).map(|f| f.1) };
+    let slack = cad.model_extent() * 0.01 + 0.05;
+    move |p| front.is_none_or(|d| vi.depth(p.as_vec3()) <= d + slack)
+}
+
 /// While a part is edited in its assembly, the other components (seen
 /// through): the vertex, middle or center, else the point of an edge, near
 /// the cursor, on the sketch plane. Whether it is a vertex, middle or center,
 /// the marks to show on that edge, and the edge (into the ghost's edges).
 pub fn pick_ghost(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<(DVec2, bool, Vec<(DVec3, bool)>, usize)> {
     let g = cad.ghost.as_ref()?;
+    let seen = ghost_seen(cad, vi, s);
     let mut spot: Option<(f32, usize, DVec3)> = None;
     let mut near: Option<(f32, usize, DVec3)> = None;
     for (i, e) in g.edges.iter().enumerate() {
         for (_, p) in edge_spots(e) {
             let d = vi.to_screen_d(p).distance(s);
-            if d < 9.0 * vi.reach.max(1.0) && spot.is_none_or(|b| d < b.0) {
+            if d < 9.0 * vi.reach.max(1.0) && spot.is_none_or(|b| d < b.0) && seen(p) {
                 spot = Some((d, i, p));
             }
         }
         for w in e.fine.windows(2) {
             let (d, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
-            if d < 9.0 * vi.reach.max(1.0) && near.is_none_or(|b| d < b.0) {
+            if d < 9.0 * vi.reach.max(1.0) && near.is_none_or(|b| d < b.0) && seen(w[0].lerp(w[1], t as f64)) {
                 near = Some((d, i, w[0].lerp(w[1], t as f64)));
             }
         }
@@ -858,12 +867,13 @@ pub fn pick_ghost(cad: &Cad, vi: &ViewInfo, s: Vec2, f: &Frame) -> Option<(DVec2
 /// at a center): over a face of the part edited it is the edge that is meant.
 pub fn ghost_edge_at(cad: &Cad, vi: &ViewInfo, s: Vec2) -> Option<usize> {
     let g = cad.ghost.as_ref()?;
+    let seen = ghost_seen(cad, vi, s);
     let reach = 6.0 * vi.reach.max(1.0);
     let mut best: Option<(f32, usize)> = None;
     for (i, e) in g.edges.iter().enumerate() {
         for w in e.fine.windows(2) {
-            let d = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1])).0;
-            if d < reach && best.is_none_or(|b| d < b.0) {
+            let (d, t) = seg_dist(s, vi.to_screen_d(w[0]), vi.to_screen_d(w[1]));
+            if d < reach && best.is_none_or(|b| d < b.0) && seen(w[0].lerp(w[1], t as f64)) {
                 best = Some((d, i));
             }
         }

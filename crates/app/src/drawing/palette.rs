@@ -150,7 +150,8 @@ pub(super) fn panel(root: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
     });
 }
 
-/// The pictures of the views, made again when the model changes.
+/// The pictures of the views, made again when the model changes: of a large
+/// one a few in each frame, after the views of the sheet.
 fn pictures(ctx: &egui::Context, dwg: &mut Dwg, cad: &Cad, list: &[(&str, DVec3, DVec3)]) -> Vec<egui::TextureHandle> {
     let id = dwg.palette.model;
     let (out, color, version) = match dwg.models.get(&id) {
@@ -158,13 +159,16 @@ fn pictures(ctx: &egui::Context, dwg: &mut Dwg, cad: &Cad, list: &[(&str, DVec3,
         _ => (&cad.out, cad.doc.color, cad.shape_version),
     };
     let key = (id, version);
-    if let Some((k, pics)) = &dwg.palette.pics {
-        if *k == key && pics.len() == list.len() {
-            return pics.clone();
-        }
-    }
+    let mut pics = dwg.palette.pics.take().filter(|p| p.0 == key).map_or(vec![], |p| p.1);
+    let began = bevy::platform::time::Instant::now();
     let (w, h) = ((CELL.0 * DENSITY) as usize, (CELL.1 * DENSITY) as usize);
-    let pics: Vec<egui::TextureHandle> = list.iter().map(|(name, r, u)| ctx.load_texture(format!("palette {name}"), picture(out, *r, *u, w, h, color), egui::TextureOptions::LINEAR)).collect();
+    while pics.len() < list.len() && cad.loading.is_none() && began.elapsed().as_millis() < 60 {
+        let (name, r, u) = list[pics.len()];
+        pics.push(ctx.load_texture(format!("palette {name}"), picture(out, r, u, w, h, color), egui::TextureOptions::LINEAR));
+    }
+    if pics.len() < list.len() {
+        ctx.request_repaint();
+    }
     dwg.palette.pics = Some((key, pics.clone()));
     pics
 }

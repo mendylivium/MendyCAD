@@ -203,6 +203,10 @@ pub fn ui_system(
         }
         status_bar(&mut root, &mut cad);
         crate::drawing::document_tabs(&mut root, &mut cad);
+        // (A sketch of an assembly: the view stays where it was.)
+        if crate::assembly::layout::active(&cad) {
+            crate::assembly::tabs(&mut root, &mut cad);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     if !compact {
@@ -784,6 +788,10 @@ pub fn sketch_button(cad: &mut Cad) {
     if cad.pm.is_some() || cad.ai.sketch.is_some() {
         return;
     }
+    if cad.in_assembly() {
+        crate::assembly::layout::sketch(cad);
+        return;
+    }
     let sel_sketch = cad.selection.iter().find_map(|s| if let Sel::Feature(id) = s { cad.doc.get(*id).filter(|f| matches!(f.kind, FeatureKind::Sketch { .. })).map(|f| f.id) } else { None });
     if let Some(id) = sel_sketch {
         commands::edit_sketch(cad, id);
@@ -814,15 +822,17 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         let scroll = egui::ScrollArea::horizontal().id_salt("cm_scroll").auto_shrink([false, true]);
         scroll.show(ui, |ui| ui.horizontal(|ui| {
             ui.set_min_height(68.0);
-            let shown = cad.cm_tab;
+            // A sketch of an assembly: there is nothing else to do on it.
+            let layout = crate::assembly::layout::active(cad);
+            let shown = if layout { CmTab::Sketch } else { cad.cm_tab };
             crate::search::set_tab(Some(shown as u8));
-            match cad.plugin_tab.clone().filter(|t| crate::plugins::own_tabs(cad).contains(t)) {
+            match cad.plugin_tab.clone().filter(|t| !layout && crate::plugins::own_tabs(cad).contains(t)) {
                 Some(t) => crate::plugins::ribbon(ui, cad, &t, 30.0),
                 None => ribbon_tab(ui, cad, shown),
             }
             // The other tabs, unseen: their commands can be searched for.
             for t in CmTab::ALL {
-                if t != shown {
+                if t != shown && !layout {
                     crate::search::set_tab(Some(t as u8));
                     let mut hidden = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible());
                     ribbon_tab(&mut hidden, cad, t);
@@ -833,12 +843,13 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
         // Tabs (SolidWorks puts them under the buttons).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            let layout = crate::assembly::layout::active(cad);
             let plugins = crate::plugins::has_ribbon();
-            let own = crate::plugins::own_tabs(cad);
+            let own = if layout { vec![] } else { crate::plugins::own_tabs(cad) };
             let mine = cad.plugin_tab.clone().filter(|t| own.contains(t));
-            let all = CmTab::ALL.into_iter().filter(|t| *t != CmTab::Plugins || plugins).map(|t| (Some(t), t.name().to_string()));
+            let all = CmTab::ALL.into_iter().filter(|t| if layout { *t == CmTab::Sketch } else { *t != CmTab::Plugins || plugins }).map(|t| (Some(t), t.name().to_string()));
             for (t, name) in all.chain(own.iter().map(|n| (None, n.clone()))) {
-                let sel = if t.is_some() { mine.is_none() && t == Some(cad.cm_tab) } else { mine.as_ref() == Some(&name) };
+                let sel = if t.is_some() { layout || mine.is_none() && t == Some(cad.cm_tab) } else { mine.as_ref() == Some(&name) };
                 let txt = egui::RichText::new(&name).size(12.5).color(if sel { ACCENT } else { Color32::from_rgb(60, 60, 60) });
                 let resp = ui.add(egui::Button::new(txt).fill(if sel { Color32::WHITE } else { PANEL_BG }).stroke(if sel { Stroke::new(1.0, Color32::from_rgb(200, 200, 205)) } else { Stroke::NONE }).corner_radius(egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }).min_size(vec2(78.0, 22.0)));
                 if sel {
@@ -858,7 +869,7 @@ fn command_manager(ui: &mut egui::Ui, cad: &mut Cad) {
 }
 
 /// The buttons of one ribbon tab.
-fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
+pub fn ribbon_tab(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
     ribbon_tab_own(ui, cad, tab);
     // The plugins' buttons put in this tab, after its own.
     crate::plugins::ribbon(ui, cad, tab.name(), 30.0);
@@ -907,7 +918,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             if icon_button(ui, sk_icon, big, Some(if in_sketch { "Exit\nSketch" } else { "Sketch" }), false, cad.pm.is_none(), "Creates a new sketch, or edits an existing sketch.").clicked() {
                 sketch_button(cad);
             }
-            if icon_button(ui, Icon::Sketch3d, big, Some("3D\nSketch"), false, cad.pm.is_none() && !in_sketch, "Lines in space, not on a plane: paths for sweeps, pipes and weldment frames.").clicked() {
+            if icon_button(ui, Icon::Sketch3d, big, Some("3D\nSketch"), false, cad.pm.is_none() && !in_sketch && !cad.in_assembly() && !crate::assembly::layout::active(cad), "Lines in space, not on a plane: paths for sweeps, pipes and weldment frames.").clicked() {
                 commands::start_command(cad, CadCmd::Extra(mendy_document::extra::ExtraKind::Sketch3d));
             }
             if icon_button(ui, Icon::SmartDim, big, Some("Smart\nDimension"), tool == Some(SketchTool::SmartDim), in_sketch, "Creates a dimension for one or more selected entities.").clicked() {
@@ -1411,20 +1422,23 @@ fn hint(cad: &Cad) -> String {
 // ---------------------------------------------------------------------
 
 pub fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
-    egui::Panel::left("leftpanel").resizable(true).default_size(270.0).min_size(200.0).frame(egui::Frame::new().fill(TREE_BG).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| crate::side::inside(ui, |ui| {
+    // A sketch of an assembly: as wide as the assembly's own panel.
+    let layout = crate::assembly::layout::active(cad);
+    let (id, size) = if layout { ("asm_panel", 280.0) } else { ("leftpanel", 270.0) };
+    egui::Panel::left(id).resizable(true).default_size(size).min_size(if layout { 210.0 } else { 200.0 }).frame(egui::Frame::new().fill(TREE_BG).inner_margin(egui::Margin::same(0)).stroke(Stroke::new(1.0, Color32::from_rgb(205, 208, 214)))).show(ui, |ui| crate::side::inside(ui, |ui| {
         let wanted = pm_wanted(cad);
         if !wanted {
             cad.left_tree = false;
         }
         let show_pm = wanted && !cad.left_tree;
         let display = !show_pm && cad.show_display && !cad.cfg.tab;
-        let configs = !show_pm && cad.cfg.tab && !cad.in_assembly();
+        let configs = !show_pm && cad.cfg.tab && !layout && !cad.in_assembly();
         // Manager tabs
         let w = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(w, 30.0), egui::Sense::hover());
         ui.painter().rect_filled(bar, 0.0, PANEL_BG);
-        let tabs = [(Icon::Part, "FeatureManager Design Tree", !show_pm && !display && !configs), (Icon::Relations, "PropertyManager", show_pm), (Icon::Config, "ConfigurationManager", configs), (Icon::Appearance, "DisplayManager", display)];
-        let shown = if cad.in_assembly() { 3 } else { 4 };
+        let tabs = [(if layout { Icon::Assembly } else { Icon::Part }, "FeatureManager Design Tree", !show_pm && !display && !configs), (Icon::Relations, "PropertyManager", show_pm), (Icon::Config, "ConfigurationManager", configs), (Icon::Appearance, "DisplayManager", display)];
+        let shown = if layout || cad.in_assembly() { 3 } else { 4 };
         for (i, (icon, tip, on)) in tabs.into_iter().enumerate().filter(|(i, _)| *i != 2 || shown == 4) {
             let i = if i == 3 && shown == 3 { 2 } else { i };
             let which = if shown == 3 && i == 2 { 3 } else { i };
@@ -1467,7 +1481,7 @@ pub fn left_panel(ui: &mut egui::Ui, cad: &mut Cad) {
             } else if !show_pm {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add_space(2.0);
-                feature_tree(ui, cad);
+                if crate::assembly::layout::active(cad) { crate::assembly::tree(ui, cad) } else { feature_tree(ui, cad) }
             } else if cad.pm.is_some() {
                 property_manager(ui, cad);
             } else if crate::plugins::feature::open() {
@@ -1495,6 +1509,7 @@ fn flyout_tree(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
         return;
     }
     let needed = cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Features | PmFocus::Extra(_)));
+    let layout = crate::assembly::layout::active(cad);
     egui::Area::new("flyout_tree".into()).fixed_pos(vp.left_top() + vec2(8.0, 8.0)).order(egui::Order::Middle).show(ctx, |ui| {
         ui.set_width(240.0);
         let open = cad.flyout_open || needed;
@@ -1503,7 +1518,7 @@ fn flyout_tree(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
             ui.painter().rect_filled(rect, 2.0, Color32::from_rgba_unmultiplied(229, 241, 251, 200));
         }
         triangle(ui.painter(), pos2(rect.left() + 8.0, rect.center().y), open);
-        paint(ui.painter(), ERect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), egui::Vec2::splat(16.0)), Icon::Part, true);
+        paint(ui.painter(), ERect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), egui::Vec2::splat(16.0)), if layout { Icon::Assembly } else { Icon::Part }, true);
         ui.painter().text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, &cad.doc.name, FontId::proportional(12.5), Color32::from_rgb(20, 20, 20));
         if resp.clicked() {
             cad.flyout_open = !cad.flyout_open;
@@ -1513,7 +1528,7 @@ fn flyout_tree(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
                 egui::ScrollArea::vertical().id_salt("flyout_scroll").max_height((vp.height() - 120.0).max(80.0)).min_scrolled_height((vp.height() - 120.0).max(80.0)).show(ui, |ui| {
                     ui.set_width(236.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    feature_tree(ui, cad);
+                    if layout { crate::assembly::tree(ui, cad) } else { feature_tree(ui, cad) }
                 });
             });
         }
@@ -2159,7 +2174,7 @@ fn feature_tree(ui: &mut egui::Ui, cad: &mut Cad) {
 /// defined, (?) not solved; nothing when fully defined. A sketch not solved
 /// since it was opened is solved once, in a copy, for its report only: its
 /// points stay where they were saved.
-fn definition(cad: &mut Cad, id: FeatureId) -> Option<&'static str> {
+pub fn definition(cad: &mut Cad, id: FeatureId) -> Option<&'static str> {
     let sk = cad.doc.sketch(id)?;
     if sk.report.point_defined.is_empty() {
         let mut copy = sk.clone();
@@ -6128,6 +6143,14 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
         // A part or subassembly opened from an assembly: the way back, as
         // Edit Component in SolidWorks.
         let back = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
+        if crate::assembly::layout::active(cad) {
+            egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 44.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
+                if icon_button(ui, Icon::Cross, 30.0, None, false, true, "Cancel").clicked() {
+                    crate::assembly::layout::close(cad);
+                }
+            });
+            return;
+        }
         if let Some(back) = back.filter(|_| !cad.in_drawing && !cad.home) {
             // Once something was done to it, a way back without that.
             let cross = !cad.undo.is_empty() || cad.asm.as_ref().is_some_and(|a| a.editing.is_none() && a.can_undo());

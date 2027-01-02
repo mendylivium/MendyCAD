@@ -875,6 +875,19 @@ pub fn shows(cad: &Cad, before: &Before, told: Told) -> Vec<Show> {
             let about = cad.asm.as_ref().and_then(|a| around(from.iter().filter_map(|f| crate::assembly::middle_of(a, f.0))));
             out.push(Show { about, ..Show::new(What::Move(from, begins), 0.9 + (next - each).max(0.0)) });
         }
+        // The sketches of the assembly itself.
+        let mut began = told.began;
+        for f in cad.doc.features.iter().filter(|f| !before.features.contains(&f.id)).take(4) {
+            let FeatureKind::Sketch { plane, .. } = &f.kind else { continue };
+            let Some(s) = sketch_show(cad, f.id, told.fetch) else { continue };
+            if !std::mem::take(&mut began) {
+                out.extend(super::plan::to_sketch(cad, plane, None, s.square_to).into_iter().map(Show::step));
+            }
+            out.push(s);
+            if told.fetch {
+                out.push(Show::step(Step::Press("Exit Sketch".into())));
+            }
+        }
         out.extend(told.card.map(|_| Show::step(Step::Accept)));
         return out;
     }

@@ -305,7 +305,7 @@ fn reset(d: &mut Draft) {
         Page::Colors => (p.back, p.top, p.bottom, p.edge, p.select, p.hover, p.under, p.fully, p.over, p.dims, p.part) = (n.back, n.top, n.bottom, n.edge, n.select, n.hover, n.under, n.fully, n.over, n.dims, n.part),
         Page::View => (p.reverse_wheel, p.zoom_to_cursor, p.zoom_speed, p.rotate_speed, p.transition) = (n.reverse_wheel, n.zoom_to_cursor, n.zoom_speed, n.rotate_speed, n.transition),
         Page::Sketch => (p.auto_relations, p.snap, p.normal_to, p.input_value, p.numeric_input, p.numeric_dims) = (n.auto_relations, n.snap, n.normal_to, n.input_value, n.numeric_input, n.numeric_dims),
-        Page::Drawings => (p.third_angle, p.paper, p.text) = (n.third_angle, n.paper, n.text),
+        Page::Drawings => (p.projection, p.paper, p.text) = (n.projection, n.paper, n.text),
         Page::NewDocuments => p.units = n.units,
         Page::Import => (p.mesh_fit, p.mesh_tol) = (n.mesh_fit, n.mesh_tol),
         _ => {}
@@ -629,8 +629,9 @@ fn page(ui: &mut egui::Ui, cad: &mut Cad, d: &mut Draft) {
             head(ui, "New drawings");
             ui.horizontal(|ui| {
                 ui.label("Type of projection");
-                ui.radio_value(&mut p.third_angle, true, "Third angle");
-                ui.radio_value(&mut p.third_angle, false, "First angle");
+                ui.radio_value(&mut p.projection, 0, "Automatic").on_hover_text("As is usual for the language: third angle in English, Japanese and Korean, first angle in the others.");
+                ui.radio_value(&mut p.projection, 2, "Third angle");
+                ui.radio_value(&mut p.projection, 1, "First angle");
             });
             ui.horizontal(|ui| {
                 ui.label("Sheet size");

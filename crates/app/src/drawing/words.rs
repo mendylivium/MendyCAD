@@ -27,6 +27,26 @@ fn known(language: &str, word: &str) -> Option<&'static str> {
     table().get(word).map(|r| r[l])
 }
 
+/// Is 440.8 written 440,8 there?
+fn comma(language: &str) -> bool {
+    matches!(crate::lang::ALL[crate::lang::by_code(language) as usize].1, "pt-BR" | "es-ES" | "de-DE" | "fr-FR" | "ru-RU" | "it-IT")
+}
+
+/// The numbers in a text of the program as the language writes them.
+pub fn number(language: &str, text: &str) -> String {
+    if !comma(language) || !text.contains('.') {
+        return text.to_string();
+    }
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(|c| c.is_ascii_digit());
+    (0..c.len()).map(|i| if c[i] == '.' && digit(i.checked_sub(1)) && digit(Some(i + 1)) { ',' } else { c[i] }).collect()
+}
+
+/// The projection that is usual where the language is spoken: third angle?
+pub fn third_angle(language: &str) -> bool {
+    matches!(crate::lang::ALL[crate::lang::by_code(language) as usize].1, "en-US" | "ja-JP" | "ko-KR")
+}
+
 /// The headers of a table.
 pub fn head(language: &str, mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
     for t in rows.first_mut().into_iter().flatten() {
@@ -59,7 +79,7 @@ pub fn notes(language: &str, text: &str, unit: &str) -> String {
         }
         for w in ["LINEAR", "ANGULAR"] {
             if let Some(rest) = l.strip_prefix(w).filter(|r| r.starts_with(':')) {
-                return format!("{}{rest}", say(language, w));
+                return format!("{}{}", say(language, w), number(language, rest));
             }
         }
         if matches!(l, "UNLESS OTHERWISE SPECIFIED:" | "DO NOT SCALE DRAWING") { say(language, l) } else { l.to_string() }
@@ -72,7 +92,7 @@ pub fn hole(language: &str, text: &str) -> String {
     if crate::lang::by_code(language) == 0 {
         return text.to_string();
     }
-    text.split('\n').map(|l| l.split(' ').map(|w| if matches!(w, "THRU" | "DEPTH") { say(language, w) } else { w.to_string() }).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+    text.split('\n').map(|l| l.split(' ').map(|w| if matches!(w, "THRU" | "DEPTH") { say(language, w) } else { w.to_string() }).collect::<Vec<_>>().join(" ")).map(|l| number(language, &l)).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -95,8 +115,11 @@ mod tests {
         assert_eq!(label("pt-BR", "SHEET $PRP:\"SW-Current Sheet\" OF $PRP:\"SW-Total Sheets\""), "FOLHA $PRP:\"SW-Current Sheet\" DE $PRP:\"SW-Total Sheets\"");
         assert_eq!(label("fr-FR", "SCALE $PRP:\"SW-Sheet Scale\""), "ÉCHELLE $PRP:\"SW-Sheet Scale\"");
         assert_eq!(label("fr-FR", "My own words"), "My own words");
-        assert_eq!(notes("fr", "DIMENSIONS ARE IN MILLIMETERS\nLINEAR: ±0.1\nPaint it", "INCHES"), "COTES EN POUCES\nLINÉAIRE: ±0.1\nPaint it");
+        assert_eq!(notes("fr", "DIMENSIONS ARE IN MILLIMETERS\nLINEAR: ±0.1\nPaint it", "INCHES"), "COTES EN POUCES\nLINÉAIRE: ±0,1\nPaint it");
         assert_eq!(notes("", "DIMENSIONS ARE IN MILLIMETERS", "INCHES"), "DIMENSIONS ARE IN INCHES");
-        assert_eq!(hole("fr-FR", "4X Ø6 THRU\nM6 DEPTH 12"), "4X Ø6 DÉBOUCHANT\nM6 PROF. 12");
+        assert_eq!(hole("fr-FR", "4X Ø6.5 THRU\nM6 DEPTH 12"), "4X Ø6,5 DÉBOUCHANT\nM6 PROF. 12");
+        assert_eq!(number("pt-BR", "Tubo d63 x 4.7 L440.8."), "Tubo d63 x 4,7 L440,8.");
+        assert_eq!(number("ja-JP", "440.8"), "440.8");
+        assert!(third_angle("") && third_angle("ja-JP") && !third_angle("fr-FR"));
     }
 }

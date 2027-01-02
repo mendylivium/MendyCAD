@@ -90,7 +90,7 @@ pub fn tabs(root: &mut egui::Ui, cad: &mut Cad) {
     let Some(asm) = &cad.asm else { return };
     let studies: Vec<(u32, String)> = asm.a.studies.iter().map(|s| (s.id, s.name.clone())).collect();
     let now = asm.motion.study;
-    let blocked = asm.locked();
+    let blocked = asm.locked() || super::layout::active(cad);
     let mut todo: Option<Tab> = None;
     egui::Panel::bottom("motion_tabs").frame(egui::Frame::new().fill(Color32::from_rgb(232, 234, 238)).inner_margin(egui::Margin::symmetric(6, 2))).show(root, |ui| {
         ui.add_enabled_ui(!blocked, |ui| {

@@ -47,8 +47,8 @@ DEPTH|PROF.|PROF.|TIEFE|PROF.|深度|深さ|ГЛУБ.|PROF.|깊이
 Socket Head Cap Screw|Parafuso Allen cabeça cilíndrica|Tornillo Allen de cabeza cilíndrica|Zylinderschraube mit Innensechskant|Vis à tête cylindrique six pans creux|内六角圆柱头螺钉|六角穴付きボルト|Винт с внутренним шестигранником|Vite a testa cilindrica con esagono incassato|육각 구멍붙이 볼트
 Button Head Screw|Parafuso Allen cabeça abaulada|Tornillo Allen de cabeza abombada|Linsenkopfschraube|Vis à tête bombée six pans creux|内六角圆头螺钉|ボタンボルト|Винт с полукруглой головкой|Vite a testa bombata|버튼 볼트
 Countersunk Screw|Parafuso de cabeça escareada|Tornillo avellanado|Senkschraube|Vis à tête fraisée|沉头螺钉|皿ねじ|Винт с потайной головкой|Vite a testa svasata|접시머리 나사
-Hex Bolt|Parafuso sextavado|Perno hexagonal|Sechskantschraube|Boulon à tête hexagonale|六角螺栓|六角ボルト|Болт с шестигранной головкой|Bullone a testa esagonale|육각 볼트
-Hex Screw|Parafuso sextavado rosca total|Tornillo hexagonal|Sechskantschraube, Vollgewinde|Vis à tête hexagonale|六角螺钉|六角ねじ|Винт с шестигранной головкой|Vite a testa esagonale|육각 나사
+Hex Bolt|Parafuso sextavado|Perno hexagonal|Sechskantschraube|Vis à tête hexagonale partiellement filetée|六角螺栓|六角ボルト|Болт с шестигранной головкой|Bullone a testa esagonale|육각 볼트
+Hex Screw|Parafuso sextavado rosca total|Tornillo hexagonal|Sechskantschraube, Vollgewinde|Vis à tête hexagonale entièrement filetée|六角螺钉|六角ねじ|Винт с шестигранной головкой|Vite a testa esagonale|육각 나사
 Set Screw|Parafuso sem cabeça|Prisionero|Gewindestift|Vis sans tête|紧定螺钉|止めねじ|Установочный винт|Grano filettato|멈춤 나사
 Hex Nut|Porca sextavada|Tuerca hexagonal|Sechskantmutter|Écrou hexagonal|六角螺母|六角ナット|Гайка шестигранная|Dado esagonale|육각 너트
 Nylon Lock Nut|Porca autotravante|Tuerca autoblocante|Sicherungsmutter|Écrou frein nylon|防松螺母|ナイロンナット|Гайка самоконтрящаяся|Dado autobloccante|나일론 너트

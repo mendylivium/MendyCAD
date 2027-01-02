@@ -259,9 +259,9 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
             hi = hi.max(flat(*p));
         }
     }
-    let tree = Tree::new(&tris, extent * 1e-6);
     // Long lines are taken in steps, so that each asks a small place only.
     let step = 2.0 * (hi - lo).max_element().max(1e-9) / (tris.len() as f64).sqrt().clamp(1.0, 300.0);
+    let tree = Tree::new(&tris, extent * 1e-6, step);
     let shown = |ci: usize, c: &Curve| -> Vec<Piece> {
         let (mut l3, mut h3) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
         for p in &c.pts {
@@ -291,13 +291,24 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
                 let (p, q) = (a.lerp(b, s), a.lerp(b, t));
                 let (zp, zq) = (za + (zb - za) * s, za + (zb - za) * t);
                 dark.clear();
+                let mut look = 2;
                 let near = DVec2::splat(extent * 1e-6);
                 tree.each(p.min(q) - near, p.max(q) + near, zp.min(zq) + eps, |ti| {
                     let tri = &tris[ti];
                     let margin = if tri.solid == c.solid { own.iter().find(|o| o.0 == tri.face).map_or(eps, |o| o.1) } else { eps };
-                    if let Some(r) = covered(tri, p, q, zp, zq, margin, extent * 1e-7) {
+                    if let Some(r) = covered(tri, p, q, zp, zq, margin, extent * 5e-7) {
                         dark.push(r);
+                        // All of it hidden: what else is before it does not
+                        // matter, and in a large assembly that is a lot.
+                        if r.0 <= 1e-6 && r.1 >= 1.0 - 1e-6 {
+                            return true;
+                        }
+                        if dark.len() >= look {
+                            look = dark.len() + dark.len() / 2 + 1;
+                            return all_dark(&mut dark);
+                        }
                     }
+                    false
                 });
                 dark.sort_by(|x, y| x.0.total_cmp(&y.0));
                 let mut pos = 0.0;
@@ -309,6 +320,8 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
                         parts.push((p.lerp(q, pos), p.lerp(q, d0), false));
                         pos = d0;
                     }
+                    // (To the very end, so that the next one goes on from it.)
+                    let d1 = if d1 >= 1.0 - 1e-6 { 1.0 } else { d1 };
                     parts.push((p.lerp(q, pos), p.lerp(q, d1), true));
                     pos = d1;
                 }
@@ -334,6 +347,19 @@ pub fn project(out: &BuildOutput, right: DVec3, up: DVec3, cut: &Cut, hidden: &[
     pieces.retain(|p| p.pts.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() > extent * 1e-6);
     shaded.sort_by(|a, b| a.2.total_cmp(&b.2));
     Projection { curves, pieces, caps, tris: shaded.into_iter().map(|t| (t.0, t.1)).collect(), lo, hi, extent }
+}
+
+/// Do these stretches, which get sorted, leave nothing of 0 to 1?
+fn all_dark(dark: &mut [(f64, f64)]) -> bool {
+    dark.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut pos = 0.0f64;
+    for d in dark.iter() {
+        if d.0 > pos + 1e-6 {
+            return false;
+        }
+        pos = pos.max(d.1);
+    }
+    pos >= 1.0 - 1e-6
 }
 
 /// The stretch of the segment p-q that lies behind a triangle.
@@ -557,20 +583,57 @@ struct Node {
 }
 
 impl Tree {
-    fn new(tris: &[Tri], near: f64) -> Tree {
-        let boxes: Vec<(DVec2, DVec2, f64)> = tris
-            .iter()
-            .map(|t| {
-                let top = t.p.iter().map(|p| t.z + t.slope.dot(*p - t.p[0])).fold(f64::NEG_INFINITY, f64::max);
-                // (A little beyond its sides, as lines are taken to be on it.)
-                let top = top + t.slope.length() * near;
-                (t.p[0].min(t.p[1]).min(t.p[2]), t.p[0].max(t.p[1]).max(t.p[2]), top)
-            })
-            .collect();
-        let mut tree = Tree { nodes: vec![], order: (0..tris.len() as u32).collect() };
-        if !tris.is_empty() {
-            tree.split(&boxes, 0, tris.len());
+    /// `step`: how long the pieces of lines are that are asked for.
+    fn new(tris: &[Tri], near: f64, step: f64) -> Tree {
+        let mut boxes: Vec<(DVec2, DVec2, f64)> = Vec::with_capacity(tris.len());
+        let mut of: Vec<u32> = Vec::with_capacity(tris.len());
+        // So many boxes more than triangles at most, for the memory.
+        let mut more = tris.len() + 200_000;
+        for (i, t) in tris.iter().enumerate() {
+            let (lo, hi) = (t.p[0].min(t.p[1]).min(t.p[2]), t.p[0].max(t.p[1]).max(t.p[2]));
+            let size = hi - lo;
+            let double = (t.p[1] - t.p[0]).perp_dot(t.p[2] - t.p[0]).abs();
+            // A long thin one that runs aslant, as along a pipe, fills little
+            // of its box: a box for each piece of its length.
+            let n = if size.min_element() > step && double < 0.4 * size.x * size.y { ((size.max_element() / step).ceil() as usize).min(32).min(more + 1) } else { 1 };
+            more -= n - 1;
+            // (A little beyond its sides, as lines are taken to be on it.)
+            let beyond = t.slope.length() * near;
+            let across = size.x > size.y;
+            let along = |p: DVec2| if across { p.x - lo.x } else { p.y - lo.y };
+            let long = size.max_element();
+            for k in 0..n {
+                let (a, b) = (long * k as f64 / n as f64, long * (k + 1) as f64 / n as f64);
+                let (mut lo, mut hi, mut top) = (DVec2::INFINITY, DVec2::NEG_INFINITY, f64::NEG_INFINITY);
+                let mut add = |p: DVec2| {
+                    (lo, hi, top) = (lo.min(p), hi.max(p), top.max(t.z + t.slope.dot(p - t.p[0])));
+                };
+                for c in 0..3 {
+                    let (p, q) = (t.p[c], t.p[(c + 1) % 3]);
+                    let (u, v) = (along(p), along(q));
+                    if n == 1 || (u >= a && u <= b) {
+                        add(p);
+                    }
+                    if n > 1 {
+                        for cut in [a, b] {
+                            if (u - cut) * (v - cut) < 0.0 {
+                                add(p.lerp(q, (cut - u) / (v - u)));
+                            }
+                        }
+                    }
+                }
+                if n > 1 {
+                    (lo, hi) = (lo - DVec2::splat(near), hi + DVec2::splat(near));
+                }
+                boxes.push((lo, hi, top + beyond));
+                of.push(i as u32);
+            }
         }
+        let mut tree = Tree { nodes: vec![], order: (0..boxes.len() as u32).collect() };
+        if !boxes.is_empty() {
+            tree.split(&boxes, 0, boxes.len());
+        }
+        tree.order.iter_mut().for_each(|o| *o = of[*o as usize]);
         tree
     }
 
@@ -599,8 +662,9 @@ impl Tree {
         self.split(boxes, half, to);
     }
 
-    /// The triangles that may be before something in this box as deep as `z`.
-    fn each(&self, lo: DVec2, hi: DVec2, z: f64, mut f: impl FnMut(usize)) {
+    /// The triangles that may be before something in this box as deep as `z`,
+    /// those nearest to the viewer about first, until `f` has enough.
+    fn each(&self, lo: DVec2, hi: DVec2, z: f64, mut f: impl FnMut(usize) -> bool) {
         if self.nodes.is_empty() {
             return;
         }
@@ -615,12 +679,68 @@ impl Tree {
                 continue;
             }
             if n.count > 0 {
-                self.order[n.at as usize..(n.at + n.count) as usize].iter().for_each(|i| f(*i as usize));
+                if self.order[n.at as usize..(n.at + n.count) as usize].iter().any(|i| f(*i as usize)) {
+                    return;
+                }
             } else {
-                (stack[left], stack[left + 1]) = (n.at, k as u32 + 1);
+                let (a, b) = (n.at, k as u32 + 1);
+                let swap = self.nodes[a as usize].top > self.nodes[b as usize].top;
+                (stack[left], stack[left + 1]) = if swap { (b, a) } else { (a, b) };
                 left += 2;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is found before a line is the same whether all triangles are
+    /// looked at, or those of the tree until there are enough.
+    #[test]
+    fn the_tree_misses_nothing() {
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let mut tris = vec![];
+        for i in 0..3000 {
+            let a = DVec2::new(next(), next()) * 1000.0;
+            // Every other one is long and thin, and aslant.
+            let far = if i % 2 == 0 { 300.0 } else { 40.0 };
+            let d = DVec2::new(next() - 0.5, next() - 0.5) * far;
+            let side = d.perp().normalize_or(DVec2::X) * if i % 2 == 0 { 4.0 } else { 30.0 };
+            tris.push(Tri { p: [a, a + d, a + side], z: next() * 500.0, slope: DVec2::new(next() - 0.5, next() - 0.5) * 2.0, face: i, solid: i });
+        }
+        let union = |mut v: Vec<(f64, f64)>| {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut pos, mut sum) = (0.0f64, 0.0);
+            for (a, b) in v {
+                sum += (b - a.max(pos)).max(0.0);
+                pos = pos.max(b);
+            }
+            sum
+        };
+        let tree = Tree::new(&tris, 1e-3, 20.0);
+        assert!(tree.order.len() > tris.len() + 1000, "the long ones have several boxes");
+        let mut hidden = 0;
+        for _ in 0..4000 {
+            let p = DVec2::new(next(), next()) * 1000.0;
+            let q = p + DVec2::new(next() - 0.5, next() - 0.5) * 40.0;
+            let (zp, zq) = (next() * 600.0 - 50.0, next() * 600.0 - 50.0);
+            let all: Vec<_> = tris.iter().filter_map(|t| covered(t, p, q, zp, zq, 0.0, 1e-4)).collect();
+            let mut some = vec![];
+            tree.each(p.min(q), p.max(q), zp.min(zq), |i| {
+                some.extend(covered(&tris[i], p, q, zp, zq, 0.0, 1e-4));
+                !some.is_empty() && all_dark(&mut some)
+            });
+            let (a, b) = (union(all), union(some));
+            assert!((a - b).abs() < 1e-5, "{a} {b}");
+            hidden += (a > 0.999) as usize;
+        }
+        assert!(hidden > 50 && hidden < 3800, "{hidden}");
     }
 }
 

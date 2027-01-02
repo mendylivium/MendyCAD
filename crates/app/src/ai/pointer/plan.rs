@@ -119,6 +119,12 @@ pub fn sketches(name: &str) -> bool {
 /// it by hand, with so many rows of its card. `a` as `mcp::tools::prepared`
 /// gives them.
 pub fn steps(cad: &Cad, name: &str, a: &Value, rows: usize) -> Vec<Step> {
+    // On a plane of a component: that is picked, in the tree.
+    let p = &a["plane"];
+    if let (true, Some(c)) = (name == "create_sketch" && cad.in_assembly(), p["component"].as_str()) {
+        let f = crate::mcp::tools::component_plane(cad, p).ok().map(|f| crate::commands::frame_at(f.origin, f.normal()));
+        return [Step::At(Place::Row(c.to_string())), Step::Press("Sketch".into())].into_iter().chain(f.map(Step::Square)).collect();
+    }
     if sketches(name) && !cad.in_drawing {
         let plane = match name {
             "create_sketch" => crate::mcp::tools::plane(cad, &a["plane"]).ok(),

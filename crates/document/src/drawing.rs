@@ -802,7 +802,9 @@ impl Sheet {
             out.push((at(x, y + size / 2.0), Kind::Note { text, size, to: None, look: Look { align, width: width * k, spacing } }));
         };
         for (x, y, t) in [(53.0, 45.2, "DRAWN"), (53.0, 37.2, "CHECKED"), (53.0, 29.2, "APPROVED"), (53.0, 21.2, "DATE"), (53.0, 13.2, "MATERIAL"), (53.0, 5.2, "FINISH"), (105.0, 31.0, "TITLE"), (105.0, 15.2, "DWG NO."), (156.0, 15.2, "SIZE"), (167.0, 15.2, "REV")] {
-            text(x, y, 1.5, t.into(), 0.0, 0.0, 0.0);
+            // (Narrow cells: a longer word of another language gets smaller.)
+            let width = if matches!(t, "SIZE" | "REV") { 9.2 } else { 0.0 };
+            text(x, y, 1.5, t.into(), 0.0, width, 0.0);
         }
         for (x, y, size, align, width, name) in [
             (54.0, 41.5, 2.2, 0.0, 49.0, "DrawnBy"),

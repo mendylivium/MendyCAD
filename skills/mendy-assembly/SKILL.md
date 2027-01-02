@@ -32,6 +32,10 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 - A subassembly is inserted like a part (`.mcasm`); `flexible: true` lets its own components move in this assembly.
 - `delete_component` takes its mates with it.
 
+## Layout sketches
+
+With an assembly in front, `create_sketch` draws a sketch of the assembly itself: the plan of where things go, such as the centre lines of a frame or the axes of a linkage. Its plane is `"front"`, `"top"`, `"right"`, a `face`, or `{"component": "Base<1>", "plane": "top"}`. Mate components to its lines, circles and points, and `set_dimension` on the sketch then moves them all. `add_relations`, `get_feature`, `list_dimensions`, `rename_feature` and `delete_feature` work on it too. A sketch on a face stays where the face was; it does not follow the component.
+
 ## Mates
 
 `add_mate {"kind": ..., "a": ..., "b": ...}`. References are points on the components as they are now:
@@ -40,6 +44,8 @@ An assembly places saved parts (components) and holds them with mates. Plan whic
 - `{"component": "Pin<1>", "plane": "front"}`: a standard plane of a component
 - `{"plane": "front"}`: a standard plane of the assembly
 - `{"component": "Pin<1>", "coordinate_system": "Joint"}`: a coordinate system made in the part (`add_feature` with `CoordSys`: `origin`, `x`, `z`). `coincident` of two of them brings the origins and all axes together, and the component is fully defined with one mate; `align: false` turns it over. Give parts one where they join, and they are put together without looking for faces.
+
+- `{"sketch": "Sketch1", "entity": "e0"}` or `{"sketch": "Sketch1", "point": "p1"}`: a line, circle or point of a sketch of the assembly itself (below)
 
 | kind | holds | notes |
 |---|---|---|

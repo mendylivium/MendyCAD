@@ -313,12 +313,7 @@ pub fn sync_moving(
                 };
                 let mesh = if colored {
                     let colors: Vec<[f32; 4]> = tris.iter().map(|t| cad.tint[*t]).collect();
-                    indexed_colored(&sub, None, &colors).unwrap_or_else(|| {
-                        let all: Vec<usize> = (0..colors.len()).collect();
-                        let mut mesh = to_bevy_mesh(&sub, Some(&all), None);
-                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.iter().flat_map(|c| [*c; 3]).collect::<Vec<[f32; 4]>>());
-                        mesh
-                    })
+                    colored_mesh(&sub, &colors)
                 } else {
                     to_bevy_mesh(&sub, None, None)
                 };
@@ -407,6 +402,16 @@ pub(crate) fn to_bevy_mesh(m: &RenderMesh, tris: Option<&[usize]>, color: Option
         }
     }
     mesh
+}
+
+/// A mesh with a color for each triangle.
+fn colored_mesh(m: &RenderMesh, colors: &[[f32; 4]]) -> Mesh {
+    indexed_colored(m, None, colors).unwrap_or_else(|| {
+        let all: Vec<usize> = (0..colors.len()).collect();
+        let mut mesh = to_bevy_mesh(m, Some(&all), None);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors.iter().flat_map(|c| [*c; 3]).collect::<Vec<[f32; 4]>>());
+        mesh
+    })
 }
 
 /// The model with a color for each triangle, keeping its vertices shared:
@@ -786,7 +791,7 @@ pub fn sync_meshes(
 pub struct GhostMesh;
 
 /// The neighbours of a part that is edited in its assembly.
-pub fn sync_ghost(cad: Res<Cad>, mut commands: Commands, mut shown: Local<Option<std::sync::Arc<mendy_kernel::BuildOutput>>>, old: Query<Entity, With<GhostMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
+pub fn sync_ghost(cad: Res<Cad>, mut commands: Commands, body: Query<&MeshMaterial3d<StandardMaterial>, With<BodyMesh>>, mut shown: Local<Option<std::sync::Arc<mendy_kernel::BuildOutput>>>, old: Query<Entity, With<GhostMesh>>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>) {
     let same = match (&*shown, &cad.ghost) {
         (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -800,8 +805,14 @@ pub fn sync_ghost(cad: Res<Cad>, mut commands: Commands, mut shown: Local<Option
         commands.entity(e).despawn();
     }
     if let Some(g) = cad.ghost.as_ref().filter(|g| !g.mesh.indices.is_empty()) {
-        let look = StandardMaterial { base_color: Color::srgba(0.6, 0.7, 0.85, 0.28), alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() };
-        commands.spawn((Mesh3d(meshes.add(to_bevy_mesh(&g.mesh, None, None))), MeshMaterial3d(mats.add(look)), Transform::IDENTITY, GhostMesh));
+        let colored = cad.ghost_tint.len() == g.mesh.tri_face.len();
+        let (mesh, look) = if let (true, Some(own)) = (colored, body.single().ok()) {
+            (colored_mesh(&g.mesh, &cad.ghost_tint), own.0.clone())
+        } else {
+            let look = StandardMaterial { base_color: Color::srgba(0.6, 0.7, 0.85, 0.28), alpha_mode: AlphaMode::Blend, unlit: true, cull_mode: None, ..default() };
+            (to_bevy_mesh(&g.mesh, None, None), mats.add(look))
+        };
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(look), Transform::IDENTITY, GhostMesh));
     }
 }
 
@@ -902,7 +913,8 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
             } else if cad.ghost_hot.contains(&i) {
                 ov.linestrip(e.points.iter().map(|p| p.as_vec3()), crate::prefs::hover());
             } else {
-                g.linestrip(e.points.iter().map(|p| p.as_vec3()), Color::srgb(0.55, 0.6, 0.7));
+                let c = if cad.ghost_tint.is_empty() { Color::srgb(0.55, 0.6, 0.7) } else { crate::prefs::edge() };
+                g.linestrip(e.points.iter().map(|p| p.as_vec3()), c);
             }
         }
     }
@@ -1024,10 +1036,28 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
     if let Some(Sel::SketchLine(id, e)) = cad.hover {
         lines.push((id, e, crate::prefs::hover()));
     }
-    for (id, e, c) in lines {
-        if let Some((a, b)) = crate::extra_ui::line_ends(&cad, id, e) {
-            ov.line(a.as_vec3(), b.as_vec3(), c);
+    // Those of mates, to lines and points of the assembly's own sketches.
+    let mut points: Vec<(FeatureId, usize, Color)> = vec![];
+    if cad.in_assembly() {
+        let lit = cad.selection.iter().map(|s| (*s, false)).chain(crate::view::mate_lit(&cad)).chain(cad.hover.map(|s| (s, true)));
+        for (s, hot) in lit {
+            let c = if hot { crate::prefs::hover() } else { crate::prefs::select() };
+            match s {
+                Sel::SketchLine(id, e) => lines.push((id, e, c)),
+                Sel::SketchPoint(id, p) => points.push((id, p, c)),
+                _ => {}
+            }
         }
+    }
+    for (id, e, c) in lines {
+        let Some((sk, f)) = cad.doc.sketch(id).zip(cad.out.frames.get(&id)) else { continue };
+        if sk.entities.get(e).is_some_and(|x| !x.deleted) {
+            ov.linestrip(entity_polyline(sk, e).into_iter().map(|p| f.to_world(p).as_vec3()), c);
+        }
+    }
+    for (id, p, c) in points {
+        let Some((sk, f)) = cad.doc.sketch(id).zip(cad.out.frames.get(&id)).filter(|x| p < x.0.points.len()) else { continue };
+        ov.sphere(f.to_world(sk.p(p)).as_vec3(), vi.scale * 4.0, c);
     }
     // And the points.
     for (p, hot) in crate::extra_ui::point_marks(&cad) {

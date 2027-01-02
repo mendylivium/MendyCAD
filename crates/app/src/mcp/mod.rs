@@ -8,6 +8,7 @@
 mod bridge;
 mod args;
 mod pick;
+mod slow;
 pub mod png;
 pub mod skills;
 pub mod tools;
@@ -275,6 +276,11 @@ pub fn point_on_face(cad: &Cad, face: usize) -> Option<bevy::math::DVec3> {
     pick::point_on_face(cad, face)
 }
 
+/// What Interference Detection found, as check_interference tells it.
+pub fn overlaps(cad: &Cad, v: &[mendy_kernel::extra::Clash]) -> Value {
+    tools::overlaps(cad, v)
+}
+
 /// A picture as text, with its kind.
 pub fn png_of(w: usize, h: usize, rgb: &[u8]) -> (String, String) {
     ("image/png".into(), png::base64(&png::encode(w, h, rgb)))
@@ -367,7 +373,7 @@ pub fn serve(
     }
     // A plugin that takes long for one: the others wait for it, the window
     // does not.
-    if let Some(answer) = AWAITED.with(|a| a.borrow().is_some().then(|| crate::plugins::tools::later(&mut cad, &mut kernel.0))) {
+    if let Some(answer) = AWAITED.with(|a| a.borrow().is_some().then(|| slow::later(&mut cad, &mut kernel.0))) {
         redraw.write(bevy::window::RequestRedraw);
         if let Some(r) = answer
             && let Some((reply, tool, before)) = AWAITED.with(|a| a.borrow_mut().take())
@@ -1173,6 +1179,229 @@ mod tests {
         assert!(std::fs::read(dir.join("Asm.pdf")).unwrap().starts_with(b"%PDF"));
         ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
         assert_eq!(ai.ok("get_state", json!({}))["mates"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An answer that comes later: a drawing of a large model shows how far
+    /// it is, and can be stopped; what is asked for again is made.
+    #[test]
+    fn a_long_drawing_is_made_bit_by_bit() {
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        slow::quick(0);
+        let ask = |ai: &mut Ai| {
+            crate::plugins::tools::may_wait(true);
+            let r = attempt(&mut ai.0, &mut ai.1, "make_drawing", &json!({ "bill_of_materials": true }));
+            crate::plugins::tools::may_wait(false);
+            r.err().expect("it comes later")
+        };
+        let before = ask(&mut ai);
+        // Cancel: an error, and no drawing half made.
+        slow::cancel();
+        let e = slow::later(&mut ai.0, &mut ai.1).unwrap();
+        assert!(e.as_ref().unwrap_err().contains("stopped"));
+        let v = settle(&mut ai.0, &mut ai.1, "make_drawing", before, e);
+        assert_eq!(v["isError"], true);
+        assert!(ai.0.drawing.is_none() && !ai.0.in_drawing && ai.0.loading.is_none());
+        let before = ask(&mut ai);
+        // The views on a thread, as those of a large model are.
+        crate::drawing::large(0);
+        let first = slow::later(&mut ai.0, &mut ai.1);
+        assert!(first.is_none() && ai.0.loading.as_ref().unwrap().total == 4);
+        let r = (0..2000).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            slow::later(&mut ai.0, &mut ai.1)
+        });
+        crate::drawing::large(50_000);
+        let r = r.expect("done");
+        let v = settle(&mut ai.0, &mut ai.1, "make_drawing", before, r);
+        let told: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(told["ok"] == true && told["dimensions_added"].as_u64().unwrap() > 0, "{told}");
+        assert!(ai.0.in_drawing && ai.0.loading.is_none() && ai.0.drawing.is_some());
+        slow::quick(150_000);
+        // Interference, asked for so, too.
+        ai.ok("back_to_model", json!({}));
+        crate::plugins::tools::may_wait(true);
+        let v = match attempt(&mut ai.0, &mut ai.1, "check_interference", &json!({})) {
+            Ok(v) => v,
+            Err(_) => loop {
+                if let Some(r) = slow::later(&mut ai.0, &mut ai.1) {
+                    break r.unwrap();
+                }
+            },
+        };
+        crate::plugins::tools::may_wait(false);
+        assert!(v["content"][0]["text"].as_str().unwrap().contains("\"overlaps\":[]"), "{v}");
+    }
+
+    /// Issue #59: numbers, projection and the column of a name, by language.
+    #[test]
+    fn a_sheet_in_french() {
+        use crate::drawing::layout;
+        let dir = std::env::temp_dir().join(format!("mendy-french-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        ai.ok("box", json!({ "center": [0, 0, 5], "size": [60, 40, 10] }));
+        ai.ok("save_document", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart"), "position": [0, 0, 50] }));
+        ai.ok("make_drawing", json!({}));
+        assert!(ai.0.drawing.as_ref().unwrap().d.sheet().third_angle);
+        // The second is a pipe that a plugin made.
+        {
+            let a = &mut ai.0.asm.as_mut().unwrap().a;
+            let mut slot = a.parts[0].clone();
+            slot.id = 77;
+            slot.path = None;
+            std::sync::Arc::make_mut(&mut slot.doc).name = "Tube PVC-U d63 x 4.7 L440.8".into();
+            a.parts.push(slot);
+            a.comps[1].part = 77;
+            a.comps[1].tag = Some(mendy_document::assembly::PluginTag { plugin: "Routing".into(), tag: "pipe1".into(), recipe: 0, feature: None, color: None });
+        }
+        ai.0.out.labels[1].part = 77;
+        ai.ok("drawing_sheet", json!({ "language": "fr", "scale": [1, 2.5] }));
+        let dwg = ai.0.drawing.as_ref().unwrap();
+        let src = layout::Source { d: &dwg.d, views: &dwg.views, doc: &ai.0.doc, out: &ai.0.out, asm: crate::drawing::live_asm(&ai.0), mass: 0.0, format: false, models: &dwg.models };
+        let rows = layout::body_rows(&src);
+        assert_eq!(rows[0][1], "RÉFÉRENCE");
+        assert_eq!((rows[1][1].as_str(), rows[1][2].as_str()), ("Plate", ""));
+        assert_eq!((rows[2][1].as_str(), rows[2][2].as_str()), ("", "Tube PVC-U d63 x 4,7 L440,8"));
+        assert_eq!(layout::property(&src, dwg.d.sheet(), "SW-Sheet Scale").as_deref(), Some("1:2,5"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sketch of the assembly itself lays out where components go: mated
+    /// to it, they follow its dimensions.
+    #[test]
+    fn a_layout_sketch_in_an_assembly() {
+        use crate::assembly::layout;
+        use crate::state::Sel;
+        let dir = std::env::temp_dir().join(format!("mendy-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let mut ai = Ai::new();
+        plate(&mut ai);
+        ai.ok("save_document", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "part" }));
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "circle", "center": [0, 0], "diameter": 16 }] }));
+        ai.ok("extrude", json!({ "sketch": "Sketch1", "depth": 40 }));
+        ai.ok("save_document", json!({ "path": file("Pin.mcpart") }));
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        ai.ok("insert_component", json!({ "path": file("Plate.mcpart") }));
+        ai.ok("insert_component", json!({ "path": file("Pin.mcpart"), "position": [100, 20, 0] }));
+        ai.ok("save_document", json!({ "path": file("Asm.mcasm") }));
+        // Solid features stay in parts.
+        assert!(ai.fails("extrude", json!({ "sketch": "Sketch1", "depth": 5 })).contains("parts only"));
+        let made = ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "circle", "center": [200, 30], "diameter": 20 }, { "type": "line", "from": [0, 90], "to": [50, 90] }] }));
+        // (Nothing is said of bodies, which are of a part.)
+        assert!(made["ok"] == true && made.get("bodies").is_none() && made.get("volume_mm3").is_none(), "{made}");
+        assert!(ai.0.in_assembly() && ai.0.dirty_file && !layout::active(&ai.0));
+        assert_eq!(ai.ok("get_state", json!({}))["features"][0]["name"], "Sketch1");
+        let center = |ai: &Ai| {
+            let s = ai.0.doc.sketch(ai.0.doc.features[0].id).unwrap();
+            s.live_entities().find_map(|(_, e)| if let mendy_document::sketch::EntityKind::Circle { center, .. } = e.kind { Some(center) } else { None }).unwrap()
+        };
+        let c = center(&ai);
+        ai.ok("add_relations", json!({ "sketch": "Sketch1", "relations": [{ "Distance": { "a": "origin", "b": format!("p{c}"), "value": 200, "orient": "Horizontal" } }] }));
+        // The pin to the circle, and its end to the line's plane.
+        let f = ai.ok("list_faces", json!({}));
+        let round = f["faces"].as_array().unwrap().iter().find(|f| f["component"] == "Pin<1>" && f["kind"] == "cylinder").unwrap()["index"].clone();
+        ai.fails("add_mate", json!({ "kind": "concentric", "a": { "face": round }, "b": { "sketch": "Sketch1", "entity": "e77" } }));
+        ai.ok("add_mate", json!({ "kind": "concentric", "a": { "face": round }, "b": { "sketch": "Sketch1", "entity": "e0" } }));
+        let x = |ai: &Ai| ai.0.asm.as_ref().unwrap().a.comps[1].pose.t;
+        assert!(x(&ai).truncate().distance(mendy_document::DVec2::new(200.0, 30.0)) < 1e-6, "{}", x(&ai));
+        // The sketch drives it.
+        let d = ai.ok("list_dimensions", json!({}));
+        let name = d["dimensions"].as_array().unwrap().iter().find(|d| d["value"] == 200.0).unwrap()["name"].clone();
+        ai.ok("set_dimension", json!({ "name": name, "value": 120 }));
+        assert!((x(&ai).x - 120.0).abs() < 1e-6, "{}", x(&ai));
+        ai.ok("undo", json!({}));
+        assert!((x(&ai).x - 200.0).abs() < 1e-6, "{}", x(&ai));
+        ai.ok("redo", json!({}));
+        ai.ok("save_document", json!({}));
+        ai.ok("open_document", json!({ "path": file("Asm.mcasm"), "discard_changes": true }));
+        assert!((x(&ai).x - 120.0).abs() < 1e-6 && ai.0.doc.features.len() == 1);
+        // What fails changes nothing.
+        let steps = ai.0.asm.as_ref().unwrap().undo_len();
+        ai.fails("create_sketch", json!({ "plane": { "component": "Pin<1>", "plane": "top" }, "entities": [] }));
+        assert!(ai.0.in_assembly() && ai.0.asm.as_ref().unwrap().undo_len() == steps && ai.0.doc.features.len() == 1);
+
+        // By hand: on a flat face of the plate.
+        let (cad, kernel) = (&mut ai.0, &mut ai.1);
+        let top = cad.out.faces.iter().position(|f| f.planar && f.center.z > 9.0 && f.normal.z > 0.9).unwrap();
+        cad.selection = vec![Sel::Face(top)];
+        layout::sketch(cad);
+        assert!(layout::active(cad) && cad.ghost.is_some() && cad.out.faces.is_empty());
+        let s = cad.sketch.as_ref().unwrap();
+        assert!((s.frame.origin.z - 10.0).abs() < 1e-9 && s.frame.normal().z > 0.999);
+        crate::commands::rebuild(cad, kernel);
+        // Neither solids nor tools while it is open.
+        crate::commands::start_command(cad, crate::state::CadCmd::ExtrudeBoss);
+        assert!(cad.pm.is_none() && cad.sketch.is_some() && tools::blocked(cad, "add_mate").is_some());
+        cad.checkpoint();
+        let sk = cad.active_sketch_mut().unwrap();
+        let (p, q) = (sk.add_point(mendy_document::DVec2::ZERO), sk.add_point(mendy_document::DVec2::new(9.0, 4.0)));
+        sk.add_line(p, q, false);
+        layout::settle(cad);
+        assert!(layout::active(cad), "it is still being drawn");
+        crate::commands::exit_sketch(cad, true);
+        layout::settle(cad);
+        crate::commands::rebuild(cad, kernel);
+        assert!(cad.in_assembly() && cad.ghost.is_none() && cad.out.bodies.len() == 2 && cad.dirty_file);
+        assert_eq!(cad.doc.features.len(), 3);
+        let id = cad.doc.features[2].id;
+        assert!((cad.out.frames[&id].origin.z - 10.0).abs() < 1e-9);
+        assert_eq!(cad.selection, [Sel::Feature(id)]);
+        // The plane it lies on is not shown.
+        assert!(cad.doc.visible(id) && !cad.doc.visible(cad.doc.features[1].id));
+        // One step back, and it is gone with its plane.
+        cad.undo();
+        crate::commands::rebuild(cad, kernel);
+        assert_eq!(cad.doc.features.len(), 1);
+        cad.redo();
+        crate::commands::rebuild(cad, kernel);
+        // Opened and closed again with nothing done: no step, no plane left.
+        let steps = cad.asm.as_ref().unwrap().undo_len();
+        cad.selection = vec![Sel::Plane(mendy_document::StdPlane::Top)];
+        layout::sketch(cad);
+        assert!(cad.sketch.is_some());
+        crate::commands::exit_sketch(cad, true);
+        layout::settle(cad);
+        crate::commands::rebuild(cad, kernel);
+        layout::edit(cad, id);
+        assert_eq!(cad.sketch.as_ref().unwrap().feature, id);
+        layout::close(cad);
+        crate::commands::rebuild(cad, kernel);
+        assert!(cad.in_assembly() && cad.asm.as_ref().unwrap().undo_len() == steps && cad.doc.features.len() == 3);
+        // Nothing selected: it asks for a plane, and Esc gives up.
+        cad.selection.clear();
+        layout::sketch(cad);
+        assert!(cad.awaiting_sketch_plane && layout::active(cad));
+        cad.awaiting_sketch_plane = false;
+        layout::settle(cad);
+        crate::commands::rebuild(cad, kernel);
+        assert!(cad.in_assembly());
+        // Saved while one is drawn: with it.
+        layout::edit(cad, id);
+        cad.checkpoint();
+        let sk = cad.active_sketch_mut().unwrap();
+        sk.add_line(0, q, false);
+        assert!(layout::so_far(cad).unwrap().sketches.is_some());
+        crate::commands::save_doc(cad, false);
+        assert!(cad.in_assembly() && !cad.dirty_file);
+        crate::commands::rebuild(cad, kernel);
+        // A part edited in its place can convert the lines around it.
+        let plate = cad.asm.as_ref().unwrap().a.comps[0].id;
+        crate::assembly::open_comp(cad, plate, true);
+        assert!(cad.ghost.as_ref().unwrap().edges.iter().filter(|e| e.solid == usize::MAX).count() >= 3);
+        assert!(crate::assembly::back(cad));
+        crate::commands::rebuild(cad, kernel);
+        // Deleted, its mates go too.
+        ai.ok("delete_feature", json!({ "name": "Sketch1" }));
+        let a = &ai.0.asm.as_ref().unwrap().a;
+        assert!(a.mates.is_empty() && a.sketches.as_ref().unwrap().features.len() == 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

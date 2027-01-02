@@ -101,6 +101,9 @@ pub(crate) mod mcp {
     pub fn point_on_face(_: &Cad, _: usize) -> Option<DVec3> {
         None
     }
+    pub fn overlaps(_: &Cad, _: &[mendy_kernel::extra::Clash]) -> Value {
+        json!({})
+    }
     pub mod tools {
         pub fn unsaved(_: &crate::state::Cad) -> bool {
             true
@@ -955,6 +958,8 @@ pub struct Running {
     cancelled: Arc<Mutex<bool>>,
     /// Its input, while it may ask.
     input: Option<std::sync::mpsc::Sender<String>>,
+    /// The interference it asked for, and the number of its question.
+    checking: Mutex<Option<(serde_json::Value, crate::evaluate::Overlaps)>>,
 }
 
 /// What a running plugin may ask about the model: `{"ask": "list_faces",
@@ -968,7 +973,36 @@ impl Running {
         if cad.lent || cad.loading.is_some() {
             return;
         }
-        let asks = std::mem::take(&mut self.said.lock().unwrap_or_else(|e| e.into_inner()).asks);
+        // What takes long goes on on other threads, and is looked at again.
+        let mut checking = self.checking.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((id, job)) = &*checking {
+            let Some(r) = job.take(cad) else {
+                let (done, total) = job.far();
+                if total > 0 {
+                    self.said.lock().unwrap_or_else(|e| e.into_inner()).message = format!("Interference: {done} / {total}");
+                }
+                return;
+            };
+            let line = match r {
+                Ok(v) => serde_json::json!({"answer": id, "result": mcp::overlaps(cad, &v)}),
+                Err(e) => serde_json::json!({"answer": id, "error": e}),
+            };
+            if let Some(input) = &self.input {
+                let _ = input.send(line.to_string());
+            }
+            *checking = None;
+        }
+        let mut asks = std::mem::take(&mut self.said.lock().unwrap_or_else(|e| e.into_inner()).asks);
+        if let Some(n) = asks.iter().position(|a| a["ask"] == "check_interference").filter(|_| self.input.is_some()) {
+            // Those after it wait for it.
+            let rest = asks.split_off(n + 1);
+            if let Some(a) = asks.pop() {
+                crate::assembly::sync(cad, kernel);
+                *checking = Some((a["id"].clone(), crate::evaluate::Overlaps::start(cad, kernel)));
+            }
+            self.said.lock().unwrap_or_else(|e| e.into_inner()).asks.splice(0..0, rest);
+        }
+        drop(checking);
         for a in asks {
             let Some(input) = &self.input else {
                 self.said.lock().unwrap_or_else(|e| e.into_inner()).log.push("It asked about the model without \"asks\": true in its plugin.json.".into());
@@ -1112,7 +1146,7 @@ pub fn start_asking(plugin: &Plugin, request: &serde_json::Value, work: &Path, a
             crate::platform::wake();
         });
     }
-    Ok(Running { said, child, cancelled, input })
+    Ok(Running { said, child, cancelled, input, checking: Mutex::new(None) })
 }
 
 struct Job {

@@ -445,7 +445,8 @@ fn snapshot(cad: &Cad) -> (String, String) {
         return (format!("{}.{}", dwg.d.name, mendy_document::drawing::EXT), dwg.d.pack(&cad.doc, assembly));
     }
     if let Some(asm) = &cad.asm {
-        return (format!("{}.{}", asm.a.name, mendy_document::assembly::EXT), asm.a.to_json());
+        let text = crate::assembly::layout::so_far(cad).map_or_else(|| asm.a.to_json(), |a| a.to_json());
+        return (format!("{}.{}", asm.a.name, mendy_document::assembly::EXT), text);
     }
     (format!("{}.{}", cad.doc.name, mendy_document::files::PART), cad.doc.to_json())
 }

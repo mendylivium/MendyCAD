@@ -5,6 +5,7 @@ pub mod groups;
 mod forces;
 pub mod pack;
 mod input;
+pub mod layout;
 mod motion;
 mod motion_ui;
 mod moving;
@@ -28,6 +29,7 @@ use crate::platform;
 use crate::state::{Cad, Sel};
 
 pub use input::assembly_input;
+pub use ui::tree;
 pub use moving::{movable_under, moves_by_hand, start_move};
 #[cfg(test)]
 pub use moving::{How as MoveHow, set_for_tests as move_for_tests};
@@ -427,6 +429,14 @@ pub struct Asm {
     redo: Vec<(Assembly, bool)>,
     /// Parts as they were built last.
     shapes: HashMap<u32, Shape>,
+    /// Its own sketches as they were built last: where they lie.
+    layout: Option<(Arc<Document>, Arc<BuildOutput>)>,
+    /// The Sketch tab is in front.
+    pub sketch_tab: bool,
+    /// The menu is open on a sketch of its own.
+    menu_sketch: Option<FeatureId>,
+    /// One of those is being renamed in the tree, and the text so far.
+    naming_sketch: Option<(FeatureId, String)>,
     /// Gears count turns from here, if not from where they are.
     turn_from: HashMap<(u32, u64), Pose>,
     spans: Vec<Span>,
@@ -479,6 +489,22 @@ pub struct Held {
     redo: Vec<(Assembly, bool)>,
 }
 
+impl Shape {
+    /// The color of each triangle; `one`: all of it in this one.
+    fn tints(&self, one: Option<&[f32; 3]>) -> Vec<[f32; 4]> {
+        let colors: Vec<[f32; 4]> = self
+            .looks
+            .iter()
+            .map(|(own, _)| {
+                let c = one.unwrap_or(own);
+                let l = Color::srgb(c[0], c[1], c[2]).to_linear();
+                [l.red, l.green, l.blue, 1.0]
+            })
+            .collect();
+        self.out.mesh.tri_face.iter().map(|f| self.out.faces.get(*f).and_then(|f| colors.get(f.solid)).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])).collect()
+    }
+}
+
 impl Asm {
     /// What was built of a part, to see whether it is built again.
     #[cfg(test)]
@@ -503,7 +529,7 @@ impl Asm {
     }
 
     fn new(a: Assembly) -> Asm {
-        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, new_group: None, replace: None, pack: None, outside: None }
+        Asm { a, undo: vec![], redo: vec![], shapes: HashMap::new(), layout: None, sketch_tab: false, menu_sketch: None, naming_sketch: None, turn_from: HashMap::new(), spans: vec![], errors: HashMap::new(), defined: HashSet::new(), pm: None, drag: None, explode: 0.0, explode_open: false, evaluate: false, render_tools: false, simulation: false, open_rows: HashSet::new(), mates_closed: false, menu: None, view_mates: None, editing: None, path: None, dirty: false, aside: None, parent: None, ghost: None, motion: Default::default(), renaming: None, new_group: None, replace: None, pack: None, outside: None }
     }
 
     /// The mates that hold a component to another, or to the assembly.
@@ -635,6 +661,7 @@ impl Asm {
     fn build(&mut self, kernel: &mut Kernel, depth: u32) -> Vec<u32> {
         let mut done = vec![];
         self.adopt_looks();
+        self.build_layout(kernel);
         for p in &self.a.parts {
             let Some((s, flip)) = self.a.source(p.id) else { continue };
             if self.shapes.get(&p.id).is_none_or(|x| !x.current(s)) {
@@ -668,6 +695,7 @@ impl Asm {
     /// After Ctrl+Q nothing the kernel knew is left.
     pub fn forget_shapes(&mut self) {
         self.shapes.clear();
+        self.layout = None;
     }
 
     pub(crate) fn shape(&self, part: u32) -> Option<&Arc<BuildOutput>> {
@@ -753,6 +781,8 @@ impl Asm {
         let Some(c) = r.comp else {
             return match r.geo {
                 Geo::Plane(p) => Some(Sel::Plane(p)),
+                Geo::SketchLine(f, e) => Some(Sel::SketchLine(f, e)),
+                Geo::SketchPoint(f, p) => Some(Sel::SketchPoint(f, p)),
                 _ => Some(Sel::Origin),
             };
         };
@@ -851,6 +881,8 @@ impl Asm {
         match *s {
             Sel::Plane(p) => Some(MateRef { comp: None, geo: Geo::Plane(p) }),
             Sel::Origin => Some(MateRef { comp: None, geo: Geo::Origin }),
+            Sel::SketchLine(f, e) => Some(MateRef { comp: None, geo: Geo::SketchLine(f, e) }),
+            Sel::SketchPoint(f, p) => Some(MateRef { comp: None, geo: Geo::SketchPoint(f, p) }),
             Sel::CompPlane(c, p) => of(c, Geo::Plane(p)),
             Sel::CompOrigin(c) | Sel::Comp(c) => of(c, Geo::Origin),
             Sel::CompFeature(c, f) if self.shape(self.a.comp(c)?.part)?.triads.contains_key(&f) => of(c, Geo::System(f)),
@@ -892,6 +924,7 @@ impl Asm {
                 }
             }
             Geo::Edge(e) => edge_geom(find_edge(out?, e)?),
+            g @ (Geo::SketchLine(..) | Geo::SketchPoint(..)) => self.layout_geom(g),
             Geo::Vertex(e, spot) => {
                 let was = if *spot == EdgeSpot::End { e.b } else { e.a };
                 let now = find_edge(out?, e)?.edge_ref();
@@ -938,6 +971,7 @@ impl Asm {
             Geo::Face(_) => "Face".into(),
             Geo::Edge(_) => "Edge".into(),
             Geo::Vertex(..) => "Vertex".into(),
+            g @ (Geo::SketchLine(..) | Geo::SketchPoint(..)) => self.layout_name(&g),
             Geo::System(id) => r.comp.and_then(|c| self.a.slot(self.a.comp(c)?.part)?.doc.get(id).map(|f| f.name.clone())).unwrap_or_else(|| "Coordinate System".into()),
         };
         format!("{what}@{}", r.comp.map_or(self.a.name.clone(), |c| self.a.comp_name(c)))
@@ -1729,7 +1763,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         }
         let items = solids(asm, asm.visible());
         kernel.set_assembly(&items);
-        cad.doc.name = asm.a.name.clone();
+        layout::bring(asm, cad);
         cad.needs_rebuild = false;
     });
 }
@@ -1779,16 +1813,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
         face += out.faces.len();
         edge += out.edges.len();
         body += out.bodies.len();
-        let colors: Vec<[f32; 4]> = shape
-            .looks
-            .iter()
-            .map(|(own, _)| {
-                let c = asm.motion.looks.get(&c.id).unwrap_or(own);
-                let l = Color::srgb(c[0], c[1], c[2]).to_linear();
-                [l.red, l.green, l.blue, 1.0]
-            })
-            .collect();
-        cad.tint.extend(out.mesh.tri_face.iter().map(|f| out.faces.get(*f).and_then(|f| colors.get(f.solid)).copied().unwrap_or([0.6, 0.6, 0.6, 1.0])));
+        cad.tint.extend(shape.tints(asm.motion.looks.get(&c.id)));
         materials.extend(shape.looks.iter().map(|l| l.1.clone()));
         cad.hidden.extend(std::iter::repeat_n(c.hidden, out.bodies.len()));
         cad.see_through.extend(std::iter::repeat_n(c.transparent, out.bodies.len()));
@@ -1802,6 +1827,7 @@ fn show(asm: &mut Asm, cad: &mut Cad) {
     for (l, m) in cad.out.labels.iter_mut().zip(materials) {
         l.material = m;
     }
+    layout::add_frames(asm, cad);
     // Moved components: always drawn again.
     cad.out.shape_key = 0;
     cad.out_changed();
@@ -1866,10 +1892,11 @@ pub fn arrive(cad: &mut Cad, from: &[(u32, Pose)], t: impl Fn(usize) -> f64) -> 
 }
 
 /// The buttons of the assembly come to the front. Were others there?
-pub fn front_tab(cad: &mut Cad) -> bool {
+pub fn front_tab(cad: &mut Cad, sketch: bool) -> bool {
     let mut other = cad.plugin_tab.take().is_some();
     if let Some(a) = &mut cad.asm {
-        other |= a.evaluate || a.render_tools || a.simulation;
+        other |= a.evaluate || a.render_tools || a.simulation || a.sketch_tab != sketch;
+        a.sketch_tab = sketch;
         (a.evaluate, a.render_tools, a.simulation) = (false, false, false);
     }
     other
@@ -2228,6 +2255,7 @@ fn delete(cad: &mut Cad, items: Vec<Sel>) {
         }
         for s in &items {
             match s {
+                Sel::Feature(f) => asm.a.delete_sketches(&[*f]),
                 Sel::Mate(m) => asm.a.mates.retain(|x| x.id != *m),
                 Sel::CompPattern(p) => asm.a.delete_pattern(*p),
                 s => {
@@ -2698,6 +2726,10 @@ pub fn plans(cad: &Cad) -> Vec<(u32, Pose, Arc<Vec<mendy_document::plan::Line>>)
 
 /// The box around those.
 pub fn plan_box(cad: &Cad) -> Option<(DVec3, DVec3)> {
+    // Around a sketch of the assembly: its components.
+    if layout::active(cad) {
+        return cad.ghost.as_ref().and_then(|g| g.bbox);
+    }
     cad.asm.as_ref().filter(|_| cad.in_assembly()).and_then(|a| mendy_document::plan::bounds(&a.a))
 }
 
@@ -3350,6 +3382,12 @@ pub fn save(cad: &mut Cad, save_as: bool) {
 
 /// Start afresh in the same window with another document in front.
 fn clear_view(cad: &mut Cad) {
+    reset_view(cad);
+    cad.view_requests.push(ViewRequest::Fit);
+}
+
+/// The same, looked at from where it is.
+fn reset_view(cad: &mut Cad) {
     cad.selection.clear();
     cad.hover = None;
     cad.undo.clear();
@@ -3362,6 +3400,7 @@ fn clear_view(cad: &mut Cad) {
     cad.hidden_elsewhere.clear();
     cad.tint.clear();
     cad.ghost = None;
+    cad.ghost_tint = Default::default();
     cad.ghost_hot.clear();
     cad.context_menu = None;
     cad.shortcut_bar = None;
@@ -3372,13 +3411,14 @@ fn clear_view(cad: &mut Cad) {
     cad.in_drawing = false;
     cad.needs_rebuild = true;
     cad.set_status("");
-    cad.view_requests.push(ViewRequest::Fit);
 }
 
 /// What is around a component, in its space.
 fn surroundings(asm: &Asm, comp: &Component) -> Arc<BuildOutput> {
     let near = asm.a.comps.iter().filter(|c| c.id != comp.id && !c.hidden && !c.suppressed);
-    Arc::new(compose(near.filter_map(|c| Some((&**asm.shape(c.part)?, c.pose.within(&comp.pose), Label { part: c.part, comp: c.id, name: String::new(), material: None })))))
+    let mut out = compose(near.filter_map(|c| Some((&**asm.shape(c.part)?, c.pose.within(&comp.pose), Label { part: c.part, comp: c.id, name: String::new(), material: None }))));
+    out.edges.extend(asm.layout_edges(&comp.pose));
+    Arc::new(out)
 }
 
 /// Open Part or Open Subassembly: it comes to the front, the assembly waits.
@@ -3496,7 +3536,13 @@ pub fn back(cad: &mut Cad) -> bool {
         cancel(cad);
     }
     let Some(mut asm) = cad.asm.take() else { return true };
-    if asm.editing.is_some() {
+    let layout = asm.editing == Some(layout::LAYOUT);
+    if layout {
+        // Nothing to undo: nothing was changed.
+        if !cad.undo.is_empty() {
+            layout::keep(&mut asm, &cad.doc);
+        }
+    } else if asm.editing.is_some() {
         keep_part(&mut asm, cad);
         // It may be used in subassemblies, too.
         if let Some(s) = asm.editing.and_then(|id| asm.a.slot(id)).cloned() {
@@ -3515,8 +3561,8 @@ pub fn back(cad: &mut Cad) -> bool {
     cad.path = asm.path.take();
     cad.dirty_file = asm.dirty;
     cad.drawing = asm.aside.take();
-    cad.doc = Document::new(&asm.a.name);
-    clear_view(cad);
+    layout::bring(&asm, cad);
+    if layout { reset_view(cad) } else { clear_view(cad) }
     cad.ghost = asm.ghost.clone();
     cad.asm = Some(asm);
     true

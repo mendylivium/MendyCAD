@@ -68,6 +68,20 @@ pub enum Geo {
     Vertex(EdgeRef, EdgeSpot),
     /// A coordinate system of the part, by its feature.
     System(crate::FeatureId),
+    /// A line, circle or arc of a sketch of the assembly itself.
+    SketchLine(crate::FeatureId, crate::sketch::EntityId),
+    /// A point of one: an end, a center, or a point drawn by itself.
+    SketchPoint(crate::FeatureId, crate::sketch::PointId),
+}
+
+impl Geo {
+    /// The sketch of the assembly it is in.
+    pub fn sketch(&self) -> Option<crate::FeatureId> {
+        match self {
+            Geo::SketchLine(f, _) | Geo::SketchPoint(f, _) => Some(*f),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -275,6 +289,16 @@ mod nested {
 }
 
 /// A copy of the part is kept in the file of the assembly.
+mod maybe {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(d: &Option<Arc<Document>>, s: S) -> Result<S::Ok, S::Error> {
+        d.as_deref().serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Arc<Document>>, D::Error> {
+        Ok(Option::<Document>::deserialize(d)?.map(Arc::new))
+    }
+}
+
 pub(crate) mod shared {
     use super::*;
     pub fn serialize<S: serde::Serializer>(d: &Arc<Document>, s: S) -> Result<S::Ok, S::Error> {
@@ -523,11 +547,15 @@ pub struct Assembly {
     /// Features plugins made: the components tagged with each belong to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugin_features: Vec<crate::plugin::PluginFeature>,
+    /// Its own sketches, which lay out where components go, and the planes
+    /// they lie on: a document without bodies.
+    #[serde(default, with = "maybe", skip_serializing_if = "Option::is_none")]
+    pub sketches: Option<Arc<Document>>,
 }
 
 impl Assembly {
     pub fn new(name: &str) -> Assembly {
-        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], simulations: vec![], views: vec![], isolated: None, plugin_data: Default::default(), plugin_features: vec![] }
+        Assembly { name: name.into(), parts: vec![], comps: vec![], mates: vec![], patterns: vec![], next_id: 1, counters: Default::default(), units: Default::default(), scene: None, studies: vec![], simulations: vec![], views: vec![], isolated: None, plugin_data: Default::default(), plugin_features: vec![], sketches: None }
     }
 
     pub fn new_id(&mut self) -> u32 {
@@ -539,6 +567,23 @@ impl Assembly {
         let n = self.counters.entry(base.to_string()).or_insert(0);
         *n += 1;
         format!("{base}{n}")
+    }
+
+    /// Puts `doc` in the place of its sketches. Planes that no sketch lies on
+    /// any more go, and mates to sketches that are gone.
+    pub fn set_sketches(&mut self, mut doc: Document) {
+        let held: Vec<FeatureId> = doc.features.iter().flat_map(|f| f.kind.depends()).collect();
+        doc.features.retain(|f| !f.kind.is_plane() || held.contains(&f.id));
+        let there = |r: &MateRef| r.geo.sketch().is_none_or(|f| doc.sketch(f).is_some());
+        self.mates.retain(|m| m.refs().iter().all(|r| there(r)));
+        self.sketches = (!doc.features.is_empty()).then(|| Arc::new(doc));
+    }
+
+    /// Deletes some of its sketches.
+    pub fn delete_sketches(&mut self, ids: &[FeatureId]) {
+        let Some(mut doc) = self.sketches.as_deref().cloned() else { return };
+        doc.features.retain(|f| !ids.contains(&f.id));
+        self.set_sketches(doc);
     }
 
     pub fn comp(&self, id: u32) -> Option<&Component> {
@@ -2288,6 +2333,33 @@ pub fn chain_moves(path: &Path, s0: f64, pitch: f64, count: u32, fill: bool, bac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sketches_of_an_assembly() {
+        use crate::sketch::Sketch;
+        use crate::{FeatureKind, PlaneRef};
+        // A file of before has none, and one without them does not say so.
+        let mut a = Assembly::new("A");
+        assert!(!a.to_json().contains("sketches"));
+        assert_eq!(Assembly::from_json(&a.to_json()).unwrap(), a);
+        let mut doc = Document::new("A");
+        let plane = |doc: &mut Document| doc.add_feature(FeatureKind::RefPlane { base: PlaneRef::Std(StdPlane::Top), offset: 5.0, flip: false });
+        let (used, _) = (plane(&mut doc), plane(&mut doc));
+        let mut s = Sketch::new();
+        let (p, q) = (s.add_point(DVec2::ZERO), s.add_point(DVec2::X));
+        let e = s.add_line(p, q, false);
+        let sketch = doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Feature(used), sketch: s });
+        // The plane nothing lies on is not kept.
+        a.set_sketches(doc);
+        assert_eq!(a.sketches.as_ref().unwrap().features.len(), 2);
+        let on = |geo| MateRef { comp: None, geo };
+        a.mates = vec![Mate { id: 1, name: "Coincident1".into(), kind: MateKind::Coincident, a: on(Geo::SketchLine(sketch, e)), b: on(Geo::Origin), align: true, flip: false, value: 0.0, limit: None, turn: None, held: None, more: None, teeth: (1.0, 1.0), suppressed: false, misaligned: None }];
+        let back = Assembly::from_json(&a.to_json()).unwrap();
+        assert_eq!((&back.mates[0].a, back.sketches.as_ref().unwrap().features.len()), (&a.mates[0].a, 2));
+        // With the sketch go its plane and the mates to it.
+        a.delete_sketches(&[sketch]);
+        assert!(a.sketches.is_none() && a.mates.is_empty());
+    }
 
     #[test]
     fn paths_join_and_measure() {

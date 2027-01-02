@@ -17,7 +17,7 @@ use std::sync::Arc;
 use mendy_document::drawing::*;
 use mendy_document::plot;
 use mendy_document::*;
-use mendy_kernel::Kernel;
+use mendy_kernel::{BuildOutput, Kernel};
 use mendy_kernel::hlr;
 
 use crate::commands;
@@ -116,6 +116,8 @@ pub struct Dwg {
     drag: Option<Drag>,
     pub(crate) views: Views,
     keys: HashMap<u32, String>,
+    /// The view that is being drawn on a thread, if one is.
+    drawn: Option<Drawn>,
     laid: Option<(Drawing, u64, Arc<Laid>)>,
     mass: Option<(u64, f64)>,
     /// Value of a dimension of the part that is being typed.
@@ -139,6 +141,31 @@ pub struct Dwg {
     view_model: u32,
 }
 
+thread_local! {
+    /// Triangles of a model whose views are drawn on a thread. (The web has
+    /// none.)
+    static LARGE: std::cell::Cell<usize> = const { std::cell::Cell::new(if cfg!(target_arch = "wasm32") { usize::MAX } else { 50_000 }) };
+}
+
+#[cfg(test)]
+pub fn large(n: usize) {
+    LARGE.set(n);
+}
+
+/// A view that is being drawn on a thread: what it is drawn for, as in
+/// `Dwg::keys`.
+struct Drawn {
+    key: String,
+    job: std::thread::JoinHandle<hlr::Projection>,
+}
+
+impl Drawn {
+    fn start(key: &str, out: &BuildOutput, right: DVec3, up: DVec3, hidden: &[bool]) -> Drawn {
+        let (out, hidden) = (out.clone(), hidden.to_vec());
+        Drawn { key: key.into(), job: std::thread::spawn(move || hlr::project(&out, right, up, &hlr::Cut::default(), &hidden)) }
+    }
+}
+
 impl Dwg {
     /// Begin or end Edit Sheet Format.
     fn edit_format(&mut self, on: bool) {
@@ -158,7 +185,7 @@ impl Dwg {
     }
 
     pub fn new(d: Drawing) -> Dwg {
-        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), laid: None, mass: None, typing: None, format: false, group_sheets: None, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
+        Dwg { d, path: None, dirty: false, undo: vec![], redo: vec![], pending: None, tool: Tool::Select, tab: Tab::Drawing, clicks: vec![], on: None, line_done: false, picks: vec![], sel: vec![], series: None, style: LineStyle::Thin, zoom: 3.0, middle: DVec2::ZERO, fit: true, drag: None, views: HashMap::new(), keys: HashMap::new(), drawn: None, laid: None, mass: None, typing: None, format: false, group_sheets: None, focus: false, palette: Default::default(), models: HashMap::new(), copies: HashMap::new(), synced: u64::MAX, view_model: 0 }
     }
 
     fn set_tool(&mut self, t: Tool) {
@@ -246,6 +273,28 @@ impl Dwg {
             };
             let key = format!("{:?} {:?} {:?} {:?} {} {} {} {:?}", w.right, w.up, cut.as_ref().map(|c| (c.0.right, c.0.up, &c.1)), depth, w.explode, w.model, version, hidden);
             if self.keys.get(&w.id) == Some(&key) {
+                continue;
+            }
+            // Of a large model on a thread, when the caller comes again:
+            // the window goes on meanwhile.
+            let plain = cut.is_none() && depth.is_none() && w.explode == 0.0;
+            if plain && began.is_some() && out.mesh.tri_face.len() >= LARGE.get() {
+                // (Not what the view was before something changed.)
+                let run = match self.drawn.take().filter(|r| r.key == key) {
+                    Some(r) => r,
+                    None => Drawn::start(&key, out, w.right, w.up, hidden),
+                };
+                if !run.job.is_finished() {
+                    self.drawn = Some(run);
+                    return (done, total);
+                }
+                let shown = match run.job.join() {
+                    Ok(p) => Shown { p, ..Default::default() },
+                    Err(_) => Shown { error: Some("This view could not be drawn.".into()), ..Default::default() },
+                };
+                self.keys.insert(w.id, key);
+                self.views.insert(w.id, Arc::new(shown));
+                self.laid = None;
                 continue;
             }
             self.keys.insert(w.id, key);
@@ -672,6 +721,15 @@ fn language_now() -> String {
     }
 }
 
+/// The geometry of the sheet's views, for about as long as a frame may take:
+/// how many of them are done of how many.
+pub fn ahead(cad: &mut Cad, kernel: &Kernel) -> (usize, usize) {
+    let Some(mut dwg) = cad.drawing.take() else { return (0, 0) };
+    let r = dwg.refresh_for(cad, kernel, Some(bevy::platform::time::Instant::now()));
+    cad.drawing = Some(dwg);
+    r
+}
+
 /// File > Make Drawing from Part, or back to the one there is.
 pub fn make(cad: &mut Cad) {
     leave_part(cad);
@@ -685,8 +743,14 @@ pub fn make(cad: &mut Cad) {
         dwg.d.text = p.text;
         dwg.d.decimals = cad.units().decimals as u32;
         dwg.d.language = language_now();
+        // As Options say, or as is usual for the language.
+        let third = match p.projection {
+            1 => false,
+            2 => true,
+            _ => words::third_angle(&dwg.d.language),
+        };
         let sheet = dwg.d.sheet_mut();
-        sheet.third_angle = p.third_angle;
+        sheet.third_angle = third;
         sheet.paper = *Paper::ALL.get(p.paper as usize).unwrap_or(&Paper::A4);
         // A large model on a small sheet comes out tiny: the next size up.
         let bigger = match sheet.paper {

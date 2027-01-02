@@ -927,7 +927,7 @@ impl Pilot {
             return !there;
         }
         if cad.in_assembly() {
-            return crate::assembly::front_tab(cad);
+            return crate::assembly::front_tab(cad, matches!(label, "Sketch" | "Exit Sketch"));
         }
         // One goes on with the tools of a sketch.
         if label == "Sketch" {

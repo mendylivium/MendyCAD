@@ -24,7 +24,8 @@ const CAP: f64 = 0.729;
 /// and the others that are open.
 pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
     // A part opened from an assembly: the way back.
-    let parent = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
+    let layout = crate::assembly::layout::active(cad);
+    let parent = cad.asm.as_ref().filter(|_| !layout).and_then(|a| a.way_back().map(String::from));
     // The other open documents, before and after the one in front.
     let others: Vec<(String, Icon, u64)> = cad.tabs.iter().map(|t| crate::tabs::title(t)).zip(cad.tabs.iter().map(|t| t.tab_id)).map(|((n, i), id)| (n, i, id)).collect();
     let (front, all) = (cad.tab_id, others.iter().map(|o| o.2).chain([cad.tab_id]).collect::<Vec<u64>>());
@@ -54,7 +55,7 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
                 }
             }
             for (i, name) in names.into_iter().enumerate() {
-                let icon = if i == 1 { Icon::Drawing } else if cad.in_assembly() { Icon::Assembly } else { Icon::Part };
+                let icon = if i == 1 { Icon::Drawing } else if layout || cad.in_assembly() { Icon::Assembly } else { Icon::Part };
                 let (r, shut) = doc_tab(ui, icon, cad.in_drawing == (i == 1), &name, true);
                 tab_menu(&r, shut, front, &all, &mut close);
                 if r.clicked() && !shut {
@@ -146,7 +147,9 @@ pub fn drawing_ui(root: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &
     }
     let Some(mut dwg) = cad.drawing.take() else { return };
     // Views a few at a time when they take long, with the loading window.
-    let (done, total) = dwg.refresh_for(cad, &kernel.0, Some(bevy::platform::time::Instant::now()));
+    // (Drawn for an AI that waits for it: there, with Cancel.)
+    let waits = cad.loading.as_ref().is_some_and(|l| l.watch.is_some());
+    let (done, total) = if waits { (0, 0) } else { dwg.refresh_for(cad, &kernel.0, Some(bevy::platform::time::Instant::now())) };
     if done < total {
         let opening = cad.opening;
         cad.loading = Some(crate::state::Loading { title: format!("Drawing {}", dwg.d.name), done, total, step: format!("View {} of {total}", done + 1), opening, since: cad.loading.as_ref().and_then(|l| l.since).or_else(|| Some(bevy::platform::time::Instant::now())), ..Default::default() });
@@ -1764,6 +1767,13 @@ fn hit(laid: &layout::Laid, q: DVec2, reach: f64) -> Option<Owner> {
     hit_item(laid, q, reach).or_else(|| hit_box(&laid.boxes, q))
 }
 
+/// What is selected already is what one takes hold of, also where something
+/// else lies on it: a logo under the name of the company.
+fn held(laid: &layout::Laid, sel: &[Owner], q: DVec2) -> Option<Owner> {
+    let mine: Vec<(Owner, DVec2, DVec2)> = laid.boxes.iter().filter(|b| matches!(b.0, Owner::Item(_)) && sel.contains(&b.0)).copied().collect();
+    hit_box(&mine, q)
+}
+
 fn hit_box(boxes: &[(Owner, DVec2, DVec2)], q: DVec2) -> Option<Owner> {
     let inside = |b: &&(Owner, DVec2, DVec2)| q.x >= b.1.x && q.y >= b.1.y && q.x <= b.2.x && q.y <= b.2.y;
     // Annotations lie over views; of views the smallest.
@@ -1917,7 +1927,7 @@ fn interact(ui: &egui::Ui, dwg: &mut Dwg, cad: &mut Cad, kernel: &Kernel, resp: 
         };
         let reach = 6.0 / dwg.zoom;
         let found = start.filter(|_| !middle_down).and_then(|q| {
-            let o = if dwg.tool == Tool::Select { hit(&laid, q, reach) } else if idle(dwg) { hit_text(&laid, q, reach) } else { None };
+            let o = if dwg.tool == Tool::Select { held(&laid, &dwg.sel, q).or_else(|| hit(&laid, q, reach)) } else if idle(dwg) { hit_text(&laid, q, reach) } else { None };
             Some((o?, q))
         });
         // Before another line that ends there is taken.
@@ -2843,5 +2853,25 @@ mod line_tests {
                 assert!((w[1] - w[0]).normalized().dot((w[2] - w[1]).normalized()) > -0.81);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    /// A logo under a text: what is selected is moved, not what lies on it.
+    #[test]
+    fn what_is_selected_is_taken_hold_of() {
+        let b = |o, x: f64, y: f64| (o, DVec2::ZERO, DVec2::new(x, y));
+        let (logo, text, view) = (Owner::Item(1), Owner::Item(2), Owner::View(1));
+        let laid = layout::Laid { prims: vec![], boxes: vec![b(view, 90.0, 90.0), b(logo, 30.0, 20.0), b(text, 20.0, 5.0)] };
+        let q = DVec2::new(5.0, 2.0);
+        assert_eq!(held(&laid, &[], q), None);
+        assert_eq!(held(&laid, &[logo], q), Some(logo));
+        assert_eq!(held(&laid, &[text], q), Some(text));
+        assert_eq!(held(&laid, &[logo], DVec2::new(50.0, 50.0)), None);
+        // A view selected gives way to an annotation on it.
+        assert_eq!(held(&laid, &[view], q), None);
     }
 }

@@ -65,7 +65,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "convert_mesh", about: "Convert Mesh: the imported STL, OBJ or 3MF bodies of the part made of planes, cylinders, cones, spheres and tori found in their triangles, so holes are round and faces can be picked by radius. A body that is open or not one solid stays triangles.", args: r#"{"tolerance":{"type":"number","description":"mm the triangles may be from the surfaces found; 0.05 if left out, more for a coarse mesh"}}"#, need: &[], reads: false },
     Tool { name: "save_document", about: "Save what is in front. A new document needs a path: .mcpart, .mcasm or .mcdrw.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean","description":"Replace another file that has this name"}}"#, need: &[], reads: false },
     Tool { name: "export", about: "Write a .step, .stl, .obj, .3mf (3D printing), .ifc (Revit, BIM) or .glb (web pages; with colors and appearances, without what is hidden) file of the model, a .pdf or .dxf of the drawing in front, or, of a part in sheet metal, a .dxf of its flat pattern.", args: r#"{"path":{"type":"string","description":"Absolute path"},"overwrite":{"type":"boolean"}}"#, need: &["path"], reads: false },
-    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
+    Tool { name: "create_sketch", about: "Draw a sketch. Entities are given in the axes of its plane. In an assembly it is a layout that components can be mated to (add_mate), on a plane, a face or {\"component\": \"Base<1>\", \"plane\": \"top\"}. Ends that meet are joined. Rectangles, circles and slots get driving dimensions. Closed contours can be extruded; a contour inside another is a hole. A line with construction: true is a centerline, for revolving. Text (type text: letters, lettering, engrave, emboss) makes closed letter outlines: extrude them, cut them in, or Wrap them onto a cylinder (feature:Wrap).", args: r#"{"plane":{"description":"\"front\", \"top\", \"right\", {\"face\": [x, y, z] on it, or index} or {\"feature\": \"Plane1\"}"},"entities":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["line","polyline","rectangle","circle","arc","polygon","slot","spline","point","text"]},"text":{"type":"string","description":"text: the letters; at is where the line of text starts (its lower left, or its middle with align center)"},"font":{"type":"string","description":"text: a font of the computer (Default if left out)"},"align":{"type":"string","enum":["left","center","right"]},"angle_deg":{"type":"number","description":"text: turned by this"},"mirrored":{"type":"boolean"},"along":{"type":"integer","description":"text: follow the line, arc or circle made by this item of entities (its number from 0), starting at its start or at the top of a circle"},"from":{"type":"array","items":{"type":"number"},"description":"line, slot: [x, y]"},"to":{"type":"array","items":{"type":"number"}},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}},"description":"polyline, spline"},"closed":{"type":"boolean"},"corner":{"type":"array","items":{"type":"number"},"description":"rectangle: lower left corner, or else center"},"center":{"type":"array","items":{"type":"number"}},"width":{"type":"number","description":"rectangle, slot"},"height":{"type":"number","description":"rectangle; text: height of the capitals, mm"},"diameter":{"type":"number","description":"circle; polygon: across its corners"},"sides":{"type":"integer","minimum":3,"maximum":100},"start":{"type":"array","items":{"type":"number"},"description":"arc, which runs counterclockwise to its end"},"end":{"type":"array","items":{"type":"number"}},"at":{"type":"array","items":{"type":"number"},"description":"point, text"},"construction":{"type":"boolean"}},"required":["type"]}}}"#, need: &["plane", "entities"], reads: false },
     Tool { name: "add_relations", about: "Add relations and dimensions to a sketch. Points and entities are the numbers create_sketch returned in drawn (points, entities), or get_feature's; they may be written p3 (point 3), e2 (entity 2) and origin. Lengths in mm, angles in degrees.", args: r#"{"sketch":{"type":"string"},"relations":{"type":"array","items":{"type":"object"},"description":"Any of {\"Coincident\":[point,point]}, {\"Horizontal\":line}, {\"Vertical\":line}, {\"HorizontalPoints\":[p,p]}, {\"VerticalPoints\":[p,p]}, {\"Parallel\":[line,line]}, {\"Perpendicular\":[line,line]}, {\"Collinear\":[line,line]}, {\"Equal\":[entity,entity]}, {\"Tangent\":[entity,entity]}, {\"Concentric\":[entity,entity]}, {\"Midpoint\":[point,line]}, {\"PointOnLine\":[point,line]}, {\"PointOnCircle\":[point,circle]}, {\"Symmetric\":[point,point,line]}, {\"Distance\":{\"a\":point,\"b\":point,\"value\":mm,\"orient\":\"Aligned\"|\"Horizontal\"|\"Vertical\"}}, {\"PointLineDistance\":{\"p\":point,\"line\":line,\"value\":mm}}, {\"Diameter\":{\"e\":circle,\"value\":mm}}, {\"Radius\":{\"e\":arc,\"value\":mm}}, {\"Angle\":{\"l1\":line,\"l2\":line,\"value\":degrees}}"}}"#, need: &["sketch", "relations"], reads: false },
     Tool { name: "check_sketch", about: "What keeps a sketch from being clean, closed contours: gaps, open ends, small, overlapping and crossing entities. Use it when an extrusion fails.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number","description":"Gaps smaller than this, in mm (0.5)"}}"#, need: &["sketch"], reads: true },
     Tool { name: "repair_sketch", about: "Close the gaps and remove the small and overlapping entities that check_sketch finds. Returns what is left.", args: r#"{"sketch":{"type":"string"},"tolerance":{"type":"number"}}"#, need: &["sketch"], reads: false },
@@ -101,7 +101,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "insert_component", about: "Put a part or a subassembly into the open assembly, where and turned as given. The first one is fixed. Many copies: all their positions in one call, which is much quicker than one call each.", args: r#"{"positions":{"type":"array","items":{},"description":"One copy at each: [x, y, z], or {\"position\": [x, y, z], \"rotation_deg\": [about x, then y, then z]}"},"path":{"type":"string","description":"Absolute path of a .mcpart or .mcasm file, or of a .dxf: a plan, which is laid on the floor"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"}}"#, need: &["path"], reads: false },
     Tool { name: "component_pattern", about: "Repeat components of the assembly: in a direction, around an axis, or as a pattern or a sketch of a part has them. The copies follow the original. Remove it with delete_component and the name of the pattern.", args: r#"{"components":{"type":"array","items":{"type":"string"},"description":"Like Bracket<1>"},"kind":{"type":"string","enum":["linear","circular","follow"]},"direction":{"description":"linear: \"x\", \"y\", \"z\", or {\"edge\": [x, y, z] on it} or {\"face\": [x, y, z] on it}, square to it"},"spacing":{"type":"number"},"axis":{"description":"circular: \"x\", \"y\", \"z\" (through the origin), {\"face\": a point on a cylinder} or {\"edge\": a point on a line or a circle}"},"angle_deg":{"type":"number","description":"circular: the angle they take in all, 360 if left out"},"count":{"type":"integer","description":"With the original"},"reverse":{"type":"boolean"},"follow":{"type":"object","description":"follow: {\"component\": \"Plate<1>\", \"feature\": \"CirPattern1\"}, a linear or circular pattern of that part, or a sketch with points"}}"#, need: &["components", "kind"], reads: false },
     Tool { name: "move_component", about: "Place a component, turn it, fix or free it, hide it or show it see-through. Mates are kept: they may move it on.", args: r#"{"component":{"type":"string","description":"Like Bracket<1>"},"position":{"type":"array","items":{"type":"number"}},"rotation_deg":{"type":"array","items":{"type":"number"},"description":"About x, then y, then z"},"fixed":{"type":"boolean"},"hidden":{"type":"boolean"},"transparent":{"type":"boolean","description":"Seen through, to show what is inside"},"flexible":{"type":"boolean","description":"Subassemblies: whether their own components can move here"},"configuration":{"type":"string","description":"The configuration of its part it uses"}}"#, need: &["component"], reads: false },
-    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, {\"component\": name, \"coordinate_system\": \"Coordinate System1\"} (coincident of two of them, or of one and an origin, brings all axes together and defines the component fully; align: false turns it over), or {\"plane\": \"front\"} of the assembly. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear (ratio [teeth of a, teeth of b], else the sizes of the faces; the second turns ratio[0]/ratio[1] times as far; flip: the same way, as by a belt or an internal gear), hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"},"misaligned":{"type":"object","description":"concentric: holes slightly out of line with those of another concentric mate between the same two components; {\"linked\": its name (else the one most out of line), \"split\": \"symmetric\" (half each, default), \"this\" (this one exact) or \"linked\" (that one exact)}"},"ratio":{"type":"array","items":{"type":"number"},"description":"gear: teeth of the first and of the second"}}"#, need: &["kind", "a", "b"], reads: false },
+    Tool { name: "add_mate", about: "Position two components relative to each other. a and b: {\"face\": [x, y, z] on it, or index}, {\"edge\": [x, y, z] on it, or index}, {\"component\": name, \"plane\": \"front\"}, {\"component\": name, \"coordinate_system\": \"Coordinate System1\"} (coincident of two of them, or of one and an origin, brings all axes together and defines the component fully; align: false turns it over), {\"plane\": \"front\"} of the assembly, or {\"sketch\": \"Sketch1\", \"entity\": \"e0\"} (or \"point\": \"p1\") of a sketch of the assembly: the component then follows it. Without align, the nearer alignment is taken. Mechanical mates: screw (value: mm per turn), rack pinion (a: a straight edge of the rack, b: the pinion's round face; value: its pitch diameter), gear (ratio [teeth of a, teeth of b], else the sizes of the faces; the second turns ratio[0]/ratio[1] times as far; flip: the same way, as by a belt or an internal gear), hinge (a, b: the round faces; c, d: a flat face of each that touch), slot (a, c: the two sides of the slot; b: the pin), width (a, c of one, b, d of the other).", args: r#"{"kind":{"type":"string","enum":["coincident","parallel","perpendicular","tangent","concentric","lock","distance","angle","width","hinge","slot","gear","rack pinion","screw"]},"a":{"type":"object"},"b":{"type":"object"},"c":{"type":"object","description":"hinge, slot, width: the second reference of the first component"},"d":{"type":"object","description":"hinge, width: the second reference of the second component"},"value":{"type":"number","description":"distance in mm, angle in degrees; screw: mm per turn; rack pinion: pitch diameter"},"align":{"type":"boolean","description":"The normals or axes point the same way"},"flip":{"type":"boolean"},"lock_rotation":{"type":"boolean","description":"concentric: it may not turn about the axis"},"misaligned":{"type":"object","description":"concentric: holes slightly out of line with those of another concentric mate between the same two components; {\"linked\": its name (else the one most out of line), \"split\": \"symmetric\" (half each, default), \"this\" (this one exact) or \"linked\" (that one exact)}"},"ratio":{"type":"array","items":{"type":"number"},"description":"gear: teeth of the first and of the second"}}"#, need: &["kind", "a", "b"], reads: false },
     Tool { name: "delete_mate", about: "Delete a mate of the assembly.", args: FEATURE, need: &["name"], reads: false },
     Tool { name: "add_spring", about: "Add a coil spring to the motion study of the open assembly, between a face, edge or vertex of one component and one of another (or of the assembly). It is drawn between them, shorter and longer as they move; run_motion tells its length and force at each time. In an animation it does not push; in a motion analysis (motion_analysis) it does, with its stiffness and damping. A round face or edge holds it at its middle.", args: r#"{"a":{"type":"object","description":"First end: {\"face\": [x, y, z] on it, or index} or {\"edge\": ...}"},"b":{"type":"object","description":"Second end, on another component"},"diameter":{"type":"number","description":"Mean coil diameter, mm (20)"},"wire":{"type":"number","description":"Wire diameter, mm (2)"},"coils":{"type":"number","description":"Active coils (from the length if left out)"},"free_length":{"type":"number","description":"mm; as far apart as the ends are now if left out"},"stiffness":{"type":"number","description":"Spring rate, N/mm (1)"},"damping":{"type":"number","description":"N s/mm, for a motion analysis (0)"},"color":{"type":"array","items":{"type":"number"},"description":"Red, green, blue, 0 to 1 (steel if left out)"}}"#, need: &["a", "b"], reads: false },
     Tool { name: "add_motor", about: "Add a motor to the motion study of the open assembly (one is made if there is none). It turns a component about the axis, or moves it along the direction, of a face or edge of it. Profiles: constant (value: RPM or mm/s), distance (value: degrees or mm, duration), oscillating (value to either side, hz), table (points: [[seconds, degrees or mm], ...]; smooth between them unless smooth: false, then straight, at an even speed from point to point).", args: r#"{"kind":{"type":"string","enum":["rotary","linear"]},"on":{"type":"object","description":"{\"face\": [x, y, z] on it, or index} or {\"edge\": [x, y, z] on it, or index}"},"profile":{"type":"string","enum":["constant","distance","oscillating","table"]},"value":{"type":"number"},"duration":{"type":"number"},"hz":{"type":"number"},"points":{"type":"array","items":{"type":"array","items":{"type":"number"}}},"smooth":{"type":"boolean","description":"table: false for straight lines between the points"},"reverse":{"type":"boolean"},"relative_to":{"type":"string","description":"Component it moves relative to"},"start":{"type":"number"},"end":{"type":"number"}}"#, need: &["kind", "on"], reads: false },
@@ -441,7 +441,7 @@ pub fn plane_of(cad: &Cad, v: &Value) -> Option<mendy_document::Frame> {
 
 /// Is the user in the middle of something this would disturb?
 pub fn blocked(cad: &Cad, tool: &str) -> Option<String> {
-    let busy = cad.pm.is_some() || cad.sketch.is_some() || cad.asm.as_ref().is_some_and(|a| a.busy() || a.dragging() || a.in_motion());
+    let busy = cad.pm.is_some() || cad.sketch.is_some() || crate::assembly::layout::active(cad) || cad.asm.as_ref().is_some_and(|a| a.busy() || a.dragging() || a.in_motion());
     (busy && !only_reads(tool)).then(|| "The user is in the middle of a sketch or a command. Ask them to finish or cancel it first.".into())
 }
 
@@ -467,6 +467,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         return r;
     }
     let Some(t) = TOOLS.iter().find(|t| t.name == tool) else { return Err(format!("There is no tool or command {tool}. See list_commands.")) };
+    let given = a;
     let prep = super::args::prepare(cad, tool, t.args, a)?;
     let a = &prep.args;
     EXPRS.with_borrow_mut(|w| *w = prep.exprs.iter().map(|e| e.0.clone()).collect());
@@ -484,7 +485,12 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
     let part_only = matches!(tool, "create_sketch" | "add_relations" | "check_sketch" | "repair_sketch" | "extrude" | "revolve" | "fillet" | "chamfer" | "shell" | "hole" | "linear_pattern" | "circular_pattern" | "mirror" | "reference_plane" | "add_feature" | "edit_feature" | "get_feature" | "list_dimensions" | "set_dimension" | "list_equations" | "set_equations" | "list_configurations" | "set_configurations" | "rename_feature" | "suppress_feature" | "show_feature" | "delete_feature" | "set_appearance");
     // The scene belongs to the assembly too.
     let scene_only = tool == "set_appearance" && a.as_object().is_some_and(|m| m.keys().all(|k| k == "scene") || m.contains_key("components"));
-    if part_only && !scene_only && cad.in_assembly() {
+    // (Sketches of the assembly itself can be read as those of a part.)
+    let reads_sketch = matches!(tool, "check_sketch" | "get_feature" | "list_dimensions");
+    if cad.in_assembly() && matches!(tool, "create_sketch" | "add_relations" | "repair_sketch" | "set_dimension" | "rename_feature" | "show_feature" | "delete_feature") {
+        return in_layout(cad, kernel, tool, given);
+    }
+    if part_only && !scene_only && !reads_sketch && cad.in_assembly() {
         return Err("An assembly is open. This works in parts only.".into());
     }
     if matches!(tool, "insert_hardware" | "smart_fasteners" | "insert_component" | "component_pattern" | "move_component" | "add_mate" | "delete_mate" | "delete_component" | "add_motor" | "add_spring" | "add_force" | "motion_analysis" | "add_motion_key" | "run_motion") && !cad.in_assembly() {
@@ -546,16 +552,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         "check_interference" => {
             // At the time a motion study shows, not where it was built.
             crate::assembly::sync(cad, kernel);
-            // On several threads, as the command in the window does it.
-            #[cfg(not(target_arch = "wasm32"))]
-            let v = kernel.bodies().interference(&Default::default())?;
-            #[cfg(target_arch = "wasm32")]
-            let v = kernel.interference()?;
-            // Like SolidWorks' Create fasteners folder: a screw is drawn at
-            // its full size, a tapped hole at the tap drill's.
-            let (fasteners, others): (Vec<_>, Vec<_>) = v.iter().filter(|c| !cad.one_component(c.a, c.b)).partition(|c| cad.is_fastener(c.a) || cad.is_fastener(c.b));
-            let list = |v: &[&mendy_kernel::extra::Clash]| v.iter().map(|c| json!({ "a": cad.body_name(c.a), "b": cad.body_name(c.b), "volume_mm3": round(c.volume), "center": xyz(c.center), "box": [xyz(c.lo), xyz(c.hi)] })).collect::<Vec<_>>();
-            json!({ "overlaps": list(&others), "fasteners": list(&fasteners), "note": "fasteners: overlaps of screws, nuts, washers and pins from the Toolbox, as in tapped holes; overlaps: the others. center and box: where the overlap is." })
+            super::slow::overlaps(cad, kernel)?
         }
         "new_document" => {
             keep_work(cad, a)?;
@@ -1052,6 +1049,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
         }
         "make_drawing" => {
             let mut fresh = cad.drawing.is_none();
+            super::slow::new_drawing(fresh);
             let mut note = None;
             crate::drawing::make(cad);
             if !cad.in_drawing {
@@ -1069,20 +1067,7 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 let names: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
                 crate::drawing::ai::choose_views(cad, &names)?;
             }
-            let n = if a["dimensions"] == false || cad.in_assembly() { 0 } else { crate::drawing::put_dimensions(cad, kernel) };
-            let bom = a["bill_of_materials"] == true && cad.in_drawing;
-            // On a new sheet the views make room for the table; on one that
-            // was there they stay as the user put them.
-            let own = if bom && fresh && a["dimension_views"].is_null() && n == 0 {
-                crate::drawing::bill_of_materials_fitted(cad, kernel, a["paper"].is_null())
-            } else {
-                if bom {
-                    crate::drawing::bill_of_materials(cad, kernel);
-                }
-                None
-            };
-            let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
-            json!({ "ok": true, "note": note, "dimensions_added": n, "bill_of_materials_on": own, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
+            super::slow::drawing(cad, kernel, a, fresh, note)?
         }
         "drawing_sheet" => crate::drawing::ai::sheet(cad, a)?,
         "drawing_view" => crate::drawing::ai::view(cad, a)?,
@@ -1527,7 +1512,114 @@ fn component(cad: &Cad, name: &str) -> Result<u32> {
     a.comps.iter().find(|c| a.comp_name(c.id).eq_ignore_ascii_case(name)).map(|c| c.id).ok_or_else(|| format!("There is no component {name}. See get_state."))
 }
 
+/// The dimensions and the Bill of Materials of make_drawing, once its views
+/// are there, and its answer. `fresh`: the sheet is new.
+pub fn annotated(cad: &mut Cad, kernel: &mut Kernel, a: Args, fresh: bool, note: Option<String>) -> Value {
+    let n = if a["dimensions"] == false || cad.in_assembly() { 0 } else { crate::drawing::put_dimensions(cad, kernel) };
+    let bom = a["bill_of_materials"] == true && cad.in_drawing;
+    // On a new sheet the views make room for the table; on one that
+    // was there they stay as the user put them.
+    let own = if bom && fresh && a["dimension_views"].is_null() && n == 0 {
+        crate::drawing::bill_of_materials_fitted(cad, kernel, a["paper"].is_null())
+    } else {
+        if bom {
+            crate::drawing::bill_of_materials(cad, kernel);
+        }
+        None
+    };
+    let rows = if bom { crate::drawing::bom_rows(cad) } else { vec![] };
+    json!({ "ok": true, "note": note, "dimensions_added": n, "bill_of_materials_on": own, "bill_of_materials": rows.iter().map(|r| json!({ "item": r[0], "part_number": r[1], "description": r[2], "material": r[3], "quantity": r[4] })).collect::<Vec<_>>(), "drawing": crate::drawing::ai::summary(cad), "hint": "render_view shows the sheet." })
+}
+
+/// What Interference Detection found, for its answer.
+pub fn overlaps(cad: &Cad, v: &[mendy_kernel::extra::Clash]) -> Value {
+    // Like a fasteners folder: a screw is drawn at its full size, a tapped
+    // hole at the tap drill's.
+    let (fasteners, others): (Vec<_>, Vec<_>) = v.iter().filter(|c| !cad.one_component(c.a, c.b)).partition(|c| cad.is_fastener(c.a) || cad.is_fastener(c.b));
+    let list = |v: &[&mendy_kernel::extra::Clash]| v.iter().map(|c| json!({ "a": cad.body_name(c.a), "b": cad.body_name(c.b), "volume_mm3": round(c.volume), "center": xyz(c.center), "box": [xyz(c.lo), xyz(c.hi)] })).collect::<Vec<_>>();
+    json!({ "overlaps": list(&others), "fasteners": list(&fasteners), "note": "fasteners: overlaps of screws, nuts, washers and pins from the Toolbox, as in tapped holes; overlaps: the others. center and box: where the overlap is." })
+}
+
+/// An answer in the form of the tools.
+pub fn told(v: Value) -> Value {
+    text(v.to_string())
+}
+
+/// Where a plane of a component is now: {"component": .., "plane": ..}.
+pub fn component_plane(cad: &Cad, p: &Value) -> Result<mendy_document::Frame> {
+    let (c, s) = (component(cad, word(p, "component")?)?, std_plane(&p["plane"]).ok_or("plane must be front, top or right.")?);
+    Ok(cad.asm.as_ref().and_then(|x| x.plane_frame(c, s)).ok_or("That component is not shown.")?)
+}
+
+/// A tool for sketches, on those of the assembly itself: they come to the
+/// front, as they do when the user draws one, and the assembly after it.
+fn in_layout(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Value> {
+    use crate::assembly::layout;
+    let mut a = a.clone();
+    // On a flat face or a plane of a component: where that is now.
+    let p = &a["plane"];
+    let place = if tool != "create_sketch" {
+        None
+    } else if !p["face"].is_null() {
+        let f = &cad.out.faces[super::pick::face(cad, &p["face"])?];
+        if !f.planar {
+            return Err("That face is not flat.".into());
+        }
+        Some((f.center, f.normal))
+    } else if !p["component"].is_null() {
+        let f = component_plane(cad, p)?;
+        Some((f.origin, f.normal()))
+    } else {
+        None
+    };
+    if !layout::open(cad) {
+        return Err("The assembly is busy.".into());
+    }
+    let before = cad.doc.clone();
+    if let Some((c, n)) = place {
+        cad.checkpoint();
+        let id = commands::plane_at(cad, c, n);
+        a["plane"] = json!({ "feature": cad.feature_name(id) });
+    }
+    let done = call(cad, kernel, tool, &a);
+    if done.is_err() {
+        cad.doc = before;
+        cad.undo.clear();
+    }
+    layout::close(cad);
+    cad.needs_rebuild = true;
+    commands::rebuild(cad, kernel);
+    let answer = done?;
+    // (The answer is JSON in a text. What it says of bodies is of a part.)
+    let Some(mut v) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|v| v.is_object()) else { return Ok(answer) };
+    if let Some(m) = v.as_object_mut() {
+        ["bodies", "volume_mm3", "bounding_box"].iter().for_each(|k| drop(m.remove(*k)));
+    }
+    if let Some(x) = &cad.asm {
+        let bad: Vec<Value> = x.a.mates.iter().filter_map(|m| Some(json!({ "name": m.name, "error": x.error(m.id)? }))).collect();
+        if !bad.is_empty() {
+            v["mates_with_errors"] = bad.into();
+        }
+    }
+    Ok(text(v.to_string()))
+}
+
 fn mate_part(cad: &Cad, v: &Value) -> Result<Sel> {
+    // A line, circle or point of a sketch of the assembly itself.
+    if let Some(n) = v["sketch"].as_str() {
+        let id = by_name(cad, n)?.id;
+        let sk = cad.doc.sketch(id).ok_or_else(|| format!("{n} is not a sketch."))?;
+        let number = |key: &str| {
+            let mut x = v[key].clone();
+            named_ids(&mut x);
+            x.as_u64().map(|x| x as usize)
+        };
+        return match (number("point"), number("entity")) {
+            (Some(p), _) if sk.points.get(p).is_some_and(|x| !x.deleted) => Ok(Sel::SketchPoint(id, p)),
+            (None, Some(e)) if sk.entities.get(e).is_some_and(|x| !x.deleted) => Ok(Sel::SketchLine(id, e)),
+            _ => Err(format!("Give an entity (\"e0\") or a point (\"p1\") of {n}; get_feature lists them.")),
+        };
+    }
     if !v["face"].is_null() {
         return Ok(Sel::Face(super::pick::face(cad, &v["face"])?));
     }

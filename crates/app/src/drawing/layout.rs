@@ -61,6 +61,11 @@ impl<'a> Source<'a> {
         words::say(&self.d.language, word)
     }
 
+    /// A text of the program with its numbers as that language writes them.
+    pub fn num(&self, text: &str) -> String {
+        words::number(&self.d.language, text)
+    }
+
     /// What the view `w` shows: the drawing's own model, or another one.
     pub fn of(&self, w: &View) -> Source<'a> {
         match self.models.get(&w.model) {
@@ -331,8 +336,8 @@ pub fn property(s: &Source, sheet: &Sheet, name: &str) -> Option<String> {
         "Finish" => t.finish.clone(),
         "Notes" => notes(s, &t.notes),
         "Tolerances" => notes(s, &t.tolerances),
-        "SW-Mass" => if s.mass > 0.0 { crate::units::now().mass(s.mass) } else { String::new() },
-        "SW-Sheet Scale" => scale_text(sheet.ratio()),
+        "SW-Mass" => if s.mass > 0.0 { s.num(&crate::units::now().mass(s.mass)) } else { String::new() },
+        "SW-Sheet Scale" => s.num(&scale_text(sheet.ratio())),
         "SW-Sheet Format Size" => sheet.paper.label().split(' ').next().unwrap_or("").into(),
         "SW-Sheet Name" => sheet.name.clone(),
         "SW-Current Sheet" => (s.d.active + 1).to_string(),
@@ -508,7 +513,7 @@ fn view(s: &Source, sheet: &Sheet, w: &View, shown: &Shown, out: &mut Laid) {
         y -= th * 1.6;
     }
     if (k - sheet.ratio()).abs() > 1e-9 {
-        p.text(v((a.x + b.x) / 2.0, y), th * 0.8, &format!("{} {}", s.say("SCALE"), scale_text(k)), 0.5);
+        p.text(v((a.x + b.x) / 2.0, y), th * 0.8, &format!("{} {}", s.say("SCALE"), s.num(&scale_text(k))), 0.5);
     }
     // What was made from this view.
     for c in sheet.views.iter().filter(|c| c.parent == Some(w.id)) {
@@ -619,7 +624,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
         Kind::Dim(d) => {
             let Some(a) = &at else { return };
             match dim(a, d, i.pos) {
-                Some(g) => draw_dim(&mut p, a, &g, d, d.decimals.unwrap_or(s.d.decimals), th, place),
+                Some(g) => draw_dim(s, &mut p, a, &g, d, d.decimals.unwrap_or(s.d.decimals), th, place),
                 None => {
                     p.color = DANGLING;
                     let t = if d.text.is_empty() { "?" } else { &d.text };
@@ -633,11 +638,11 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             match model_dim(s, a, *key, i.pos) {
                 Some(g) => {
                     let mut d = Dim::new(DimKind::Aligned, Anchor::Free(DVec2::ZERO), None);
-                    d.text = g.text.clone();
+                    d.text = s.num(&g.text);
                     if *times > 1 {
                         d.prefix = format!("{times}X");
                     }
-                    draw_dim(&mut p, a, &g, &d, s.d.decimals, th, place);
+                    draw_dim(s, &mut p, a, &g, &d, s.d.decimals, th, place);
                 }
                 None => {
                     p.color = DANGLING;
@@ -803,7 +808,7 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
         Kind::CutList => {
             let mut rows = vec![["ITEM NO.", "QTY.", "DESCRIPTION", "LENGTH"].map(String::from).to_vec()];
             for (n, it) in crate::weld_ui::cut_list_of(s.doc, s.out).iter().enumerate() {
-                rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), it.length_text()]);
+                rows.push(vec![(n + 1).to_string(), it.qty().to_string(), it.description.clone(), s.num(&it.length_text())]);
             }
             table(&mut p, i.pos, th * 0.85, &words::head(&s.d.language, rows));
         }
@@ -863,13 +868,19 @@ pub fn bom_row(s: &Source, l: &mendy_kernel::assembly::Label) -> (String, String
     if let Some(h) = &slot.hardware {
         let full = h.name();
         let number = full.strip_prefix(h.kind.label()).unwrap_or(&full).trim().to_string();
-        return (number, h.kind.label().to_string(), slot.doc.material.clone().unwrap_or_else(material));
+        return (s.num(&number), h.kind.label().to_string(), slot.doc.material.clone().unwrap_or_else(material));
     }
     if let Some(sub) = &slot.sub {
         let own = |n: &str| slot.props.iter().find(|p| p.name.trim().eq_ignore_ascii_case(n)).map(|p| p.value.clone());
         return (own("PartNo").unwrap_or_else(|| sub.name.clone()), own("Description").unwrap_or_default(), String::new());
     }
     let d = &slot.doc;
+    // What a plugin made has a name that tells what it is, and a number only
+    // if its maker's is known.
+    if s.asm.and_then(|a| a.comp(l.comp)).is_some_and(|c| c.tag.is_some() && slot.path.is_none()) {
+        let (number, told) = (slot.prop("PartNo").unwrap_or_default(), slot.prop("Description").unwrap_or_default());
+        return (number, if told.is_empty() { s.num(&d.name) } else { told }, d.material.clone().unwrap_or_else(material));
+    }
     (slot.prop("PartNo").unwrap_or_else(|| d.name.clone()), slot.prop("Description").unwrap_or_default(), d.material.clone().unwrap_or_else(material))
 }
 
@@ -1182,7 +1193,8 @@ fn clear_of_arrows(p: &mut Pen, g: &Measured, place: DVec2, size: DVec2) -> DVec
     new
 }
 
-fn draw_dim(p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, place: DVec2) {
+#[allow(clippy::too_many_arguments)]
+fn draw_dim(s: &Source, p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, place: DVec2) {
     for l in &g.lines {
         p.path(l.clone(), THIN, Dash::Solid);
     }
@@ -1190,7 +1202,7 @@ fn draw_dim(p: &mut Pen, a: &At, g: &Measured, d: &Dim, decimals: u32, th: f64, 
         p.arrow(*tip, *dir);
     }
     let _ = a;
-    let num = |x: f64, d: u32| if g.angle { fmt(x, d) } else { fmt_len(x, d) };
+    let num = |x: f64, d: u32| s.num(&if g.angle { fmt(x, d) } else { fmt_len(x, d) });
     let unit = if g.angle { "°" } else { "" };
     let mut main = if d.text.is_empty() { format!("{}{}{unit}", g.symbol, num(g.value, decimals)) } else { d.text.clone() };
     let mut stack: Option<(String, String)> = None;
@@ -2077,7 +2089,8 @@ fn hole_table(s: &Source, sheet: &Sheet, i: &Item, origin: &Anchor, p: &mut Pen)
         }
         let tag = format!("{}{n}", char::from(b'A' + letter % 26));
         p.text(a.to(*c + DVec2::splat(r * 0.75)) + v(0.5, 0.5), th * 0.8, &tag, 0.0);
-        rows.push(vec![tag, fmt_len(c.x - o.x, s.d.decimals), fmt_len(c.y - o.y, s.d.decimals), format!("Ø{}", fmt_len(2.0 * r, s.d.decimals))]);
+        let len = |x: f64| s.num(&fmt_len(x, s.d.decimals));
+        rows.push(vec![tag, len(c.x - o.x), len(c.y - o.y), format!("Ø{}", len(2.0 * r))]);
     }
     let q = a.to(o);
     for (d, t) in [(DVec2::X, "X"), (DVec2::Y, "Y")] {
@@ -2134,12 +2147,12 @@ fn english_rows(s: &Source) -> Vec<Vec<String>> {
                 let density = |m: &Option<String>| mendy_document::extra::MATERIALS.iter().find(|x| m.as_deref() == Some(x.0)).map_or(0.0, |x| x.1) * 1e-6;
                 let material = if own.iter().all(|o| *o.0 == l.material) { l.material.clone().unwrap_or_default() } else { String::new() };
                 let grams: f64 = own.iter().map(|(m, v)| density(m) * v).sum();
-                let mass = if grams > 0.0 { fmt(grams * count as f64, 2) } else { "-".into() };
+                let mass = if grams > 0.0 { s.num(&fmt(grams * count as f64, 2)) } else { "-".into() };
                 rows.push(vec![(n + 1).to_string(), name, count.to_string(), material, mass]);
                 continue;
             }
             let name = s.doc.get(s.out.bodies[b].feature).map_or(String::new(), |f| f.name.clone());
-            let mass = if density > 0.0 { fmt(s.out.bodies[b].volume * density * count as f64, 2) } else { "-".into() };
+            let mass = if density > 0.0 { s.num(&fmt(s.out.bodies[b].volume * density * count as f64, 2)) } else { "-".into() };
             rows.push(vec![(n + 1).to_string(), name, count.to_string(), material.clone(), mass]);
         }
         rows

@@ -1439,6 +1439,28 @@ impl<T> Drop for Job<T> {
     }
 }
 
+/// Interference Detection for an AI or a plugin that asks for it: on other
+/// threads, while the window goes on.
+pub struct Overlaps(Job<Result<Vec<Clash>, String>>);
+
+impl Overlaps {
+    pub fn start(cad: &Cad, kernel: &Kernel) -> Overlaps {
+        let bodies = kernel.bodies();
+        Overlaps(Job::start(cad.out_version, move |p| bodies.interference(p)))
+    }
+
+    /// What it found, once it is done.
+    pub fn take(&self, cad: &Cad) -> Option<Result<Vec<Clash>, String>> {
+        let r = self.0.take()?.and_then(|r| r);
+        Some(if self.0.version == cad.out_version { r } else { Err("The model was changed while it was checked.".into()) })
+    }
+
+    /// So many pairs of bodies are done of so many (0: not known yet).
+    pub fn far(&self) -> (usize, usize) {
+        (self.0.progress.done.load(Relaxed), self.0.progress.total.load(Relaxed))
+    }
+}
+
 /// What a job found, with the version it looked at, once it is done (the
 /// job is then gone).
 fn done<T>(job: &mut Option<Job<T>>) -> Option<(u64, Result<T, String>)> {
