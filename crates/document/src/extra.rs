@@ -372,6 +372,7 @@ pub enum ExtraKind {
     Draft,
     SplitLine,
     RefPoint,
+    ConnectPoint,
     PlaneThrough,
     CoordSys,
     Member,
@@ -974,6 +975,8 @@ pub enum Extra {
     },
     /// A reference point, moved by `offset` from where it is.
     RefPoint { at: Option<PointRef>, offset: DVec3 },
+    /// Connection Point: where something else connects to the part.
+    ConnectPoint(crate::connect::Connect),
     /// A plane through points, edges and planes: three points; an edge and a
     /// point; two edges; a point and a plane (parallel to it); an edge and a
     /// plane (square to it).
@@ -1055,6 +1058,13 @@ pub enum Extra {
     /// Sheet metal: an open profile of lines carried along edges of the sheet,
     /// a flange for each line and a bend at each corner.
     SweptFlange { sketch: FeatureId, edges: Vec<EdgeRef>, radius: Option<f64>, place: FlangePlace, reverse: bool },
+    /// Sheet metal: a profile of lines and arcs along edges that meet, `gap`
+    /// apart at every corner. `start` and `end` are kept free where a run of
+    /// edges begins and ends.
+    MiterFlange { sketch: FeatureId, edges: Vec<EdgeRef>, radius: Option<f64>, place: FlangePlace, gap: f64, start: f64, end: f64, relief: bool,
+        #[serde(default)]
+        how: FlangeHow,
+    },
     /// Sheet metal: flanges beside the picked faces run on to the flanges
     /// they meet at a corner, `gap` apart.
     ClosedCorner { faces: Vec<FaceRef>, gap: f64 },
@@ -1198,6 +1208,7 @@ impl ExtraKind {
             ExtraKind::SplitLine => "Split Line",
             ExtraKind::ProjectedCurve => "Projected Curve",
             ExtraKind::RefPoint => "Point",
+            ExtraKind::ConnectPoint => "Connection Point",
             ExtraKind::PlaneThrough => "Plane",
             ExtraKind::CoordSys => "Coordinate System",
             ExtraKind::Member => "Structural Member",
@@ -1254,7 +1265,7 @@ impl ExtraKind {
             ExtraKind::Thicken => Extra::Thicken { bodies: vec![], thickness: 2.0, reverse: false, both: false },
             ExtraKind::SheetBase => Extra::SheetBase { sketch: NONE, thickness: 2.0, radius: 2.0, k: 0.5, depth: 50.0, mid_plane: false, reverse: false, allow: Default::default() },
             ExtraKind::EdgeFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: None, relief: true, corner: 0.0, how: Default::default() },
-            ExtraKind::MiterFlange => Extra::EdgeFlange { edges: vec![], length: 20.0, angle_deg: 90.0, radius: None, place: FlangePlace::MaterialInside, start: 0.0, end: 0.0, reverse: false, miter: Some(0.25), relief: true, corner: 0.0, how: Default::default() },
+            ExtraKind::MiterFlange => Extra::MiterFlange { sketch: NONE, edges: vec![], radius: None, place: FlangePlace::MaterialInside, gap: 0.25, start: 0.0, end: 0.0, relief: true, how: Default::default() },
             ExtraKind::Jog => Extra::Jog { sketch: NONE, offset: 10.0, angle_deg: 90.0, radius: None, reverse: false, other_side: false },
             ExtraKind::Form => Extra::Form { sketch: NONE, shape: FormShape::Louver, length: 40.0, width: 10.0, height: 5.0, angle_deg: 0.0, reverse: false, part: Default::default(), path: String::new() },
             ExtraKind::LoftedBend => Extra::LoftedBend { from: NONE, to: NONE, thickness: 1.0, radius: 1.0, k: 0.5, gap: 1.0, facets: 4.0, reverse: false },
@@ -1272,6 +1283,7 @@ impl ExtraKind {
             ExtraKind::SplitLine => Extra::SplitLine { sketch: NONE, faces: vec![] },
             ExtraKind::ProjectedCurve => Extra::ProjectedCurve { sketch: NONE, faces: vec![], how: Projection { both: false, ..Default::default() } },
             ExtraKind::RefPoint => Extra::RefPoint { at: None, offset: DVec3::ZERO },
+            ExtraKind::ConnectPoint => Extra::ConnectPoint(Default::default()),
             ExtraKind::PlaneThrough => Extra::PlaneThrough { refs: vec![], offset: 0.0, flip: false, rels: vec![], angle_deg: 45.0, other: false },
             ExtraKind::CoordSys => Extra::CoordSys { origin: None, x: None, z: None, flip_x: false, flip_z: false },
             ExtraKind::Member => Extra::Member { sketches: vec![], profile: crate::weld::Profile::new(crate::weld::Shape::SquareTube, "40 x 40 x 3"), corner: Corner::Miter, angle_deg: 0.0, mirror: false, how: Default::default() },
@@ -1329,7 +1341,7 @@ impl Extra {
             Extra::Indent { .. } => ExtraKind::Indent,
             Extra::Thicken { .. } => ExtraKind::Thicken,
             Extra::SheetBase { .. } => ExtraKind::SheetBase,
-            Extra::EdgeFlange { miter: Some(_), .. } => ExtraKind::MiterFlange,
+            Extra::MiterFlange { .. } => ExtraKind::MiterFlange,
             Extra::EdgeFlange { .. } => ExtraKind::EdgeFlange,
             Extra::Jog { .. } => ExtraKind::Jog,
             Extra::Form { .. } => ExtraKind::Form,
@@ -1347,6 +1359,7 @@ impl Extra {
             Extra::SplitLine { .. } => ExtraKind::SplitLine,
             Extra::ProjectedCurve { .. } => ExtraKind::ProjectedCurve,
             Extra::RefPoint { .. } => ExtraKind::RefPoint,
+            Extra::ConnectPoint(_) => ExtraKind::ConnectPoint,
             Extra::PlaneThrough { .. } => ExtraKind::PlaneThrough,
             Extra::CoordSys { .. } => ExtraKind::CoordSys,
             Extra::Member { .. } => ExtraKind::Member,
@@ -1390,8 +1403,8 @@ impl Extra {
             Extra::SketchPattern { .. } => "Sketch-Pattern",
             Extra::SheetBase { .. } => "Base-Flange",
             Extra::EdgeFlange { angle_deg, .. } if *angle_deg >= 179.0 => "Hem",
-            Extra::EdgeFlange { miter: Some(_), .. } => "Miter-Flange",
             Extra::EdgeFlange { .. } => "Edge-Flange",
+            Extra::MiterFlange { .. } => "Miter Flange",
             Extra::Form { shape: FormShape::Dimple, .. } => "Dimple",
             Extra::Form { shape: FormShape::Bead, .. } => "Bead",
             Extra::Form { shape: FormShape::Own, .. } => "Form",
@@ -1426,7 +1439,7 @@ impl Extra {
     /// Sketches shown under the feature in the tree.
     pub fn inputs(&self) -> Vec<FeatureId> {
         match self {
-            Extra::SplitLine { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
+            Extra::SplitLine { sketch, .. } | Extra::Rib { sketch, .. } | Extra::SketchPattern { sketch, .. } | Extra::CurvePattern { sketch, .. } | Extra::TaperHelix { sketch, .. } | Extra::FillPattern { sketch, .. } | Extra::Wrap { sketch, .. } | Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } | Extra::MiterFlange { sketch, .. } if *sketch != NONE => vec![*sketch],
             Extra::ProjectedCurve { sketch, how, .. } => [Some(*sketch), how.onto.filter(|_| how.on_sketch)].into_iter().flatten().filter(|s| *s != NONE).collect(),
             Extra::Surf(s) => s.sketches.iter().chain(&s.sketches2).copied().collect(),
             Extra::Member { sketches, .. } => sketches.clone(),
@@ -1506,7 +1519,7 @@ impl Extra {
 
     /// Reference points and coordinate systems: drawn, not built.
     pub fn is_reference(&self) -> bool {
-        matches!(self, Extra::RefPoint { .. } | Extra::CoordSys { .. })
+        matches!(self, Extra::RefPoint { .. } | Extra::CoordSys { .. } | Extra::ConnectPoint(_))
     }
 
     pub fn is_curve(&self) -> bool {
@@ -1535,6 +1548,7 @@ impl Extra {
             Extra::Thicken { thickness, .. } => vec![("Thickness", thickness)],
             Extra::SheetBase { thickness, radius, k, depth, .. } => vec![("Thickness", thickness), ("Bend Radius", radius), ("K-Factor", k), ("Depth", depth)],
             Extra::EdgeFlange { length, angle_deg, start, end, .. } => vec![("Length", length), ("Angle", angle_deg), ("Start Offset", start), ("End Offset", end)],
+            Extra::MiterFlange { gap, start, end, .. } => vec![("Gap Distance", gap), ("Start Offset", start), ("End Offset", end)],
             Extra::SketchedBend { angle_deg, .. } => vec![("Angle", angle_deg)],
             Extra::Jog { offset, angle_deg, .. } => vec![("Offset", offset), ("Angle", angle_deg)],
             Extra::Form { length, width, height, .. } => vec![("Length", length), ("Width", width), ("Height", height)],
@@ -1546,6 +1560,7 @@ impl Extra {
                 let DVec3 { x, y, z } = offset;
                 vec![("Offset X", x), ("Offset Y", y), ("Offset Z", z)]
             }
+            Extra::ConnectPoint(c) => vec![("Depth", &mut c.depth)],
             Extra::PlaneThrough { offset, angle_deg, .. } => vec![("Offset", offset), ("Angle", angle_deg)],
             Extra::Member { angle_deg, .. } => vec![("Rotation", angle_deg)],
             Extra::Gusset { d1, d2, thickness, .. } => vec![("D1", d1), ("D2", d2), ("Thickness", thickness)],
@@ -1581,7 +1596,7 @@ impl Extra {
     /// only there when it is switched on.
     pub fn all_numbers(&mut self) -> Vec<(usize, &'static str, &mut f64)> {
         let more = match self {
-            Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::Flex { .. } | Extra::Gusset { .. } | Extra::SheetGusset { .. } => true,
+            Extra::EdgeFlange { .. } | Extra::MiterFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::Flex { .. } | Extra::Gusset { .. } | Extra::SheetGusset { .. } => true,
             Extra::Surf(s) => s.op == SurfOp::Freeform,
             _ => false,
         };
@@ -1594,6 +1609,10 @@ impl Extra {
                 out.extend([(1, "Length", length), (2, "Angle", angle_deg), (3, "Start Offset", start), (4, "End Offset", end), (23, "Corner Hole", corner)]);
                 out.extend(radius.as_mut().map(|r| (21, "Bend Radius", r)));
                 out.extend(miter.as_mut().map(|m| (22, "Miter Gap", m)));
+            }
+            Extra::MiterFlange { gap, start, end, radius, how, .. } => {
+                out.extend([(1, "Gap Distance", gap), (2, "Start Offset", start), (3, "End Offset", end), (22, "Relief Ratio", &mut how.ratio)]);
+                out.extend(radius.as_mut().map(|r| (21, "Bend Radius", r)));
             }
             Extra::SketchedBend { angle_deg, radius, .. } => {
                 out.push((1, "Angle", angle_deg));
@@ -1657,11 +1676,12 @@ impl Extra {
     pub fn edges(&self) -> Vec<EdgeRef> {
         match self {
             Extra::Thread { edge, .. } => edge.iter().copied().collect(),
-            Extra::EdgeFlange { edges, .. } | Extra::SweptFlange { edges, .. } => edges.clone(),
+            Extra::EdgeFlange { edges, .. } | Extra::SweptFlange { edges, .. } | Extra::MiterFlange { edges, .. } => edges.clone(),
             Extra::TabSlot { edge, .. } => edge.iter().copied().collect(),
             Extra::Surf(s) => s.edges.clone(),
             Extra::Composite { edges, .. } | Extra::Hem { edges, .. } => edges.clone(),
             Extra::RefPoint { at: Some(PointRef::Edge(e, _)), .. } | Extra::CoordSys { origin: Some(PointRef::Edge(e, _)), .. } => vec![*e],
+            Extra::ConnectPoint(c) => if let Some(crate::connect::ConnectAt::Edge(e)) = c.at { vec![e] } else { vec![] },
             Extra::Deform { point, dir, .. } => {
                 let mut v: Vec<EdgeRef> = vec![];
                 if let Some(PointRef::Edge(e, _)) = point {
@@ -1688,6 +1708,7 @@ impl Extra {
             Extra::MoveFace { faces, axis, .. } => return faces.iter().copied().chain(if let Some(AxisRef::Face(f)) = axis { Some(*f) } else { None }).collect(),
             Extra::Draft { faces, neutral, .. } => return faces.iter().copied().chain(if let Some(PlaneRef::Face(f)) = neutral { Some(*f) } else { None }).collect(),
             Extra::RefPoint { at: Some(PointRef::Face(f)), .. } => return vec![*f],
+            Extra::ConnectPoint(c) => return if let Some(crate::connect::ConnectAt::Face(f)) = c.at { vec![f] } else { vec![] },
             Extra::Deform { face, dir, point, .. } => {
                 let mut v: Vec<FaceRef> = face.iter().copied().collect();
                 if let Some(AxisRef::Face(f)) = dir {
@@ -1763,6 +1784,7 @@ impl Extra {
             Extra::SplitLine { sketch, .. } => *sketch == NONE,
             Extra::ProjectedCurve { sketch, faces, how } => *sketch == NONE || if how.on_sketch { how.onto.is_none() } else { faces.is_empty() },
             Extra::RefPoint { at, .. } => at.is_none(),
+            Extra::ConnectPoint(c) => c.at.is_none(),
             Extra::PlaneThrough { refs, .. } => refs.is_empty(),
             Extra::CoordSys { origin, .. } => origin.is_none(),
             Extra::Member { sketches, .. } => sketches.is_empty(),
@@ -1777,7 +1799,7 @@ impl Extra {
             Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => faces.is_empty(),
             Extra::Unfold { .. } | Extra::Fold { .. } => false,
             Extra::TabSlot { edge, face, .. } => edge.is_none() || face.is_none(),
-            Extra::SweptFlange { sketch, edges, .. } => *sketch == NONE || edges.is_empty(),
+            Extra::SweptFlange { sketch, edges, .. } | Extra::MiterFlange { sketch, edges, .. } => *sketch == NONE || edges.is_empty(),
             Extra::TablePattern { features, bodies, points, .. } => (features.is_empty() && bodies.is_empty()) || points.is_empty(),
             Extra::VariablePattern { features, dims, rows } => features.is_empty() || dims.is_empty() || rows.is_empty(),
             Extra::Cavity { target, tools, .. } => target.is_none() || tools.is_empty(),

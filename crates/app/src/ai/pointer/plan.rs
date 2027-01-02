@@ -426,7 +426,6 @@ fn extra_button(k: ExtraKind, v: Option<&Value>) -> String {
         ExtraKind::LoftedBend => "Lofted Bend",
         ExtraKind::FlatPattern => "Flatten",
         ExtraKind::SurfaceExtrude => "Extruded Surface",
-        ExtraKind::EdgeFlange if inner.is_some_and(|v| v["miter"].is_number()) => "Miter Flange",
         ExtraKind::EdgeFlange if inner.is_some_and(|v| v["angle_deg"].as_f64().is_some_and(|a| a >= 179.0)) => "Hem",
         ExtraKind::Surf(op) => match op {
             S::Revolve => "Revolved Surface",

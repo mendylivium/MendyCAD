@@ -21,6 +21,9 @@ pub enum Next {
     /// Save Bodies made this assembly.
     Made(String, Option<std::path::PathBuf>, String),
     Back,
+    /// A part or subassembly with changes goes back to its assembly: are
+    /// they kept?
+    Leave,
     MakeAssembly,
     /// A document kept in the browser.
     OpenStored(String),
@@ -46,8 +49,21 @@ pub fn ask(cad: &mut Cad, name: &str, next: Next) -> Answer {
     Answer::Cancel
 }
 
+/// Does the assembly take over what was changed in this part?
+pub fn ask_to_keep(cad: &mut Cad, name: &str) {
+    cad.prompt = Some(Prompt { name: name.to_string(), uid: cad.uid, next: Next::Leave });
+}
+
 pub fn answer(cad: &mut Cad, a: Answer) {
     let Some(p) = cad.prompt.take() else { return };
+    if p.next == Next::Leave {
+        match a {
+            Answer::Save => drop(crate::assembly::back(cad)),
+            Answer::Discard => crate::assembly::discard(cad),
+            Answer::Cancel => {}
+        }
+        return;
+    }
     if a == Answer::Cancel {
         cad.answers.clear();
         return;
@@ -65,6 +81,7 @@ pub fn answer(cad: &mut Cad, a: Answer) {
         Next::Back => {
             crate::assembly::back(cad);
         }
+        Next::Leave => {}
         Next::MakeAssembly => crate::assembly::make_from_part(cad),
         Next::OpenStored(name) => crate::stored::open_doc(cad, name),
     }
@@ -104,16 +121,21 @@ pub fn button(ui: &mut egui::Ui, text: &str, main: bool) -> bool {
 pub fn window(ctx: &egui::Context, cad: &mut Cad) {
     let Some(p) = cad.prompt.clone() else { return };
     let mut out = None;
+    let (icon, title, told, keep, lose) = if p.next == Next::Leave {
+        (Icon::Assembly, format!("Keep the changes to {} in the assembly?", p.name), "Discard brings back the part as it was when it was opened.", "Keep", "Discard")
+    } else {
+        (Icon::Save, format!("Save changes to {}?", p.name), "What is not saved will be lost.", "Save", "Don't Save")
+    };
     modal(ctx, "prompt", "Mendy CAD", 400.0, |ui| {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), egui::Sense::hover());
             ui.painter().circle_filled(r.center(), 21.0, Color32::from_rgb(226, 238, 251));
-            paint(ui.painter(), egui::Rect::from_center_size(r.center(), vec2(24.0, 24.0)), Icon::Save, true);
+            paint(ui.painter(), egui::Rect::from_center_size(r.center(), vec2(24.0, 24.0)), icon, true);
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.add_space(2.0);
-                ui.add(egui::Label::new(RichText::new(format!("Save changes to {}?", p.name)).size(14.5).strong()).wrap());
-                ui.label(RichText::new("What is not saved will be lost.").weak());
+                ui.add(egui::Label::new(RichText::new(title).size(14.5).strong()).wrap());
+                ui.label(RichText::new(told).weak());
             });
         });
         ui.add_space(14.0);
@@ -121,10 +143,10 @@ pub fn window(ctx: &egui::Context, cad: &mut Cad) {
             if button(ui, "Cancel", false) {
                 out = Some(Answer::Cancel);
             }
-            if button(ui, "Don't Save", false) {
+            if button(ui, lose, false) {
                 out = Some(Answer::Discard);
             }
-            if button(ui, "Save", true) {
+            if button(ui, keep, true) {
                 out = Some(Answer::Save);
             }
         });

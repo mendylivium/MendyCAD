@@ -114,6 +114,24 @@ mod tests {
         assert_eq!(names(&cad), ["General", "Zone 2", "Own", "General (2)"]);
     }
 
+    /// Two sheets of one name are both kept, and made again in their places.
+    #[test]
+    fn two_sheets_of_one_name() {
+        let (mut cad, mut k) = cad();
+        assert_eq!(apply(&mut cad, &mut k, "Steel", "plans", &plans(&["A", "A"], 200.0)).unwrap(), "2 sheets, one step to undo");
+        assert_eq!(names(&cad), ["A", "A (2)"]);
+        let d = &mut cad.drawing.as_mut().unwrap().d;
+        let note = d.new_id();
+        d.sheets[1].items.push(Item { id: note, view: None, pos: DVec2::ZERO, kind: Kind::Note { text: "Mine".into(), size: 3.0, to: None, look: Look::default() } });
+        apply(&mut cad, &mut k, "Steel", "plans", &plans(&["A", "A"], 220.0)).unwrap();
+        assert_eq!(names(&cad), ["A", "A (2)"]);
+        // Beside a sheet of the user's with the name, too.
+        apply(&mut cad, &mut k, "Steel", "list", &plans(&["A"], 200.0)).unwrap();
+        apply(&mut cad, &mut k, "Steel", "list", &plans(&["A"], 210.0)).unwrap();
+        assert_eq!(names(&cad), ["A", "A (2)", "A (3)"]);
+        assert!(cad.drawing.as_ref().unwrap().d.sheets[1].items.iter().any(|i| i.id == note));
+    }
+
     /// A step that fails leaves everything as it was.
     #[test]
     fn a_step_that_fails_changes_nothing() {

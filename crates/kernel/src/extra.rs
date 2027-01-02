@@ -526,7 +526,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             Ok(())
         }
         Extra::Indent { target, faces, keep, cut, thickness, clearance } => indent(f, state, target, faces, *keep, *cut, *thickness, *clearance),
-        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::ClosedCorner { .. } | Extra::Unfold { .. } | Extra::Fold { .. } | Extra::ConvertSheet { .. } | Extra::Hem { .. } | Extra::SheetGusset { .. } => sheet::apply(doc, f, e, state),
+        Extra::SheetBase { .. } | Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Form { .. } | Extra::LoftedBend { .. } | Extra::FlatPattern {} | Extra::SweptFlange { .. } | Extra::MiterFlange { .. } | Extra::ClosedCorner { .. } | Extra::Unfold { .. } | Extra::Fold { .. } | Extra::ConvertSheet { .. } | Extra::Hem { .. } | Extra::SheetGusset { .. } => sheet::apply(doc, f, e, state),
         Extra::Dome { faces, height, reverse, elliptical } => crate::dome::dome(state, faces, *height, *reverse, *elliptical),
         Extra::TabSlot { edge, face, count, length, height, clearance, through } => crate::dome::tab_slot(state, edge, face, *count, *length, *height, *clearance, *through),
         Extra::Surf(s) => surfaces::apply(doc, f, s, state),
@@ -600,6 +600,11 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::RefPoint { at, offset } => {
             let p = resolve_point(doc, state, at.as_ref().ok_or("Select where the point is: a vertex, edge, face, or the origin.")?)?;
             state.points.insert(f.id, p + *offset);
+            Ok(())
+        }
+        Extra::ConnectPoint(c) => {
+            let made = connect_places(state, c)?;
+            state.connects.insert(f.id, made);
             Ok(())
         }
         Extra::PlaneThrough { refs, offset, flip, rels, angle_deg, other } => {

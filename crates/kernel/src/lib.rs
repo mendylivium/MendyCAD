@@ -78,6 +78,7 @@ struct State {
     points: HashMap<FeatureId, DVec3>,
     /// Coordinate systems.
     triads: HashMap<FeatureId, Frame>,
+    connects: HashMap<FeatureId, Vec<mendy_document::connect::Place>>,
     /// Structural members, for the cut list.
     members: Vec<weld::Member>,
     /// How the sheet metal bodies are made up.
@@ -111,7 +112,7 @@ impl State {
     }
 
     fn with_bodies(&self, body: Vec<Solid>, surf: Vec<Solid>) -> State {
-        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), shown: self.shown.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone(), moves: self.moves.clone() }
+        State { apart: 0, separate: false, body, surf, surf_info: self.surf_info.clone(), tools: self.tools.clone(), shown: self.shown.clone(), frames: self.frames.clone(), errors: self.errors.clone(), split: self.split.clone(), info: self.info.clone(), paths: self.paths.clone(), axes: self.axes.clone(), points: self.points.clone(), triads: self.triads.clone(), connects: self.connects.clone(), members: self.members.clone(), sheets: self.sheets.clone(), flexed: self.flexed.clone(), moves: self.moves.clone() }
     }
 }
 
@@ -421,6 +422,7 @@ impl Kernel {
             moves: state.moves.clone(),
             points: state.points.clone(),
             triads: state.triads.clone(),
+            connects: state.connects.clone(),
             members: state.members.clone(),
             times: self.times.clone(),
             ..Default::default()
@@ -1260,7 +1262,7 @@ impl Part {
         for (info, f) in faces.iter_mut().zip(s.iter_face()) {
             info.edges = f.iter_edge().filter_map(|e| index.get(&e.id()).copied()).collect();
         }
-        let [lo, hi] = s.bounding_box();
+        let [lo, hi] = prof::span("part: box", || s.tight_box());
         Part { serial: Part::next(), solid: s.share(), open, quality: quality(), off: None, faces, edges, mesh: OnceCell::new(), bbox: (d(lo), d(hi)) }
     }
 
@@ -1292,7 +1294,7 @@ fn fault(out: &mut BuildOutput, state: &State, body: usize, e: String) {
 }
 
 fn output_with(state: &State, known: &mut Vec<Rc<Part>>, mesh: bool) -> BuildOutput {
-    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), moves: state.moves.clone(), points: state.points.clone(), triads: state.triads.clone(), members: state.members.clone(), ..Default::default() };
+    let mut out = BuildOutput { frames: state.frames.clone(), flexed: state.flexed.clone(), errors: state.errors.clone(), solid_count: state.body.len(), split: state.split.clone(), bodies: state.info.iter().chain(&state.surf_info).copied().collect(), curves: state.paths.iter().map(|(id, v)| (*id, v.iter().map(polyline).collect())).collect(), axes: state.axes.clone(), moves: state.moves.clone(), points: state.points.clone(), triads: state.triads.clone(), connects: state.connects.clone(), members: state.members.clone(), ..Default::default() };
     let mut key = std::collections::hash_map::DefaultHasher::new();
     (mesh, state.body.len()).hash(&mut key);
     for b in state.info.iter().chain(&state.surf_info) {
@@ -1659,6 +1661,34 @@ fn resolve_point(doc: &Document, state: &State, p: &mendy_document::extra::Point
             })
         }
     }
+}
+
+/// Where a connection point is.
+fn connect_places(state: &State, c: &mendy_document::connect::Connect) -> Result<Vec<mendy_document::connect::Place>, String> {
+    use mendy_document::connect::{ConnectAt, Pick, place, ring};
+    let at = c.at.ok_or("Select a round edge, a cylinder or a flat face.")?;
+    let pick = match at {
+        ConnectAt::Edge(r) => Pick::Ring(ring(&edge_points(state, &r)?).ok_or("This edge is not round.")?),
+        ConnectAt::Face(r) => {
+            let faces = faces_like(state.all(), &r);
+            let f = resolve_face(&faces, &r).ok_or("The face no longer exists. Edit the feature and reselect it.")?;
+            match f.axis {
+                _ if f.planar => Pick::Flat(f.ring.map_or(f.center, |r| r.0), f.normal),
+                Some((o, axis)) if !f.cone => {
+                    let axis = axis.normalize();
+                    Pick::Round { middle: o + axis * (f.center - o).dot(axis), axis, radius: f.radius.unwrap_or(0.0) }
+                }
+                _ => return Err("Select a round edge, a cylinder or a flat face.".into()),
+            }
+        }
+    };
+    let (mut rings, mut lo, mut hi) = (vec![], DVec3::INFINITY, DVec3::NEG_INFINITY);
+    for e in state.all().into_iter().flat_map(|s| s.iter_edge()) {
+        let pts: Vec<DVec3> = e.approximation_segments(Tessellation::default()).into_iter().map(d).collect();
+        pts.iter().for_each(|p| (lo, hi) = (lo.min(*p), hi.max(*p)));
+        rings.extend(ring(&pts));
+    }
+    place(pick, &rings, (lo, hi), c.flip, c.both)
 }
 
 fn resolve_axis(doc: &Document, state: &State, a: &AxisRef) -> Result<(DVec3, DVec3), String> {

@@ -42,6 +42,7 @@
 // --- BRep builders (faces / wires / edges / solid primitives) ---
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTopAdaptor_FClass2d.hxx>
 #include <BRepLib.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -876,6 +877,139 @@ void shape_bounding_box(const TopoDS_Solid& shape,
     });
 }
 
+// Mendy CAD: the box of what is really there, for the sizes that are shown.
+// BRepBndLib makes that of a free form from its poles, which reach farther out
+// than the shape (issue 85).
+struct TightBox {
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+
+    void add(const gp_Pnt& p) {
+        for (int k = 0; k < 3; k++) {
+            lo[k] = std::min(lo[k], p.Coord(k + 1));
+            hi[k] = std::max(hi[k], p.Coord(k + 1));
+        }
+    }
+    void add(const Bnd_Box& b) {
+        if (b.IsVoid()) return;
+        double v[6];
+        b.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+        add(gp_Pnt(v[0], v[1], v[2]));
+        add(gp_Pnt(v[3], v[4], v[5]));
+    }
+    bool has(const Bnd_Box& b) const {
+        double v[6];
+        b.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+        for (int k = 0; k < 3; k++) if (v[k] < lo[k] || v[k + 3] > hi[k]) return false;
+        return true;
+    }
+    // How far a point is beyond it, to one side.
+    double beyond(const gp_Pnt& p, int side) const {
+        const int k = side / 2;
+        return side % 2 ? p.Coord(k + 1) - hi[k] : lo[k] - p.Coord(k + 1);
+    }
+
+    void edge(const TopoDS_Edge& e) {
+        if (BRep_Tool::Degenerated(e)) return;
+        const BRepAdaptor_Curve c(e);
+        const double a = c.FirstParameter(), b = c.LastParameter();
+        add(c.Value(a));
+        add(c.Value(b));
+        if (c.GetType() == GeomAbs_Line) return;
+        const int n = std::min(2000, 16 * (c.GetType() == GeomAbs_BSplineCurve ? std::max(1, c.NbKnots() - 1) : 1));
+        std::vector<gp_Pnt> p;
+        for (int i = 0; i <= n; i++) p.push_back(c.Value(a + (b - a) * i / n));
+        for (int side = 0; side < 6; side++) {
+            int best = 0;
+            for (int i = 1; i <= n; i++) if (beyond(p[i], side) > beyond(p[best], side)) best = i;
+            double t = a + (b - a) * best / n, far = beyond(p[best], side);
+            gp_Pnt at = p[best];
+            for (double step = (b - a) / n; step > (b - a) * 1e-7; step /= 2) {
+                for (const double s : {t - step, t + step}) {
+                    if (s < a || s > b) continue;
+                    const gp_Pnt q = c.Value(s);
+                    if (beyond(q, side) > far) { far = beyond(q, side); at = q; t = s; }
+                }
+            }
+            add(at);
+        }
+    }
+
+    void free_form(const TopoDS_Face& face) {
+        for (TopExp_Explorer x(face, TopAbs_EDGE); x.More(); x.Next()) edge(TopoDS::Edge(x.Current()));
+        const BRepAdaptor_Surface s(face);
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        if (!(u1 > u0 && v1 > v0)) return;
+        const bool spline = s.GetType() == GeomAbs_BSplineSurface;
+        const int nu = std::clamp(spline ? 3 * (s.NbUKnots() - 1) : 32, 8, 400), nv = std::clamp(spline ? 3 * (s.NbVKnots() - 1) : 32, 8, 20000 / nu);
+        const double du = (u1 - u0) / nu, dv = (v1 - v0) / nv;
+        std::vector<gp_Pnt> p;
+        p.reserve((nu + 1) * (nv + 1));
+        for (int i = 0; i <= nu; i++) for (int j = 0; j <= nv; j++) p.push_back(s.Value(u0 + du * i, v0 + dv * j));
+        BRepTopAdaptor_FClass2d where(face, 1e-9);
+        const auto inside = [&](double u, double v) { return where.Perform(gp_Pnt2d(u, v)) != TopAbs_OUT; };
+        for (int side = 0; side < 6; side++) {
+            // The farthest of those on the face that are out of the box.
+            std::vector<int> out;
+            for (int i = 0; i < (int)p.size(); i++) if (beyond(p[i], side) > -1e-3 * (hi[side / 2] - lo[side / 2])) out.push_back(i);
+            std::sort(out.begin(), out.end(), [&](int a, int b) { return beyond(p[a], side) > beyond(p[b], side); });
+            for (const int i : out) {
+                double u = u0 + du * (i / (nv + 1)), v = v0 + dv * (i % (nv + 1)), far = beyond(p[i], side);
+                if (!inside(u, v)) continue;
+                gp_Pnt at = p[i];
+                for (double f = 1; f > 1e-5; f /= 2) {
+                    const double now[2] = {u, v};
+                    for (const auto& d : {std::pair{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}}) {
+                        const double a = now[0] + du * f * d.first, b = now[1] + dv * f * d.second;
+                        if (a < u0 || a > u1 || b < v0 || b > v1) continue;
+                        const gp_Pnt q = s.Value(a, b);
+                        if (beyond(q, side) > far && inside(a, b)) { far = beyond(q, side); at = q; u = a; v = b; }
+                    }
+                }
+                add(at);
+                break;
+            }
+        }
+    }
+};
+
+void shape_tight_box(const TopoDS_Solid& shape,
+    double& xmin, double& ymin, double& zmin,
+    double& xmax, double& ymax, double& zmax)
+{
+    guarded_void([&] {
+    TightBox box;
+    std::vector<TopoDS_Face> late;
+    for (TopExp_Explorer x(shape, TopAbs_FACE); x.More(); x.Next()) {
+        const TopoDS_Face face = TopoDS::Face(x.Current());
+        const GeomAbs_SurfaceType type = BRepAdaptor_Surface(face, false).GetType();
+        Bnd_Box one;
+        if (type == GeomAbs_Torus && torus_box(face, one)) { box.add(one); continue; }
+        if (type == GeomAbs_Cylinder || type == GeomAbs_Cone || type == GeomAbs_Sphere) { BRepBndLib::Add(face, one, false); box.add(one); continue; }
+        if (type != GeomAbs_Plane) { late.push_back(face); continue; }
+        // A flat face reaches as far as its edges.
+        bool simple = true;
+        for (TopExp_Explorer e(face, TopAbs_EDGE); e.More() && simple; e.Next()) {
+            const TopoDS_Edge edge = TopoDS::Edge(e.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            const GeomAbs_CurveType c = BRepAdaptor_Curve(edge).GetType();
+            simple = c == GeomAbs_Line || c == GeomAbs_Circle || c == GeomAbs_Ellipse;
+        }
+        if (simple) { BRepBndLib::Add(face, one, false); box.add(one); }
+        else for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) box.edge(TopoDS::Edge(e.Current()));
+    }
+    for (const TopoDS_Face& face : late) {
+        Bnd_Box one;
+        BRepBndLib::Add(face, one, false);
+        if (one.IsVoid() || box.has(one)) continue;
+        box.free_form(face);
+    }
+    if (box.lo[0] > box.hi[0]) return;
+    xmin = box.lo[0]; ymin = box.lo[1]; zmin = box.lo[2];
+    xmax = box.hi[0]; ymax = box.hi[1]; zmax = box.hi[2];
+    });
+}
+
 // ==================== Meshing ====================
 
 static int wires_of(const TopoDS_Face& face) {
@@ -946,8 +1080,8 @@ static bool strays(const TopoDS_Face& face, double angular) {
 // each (issue 82). As fine as that makes it. False: it is not one, or not
 // bounded by its own two seams alone.
 static bool ring_mesh(const TopoDS_Face& face, double linear, double angular, bool relative) {
-    TopLoc_Location at;
-    const GeomAdaptor_Surface surf(BRep_Tool::Surface(face, at));
+    TopLoc_Location whole;
+    const GeomAdaptor_Surface surf(BRep_Tool::Surface(face, whole));
     if (surf.GetType() != GeomAbs_Torus || wires_of(face) != 1) return false;
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
     TopExp::MapShapes(face, TopAbs_EDGE, edges);
@@ -969,13 +1103,17 @@ static bool ring_mesh(const TopoDS_Face& face, double linear, double angular, bo
         return static_cast<int>(std::ceil(round / std::clamp(step, round / 2000.0, round / 8.0)));
     };
     const int nu = steps(R + r), nv = steps(r), row = nu + 1;
+    // The surface may have a place of its own in the face: triangles only get
+    // that of the face.
+    const TopLoc_Location at = face.Location();
+    const gp_Trsf own = (at.Inverted() * whole).Transformation();
     Handle(Poly_Triangulation) t = new Poly_Triangulation(row * (nv + 1), 2 * nu * nv, true);
     const auto node = [&](int i, int j) { return j * row + i + 1; };
     for (int j = 0; j <= nv; j++) {
         for (int i = 0; i <= nu; i++) {
             const double u = u0 + round * i / nu, v = v0 + round * j / nv;
             // The two sides of a seam are the very same points.
-            t->SetNode(node(i, j), surf.Value(u0 + round * (i % nu) / nu, v0 + round * (j % nv) / nv));
+            t->SetNode(node(i, j), surf.Value(u0 + round * (i % nu) / nu, v0 + round * (j % nv) / nv).Transformed(own));
             t->SetUVNode(node(i, j), gp_Pnt2d(u, v));
         }
     }
@@ -1016,6 +1154,261 @@ static bool ring_mesh(const TopoDS_Face& face, double linear, double angular, bo
     return true;
 }
 
+// Where a surface is cut along one of its two parameters, so that its curves
+// that way turn by no more than `angular` and leave their chords by no more
+// than `off` from one place to the next. Empty: it has a crease.
+static std::vector<double> places_along(const BRepAdaptor_Surface& s, bool along_u, double a, double b, double c, double d, double angular, double off) {
+    const int lines = 7;
+    const int spans = along_u ? s.NbUKnots() - 1 : s.NbVKnots() - 1;
+    const int n = std::clamp(6 * spans, 48, 3000);
+    std::vector<double> sum(n + 1, 0.0);
+    std::vector<gp_Pnt> p(lines);
+    std::vector<gp_Vec> t(lines);
+    for (int i = 0; i <= n; i++) {
+        const double x = a + (b - a) * i / n;
+        double most = 0.0;
+        for (int l = 0; l < lines; l++) {
+            const double y = c + (d - c) * l / (lines - 1);
+            gp_Pnt q;
+            gp_Vec du, dv;
+            if (along_u) s.D1(x, y, q, du, dv);
+            else s.D1(y, x, q, du, dv);
+            const gp_Vec now = along_u ? du : dv;
+            if (now.SquareMagnitude() < 1e-24 || du.Crossed(dv).SquareMagnitude() < 1e-30) return {};
+            if (i > 0) {
+                const double turn = now.Angle(t[l]);
+                if (turn > 0.35) return {};
+                most = std::max(most, std::max(turn / angular, std::sqrt(turn * q.Distance(p[l]) / (8.0 * off))));
+            }
+            p[l] = q;
+            t[l] = now;
+        }
+        if (i > 0) sum[i] = sum[i - 1] + most;
+    }
+    const int parts = std::max(2, static_cast<int>(std::ceil(sum[n] - 1e-6)));
+    std::vector<double> out = {a};
+    int i = 1;
+    for (int k = 1; k < parts; k++) {
+        const double want = sum[n] * k / parts;
+        while (i < n && sum[i] < want) i++;
+        const double step = sum[i] - sum[i - 1];
+        // (Straight: evenly.)
+        out.push_back(sum[n] < 1e-9 ? a + (b - a) * k / parts : a + (b - a) * (i - 1 + (step > 0.0 ? (want - sum[i - 1]) / step : 0.0)) / n);
+    }
+    out.push_back(b);
+    return out;
+}
+
+// The places of an edge that a face beside it has points at already.
+static std::vector<double> places_taken(const TopoDS_Edge& edge) {
+    const Handle(BRep_TEdge) te = Handle(BRep_TEdge)::DownCast(edge.TShape());
+    std::vector<double> out;
+    if (te.IsNull()) return out;
+    const auto& reps = te->Curves();
+    for (std::remove_cv_t<std::remove_reference_t<decltype(reps)>>::Iterator it(reps); it.More(); it.Next()) {
+        if (!it.Value()->IsPolygonOnTriangulation()) continue;
+        const Handle(Poly_PolygonOnTriangulation)& line = it.Value()->PolygonOnTriangulation();
+        if (line.IsNull() || !line->HasParameters() || line->NbNodes() < 2) continue;
+        for (int i = 1; i <= line->NbNodes(); i++) out.push_back(line->Parameter(i));
+        break;
+    }
+    return out;
+}
+
+// Mendy CAD: a free form bounded by the four sides of its parameters is a
+// grid, as fine each way as it bends that way. BRepMesh wants triangles about
+// as wide as they are long, and a thin wire gets hundreds of thousands of them
+// (issue 86). A side that has points already, from the face beside it, keeps
+// those. False: it is not such a face.
+static bool grid_mesh(const TopoDS_Face& given, double linear, double angular, bool relative) {
+    const TopoDS_Face face = TopoDS::Face(given.Oriented(TopAbs_FORWARD));
+    if (wires_of(face) != 1) return false;
+    const BRepAdaptor_Surface s(face, false);
+    if (s.GetType() != GeomAbs_BSplineSurface) return false;
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    if (!(u1 > u0 && v1 > v0)) return false;
+    struct Border { TopoDS_Edge edge; Handle(Geom2d_Curve) c; double a, b; bool forward; std::vector<double> at; std::vector<int> nodes; };
+    // At the least v, the most u, the most v, the least u; each from the
+    // least to the most of its parameter.
+    Border sides[4];
+    bool have[4] = {};
+    int uses = 0;
+    for (TopExp_Explorer x(face, TopAbs_EDGE); x.More(); x.Next()) {
+        if (++uses > 4) return false;
+        Border one;
+        one.edge = TopoDS::Edge(x.Current());
+        if (BRep_Tool::Degenerated(one.edge)) return false;
+        one.c = BRep_Tool::CurveOnSurface(one.edge, face, one.a, one.b);
+        if (one.c.IsNull()) return false;
+        const gp_Pnt2d p = one.c->Value(one.a), q = one.c->Value(one.b);
+        const double eu = 1e-5 * (u1 - u0), ev = 1e-5 * (v1 - v0);
+        int k = -1;
+        const auto on = [&](double w, double to, double e) { return std::abs(w - to) < e; };
+        if (on(p.Y(), v0, ev) && on(q.Y(), v0, ev)) k = 0;
+        else if (on(p.Y(), v1, ev) && on(q.Y(), v1, ev)) k = 2;
+        else if (on(p.X(), u1, eu) && on(q.X(), u1, eu)) k = 1;
+        else if (on(p.X(), u0, eu) && on(q.X(), u0, eu)) k = 3;
+        if (k < 0 || have[k]) return false;
+        const bool level = k % 2 == 0;
+        const double first = level ? p.X() : p.Y(), last = level ? q.X() : q.Y(), lo = level ? u0 : v0, hi = level ? u1 : v1, e = level ? eu : ev;
+        one.forward = last > first;
+        if (!on(one.forward ? first : last, lo, e) || !on(one.forward ? last : first, hi, e)) return false;
+        // All of it on that side, and never back.
+        double before = first;
+        for (int i = 1; i <= 16; i++) {
+            const gp_Pnt2d m = one.c->Value(one.a + (one.b - one.a) * i / 16);
+            const double way = level ? m.X() : m.Y();
+            if (!on(level ? m.Y() : m.X(), k == 0 ? v0 : k == 2 ? v1 : k == 1 ? u1 : u0, 10.0 * (level ? ev : eu))) return false;
+            if (one.forward ? way <= before : way >= before) return false;
+            before = way;
+        }
+        sides[k] = one;
+        have[k] = true;
+    }
+    if (uses != 4) return false;
+    // How far a chord may be off: by the size of the face, but not so much
+    // that a thin one is bent.
+    double off = linear;
+    if (relative) {
+        Bnd_Box box;
+        TightBox tight;
+        for (const Border& b : sides) tight.edge(b.edge);
+        double size = 0.0;
+        for (int k = 0; k < 3; k++) size = std::max(size, tight.hi[k] - tight.lo[k]);
+        const auto length = [&](bool along_u) {
+            double l = 0.0;
+            gp_Pnt last;
+            for (int i = 0; i <= 24; i++) {
+                const double f = i / 24.0;
+                const gp_Pnt p = along_u ? s.Value(u0 + (u1 - u0) * f, (v0 + v1) / 2) : s.Value((u0 + u1) / 2, v0 + (v1 - v0) * f);
+                if (i > 0) l += p.Distance(last);
+                last = p;
+            }
+            return l;
+        };
+        // (Half of it: the top of a bulge may be midway between two lines.)
+        off = std::min(linear * size / 2.0, 0.02 * std::min(length(true), length(false)));
+    }
+    off = std::max(off, 1e-6);
+    const std::vector<double> us = places_along(s, true, u0, u1, v0, v1, angular, off), vs = places_along(s, false, v0, v1, u0, u1, angular, off);
+    if (us.empty() || vs.empty() || us.size() * vs.size() > 4000000) return false;
+    const int nu = static_cast<int>(us.size()) - 1, nv = static_cast<int>(vs.size()) - 1;
+
+    // (The place of the face: its surface may have one of its own as well,
+    // which the triangles do not get.)
+    const TopLoc_Location at = face.Location();
+    const gp_Trsf back = at.Transformation().Inverted();
+    std::vector<gp_Pnt> points;
+    std::vector<gp_Pnt2d> uvs;
+    const auto add = [&](const gp_Pnt& p, const gp_Pnt2d& uv) {
+        points.push_back(p.Transformed(back));
+        uvs.push_back(uv);
+        return static_cast<int>(points.size());
+    };
+    // The corners: 0 at the least of both, then round by the most u.
+    const double cu[4] = {u0, u1, u1, u0}, cv[4] = {v0, v0, v1, v1};
+    const auto vertex = [](const Border& b, bool end) { return BRep_Tool::Pnt(end == b.forward ? TopExp::LastVertex(b.edge) : TopExp::FirstVertex(b.edge)); };
+    int corner[4];
+    corner[0] = add(vertex(sides[0], false), gp_Pnt2d(cu[0], cv[0]));
+    corner[1] = add(vertex(sides[0], true), gp_Pnt2d(cu[1], cv[1]));
+    corner[2] = add(vertex(sides[2], true), gp_Pnt2d(cu[2], cv[2]));
+    corner[3] = add(vertex(sides[2], false), gp_Pnt2d(cu[3], cv[3]));
+    for (int k = 0; k < 4; k++) {
+        Border& b = sides[k];
+        b.at = places_taken(b.edge);
+        if (b.at.empty() || std::abs(b.at.front() - b.a) > 1e-6 * (b.b - b.a) || std::abs(b.at.back() - b.b) > 1e-6 * (b.b - b.a)) {
+            b.at.clear();
+            // Two sides of one seam get the same places: those of the first.
+            for (int j = 0; j < k; j++) if (sides[j].edge.IsSame(b.edge)) b.at = sides[j].at;
+        }
+        if (b.at.empty()) {
+            const std::vector<double>& w = k % 2 == 0 ? us : vs;
+            const double lo = w.front(), hi = w.back();
+            for (const double x : w) {
+                const double f = (x - lo) / (hi - lo);
+                b.at.push_back(b.a + (b.b - b.a) * (b.forward ? f : 1.0 - f));
+            }
+            std::sort(b.at.begin(), b.at.end());
+        }
+        const int from = corner[k == 0 || k == 3 ? 0 : k == 1 ? 1 : 3], to = corner[k == 0 ? 1 : k == 3 ? 3 : 2];
+        const BRepAdaptor_Curve c(b.edge);
+        const int n = static_cast<int>(b.at.size());
+        b.nodes.resize(n);
+        for (int i = 0; i < n; i++) {
+            if (i == 0) b.nodes[i] = b.forward ? from : to;
+            else if (i == n - 1) b.nodes[i] = b.forward ? to : from;
+            else b.nodes[i] = add(c.Value(b.at[i]), b.c->Value(b.at[i]));
+        }
+    }
+    const int first = static_cast<int>(points.size()) + 1;
+    for (int j = 1; j < nv; j++) for (int i = 1; i < nu; i++) add(s.Value(us[i], vs[j]), gp_Pnt2d(us[i], vs[j]));
+    const auto inner = [&](int i, int j) { return first + (j - 1) * (nu - 1) + i - 1; };
+
+    std::vector<Poly_Triangle> tris;
+    const auto put = [&](int a, int b, int c) { if (a != b && b != c && a != c) tris.push_back(Poly_Triangle(a, b, c)); };
+    for (int j = 1; j + 1 < nv; j++) {
+        for (int i = 1; i + 1 < nu; i++) {
+            put(inner(i, j), inner(i + 1, j), inner(i + 1, j + 1));
+            put(inner(i, j), inner(i + 1, j + 1), inner(i, j + 1));
+        }
+    }
+    // Between each side and the line of points next to it, by how far along
+    // both are.
+    for (int k = 0; k < 4; k++) {
+        const Border& b = sides[k];
+        std::vector<int> outer = b.nodes, line;
+        if (!b.forward) std::reverse(outer.begin(), outer.end());
+        if (k % 2 == 0) for (int i = 1; i < nu; i++) line.push_back(inner(i, k == 0 ? 1 : nv - 1));
+        else for (int j = 1; j < nv; j++) line.push_back(inner(k == 3 ? 1 : nu - 1, j));
+        const auto along = [&](int n) { return k % 2 == 0 ? uvs[n - 1].X() : uvs[n - 1].Y(); };
+        const bool left = k == 0 || k == 1;
+        size_t o = 0, l = 0;
+        while (o + 1 < outer.size() || l + 1 < line.size()) {
+            const bool on_outer = l + 1 >= line.size() || (o + 1 < outer.size() && along(outer[o]) + along(outer[o + 1]) <= along(line[l]) + along(line[l + 1]));
+            if (on_outer) {
+                if (left) put(outer[o], outer[o + 1], line[l]);
+                else put(outer[o + 1], outer[o], line[l]);
+                o++;
+            } else {
+                if (left) put(line[l + 1], line[l], outer[o]);
+                else put(line[l], line[l + 1], outer[o]);
+                l++;
+            }
+        }
+    }
+    Handle(Poly_Triangulation) t = new Poly_Triangulation(static_cast<int>(points.size()), static_cast<int>(tris.size()), true);
+    for (size_t i = 0; i < points.size(); i++) {
+        t->SetNode(static_cast<int>(i) + 1, points[i]);
+        t->SetUVNode(static_cast<int>(i) + 1, uvs[i]);
+    }
+    for (size_t i = 0; i < tris.size(); i++) t->SetTriangle(static_cast<int>(i) + 1, tris[i]);
+    t->Deflection(off);
+    BRep_Builder builder;
+    builder.UpdateFace(given, t);
+    // A bent one may stray from it between the lines that were looked at.
+    if (strays(given, angular)) {
+        builder.UpdateFace(given, Handle(Poly_Triangulation)());
+        return false;
+    }
+    const auto polygon = [&](const Border& b) {
+        Handle(Poly_PolygonOnTriangulation) line = new Poly_PolygonOnTriangulation(static_cast<int>(b.nodes.size()), true);
+        for (size_t i = 0; i < b.nodes.size(); i++) {
+            line->SetNode(static_cast<int>(i) + 1, b.nodes[i]);
+            line->SetParameter(static_cast<int>(i) + 1, b.at[i]);
+        }
+        line->Deflection(off);
+        return line;
+    };
+    for (int k = 0; k < 4; k++) {
+        int twin = -1;
+        for (int j = 0; j < 4; j++) if (j != k && sides[j].edge.IsSame(sides[k].edge)) twin = j;
+        if (twin < 0) builder.UpdateEdge(sides[k].edge, polygon(sides[k]), t, at);
+        else if (sides[k].edge.Orientation() == TopAbs_FORWARD) builder.UpdateEdge(sides[k].edge, polygon(sides[k]), polygon(sides[twin]), t, at);
+    }
+    return true;
+}
+
 // Extruded faces are straight one way, so that their edges give the triangles
 // (LadderRange). Looking for places inside that are off takes seconds where
 // splines are extruded: that is done for the other faces, which are meshed
@@ -1024,6 +1417,7 @@ static bool ring_mesh(const TopoDS_Face& face, double linear, double angular, bo
 // the points: adding them one by one takes seconds with 400 holes.
 bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool relative, bool parallel) {
     const int many = 24;
+    std::vector<TopoDS_Face> free;
     TopoDS_Compound others, straight, holed;
     BRep_Builder builder;
     builder.MakeCompound(others);
@@ -1042,6 +1436,8 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
             holes = true;
         } else if (type == GeomAbs_Torus && (!BRep_Tool::Triangulation(face, kept).IsNull() || ring_mesh(face, linear, angular, relative))) {
             rings = true;
+        } else if (type == GeomAbs_BSplineSurface && BRep_Tool::Triangulation(face, kept).IsNull()) {
+            free.push_back(face);
         } else {
             builder.Add(others, face);
             rest = true;
@@ -1052,8 +1448,19 @@ bool mesh_all(const TopoDS_Shape& shape, double linear, double angular, bool rel
     p.Angle = angular;
     p.Relative = relative;
     p.InParallel = parallel;
-    if (!any && !holes && !rings) return BRepMesh_IncrementalMesh(shape, p).IsDone();
+    if (!any && !holes && !rings && free.empty()) return BRepMesh_IncrementalMesh(shape, p).IsDone();
     if (rest && !BRepMesh_IncrementalMesh(others, p).IsDone()) return false;
+    // After those beside them, whose points they take.
+    TopoDS_Compound odd;
+    builder.MakeCompound(odd);
+    rest = false;
+    for (const TopoDS_Face& face : free) {
+        // (One face may be there twice.)
+        if (!BRep_Tool::Triangulation(face, kept).IsNull() || grid_mesh(face, linear, angular, relative)) continue;
+        builder.Add(odd, face);
+        rest = true;
+    }
+    if (rest && !BRepMesh_IncrementalMesh(odd, p).IsDone()) return false;
     if (any) {
         IMeshTools_Parameters q = p;
         q.ControlSurfaceDeflection = false;

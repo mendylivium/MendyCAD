@@ -179,6 +179,7 @@ pub enum Icon {
     CoordSys,
     SplitLine,
     RefPoint,
+    ConnectPoint,
     Member,
     TrimMember,
     Gusset,
@@ -1482,6 +1483,19 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, enabled: bool) {
             painter.line_segment([c - vec2(w, 0.0), c + vec2(w, 0.0)], blue);
             painter.line_segment([c - vec2(0.0, w), c + vec2(0.0, w)], blue);
             painter.add(Shape::circle_filled(c, r.width() * 0.1, BLUE));
+        }
+        Icon::ConnectPoint => {
+            // The open end of a pipe, and the way out of it.
+            let green = Stroke::new((r.width() * 0.09).max(1.3), Color32::from_rgb(0, 150, 85));
+            let (a, b) = (r.width() * 0.13, r.width() * 0.3);
+            let mouth = p(r, 0.42, 0.5);
+            let back = p(r, 0.08, 0.5);
+            painter.add(Shape::convex_polygon(vec![back - vec2(0.0, b), mouth - vec2(0.0, b), mouth + vec2(0.0, b), back + vec2(0.0, b)], BODY, Stroke::new(1.0, INK)));
+            painter.add(Shape::Ellipse(egui::epaint::EllipseShape { center: mouth, radius: vec2(a, b), fill: Color32::WHITE, stroke: Stroke::new(1.0, INK), angle: 0.0 }));
+            let tip = p(r, 0.95, 0.5);
+            painter.line_segment([mouth, tip], green);
+            painter.line_segment([tip, tip + vec2(-b * 0.6, -b * 0.55)], green);
+            painter.line_segment([tip, tip + vec2(-b * 0.6, b * 0.55)], green);
         }
         Icon::Config => {
             // Two versions of one part.

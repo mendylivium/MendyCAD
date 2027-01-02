@@ -197,6 +197,9 @@ impl Solid {
 	pub fn bounding_box(&self) -> [DVec3; 2] {
 		<Self as crate::traits::SolidStruct>::bounding_box(self)
 	}
+	pub fn tight_box(&self) -> [DVec3; 2] {
+		<Self as crate::traits::SolidStruct>::tight_box(self)
+	}
 	pub fn color(self, color: impl Into<Color>) -> crate::Solid {
 		<Self as crate::traits::SolidStruct>::color(self, color)
 	}

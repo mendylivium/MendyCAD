@@ -624,6 +624,8 @@ pub struct Cad {
     pub preview_tool: Option<RenderMesh>,
     /// Edges of the yellow preview, so its shape can be seen.
     pub preview_lines: Vec<Vec<DVec3>>,
+    /// Where the connection point of the open command is.
+    pub preview_connect: Vec<mendy_document::connect::Place>,
     pub preview_version: u64,
     /// The springs of the motion study, as they are drawn now.
     pub springs: Option<RenderMesh>,
@@ -726,6 +728,8 @@ pub struct Cad {
     pub cfg: crate::config_ui::CfgUi,
     /// The Cut List window of a weldment.
     pub cut_list_open: bool,
+    /// Save Weldment Profile, while its window is open.
+    pub weld_profile: Option<crate::weld_profiles::Saving>,
     /// The picture of the open sketch whose Sketch Picture is open.
     pub picture_edit: Option<usize>,
     pub picture_lock: bool,
@@ -973,6 +977,7 @@ impl Default for Cad {
             needs_rebuild: true,
             preview_tool: None,
             preview_lines: vec![],
+            preview_connect: vec![],
             preview_version: 0,
             springs: None,
             spring_colors: vec![],
@@ -1040,6 +1045,7 @@ impl Default for Cad {
             show_display: false,
             cfg: Default::default(),
             cut_list_open: false,
+            weld_profile: None,
             filter: Default::default(),
             tabs: vec![],
             tab_at: 0,

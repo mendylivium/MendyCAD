@@ -39,6 +39,11 @@ fn code_of(l: &str) -> Result<String, String> {
 }
 
 /// A new sheet, or changes to the one in front: paper, scale, name and title block.
+/// That name, or with (2), (3)... where a sheet has it already.
+fn free_name(name: &str, sheets: &[Sheet]) -> String {
+    std::iter::once(name.to_string()).chain((2..).map(|n| format!("{name} ({n})"))).find(|n| !sheets.iter().any(|x| x.name == *n)).unwrap_or(name.into())
+}
+
 pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
     let paper = match a["paper"].as_str() {
         Some(p) => Some(paper(p).ok_or(format!("No paper {p}: A4, A4 (portrait), A3, A2, A1, A0, A (ANSI), B (ANSI).",))?),
@@ -72,7 +77,7 @@ pub fn sheet(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         if a["new"] == true {
             let first = dwg.d.sheets[0].clone();
             let name = a["name"].as_str().map(String::from).unwrap_or_else(|| format!("Sheet{}", dwg.d.sheets.len() + 1));
-            let mut s = Sheet::new(&name);
+            let mut s = Sheet::new(&free_name(&name, &dwg.d.sheets));
             s.paper = first.paper;
             s.third_angle = first.third_angle;
             s.title = first.title.clone();
@@ -455,24 +460,31 @@ pub fn end_sheets(cad: &mut Cad, o: Sheets, ok: bool, name: Option<&str>) -> usi
     let mut all = if o.fresh { vec![] } else { o.before.sheets.clone() };
     let ours = |s: &Sheet| s.made.as_ref().is_some_and(|m| m.by == o.by);
     // Those it makes no more go; the others are made anew where they are.
-    all.retain(|s| !ours(s) || made.iter().any(|m| m.name == s.name));
+    let called = |s: &Sheet| s.made.as_ref().and_then(|m| m.name.clone()).unwrap_or(s.name.clone());
+    all.retain(|s| !ours(s) || made.iter().any(|m| m.name == called(s)));
     let mut front = None;
     for mut s in made {
-        s.made = Some(Made { by: o.by.clone(), views: s.views.iter().map(|v| v.id).collect(), items: s.items.iter().map(|i| i.id).collect() });
-        let at = match all.iter().position(|x| ours(x) && x.name == s.name) {
+        s.made = Some(Made { by: o.by.clone(), name: None, views: s.views.iter().map(|v| v.id).collect(), items: s.items.iter().map(|i| i.id).collect() });
+        let name = s.name.clone();
+        let at = match all.iter().position(|x| ours(x) && called(x) == name) {
             Some(i) => {
+                // (It keeps the name it has here.)
+                s.name = all[i].name.clone();
                 let old = std::mem::replace(&mut all[i], s);
                 again(&mut all[i], old, &o.title);
                 i
             }
             None => {
-                let base = s.name.clone();
-                s.name = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} ({n})"))).find(|n| !all.iter().any(|x| x.name == *n)).unwrap_or(base);
+                s.name = free_name(&name, &all);
                 let i = all.iter().rposition(ours).map_or(all.len(), |i| i + 1);
                 all.insert(i, s);
                 i
             }
         };
+        let other = (all[at].name != name).then_some(name);
+        if let Some(m) = &mut all[at].made {
+            m.name = other;
+        }
         front = front.or(Some(at));
     }
     dwg.d.sheets = all;

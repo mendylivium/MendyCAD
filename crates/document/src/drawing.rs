@@ -720,6 +720,9 @@ pub struct Sheet {
 pub struct Made {
     /// The plugin and its command.
     pub by: String,
+    /// What the plugin calls the sheet, where it has another name here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub views: Vec<u32>,
     pub items: Vec<u32>,
 }

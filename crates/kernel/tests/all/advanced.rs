@@ -121,6 +121,51 @@ fn vol(d: &Document, want: f64, tol: f64) {
     let length = 3. * ((40. * PI).powi(2) + 100.).sqrt();
     assert!((o.volume - 4. * PI * length).abs() < 0.03 * o.volume, "{} vs {}", o.volume, 4. * PI * length);
 }
+fn spring(r: f64, pitch: f64, turns: f64) -> Document {
+    let mut d = Document::new("t");
+    let c = sk(&mut d, circle(v(0., 0.), r), front());
+    let h = d.add_feature(FeatureKind::Helix { sketch: c, pitch, revolutions: turns, start_deg: 0., reverse: false, clockwise: false });
+    let p = sk(&mut d, circle(v(r, 0.), 2.), PlaneRef::Std(StdPlane::Top));
+    d.add_feature(FeatureKind::Sweep { profile: p, path: h, cut: false, more: Default::default() });
+    d
+}
+#[test] fn the_box_of_a_spring() {
+    let o = Kernel::new().rebuild(&spring(20., 10., 5.), None);
+    let (lo, hi) = o.bbox.unwrap();
+    // The wire lies 2 round a helix of 20, as the section was drawn.
+    assert!((lo - DVec3::new(-22., -22., -2.)).abs().max_element() < 0.03 && (hi - DVec3::new(22., 22., 52.)).abs().max_element() < 0.03, "{lo} {hi}");
+}
+/// A thin wire needs few triangles, and they close: each side of one is the
+/// side of another.
+#[test] fn the_triangles_of_a_spring() {
+    let o = Kernel::new().rebuild(&spring(200., 50., 5.), None);
+    let n = o.mesh.indices.len() / 3;
+    assert!(n > 5000 && n < 60_000, "{n}");
+    let at = |i: u32| o.mesh.positions[i as usize].map(|x| (x as f64 * 1e3).round() as i64);
+    let mut sides = std::collections::HashMap::new();
+    for t in o.mesh.indices.chunks(3) {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (a, b) = (at(a), at(b));
+            if a != b { *sides.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 }; }
+        }
+    }
+    let open = sides.values().filter(|n| **n != 0).count();
+    assert_eq!(open, 0, "of {}", sides.len());
+    // And lie on it.
+    let p = |i: u32| { let q = o.mesh.positions[i as usize]; DVec3::new(q[0] as f64, q[1] as f64, q[2] as f64) };
+    let v: f64 = o.mesh.indices.chunks(3).map(|t| p(t[0]).dot(p(t[1]).cross(p(t[2]))) / 6.).sum();
+    assert!((v - o.volume).abs() < 0.02 * o.volume, "{v} {}", o.volume);
+}
+#[test] #[ignore] fn how_long_a_spring_takes() {
+    for (r, pitch, turns) in [(20., 10., 5.), (20., 10., 20.), (200., 50., 5.)] {
+        let t = std::time::Instant::now();
+        let d = spring(r, pitch, turns);
+        let mut k = Kernel::new();
+        let o = k.rebuild(&d, None);
+        eprintln!("== {r} {turns}: {:.2} s, {} faces, {} triangles, {} edges, fine {}", t.elapsed().as_secs_f64(), o.faces.len(), o.mesh.indices.len() / 3, o.edges.len(), o.edges.iter().map(|e| e.fine.len()).sum::<usize>());
+        eprint!("{}", profile_report());
+    }
+}
 #[test] fn chamfer_extend_and_copies() {
     let mut s = rect(40., 20.);
     sketch_ops::chamfer(&mut s, 0, 1, 4.).unwrap();

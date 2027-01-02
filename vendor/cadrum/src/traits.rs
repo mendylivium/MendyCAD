@@ -566,6 +566,8 @@ pub trait SolidStruct: Sized + Clone + Debug + Transform {
 	fn contains(&self, point: DVec3) -> bool;
 	/// Axis-aligned bounding box as `[min, max]`.
 	fn bounding_box(&self) -> [DVec3; 2];
+	/// The box of what is really there, free forms too; slower.
+	fn tight_box(&self) -> [DVec3; 2];
 
 	// --- Color ---
 	/// Colour the solid as a whole, dropping any per-face colours it carried: one entry

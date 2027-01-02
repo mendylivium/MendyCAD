@@ -1292,6 +1292,59 @@ fn part_edited_in_assembly() {
     assert!((vol - 2.0 * 20.0 * 10.0 * 8.0).abs() < 1e-6, "{vol}");
 }
 
+/// The changes to a part of an assembly are kept there, or thrown away.
+#[test]
+fn the_changes_to_a_part_can_be_rejected() {
+    use crate::platform::Answer;
+    let mut r = Rig::new();
+    crate::assembly::new_assembly(r.cad());
+    r.cad().home = false;
+    r.insert_block();
+    let id = r.cad().asm.as_ref().unwrap().a.comps[0].id;
+    let volume = |r: &mut Rig| {
+        r.frame();
+        assert!(r.cad().in_assembly());
+        r.cad().out.volume
+    };
+    let was = volume(&mut r);
+    let deeper = |r: &mut Rig, around: bool| {
+        crate::assembly::open_comp(r.cad(), id, around);
+        r.step();
+        r.cad().checkpoint();
+        if let FeatureKind::Extrude { params, .. } = &mut r.cad().doc.features[1].kind {
+            params.depth += 3.0;
+        }
+        r.cad().dirty_file = true;
+        r.cad().needs_rebuild = true;
+        r.step();
+    };
+    // Looked at only: no question.
+    crate::assembly::open_comp(r.cad(), id, false);
+    r.step();
+    crate::assembly::leave(r.cad(), false);
+    assert!(r.cad().prompt.is_none() && r.cad().in_assembly());
+    for (answer, factor) in [(Answer::Discard, 1.0), (Answer::Save, 1.6)] {
+        deeper(&mut r, false);
+        crate::assembly::leave(r.cad(), false);
+        assert!(r.cad().prompt.is_some() && !r.cad().in_assembly());
+        crate::prompt::answer(r.cad(), Answer::Cancel);
+        assert!(r.cad().prompt.is_none() && !r.cad().in_assembly(), "still in the part");
+        crate::assembly::leave(r.cad(), false);
+        crate::prompt::answer(r.cad(), answer);
+        let now = volume(&mut r);
+        assert!((now - was * factor).abs() < 1e-6, "{now} {was}");
+    }
+    // In its place it is kept without a question; the cross asks.
+    deeper(&mut r, true);
+    crate::assembly::leave(r.cad(), false);
+    assert!((volume(&mut r) - was * 2.2).abs() < 1e-6);
+    deeper(&mut r, true);
+    crate::assembly::leave(r.cad(), true);
+    assert!(r.cad().prompt.is_some());
+    crate::prompt::answer(r.cad(), Answer::Discard);
+    assert!((volume(&mut r) - was * 2.2).abs() < 1e-6);
+}
+
 #[test]
 fn a_new_part_in_an_assembly_takes_the_other_components() {
     let mut r = Rig::new();
@@ -5081,4 +5134,59 @@ fn an_edge_and_a_face_are_measured() {
     let up = out.edges.iter().position(|e| { let r = e.edge_ref(); (r.b - r.a).normalize().z.abs() > 0.9 }).unwrap();
     r.cad().selection = vec![Sel::Face(top), Sel::Edge(up)];
     assert_eq!(crate::evaluate::short(r.cad()).unwrap(), "Minimum Distance: about 0 mm");
+}
+
+/// Miter Flange as it is made by hand: an edge clicked starts its profile on
+/// a plane square to it; after the sketch the edge is chosen already.
+#[test]
+fn a_miter_flange_begins_at_an_edge() {
+    use mendy_document::extra::{Extra, ExtraKind};
+    let mut r = Rig::new();
+    let mut s = Sketch::new();
+    let p: Vec<_> = [(0., 0.), (60., 0.), (60., 40.), (0., 40.)].iter().map(|(x, y)| s.add_point(DVec2::new(*x, *y))).collect();
+    (0..4).for_each(|i| _ = s.add_line(p[i], p[(i + 1) % 4], false));
+    let s = r.cad().doc.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Front), sketch: s });
+    r.cad().doc.add_feature(FeatureKind::Extra(Extra::SheetBase { sketch: s, thickness: 2., radius: 2., k: 0.5, depth: 10., mid_plane: false, reverse: false, allow: Default::default() }));
+    r.cad().needs_rebuild = true;
+    r.step();
+    let (count, volume) = (r.cad().doc.features.len(), r.cad().out.volume);
+    let edge = |r: &mut Rig, x: f64, y: f64| r.cad().out.edges.iter().position(|e| e.edge_ref().mid.distance(DVec3::new(x, y, 2.)) < 1e-6).unwrap();
+    let start = |r: &mut Rig| {
+        commands::start_command(r.cad(), CadCmd::Extra(ExtraKind::MiterFlange));
+        let e = edge(r, 30., 0.);
+        r.cad().pick_point = Some(DVec3::new(50., 0., 2.));
+        assert!(commands::pm_pick(r.cad(), Sel::Edge(e)));
+        r.step();
+        let f = r.cad().sketch.as_ref().expect("a sketch").frame;
+        assert!(f.normal().x.abs() > 1. - 1e-9 && f.origin.distance(DVec3::new(60., 0., 2.)) < 1e-6, "{f:?}");
+        f
+    };
+    // Left without drawing anything: no sketch and no plane stays.
+    start(&mut r);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    assert!(r.cad().doc.features.len() == count && r.cad().pm.is_none());
+    let f = start(&mut r);
+    let at = [(0., 2.), (0., 17.), (-8., 17.)].map(|(y, z)| f.to_local(DVec3::new(60., y, z)));
+    let k = r.cad().active_sketch_mut().unwrap();
+    let p = at.map(|q| k.add_point(q));
+    k.add_line(p[0], p[1], false);
+    k.add_line(p[1], p[2], false);
+    commands::exit_sketch(r.cad(), true);
+    r.step();
+    let chosen = |r: &mut Rig| match &r.cad().pm.as_ref().unwrap().draft {
+        FeatureKind::Extra(Extra::MiterFlange { edges, sketch, .. }) => { assert!(*sketch != crate::commands::NO_SKETCH); edges.len() }
+        k => panic!("{k:?}"),
+    };
+    assert_eq!(chosen(&mut r), 1);
+    for (x, y) in [(60., 20.), (30., 40.), (0., 20.)] {
+        let e = edge(&mut r, x, y);
+        assert!(commands::pm_pick(r.cad(), Sel::Edge(e)));
+    }
+    assert_eq!(chosen(&mut r), 4);
+    commands::ok_pm(r.cad());
+    r.step();
+    assert!(r.cad().out.errors.is_empty() && r.cad().pm.is_none(), "{:?}", r.cad().out.errors);
+    assert!(r.cad().out.volume > volume + 2. * 200. * 15.);
+    assert_eq!(r.cad().doc.features.len(), count + 3);
 }

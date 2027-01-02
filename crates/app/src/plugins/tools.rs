@@ -117,6 +117,11 @@ pub fn find(tool: &str) -> Option<(Plugin, PluginCommand)> {
     offered().into_iter().find(|(p, c)| name(p, c) == tool)
 }
 
+/// Its inputs that are texts.
+pub fn texts(tool: &str) -> Vec<String> {
+    find(tool).map_or(vec![], |(_, c)| c.inputs.iter().filter(|i| matches!(i.kind.as_str(), "text" | "file" | "font")).map(|i| i.id.clone()).collect())
+}
+
 fn about(p: &Plugin, c: &PluginCommand) -> String {
     let does = if c.is_feature() {
         "It makes a feature in the tree (one step to undo), or changes one: give its name as \"feature\" and only the inputs that are to be others."

@@ -3265,6 +3265,22 @@ mod tests {
         if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
             std::fs::write(f.replace(".mcasm", " pvc.mcasm"), cad.asm.as_ref().unwrap().a.to_json()).unwrap();
         }
+        // Issue #89: joints in the middle of pipes, closed and taken apart,
+        // and one in glued plastic.
+        let (mut cad, mut k) = new();
+        for (z, more) in [(0.0, serde_json::json!({})), (400.0, serde_json::json!({"flanged_type": "Slip-on"})), (800.0, serde_json::json!({"standard": pvc}))] {
+            let mut args = serde_json::json!({"points": [[0, 0, z], [900, 0, z]], "size": "DN80 (3 in)", "flanged": [[450, 0, z]], "auto": false});
+            more.as_object().unwrap().iter().for_each(|(n, v)| args[n] = v.clone());
+            println!("{}", run(&mut cad, &mut k, "route", args));
+        }
+        {
+            let a = &cad.asm.as_ref().unwrap().a;
+            let of = |tag: &str| a.comps.iter().filter(|c| c.tag.as_ref().is_some_and(|t| t.tag.starts_with(tag))).count();
+            assert_eq!((of("joint1in"), of("joint1out"), of("joint1gasket")), (3, 3, 3));
+        }
+        if let Ok(f) = std::env::var("MENDY_ROUTING_SAVE") {
+            std::fs::write(f.replace(".mcasm", " joints.mcasm"), cad.asm.as_ref().unwrap().a.to_json()).unwrap();
+        }
         // A tank in the way of the first solution.
         let (mut cad, mut k) = new();
         run(&mut cad, &mut k, "equipment", serde_json::json!({"type": "Pump", "size": "DN50 (2 in)", "at": [[0, 0, 0]]}));
@@ -3424,7 +3440,9 @@ mod tests {
         let on = points::known(&cad, DVec3::new(1000.0, 30.15, 0.0));
         assert!(on.kind == "face" && on.axis.is_some(), "{on:?}");
         assert_eq!(library::onto(&cad, &r, &valve, &on).unwrap().name, "Route1");
-        assert!(library::onto(&cad, &r, &item("weld-neck-flange-dn50"), &on).is_none());
+        // Issue #89: a flange goes there too, a pump does not.
+        assert_eq!(library::onto(&cad, &r, &item("weld-neck-flange-dn50"), &on).unwrap().name, "Route1");
+        assert!(r.manifest.library.as_ref().unwrap().items.iter().filter(|i| i.group == "Equipment").all(|i| library::onto(&cad, &r, i, &on).is_none()));
         let undo = undos(&cad);
         library::drop_for_tests(&r, &valve, on);
         library::system(&mut cad, &mut k);

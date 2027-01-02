@@ -22,7 +22,26 @@ struct Bend {
     flat: Option<f64>,
     /// Stretches along it that a gusset is pressed over.
     over: Vec<Over>,
+    /// Its two ends where they do not run square to it, as lines one after
+    /// the other: how far along it, and where round it, from 0 to 1.
+    ends: Option<[Side; 2]>,
+    /// Those of its ends that a plane cuts off. (Laid flat they are square to
+    /// the sheet, as `ends` has them: what stays clear of the plane all the
+    /// way through.)
+    cut: [Option<Cut>; 2],
 }
+
+/// A plane at the end of a bend: a point on it and where the bend is from it,
+/// along the bend, away from its parent and along the normal; and how far it
+/// reaches at most.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    at: DVec3,
+    facing: DVec3,
+    far: f64,
+}
+
+type Side = Vec<Vec<DVec2>>;
 
 /// A gusset over a bend: from where to where it may have taken the bend
 /// away, and its outline on the parent's side and on the other one.
@@ -164,16 +183,94 @@ impl Bend {
 
     /// The strip it is when flat, on its parent; counterclockwise.
     fn strip(&self, l: f64) -> Vec<DVec2> {
-        let mut v = vec![self.a, self.a + self.e * self.width, self.a + self.e * self.width + self.w * l, self.a + self.w * l];
+        let mut v: Vec<DVec2> = self.around(l).into_iter().flatten().map(|q| self.a + self.e * q.x + self.w * q.y).collect();
+        v.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        if v[0].distance(v[v.len() - 1]) < 1e-9 {
+            v.pop();
+        }
         if profile::signed_area(&v) < 0.0 {
             v.reverse();
         }
         v
     }
 
+    /// That strip as a plate, its curved ends smooth.
+    fn laid(&self, f: &Frame, l: f64, t: f64) -> Result<Solid, String> {
+        if self.ends.is_none() {
+            return slab(&self.strip(l), f, 0.0, t);
+        }
+        let at = |q: DVec2| self.a + self.e * q.x + self.w * q.y;
+        let mut lines: Side = self.around(l).into_iter().map(|v| thinned(v).into_iter().map(at).collect::<Vec<_>>()).filter(|v| v.len() > 2 || v[0].distance(v[1]) > 1e-9).collect();
+        if profile::signed_area(&lines.concat()) < 0.0 {
+            lines.reverse();
+            lines.iter_mut().for_each(|v| v.reverse());
+        }
+        let outer = lines.into_iter().map(|v| if v.len() > 2 { Seg::Spline { pts: v, closed: false } } else { Seg::Line(v[0], v[1]) }).collect();
+        let edges = region_edges(&Region { outer, holes: vec![] }, f, DVec3::ZERO)?;
+        Solid::extrude(&edges, k(f.normal() * t)).map_err(|e| format!("{e:?}"))
+    }
+
+    /// The lines round that strip: along it, and away from its parent.
+    fn around(&self, l: f64) -> Side {
+        let [u, v] = match &self.ends {
+            Some(e) => e.clone(),
+            None => [0.0, self.width].map(|x| vec![vec![DVec2::new(x, 0.0), DVec2::new(x, 1.0)]]),
+        };
+        let (first, last) = (|s: &Side| s[0][0], |s: &Side| *s[s.len() - 1].last().unwrap());
+        let mut out = vec![vec![first(&u), first(&v)]];
+        out.extend(v.iter().cloned());
+        out.push(vec![last(&v), last(&u)]);
+        out.extend(u.iter().rev().map(|x| x.iter().rev().copied().collect()));
+        for q in out.iter_mut().flatten() {
+            q.y *= l;
+        }
+        out
+    }
+
+    /// From where to where it reaches, at its widest and in its middle.
+    fn reach(&self) -> [(f64, f64); 2] {
+        let Some([u, v]) = &self.ends else { return [(0.0, self.width); 2] };
+        let all = || u.iter().chain(v).flatten().map(|q| q.x);
+        let mid = |s: &Side| {
+            let pts: Vec<DVec2> = s.iter().flatten().copied().collect();
+            pts.windows(2).find(|w| w[0].y <= 0.5 && w[1].y >= 0.5 && w[1].y > w[0].y).map_or(pts[0].x, |w| w[0].lerp(w[1], (0.5 - w[0].y) / (w[1].y - w[0].y)).x)
+        };
+        [(all().fold(f64::INFINITY, f64::min), all().fold(f64::NEG_INFINITY, f64::max)), (mid(u), mid(v))]
+    }
+
+    /// Lines on its strip, which is `l` long, wrapped round it: what they go
+    /// round, from one radius to another.
+    fn wrapped(&self, folded: &Frame, t: f64, l: f64, line: &[Vec<DVec2>], from: f64, to: f64) -> Result<Solid, String> {
+        let dir = |v: DVec2| folded.x * v.x + folded.y * v.y;
+        let (e, w, n) = (dir(self.e), dir(self.w), folded.normal());
+        let center = folded.to_world(self.a) + if self.up { n * (t + self.radius) } else { n * -self.radius };
+        let down = if self.up { -n } else { n };
+        // Angle zero in the middle of it.
+        let (sin, cos) = (self.angle / 2.0).sin_cos();
+        let x0 = down * cos + w * sin;
+        let axis = down.cross(w);
+        let along = axis.dot(e).signum();
+        let uv = line.iter().map(|p| p.iter().map(|q| [std::f64::consts::PI + (q.y / l - 0.5) * self.angle, q.x * along]).collect()).collect();
+        Solid::wrapped(k(center), k(axis), k(-x0), from, to, &super::surface::counterclockwise(uv)).map_err(|e| format!("The bend could not be folded: {e}"))
+    }
+
     fn solid(&self, parent: &Frame, t: f64) -> Result<Solid, String> {
         if let Some(l) = self.flat {
-            return slab(&self.strip(l), parent, 0.0, t);
+            return self.laid(parent, l, t);
+        }
+        let (o, e, w, n) = (parent.to_world(self.a), parent.x * self.e.x + parent.y * self.e.y, parent.x * self.w.x + parent.y * self.w.y, parent.normal());
+        let space = |v: DVec3| e * v.x + w * v.y + n * v.z;
+        self.cut.iter().flatten().try_fold(self.uncut(parent, t)?, |s, c| super::weld::cut(s, o + space(c.at), -space(c.facing)))
+    }
+
+    /// Without the planes at its ends: on to where they reach.
+    fn uncut(&self, parent: &Frame, t: f64) -> Result<Solid, String> {
+        let whole = Bend { ends: self.ends.as_ref().map(|e| beyond(e, &self.cut)), ..self.clone() };
+        let ends = whole.ends.as_ref().map_or([0.0, self.width], |[u, v]| [u[0][0].x, v[0][0].x]);
+        if whole.ends.iter().flatten().flatten().flatten().any(|q| !ends.contains(&q.x)) {
+            let l = self.angle * (self.radius + t / 2.0);
+            let line: Side = whole.around(l).into_iter().map(thinned).collect();
+            return self.wrapped(parent, t, l, &line, self.radius, self.radius + t);
         }
         let dir = |v: DVec2| parent.x * v.x + parent.y * v.y;
         let f = Frame { origin: parent.to_world(self.a), x: dir(self.w), y: parent.normal() };
@@ -182,8 +279,18 @@ impl Bend {
         let (r, o, a) = (self.radius, self.radius + t, self.angle);
         let outer = vec![Seg::Line(at(r, 0.0), at(o, 0.0)), Seg::Arc { start: at(o, 0.0), mid: at(o, a / 2.0), end: at(o, a), center }, Seg::Line(at(o, a), at(r, a)), Seg::Arc { start: at(r, a), mid: at(r, a / 2.0), end: at(r, 0.0), center }];
         let edges = region_edges(&Region { outer, holes: vec![] }, &f, DVec3::ZERO)?;
-        Solid::extrude(&edges, k(dir(self.e) * self.width)).map_err(|e| format!("{e:?}"))
+        let made = Solid::extrude(&edges, k(dir(self.e) * (ends[1] - ends[0]))).map_err(|e| format!("{e:?}"))?;
+        Ok(if ends[0] == 0.0 { made } else { made.translate(k(dir(self.e) * ends[0])) })
     }
+}
+
+/// A smooth curve with every third of its points, which will do and is lighter.
+fn thinned(v: Vec<DVec2>) -> Vec<DVec2> {
+    if v.len() <= 6 {
+        return v;
+    }
+    let last = v.len() - 1;
+    v.into_iter().enumerate().filter(|(i, _)| i % 3 == 0 || *i == last).map(|x| x.1).collect()
 }
 
 fn slab(poly: &[DVec2], f: &Frame, from: f64, to: f64) -> Result<Solid, String> {
@@ -225,6 +332,8 @@ impl Sheet {
                 b.width *= f;
                 b.radius *= f;
                 b.flat = b.flat.map(|l| l * f);
+                b.ends.iter_mut().flatten().flatten().flatten().for_each(|q| q.x *= f);
+                b.cut.iter_mut().flatten().for_each(|c| (c.at, c.far) = (c.at * f, c.far * f));
                 b.over.iter_mut().for_each(|o| *o = o.map(|x| (x.0 * f, x.1 * f)));
             }
         }
@@ -255,6 +364,14 @@ impl Sheet {
                 b.e = DVec2::new(b.e.x, -b.e.y);
                 b.w = DVec2::new(-b.w.x, b.w.y);
                 b.over.iter_mut().for_each(|o| *o = o.map(|x| (b.width - x.1, b.width - x.0)));
+                b.cut.swap(0, 1);
+                for c in b.cut.iter_mut().flatten() {
+                    (c.at.x, c.far, c.facing.x) = (b.width - c.at.x, b.width - c.far, -c.facing.x);
+                }
+                if let Some(e) = &mut b.ends {
+                    e.swap(0, 1);
+                    e.iter_mut().flatten().flatten().for_each(|q| q.x = b.width - q.x);
+                }
             }
         }
         out
@@ -468,7 +585,7 @@ fn join(state: &mut State, at: Option<usize>, made: Vec<Solid>) -> Result<(), St
         }
         None => state.body.len(),
     };
-    let new = cleaned(union_all(all)?);
+    let new = cleaned(prof::span("sheet: union", || union_all(all))?);
     for (n, s) in new.into_iter().enumerate() {
         state.body.insert(i + n, s);
     }
@@ -490,7 +607,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::Unfold { fixed, bends } => refold(state, fixed, bends, true),
         Extra::Fold { fixed } => refold(state, fixed, &[], false),
         Extra::EdgeFlange { edges, length, angle_deg, radius, place, start, end, reverse, miter, relief, corner, how } => {
-            let o = FlangeOptions { length: *length, angle_deg: *angle_deg, radius: *radius, place: *place, ends: (*start, *end), reverse: *reverse, relief: *relief, how: *how };
+            let o = FlangeOptions { length: *length, angle_deg: *angle_deg, radius: *radius, place: *place, ends: (*start, *end), reverse: *reverse, relief: *relief, how: *how, chain: vec![] };
             // Which of them meet, before anything is cut.
             let mut sides = vec![];
             for r in edges {
@@ -515,7 +632,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                     holes.push((si, pi, c, DVec2::new(d.y, -d.x), w2));
                 }
                 let joined = if miter.is_some() { ends } else { [None, None] };
-                flange(f, state, r, &o, joined, miter.unwrap_or(0.0))?;
+                flange(f, state, r, &o, joined, miter.unwrap_or(0.0), &mut vec![])?;
             }
             for (si, pi, c, w1, w2) in holes {
                 corner_hole(state, si, pi, c, w1, w2, &o, *corner)?;
@@ -536,7 +653,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
             } else {
                 0.01
             };
-            let mut o = FlangeOptions { length: *length, angle_deg: 180.0, radius: Some(r), place: *place, ends: (0.0, 0.0), reverse: *reverse, relief: true, how: Default::default() };
+            let mut o = FlangeOptions { length: *length, angle_deg: 180.0, radius: Some(r), place: *place, ends: (0.0, 0.0), reverse: *reverse, relief: true, how: Default::default(), chain: vec![] };
             if how.kind != HemKind::Flat {
                 if how.radius < 1e-2 {
                     return Err("The radius must be greater than zero.".into());
@@ -550,7 +667,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
                 }
             }
             for e in edges {
-                flange(f, state, e, &o, [None, None], 0.0)?;
+                flange(f, state, e, &o, [None, None], 0.0, &mut vec![])?;
             }
             Ok(())
         }
@@ -582,6 +699,7 @@ pub(super) fn apply(doc: &Document, f: &Feature, e: &Extra, state: &mut State) -
         Extra::LoftedBend { from, to, thickness, radius, k, gap, facets, reverse } => lofted(doc, f, state, *from, *to, (*thickness, *radius, *k), *gap, *facets, *reverse),
         Extra::FlatPattern {} => flatten(f, state),
         Extra::SweptFlange { sketch, edges, radius, place, reverse } => swept(doc, f, state, *sketch, edges, *radius, *place, *reverse),
+        Extra::MiterFlange { sketch, edges, radius, place, gap, start, end, relief, how } => mitered(doc, f, state, *sketch, edges, *radius, *place, *gap, (*start, *end), *relief, *how),
         Extra::ClosedCorner { faces, gap } => closed_corner(state, faces, *gap),
         Extra::SheetGusset { faces, how } => gusset(f, state, faces, how),
         Extra::ConvertSheet { face, radius, k, gap } => convert(f, state, face, *radius, *k, *gap),
@@ -659,7 +777,7 @@ fn rolled(f: &Feature, state: &mut State, chain: &profile::Loop, frame: Frame, (
                 for part in 0..parts {
                     let last = panels.len() - 1;
                     let top = panels[last].outline[2].y;
-                    let c = Bend { parent: last, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: is_up, angle: angle / parts as f64, radius, flat: None, over: vec![] };
+                    let c = Bend { parent: last, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: is_up, angle: angle / parts as f64, radius, flat: None, over: vec![], ends: None, cut: [None; 2] };
                     bends.push(c.solid(&panels[last].frame, t)?);
                     at = c.next(&panels[last].frame, t);
                     panels[last].bent.push((DVec2::new(0.0, top), DVec2::new(depth, top)));
@@ -769,7 +887,7 @@ fn base(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, (t, r
             }
             let last: &Panel = &panels[i - 1];
             let top = last.outline[2].y;
-            let c = Bend { parent: i - 1, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: a > 0.0, angle: a.abs(), radius: r, flat: None, over: vec![] };
+            let c = Bend { parent: i - 1, a: DVec2::new(0.0, top), e: DVec2::X, w: DVec2::Y, width: depth, up: a > 0.0, angle: a.abs(), radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
             solids.push(c.solid(&last.frame, t)?);
             let next = c.next(&last.frame, t);
             panels[i - 1].bent.push((DVec2::new(0.0, top), DVec2::new(depth, top)));
@@ -797,6 +915,187 @@ struct FlangeOptions {
     reverse: bool,
     relief: bool,
     how: FlangeHow,
+    /// All its bends and the flats after them, the first one too, where it
+    /// follows a profile.
+    chain: Vec<Turn>,
+}
+
+/// A bend, and how long the flat after it is.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    angle: f64,
+    radius: f64,
+    up: bool,
+    len: f64,
+}
+
+/// Where a flange ends before another one at a corner: `gap / 2` from a plane
+/// that faces it.
+struct Miter {
+    at: DVec3,
+    facing: DVec3,
+    gap: f64,
+}
+
+/// The ends of a bend or a panel, those with a plane straight on to where it
+/// reaches.
+fn beyond(ends: &[Side; 2], cut: &[Option<Cut>; 2]) -> [Side; 2] {
+    [0, 1].map(|s| match cut[s] {
+        Some(c) => vec![vec![DVec2::new(c.far, 0.0), DVec2::new(c.far, 1.0)]],
+        None => ends[s].clone(),
+    })
+}
+
+/// The side of a strip that has to keep clear of some limits: the one that
+/// reaches farthest in at each place, as lines that are smooth in themselves.
+/// `last`: whether the last limit was one of them.
+fn side_of(limits: &dyn Fn(f64) -> [f64; 3], low: bool, last: &mut bool) -> Side {
+    let worse = |a: f64, b: f64| if low { a > b } else { a < b };
+    let most = |s: f64| {
+        let v = limits(s);
+        (0..3).reduce(|i, j| if worse(v[j], v[i] + if low { 1e-9 } else { -1e-9 }) { j } else { i }).unwrap()
+    };
+    const N: usize = 32;
+    const M: usize = 24;
+    let mut out: Side = vec![];
+    let mut part = |i: usize, a: f64, b: f64| {
+        *last |= i == 2;
+        let pts: Vec<DVec2> = (0..=M).map(|n| { let s = a + (b - a) * n as f64 / M as f64; DVec2::new(limits(s)[i], s) }).collect();
+        let (p, q) = (pts[0], pts[M]);
+        let straight = pts.iter().all(|x| (p.lerp(q, (x.y - a) / (b - a)).x - x.x).abs() < 1e-9);
+        let mut pts = if straight { vec![p, q] } else { pts };
+        if let Some(l) = out.last().and_then(|l: &Vec<DVec2>| l.last()) {
+            pts[0] = *l;
+        }
+        out.push(pts);
+    };
+    let (mut now, mut from) = (most(0.0), 0.0);
+    for n in 1..=N {
+        let s = n as f64 / N as f64;
+        let next = most(s);
+        let v = limits(s);
+        if next == now || !worse(v[next], v[now] + if low { 1e-9 } else { -1e-9 }) {
+            continue;
+        }
+        let (mut a, mut b) = ((n - 1) as f64 / N as f64, s);
+        for _ in 0..50 {
+            let m = (a + b) / 2.0;
+            let v = limits(m);
+            if worse(v[next], v[now]) { b = m } else { a = m }
+        }
+        // (One that ends where it begins is none.)
+        if b - from > 1e-7 {
+            part(now, from, b);
+            from = b;
+        }
+        now = next;
+    }
+    part(now, from, 1.0);
+    out
+}
+
+/// The bends of a profile along an edge and the flats after them, cut to the
+/// miters at its two ends: each bend, and the panel it goes on into.
+fn run(parent: &Frame, first: &Bend, sheet: &Sheet, chain: &[Turn], miters: &[Option<Miter>; 2]) -> Result<(Vec<(Bend, Panel)>, Solid), String> {
+    let t = sheet.t;
+    let dir = |v: DVec2| parent.x * v.x + parent.y * v.y;
+    let (start, along, away) = (parent.to_world(first.a), dir(first.e), dir(first.w));
+    // How far from where the first bend begins, when all is flat.
+    let mut out_by = 0.0;
+    let mut frame = *parent;
+    // Where the flat decides, the end is no plane; and how far it reaches.
+    let (by_flat, reach) = (std::cell::Cell::new([false; 2]), std::cell::Cell::new([0.0f64, first.width]));
+    let mut made: Vec<(Bend, Panel)> = vec![];
+    let mut flats: Vec<[Side; 2]> = vec![];
+    for (i, turn) in chain.iter().enumerate() {
+        let at = made.last().map_or(0.0, |_| chain[i - 1].len);
+        let mut c = Bend { parent: 0, a: DVec2::new(0.0, at), e: DVec2::X, w: DVec2::Y, width: first.width, up: turn.up, angle: turn.angle, radius: turn.radius, flat: None, over: vec![], ends: None, cut: [None; 2] };
+        if i == 0 {
+            (c.a, c.e, c.w) = (first.a, first.e, first.w);
+        }
+        let l = c.allowance(sheet);
+        let next = c.next(&frame, t);
+        // Where the side is, for two points through the thickness, and for
+        // the flat, where the neighbour lies beside it too.
+        let side = |s: usize, points: &dyn Fn(f64) -> [DVec3; 2], flat: &dyn Fn(f64) -> f64| match &miters[s] {
+            None => vec![vec![DVec2::new(if s == 0 { 0.0 } else { first.width }, 0.0), DVec2::new(if s == 0 { 0.0 } else { first.width }, 1.0)]],
+            Some(m) => {
+                let x = |p: DVec3| (m.gap / 2.0 - m.facing.dot(p - m.at)) / m.facing.dot(along);
+                let (mut used, mut far) = (by_flat.get(), reach.get());
+                let limits = |q: f64| { let [a, b] = points(q); [x(a), x(b), x(start + away * flat(q))] };
+                let out = side_of(&limits, s == 0, &mut used[s]);
+                for n in 0..=32 {
+                    let [a, b, _] = limits(n as f64 / 32.0);
+                    far[s] = if s == 0 { far[0].min(a).min(b) } else { far[1].max(a).max(b) };
+                }
+                by_flat.set(used);
+                reach.set(far);
+                out
+            }
+        };
+        let n = frame.normal();
+        let (o, w) = (frame.to_world(c.a), frame.x * c.w.x + frame.y * c.w.y);
+        let round = |q: f64| {
+            let (sin, cos) = (q * turn.angle).sin_cos();
+            [turn.radius, turn.radius + t].map(|r| if turn.up { o + n * (t + turn.radius) + (w * sin - n * cos) * r } else { o - n * turn.radius + (w * sin + n * cos) * r })
+        };
+        if miters.iter().any(|m| m.is_some()) {
+            let before = out_by;
+            c.ends = Some([0, 1].map(|s| side(s, &round, &|q| before + q * l)));
+        }
+        out_by += l;
+        let before = out_by;
+        let flat = |q: f64| [0.0, t].map(|z| next.origin + next.y * (q * turn.len) + next.normal() * z);
+        let sides = [0, 1].map(|s| side(s, &flat, &|q| before + q * turn.len));
+        out_by += turn.len;
+        let crossed = |[a, b]: &[Side; 2]| {
+            let x = |s: &Side, y: f64| s.iter().flat_map(|v| v.windows(2)).find(|w| w[0].y <= y && w[1].y >= y).map_or(0.0, |w| w[0].lerp(w[1], (y - w[0].y) / (w[1].y - w[0].y)).x);
+            (0..=16).any(|n| x(b, n as f64 / 16.0) - x(a, n as f64 / 16.0) < t * 0.05)
+        };
+        if c.ends.as_ref().is_some_and(&crossed) || crossed(&sides) {
+            return Err("The miters at both ends of an edge meet before the profile ends. Make the profile shorter there.".into());
+        }
+        let sides2 = sides.clone();
+        let edge = Bend { ends: Some(sides), ..c.clone() };
+        let ring = edge.around(turn.len);
+        let mut outline: Vec<DVec2> = ring.into_iter().flatten().collect();
+        outline.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        if outline[0].distance(outline[outline.len() - 1]) < 1e-9 {
+            outline.pop();
+        }
+        let span = |p: &Bend, s: f64| p.ends.as_ref().map_or((0.0, p.width), |[a, b]| if s == 0.0 { (a[0][0].x, b[0][0].x) } else { (a[a.len() - 1].last().unwrap().x, b[b.len() - 1].last().unwrap().x) });
+        if let Some((_, p)) = made.last_mut() {
+            let (u, v) = span(&c, 0.0);
+            p.bent.push((DVec2::new(u, at), DVec2::new(v, at)));
+        }
+        let (u, v) = span(&c, 1.0);
+        flats.push(sides2);
+        made.push((c, Panel { frame: next, bent: vec![(DVec2::new(u, 0.0), DVec2::new(v, 0.0))], outline, from: None, forms: vec![] }));
+        frame = next;
+    }
+    // All of it in one, and then cut once at each end.
+    let planes = [0, 1].map(|s| miters[s].as_ref().filter(|_| !by_flat.get()[s]));
+    let far = reach.get();
+    let mut solids = vec![];
+    let mut on = *parent;
+    for ((c, p), ends) in made.iter_mut().zip(&flats) {
+        let (o, x, y, z) = (on.to_world(c.a), on.x * c.e.x + on.y * c.e.y, on.x * c.w.x + on.y * c.w.y, on.normal());
+        let local = |v: DVec3| DVec3::new(v.dot(x), v.dot(y), v.dot(z));
+        c.cut = [0, 1].map(|s| planes[s].map(|m| Cut { at: local(m.at + m.facing * (m.gap / 2.0) - o), facing: local(m.facing), far: if s == 0 { far[0] - 1.0 } else { far[1] + 1.0 } }));
+        solids.push(c.uncut(&on, t)?);
+        let len = p.outline.iter().map(|q| q.y).fold(0.0, f64::max);
+        let mut whole: Vec<DVec2> = Bend { ends: Some(beyond(ends, &c.cut)), ..c.clone() }.around(len).into_iter().flatten().collect();
+        whole.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        if whole[0].distance(whole[whole.len() - 1]) < 1e-9 {
+            whole.pop();
+        }
+        solids.push(slab(&whole, &p.frame, 0.0, t)?);
+        on = p.frame;
+    }
+    let all = union_all(solids)?;
+    let [one] = &all[..] else { return Err("The flange does not hang together. Check its profile.".into()) };
+    let one = planes.iter().flatten().try_fold(one.clone(), |s, m| super::weld::cut(s, m.at + m.facing * (m.gap / 2.0), -m.facing))?;
+    Ok((made, one))
 }
 
 /// How far before the outside corner a bend begins, for a radius of one: from
@@ -844,7 +1143,7 @@ fn corner_hole(state: &mut State, si: usize, pi: usize, c: DVec2, w1: DVec2, w2:
     Ok(())
 }
 
-fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joined: [Option<(DVec2, DVec2)>; 2], gap_at_miter: f64) -> Result<(), String> {
+fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joined: [Option<(DVec2, DVec2)>; 2], gap_at_miter: f64, later: &mut Vec<(usize, Solid)>) -> Result<(), String> {
     let FlangeOptions { length, angle_deg, radius, ends: (start, end), reverse, .. } = *o;
     latest(state)?;
     let Some((si, (pi, p, q, far, j))) = find_side(state, edge) else { return Err("Select a straight edge of a flat side of the sheet that has no bend yet.".into()) };
@@ -963,7 +1262,32 @@ fn flange(f: &Feature, state: &mut State, edge: &EdgeRef, o: &FlangeOptions, joi
     }
     new.bent.push((p, q));
     let up = far != reverse;
-    let c = Bend { parent: pi, a: q, e: -dir, w, width: p.distance(q), up, angle, radius: r, flat: None, over: vec![] };
+    if !o.chain.is_empty() {
+        let c = Bend { parent: pi, a: q, e: -dir, w, width: p.distance(q), up, angle, radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
+        let miters = [(cq, -dir), (cp, dir)].map(|(j, into)| {
+            j.map(|(at, w2)| {
+                let half = (w + w2).normalize_or_zero();
+                let m = (into - half * into.dot(half)).normalize_or_zero();
+                Miter { at: panel.frame.to_world(at), facing: panel.frame.x * m.x + panel.frame.y * m.y, gap: gap_at_miter }
+            })
+        });
+        let (made, solid) = run(&panel.frame, &c, &sheet, &o.chain, &miters)?;
+        state.body[at] = body;
+        let mut tool = state.tools.get(&f.id).map(|t| t.solids.clone()).unwrap_or_default();
+        tool.push(solid.clone());
+        state.tools.insert(f.id, Rc::new(Tool { solids: tool, op: Op::Add }));
+        // (Joined all at once in the end, which is quicker.)
+        later.push((at, solid));
+        let s = &mut state.sheets[si];
+        s.panels[pi] = new;
+        let mut parent = pi;
+        for (c, p) in made {
+            s.panels.push(Panel { from: Some(Bend { parent, ..c }), ..p });
+            parent = s.panels.len() - 1;
+        }
+        return Ok(());
+    }
+    let c = Bend { parent: pi, a: q, e: -dir, w, width: p.distance(q), up, angle, radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
     let frame = c.next(&panel.frame, t);
     let mut outline = vec![DVec2::ZERO, DVec2::new(c.width, 0.0), DVec2::new(c.width, l), DVec2::new(0.0, l)];
     // Cut, or grown, to the plane halfway to the next flange.
@@ -1104,7 +1428,7 @@ fn bend(state: &mut State, si: usize, pi: usize, (u, v): (DVec2, DVec2), angle_d
     let strip = clip(&clip(&panel.outline, w, line - allowance / 2.0), -w, -(line + allowance / 2.0));
     let span = strip.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |m, q| (m.0.min(dir.dot(*q)), m.1.max(dir.dot(*q))));
     let start = dir * span.1 + w * (line - allowance / 2.0);
-    let c = Bend { parent: pi, a: start, e: -dir, w, width: span.1 - span.0, up, angle, radius: r, flat: None, over: vec![] };
+    let c = Bend { parent: pi, a: start, e: -dir, w, width: span.1 - span.0, up, angle, radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
     let local = |q: DVec2| DVec2::new((q - start).dot(c.e), (q - start).dot(w) - allowance);
     let beyond = |q: DVec2| w.dot(q) > line;
     let mut new = old.clone();
@@ -1183,13 +1507,13 @@ fn bend(state: &mut State, si: usize, pi: usize, (u, v): (DVec2, DVec2), angle_d
 fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Result<Vec<Solid>, String> {
     let l = c.allowance(s);
     if c.flat.is_some() {
-        let there = bodies_of(b(body) * b(&slab(&c.strip(l), folded, 0.0, s.t)?))?;
+        let there = bodies_of(b(body) * b(&c.laid(folded, l, s.t)?))?;
         return Ok(there.iter().map(|p| place(p, folded, flat)).collect());
     }
     let whole = c.solid(folded, s.t)?;
     let piece = bodies_of(b(body) * b(&whole))?;
     let volume: f64 = piece.iter().map(|p| p.volume()).sum();
-    let l_strip = slab(&c.strip(l), flat, 0.0, s.t)?;
+    let l_strip = c.laid(flat, l, s.t)?;
     let ccw = |mut v: Vec<DVec2>| {
         if profile::signed_area(&v) < 0.0 {
             v.reverse();
@@ -1197,6 +1521,7 @@ fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Re
         v
     };
     let at = |x: f64, y: f64| c.a + c.e * x + c.w * y;
+    let (lo, hi) = c.reach()[0];
     if (volume - whole.volume()).abs() < 1e-7 * whole.volume().max(1.0) {
         return Ok(vec![l_strip]);
     }
@@ -1241,7 +1566,7 @@ fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Re
             }
             loops.sort_by(|a, b| profile::signed_area(b).abs().total_cmp(&profile::signed_area(a).abs()));
             let Some((outer, holes)) = loops.split_first() else { continue };
-            let poly = |v: &Vec<DVec2>| ccw(v.iter().map(|q| at(q.x.clamp(0.0, c.width), if q.y < 1e-4 { 0.0 } else if q.y > l - 1e-4 { l } else { q.y })).collect());
+            let poly = |v: &Vec<DVec2>| ccw(v.iter().map(|q| at(q.x.clamp(lo, hi), if q.y < 1e-4 { 0.0 } else if q.y > l - 1e-4 { l } else { q.y })).collect());
             let mut tool = b(&slab(&poly(outer), flat, -s.t, 2.0 * s.t)?);
             for h in holes {
                 tool = tool - b(&slab(&poly(h), flat, -2.0 * s.t, 3.0 * s.t)?);
@@ -1257,26 +1582,14 @@ fn unbent(body: &Solid, s: &Sheet, c: &Bend, folded: &Frame, flat: &Frame) -> Re
 /// A strip that lies flat bent, with what was cut out of it.
 fn rebent(body: &Solid, s: &Sheet, c: &Bend, flat: &Frame, folded: &Frame) -> Result<Vec<Solid>, String> {
     let l = c.allowance(s);
-    let whole = slab(&c.strip(l), flat, 0.0, s.t)?;
+    let whole = c.laid(flat, l, s.t)?;
     let piece = bodies_of(b(body) * b(&whole))?;
     let bent = Bend { flat: None, ..c.clone() };
     let volume: f64 = piece.iter().map(|p| p.volume()).sum();
     if (volume - whole.volume()).abs() < 1e-7 * whole.volume().max(1.0) {
         return Ok(vec![bent.solid(folded, s.t)?]);
     }
-    // Its face, wrapped round the bend: angle zero in the middle of it.
-    let dir = |v: DVec2| folded.x * v.x + folded.y * v.y;
-    let (e, w, n) = (dir(c.e), dir(c.w), folded.normal());
-    let center = folded.to_world(c.a) + if c.up { n * (s.t + c.radius) } else { n * -c.radius };
-    let down = if c.up { -n } else { n };
-    let (sin, cos) = (c.angle / 2.0).sin_cos();
-    let x0 = down * cos + w * sin;
-    let axis = down.cross(w);
-    let along = axis.dot(e).signum();
-    let wrapped = |line: &[Vec<DVec2>], a: f64, z: f64| -> Result<Solid, String> {
-        let uv = line.iter().map(|p| p.iter().map(|q| [std::f64::consts::PI + (q.y / l - 0.5) * c.angle, q.x * along]).collect()).collect();
-        Solid::wrapped(k(center), k(axis), k(-x0), a, z, &super::surface::counterclockwise(uv)).map_err(|e| format!("The bend could not be folded: {e}"))
-    };
+    let wrapped = |line: &[Vec<DVec2>], from: f64, to: f64| bent.wrapped(folded, s.t, l, line, from, to);
     // What is missing of the strip, piece by piece, wrapped round the bend
     // and cut out of it. (Each has an outline of its own, also where a hole
     // just touches the side of the bend.)
@@ -1397,6 +1710,7 @@ fn refold(state: &mut State, fixed: &Option<FaceRef>, picks: &[FaceRef], flat: b
             let Some(c) = &mut p.from else { continue };
             if flat && c.flat.is_none() && (picks.is_empty() || picked.contains(&(si, i))) {
                 c.flat = Some(old.calc.len(c.angle, c.radius, old.t));
+                c.cut = [None; 2];
                 turned[i] = true;
             } else if !flat && c.flat.is_some() {
                 c.flat = None;
@@ -1458,7 +1772,7 @@ fn unrolled(state: &State, s: &Sheet, at: usize) -> Result<(Solid, Vec<(DVec3, D
         if let Some(c) = &p.from {
             let f = &frames[c.parent];
             let l = c.allowance(s);
-            let strip = vec![c.a, c.a + c.e * c.width, c.a + c.e * c.width + c.w * l, c.a + c.w * l];
+            let middle = c.reach()[1];
             all.extend(unbent(body, s, c, &s.panels[c.parent].frame, f)?);
             let m = f.normal() * s.t;
             // Whole again where a gusset is pressed over it, with its sides.
@@ -1473,7 +1787,7 @@ fn unrolled(state: &State, s: &Sheet, at: usize) -> Result<(Solid, Vec<(DVec3, D
                 let [a, b] = x.ends;
                 lines.extend([(a.0, b.0), (a.1, b.1)].map(|(a, b)| (f.to_world(at(a, 0.0)) + m, f.to_world(at(b, l)) + m)));
             }
-            lines.push((f.to_world((strip[0] + strip[3]) * 0.5) + m, f.to_world((strip[1] + strip[2]) * 0.5) + m));
+            lines.push((f.to_world(c.a + c.e * middle.0 + c.w * (l / 2.0)) + m, f.to_world(c.a + c.e * middle.1 + c.w * (l / 2.0)) + m));
             // Seen from the side with the thickness of the first panel.
             let same = f.normal().dot(frames[0].normal()) > 0.0;
             notes.push(BendNote { line: (DVec2::ZERO, DVec2::ZERO), up: c.up == same, angle_deg: c.angle.to_degrees(), radius: c.radius });
@@ -2241,7 +2555,7 @@ fn lofted(doc: &Document, f: &Feature, state: &mut State, from: FeatureId, to: F
                     return Err("Two facets do not meet along their bend. Use a smaller radius or fewer facets.".into());
                 }
                 let a = ed * lo + into * edge;
-                let c = Bend { parent: i - 1, a, e: ed, w: into, width: hi - lo, up, angle, radius: r, flat: None, over: vec![] };
+                let c = Bend { parent: i - 1, a, e: ed, w: into, width: hi - lo, up, angle, radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
                 let next = c.next(&lf, t);
                 // The facet as seen from where the bend leaves off.
                 let outline: Vec<DVec2> = poly.iter().map(|q| next.to_local(frame0.to_world(*q))).collect();
@@ -2389,12 +2703,164 @@ fn swept(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, edge
         let mut cur = *r;
         for (i, (angle, up)) in turns.iter().enumerate() {
             let (si, (_, _, _, far, _)) = find_side(state, &cur).ok_or("Select straight edges of flat sides of the sheet that have no bend yet.")?;
-            let o = FlangeOptions { length: lens[i], angle_deg: *angle, radius, place: if i == 0 { place } else { FlangePlace::MaterialInside }, ends: (0.0, 0.0), reverse: far != *up, relief: true, how: Default::default() };
-            flange(f, state, &cur, &o, [None, None], 0.0)?;
+            let o = FlangeOptions { length: lens[i], angle_deg: *angle, radius, place: if i == 0 { place } else { FlangePlace::MaterialInside }, ends: (0.0, 0.0), reverse: far != *up, relief: true, how: Default::default(), chain: vec![] };
+            flange(f, state, &cur, &o, [None, None], 0.0, &mut vec![])?;
             let p = state.sheets[si].panels.last().unwrap();
             let (a, b) = (p.frame.to_world(p.outline[3]), p.frame.to_world(p.outline[2]));
             cur = EdgeRef { a, b, mid: (a + b) / 2.0 };
         }
+    }
+    Ok(())
+}
+
+/// Miter Flange: a profile of lines and arcs along edges that meet, mitered
+/// at their corners. The profile is where the face of the sheet it begins on
+/// goes; corners of it get a bend, arcs are bends.
+#[allow(clippy::too_many_arguments)]
+fn mitered(doc: &Document, f: &Feature, state: &mut State, sketch: FeatureId, edges: &[EdgeRef], radius: Option<f64>, place: FlangePlace, gap: f64, (start, end): (f64, f64), relief: bool, how: FlangeHow) -> Result<(), String> {
+    latest(state)?;
+    let first = edges.first().ok_or("Select edges of the sheet to carry the profile along.")?;
+    if gap < 0.0 || start < 0.0 || end < 0.0 {
+        return Err("The gap and the offsets cannot be less than zero.".into());
+    }
+    let (s, frame) = get_sketch(doc, state, sketch)?;
+    let chains = profile::open_chains(s)?;
+    let [chain] = &chains[..] else { return Err("The profile must be one open chain of lines and arcs.".into()) };
+    let ed = (first.b - first.a).normalize_or_zero();
+    if frame.normal().dot(ed).abs() < 1.0 - 1e-6 {
+        return Err("Draw the profile on a plane square to the first edge, starting at it.".into());
+    }
+    // Its pieces in space, from the end nearer to the edge: from, to, and the
+    // center of an arc.
+    let mut parts: Vec<(DVec3, DVec3, Option<(DVec3, DVec3)>)> = vec![];
+    for seg in chain {
+        let w = |p: &DVec2| frame.to_world(*p);
+        parts.push(match seg {
+            Seg::Line(a, c) => (w(a), w(c), None),
+            Seg::Arc { start, mid, end, center } => (w(start), w(end), Some((w(center), w(mid)))),
+            _ => return Err("Draw the profile with lines and arcs.".into()),
+        });
+    }
+    let off = |p: DVec3| (p - first.a - ed * (p - first.a).dot(ed)).length();
+    if off(parts[parts.len() - 1].1) < off(parts[0].0) {
+        parts.reverse();
+        parts.iter_mut().for_each(|p| (p.0, p.1) = (p.1, p.0));
+    }
+    let begin = parts[0].0;
+    let (si, (pi, p, q, far0, _)) = find_side(state, first).ok_or("Select a straight edge of a flat side of the sheet that has no bend yet.")?;
+    let (t, own) = (state.sheets[si].t, radius.unwrap_or(state.sheets[si].r));
+    if own < 1e-3 {
+        return Err("The radius must be greater than zero.".into());
+    }
+    if off(begin) > t * 1.5 + 1e-6 {
+        return Err("The profile must start at the first edge.".into());
+    }
+    let pf = state.sheets[si].panels[pi].frame;
+    let d0 = (q - p).normalize();
+    let w0 = DVec2::new(d0.y, -d0.x);
+    let out = pf.x * w0.x + pf.y * w0.y;
+    let n = pf.normal();
+    // The face of the sheet it begins on is the one it goes on along.
+    let on_far = (begin - pf.origin).dot(n) > t / 2.0;
+    // Every turn: how far, its radius on the face of the profile if it is an
+    // arc, and to which side; with how long the line after it is.
+    let turn = |u: DVec3, v: DVec3| u.cross(v).dot(out.cross(n)).atan2(u.dot(v));
+    let mut heading = out;
+    let mut turns: Vec<(f64, Option<f64>, f64)> = vec![];
+    for (a, c, arc) in &parts {
+        match arc {
+            None => {
+                if a.distance(*c) < 1e-6 {
+                    return Err("A line of the profile has no length.".into());
+                }
+                let v = (*c - *a).normalize();
+                let by = turn(heading, v);
+                if by.abs() > 1e-4 {
+                    if by.abs().to_degrees() > 179.0 {
+                        return Err("The profile turns back on itself. Draw an arc there.".into());
+                    }
+                    turns.push((by, None, 0.0));
+                }
+                let Some(last) = turns.last_mut() else { return Err("The first line of the profile must turn away from the sheet.".into()) };
+                last.2 += a.distance(*c);
+                heading = v;
+            }
+            Some((center, mid)) => {
+                // Along it at its ends, the way it goes.
+                let (u, m) = ((*a - *center).normalize(), (*mid - *center).normalize());
+                let sense = turn(u, m).signum();
+                let side = out.cross(n) * sense;
+                let (t0, t1) = (side.cross(u), side.cross((*c - *center).normalize()));
+                if turn(heading, t0).abs() > 1e-3 {
+                    return Err("An arc of the profile must be tangent to the line before it; the first one, to the sheet.".into());
+                }
+                let mut by = turn(u, (*c - *center).normalize());
+                if by * sense < 0.0 {
+                    by += sense * std::f64::consts::TAU;
+                }
+                if by.abs().to_degrees() > 350.0 {
+                    return Err("An arc of the profile turns too far.".into());
+                }
+                turns.push((by, Some(a.distance(*center)), 0.0));
+                heading = t1;
+            }
+        }
+    }
+    // Arcs take no length of the lines, corners do.
+    let mut chain: Vec<Turn> = vec![];
+    for (by, arc, len) in &turns {
+        let up = *by > 0.0;
+        // Inside of the bend, on the face of the profile?
+        let inside = up == on_far;
+        let radius = match arc {
+            Some(r) => if inside { *r } else { r - t },
+            None => own,
+        };
+        if radius < 1e-3 {
+            return Err("An arc of the profile is too small for the thickness of the sheet.".into());
+        }
+        let back = if arc.is_some() { 0.0 } else { (if inside { radius } else { radius + t }) * (by.abs() / 2.0).tan() };
+        if let Some(last) = chain.last_mut() {
+            last.len -= back;
+        }
+        chain.push(Turn { angle: by.abs(), radius, up, len: len - back });
+    }
+    if chain.iter().any(|c| c.len < 1e-3) {
+        return Err("A line of the profile is too short for its bends, or there is none after an arc.".into());
+    }
+    // Which edges meet, before anything is cut.
+    let mut sides = vec![];
+    for r in edges {
+        let (si, (pi, p, q, far, _)) = find_side(state, r).ok_or("Select straight edges of flat sides of the sheet that have no bend yet.")?;
+        sides.push((si, pi, p, q, far));
+    }
+    // The offset at the start is where the profile is.
+    let from_q = { let at = pf.to_local(begin); at.distance(q) < at.distance(p) };
+    let mut later = vec![];
+    for (i, r) in edges.iter().enumerate() {
+        let (si, pi, p, q, far) = sides[i];
+        let meets = |c: DVec2| {
+            sides.iter().enumerate().find_map(|(m, (sj, pj, u, v, _))| {
+                let hit = u.distance(c) < 1e-5 || v.distance(c) < 1e-5;
+                (m != i && *sj == si && *pj == pi && hit).then(|| {
+                    let d = (*v - *u).normalize();
+                    (c, DVec2::new(d.y, -d.x))
+                })
+            })
+        };
+        let joined = [meets(p), meets(q)];
+        let (a, b) = if from_q { (end, start) } else { (start, end) };
+        let ends = (if joined[0].is_none() { a } else { 0.0 }, if joined[1].is_none() { b } else { 0.0 });
+        // On another panel the edge says which face is that of the profile.
+        let other = (si, pi) != (sides[0].0, sides[0].1) && far != far0;
+        let chain: Vec<Turn> = chain.iter().map(|c| Turn { up: c.up != other, ..*c }).collect();
+        let o = FlangeOptions { length: chain[0].len, angle_deg: chain[0].angle.to_degrees(), radius: Some(chain[0].radius), place, ends, reverse: far != chain[0].up, relief, how: FlangeHow { measure: FlangeMeasure::TangentBend, ..how }, chain };
+        flange(f, state, r, &o, joined, gap, &mut later)?;
+    }
+    while let Some(at) = later.iter().map(|x| x.0).max() {
+        let (now, rest): (Vec<_>, Vec<_>) = later.into_iter().partition(|x| x.0 == at);
+        later = rest;
+        join(state, Some(at), now.into_iter().map(|x| x.1).collect())?;
     }
     Ok(())
 }
@@ -2764,7 +3230,7 @@ fn convert(f: &Feature, state: &mut State, face: &Option<FaceRef>, r: f64, kf: f
                     return Err("Two walls leave no room for the bend between them. Try a smaller bend radius.".into());
                 }
                 let a = pf.to_local(j.e0 - j.out * j.back + e3 * lo);
-                let c = Bend { parent: pi, a, e: e2, w: w2, width: hi - lo, up: j.up, angle: j.angle, radius: r, flat: None, over: vec![] };
+                let c = Bend { parent: pi, a, e: e2, w: w2, width: hi - lo, up: j.up, angle: j.angle, radius: r, flat: None, over: vec![], ends: None, cut: [None; 2] };
                 let next = c.next(&pf, t);
                 if next.normal().dot(n) < 0.999 || (polys[w][0] - next.origin).dot(n).abs() > 1e-4 {
                     return Err("The walls could not be unfolded from the fixed face.".into());

@@ -270,6 +270,20 @@ pub struct Profile {
     pub standard: Standard,
     pub shape: Shape,
     pub size: String,
+    /// One the user drew: then `shape` means nothing, and `size` is its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Box<OwnProfile>>,
+}
+
+/// A profile drawn by the user. Its shape is kept with it, so that a part
+/// does not need the computer it was made on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnProfile {
+    /// Where it is listed: beside the standards, and the type in it.
+    pub folder: String,
+    pub kind: String,
+    /// The line of the member goes through its origin.
+    pub region: Region,
 }
 
 impl Profile {
@@ -279,7 +293,34 @@ impl Profile {
     }
 
     pub fn of(standard: Standard, shape: Shape, size: &str) -> Profile {
-        Profile { standard, shape, size: size.into() }
+        Profile { standard, shape, size: size.into(), own: None }
+    }
+
+    /// One drawn in a sketch: a single closed outline, with holes or without.
+    /// The line of the member goes through the origin of the sketch, or
+    /// through the middle of the profile.
+    pub fn drawn(sketch: &crate::sketch::Sketch, folder: &str, kind: &str, name: &str, centered: bool) -> Result<Profile, String> {
+        let all = crate::profile::regions(sketch);
+        let [one] = &all[..] else {
+            return Err(if all.is_empty() { "The sketch has no closed outline.".into() } else { "The sketch must have one closed outline. Holes in it are fine.".to_string() });
+        };
+        let mut region = one.clone();
+        if centered {
+            let (lo, hi) = bounds(&region);
+            let by = -(lo + hi) / 2.0;
+            let moved = |l: &mut Vec<Seg>| l.iter_mut().for_each(|s| *s = s.moved(by));
+            moved(&mut region.outer);
+            region.holes.iter_mut().for_each(moved);
+        }
+        Ok(Profile { size: name.trim().into(), own: Some(Box::new(OwnProfile { folder: folder.trim().into(), kind: kind.trim().into(), region })), ..Default::default() })
+    }
+
+    /// The box around it, seen from the line of the member.
+    pub fn bounds(&self) -> Result<(DVec2, DVec2), String> {
+        match &self.own {
+            Some(o) => Ok(bounds(&o.region)),
+            None => self.half().map(|h| (-h, h)),
+        }
     }
 
     fn numbers(&self) -> Result<[f64; 4], String> {
@@ -293,6 +334,10 @@ impl Profile {
 
     /// "SHS 40 x 40 x 3", "HSS 2 x 2 x 1/4".
     pub fn description(&self) -> String {
+        if let Some(o) = &self.own {
+            let named = o.kind.is_empty() || self.size.to_lowercase().starts_with(&o.kind.to_lowercase());
+            return if named { self.size.clone() } else { format!("{} {}", o.kind, self.size) };
+        }
         let inchy = matches!(self.standard, Standard::AnsiInch | Standard::Cisc);
         match self.shape {
             Shape::Channel | Shape::Beam => self.size.clone(),
@@ -304,6 +349,10 @@ impl Profile {
 
     /// Half the width and height of the box around it.
     pub fn half(&self) -> Result<DVec2, String> {
+        if let Some(o) = &self.own {
+            let (lo, hi) = bounds(&o.region);
+            return Ok((hi - lo) / 2.0);
+        }
         let n = self.numbers()?;
         Ok(match self.shape {
             Shape::Pipe | Shape::RoundBar => DVec2::splat(n[0] / 2.0),
@@ -313,8 +362,11 @@ impl Profile {
     }
 
     /// The shape, centered on the middle of the box around it, its height
-    /// along y.
+    /// along y. (One that was drawn: as it was drawn.)
     pub fn region(&self) -> Result<Region, String> {
+        if let Some(o) = &self.own {
+            return Ok(o.region.clone());
+        }
         let n = self.numbers()?;
         let v = DVec2::new;
         Ok(match self.shape {
@@ -358,6 +410,10 @@ impl Profile {
         let a = |l: &Vec<Seg>| crate::profile::signed_area(&crate::profile::loop_polygon(l)).abs();
         Ok(a(&r.outer) - r.holes.iter().map(a).sum::<f64>())
     }
+}
+
+fn bounds(r: &Region) -> (DVec2, DVec2) {
+    crate::profile::loop_polygon(&r.outer).into_iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(a, b), q| (a.min(q), b.max(q)))
 }
 
 fn polygon(p: &[DVec2]) -> Vec<Seg> {

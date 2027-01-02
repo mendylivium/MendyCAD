@@ -465,11 +465,13 @@ impl Before {
     }
 }
 
-/// Some put what should be an object or a list into quotes.
-pub fn unquoted(args: &Value) -> Value {
+/// Some put what should be an object or a list into quotes. What is a text in
+/// the command of a plugin stays one.
+pub fn unquoted(tool: &str, args: &Value) -> Value {
     let mut args = args.clone();
+    let texts = crate::plugins::tools::texts(tool);
     for (k, v) in args.as_object_mut().into_iter().flatten() {
-        let inner = v.as_str().filter(|s| s.trim_start().starts_with(['{', '[']) && !matches!(k.as_str(), "path" | "name" | "new_name"));
+        let inner = v.as_str().filter(|s| s.trim_start().starts_with(['{', '[']) && !matches!(k.as_str(), "path" | "name" | "new_name") && !texts.contains(k));
         if let Some(x) = inner.and_then(|s| serde_json::from_str::<Value>(s).ok()) {
             *v = x;
         }
@@ -500,7 +502,7 @@ pub fn perform(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, arg
 /// The same. Err: a plugin is still at work on it (`plugins::tools::later`),
 /// and `settle` ends it.
 fn attempt(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, tool: &str, args: &Value) -> Result<Value, Before> {
-    let args = unquoted(args);
+    let args = unquoted(tool, args);
     let args = &args;
     // This must not touch what the user is in the middle of.
     if let Some(e) = tools::blocked(cad, tool) {
@@ -1365,6 +1367,102 @@ mod tests {
         if let Ok(dir) = std::env::var("MENDY_KEEP") {
             ai.ok("save_document", json!({ "path": format!("{dir}/Housing.mcpart"), "overwrite": true }));
             ai.ok("export", json!({ "path": format!("{dir}/Housing.3mf"), "overwrite": true }));
+        }
+    }
+
+    /// Connection points: ports that follow the part.
+    #[test]
+    fn connection_points_follow_the_part() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        // A valve body: a socket for a 63 mm pipe at each end.
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 80, "height": 100 }));
+        ai.ok("cylinder", json!({ "base": [0, 0, -1], "diameter": 40, "height": 102, "cut": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 70], "diameter": 63.2, "height": 30, "cut": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 63.2, "height": 30, "cut": true }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Face": [31.6, 0, 85] }, "both": true } } }, "name": "Inlet" }));
+        let ports = |ai: &Ai| ai.0.doc.ports.iter().map(|p| (p.name.clone(), p.at.map(|x| x.round() as i32), p.direction[2].round(), p.size.clone(), p.kind.clone(), p.depth)).collect::<Vec<_>>();
+        let one = |name: &str, z: i32, out: f64| (name.to_string(), [0, 0, z], out, "d63".to_string(), "socket".to_string(), 30.0);
+        assert_eq!(ports(&ai), [one("Inlet", 100, 1.0), one("Inlet 2", 0, -1.0)]);
+        // A name of its own, and it goes with the feature.
+        ai.ok("rename_feature", json!({ "name": "Inlet", "new_name": "A" }));
+        assert_eq!(ports(&ai), [one("A", 100, 1.0), one("A 2", 0, -1.0)]);
+        ai.ok("set_ports", json!({ "ports": [{ "name": "drain", "at": [0, 0, 50], "direction": [1, 0, 0] }] }));
+        assert_eq!(ai.0.doc.ports.len(), 3);
+        ai.ok("suppress_feature", json!({ "name": "A", "suppressed": true }));
+        assert_eq!(ai.0.doc.ports.len(), 1);
+        ai.ok("undo", json!({}));
+        assert_eq!(ai.0.doc.ports.len(), 3);
+        ai.ok("delete_feature", json!({ "name": "A" }));
+        assert_eq!(ai.0.doc.ports.len(), 1);
+
+        // The end of a pipe: its edge moves when the pipe is made longer.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 60.3, "height": 100 }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Edge": [30.15, 0, 100] } } } } }));
+        let of = |ai: &Ai| { let p = &ai.0.doc.ports[0]; (p.at[2].round(), p.size.clone(), p.kind.clone()) };
+        assert_eq!(of(&ai), (100.0, "DN50".into(), "pipe".into()));
+        let d = ai.ok("list_dimensions", json!({}));
+        let long = d.to_string();
+        let name = d["dimensions"].as_array().unwrap_or_else(|| panic!("{long}")).iter().find(|d| d["value"] == 100.0).unwrap_or_else(|| panic!("{long}"))["name"].as_str().unwrap().to_string();
+        ai.ok("set_dimension", json!({ "name": name, "value": 140 }));
+        assert_eq!(of(&ai).0, 140.0);
+        // Kept with the file.
+        let back = mendy_document::Document::from_json(&ai.0.doc.to_json()).unwrap();
+        assert_eq!(back.ports, ai.0.doc.ports);
+
+        // A flange is known by its bolts.
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 165, "height": 18 }));
+        ai.ok("cylinder", json!({ "base": [0, 0, 0], "diameter": 54.5, "height": 18, "cut": true }));
+        let h = 62.5 / 2f64.sqrt();
+        for (x, y) in [(h, h), (-h, h), (-h, -h), (h, -h)] {
+            ai.ok("cylinder", json!({ "base": [x, y, 0], "diameter": 18, "height": 18, "cut": true }));
+        }
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Face": [70, 0, 18] } } } }, "name": "Face" }));
+        assert_eq!(of(&ai), (18.0, "DN50".into(), "flange".into()));
+        // The rim has one like it on the other side.
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "ConnectPoint": { "at": { "Edge": [82.5, 0, 18] }, "both": true } } }, "name": "Rim" }));
+        assert_eq!(ai.0.doc.ports.iter().skip(1).map(|p| (p.name.as_str(), p.at[2].round(), p.direction[2].round())).collect::<Vec<_>>(), [("Rim", 18.0, 1.0), ("Rim 2", 0.0, -1.0)]);
+        // By hand: what it is follows the clicks, until it is chosen.
+        use mendy_document::connect::{Connect, ConnectKind};
+        let cad = &ai.0;
+        let hole = crate::state::Sel::Edge(cad.out.edges.iter().position(|e| mendy_document::connect::ring(&e.fine).is_some_and(|r| (r.radius - 9.0).abs() < 0.01)).unwrap());
+        let face = crate::state::Sel::Face(cad.out.faces.iter().position(|f| f.planar && f.normal.z > 0.9).unwrap());
+        let mut c = Connect::default();
+        for (s, kind) in [(&hole, ConnectKind::Pipe), (&face, ConnectKind::Flange), (&hole, ConnectKind::Pipe)] {
+            assert!(crate::connect_ui::pick(cad, &mut c, crate::connect_ui::at(cad, s)));
+            assert_eq!(c.kind, kind);
+        }
+        c.kind = ConnectKind::Saddle;
+        crate::connect_ui::pick(cad, &mut c, crate::connect_ui::at(cad, &face));
+        assert_eq!(c.kind, ConnectKind::Saddle);
+    }
+
+    /// A frame of a section drawn in the part, and a pan with a mitered lip.
+    #[test]
+    fn a_drawn_profile_and_a_mitered_lip() {
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("create_sketch", json!({ "plane": "right", "entities": [{ "type": "polyline", "points": [[0, 0], [30, 0], [30, 5], [5, 5], [5, 20], [0, 20]], "closed": true }], "name": "Section" }));
+        ai.ok("create_sketch", json!({ "plane": "top", "entities": [{ "type": "polyline", "points": [[0, 0], [300, 0], [300, -200], [0, -200]], "closed": true }], "name": "Line" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "Member": { "sketches": ["Line"], "profile": { "sketch": "Section", "type": "Ell", "size": "30 x 20", "centered": true }, "corner": "Miter", "angle_deg": 0, "mirror": false } } }, "name": "Frame" }));
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["cut_list"][0]["description"], "Ell 30 x 20", "{s}");
+        // (The middle of its area is 4.17 inside the line, all the way round.)
+        assert!((ai.volume() - 225.0 * (1000.0 - 8.0 * 25.0 / 6.0)).abs() < 1.0, "{}", ai.volume());
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("create_sketch", json!({ "plane": "front", "entities": [{ "type": "polyline", "points": [[0, 0], [100, 0], [100, 60], [0, 60]], "closed": true }], "name": "Plate" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "SheetBase": { "sketch": "Plate", "thickness": 2, "radius": 3, "k": 0.5, "depth": 10, "mid_plane": false, "reverse": false } } } }));
+        // On the right plane at x = 0, from the lower edge: up, then out.
+        ai.ok("create_sketch", json!({ "plane": "right", "entities": [{ "type": "polyline", "points": [[0, 0], [-20, 0], [-20, -12]], "closed": false }], "name": "Lip" }));
+        ai.ok("add_feature", json!({ "kind": { "Extra": { "MiterFlange": { "sketch": "Lip", "edges": [[50, 0, 0], [100, 30, 0], [50, 60, 0], [0, 30, 0]], "radius": null, "place": "MaterialInside", "gap": 0.5, "start": 0, "end": 0, "relief": true } } }, "name": "Rim" }));
+        let s = ai.ok("get_state", json!({}));
+        assert_eq!(s["bodies"].as_array().unwrap().len(), 1, "{s}");
+        let b = |i: usize, k: usize| s["bounding_box"][i][k].as_f64().unwrap();
+        assert!((b(1, 0) - b(0, 0) - 124.0).abs() < 0.01 && (b(1, 2) - b(0, 2) - 22.0).abs() < 0.01, "{}", s["bounding_box"]);
+        if let Ok(dir) = std::env::var("MENDY_KEEP") {
+            ai.ok("save_document", json!({ "path": format!("{dir}/Rim.mcpart"), "overwrite": true }));
         }
     }
 

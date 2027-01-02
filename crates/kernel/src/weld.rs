@@ -61,12 +61,13 @@ fn axes(d: DVec3, up: DVec3, angle_deg: f64, mirror: bool) -> (DVec3, DVec3) {
 }
 
 /// How far the box around a profile reaches in direction `w`.
-fn reach_along(x: DVec3, y: DVec3, half: DVec2, w: DVec3) -> f64 {
-    w.dot(x).abs() * half.x + w.dot(y).abs() * half.y
+fn reach_along(x: DVec3, y: DVec3, (lo, hi): (DVec2, DVec2), w: DVec3) -> f64 {
+    let far = |a: f64, lo: f64, hi: f64| (a * lo).max(a * hi);
+    far(w.dot(x), lo.x, hi.x) + far(w.dot(y), lo.y, hi.y)
 }
 
 /// What is on the side `away` of the plane through `at` taken off.
-fn cut(s: Solid, at: DVec3, away: DVec3) -> Result<Solid, String> {
+pub(super) fn cut(s: Solid, at: DVec3, away: DVec3) -> Result<Solid, String> {
     // A block beyond the plane, larger than the body: OCCT does better with
     // it than with an endless half-space.
     let [lo, hi] = s.bounding_box();
@@ -88,8 +89,8 @@ fn prism(profile: &Profile, x: DVec3, y: DVec3, from: DVec3, to: DVec3) -> Resul
 
 pub(super) fn member(doc: &Document, state: &mut State, sketches: &[FeatureId], profile: &Profile, corner: Corner, angle_deg: f64, mirror: bool, how: &MemberHow) -> Result<(), String> {
     let segs = segments(doc, state, sketches)?;
-    let half = profile.half()?;
-    let reach = half.length();
+    let half = profile.bounds()?;
+    let reach = half.0.abs().max(half.1.abs()).length();
     let scale = segs.iter().map(|s| s.a.length().max(s.b.length())).fold(1.0, f64::max);
     let same = |p: DVec3, q: DVec3| p.distance(q) < 1e-6 * scale;
     let frames: Vec<(DVec3, DVec3, DVec3)> = segs
@@ -280,9 +281,9 @@ fn corner(state: &mut State, a: usize, b: usize, how: &TrimHow) -> Result<(), St
         _ => {
             // `x` runs over `y`, to its far side, and `y` ends at it.
             let over = |x: Solid, ux: DVec3, mx: &Member, y: Solid, uy: DVec3, my: &Member| -> Result<(Solid, Solid), String> {
-                let far = reach_along(my.frame.x, my.frame.y, my.profile.half()?, ux);
+                let far = reach_along(my.frame.x, my.frame.y, my.profile.bounds()?, ux);
                 let m = (uy - mx.dir * mx.dir.dot(uy)).normalize();
-                let near = reach_along(mx.frame.x, mx.frame.y, mx.profile.half()?, m);
+                let near = reach_along(mx.frame.x, mx.frame.y, mx.profile.bounds()?, m);
                 Ok((cut(x, p - ux * far, -ux)?, cut(y, p + m * (near + how.gap), -m)?))
             };
             if how.corner == TrimCorner::Butt1 {

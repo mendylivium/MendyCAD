@@ -1366,7 +1366,13 @@ impl Asm {
                     let (a, b) = if d.kind == MateKind::Lock { (MateRef { geo: Geo::Origin, ..a }, MateRef { geo: Geo::Origin, ..b }) } else { (a, b) };
                     let old = d.editing.and_then(|id| self.a.mates.iter().position(|m| m.id == id));
                     let (id, name) = match old {
-                        Some(i) => (self.a.mates[i].id, self.a.mates[i].name.clone()),
+                        // A name of its kind goes with the kind (issue 95).
+                        Some(i) => {
+                            let m = &self.a.mates[i];
+                            let (id, name) = (m.id, m.name.clone());
+                            let plain = name.strip_prefix(m.kind.label()).is_some_and(|n| n.parse::<u32>().is_ok());
+                            (id, if plain && m.kind != d.kind { self.a.new_name(d.kind.label()) } else { name })
+                        }
                         None => (self.a.new_id(), self.a.new_name(d.kind.label())),
                     };
                     let m = Mate { id, name, kind: d.kind, a, b, align: d.align, flip: d.flip, value: d.value, limit: (d.limits && d.kind.has_value()).then_some(d.limit), turn: d.turn.filter(|_| d.kind == MateKind::Angle), held: d.held.filter(|_| lock), more, teeth: d.teeth, suppressed: false, misaligned: d.misaligned.filter(|_| d.kind == MateKind::Concentric) };
@@ -3423,8 +3429,8 @@ fn keep_part(asm: &mut Asm, cad: &mut Cad) {
     }
 }
 
-/// Back from a part to the assembly. False if the user had second thoughts.
-pub fn back(cad: &mut Cad) -> bool {
+/// The open command of a part ends before it is left.
+fn finish(cad: &mut Cad) {
     if cad.sketch.is_some() {
         commands::exit_sketch(cad, true);
     }
@@ -3432,6 +3438,57 @@ pub fn back(cad: &mut Cad) -> bool {
         cad.pm_from_sketch = None;
         commands::cancel_pm(cad);
     }
+}
+
+/// Is the part or subassembly in front another than the one the assembly
+/// has, and not saved in its file?
+pub fn changed(cad: &Cad) -> bool {
+    let Some(asm) = cad.asm.as_deref().filter(|_| cad.dirty_file) else { return false };
+    match &asm.parent {
+        _ if asm.editing.is_some() => asm.editing.and_then(|id| asm.a.slot(id)).is_some_and(|s| *s.doc != cad.doc),
+        Some(outer) => outer.editing.and_then(|id| outer.a.slot(id)).is_some_and(|s| s.sub.as_deref() != Some(&asm.a)),
+        None => false,
+    }
+}
+
+/// The user goes back to the assembly. What was changed in a part that was
+/// opened by itself may still be thrown away; one edited in its place is
+/// kept, as `ask` is only for the cross there.
+pub fn leave(cad: &mut Cad, ask: bool) {
+    finish(cad);
+    if (ask || cad.ghost.is_none()) && changed(cad) {
+        let name = cad.asm.as_ref().filter(|a| a.editing.is_none()).map_or(&cad.doc.name, |a| &a.a.name).clone();
+        crate::prompt::ask_to_keep(cad, &name);
+    } else {
+        back(cad);
+    }
+}
+
+/// Back to the assembly with the part as it was when it was opened. (What
+/// was saved in its file since then is read from there.)
+pub fn discard(cad: &mut Cad) {
+    finish(cad);
+    let Some(asm) = cad.asm.as_deref_mut() else { return };
+    let s = if asm.editing.is_some() {
+        asm.editing.and_then(|id| asm.a.slot(id)).cloned()
+    } else {
+        asm.parent.as_ref().and_then(|o| o.a.slot(o.editing?)).cloned()
+    };
+    let Some(s) = s else { return };
+    match &s.sub {
+        Some(sub) if asm.editing.is_none() => asm.a = (**sub).clone(),
+        _ => cad.doc = (*s.doc).clone(),
+    }
+    cad.path = s.path.map(PathBuf::from);
+    cad.dirty_file = s.dirty;
+    if back(cad) {
+        reload_parts(cad);
+    }
+}
+
+/// Back from a part to the assembly. False if the user had second thoughts.
+pub fn back(cad: &mut Cad) -> bool {
+    finish(cad);
     if !crate::drawing::confirm(cad, crate::prompt::Next::Back) {
         return false;
     }
@@ -3617,4 +3674,29 @@ pub fn save_virtual(cad: &mut Cad) -> bool {
         cad.set_status("Kept in the assembly; saving the assembly writes it. Save As gives it a file of its own.");
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mate made another kind is called after it, unless it was renamed.
+    #[test]
+    fn the_name_of_a_mate_goes_with_its_kind() {
+        let mut a = Asm::empty_for_tests();
+        let at = |comp: u32| (MateRef { comp: Some(comp), geo: Geo::Plane(StdPlane::Front) }, Sel::Comp(comp));
+        let set = |a: &mut Asm, editing: Option<u32>, kind: MateKind| {
+            let d = MateDraft { editing, kind, chosen: true, refs: vec![at(1), at(2)], align: true, flip: false, value: 10.0, limits: false, limit: (0.0, 10.0), turn: None, held: None, teeth: (1.0, 1.0), lock_rot: false, axes: false, misaligned: None, pop: None, pop_ask: false };
+            a.pm = Some(Pm { draft: Draft::Mate(d), saved: a.a.clone(), made: None });
+            a.preview();
+            a.pm = None;
+            a.a.mates.last().map(|m| (m.id, m.name.clone())).unwrap()
+        };
+        let (id, name) = set(&mut a, None, MateKind::Coincident);
+        assert_eq!(name, "Coincident1");
+        assert_eq!(set(&mut a, Some(id), MateKind::Coincident), (id, "Coincident1".into()));
+        assert_eq!(set(&mut a, Some(id), MateKind::Distance), (id, "Distance1".into()));
+        a.a.mates[0].name = "Lid height".into();
+        assert_eq!(set(&mut a, Some(id), MateKind::Angle), (id, "Lid height".into()));
+    }
 }

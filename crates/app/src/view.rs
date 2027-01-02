@@ -672,8 +672,9 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
     let flt = cad.filter;
     let other = flt.takes_other() || waiting_for_plane || lines;
     let points = crate::extra_ui::wants_point(cad);
-    // The Plane command takes planes, and edges, axes and points as well.
-    let only_planes = waiting_for_plane && !crate::extra_ui::wants_any(cad);
+    // The Plane command takes planes, and edges, axes and points as well; a
+    // miter flange begins at an edge too.
+    let only_planes = waiting_for_plane && !crate::extra_ui::wants_any(cad) && !crate::extra_ui::begins_at_edge(cad);
     // Visible sketches are drawn on top, so they are picked first.
     if other && cad.sketch.is_none() && !cad.awaiting_sketch_plane {
         for f in &cad.doc.features[..cad.doc.active_len()] {
@@ -719,6 +720,9 @@ pub fn pick_part(cad: &Cad, vi: &ViewInfo, s: Vec2, waiting_for_plane: bool) -> 
             if cad.doc.visible(*id) && vi.to_screen_d(*p).distance(s) < 8.0 {
                 return Some(Sel::Feature(*id));
             }
+        }
+        if let Some(id) = crate::connect_ui::hit(cad, vi, s) {
+            return Some(Sel::Feature(id));
         }
         let l = vi.scale as f64 * 40.0;
         for (id, f) in &cad.out.triads {

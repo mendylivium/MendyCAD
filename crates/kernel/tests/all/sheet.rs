@@ -733,3 +733,141 @@ fn angle_iron(angle_deg: f64) -> (Document, [Option<FaceRef>; 2]) {
         assert!(o.errors.is_empty() || r > 0.9);
     }
 }
+
+/// The exact volume: the one of a build is an estimate beside curved cuts.
+fn exact(d: &Document) -> f64 {
+    let mut k = Kernel::new();
+    assert!(k.rebuild(d, None).errors.is_empty());
+    k.body_props().iter().map(|b| b.volume).sum()
+}
+fn flattened(d: &Document) -> Document { let mut d = d.clone(); x(&mut d, Extra::FlatPattern {}); d }
+
+/// A plate of 100 x 60 x 2 with its lower face at 0, and a profile at the
+/// start of its edge at y = 0, in (out of the edge, up).
+fn mitered(line: Sketch, picks: &[(f64, f64)], z: f64, edit: impl Fn(&mut Extra)) -> Document {
+    let mut d = Document::new("t");
+    let s = sk(&mut d, rect(0., 0., 100., 60.));
+    x(&mut d, base(s));
+    let o = out(&d);
+    let edges: Vec<EdgeRef> = picks.iter().map(|p| edge(&o, DVec3::new(p.0, p.1, z))).collect();
+    let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), sketch: line });
+    let mut e = Extra::MiterFlange { sketch: s, edges, radius: None, place: FlangePlace::MaterialInside, gap: 0.5, start: 0., end: 0., relief: true, how: Default::default() };
+    edit(&mut e);
+    x(&mut d, e);
+    d
+}
+const ROUND: [(f64, f64); 4] = [(50., 0.), (100., 30.), (50., 60.), (0., 30.)];
+/// On the Right Plane: x to the left is out of the edge at y = 0.
+fn prof(pts: &[(f64, f64)]) -> Sketch {
+    let f = StdPlane::Right.frame();
+    poly(&pts.iter().map(|(o, u)| f.to_local(DVec3::new(0., -o, *u))).collect::<Vec<_>>(), false)
+}
+
+#[test] fn miter_flanges_follow_a_profile() {
+    // Up and in, up and out, up, out and down, aslant; and only a part round.
+    for (name, line, want) in [
+        ("in", vec![(0., 0.), (0., 20.), (-12., 20.)], (100., 60., 20.)),
+        ("out", vec![(0., 0.), (0., 20.), (12., 20.)], (124., 84., 22.)),
+        ("hat", vec![(0., 0.), (0., 30.), (15., 30.), (15., 18.)], (134., 94., 32.)),
+        ("aslant", vec![(0., 0.), (20., 20.), (20., 40.)], (140., 100., 40.)),
+        ("up", vec![(0., 0.), (0., 20.)], (100., 60., 20.)),
+    ] {
+        for (all, place) in if name != "out" { vec![(true, FlangePlace::MaterialInside)] } else { vec![(true, FlangePlace::MaterialInside), (false, FlangePlace::MaterialInside), (true, FlangePlace::BendOutside)] } {
+            let d = mitered(prof(&line), if all { &ROUND } else { &ROUND[..3] }, 0., |e| if let Extra::MiterFlange { place: p, .. } = e { *p = place });
+            let o = out(&d);
+            assert_eq!(o.solid_count, 1, "{name} {all} {place:?}");
+            let s = size(&o);
+            if all && place == FlangePlace::MaterialInside {
+                near(s.x, want.0, 1e-3); near(s.y, want.1, 1e-3); near(s.z, want.2, 1e-3);
+            }
+            // With the K-factor in the middle it is as heavy flat as it is
+            // bent, but for the corners: flat they are square to the sheet.
+            let f = flat(&d);
+            near(size(&f).z, 2., 1e-3);
+            let bent = exact(&d);
+            let lies = exact(&flattened(&d));
+            assert!(lies <= bent + 2. && lies > bent * 0.97, "{name} {lies} {bent}");
+            // Its curved ends are curves, not rows of short lines.
+            let edges = out(&flattened(&d)).edges.len();
+            assert!(edges < 200, "{name} {edges}");
+            if !all { continue }
+            // Unfolded and folded again it is the same.
+            let mut u = d.clone();
+            x(&mut u, Extra::Unfold { fixed: None, bends: vec![] });
+            near(exact(&u), lies, 0.1);
+            x(&mut u, Extra::Fold { fixed: None });
+            let b = out(&u);
+            near(exact(&u), lies, lies * 1e-4);
+            near((size(&b) - s).length(), 0., 0.5);
+        }
+    }
+}
+
+#[test] fn miter_flange_gap_offsets_and_faces() {
+    let up = || prof(&[(0., 0.), (0., 20.), (12., 20.)]);
+    let v = |gap: f64| out(&mitered(up(), &ROUND, 0., |e| if let Extra::MiterFlange { gap: g, .. } = e { *g = gap })).volume;
+    // A wider gap takes a strip as wide from every corner: of the wall
+    // across its thickness, of the lip along the miter.
+    let (a, b) = (v(0.5), v(1.5));
+    assert!(a - b > 4. * 1. * 2. * 30. * 0.8 && a - b < 4. * 1. * 2. * 45. * 1.1, "{}", a - b);
+    // Offsets only where the run begins and ends.
+    let part = |s: f64, t: f64, n: usize| out(&mitered(up(), &ROUND[..n], 0., |e| if let Extra::MiterFlange { start, end, relief, .. } = e { (*start, *end, *relief) = (s, t, false) })).volume;
+    assert!(part(0., 0., 2) - part(10., 5., 2) > 500.);
+    near(part(10., 5., 4), part(0., 0., 4), 1e-6);
+    // The profile goes where the face it begins on goes: from the upper edge
+    // the wall stands 20 above the plate, and its inside is the line.
+    let d = mitered(prof(&[(0., 2.), (0., 22.)]), &ROUND, 2., |e| if let Extra::MiterFlange { place, .. } = e { *place = FlangePlace::MaterialOutside });
+    let s = size(&out(&d));
+    near(s.x, 104., 1e-3); near(s.z, 22., 1e-3);
+    // Down from it, the line is the outside.
+    let d = mitered(prof(&[(0., 2.), (0., -18.)]), &ROUND, 2., |_| {});
+    let s = size(&out(&d));
+    near(s.x, 100., 1e-3); near(s.z, 20., 1e-3);
+}
+
+#[test] fn miter_flange_with_an_arc() {
+    // Up, round to the outside over the top, and out.
+    let f = StdPlane::Right.frame();
+    let at = |o: f64, u: f64| f.to_local(DVec3::new(0., -o, u));
+    let mut s = Sketch::new();
+    let p: Vec<_> = [at(0., 0.), at(0., 20.), at(8., 28.), at(20., 28.), at(8., 20.)].iter().map(|q| s.add_point(*q)).collect();
+    s.add_entity(EntityKind::Line { a: p[0], b: p[1] }, false);
+    let (a, b) = if (at(0., 20.) - at(8., 20.)).perp_dot(at(8., 28.) - at(8., 20.)) > 0. { (p[1], p[2]) } else { (p[2], p[1]) };
+    s.add_entity(EntityKind::Arc { center: p[4], start: a, end: b }, false);
+    s.add_entity(EntityKind::Line { a: p[2], b: p[3] }, false);
+    let d = mitered(s, &ROUND, 0., |_| {});
+    let o = out(&d);
+    assert_eq!(o.solid_count, 1);
+    let z = size(&o);
+    near(z.x, 140., 1e-3); near(z.z, 30., 1e-3);
+    let (lies, bent) = (exact(&flattened(&d)), exact(&d));
+    assert!(lies <= bent + 2. && lies > bent * 0.97, "{lies} {bent}");
+    let mut k = Kernel::new();
+    k.rebuild(&d, None);
+    let p = k.flat_pattern().unwrap();
+    assert_eq!(p.table.len(), 8);
+    assert!(p.table.iter().any(|b| (b.radius - 6.).abs() < 1e-6 || (b.radius - 8.).abs() < 1e-6));
+}
+
+#[test] fn miter_flange_round_a_notch() {
+    // An L: one corner turns in.
+    let mut d = Document::new("t");
+    let s = sk(&mut d, poly(&[v(0., 0.), v(100., 0.), v(100., 40.), v(50., 40.), v(50., 80.), v(0., 80.)], true));
+    x(&mut d, base(s));
+    let o = out(&d);
+    let edges: Vec<EdgeRef> = [(50., 0.), (100., 20.), (75., 40.), (50., 60.), (25., 80.), (0., 40.)].iter().map(|p| edge(&o, DVec3::new(p.0, p.1, 0.))).collect();
+    let s = d.add_feature(FeatureKind::Sketch { plane: PlaneRef::Std(StdPlane::Right), sketch: prof(&[(0., 0.), (0., 20.), (8., 20.)]) });
+    x(&mut d, Extra::MiterFlange { sketch: s, edges, radius: None, place: FlangePlace::MaterialInside, gap: 0.5, start: 0., end: 0., relief: true, how: Default::default() });
+    let o = out(&d);
+    assert_eq!(o.solid_count, 1);
+    let z = size(&o);
+    near(z.x, 116., 1e-3); near(z.y, 96., 1e-3);
+}
+
+#[test] fn miter_flange_says_what_is_wrong() {
+    let why = |line: Sketch, edit: &dyn Fn(&mut Extra)| Kernel::new().rebuild(&mitered(line, &ROUND, 0., edit), None).errors.into_values().next().unwrap_or_default();
+    assert!(why(prof(&[(0., 0.), (0., 3.)]), &|_| {}).contains("too short"));
+    assert!(why(prof(&[(0., 0.), (20., 0.)]), &|_| {}).contains("turn away"));
+    assert!(why(prof(&[(0., 0.), (0., 20.), (-40., 20.)]), &|_| {}).contains("meet before"));
+    assert!(why(prof(&[(0., 20.), (0., 40.)]), &|_| {}).contains("start at the first edge"));
+}

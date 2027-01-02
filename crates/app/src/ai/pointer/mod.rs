@@ -328,7 +328,7 @@ impl Pilot {
         if !on || self.cfg.speed == 0 || cad.home {
             return Some((reply, tool, args));
         }
-        let args = mcp::unquoted(&args);
+        let args = mcp::unquoted(&tool, &args);
         self.who = who;
         // What only looks is done at once; the pointer is there, and says so.
         let (name, inner) = match tool.as_str() {
@@ -1117,9 +1117,9 @@ impl Job {
     /// The command that is next, and its parameters.
     fn current(&self) -> Option<(String, Value)> {
         match &self.batch {
-            Some(b) => b.next().map(|(n, p)| (n.clone(), mcp::unquoted(p))),
+            Some(b) => b.next().map(|(n, p)| (n.clone(), mcp::unquoted(n, p))),
             None if matches!(self.phase, Phase::Begin | Phase::Going { .. }) => Some(match self.tool.as_str() {
-                "execute" => (self.args["command"].as_str().unwrap_or_default().to_string(), mcp::unquoted(&self.args["params"])),
+                "execute" => (self.args["command"].as_str().unwrap_or_default().to_string(), mcp::unquoted(self.args["command"].as_str().unwrap_or_default(), &self.args["params"])),
                 _ => (self.tool.clone(), self.args.clone()),
             }),
             None => None,

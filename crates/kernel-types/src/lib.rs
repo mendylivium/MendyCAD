@@ -186,6 +186,8 @@ pub struct BuildOutput {
     /// Reference points, and coordinate systems.
     pub points: HashMap<FeatureId, DVec3>,
     pub triads: HashMap<FeatureId, Frame>,
+    /// Connection points: where each is, and the one on the other side.
+    pub connects: HashMap<FeatureId, Vec<mendy_document::connect::Place>>,
     /// Structural members (weldments), for the cut list.
     pub members: Vec<weld::Member>,
     /// Time each feature took to build (ms), as last measured.

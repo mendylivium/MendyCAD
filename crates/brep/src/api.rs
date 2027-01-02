@@ -558,6 +558,10 @@ impl Solid {
         });
         if b.is_empty() { [DVec3::ZERO; 2] } else { [b.lo, b.hi] }
     }
+    /// The same: it is that of what is really there.
+    pub fn tight_box(&self) -> [DVec3; 2] {
+        self.bounding_box()
+    }
     pub fn colormap(&self) -> &HashMap<u64, Color> {
         &self.colors
     }

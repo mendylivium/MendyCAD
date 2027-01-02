@@ -15,7 +15,7 @@ use crate::sketch::{EntityKind, Sketch, angle_of};
 mod areas;
 pub use areas::{Areas, contours_cross, contours_cross_holes, region_at, selected_regions};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Seg {
     Line(DVec2, DVec2),
     /// Arc through three points (start, mid, end).
@@ -26,6 +26,16 @@ pub enum Seg {
 }
 
 impl Seg {
+    /// The same, moved.
+    pub fn moved(&self, by: DVec2) -> Seg {
+        match self {
+            Seg::Line(a, b) => Seg::Line(*a + by, *b + by),
+            Seg::Arc { start, mid, end, center } => Seg::Arc { start: *start + by, mid: *mid + by, end: *end + by, center: *center + by },
+            Seg::Circle { center, radius } => Seg::Circle { center: *center + by, radius: *radius },
+            Seg::Spline { pts, closed } => Seg::Spline { pts: pts.iter().map(|p| *p + by).collect(), closed: *closed },
+        }
+    }
+
     pub fn start(&self) -> DVec2 {
         match self {
             Seg::Line(a, _) => *a,
@@ -38,7 +48,7 @@ impl Seg {
 
 pub type Loop = Vec<Seg>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Region {
     pub outer: Loop,
     pub holes: Vec<Loop>,

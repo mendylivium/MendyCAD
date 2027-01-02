@@ -625,7 +625,7 @@ fn every_feature_has_its_button() {
     }
     for (kind, want) in [
         (json!({ "Sweep": { "profile": "Sketch1", "path": "Sketch2", "cut": true } }), "Swept Cut"),
-        (json!({ "Extra": { "EdgeFlange": { "edges": [0], "length": 10, "miter": 0.5 } } }), "Miter Flange"),
+        (json!({ "Extra": { "MiterFlange": { "sketch": "Sketch2", "edges": [0], "gap": 0.5 } } }), "Miter Flange"),
         (json!({ "Extra": { "Surf": { "op": "Knit" } } }), "Knit Surface"),
         (json!({ "Helix": { "sketch": "Sketch1", "pitch": 5, "revolutions": 5 } }), "Helix/ Spiral"),
     ] {

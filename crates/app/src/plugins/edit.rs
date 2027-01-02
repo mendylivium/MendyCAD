@@ -125,7 +125,7 @@ pub fn told(cad: &Cad, steps: usize) -> String {
 /// how many steps were made; on an error nothing is changed. `follows`: it
 /// belongs to the change the user just made, and is undone with it.
 pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &Value, follows: bool) -> Result<usize, String> {
-    let (steps, data) = check(cad, kernel, by, edit)?;
+    let (steps, data) = check(cad, kernel, by, edit, false)?;
     if cad.in_assembly() { in_assembly(cad, kernel, by, &steps, data, follows, None)? } else { in_part(cad, kernel, by, &steps, data)? }
     Ok(steps.len())
 }
@@ -136,7 +136,7 @@ pub fn apply(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &V
 pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &Value, want: &Want, follows: bool) -> Result<(u32, usize), String> {
     // While its PropertyManager is open, all of it is one step.
     let outside = cad.asm.as_mut().and_then(|a| a.outside.take());
-    let r = check(cad, kernel, by, edit).and_then(|(steps, data)| {
+    let r = check(cad, kernel, by, edit, true).and_then(|(steps, data)| {
         let data = data.unwrap_or(&Value::Null);
         let id = if cad.in_assembly() {
             let id = begin(cad, by, want)?;
@@ -158,7 +158,8 @@ pub fn apply_feature(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, 
 }
 
 /// Whether an answer may be made in what is in front: its steps and data.
-fn check<'v>(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &'v Value) -> Result<(Vec<Value>, Option<&'v Value>), String> {
+/// Only a feature may add a port, which goes with it.
+fn check<'v>(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &'v Value, feature: bool) -> Result<(Vec<Value>, Option<&'v Value>), String> {
     if !by.edits.fits(cad) {
         return Err(format!("It changes {}: open one in front, then run it again.", by.edits.what()));
     }
@@ -167,7 +168,7 @@ fn check<'v>(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, edit: &'
     }
     let steps = edit["steps"].as_array().cloned().unwrap_or_default();
     let asm = cad.in_assembly();
-    let may = |t: &str| if asm { ASSEMBLY_TOOLS.contains(&t) } else { allowed(t) };
+    let may = |t: &str| if asm { ASSEMBLY_TOOLS.contains(&t) } else { allowed(t) || feature && t == "add_port" };
     if let Some(at) = steps.iter().position(|s| !may(s["tool"].as_str().unwrap_or_default())) {
         return Err(format!("Step {} ({}): a plugin may not use this command {}. Nothing was changed.", at + 1, steps[at]["tool"].as_str().unwrap_or("no tool"), if asm { "in an assembly" } else { "in a part" }));
     }
@@ -409,7 +410,7 @@ fn feature_in_part(cad: &mut Cad, kernel: &mut mendy_kernel::Kernel, by: &By, st
         wrong = wrong.or(Some(format!("There is already a port {}.", p.name)));
     }
     if wrong.is_none() && made.is_empty() {
-        wrong = Some("It made nothing in this part.".into());
+        wrong = Some(if new_ports.is_empty() { "It made nothing in this part." } else { "It made nothing in this part for the port to go with." }.into());
     }
     cad.undo.truncate(undo);
     if let Some(why) = wrong {
@@ -713,7 +714,7 @@ pub fn ports_of(v: &Value) -> Result<Vec<Port>, String> {
         let at = vector(v, "at")?.ok_or_else(|| format!("port {name} needs at: [x, y, z]."))?;
         let d = vector(v, "direction")?.and_then(|d| d.try_normalize()).ok_or_else(|| format!("port {name} needs a direction, out of the part."))?;
         let word = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Ok(Port { name: name.into(), at: at.to_array(), direction: d.to_array(), size: word("size"), kind: word("kind"), depth: v["depth"].as_f64().unwrap_or(0.0).clamp(0.0, 1e6), feature: None })
+        Ok(Port { name: name.into(), at: at.to_array(), direction: d.to_array(), size: word("size"), kind: word("kind"), depth: v["depth"].as_f64().unwrap_or(0.0).clamp(0.0, 1e6), feature: None, from: None })
     };
     let list = v.as_array().ok_or("ports is a list.")?.iter().map(one).collect::<Result<Vec<_>, _>>()?;
     if let Some(p) = list.iter().enumerate().find(|(n, p)| list[..*n].iter().any(|q| q.name == p.name)) {
@@ -1249,5 +1250,23 @@ mod tests {
         assert_eq!(value(&cad, &f)["name"], "Block");
         assert!(resolve(&cad, &["body".into()], &json!([20, 15, 10])).unwrap_err().contains("takes body"));
         assert_eq!(resolve(&cad, &["plane".into()], &json!("Top Plane")).unwrap(), Sel::Plane(StdPlane::Top));
+    }
+
+    /// A feature brings its port, which moves when it is made again.
+    #[test]
+    fn a_feature_brings_its_port() {
+        let mut cad = Cad { home: false, ..Cad::default() };
+        let mut k = mendy_kernel::Kernel::new();
+        let by = By::new("Nozzles", Path::new("/"), Edits { part: true, assembly: false });
+        let inputs = serde_json::Map::new();
+        let steps = |h: f64| json!({"steps": [
+            {"tool": "cylinder", "args": {"base": [0, 0, 0], "diameter": 60, "height": h}},
+            {"tool": "add_port", "args": {"name": "A", "at": [0, 0, h], "direction": [0, 0, 1], "size": "d63", "kind": "socket", "depth": 38}}]});
+        let (id, _) = apply_feature(&mut cad, &mut k, &by, &steps(160.0), &Want { id: None, command: "port", base: "Port", inputs: &inputs }, false).unwrap();
+        assert!(cad.doc.ports.len() == 1 && cad.doc.ports[0].feature == Some(id) && cad.doc.ports[0].at[2] == 160.0);
+        apply_feature(&mut cad, &mut k, &by, &steps(200.0), &Want { id: Some(id), command: "port", base: "Port", inputs: &inputs }, false).unwrap();
+        assert!(cad.doc.ports.len() == 1 && cad.doc.ports[0].at[2] == 200.0);
+        // Elsewhere it is set_ports.
+        assert!(apply(&mut cad, &mut k, &by, &steps(10.0), false).unwrap_err().starts_with("Step 2 (add_port)"));
     }
 }

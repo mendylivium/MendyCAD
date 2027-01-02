@@ -42,12 +42,16 @@ pub struct Port {
     /// Like "flanged" or "butt weld".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub kind: String,
-    /// How far what connects goes in, mm.
+    /// How far what connects goes in, mm. Of a flange: how thick it is, 0
+    /// for as thick as they are in its size.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub depth: f64,
     /// The plugin feature that made it, and goes with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature: Option<u32>,
+    /// The Connection Point it is of, which says where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::FeatureId>,
 }
 
 fn is_zero(x: &f64) -> bool {

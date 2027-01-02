@@ -198,6 +198,9 @@ void shape_inertia_tensor(const TopoDS_Solid& shape,
     double& m10, double& m11, double& m12,
     double& m20, double& m21, double& m22);
 bool shape_contains_point(const TopoDS_Solid& shape, double x, double y, double z);
+void shape_tight_box(const TopoDS_Solid& shape,
+    double& xmin, double& ymin, double& zmin,
+    double& xmax, double& ymax, double& zmax);
 void shape_bounding_box(const TopoDS_Solid& shape,
     double& xmin, double& ymin, double& zmin,
     double& xmax, double& ymax, double& zmax);

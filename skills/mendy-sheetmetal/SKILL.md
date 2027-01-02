@@ -27,7 +27,11 @@ All are made with `add_feature`. `describe_command {"commands": ["feature:EdgeFl
   - `radius: null` takes the sheet's. `angle_deg: 180` makes a hem.
   - `place`: `MaterialInside` (its outside where the edge was, so the outer size stays), `MaterialOutside`, `BendOutside`.
   - `start`, `end`: set the flange back from the ends of the edge. `miter`: neighbouring flanges meet along a miter, this far apart. `relief: true` cuts reliefs beside a bend shorter than its edge.
-- **Miter flange** (`MiterFlange`): one profile carried along several connected edges.
+- **Miter flange** (`MiterFlange`): a profile of lines and arcs carried along edges that meet, mitered at the corners:
+  `{"Extra": {"MiterFlange": {"sketch": "Lip profile", "edges": [[x, y, z], [x, y, z]], "radius": null, "place": "MaterialInside", "gap": 0.5, "start": 0, "end": 0, "relief": true}}}`
+  - Draw the profile on a plane square to the first edge, from the corner of the sheet. Sharp corners get the bend radius, arcs keep their own.
+  - The line is the face of the sheet it begins on: from the lower edge going up it is the outside of the wall, so its length is the full height.
+  - `start` and `end` keep the two ends of the run free, not the mitered corners.
 - **Swept flange** (`SweptFlange`): an open profile of lines carried along straight edges, a bend at each corner.
 - **Sketched bend** (`SketchedBend`): a bend along a line drawn on a flat face.
 - **Jog** (`Jog`): two bends that set part of the sheet off by `offset`.

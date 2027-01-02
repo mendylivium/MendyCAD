@@ -452,6 +452,7 @@ pub fn cancel_pm(cad: &mut Cad) {
     cad.pm_ok_pending = None;
     cad.preview_tool = None;
     cad.preview_lines.clear();
+    cad.preview_connect.clear();
     cad.needs_rebuild = true;
     cad.set_status("");
     // Back into the sketch the command was started from.
@@ -537,6 +538,7 @@ pub fn commit_pm(cad: &mut Cad) {
     cad.pm_from_sketch = None;
     cad.preview_tool = None;
     cad.preview_lines.clear();
+    cad.preview_connect.clear();
     cad.selection.clear();
     cad.needs_rebuild = true;
     cad.set_status("");
@@ -1254,6 +1256,7 @@ fn nothing_picked(cad: &mut Cad) -> bool {
     if waits {
         cad.preview_tool = None;
         cad.preview_lines.clear();
+        cad.preview_connect.clear();
         cad.split_pieces.clear();
         cad.split_edges.clear();
         cad.flex_reach = None;
@@ -1814,6 +1817,7 @@ pub fn apply_preview(cad: &mut Cad, o: PreviewOut) {
     cad.flex_reach = if flexing { full.flexed.get(&id).copied().or(cad.flex_reach) } else { None };
     cad.preview_tool = tool;
     cad.preview_lines = lines;
+    cad.preview_connect = full.connects.get(&id).cloned().unwrap_or_default();
     cad.split_pieces = full.split.get(&id).cloned().unwrap_or_default();
     cad.split_edges = split_edges;
     cad.preview_version += 1;
@@ -1980,6 +1984,7 @@ pub fn rebuild(cad: &mut Cad, kernel: &mut Kernel) {
         }
     }
     cad.doc.note_split(&out.split);
+    cad.doc.note_ports(&out.connects);
     cad.lost = kernel.lost_entities().clone();
     cad.out = out;
     let lines = shown_lines(cad);

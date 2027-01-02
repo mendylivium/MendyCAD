@@ -293,6 +293,7 @@ pub fn ui_system(
     crate::equations_ui::equations_window(&ctx, &mut cad);
     crate::config_ui::windows(&ctx, &mut cad);
     crate::weld_ui::window(&ctx, &mut cad);
+    crate::weld_profiles::window(&ctx, &mut cad);
     if !cad.in_drawing && !cad.home {
         crate::select::window(&ctx, &mut cad, vi.viewport);
         crate::picture_ui::window(&ctx, &mut cad);
@@ -563,6 +564,7 @@ fn menu_bar(ui: &mut egui::Ui, cad: &mut Cad, kernel: &KernelRes, bar: &mut Titl
                         cmd_item(ui, cad, "Axis...", CadCmd::Extra(mendy_document::extra::ExtraKind::Axis));
                         cmd_item(ui, cad, "Coordinate System...", CadCmd::Extra(mendy_document::extra::ExtraKind::CoordSys));
                         cmd_item(ui, cad, "Point...", CadCmd::Extra(mendy_document::extra::ExtraKind::RefPoint));
+                        cmd_item(ui, cad, "Connection Point...", CadCmd::Extra(mendy_document::extra::ExtraKind::ConnectPoint));
                     });
                     ui.separator();
                     cmd_item(ui, cad, "Part...", CadCmd::Extra(mendy_document::extra::ExtraKind::InsertPart));
@@ -893,7 +895,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "flex", on, big, &[(Icon::Flex, "Flex", Act::Cmd(C::Extra(X::Flex)), "Bends, twists, tapers or stretches bodies."), (Icon::Deform, "Deform", Act::Cmd(C::Extra(X::Deform)), "Pushes bodies at a point, or carries curves onto others, smoothly around them."), (Icon::Freeform, "Freeform", Act::Cmd(C::Extra(X::Surf(mendy_document::extra::SurfOp::Freeform))), "Pushes a face out, or in, at points of it; its edges stay.")]);
             flyout(ui, cad, "bodies", on, big, &[(Icon::Split, "Split", Act::Cmd(C::Split), "Divides a body using a chain of lines, a closed sketch, a plane or a planar face."), (Icon::CopyBody, "Move/Copy\nBody", Act::Cmd(C::CopyBody), "Moves bodies, or makes separate copies of them."), (Icon::Combine, "Combine", Act::Cmd(C::Extra(X::Combine)), "Adds, subtracts or intersects bodies."), (Icon::DeleteBody, "Delete/Keep\nBody", Act::Cmd(C::Extra(X::DeleteBody)), "Deletes bodies."), (Icon::Scale, "Scale", Act::Cmd(C::Extra(X::Scale)), "Scales bodies."), (Icon::Badged(&Icon::Combine, Badge::Mid), "Intersect", Act::Cmd(C::Extra(X::Intersect)), "Divides bodies, surfaces and planes into regions and keeps the ones you want."), (Icon::Badged(&Icon::Combine, Badge::Minus), "Cavity", Act::Cmd(C::Extra(X::Cavity)), "Takes design bodies, grown for shrinkage, out of a mold body.")]);
             ui.separator();
-            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Plane", Act::Cmd(C::Extra(X::PlaneThrough)), "Creates a reference plane from up to three planes, faces, edges, sketch lines or points: offset, parallel, perpendicular, at an angle, tangent or halfway."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin.")]);
+            flyout(ui, cad, "ref", on, big, &[(Icon::Plane, "Plane", Act::Cmd(C::Extra(X::PlaneThrough)), "Creates a reference plane from up to three planes, faces, edges, sketch lines or points: offset, parallel, perpendicular, at an angle, tangent or halfway."), (Icon::Axis, "Axis", Act::Cmd(C::Extra(X::Axis)), "An axis along an edge, a cylinder, or where two planes cross."), (Icon::CoordSys, "Coordinate\nSystem", Act::Cmd(C::Extra(X::CoordSys)), "A coordinate system: an origin and the directions of X and Z."), (Icon::RefPoint, "Point", Act::Cmd(C::Extra(X::RefPoint)), "A reference point at a vertex, the middle of an edge, the center of a face, or the origin."), (Icon::ConnectPoint, "Connection\nPoint", Act::Cmd(C::Extra(X::ConnectPoint)), "Where pipes, wires and other parts connect to this part: a pipe end, a socket, a thread, a flange or a saddle.")]);
             flyout(ui, cad, "curve", on, big, &[(Icon::Helix, "Helix/\nSpiral", Act::Cmd(C::Helix), "Creates a helix on a sketched circle, to sweep along."), (Icon::Badged(&Icon::Helix, Badge::Plus), "Tapered Helix\n/ Spiral", Act::Cmd(C::Extra(X::TaperHelix)), "A helix that widens, or a flat spiral."), (Icon::Curve, "Curve Through\nXYZ Points", Act::Cmd(C::Extra(X::Curve)), "A smooth curve through typed or imported points."), (Icon::Badged(&Icon::Curve, Badge::Text("P")), "Curve Through\nReference Points", Act::Cmd(C::Extra(X::CurveRefs)), "A smooth curve through sketch points and vertices."), (Icon::Badged(&Icon::Curve, Badge::Plus), "Composite\nCurve", Act::Cmd(C::Extra(X::Composite)), "Joins sketches, curves and edges into one curve."), (Icon::SplitLine, "Split Line", Act::Cmd(C::Extra(X::SplitLine)), "Projects a sketch onto faces, dividing them in two."), (Icon::Badged(&Icon::Curve, Badge::Down), "Projected\nCurve", Act::Cmd(C::Extra(X::ProjectedCurve)), "A sketch carried onto faces, as a curve in space to sweep along.")]);
             let _ = in_sketch;
         }
@@ -988,7 +990,7 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             flyout(ui, cad, "loftedbend", on, big, &[(Icon::LoftedBend, "Lofted\nBend", Act::Cmd(CadCmd::Extra(X::LoftedBend)), "A hood or a transition: a sheet from one closed outline to another.")]);
             flyout(ui, cad, "convertsheet", on, big, &[(Icon::ConvertSheet, "Convert to\nSheet Metal", Act::Cmd(CadCmd::Extra(X::ConvertSheet)), "Makes sheet metal of a solid with thin flat walls (a shelled box): sharp corners become bends (Insert Bends), the others are ripped.")]);
             flyout(ui, cad, "flange", on, big, &[(Icon::EdgeFlange, "Edge\nFlange", Act::Cmd(CadCmd::Extra(X::EdgeFlange)), "Adds flanges along edges of the sheet. At 180 degrees it is a hem."), (Icon::Badged(&Icon::EdgeFlange, Badge::Text("H")), "Hem", Act::Cmd(CadCmd::Extra(X::Hem)), "Folds an edge of the sheet back on itself, closed or open.")]);
-            flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Flanges along edges that meet, closed at the corners.")]);
+            flyout(ui, cad, "miter", on, big, &[(Icon::MiterFlange, "Miter\nFlange", Act::Cmd(CadCmd::Extra(X::MiterFlange)), "Carries a profile of lines and arcs along edges of the sheet, mitered where the edges meet. Click an edge to draw the profile.")]);
             flyout(ui, cad, "sweptflange", on, big, &[(Icon::SweptFlange, "Swept\nFlange", Act::Cmd(CadCmd::Extra(X::SweptFlange)), "Carries an open profile of lines along edges of the sheet: a flange for each line, a bend at each corner.")]);
             flyout(ui, cad, "bend", on, big, &[(Icon::SketchedBend, "Sketched\nBend", Act::Cmd(CadCmd::Extra(X::SketchedBend)), "Bends the sheet along a line drawn on it.")]);
             flyout(ui, cad, "jog", on, big, &[(Icon::Jog, "Jog", Act::Cmd(CadCmd::Extra(X::Jog)), "Sets a part of the sheet off by a distance, with two bends.")]);
@@ -1025,6 +1027,11 @@ fn ribbon_tab_own(ui: &mut egui::Ui, cad: &mut Cad, tab: CmTab) {
             ui.separator();
             if icon_button(ui, Icon::Table, big, Some("Cut\nList"), cad.cut_list_open, true, "The members, grouped by profile and length, with how many of each.").clicked() {
                 cad.cut_list_open = !cad.cut_list_open;
+            }
+            if icon_button(ui, Icon::Badged(&Icon::Member, Badge::Text("+")), big, Some("Save\nProfile"), cad.weld_profile.is_some(), !in_sketch, "Saves a closed sketch as a profile of your own for Structural Member.").clicked() {
+                if cad.weld_profile.take().is_none() {
+                    crate::weld_profiles::open(cad, None);
+                }
             }
         }
         CmTab::Simulation => crate::sim::ribbon(ui, cad, big),
@@ -1390,6 +1397,9 @@ fn hint(cad: &Cad) -> String {
     if cad.home {
         return "Create a new part (Ctrl+N) or open one (Ctrl+O).".into();
     }
+    if crate::extra_ui::begins_at_edge(cad) {
+        return "Miter Flange: click a straight edge of the sheet, near the end to draw the profile at.".into();
+    }
     if let Some(pm) = &cad.pm {
         return format!("{}: set the parameters and click OK.", pm.cmd.title());
     }
@@ -1562,6 +1572,7 @@ fn extra_icon(k: mendy_document::extra::ExtraKind) -> Icon {
         X::SplitLine => Icon::SplitLine,
         X::ProjectedCurve => Icon::Curve,
         X::RefPoint => Icon::RefPoint,
+        X::ConnectPoint => Icon::ConnectPoint,
         X::CoordSys => Icon::CoordSys,
         X::Member => Icon::Member,
         X::TrimExtend => Icon::TrimMember,
@@ -6118,10 +6129,18 @@ fn confirmation_corner(ctx: &egui::Context, vp: ERect, cad: &mut Cad) {
         // Edit Component in SolidWorks.
         let back = cad.asm.as_ref().and_then(|a| a.way_back().map(String::from));
         if let Some(back) = back.filter(|_| !cad.in_drawing && !cad.home) {
-            egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - 44.0, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
-                if icon_button(ui, Icon::Assembly, 30.0, None, true, true, &format!("Return to {back} (exit Edit Part)")).clicked() {
-                    crate::assembly::back(cad);
-                }
+            // Once something was done to it, a way back without that.
+            let cross = !cad.undo.is_empty() || cad.asm.as_ref().is_some_and(|a| a.editing.is_none() && a.can_undo());
+            egui::Area::new("confirm".into()).fixed_pos(pos2(vp.right() - if cross { 80.0 } else { 44.0 }, vp.top() + 6.0)).order(egui::Order::Background).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if icon_button(ui, Icon::Assembly, 30.0, None, true, true, &format!("Return to {back} (exit Edit Part)")).clicked() {
+                        crate::assembly::leave(cad, false);
+                    }
+                    if cross && icon_button(ui, Icon::Cross, 30.0, None, false, true, &format!("Return to {back} without the changes")).clicked() {
+                        crate::assembly::leave(cad, true);
+                    }
+                });
             });
         }
         return;
@@ -6781,6 +6800,9 @@ fn context_menu(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
                     }
                     if free && is_sketch && item(ui, "Edit Sketch Plane") {
                         commands::start_replane(cad, id);
+                    }
+                    if free && is_sketch && item(ui, "Save as Weldment Profile...") {
+                        crate::weld_profiles::open(cad, Some(id));
                     }
                     if free && !is_sketch && item(ui, "Edit Feature") {
                         commands::edit_feature(cad, id);

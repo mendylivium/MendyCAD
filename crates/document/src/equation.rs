@@ -871,6 +871,10 @@ impl Document {
     pub fn rename_feature(&mut self, id: FeatureId, new: &str) {
         let Some(f) = self.get_mut(id) else { return };
         let old = std::mem::replace(&mut f.name, new.to_string());
+        // (A port has the name of its Connection Point, or that and a number.)
+        for p in self.ports.iter_mut().filter(|p| p.from == Some(id)) {
+            p.name = p.name.strip_prefix(old.as_str()).map(|more| format!("{new}{more}")).unwrap_or(std::mem::take(&mut p.name));
+        }
         let fix = |s: &mut String| *s = replace_feature_name(s, &old, new);
         self.suppress.iter_mut().for_each(|l| fix(&mut l.expr));
         self.globals.iter_mut().for_each(|g| fix(&mut g.source));

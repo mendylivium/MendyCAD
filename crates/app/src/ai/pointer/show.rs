@@ -666,7 +666,7 @@ fn divided(c: &[(Vec3, Vec3); 3], o: DVec3, out: DVec3, near: f64) -> Vec<(bool,
 /// would see both. So the sheet is shown as it is now, and what is new comes
 /// out of it, round the bend and on to its end.
 fn bending(cad: &Cad, before: &Before, kind: &FeatureKind, faces: &[usize]) -> Option<(Wave, Old)> {
-    let FeatureKind::Extra(Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Hem { .. } | Extra::SweptFlange { .. }) = kind else { return None };
+    let FeatureKind::Extra(Extra::EdgeFlange { .. } | Extra::SketchedBend { .. } | Extra::Jog { .. } | Extra::Hem { .. } | Extra::SweptFlange { .. } | Extra::MiterFlange { .. }) = kind else { return None };
     let was = &before.mesh.as_ref()?.mesh;
     let m = &cad.out.mesh;
     let n = m.tri_face.len();

@@ -1493,6 +1493,35 @@ impl Document {
         }
     }
 
+    /// The ports of the Connection Points, where they were just built. Those
+    /// of one that was not (behind the rollback bar, or lost) stay as they are.
+    pub fn note_ports(&mut self, places: &HashMap<FeatureId, Vec<crate::connect::Place>>) {
+        use crate::plugin::Port;
+        let same = |a: &Port, b: &Port| {
+            let near = |x: [f64; 3], y: [f64; 3]| DVec3::from(x).distance(DVec3::from(y)) < 1e-6;
+            near(a.at, b.at) && near(a.direction, b.direction) && Port { at: b.at, direction: b.direction, ..a.clone() } == *b
+        };
+        let mut all: Vec<Port> = self.ports.iter().filter(|p| p.from.is_none()).cloned().collect();
+        for f in self.features.iter().filter(|f| !f.suppressed) {
+            let FeatureKind::Extra(crate::extra::Extra::ConnectPoint(c)) = &f.kind else { continue };
+            let old = self.ports.iter().filter(|p| p.from == Some(f.id));
+            let Some(places) = places.get(&f.id) else {
+                all.extend(old.cloned());
+                continue;
+            };
+            let depth = if c.kind.deep() || c.kind == crate::connect::ConnectKind::Flange { c.depth.max(0.0) } else { 0.0 };
+            for (n, p) in places.iter().enumerate() {
+                let name = if n == 0 { f.name.clone() } else { format!("{} {}", f.name, n + 1) };
+                let port = Port { name, at: p.at.to_array(), direction: p.out.to_array(), size: c.size.trim().into(), kind: c.kind.name().into(), depth, feature: None, from: Some(f.id) };
+                // (Not for the last digits of a number.)
+                all.push(old.clone().find(|o| same(o, &port)).cloned().unwrap_or(port));
+            }
+        }
+        if all != self.ports {
+            self.ports = all;
+        }
+    }
+
     /// What the tree shows under these features, used by nothing else: the
     /// sketches and curves that go along when they are moved.
     fn with_absorbed(&self, ids: &[FeatureId]) -> Vec<FeatureId> {

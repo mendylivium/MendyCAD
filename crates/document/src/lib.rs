@@ -3,6 +3,7 @@
 pub mod art;
 pub mod assembly;
 pub mod config;
+pub mod connect;
 pub mod define;
 pub mod document;
 pub mod drawing;

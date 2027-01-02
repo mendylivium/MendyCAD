@@ -81,7 +81,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "circular_pattern", about: "Repeat features around an axis.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"axis":{"description":"\"x\", \"y\", \"z\" (through the origin), {\"edge\": [x, y, z] on it, or index} or {\"face\": a point on a cylinder, or its index}"},"count":{"type":"integer"},"angle_deg":{"type":"number","description":"Total angle, 360 if left out"},"skip":{"type":"array","items":{"type":"integer"},"description":"Instances to leave out, numbered from 1 (the original)"}}"#, need: &["features", "axis", "count"], reads: false },
     Tool { name: "mirror", about: "Mirror features on a plane; without features, the whole body.", args: r#"{"features":{"type":"array","items":{"type":"string"}},"plane":{"description":"As in create_sketch"}}"#, need: &["plane"], reads: false },
     Tool { name: "reference_plane", about: "A plane at a distance from another plane or face.", args: r#"{"base":{"description":"As the plane in create_sketch"},"offset":{"type":"number"},"flip":{"type":"boolean"}}"#, need: &["base", "offset"], reads: false },
-    Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, SweptFlange, ClosedCorner, SheetGusset, ConvertSheet, FlatPattern), Dome, TabSlot, Thicken, Flex, Deform, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]; at: [[x,y,z] or null], one for each bump, a point on the face used instead of its percents), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[\"Nose\",\"Mid\",\"Tail\"],\"cut\":false,\"ruled\":false,\"more\":{\"guides\":[\"Side line\"],\"start\":{\"kind\":\"NormalToProfile\",\"length\":1}}}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
+    Tool { name: "add_feature", about: "Any other feature, by its parameters as get_feature shows them for one of its kind: sweep, loft, helix, split, thread, wrap, combine, sheet metal (SheetBase, EdgeFlange, SketchedBend, Jog, Form, LoftedBend, SweptFlange, MiterFlange, ClosedCorner, SheetGusset, ConvertSheet, FlatPattern), Dome, TabSlot, Thicken, Flex, Deform, and surfaces: {\"Surf\":{\"op\":...}} with op Revolve, Sweep, Loft, Boundary, Fill, Planar, Offset, Ruled, Knit, Extend, Trim, Untrim, MidSurface, ReplaceFace, CutWith, ThickenCut or Freeform (bumps: [[along %, across %, height, radius]]; at: [[x,y,z] or null], one for each bump, a point on the face used instead of its percents), and what it refers to in sketches, sketches2 (path, second direction), edges, faces, bodies, tools, plane; value, flip, option, mode, merge. A Form with shape Own takes the path of a .mendy part. Flex: {\"kind\":\"Twisting\",\"angle_deg\":90,\"hold\":\"First\"}... For example {\"Loft\":{\"sketches\":[\"Nose\",\"Mid\",\"Tail\"],\"cut\":false,\"ruled\":false,\"more\":{\"guides\":[\"Side line\"],\"start\":{\"kind\":\"NormalToProfile\",\"length\":1}}}}. Other features are given by their id.", args: r#"{"kind":{"type":"object"}}"#, need: &["kind"], reads: false },
     Tool { name: "edit_feature", about: "Change parameters of a feature: what is given replaces what get_feature shows, the rest stays.", args: r#"{"name":{"type":"string"},"changes":{"type":"object","description":"For example {\"Extrude\":{\"params\":{\"depth\":25}}}"}}"#, need: &["name", "changes"], reads: false },
     Tool { name: "list_equations", about: "The equations of the part (its Equations table): global variables with their expressions and values, the dimensions driven by an equation, and the equations that suppress features, with any errors.", args: NONE, need: &[], reads: true },
     Tool { name: "set_equations", about: "Add, change or remove global variables, and drive dimensions by equations, so the user can change the design from the Equations table. An expression uses numbers, + - * / ^, functions (sin, cos, sqrt, abs, min, max, round, iif...), other variables and dimensions in double quotes, like \"width\" / 2 or \"D1@Sketch1\" + 5. Lengths in mm, angles in degrees. Give dimensions of features too: D2@Boss-Extrude1.", args: r#"{"globals":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":"string","description":"Expression or number"},"text":{"type":"boolean","description":"A text variable (for text in sketches): value is a template"},"comment":{"type":"string"}},"required":["name","value"]}},"remove":{"type":"array","items":{"type":"string"},"description":"Global variables to delete"},"dimensions":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"Like D1@Sketch1"},"equation":{"type":"string","description":"Like \"width\" / 2; empty: the dimension is no longer driven"}},"required":["name","equation"]}}}"#, need: &[], reads: false },
@@ -214,7 +214,7 @@ fn list_commands(a: Args) -> Value {
 /// The kinds of features beyond the plain ones.
 pub fn extra_kinds() -> Vec<mendy_document::extra::ExtraKind> {
     use mendy_document::extra::{ExtraKind as K, SurfOp};
-    let mut all = vec![K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::SheetGusset, K::Unfold, K::Fold, K::ConvertSheet];
+    let mut all = vec![K::Combine, K::DeleteBody, K::Scale, K::Rib, K::Thread, K::SketchPattern, K::CurvePattern, K::Axis, K::PlaneAngle, K::PlaneMid, K::PlaneNormal, K::Curve, K::TaperHelix, K::FillPattern, K::Wrap, K::Indent, K::Thicken, K::SheetBase, K::EdgeFlange, K::SketchedBend, K::MiterFlange, K::Jog, K::Form, K::LoftedBend, K::FlatPattern, K::Flex, K::Deform, K::SurfaceExtrude, K::DeleteFace, K::Draft, K::SplitLine, K::RefPoint, K::ConnectPoint, K::PlaneThrough, K::CoordSys, K::Member, K::TrimExtend, K::Gusset, K::EndCap, K::Sketch3d, K::MountingBoss, K::SnapHook, K::Vent, K::LipGroove, K::MoveFace, K::ProjectedCurve, K::Dome, K::TabSlot, K::SweptFlange, K::ClosedCorner, K::SheetGusset, K::Unfold, K::Fold, K::ConvertSheet];
     all.extend(SurfOp::ALL.map(K::Surf));
     all
 }
@@ -263,7 +263,7 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::SheetBase => "Sheet metal: base flange or tab from a sketch.",
             K::EdgeFlange => "Sheet metal: flanges or hems along edges.",
             K::SketchedBend => "Sheet metal: a bend along a sketch line.",
-            K::MiterFlange => "Sheet metal: flanges along edges that meet in a miter.",
+            K::MiterFlange => "Sheet metal: a profile of lines and arcs (an open sketch on a plane square to the first edge, starting at that edge) along straight edges of the sheet, mitered where the edges meet. The line is the face of the sheet it begins on. gap (between the miters), radius (null: the sheet's; an arc of the profile has its own), place MaterialInside|MaterialOutside|BendOutside, start and end (kept free where a run of edges begins and ends), relief.",
             K::Jog => "Sheet metal: two bends that offset part of the sheet.",
             K::Form => "Sheet metal: louvers (Louver, DomedLouver), dimples, beads or a forming tool part pressed in.",
             K::LoftedBend => "Sheet metal: a sheet from one outline to another.",
@@ -277,8 +277,9 @@ fn catalog() -> Vec<(String, &'static str, FeatureKind)> {
             K::Draft => "Draft: taper faces by angle_deg about the neutral plane (\"front\", a plane's name, or {\"face\": [x,y,z]}), for molding; faces are points on them.",
             K::SplitLine => "Split Line: divide faces where a sketch, projected along its normal, crosses them (faces: points; none = all it crosses).",
             K::RefPoint => "A reference point: at {\"At\": [x,y,z]}, \"Origin\", or {\"Feature\": id}; plus offset [x,y,z].",
+            K::ConnectPoint => "Connection Point: where something else connects to the part (pipes, wires, library parts), as a port that follows the model; use it rather than set_ports. at {\"Edge\": [x,y,z]} (a round edge, as the mouth of a nozzle) or {\"Face\": [x,y,z]} (a socket's cylinder, or the flat face of a flange). kind pipe|socket|thread|flange|saddle. size as \"DN50\", \"d63\" or \"G 1/2\", depth how far it goes in (of a flange: its thickness, 0 as usual): left out, both are proposed from the model. flip: the other way; both: the same on the other side too. Its feature name is the name of the port.",
             K::PlaneThrough => "A plane from one to three refs: {\"Point\":{\"At\":[x,y,z]}} (or {\"Point\":{\"Sketch\":[\"Sketch1\", point]}}), {\"Edge\":[x,y,z]}, {\"Plane\":\"front\"}, {\"Line\":{\"Sketch\":[\"Sketch1\", entity]}}, {\"Round\":[x,y,z]} (a cylinder), {\"Curve\":\"Sketch1\"} (at its end). rels, one per ref: null (chosen to suit the others) or \"Parallel\", \"Perpendicular\", \"Coincident\", \"Angle\" (angle_deg), \"Distance\" (offset), \"Mid\", \"Tangent\". A line and a point on it: square to the line there. other: the other of two solutions.",
-            K::Member => "Weldments: structural members along every line of the sketches (frames, racks, tables): profile {\"shape\": \"SquareTube\"|\"RectTube\"|\"Pipe\"|\"Angle\"|\"Channel\"|\"Beam\"|\"FlatBar\"|\"RoundBar\", \"size\": \"40 x 40 x 3\" (or \"IPE 100\", \"UPN 80\", \"48.3 x 3.2\"), \"standard\": left out for ISO, or AnsiInch (\"2 x 2 x 1/4\", \"C4 x 5.4\", \"W8 x 31\", \"2 SCH 40\"), As, Bsi, Cisc, Din (adds HEA/HEB), Gb, Is, Jis, Ks, each with its own sizes}, corner Miter|Butt|None. A body each.",
+            K::Member => "Weldments: structural members along every line of the sketches (frames, racks, tables): profile {\"shape\": \"SquareTube\"|\"RectTube\"|\"Pipe\"|\"Angle\"|\"Channel\"|\"Beam\"|\"FlatBar\"|\"RoundBar\", \"size\": \"40 x 40 x 3\" (or \"IPE 100\", \"UPN 80\", \"48.3 x 3.2\"), \"standard\": left out for ISO, or AnsiInch (\"2 x 2 x 1/4\", \"C4 x 5.4\", \"W8 x 31\", \"2 SCH 40\"), As, Bsi, Cisc, Din (adds HEA/HEB), Gb, Is, Jis, Ks, each with its own sizes}, corner Miter|Butt|None. A body each. A section of one's own instead: profile {\"sketch\": a sketch with one closed outline, holes are fine, \"type\": \"T-slot\", \"size\": \"40 x 40\", \"centered\": true for the member's line through its middle, else through the sketch origin}, or {\"saved\": name} of one the user saved.",
             K::TrimExtend => "Weldments: members (bodies) cut back to a plane or flat face (boundary), or run on to it; or how.tools (bodies) to fit round. how.corner \"Miter\"|\"Butt1\"|\"Butt2\" with one body in bodies and one in how.tools joins two members at a corner, how.gap apart.",
             K::Gusset => "Weldments: a triangular plate between two flat faces that meet (faces: [point, point]), d1, d2, thickness. how.tabs {count (each side), length, height (0: the wall's thickness), clearance, through}: tabs on the gusset and slots cut for them in the bodies it stands on.",
             K::EndCap => "Weldments: a plate on the open end of a tube (face: a point on the end face), thickness, inset, inward.",
@@ -841,9 +842,9 @@ pub fn call(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<V
                 return Err("Ports belong to parts: open the part.".into());
             }
             let new = crate::plugins::edit::ports_of(&a["ports"])?;
-            let keep: Vec<_> = cad.doc.ports.iter().filter(|p| p.feature.is_some()).cloned().collect();
+            let keep: Vec<_> = cad.doc.ports.iter().filter(|p| p.feature.is_some() || p.from.is_some()).cloned().collect();
             if let Some(p) = new.iter().find(|p| keep.iter().any(|q| q.name == p.name)) {
-                return Err(format!("{} is a port a plugin's feature made: change it there.", p.name));
+                return Err(format!("{} is a port that a feature made: change it there.", p.name));
             }
             cad.checkpoint();
             cad.doc.ports = keep.into_iter().chain(new).collect();
@@ -1341,6 +1342,20 @@ fn features(cad: &Cad, a: Args) -> Result<Vec<FeatureId>> {
 /// In the parameters of add_feature: indexes of faces, edges and bodies, and
 /// names of sketches, features and planes, as the document holds them.
 fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
+    // A profile of a structural member drawn in a sketch, or a saved one.
+    if key == "profile" && v.is_object() && v["own"].is_null() {
+        if let Some(name) = v["saved"].as_str() {
+            *v = json!(crate::weld_profiles::find(name)?);
+            return Ok(());
+        }
+        if let Some(s) = v["sketch"].as_str() {
+            let f = by_name(cad, s)?;
+            let k = cad.doc.sketch(f.id).ok_or_else(|| format!("{s} is not a sketch."))?;
+            let word = |k: &str, or: &str| v[k].as_str().unwrap_or(or).to_string();
+            *v = json!(mendy_document::weld::Profile::drawn(k, &word("folder", "My Profiles"), &word("type", "Profile"), &word("size", s), v["centered"].as_bool().unwrap_or(false))?);
+            return Ok(());
+        }
+    }
     let one = |cad: &Cad, key: &str, x: &Value| -> Result<Option<Value>> {
         let id = |x: &Value| by_name(cad, x.as_str().unwrap_or_default()).map(|f| json!(f.id));
         let body = |x: &Value| {
@@ -1360,6 +1375,7 @@ fn resolve_refs(cad: &Cad, v: &mut Value, key: &str) -> Result<()> {
             "x" | "z" if super::pick::point(x).is_some() => Some(json!({ "Edge": edge_at(cad, x)? })),
             // Plane Through: {"Edge": [x, y, z]} is an edge at that point.
             "Edge" if super::pick::point(x).is_some() => Some(json!(edge_at(cad, x)?)),
+            "Face" if super::pick::point(x).is_some() => Some(json!(face_at(cad, x)?)),
             "Round" if super::pick::point(x).is_some() => Some(json!(face_at(cad, x)?)),
             _ => None,
         })
@@ -2722,6 +2738,10 @@ fn build(cad: &mut Cad, kernel: &mut Kernel, tool: &str, a: Args) -> Result<Valu
                     doc.counters.clear();
                     *part = std::sync::Arc::new(doc);
                 }
+            }
+            if let FeatureKind::Extra(mendy_document::extra::Extra::ConnectPoint(c)) = &mut kind {
+                let given = &a["kind"]["Extra"]["ConnectPoint"];
+                crate::connect_ui::suggest(cad, c, given["kind"].is_null(), given["size"].is_null(), given["depth"].is_null());
             }
             kind
         }

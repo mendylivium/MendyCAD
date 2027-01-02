@@ -967,6 +967,7 @@ pub fn draw_scene(cad: Res<Cad>, vi: Res<ViewInfo>, mut rims: Local<crate::looks
             ov.sphere(tip, vi.scale * 2.5, c);
         }
     }
+    crate::connect_ui::draw(&cad, &vi, &mut ov);
     for p in &cad.eval.points {
         ov.sphere(p.as_vec3(), vi.scale * 4.0, crate::prefs::select());
     }

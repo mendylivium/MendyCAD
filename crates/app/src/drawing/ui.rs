@@ -49,7 +49,7 @@ pub fn document_tabs(ui: &mut egui::Ui, cad: &mut Cad) {
             }
             if let Some(p) = &parent {
                 if doc_tab(ui, Icon::Assembly, false, &format!("< {p} - Assembly"), false).0.on_hover_text("Back to the assembly").clicked() {
-                    crate::assembly::back(cad);
+                    crate::assembly::leave(cad, false);
                     return;
                 }
             }

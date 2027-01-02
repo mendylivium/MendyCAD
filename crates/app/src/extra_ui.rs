@@ -3,6 +3,7 @@
 
 use bevy_egui::egui;
 use mendy_document::extra::{TrimCorner, DeformKind, Stiffness, FlexHold, FlexKind, Pick, SurfOp, CombineOp, FlangePlace, Extra, FillLayout, SeedShape, GeoRef, PointRef, FaceMove};
+use mendy_document::extra::ExtraKind;
 use mendy_document::planes::{PlaneGeo, PlaneRel};
 use mendy_document::sketch::DefinitionState;
 use mendy_document::*;
@@ -169,6 +170,11 @@ pub fn wants_any(cad: &Cad) -> bool {
     cad.pm.as_ref().is_some_and(|p| matches!(p.focus, PmFocus::Extra(_)) && matches!(p.draft, FeatureKind::Extra(Extra::PlaneThrough { .. })))
 }
 
+/// Does the open command take an edge, to draw its profile there?
+pub fn begins_at_edge(cad: &Cad) -> bool {
+    matches!(&cad.pm, Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::MiterFlange { sketch: NO_SKETCH, .. }), .. }))
+}
+
 /// Can the open command use a point of a sketch?
 pub fn wants_point(cad: &Cad) -> bool {
     cad.pm.as_ref().is_some_and(|p| match (&p.draft, p.focus) {
@@ -251,7 +257,7 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
         FeatureKind::Extra(Extra::PlaneMid { .. } | Extra::PlaneThrough { .. }) => true,
         FeatureKind::Extra(Extra::Draft { .. }) => slot == 0,
         FeatureKind::Extra(Extra::TrimExtend { .. }) => slot == 1,
-        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. }) => *sketch == NO_SKETCH,
+        FeatureKind::Extra(Extra::SurfaceExtrude { sketch, .. } | Extra::SheetBase { sketch, .. } | Extra::SketchedBend { sketch, .. } | Extra::Jog { sketch, .. } | Extra::Form { sketch, .. } | Extra::SweptFlange { sketch, .. } | Extra::MiterFlange { sketch, .. }) => *sketch == NO_SKETCH,
         FeatureKind::Extra(Extra::Surf(s)) => match s.op.slots().get(slot as usize).map(|x| x.0) {
             Some(Pick::Plane) => true,
             // A plane to draw the first sketch on.
@@ -260,6 +266,51 @@ pub fn wants_plane(k: &FeatureKind, slot: u8) -> bool {
         },
         _ => false,
     }
+}
+
+/// A sketch square to a straight edge, at the end of it nearer to `near`; the
+/// command goes on with it.
+fn profile_at(cad: &mut Cad, r: EdgeRef, near: Option<DVec3>, cmd: CadCmd) -> bool {
+    use mendy_document::sketch::EdgeSpot;
+    let straight = crate::scene::find_edge(cad, &r).is_some_and(|i| matches!(PlaneGeo::edge(&cad.out.edges[i].fine), Some(PlaneGeo::Line { .. })));
+    if !straight {
+        cad.set_status("Select a straight edge of the sheet.");
+        return true;
+    }
+    let spot = if near.is_some_and(|p| p.distance(r.b) < p.distance(r.a)) { EdgeSpot::End } else { EdgeSpot::Start };
+    let refs = vec![GeoRef::Edge(r), GeoRef::Point(PointRef::Edge(r, spot))];
+    let kind = FeatureKind::Extra(Extra::PlaneThrough { refs, offset: 0.0, flip: false, rels: vec![Some(PlaneRel::Perpendicular), Some(PlaneRel::Coincident)], angle_deg: 45.0, other: false });
+    let Some(Ok(frame)) = plane_state(cad, &kind) else {
+        cad.set_status("The sketch could not be started at this edge.");
+        return true;
+    };
+    let before = cad.doc.clone();
+    let id = cad.doc.add_feature(kind);
+    cad.out.frames.insert(id, frame);
+    cad.pm = None;
+    crate::commands::start_sketch(cad, PlaneRef::Feature(id), AfterSketch::Command(cmd));
+    if let Some(s) = &mut cad.sketch {
+        // (Leaving it empty takes the plane away too.)
+        s.before = before;
+    }
+    cad.set_status("Draw the profile from the corner of the sheet with lines and arcs, then exit the sketch.");
+    true
+}
+
+/// The straight edge that a profile, in a plane square to it, starts at.
+fn edge_at_profile(cad: &Cad, id: FeatureId) -> Option<EdgeRef> {
+    let (s, f) = (cad.doc.sketch(id)?, cad.out.frames.get(&id)?);
+    let chains = mendy_document::profile::open_chains(s).ok()?;
+    let c = chains.first()?;
+    let ends = [c.first()?.start(), mendy_document::profile::seg_end(c.last()?)].map(|q| f.to_world(q));
+    let off = |e: &EdgeRef| {
+        let d = (e.b - e.a).normalize_or_zero();
+        ends.iter().map(|p| (*p - e.a).cross(d).length()).fold(f64::INFINITY, f64::min)
+    };
+    let square = |e: &EdgeRef| (e.b - e.a).normalize_or_zero().dot(f.normal()).abs() > 1.0 - 1e-6 && ((e.a + e.b) / 2.0).distance(e.mid) < 1e-6;
+    // At this end of it, where edges lie in one line.
+    let near = |e: &EdgeRef| e.a.distance(ends[0]).min(e.b.distance(ends[0]));
+    cad.out.edges.iter().map(|e| e.edge_ref()).filter(|e| square(e) && off(e) < 1e-4).min_by(|a, b| near(a).total_cmp(&near(b)))
 }
 
 fn flip<T>(v: &mut Vec<T>, x: T, same: impl Fn(&T) -> bool) {
@@ -293,18 +344,33 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             return true;
         }
     }
-    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. } | Extra::SweptFlange { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::SurfaceExtrude { sketch: NO_SKETCH, .. } | Extra::SheetBase { sketch: NO_SKETCH, .. } | Extra::SketchedBend { sketch: NO_SKETCH, .. } | Extra::Jog { sketch: NO_SKETCH, .. } | Extra::Form { sketch: NO_SKETCH, .. } | Extra::SweptFlange { sketch: NO_SKETCH, .. } | Extra::MiterFlange { sketch: NO_SKETCH, .. }), cmd, .. }) = &cad.pm {
         if let (Some(p), cmd) = (plane, *cmd) {
             cad.pm = None;
             crate::commands::start_sketch(cad, p, AfterSketch::Command(cmd));
             return true;
         }
     }
+    // An edge starts the profile of a miter flange: on a plane square to it,
+    // at the end nearer to the click.
+    if let (Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::MiterFlange { sketch: NO_SKETCH, .. }), cmd, .. }), Some(r)) = (&cad.pm, edge) {
+        return profile_at(cad, r, clicked, *cmd);
+    }
+    if let Some(crate::state::PmState { draft: FeatureKind::Extra(Extra::ConnectPoint(c)), .. }) = &cad.pm {
+        let (mut c, at) = (c.clone(), crate::connect_ui::at(cad, &s));
+        let used = crate::connect_ui::pick(cad, &mut c, at);
+        if let Some(pm) = cad.pm.as_mut().filter(|_| used) {
+            (pm.draft, pm.preview_dirty) = (FeatureKind::Extra(Extra::ConnectPoint(c)), true);
+        }
+        return used;
+    }
+    let begins = sketch.and_then(|id| edge_at_profile(cad, id));
     let Some(pm) = cad.pm.as_mut() else { return false };
     let FeatureKind::Extra(e) = &mut pm.draft else { return false };
     let mut next = slot;
     let near = |m: &BodyMark, n: &BodyMark| m.center.distance(n.center) < 1e-6;
     let deleting = matches!(e, Extra::DeleteBody { .. });
+    let kind = e.kind();
     let used = match e {
         Extra::Combine { target, tools, .. } => match body.filter(|m| !m.surface) {
             Some(m) if slot == 0 => {
@@ -650,10 +716,13 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
-        Extra::SweptFlange { sketch: to, edges, .. } => match (sketch, edge) {
+        Extra::SweptFlange { sketch: to, edges, .. } | Extra::MiterFlange { sketch: to, edges, .. } => match (sketch, edge) {
             (Some(id), _) => {
                 *to = id;
                 next = 1;
+                if let (true, ExtraKind::MiterFlange, Some(r)) = (edges.is_empty(), kind, begins) {
+                    edges.push(r);
+                }
                 true
             }
             (_, Some(r)) => {
@@ -877,6 +946,7 @@ pub fn pick(cad: &mut Cad, s: Sel, slot: u8) -> bool {
             }
             None => false,
         },
+        Extra::ConnectPoint(_) => false,
         Extra::PlaneThrough { refs, rels, offset, .. } => match for_plane {
             Some(g) => {
                 rels.resize(refs.len(), None);
@@ -1071,6 +1141,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
             }
         }
         Extra::RefPoint { at, .. } => *at = None,
+        Extra::ConnectPoint(c) => c.at = None,
         Extra::Member { sketches, .. } => r.from(sketches),
         Extra::TrimExtend { bodies, boundary, how } => match slot {
             0 => r.from(bodies),
@@ -1125,7 +1196,7 @@ fn drop_item(e: &mut Extra, slot: u8, r: Removed) {
         },
         Extra::Thicken { bodies, .. } => r.from(bodies),
         Extra::EdgeFlange { edges, .. } | Extra::Hem { edges, .. } => r.from(edges),
-        Extra::SweptFlange { sketch, edges, .. } => {
+        Extra::SweptFlange { sketch, edges, .. } | Extra::MiterFlange { sketch, edges, .. } => {
             if slot == 0 {
                 *sketch = NO_SKETCH;
             } else {
@@ -1203,7 +1274,7 @@ fn item_sel(cad: &Cad, e: &Extra, slot: u8, i: usize) -> Option<Sel> {
         Extra::Deform { bodies, .. } if slot == 2 => body(bodies.get(i)),
         Extra::Deform { face: f, kind: DeformKind::Point, .. } if slot == 0 => face(f.as_ref()),
         Extra::EdgeFlange { edges, .. } | Extra::Hem { edges, .. } => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
-        Extra::SweptFlange { edges, .. } if slot == 1 => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
+        Extra::SweptFlange { edges, .. } | Extra::MiterFlange { edges, .. } if slot == 1 => edges.get(i).and_then(|r| crate::scene::find_edge(cad, r)).map(Sel::Edge),
         Extra::TabSlot { edge: Some(r), .. } if slot == 0 => crate::scene::find_edge(cad, r).map(Sel::Edge),
         Extra::TabSlot { face: f, .. } if slot == 1 => face(f.as_ref()),
         Extra::Dome { faces, .. } | Extra::ClosedCorner { faces, .. } => face(faces.get(i)),
@@ -1846,11 +1917,27 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
             use mendy_document::weld::{Profile, Shape, Standard};
             group_opt(ui, "Selections", |ui| {
                 let st = profile.standard;
+                let saved = crate::weld_profiles::list();
+                let folder = profile.own.as_ref().map(|o| o.folder.clone());
                 ui.horizontal(|ui| {
                     name_cell(ui, "Standard");
-                    combo(ui, "weld_standard", st.label(), |ui| {
+                    combo(ui, "weld_standard", folder.as_deref().unwrap_or(st.label()), |ui| {
+                        let own = crate::weld_profiles::folders(&saved);
+                        // (First: the list is long.)
+                        let any = !own.is_empty();
+                        for p in own {
+                            let name = &p.own.as_ref().unwrap().folder;
+                            let now = folder.as_ref().is_some_and(|f| f.eq_ignore_ascii_case(name));
+                            if ui.selectable_label(now, name).clicked() && !now {
+                                *profile = p.clone();
+                            }
+                        }
+                        if any {
+                            ui.separator();
+                        }
                         for x in Standard::ALL {
-                            if ui.selectable_label(st == x, x.label()).clicked() && st != x {
+                            let now = folder.is_none() && st == x;
+                            if ui.selectable_label(now, x.label()).clicked() && !now {
                                 // The same type, a middle size of the new standard.
                                 let sizes = profile.shape.sizes_in(x);
                                 *profile = Profile::of(x, profile.shape, sizes[sizes.len() / 2]);
@@ -1858,6 +1945,10 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                         }
                     });
                 });
+                if profile.own.is_some() {
+                    crate::weld_profiles::choose(ui, profile, &saved);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     name_cell(ui, "Type");
                     combo(ui, "weld_type", &profile.shape.label_in(st), |ui| {
@@ -2158,6 +2249,7 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                 mm_field(ui, "Z", &mut offset.z, -1e6);
             });
         }
+        Extra::ConnectPoint(c) => crate::connect_ui::panel(ui, cad, c, &mut boxed),
         Extra::PlaneThrough { .. } => plane_panel(ui, cad, e, &mut boxed),
         Extra::CoordSys { origin, x, z, flip_x, flip_z } => {
             group_opt(ui, "Origin", |ui| boxed(ui, 0, &origin.iter().map(|p| point_name(cad, p)).collect::<Vec<_>>(), "A vertex, an edge's middle, a point, or the origin"));
@@ -2661,6 +2753,47 @@ pub fn panel(ui: &mut egui::Ui, cad: &Cad, e: &mut Extra, focus: &mut PmFocus) -
                     (FlangePlace::MaterialOutside, Pic::FlangeOutside, "Material Outside", ""),
                     (FlangePlace::BendOutside, Pic::FlangeBend, "Bend Outside", ""),
                 ]);
+            });
+        }
+        Extra::MiterFlange { sketch, edges, radius, place, gap, start, end, relief, how } => {
+            group_opt(ui, "Profile", |ui| {
+                boxed(ui, 0, &one(*sketch), "Click an edge to draw the profile at it, or an open sketch");
+            });
+            group_opt(ui, "Miter Parameters", |ui| {
+                ui.label("Along Edges");
+                let items: Vec<String> = (1..=edges.len()).map(|i| format!("Edge<{i}>")).collect();
+                boxed(ui, 1, &items, "Click straight edges of the sheet");
+                let mut own = radius.is_some();
+                ui.checkbox(&mut own, "Own bend radius");
+                *radius = own.then(|| radius.unwrap_or(1.0));
+                if let Some(r) = radius {
+                    mm_field(ui, "Radius", r, 0.01);
+                }
+                ui.label("Flange Position");
+                choices(ui, place, &[
+                    (FlangePlace::MaterialInside, Pic::FlangeInside, "Material Inside", ""),
+                    (FlangePlace::MaterialOutside, Pic::FlangeOutside, "Material Outside", ""),
+                    (FlangePlace::BendOutside, Pic::FlangeBend, "Bend Outside", ""),
+                ]);
+                mm_field(ui, "Gap Distance", gap, 0.0);
+            });
+            group_opt(ui, "Start/End Offset", |ui| {
+                mm_field(ui, "Start Offset", start, 0.0);
+                mm_field(ui, "End Offset", end, 0.0);
+            });
+            group_opt(ui, "Relief Type", |ui| {
+                ui.checkbox(relief, "Relief beside short bends");
+                if *relief {
+                    use mendy_document::extra::ReliefShape;
+                    choices(ui, &mut how.relief, &[
+                        (ReliefShape::Rectangle, Pic::ReliefRect, "Rectangle", ""),
+                        (ReliefShape::Obround, Pic::ReliefObround, "Obround", ""),
+                        (ReliefShape::Tear, Pic::ReliefTear, "Tear", ""),
+                    ]);
+                    if how.relief != ReliefShape::Tear {
+                        num_field(ui, "Relief Ratio", &mut how.ratio, 0.05, 0.05..=2.0, "");
+                    }
+                }
             });
         }
         Extra::ClosedCorner { faces, gap } => {

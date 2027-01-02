@@ -288,3 +288,43 @@ fn trim_extend_corners_and_bodies() {
     let more = o.volume - area * (230. + 330.);
     assert!(more > 0. && more < area * 2., "{more}");
 }
+
+/// A section drawn by the user: its line through the origin of its sketch,
+/// which is at a corner of it, or through its middle.
+#[test]
+fn members_of_a_drawn_profile() {
+    use mendy_document::sketch::EntityKind;
+    // An L of 30 x 20, 5 thick, with a round hole in its foot.
+    let mut k = lines(&[v(0., 0.), v(30., 0.), v(30., 5.), v(5., 5.), v(5., 20.), v(0., 20.)], true);
+    let c = k.add_point(v(20., 2.5));
+    k.add_entity(EntityKind::Circle { center: c, radius: 1. }, false);
+    let area = 30. * 5. + 15. * 5. - std::f64::consts::PI;
+    let rect = || lines(&[v(0., 0.), v(400., 0.), v(400., 300.), v(0., 300.)], true);
+    let with = |sketch, corner, centered| {
+        let mut d = frame(sketch, corner);
+        let own = Profile::drawn(&k, "Mine", "Ell", "30 x 20", centered).unwrap();
+        if let Some(FeatureKind::Extra(Extra::Member { profile, .. })) = d.features.last_mut().map(|f| &mut f.kind) { *profile = own }
+        // Kept with the part.
+        let d: Document = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        out(&d)
+    };
+    for centered in [false, true] {
+        let one = with(lines(&[v(0., 0.), v(100., 0.)], false), Corner::Miter, centered);
+        near(one.volume, area * 100., 1e-2);
+        let (lo, hi) = one.bbox.unwrap();
+        // Its height is out of the plane of the frame.
+        near(hi.z - lo.z, 20., 1e-6);
+        near(lo.z, if centered { -10. } else { 0. }, 1e-6);
+        near((hi.y - lo.y).abs(), 30., 1e-6);
+        for corner in [Corner::Miter, Corner::Butt, Corner::None] {
+            let o = with(rect(), corner, centered);
+            assert_eq!(o.solid_count, 4);
+            assert_eq!(o.members[0].description, "Ell 30 x 20");
+            let (a, b) = o.bbox.unwrap();
+            assert!(b.x - a.x < 400. + 60. + 1e-6 && b.y - a.y < 300. + 60. + 1e-6, "{corner:?} {a} {b}");
+            // A corner leaves no more than one foot of a member out or over.
+            near(o.volume / area, 1400., 4. * 30. + 1.);
+        }
+    }
+    assert!(Profile::drawn(&lines(&[v(0., 0.), v(9., 0.)], false), "", "", "", false).unwrap_err().contains("no closed outline"));
+}
