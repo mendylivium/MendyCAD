@@ -369,8 +369,9 @@ pub fn rows(cad: &mut Cad, a: &Value) -> Result<Value, String> {
         return with_dwg(cad, |dwg, cad| {
             let made = |k: &Kind| matches!(k, Kind::BodyTable | Kind::GroupTable { .. } | Kind::CutList);
             let id = dwg.d.sheet().items.iter().find(|i| made(&i.kind)).map(|i| i.id).ok_or("There is no Bill of Materials on the sheet in front. Give rows for a table of your own.")?;
-            let n = super::split::auto(dwg, cad, id, most as usize, true, Default::default()).len();
-            Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name, "pieces": n }))
+            let (n, off) = super::split::by_rows(dwg, cad, id, most as usize);
+            let note = (off > 0).then(|| format!("{off} of them reach off the sheet: use more rows in each, or a larger paper."));
+            Ok(serde_json::json!({ "ok": true, "sheet": dwg.d.sheet().name, "pieces": n, "note": note }))
         });
     }
     let at = point2(&a["at"]).ok_or("Give at: [x, y], the upper left corner, in mm from the lower left corner of the sheet.")?;

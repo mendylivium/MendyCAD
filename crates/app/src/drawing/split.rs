@@ -72,6 +72,26 @@ fn cut(dwg: &mut Dwg, id: u32, row: usize, at: DVec2, most: Option<u32>, way: Wa
     Some(new)
 }
 
+/// Where the next piece has room on the sheet.
+fn way_for(dwg: &Dwg, a: &Piece) -> Way {
+    let wide = a.size().x + GAP;
+    if a.at.x + wide + a.size().x <= dwg.d.sheet().paper.size().x || a.at.x < wide { Way::Right } else { Way::Left }
+}
+
+/// How many of these items reach off the sheet in front.
+fn off_sheet(dwg: &Dwg, cad: &Cad, ids: &[u32]) -> usize {
+    let size = dwg.d.sheet().paper.size();
+    ids.iter().filter(|id| pieces(dwg, cad, **id).iter().any(|p| p.at.x < 0.0 || p.at.x + p.size().x > size.x || p.at.y - p.size().y < 0.0)).count()
+}
+
+/// Split by the number of rows, to where there is room: how many pieces there
+/// are then, and how many of them reach off the sheet.
+pub fn by_rows(dwg: &mut Dwg, cad: &Cad, id: u32, most: usize) -> (usize, usize) {
+    let way = pieces(dwg, cad, id).first().map_or(Way::Right, |a| way_for(dwg, a));
+    let ids = auto(dwg, cad, id, most, true, way);
+    (ids.len(), off_sheet(dwg, cad, &ids))
+}
+
 /// Split Horizontally Above or Below a row of the table.
 fn at_row(dwg: &mut Dwg, cad: &Cad, id: u32, row: usize) {
     let p = pieces(dwg, cad, id);
@@ -79,7 +99,7 @@ fn at_row(dwg: &mut Dwg, cad: &Cad, id: u32, row: usize) {
     if row <= a.first || row >= b.first + b.rows.len() - 1 {
         return;
     }
-    let way = if a.at.x + 2.0 * a.size().x + GAP <= dwg.d.sheet().paper.size().x { Way::Right } else { Way::Left };
+    let way = way_for(dwg, a);
     let most = dwg.d.sheet().item(id).and_then(|i| i.part).and_then(|x| x.most);
     let at = a.next(way);
     cut(dwg, id, row, at, most, way);
@@ -314,9 +334,8 @@ fn ask(dwg: &mut Dwg, cad: &Cad, id: u32) {
     let (sheet, size) = (dwg.d.sheet(), a.size());
     let n: usize = p.iter().map(|p| p.rows.len() - 1).sum();
     let fits = room(sheet, a.at.y, (a.at.x, a.at.x + size.x), 2.0 * a.h);
-    let right = a.at.x + 2.0 * size.x + GAP <= sheet.paper.size().x;
     // (One that has its room is halved.)
-    dwg.split = Some(Ask { item: id, most: if fits < n { fits } else { n.div_ceil(2).max(1) } as f64, keep: true, way: if right || a.at.x < size.x + GAP { Way::Right } else { Way::Left } });
+    dwg.split = Some(Ask { item: id, most: if fits < n { fits } else { n.div_ceil(2).max(1) } as f64, keep: true, way: way_for(dwg, a) });
 }
 
 /// Horizontal Auto Split.
@@ -356,8 +375,7 @@ pub fn window(ctx: &egui::Context, dwg: &mut Dwg, cad: &mut Cad, _: &Kernel) {
     if ok {
         let ids = auto(dwg, cad, a.item, a.most.round().max(1.0) as usize, a.keep, a.way);
         dwg.sel = vec![Owner::Item(a.item)];
-        let size = dwg.d.sheet().paper.size();
-        let off = ids.iter().filter(|id| pieces(dwg, cad, **id).iter().any(|p| p.at.x < 0.0 || p.at.x + p.size().x > size.x || p.at.y - p.size().y < 0.0)).count();
+        let off = off_sheet(dwg, cad, &ids);
         if off > 0 {
             cad.set_status(format!("{off} pieces are off the sheet: right-click one, Move to Sheet."));
         }
@@ -429,6 +447,23 @@ mod tests {
         // A short one stays as it is.
         let (mut dwg, cad, id) = long(5);
         assert!(over_sheets(&mut dwg, &cad, id).is_empty() && !is_split(&dwg, id));
+    }
+
+    /// At the right edge of the sheet the pieces go to the left.
+    #[test]
+    fn split_to_where_there_is_room() {
+        let (mut dwg, cad, id) = long(20);
+        assert_eq!(by_rows(&mut dwg, &cad, id, 10), (2, 0));
+        let (mut dwg, cad, id) = long(20);
+        let p = &pieces(&dwg, &cad, id)[0];
+        let x = dwg.d.sheet().paper.size().x - 14.0 - p.size().x;
+        dwg.d.sheet_mut().item_mut(id).unwrap().pos.x = x;
+        assert_eq!(by_rows(&mut dwg, &cad, id, 10), (2, 0));
+        let (_, second, _) = all(&dwg, id)[1];
+        assert!(dwg.d.sheet().item(second).unwrap().pos.x < x);
+        // So many that they have no room are told.
+        let (mut dwg, cad, id) = long(200);
+        assert!(by_rows(&mut dwg, &cad, id, 5).1 > 0);
     }
 
     #[test]
