@@ -347,7 +347,7 @@ fn one(dwg: &mut Dwg, cad: &mut Cad, kernel: &mendy_kernel::Kernel, name: &str) 
     w.labels = PipeLabels { length: true, ..Default::default() };
     dwg.d.sheet_mut().views.push(w);
     dwg.refresh(cad, kernel);
-    ui::add_bodies(dwg, cad, false);
+    ui::add_bodies(dwg, cad, false, true, false);
     Ok(name.to_string())
 }
 

@@ -843,7 +843,8 @@ pub fn item(s: &Source, sheet: &Sheet, i: &Item, out: &mut Laid) {
             let (cone, end) = if sheet.third_angle { (c + v(11.0, 0.0), c) } else { (c, c + v(11.0, 0.0)) };
             p.circle(end, 3.0);
             p.circle(end, 1.5);
-            let (a, b) = if sheet.third_angle { (1.5, 3.0) } else { (3.0, 1.5) };
+            // Its small end is at the left in both; only its place changes.
+            let (a, b) = (1.5, 3.0);
             p.path(vec![cone + v(-3.5, -a), cone + v(3.5, -b), cone + v(3.5, b), cone + v(-3.5, a), cone + v(-3.5, -a)], THIN, Dash::Solid);
             p.path(vec![c + v(-4.5, 0.0), c + v(16.0, 0.0)], 0.1, Dash::Center);
             p.grab(c - v(4.5, 3.5), c + v(16.0, 3.5));

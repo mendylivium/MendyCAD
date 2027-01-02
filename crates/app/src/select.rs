@@ -2,7 +2,7 @@
 //! and the Selection Filter (F5) that limits what clicks pick.
 
 use bevy_egui::egui;
-use mendy_document::{DVec3, EdgeRef, FeatureKind};
+use mendy_document::{DVec3, EdgeRef, FeatureId, FeatureKind};
 use mendy_kernel::BuildOutput;
 
 use crate::icons::{Icon, icon_button};
@@ -99,6 +99,30 @@ pub fn trace(cad: &mut Cad, kernel: &mendy_kernel::Kernel) {
         _ => None,
     };
     cad.traced = face.and_then(|f| cad.out.faces.get(f)).and_then(|f| kernel.feature_of_face(&cad.doc, f));
+}
+
+/// The faces of the features selected, or pointed at, in the tree: lit in the
+/// view, so that a feature is found in the model by its row.
+pub fn light_features(cad: &mut Cad, kernel: &mendy_kernel::Kernel) {
+    let mut want: Vec<(FeatureId, bool)> = vec![];
+    if cad.pm.is_none() && cad.sketch.is_none() {
+        want.extend(cad.selection.iter().filter_map(|s| if let Sel::Feature(f) = s { Some((*f, false)) } else { None }));
+        if let Some(Sel::Feature(f)) = cad.hover {
+            if !want.contains(&(f, false)) {
+                want.push((f, true));
+            }
+        }
+    }
+    let key = (want, cad.out_version);
+    if key == cad.feature_faces_for {
+        return;
+    }
+    let mut lit = vec![];
+    for (id, hot) in &key.0 {
+        lit.extend(kernel.faces_of_feature(&cad.doc, &cad.out, *id).into_iter().map(|f| (f, *hot)));
+    }
+    cad.feature_faces = lit;
+    cad.feature_faces_for = key;
 }
 
 /// The faces an edge bounds.

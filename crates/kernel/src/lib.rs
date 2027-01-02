@@ -496,13 +496,27 @@ impl Kernel {
     /// surface that no face lay on before the feature. When two such
     /// features made the same surface, the later one has it.
     fn made_faces(&self, doc: &Document, n: usize, state: &State, out: &BuildOutput) -> HashMap<FeatureId, Vec<usize>> {
-        guarded_or(|| {
-            let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
-            for p in &doc.paints {
-                if let looks::Target::Feature(id) = p.on {
-                    made.extend(doc.looks_with(id).into_iter().map(|id| (id, vec![])));
-                }
+        let mut made: HashMap<FeatureId, Vec<usize>> = HashMap::new();
+        for p in &doc.paints {
+            if let looks::Target::Feature(id) = p.on {
+                made.extend(doc.looks_with(id).into_iter().map(|id| (id, vec![])));
             }
+        }
+        self.faces_made(doc, n, state, out, made)
+    }
+
+    /// The faces of the last rebuilt model that a feature made, to light them
+    /// in the view. Empty when the steps are no longer cached.
+    pub fn faces_of_feature(&self, doc: &Document, out: &BuildOutput, id: FeatureId) -> Vec<usize> {
+        let n = doc.active_len().min(doc.features.len());
+        let Some(h) = hashes(doc, n).last().copied() else { return vec![] };
+        let Some((_, state)) = self.cache.get(&h) else { return vec![] };
+        self.faces_made(doc, n, state, out, HashMap::from([(id, vec![])])).remove(&id).unwrap_or_default()
+    }
+
+    /// The same for the features that are the keys of `made`.
+    fn faces_made(&self, doc: &Document, n: usize, state: &State, out: &BuildOutput, mut made: HashMap<FeatureId, Vec<usize>>) -> HashMap<FeatureId, Vec<usize>> {
+        guarded_or(move || {
             if made.is_empty() {
                 return made;
             }

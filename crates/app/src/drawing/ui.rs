@@ -376,7 +376,7 @@ fn menu_bar(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad, bar: &mut TitleBar,
                         }
                         let asm = crate::drawing::live_asm(cad).is_some();
                         if crate::icons::menu_item(ui, if asm { "Bill of Materials" } else { "Bill of Bodies" }).clicked() {
-                            add_bodies(dwg, cad, true);
+                            balloon_button(dwg, cad, true);
                             ui.close();
                         }
                     });
@@ -485,7 +485,7 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                     let asm = crate::drawing::live_asm(cad).is_some();
                     let (label, tip) = if asm { ("Bill of\nMaterials", "Lists the parts of the assembly: item number, part number, description and quantity; and balloons them in the selected view.") } else { ("Bill of\nBodies", "Lists the bodies of the part, and numbers them in the selected view.") };
                     if picture_button(ui, label, Some(Tool::Holes), false, tip) {
-                        add_bodies(dwg, cad, true);
+                        balloon_button(dwg, cad, true);
                     }
                     if !cad.out.members.is_empty() && picture_button(ui, "Weldment\nCut List", Some(Tool::Holes), false, "The members of the weldment, grouped by profile and length.") {
                         add_cut_list(dwg);
@@ -497,7 +497,7 @@ fn command_manager(ui: &mut egui::Ui, dwg: &mut Dwg, cad: &mut Cad) {
                         }
                     }
                     if picture_button(ui, "Auto\nBalloon", Some(Tool::Balloon), false, "Balloons every part in the selected view (or the last one), numbered as in the Bill of Materials.") {
-                        add_bodies(dwg, cad, false);
+                        balloon_button(dwg, cad, false);
                     }
                 }
             });
@@ -782,8 +782,10 @@ fn add_revisions(dwg: &mut Dwg) {
 }
 
 /// A table of the bodies, and balloons for them in the chosen view (or the
-/// last one, which usually is the isometric one).
-pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
+/// last one, which usually is the isometric one). A balloon has a place of
+/// its own, off the frame, the tables and the other views, or it is left
+/// out: how many were. With `all`, none is put in if not all have a place.
+pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool, balloons: bool, all: bool) -> usize {
     let sheet = dwg.d.sheet().clone();
     let src = Source { d: &dwg.d, views: &dwg.views, doc: &cad.doc, out: &cad.out, asm: crate::drawing::live_asm(cad), mass: 0.0, format: false, models: &dwg.models };
     let list: Vec<(usize, usize)>;
@@ -799,6 +801,11 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
         let at = table_place(dwg, &sheet, table);
         add(dwg, None, at, Kind::BodyTable);
     }
+    if !balloons {
+        dwg.sel.clear();
+        return 0;
+    }
+    let mut without = 0;
     // Balloons keep off the table and the title block.
     let mut keep_off: Vec<(DVec2, DVec2)> = dwg.d.sheet().items.iter().filter(|i| i.kind == Kind::BodyTable).map(|i| (DVec2::new(i.pos.x, i.pos.y - table.y), DVec2::new(i.pos.x + table.x, i.pos.y))).collect();
     keep_off.append(&mut tables);
@@ -807,7 +814,9 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
     // And off the other views.
     keep_off.extend(sheet.views.iter().filter(|w| Some(w.id) != chosen).filter_map(|w| Some(layout::bounds(&sheet, w, dwg.views.get(&w.id)?))));
     if let Some(w) = chosen.and_then(|id| sheet.view(id)) {
-        // And off the view's own name and scale, under it.
+        // And off the view's own name and scale, under it. (A leader may go
+        // across that, rather than across another leader.)
+        let others = keep_off.len();
         if let Some(shown) = dwg.views.get(&w.id) {
             let (a, b) = layout::bounds(&sheet, w, shown);
             let (mid, th) = ((a.x + b.x) / 2.0, dwg.d.text * 1.2);
@@ -858,7 +867,7 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
                 add(dwg, Some(w.id), w.from_sheet(at, k), Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q), of });
             }
             dwg.sel.clear();
-            return;
+            return 0;
         }
         let centre = (lo + hi) / 2.0;
         // On an oval just outside the view's box, long enough for all.
@@ -925,24 +934,87 @@ pub(super) fn add_bodies(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
             let (x, y) = square(*p);
             (-1..=1).all(|i| (-1..=1).all(|j| !lined.contains(&(x + i, y + j))))
         };
-        let mut placed: Vec<DVec2> = vec![];
+        // A leader does not go across another view or a table.
+        let across = |q: DVec2, p: DVec2, upto: usize| {
+            let (a, b) = (w.to_sheet(q, k), w.to_sheet(p, k));
+            keep_off[..upto].iter().any(|(lo, hi)| !(a.cmpge(*lo).all() && a.cmple(*hi).all()) && cuts(a, b, *lo, *hi))
+        };
+        let mut placed: Vec<(usize, DVec2, DVec2, Option<Marked>)> = vec![];
         // (Two circles of 8 mm, and a little.)
         let apart = 9.5 / k;
         for ((n, q, _, of), angle) in wanted.into_iter().zip(angles) {
             // Turned a little either way, further each time, until clear of the others.
             let turn = |i: i32| angle + 0.045 * ((i + 1) / 2) as f64 * if i % 2 == 0 { 1.0 } else { -1.0 };
-            let clear = |p: &DVec2| inside(*p) && placed.iter().all(|o| o.distance(*p) >= apart);
+            let clear = |p: &DVec2| inside(*p) && placed.iter().all(|o| o.2.distance(*p) >= apart) && !across(q, *p, keep_off.len());
             // And further out where the ring is full. Off the model, if at all
             // possible, and not far from what it points at rather than on the ring.
             let out = |f: f64, i: i32| centre + DVec2::from_angle(turn(i)) * ring * f;
             let find = |upto: i32, ok: &dyn Fn(&DVec2) -> bool| (0..upto).map(|i| land(turn(i))).find(|p| ok(p)).or_else(|| [1.25, 1.5, 1.8, 2.2].into_iter().find_map(|f| (0..upto).map(|i| out(f, i)).find(|p| ok(p))));
             let free = |p: &DVec2| clear(p) && off(p);
-            let spot = find(20, &free).or_else(|| find(140, &free)).or_else(|| find(140, &clear)).unwrap_or_else(|| land(angle));
-            placed.push(spot);
-            add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q), of });
+            let spot = find(20, &free).or_else(|| find(140, &free)).or_else(|| find(140, &clear));
+            match spot {
+                Some(spot) => placed.push((n, q, spot, of)),
+                None => without += 1,
+            }
+        }
+        // Two leaders that cross change their balloons, which makes both
+        // shorter: in the end none cross.
+        for _ in 0..500 {
+            let mut changed = false;
+            for i in 0..placed.len() {
+                for j in 0..i {
+                    let (a, b) = (placed[i], placed[j]);
+                    if crossing(a.1, a.2, b.1, b.2) && !across(a.1, b.2, others) && !across(b.1, a.2, others) {
+                        (placed[i].2, placed[j].2) = (b.2, a.2);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if !all || without == 0 {
+            for (n, q, spot, of) in placed {
+                add(dwg, Some(w.id), spot, Kind::Balloon { text: (n + 1).to_string(), to: Anchor::Free(q), of });
+            }
         }
     }
     dwg.sel.clear();
+    without
+}
+
+/// Do the segments a-b and c-d cross?
+fn crossing(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> bool {
+    let side = |p: DVec2, q: DVec2, r: DVec2| (q - p).perp_dot(r - p);
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// Does the segment a-b go through the box?
+fn cuts(a: DVec2, b: DVec2, lo: DVec2, hi: DVec2) -> bool {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for i in 0..2 {
+        let d = b[i] - a[i];
+        if d.abs() < 1e-12 {
+            if a[i] < lo[i] || a[i] > hi[i] {
+                return false;
+            }
+        } else {
+            let (x, y) = ((lo[i] - a[i]) / d, (hi[i] - a[i]) / d);
+            t0 = t0.max(x.min(y));
+            t1 = t1.min(x.max(y));
+        }
+    }
+    t0 < t1
+}
+
+/// The balloons the user asked for, and a word if the sheet has no room for
+/// some of them.
+fn balloon_button(dwg: &mut Dwg, cad: &mut Cad, with_table: bool) {
+    let without = add_bodies(dwg, cad, with_table, true, false);
+    if without > 0 {
+        cad.set_status(format!("{without} balloons have no room: use a larger sheet or a larger view."));
+    }
 }
 
 /// How large the table of the parts or bodies is, and how many it lists.

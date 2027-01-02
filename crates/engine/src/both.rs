@@ -200,6 +200,10 @@ impl Kernel {
         if self.own { self.ours.feature_of_face(doc, face) } else { self.occt.feature_of_face(doc, face) }
     }
 
+    pub fn faces_of_feature(&self, doc: &Document, out: &BuildOutput, id: FeatureId) -> Vec<usize> {
+        if self.own { self.ours.faces_of_feature(doc, out, id) } else { self.occt.faces_of_feature(doc, out, id) }
+    }
+
     pub fn time_of(&self, id: FeatureId) -> Option<f64> {
         if self.own { self.ours.time_of(id) } else { self.occt.time_of(id) }
     }

@@ -1734,8 +1734,9 @@ impl System<'_> {
             .collect()
     }
 
-    /// Levenberg-Marquardt: of all solutions, one near the start.
-    fn run(&self, b: &mut [Rigid]) {
+    /// Levenberg-Marquardt: of all solutions, one near the start. Without
+    /// `turn`, the bodies only move.
+    fn run(&self, b: &mut [Rigid], turn: bool) {
         let n = self.n;
         if n == 0 {
             return;
@@ -1752,10 +1753,11 @@ impl System<'_> {
             let rows = self.rows(b);
             let mut m = vec![0.0; n * n];
             let mut g = vec![0.0; n];
+            let used = |i: &usize| turn || *i % 6 < 3;
             for (r, cols) in &rows {
-                for (i, x) in cols {
+                for (i, x) in cols.iter().filter(|c| used(&c.0)) {
                     g[*i] -= x.iter().zip(r).map(|(a, b)| a * b).sum::<f64>();
-                    for (j, y) in cols {
+                    for (j, y) in cols.iter().filter(|c| used(&c.0)) {
                         m[i * n + j] += x.iter().zip(y).map(|(a, b)| a * b).sum::<f64>();
                     }
                 }
@@ -1938,15 +1940,27 @@ const SETTLED: f64 = 1e-7;
 
 /// Solve each group of what moves together on its own: a small system
 /// solves faster and more surely than all of them in one, and a group
-/// that already holds costs nothing.
-fn run_groups(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull], drives: &[Drive]) {
+/// that already holds costs nothing. With `upright`, what can hold by a
+/// move alone is not turned: a post mated to a line stays upright.
+fn run_groups(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull], drives: &[Drive], upright: bool) {
     let l = reach(bodies, ties);
     for (t, p, d) in groups(bodies, ties, pulls, drives) {
         let s = driven_with(bodies, &t, &p, &d, l);
         if p.is_empty() && d.is_empty() && errors(bodies, &t).iter().all(|e| *e < SETTLED) {
             continue;
         }
-        s.run(bodies);
+        if upright {
+            let mut moved = bodies.to_vec();
+            s.run(&mut moved, false);
+            let left = errors(&moved, &t).into_iter().fold(0.0, f64::max);
+            if left < HOLDS {
+                bodies.copy_from_slice(&moved);
+                if left < SETTLED {
+                    continue;
+                }
+            }
+        }
+        s.run(bodies, true);
     }
 }
 
@@ -1980,11 +1994,11 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
                 bodies[i].pose = bodies[i].pose.moved(p, turn, DVec3::ZERO);
             }
         }
-        run_groups(bodies, ties, &[], &[]);
+        run_groups(bodies, ties, &[], &[], true);
     } else {
         // Follow the mouse as far as the mates let it, then hold them exactly.
-        run_groups(bodies, ties, pulls, &[]);
-        run_groups(bodies, ties, &[], &[]);
+        run_groups(bodies, ties, pulls, &[], false);
+        run_groups(bodies, ties, &[], &[], false);
     }
     errors(bodies, ties)
 }
@@ -1993,9 +2007,9 @@ pub fn solve(bodies: &mut [Rigid], ties: &[Tie], pulls: &[Pull]) -> Vec<f64> {
 /// first of the ties, or of the drives after them, that does not hold.
 pub fn follow(bodies: &mut [Rigid], ties: &[Tie], drives: &[Drive], pulls: &[Pull]) -> Option<usize> {
     if !pulls.is_empty() {
-        run_groups(bodies, ties, pulls, drives);
+        run_groups(bodies, ties, pulls, drives, false);
     }
-    run_groups(bodies, ties, &[], drives);
+    run_groups(bodies, ties, &[], drives, false);
     let s = driven(bodies, ties, &[], drives);
     let mut left = errors(bodies, ties);
     for d in drives {
@@ -2416,6 +2430,21 @@ mod tests {
     fn held(bodies: &mut [Rigid], ties: &[Tie]) {
         let e = solve(bodies, ties, &[]);
         assert!(e.iter().all(|x| *x < HOLDS), "{e:?}");
+    }
+
+    /// A plane mated to a line that it is along already: the component moves
+    /// to it and does not turn (issue 99).
+    #[test]
+    fn a_plane_goes_to_a_line_upright() {
+        let t = [tie(MateKind::Coincident, Geom::Line(DVec3::ZERO, DVec3::X), Geom::Plane(DVec3::ZERO, DVec3::Z))];
+        let mut b = pair();
+        b[1] = Rigid { pose: Pose { t: DVec3::new(1500.0, 0.0, 500.0), q: DQuat::IDENTITY }, pivot: DVec3::Y * 1500.0, fixed: false };
+        held(&mut b, &t);
+        assert!(b[1].pose.t.distance(DVec3::X * 1500.0) < 1e-4, "{:?}", b[1].pose);
+        assert!(b[1].pose.q.angle_between(DQuat::IDENTITY) < 1e-7);
+        // One that is not along it still turns.
+        let mut b = pair();
+        held(&mut b, &t);
     }
 
     /// Holes 30 mm apart on the one, 30.4 on the other: as two concentric

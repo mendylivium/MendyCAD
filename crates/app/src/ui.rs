@@ -282,6 +282,7 @@ pub fn ui_system(
         crate::evaluate::windows(&ctx, &mut cad, &kernel.0);
         if !cad.in_assembly() {
             crate::select::trace(&mut cad, &kernel.0);
+            crate::select::light_features(&mut cad, &kernel.0);
             crate::looks_ui::find_owners(&mut cad, &kernel.0);
         }
         crate::sketch3d::intersect_pending(&mut cad, &kernel.0);
@@ -6564,6 +6565,7 @@ fn modify_box(ctx: &egui::Context, cad: &mut Cad, vi: &ViewInfo) {
 
 /// Tiny arithmetic evaluator for the Modify box (+ - * / and parentheses).
 pub fn eval_expr(s: &str) -> Option<f64> {
+    let s = &crate::lang::typed(s);
     fn expr(t: &[char], i: &mut usize) -> Option<f64> {
         let mut v = term(t, i)?;
         while *i < t.len() && (t[*i] == '+' || t[*i] == '-') {

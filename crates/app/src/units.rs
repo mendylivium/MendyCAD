@@ -68,7 +68,7 @@ pub fn len(mm: f64) -> String {
 
 /// A typed length, in mm.
 pub fn parse(text: &str) -> Option<f64> {
-    now().parse(text, crate::ui::eval_expr)
+    now().parse(&crate::lang::typed(text), crate::ui::eval_expr)
 }
 
 /// In the status bar: the system, and a menu to choose another.

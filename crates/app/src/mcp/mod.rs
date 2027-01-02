@@ -1847,6 +1847,84 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Many different parts: every balloon is on the sheet and off the other
+    /// views, no two leaders cross; where there is no room there are none,
+    /// and the answer says so (issue 98).
+    #[test]
+    fn many_balloons_are_clear_or_left_out() {
+        let dir = std::env::temp_dir().join(format!("mendy-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ai = Ai::new();
+        let files: Vec<String> = (0..60).map(|n| dir.join(format!("P{n}.mcpart")).to_string_lossy().into_owned()).collect();
+        for (n, f) in files.iter().enumerate() {
+            ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+            ai.ok("box", json!({ "corner": [0, 0, 0], "size": [20 + n % 7, 10 + n % 5 * 4, 20] }));
+            ai.ok("save_document", json!({ "path": f }));
+        }
+        ai.ok("new_document", json!({ "kind": "assembly" }));
+        for (n, f) in files.iter().enumerate() {
+            ai.ok("insert_component", json!({ "path": f, "position": [(n % 10) * 50, 0, (n / 10) * 50] }));
+        }
+        for (paper, balloons) in [("A1", true), ("A2", true), ("A4", true), ("A1", false)] {
+            let r = ai.ok("make_drawing", json!({ "paper": paper, "bill_of_materials": true, "balloons": balloons }));
+            assert_eq!(r["bill_of_materials"].as_array().unwrap().len(), 60);
+            let sheet = ai.0.drawing.as_ref().unwrap().d.sheet();
+            let size = sheet.paper.size();
+            let mut leaders = vec![];
+            for i in &sheet.items {
+                let (mendy_document::drawing::Kind::Balloon { to: mendy_document::drawing::Anchor::Free(q), .. }, Some(w)) = (&i.kind, i.view.and_then(|v| sheet.view(v))) else { continue };
+                let k = sheet.scale_of(w);
+                let (p, q) = (w.to_sheet(i.pos, k), w.to_sheet(*q, k));
+                assert!(p.x > 14.0 && p.y > 14.0 && p.x < size.x - 14.0 && p.y < size.y - 14.0, "{paper}: {p}");
+                leaders.push((p, q));
+            }
+            eprintln!("{paper} {balloons}: {} balloons, {}", leaders.len(), r["balloons"]);
+            assert!(leaders.len() == 60 && balloons && r["balloons"].is_null() || leaders.is_empty() && (!balloons || r["balloons"].as_str().is_some_and(|t| t.contains("60"))) || leaders.is_empty() && r["balloons"].is_string(), "{paper}: {}", leaders.len());
+            if paper == "A1" && balloons {
+                assert_eq!(leaders.len(), 60);
+            }
+            let side = |a: mendy_document::DVec2, b: mendy_document::DVec2, c: mendy_document::DVec2| (b - a).perp_dot(c - a);
+            for (n, a) in leaders.iter().enumerate() {
+                for b in &leaders[..n] {
+                    assert!(a.0.distance(b.0) > 8.0, "{paper}: {} {}", a.0, b.0);
+                    assert!(!(side(a.0, a.1, b.0) * side(a.0, a.1, b.1) < 0.0 && side(b.0, b.1, a.0) * side(b.0, b.1, a.1) < 0.0), "{paper}: leaders cross: {a:?} {b:?}");
+                }
+            }
+            ai.ok("back_to_model", json!({}));
+            ai.0.drawing = None;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A feature pointed at or selected in the tree lights the faces it made
+    /// (issue 101).
+    #[test]
+    fn a_feature_lights_its_faces() {
+        use crate::state::Sel;
+        let mut ai = Ai::new();
+        ai.ok("new_document", json!({ "kind": "part", "discard_changes": true }));
+        ai.ok("box", json!({ "corner": [0, 0, 0], "size": [60, 10, 40] }));
+        let first = ai.0.doc.features.last().unwrap().id;
+        ai.ok("box", json!({ "corner": [20, 10, 10], "size": [10, 15, 10] }));
+        let second = ai.0.doc.features.last().unwrap().id;
+        assert_eq!(ai.0.out.faces.len(), 11);
+        let lit = |ai: &mut Ai| {
+            crate::select::light_features(&mut ai.0, &ai.1);
+            ai.0.feature_faces.clone()
+        };
+        ai.0.selection.clear();
+        ai.0.hover = Some(Sel::Feature(first));
+        let all = lit(&mut ai);
+        assert!(all.len() == 6 && all.iter().all(|f| f.1), "{all:?}");
+        ai.0.selection = vec![Sel::Feature(second)];
+        let both = lit(&mut ai);
+        assert_eq!((both.iter().filter(|f| f.1).count(), both.iter().filter(|f| !f.1).count()), (6, 5));
+        ai.0.hover = None;
+        assert_eq!(lit(&mut ai).len(), 5);
+        ai.0.selection.clear();
+        assert!(lit(&mut ai).is_empty());
+    }
+
     /// What the balloons of the sheet say, sorted.
     fn balloons(cad: &Cad) -> Vec<String> {
         use crate::drawing::layout::{lay_out, Owner, Source};

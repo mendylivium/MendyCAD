@@ -28,7 +28,7 @@ fn known(language: &str, word: &str) -> Option<&'static str> {
 }
 
 /// Is 440.8 written 440,8 there?
-fn comma(language: &str) -> bool {
+pub fn comma(language: &str) -> bool {
     matches!(crate::lang::ALL[crate::lang::by_code(language) as usize].1, "pt-BR" | "es-ES" | "de-DE" | "fr-FR" | "ru-RU" | "it-IT")
 }
 

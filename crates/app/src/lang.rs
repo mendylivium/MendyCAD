@@ -124,9 +124,37 @@ fn parts(t: &str, l: usize) -> Option<String> {
     if let Some(name) = t.strip_prefix("Editing ") {
         return word("Editing", l).map(|w| format!("{w}: {name}"));
     }
+    // "2:1   A3   Editing Sheet1", under a drawing.
+    if let Some((a, _)) = t.split_once("   Editing ") {
+        return parts(t[a.len()..].trim_start(), l).map(|w| format!("{a}   {w}"));
+    }
     // "Follow Claude": the name stays. ("Follow Path" is a word of its own.)
     if let Some(name) = t.strip_prefix("Follow ").filter(|n| !n.contains(' ')) {
         return word("Follow", l).map(|w| format!("{w}: {name}"));
+    }
+    // "Part1  (editing)", in the tree.
+    if let Some(name) = t.strip_suffix("(editing)") {
+        return word("(editing)", l).map(|w| format!("{name}{w}"));
+    }
+    // "Material <not specified>"
+    if let Some((a, b)) = t.strip_suffix('>').and_then(|x| x.split_once(" <")) {
+        return whole(a, l).map(|w| format!("{w} <{}>", whole(b, l).as_deref().unwrap_or(b)));
+    }
+    // "*Front", in the View Palette.
+    if let Some(name) = t.strip_prefix('*') {
+        return whole(name, l).map(|w| format!("*{w}"));
+    }
+    // "Sheet1": names the program gives, that nothing refers to.
+    for name in ["Sheet", "Drawing View", "Motion Study "] {
+        if let Some(n) = t.strip_prefix(name).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            return word(name.trim(), l).map(|w| format!("{w}{}{n}", if w.is_ascii() || name.ends_with(' ') { " " } else { "" }).replace("  ", " "));
+        }
+    }
+    // "Still working on it… 2 s", and a label above its text.
+    for sep in ["… ", ":\n\n"] {
+        if let Some((a, b)) = t.split_once(sep) {
+            return whole(a, l).map(|w| format!("{w}{sep}{b}"));
+        }
     }
     // "System Options - General", "Mass: 12 g"
     for sep in [" - ", ": "] {
@@ -146,6 +174,33 @@ fn parts(t: &str, l: usize) -> Option<String> {
     None
 }
 
+/// Is 2.5 written 2,5 in the language chosen?
+fn comma() -> bool {
+    crate::drawing::words::comma(ALL[NOW.load(Ordering::Relaxed) as usize % ALL.len()].1)
+}
+
+/// A value and its unit: "12.5 mm", "Ø2.00", "R3.5"; not a version or a name.
+fn value(t: &str) -> bool {
+    const UNITS: [&str; 24] = ["mm", "cm", "m", "µm", "um", "nm", "in", "ft", "mil", "deg", "rad", "g", "kg", "lb", "N", "kN", "MPa", "s", "ms", "min", "R", "M", "x", "X"];
+    let dots = |w: &str| w.matches('.').count() <= 1;
+    t.contains('.')
+        && t.len() < 60
+        && t.split(|c: char| !(c.is_ascii_digit() || c == '.')).all(dots)
+        && t.split(|c: char| !c.is_alphabetic() || c == 'Ø').all(|w| w.is_empty() || UNITS.contains(&w))
+        && t.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// What one types, with the decimal comma of the language chosen as a point:
+/// "2,5 + 1". (Equations, which have commas of their own, are not read so.)
+pub fn typed(t: &str) -> String {
+    let c: Vec<char> = t.chars().collect();
+    let digit = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(|c| c.is_ascii_digit());
+    if !comma() {
+        return t.to_string();
+    }
+    (0..c.len()).map(|i| if c[i] == ',' && digit(Some(i + 1)) && (i == 0 || digit(Some(i - 1)) || !c[i - 1].is_alphanumeric()) { '.' } else { c[i] }).collect()
+}
+
 /// `REWRITE`: what is shown instead of this text.
 fn rewrite(job: &LayoutJob) -> Option<String> {
     let l = NOW.load(Ordering::Relaxed);
@@ -163,7 +218,7 @@ fn rewrite(job: &LayoutJob) -> Option<String> {
         return t.clone();
     }
     let keyed = changed.then(|| crate::shortcuts::in_tip(&job.text)).flatten();
-    let done = translate(keyed.as_deref().unwrap_or(&job.text), l).or(keyed);
+    let done = translate(keyed.as_deref().unwrap_or(&job.text), l).or(keyed).or_else(|| (comma() && value(&job.text)).then(|| crate::drawing::words::number(ALL[l as usize % ALL.len()].1, &job.text)));
     let done = if crate::mac::MAC { crate::mac::keys_in(done.as_deref().unwrap_or(&job.text)).or(done) } else { done };
     if seen.len() > 4000 {
         seen.clear();
@@ -321,5 +376,20 @@ mod tests {
             assert_eq!(de(t), None, "{t}");
         }
         assert_eq!(translate("Save", 0), None);
+        let fr = |t: &str| translate(t, 4);
+        assert_eq!(fr("Material <not specified>").as_deref(), Some("Matériau <non spécifié>"));
+        assert_eq!(fr("Plate  (editing)").as_deref(), Some("Plate  (en édition)"));
+        assert_eq!(fr("*Front").as_deref(), fr("Front").map(|w| format!("*{w}")).as_deref());
+        assert_eq!(fr("Still working on it… 2 s").as_deref(), Some("Toujours en cours… 2 s"));
+        assert_eq!(fr("Jogged\nSection").map(|t| t.replace('\n', " ")).as_deref(), Some("Coupe brisée"));
+        assert!(fr("Drawing View12").is_some_and(|t| t.ends_with(" 12")), "{:?}", fr("Drawing View12"));
+        assert!(fr("Motion Study 1").is_some_and(|t| t.ends_with(" 1")));
+        assert!(fr("2:1   A3   Editing Sheet1").is_some_and(|t| t.starts_with("2:1   A3   ") && t.ends_with(": Sheet1")));
+        for t in ["12.5", "Ø12.5", "2.00mm", "2 x R3.5 mm", "-0.25 in", "45.5°"] {
+            assert!(value(t), "{t}");
+        }
+        for t in ["0.23.3", "Plate 1.5", "12 mm", "bolt.mcpart", "D1.5@Sketch1", "."] {
+            assert!(!value(t), "{t}");
+        }
     }
 }

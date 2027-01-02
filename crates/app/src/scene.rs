@@ -594,6 +594,13 @@ pub fn sync_meshes(
                 faces.push((f, rgba(crate::prefs::select(), 0.45)));
             }
         }
+        // Those of a feature selected or pointed at in the tree. (The model may
+        // just have changed: they are found again with the next frame.)
+        if cad.look_edit.is_none() && cad.feature_faces_for.1 == cad.out_version && !cad.in_assembly() {
+            for (f, hot) in &cad.feature_faces {
+                faces.push((*f, if *hot { rgba(crate::prefs::hover(), 0.35) } else { rgba(crate::prefs::select(), 0.45) }));
+            }
+        }
         // The faces of a mate selected or pointed at in the tree.
         let mates = crate::view::mate_lit(&cad);
         for (m, hot) in &mates {

@@ -839,25 +839,33 @@ pub fn opened(cad: &mut Cad, file: platform::Opened) {
     }
 }
 
-/// A Bill of Materials (or of bodies) and balloons on the sheet in front.
-pub fn bill_of_materials(cad: &mut Cad, kernel: &Kernel) -> bool {
-    let Some(mut dwg) = cad.drawing.take() else { return false };
+/// A Bill of Materials (or of bodies) and balloons on the sheet in front. How
+/// many balloons had no room: then there are none.
+pub fn bill_of_materials(cad: &mut Cad, kernel: &Kernel, balloons: bool) -> usize {
+    let Some(mut dwg) = cad.drawing.take() else { return 0 };
     // The table goes where no view is: the views must be worked out first.
     dwg.refresh(cad, kernel);
-    ui::add_bodies(&mut dwg, cad, true);
+    let without = ui::add_bodies(&mut dwg, cad, true, balloons, true);
     cad.drawing = Some(dwg);
-    true
+    without
 }
 
 /// The same for a drawing just made: the views are placed anew so that the
 /// table has its room, or it goes on a sheet of its own. The name of that
-/// sheet, if there is one. `any_paper`: nobody asked for this size of sheet.
-pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool) -> Option<String> {
-    let mut dwg = cad.drawing.take()?;
+/// sheet, if there is one, and how many balloons had no room (then there are
+/// none). `any_paper`: nobody asked for this size of sheet.
+pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool, balloons: bool) -> (Option<String>, usize) {
+    let Some(mut dwg) = cad.drawing.take() else { return (None, 0) };
     dwg.refresh(cad, kernel);
-    let (size, balloons) = ui::table_size(&dwg, cad);
+    let (size, all) = ui::table_size(&dwg, cad);
+    let mut balloons = if balloons { all } else { 0 };
     if any_paper {
         grow(&mut dwg, cad, size, balloons);
+    }
+    // So many that no sheet of this size has room for them.
+    let mut without = 0;
+    if balloons > 0 && largest(&dwg, cad, DVec2::ZERO, balloons).is_none() {
+        without = std::mem::take(&mut balloons);
     }
     let fits = tidy(&mut dwg, cad, size, balloons);
     dwg.refresh(cad, kernel);
@@ -874,9 +882,11 @@ pub fn bill_of_materials_fitted(cad: &mut Cad, kernel: &Kernel, any_paper: bool)
         ui::put_table(&mut dwg, DVec2::new(14.0, paper.y - 14.0));
         dwg.d.active = front;
     }
-    ui::add_bodies(&mut dwg, cad, false);
+    if balloons > 0 {
+        without = ui::add_bodies(&mut dwg, cad, false, true, true);
+    }
     cad.drawing = Some(dwg);
-    own
+    (own, without)
 }
 
 /// The rows of the Bill of Materials of the sheet in front: item number,

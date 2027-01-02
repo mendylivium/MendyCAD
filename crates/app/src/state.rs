@@ -685,6 +685,10 @@ pub struct Cad {
     /// `out_version` they were found for.
     pub face_owner: (u64, std::collections::HashMap<usize, Option<FeatureId>>),
     pub traced_for: Option<(Sel, u64)>,
+    /// The faces of the features selected in the tree, and (true) of the one
+    /// pointed at there; with what they were found for.
+    pub feature_faces: Vec<(usize, bool)>,
+    pub feature_faces_for: (Vec<(FeatureId, bool)>, u64),
     /// The trace the tree was last scrolled to.
     pub trace_seen: Option<(Sel, u64)>,
     pub mass_props: bool,
@@ -1019,6 +1023,8 @@ impl Default for Cad {
             traced: None,
             face_owner: Default::default(),
             traced_for: None,
+            feature_faces: vec![],
+            feature_faces_for: Default::default(),
             trace_seen: None,
             mass_props: false,
             about: false,
